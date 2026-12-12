@@ -21,6 +21,7 @@ const IDENTITY: [[f32; 4]; 4] = [
 
 fn camera() -> View {
     View {
+        environment: None,
         view_projection: IDENTITY,
         light_projection: IDENTITY,
         sample: Sample::START,

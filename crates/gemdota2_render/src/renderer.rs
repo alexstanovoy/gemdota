@@ -30,6 +30,7 @@ pub struct Renderer {
     pub(crate) draws: Vec<GpuDraw>,
     shadows: usize,
     water: Option<usize>,
+    scrolling: bool,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident: u64,
@@ -300,6 +301,12 @@ impl Renderer {
             draws: g.draws,
             shadows: g.shadows,
             water: g.water,
+            scrolling: scene
+                .materials
+                .iter()
+                .filter_map(|m| m.terrain)
+                .flatten()
+                .any(|l| l.scroll != [0.; 2]),
             previous: None,
             frame: 0,
             resident,
@@ -384,7 +391,7 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
         let mut frame = view.uniform(self.config.size, encode)?;
-        if self.water.is_some() {
+        if self.water.is_some() || self.scrolling {
             frame.time[0] = time.get() as f32 / 1_000_000.;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());

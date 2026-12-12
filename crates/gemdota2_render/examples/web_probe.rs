@@ -69,6 +69,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe, J
     }
     let (frame, output) = acquire(&surface, format)?;
     let view = View {
+        environment: None,
         view_projection: IDENTITY,
         light_projection: IDENTITY,
         sample: Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap(),

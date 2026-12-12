@@ -14,8 +14,8 @@ fn main() {
     use gemdota2_render::Batching;
     let args = std::env::args().collect::<Vec<_>>();
     let path = args.get(2).expect("match_scene cook|capture|time FILE");
-    #[cfg(feature="snapshot")]
-    if args[1]=="sweep" {
+    #[cfg(feature = "snapshot")]
+    if args[1] == "sweep" {
         fixture::cook::sweep::run(std::path::Path::new(path));
         return;
     }

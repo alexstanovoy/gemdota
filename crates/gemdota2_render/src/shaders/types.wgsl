@@ -11,6 +11,12 @@ struct GpuFrame {
     encode_srgb: u32,
     viewport: vec2f,
     time: vec4f,
+    shade:vec4f,
+    ground:vec4f,
+    specular:vec4f,
+    specular_direction:vec4f,
+    fog:vec4f,
+    veil:vec4f,
 }
 
 struct GpuSlot {
@@ -37,7 +43,11 @@ struct GpuMaterial {
     uv_transform:array<vec4f,4>,
     terrain_tint:array<vec4f,4>,
     indices:vec4u,
-    water:array<vec4f,5>,
+    water:array<vec4f,8>,
+    terrain_secondary:array<vec4f,4>,
+    terrain_scroll:array<vec4f,4>,
+    terrain_normal:array<vec4f,4>,
+    hero:vec4f,
     tint: vec4f,
     secondary_cutoff: vec4f,
     specular_exponent: vec4f,

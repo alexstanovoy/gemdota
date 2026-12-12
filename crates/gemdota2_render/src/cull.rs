@@ -66,7 +66,29 @@ impl View {
         let mut frusta = [[0; 4]; 12];
         frusta[..6].copy_from_slice(&planes(self.view_projection));
         frusta[6..].copy_from_slice(&planes(self.light_projection));
+        let e = self.environment.unwrap_or_default();
+        if self.environment.is_some()
+            && (e.fog_end <= e.fog_start
+                || e.fog_exponent <= 0.0
+                || e.shade
+                    .iter()
+                    .chain(&e.ground)
+                    .chain(&e.specular)
+                    .chain(&e.specular_direction)
+                    .chain(&e.distance_fog)
+                    .chain(&e.veil_tint)
+                    .chain([&e.fog_start, &e.fog_end, &e.fog_exponent])
+                    .any(|x| !x.is_finite()))
+        {
+            return Err(Error::Invalid("environment"));
+        }
         Ok(GpuFrame {
+            shade: with_w(e.shade, f32::from(self.environment.is_some())),
+            ground: with_w(e.ground, 0.),
+            specular: with_w(e.specular, 0.),
+            specular_direction: with_w(e.specular_direction, e.fog_exponent),
+            fog: with_w(e.distance_fog, e.fog_start),
+            veil: with_w(e.veil_tint, e.fog_end),
             camera: self.view_projection,
             light_camera: self.light_projection,
             eye: with_w(self.eye, 0),

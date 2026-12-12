@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod cook;
 
 pub const EPOCH: Epoch = Epoch::new(7);
-const MAGIC: &[u8] = b"GD2FRAME\x01";
+const MAGIC: &[u8] = b"GD2FRAME\x02";
 pub const SIZE: [u32; 2] = [1920, 1080];
 
 #[derive(Serialize, Deserialize)]
@@ -143,10 +143,17 @@ impl Fixture {
         format: wgpu::TextureFormat,
         populated: bool,
     ) -> Result<Renderer, String> {
-        self.build_size(device,queue,format,populated,SIZE)
+        self.build_size(device, queue, format, populated, SIZE)
     }
 
-    pub fn build_size(&self,device:&wgpu::Device,queue:&wgpu::Queue,format:wgpu::TextureFormat,populated:bool,size:[u32;2])->Result<Renderer,String>{
+    pub fn build_size(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        populated: bool,
+        size: [u32; 2],
+    ) -> Result<Renderer, String> {
         let config = Config {
             size,
             format,

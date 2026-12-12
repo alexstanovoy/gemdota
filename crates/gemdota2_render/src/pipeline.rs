@@ -116,16 +116,19 @@ impl SurfacePass {
                 let view = |image: Option<crate::Image>| {
                     &inputs.pages[image.unwrap_or(m.color).page.0 as usize]
                 };
+                // Terrain spends the hero family's unused lookup bindings on
+                // layer normals to stay below the core sampled texture limit.
+                let normal = |i: usize| m.terrain.and_then(|l| l[i].normal).map(|n| n.0);
                 Surface1 {
                     colors: view(Some(m.color)),
                     layer_one: view(m.terrain.map(|l| l[1].color)),
                     layer_two: view(m.terrain.map(|l| l[2].color)),
                     layer_three: view(m.terrain.map(|l| l[3].color)),
-                    normals: view(m.normal.map(|n| n.0)),
+                    normals: view(normal(0).or(m.normal.map(|n| n.0))),
                     mask_one: view(m.masks[0]),
-                    mask_two: view(m.masks[1]),
-                    fresnel_warp: view(m.fresnel),
-                    diffuse_warp: view(m.diffuse_warp),
+                    mask_two: view(normal(1).or(m.masks[1])),
+                    fresnel_warp: view(normal(2).or(m.fresnel)),
+                    diffuse_warp: view(normal(3).or(m.diffuse_warp)),
                 }
                 .bind(device, &page_layout)
             })

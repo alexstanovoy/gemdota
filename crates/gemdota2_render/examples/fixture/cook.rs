@@ -1,7 +1,7 @@
 //! Resolve actual build-6997 placements and materials for the fixed cameras.
 //! Only the VPK importer runs natively. No pack or image ships in the tree.
 use super::*;
-#[cfg(feature="snapshot")]
+#[cfg(feature = "snapshot")]
 pub mod sweep;
 use gemdota2_assets::{
     self as a, Link,
@@ -14,6 +14,15 @@ use glam::{
     camera::rh::{proj::directx, view::look_at_mat4},
 };
 use heatel::{Resource, world::WorldDescriptors};
+use heatel_dota::world::DotaEnvironment;
+
+fn environment(root: &std::path::Path) -> DotaEnvironment {
+    let dir = heatel::DirSource::new(root);
+    let base = heatel::Vpk::open(&dir, "pak01_dir.vpk").unwrap();
+    let map = heatel::Vpk::open(&dir, "maps/dota.vpk").unwrap();
+    DotaEnvironment::read(&dir, &[&map, &base], "maps/dota/world.vwrld_c").unwrap()
+}
+
 use std::{collections::BTreeMap, env, path::PathBuf};
 
 pub const CAPTURES: [(&str, &str); 2] = [
@@ -30,8 +39,11 @@ pub fn golden(index: usize, suffix: &str) -> PathBuf {
 }
 
 fn fixed(n: f32) -> i32 {
-    let scaled=(n*65536.).round();
-    assert!((-2147483648.0..2147483648.0).contains(&scaled),"fixture coordinate out of Q16.16 range after transform");
+    let scaled = (n * 65536.).round();
+    assert!(
+        (-2147483648.0..2147483648.0).contains(&scaled),
+        "fixture coordinate out of Q16.16 range after transform"
+    );
     scaled as i32
 }
 fn linear(n: f32) -> f32 {
@@ -42,14 +54,15 @@ fn linear(n: f32) -> f32 {
     }
 }
 
-fn camera(index: usize, world: &WorldDescriptors) -> View {
+fn camera(index: usize, world: &DotaEnvironment) -> View {
     let metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(golden(index, "json")).unwrap()).unwrap();
-    camera_from_frame(&metadata,world)
+    camera_from_frame(&metadata, world)
 }
 
-fn camera_from_frame(metadata:&serde_json::Value,world:&WorldDescriptors)->View {
-    let [width,height]:[u32;2]=serde_json::from_value(metadata["physical_size"].clone()).unwrap();
+fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> View {
+    let [width, height]: [u32; 2] =
+        serde_json::from_value(metadata["physical_size"].clone()).unwrap();
     let camera = &metadata["camera"];
     let point = |key: &str| {
         Vec3::from_array(std::array::from_fn(|i| {
@@ -59,21 +72,83 @@ fn camera_from_frame(metadata:&serde_json::Value,world:&WorldDescriptors)->View 
     let eye = point("eye");
     // Camera height can be clamped or follow terrain. Some capture targets
     // are requested points, so reconstruct the look ray from the recorded eye.
-    let scalar=|name:&str|camera[name].as_f64().unwrap() as f32;
-    let pitch=scalar("pitch").to_radians();
-    let yaw=scalar("yaw").to_radians();
-    let forward=Vec3::new(yaw.cos()*pitch.cos(),yaw.sin()*pitch.cos(),-pitch.sin());
-    let center=eye+forward*scalar("distance");
+    let scalar = |name: &str| camera[name].as_f64().unwrap() as f32;
+    let pitch = scalar("pitch").to_radians();
+    let yaw = scalar("yaw").to_radians();
+    let forward = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+    );
+    let center = eye + forward * scalar("distance");
     assert_eq!(camera["fov"].as_f64(), Some(75.));
     // The build 6997 camera probe measured 829.28 px focal length at 1080p.
-    let lens = directx::perspective(2. * (540_f32 / 829.28).atan(), width as f32/height as f32, 50., 20000.);
-    let light = world.environment.global_light.unwrap();
-    let direction = Vec3::from_array(light.sun_angles.unwrap().direction().map(|x| -x as f32));
-    let shade = |value: heatel::world::Shade| {
-        value
-            .color
-            .map(|x| linear(x as f32 / 255.) * value.scale as f32)
+    let lens = directx::perspective(
+        2. * (540_f32 / 829.28).atan(),
+        width as f32 / height as f32,
+        50.,
+        20000.,
+    );
+    let profile = world.lighting.as_ref().unwrap();
+    let period = match scalar("time_of_day") {
+        0.5 => 0,
+        0.0 => 1,
+        other => panic!("need authored day/night transition weight at {other}"),
     };
+    let zones = profile
+        .zones
+        .iter()
+        .zip(&world.zones)
+        .map(|(z, env)| {
+            let weight = z.weight_at([center.x as f64, center.y as f64]) as f32;
+            let shade = if period == 0 { z.day } else { z.night };
+            (weight, shade, env)
+        })
+        .collect::<Vec<_>>();
+    let total = zones.iter().map(|z| z.0).sum::<f32>();
+    assert!(total > 0., "no active lighting zone");
+    let mut sun = Vec3::ZERO;
+    let mut ambient = Vec3::ZERO;
+    let mut direction = Vec3::ZERO;
+    let mut spec_dir = Vec3::ZERO;
+    let mut darkness = 0.;
+    let mut environment = Environment {
+        fog_exponent: profile.fog_exponent as f32,
+        ..Default::default()
+    };
+    for (weight, z, source) in zones {
+        let w = weight / total;
+        let rgb = |c: [f64; 3]| Vec3::from_array(c.map(|v| linear(v as f32 / 255.))) * w;
+        let add = |dst: &mut [f32; 3], v: Vec3| *dst = (Vec3::from_array(*dst) + v).to_array();
+        let ray = |a: Option<heatel::world::LightAngles>, [pitch, yaw]: [f64; 2]| {
+            Vec3::from_array(
+                a.unwrap_or(heatel::world::LightAngles([pitch, yaw, 0.]))
+                    .direction()
+                    .map(|v| -v as f32),
+            ) * w
+        };
+        direction += ray(source.sun_angles[period], profile.sun_dir);
+        spec_dir += ray(source.specular_angles[period], profile.spec_dir);
+        sun += rgb(z.sun) * z.sun_scale as f32;
+        ambient += rgb(z.sky) * z.sky_scale as f32;
+        add(&mut environment.shade, rgb(z.shade) * z.shade_scale as f32);
+        add(
+            &mut environment.ground,
+            rgb(z.shade) * z.ground_scale as f32,
+        );
+        add(&mut environment.specular, rgb(z.specular));
+        add(&mut environment.distance_fog, rgb(z.fog));
+        add(
+            &mut environment.veil_tint,
+            Vec3::from_array(z.veil_cast.map(|x| x as f32 / 255.)) * w,
+        );
+        environment.fog_start += z.fog_start as f32 * w;
+        environment.fog_end += z.fog_end as f32 * w;
+        darkness += z.veil_darkness as f32 * w;
+    }
+    let direction = direction.normalize();
+    environment.specular_direction = spec_dir.normalize().to_array();
+    let [lo, hi] = world.fog_of_war.bounds.expect("authored map bounds");
     let shadow = directx::orthographic(-2400., 2400., -2400., 2400., 1., 10000.);
     View {
         view_projection: (lens * look_at_mat4(eye, center, Vec3::Z)).to_cols_array_2d(),
@@ -81,10 +156,16 @@ fn camera_from_frame(metadata:&serde_json::Value,world:&WorldDescriptors)->View 
             .to_cols_array_2d(),
         eye: eye.to_array().map(fixed),
         light_direction: direction.to_array(),
-        sun: shade(light.sun.unwrap()),
-        ambient: shade(light.sky.unwrap()),
-        fog_bounds: [-9216., -9216., 18432., 18432.],
-        fog_light: 0.,
+        sun: sun.to_array(),
+        ambient: ambient.to_array(),
+        environment: Some(environment),
+        fog_bounds: [
+            lo[0] as f32,
+            lo[1] as f32,
+            (hi[0] - lo[0]) as f32,
+            (hi[1] - lo[1]) as f32,
+        ],
+        fog_light: darkness.recip(),
         exposure: 1. / std::f32::consts::PI,
         sample: Sample::END,
     }
@@ -202,7 +283,7 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
             .push(prop);
     }
     let mut shapes = Shapes::new();
-    let lumps=install.entities("maps/dota/world.vwrld_c").unwrap();
+    let lumps = install.entities("maps/dota/world.vwrld_c").unwrap();
     let mut skipped = 0;
     for (path, group) in placements {
         let Ok(bytes) = install.read(&format!("{path}_c")) else {
@@ -210,29 +291,48 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
             continue;
         };
         let body = |p: &heatel::world::WorldPropPlacement| {
-            let heatel::world::PlacementSource::Entity {lump,entity}=p.source else {return None};
-            let value=lumps[lump].entities[entity].get("body")?;
-            value.as_u64().or_else(||value.as_str()?.parse().ok())
+            let heatel::world::PlacementSource::Entity { lump, entity } = p.source else {
+                return None;
+            };
+            let value = lumps[lump].entities[entity].get("body")?;
+            value.as_u64().or_else(|| value.as_str()?.parse().ok())
         };
         // The authored body may turn on an otherwise empty default group.
         // Resolve selectors through the asset cooker, retaining the most
         // detailed geometry and the original draw order for placement indices.
-        let resource=Resource::parse(&bytes).unwrap();
-        let selected=group.iter().any(|p|body(p).is_some());
-        let selectors=selected.then(||a::cook::model(install,path,Class::World).unwrap());
-        let model=if selected {heatel::Model::read_all_bodygroups(&resource)} else {heatel::Model::read(&resource)};
-        let Ok(model)=model else {skipped+=group.len(); continue;};
+        let resource = Resource::parse(&bytes).unwrap();
+        let selected = group.iter().any(|p| body(p).is_some());
+        let selectors = selected.then(|| a::cook::model(install, path, Class::World).unwrap());
+        let model = if selected {
+            heatel::Model::read_all_bodygroups(&resource)
+        } else {
+            heatel::Model::read(&resource)
+        };
+        let Ok(model) = model else {
+            skipped += group.len();
+            continue;
+        };
         for placement in group {
-            let mask=selectors.as_ref().map(|m|m.body_mask(body(placement)).unwrap_or(m.default_mask));
-            let skin=placement.skin.as_ref().and_then(|name|{
-                model.material_groups.iter().find(|(key,_)|key==name).or_else(||model.material_groups.get(name.parse::<usize>().ok()?))
+            let mask = selectors
+                .as_ref()
+                .map(|m| m.body_mask(body(placement)).unwrap_or(m.default_mask));
+            let skin = placement.skin.as_ref().and_then(|name| {
+                model
+                    .material_groups
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .or_else(|| model.material_groups.get(name.parse::<usize>().ok()?))
             });
             let [x, y, z] = placement.transform;
             let xf = Mat4::from_cols_array_2d(&[x, y, z, [0., 0., 0., 1.]]).transpose();
             for (mi, mesh) in model.meshes.iter().enumerate() {
-                if let (Some(source),Some(mask))=(&selectors,mask)
-                    && let Some(part)=source.meshes.iter().find(|m|m.name==mesh.name)
-                    && part.group_mask !=0 && part.group_mask&mask==0 {continue;}
+                if let (Some(source), Some(mask)) = (&selectors, mask)
+                    && let Some(part) = source.meshes.iter().find(|m| m.name == mesh.name)
+                    && part.group_mask != 0
+                    && part.group_mask & mask == 0
+                {
+                    continue;
+                }
                 for (di, draw) in mesh.primitives.iter().enumerate() {
                     if placement.draw_call.is_some_and(|i| mi != 0 || di != i) {
                         continue;
@@ -250,10 +350,12 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
                     if let Some(color) = replacement.and_then(|r| r.linear_tint) {
                         tint[..3].copy_from_slice(&color);
                     }
-                    let painted=skin.and_then(|(_,paths)|{
-                        let (_,defaults)=model.material_groups.first()?;
-                        paths.get(defaults.iter().position(|p|p==&draw.material)?)
-                    }).unwrap_or(&draw.material);
+                    let painted = skin
+                        .and_then(|(_, paths)| {
+                            let (_, defaults) = model.material_groups.first()?;
+                            paths.get(defaults.iter().position(|p| p == &draw.material)?)
+                        })
+                        .unwrap_or(&draw.material);
                     let material = replacement.map_or(painted, |r| &r.material);
                     append(
                         shapes.entry(material.clone()).or_default(),
@@ -545,15 +647,22 @@ pub fn build() -> Fixture {
         .overlay("maps/dota.vpk")
         .unwrap();
     let world = install.world("maps/dota/world.vwrld_c").unwrap();
+    let lighting = environment(&root);
     let views = (0..CAPTURES.len())
-        .map(|i| camera(i, &world))
+        .map(|i| camera(i, &lighting))
         .collect::<Vec<_>>();
     let map = map_geometry(&install, &world, &views);
     let actors = bodies(&install);
-    assemble(&install,map,actors,views)
+    assemble(&install, &lighting, map, actors, views)
 }
 
-fn assemble(install:&Install, map:Shapes, actors:Vec<Body>, views:Vec<View>)->Fixture {
+fn assemble(
+    install: &Install,
+    lighting: &DotaEnvironment,
+    map: Shapes,
+    actors: Vec<Body>,
+    views: Vec<View>,
+) -> Fixture {
     let mut plan = Plan::new(a::Tier::Bc, 0);
     let mut links = BTreeMap::new();
     for (shapes, class) in std::iter::once((&map, Class::World))
@@ -563,7 +672,19 @@ fn assemble(install:&Install, map:Shapes, actors:Vec<Body>, views:Vec<View>)->Fi
             links.insert(path.clone(), plan.material(path, class).unwrap());
         }
     }
-    let runs = if actors.is_empty() {Vec::new()}else{effects(install, &mut plan)};
+    let runs = if actors.is_empty() {
+        Vec::new()
+    } else {
+        effects(install, &mut plan)
+    };
+    let flow = lighting.zones[0].water_flow_map.as_ref().unwrap();
+    assert!(
+        lighting
+            .zones
+            .iter()
+            .all(|z| z.water_flow_map.as_ref() == Some(flow))
+    );
+    let flow = plan.texture(flow, Class::World, Role::Data).unwrap();
     let cooked = plan.cook(install, [0; 32]).unwrap();
     println!("absent links {:?}", cooked.missing);
     let pack = a::Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
@@ -577,7 +698,7 @@ fn assemble(install:&Install, map:Shapes, actors:Vec<Body>, views:Vec<View>)->Fi
             .unwrap();
     }
     drop(cooked);
-    let mut surfaces = material::Surfaces::new(&pack, &assets);
+    let mut surfaces = material::Surfaces::new(&pack, &assets).with_water_flow(flow);
     let mut collect = |shapes: Shapes| {
         shapes
             .into_iter()
