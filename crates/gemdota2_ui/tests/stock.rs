@@ -1174,3 +1174,185 @@ fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_messag
     let line = hud.ui.resolve(hud.ui.root(), "ChatLine0").unwrap();
     assert!(hud.ui.panel(line).unwrap().text.is_none());
 }
+
+#[test]
+fn framed_ability_tooltip_uses_the_captured_anchor_and_dismisses_on_a_slot_rebind() {
+    use gemdota2_ui::{
+        Target,
+        hud::{Details, Edge, Tooltip, TooltipBody},
+    };
+    let mut hud = Hud::mount(mount(51), 4).unwrap();
+    let slot = hud.ability_buttons().next().unwrap();
+    let ability = AbilitySlot {
+        content: AbilityId::new(1),
+        enabled: true,
+        learned: true,
+        action: Some(ActionId::new(5, 77)),
+        ..Default::default()
+    };
+    let bar = vec![ability.clone(); 4];
+    let loc = &install().locale;
+    let tip = Tooltip {
+        target: Target {
+            panel: slot,
+            action: ability.action,
+        },
+        side: Edge::Right,
+        body: TooltipBody::Ability(Details {
+            name: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call")
+                    .unwrap(),
+            ),
+            description: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
+                    .unwrap(),
+            ),
+            lore: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call_Lore")
+                    .unwrap(),
+            ),
+            level: Some(0),
+            cast_type: Some(loc.token("DOTA_ToolTip_Ability_NoTarget").unwrap()),
+            mana: vec![90, 100, 110, 120],
+            cooldown: vec![18, 16, 14, 12],
+            ..Details::default()
+        }),
+    };
+    let facts = |abilities| HudFacts {
+        abilities,
+        hero: Some(axe()),
+        tooltip: Some(&tip),
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts(&bar)).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+    let ui = &hud.ui;
+    let id = ui.resolve(ui.root(), "DOTATooltipAbilityWindow").unwrap();
+    let panel = |name| ui.panel(ui.resolve(id, name).unwrap()).unwrap();
+    let text = |name| panel(name).text.as_deref().unwrap();
+    // 6997 HUD with Axe's first ability hovered. Text and horizontal
+    // placement are independently observable at the panel boundary.
+    assert_eq!(text("AbilityName"), "BERSERKER'S CALL");
+    assert_eq!(text("AbilityLevel"), "Level 0");
+    assert_eq!(text("AbilityCastType"), "ABILITY: No Target");
+    assert_eq!(text("AbilityManaCost"), "90 / 100 / 110 / 120");
+    assert_eq!(text("AbilityCooldown"), "18 / 16 / 14 / 12");
+    assert_eq!(
+        text("DescriptionText"),
+        "Axe taunts nearby enemy units, forcing them to attack him while he gains bonus armor during the duration."
+    );
+    assert_eq!(panel("Contents").geometry.rect.size[0], U::px(360));
+    assert_eq!(panel("AbilityDetails").geometry.rect.size[0], U::px(356));
+    assert_eq!(panel("LeftArrow").geometry.rect.size, [24, 24].map(U::px));
+    assert_eq!(
+        ui.panel(id).unwrap().geometry.rect.origin[0].raw() / 64,
+        883
+    );
+    assert_eq!(panel("Contents").geometry.rect.origin[0].raw() / 64, 902);
+    assert!(panel("AbilityName").geometry.visible);
+    assert!(!panel("Contents").geometry.hittable);
+    let mut rebound = bar.clone();
+    rebound[0].action = Some(ActionId::new(5, 78));
+    hud.bind(UiTime::from_micros(600_000), &facts(&rebound))
+        .unwrap();
+    assert!(!hud.ui.panel(id).unwrap().geometry.visible);
+}
+
+#[test]
+fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
+    use gemdota2_ui::{
+        Image, ImageSource, TextureId,
+        draw::{Op, Source},
+        hud::{Marker, Minimap},
+    };
+    use std::sync::Arc;
+    let mut hud = Hud::mount(mount(55), 4).unwrap();
+    let image = |n, w| Image::loaded(TextureId::new(n).unwrap(), [w, w]).unwrap();
+    let map = Minimap {
+        terrain: image(11, 512),
+        sight: Some(image(12, 64)),
+        markers: vec![Marker {
+            image: image(13, 16),
+            center: [Ratio::fraction(1, 2).unwrap(); 2],
+            action: None,
+        }],
+    };
+    let slots = vec![AbilitySlot::default(); 4];
+    let mut facts = HudFacts {
+        abilities: &slots,
+
+        map: Some(Arc::new(map)),
+        hero: Some(axe()),
+        gold: 1080,
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let ui = &hud.ui;
+    let mut list = ui.draw_list();
+    let progress = ui.resolve(ui.root(), "HealthProgress").unwrap();
+    let filled = ui.resolve(progress, "HealthProgress_Left").unwrap();
+    let empty = ui.resolve(progress, "HealthProgress_Right").unwrap();
+    // Build 6997, full 840/840 health, then a half-full bar by ratio.
+    assert_eq!(
+        ui.panel(filled).unwrap().geometry.rect.size,
+        [412, 26].map(U::px)
+    );
+    assert_eq!(
+        ui.panel(empty).unwrap().geometry.rect.size,
+        [0, 26].map(U::px)
+    );
+    let mut depth = 0;
+    let mut n = 0;
+    for op in list.ops() {
+        match *op {
+            Op::PushClip(_) => depth += 1,
+            Op::PopClip => {
+                assert!(depth > 0);
+                depth -= 1;
+            }
+            Op::Quad(index) => {
+                assert_eq!(index, n);
+                n += 1;
+            }
+            Op::Text(index) => {
+                let run = &list.text()[index as usize];
+                assert_eq!(run.quads.start, n);
+                n = run.quads.end;
+            }
+        }
+    }
+    assert_eq!(depth, 0);
+    assert_eq!(n as usize, list.quads().len());
+    let textures = list
+        .quads()
+        .iter()
+        .filter(|q| q.panel == hud.minimap())
+        .filter_map(|q| match &q.source {
+            Source::Image(ImageSource::Texture(id)) => Some(id.get()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(textures, [11, 12, 13]);
+    let found = list
+        .quads()
+        .iter()
+        .any(|q| q.panel == filled && matches!(q.source, Source::Gradient(_)));
+    assert!(found);
+    facts.hero.as_mut().unwrap().health.current = 420;
+    facts.map = None;
+    hud.bind(UiTime::from_micros(35_000), &facts).unwrap();
+    assert_eq!(
+        hud.ui.panel(filled).unwrap().geometry.rect.size,
+        [206, 26].map(U::px)
+    );
+    assert_eq!(
+        hud.ui.panel(empty).unwrap().geometry.rect.size,
+        [206, 26].map(U::px)
+    );
+    list.refresh(&hud.ui);
+    let baseline = hud.ui.draw_list();
+    assert_eq!(list.quads(), baseline.quads());
+    assert_eq!(list.ops(), baseline.ops());
+    assert_eq!(list.clips(), baseline.clips());
+    assert_eq!(list.text(), baseline.text());
+}

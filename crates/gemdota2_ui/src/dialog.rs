@@ -97,6 +97,7 @@ pub enum UiText {
     Player(PlayerText),
     Number(i32),
     Unsigned(u32),
+    Levels(Arc<[u16]>),
     Percentage(i32),
     Fixed {
         millis: i32,
@@ -577,6 +578,17 @@ impl UiText {
             Self::Player(user) => out.push_str(user.as_str()),
             Self::Signed(0) => (),
             Self::Signed(n) => write!(out, "{n:+}").ok()?,
+            Self::Levels(values) => {
+                for (i, n) in values.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(" / ");
+                    }
+                    write!(out, "{n}").ok()?;
+                    if out.len() > MAX_TEXT_BYTES {
+                        return None;
+                    }
+                }
+            }
             Self::Number(n) => write!(out, "{n}").ok()?,
             Self::Unsigned(n) => write!(out, "{n}").ok()?,
             Self::Percentage(n) => write!(out, "{n}%").ok()?,

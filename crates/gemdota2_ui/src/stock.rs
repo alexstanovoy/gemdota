@@ -156,6 +156,9 @@ impl Ui {
         let i = self.check(id)?;
         if self.rows[i].value != value {
             self.rows[i].value = value;
+            if self.rows[i].kind == "ProgressBar" {
+                self.invalidate(i, false);
+            }
             self.pending.push(id);
         }
         Ok(())
