@@ -120,3 +120,21 @@ fn reverse_paint_order_respects_document_ties_nested_scroll_and_clipping() {
     assert_eq!(ui.hit_test(point(79, 49)), Some(back));
     assert_eq!(ui.paint_order().last(), Some(&back));
 }
+
+#[test]
+fn transformed_child_and_rounded_clip_share_the_inverse_hit_mapping() {
+    let ui=scene(node("Root",vec![node("Circle",vec![node("Face",vec![])])]),
+        "#Root { width:500px; height:300px; }
+         #Circle {width:100px;height:100px;overflow:clip; border-radius:50%; transform:translateX(100px) scale3d(2,2,1);}
+         #Face {width: 150px;height:150px;transform:rotateZ(90deg);transform-origin: 50% 50%;}");
+    let child = ui.resolve(ui.root(), "Face").unwrap();
+    let g = ui.panel(child).unwrap().geometry;
+    assert_eq!(
+        g.clip,
+        Rect::px(50, -50, 200, 200).intersect(ui.viewport().bounds())
+    );
+    assert_eq!(g.transform.map([U::ZERO; 2]), [U::px(350), U::px(-50)]);
+    assert_eq!(ui.hit_test([U::px(100), U::px(50)]), Some(child));
+    assert_eq!(ui.hit_test([U::px(51), U::px(145)]), Some(ui.root()));
+    assert_eq!(ui.hit_test([U::px(300), U::px(50)]), Some(ui.root()));
+}

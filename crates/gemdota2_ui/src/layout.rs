@@ -1,6 +1,6 @@
 use crate::{
-    Align, Error, Flow, LayoutStyle, LayoutUnit as U, Length, Overflow, PanelId, Ratio, Rect, Ui,
-    Viewport, Visibility, Work,
+    Affine, Align, Error, Flow, LayoutStyle, LayoutUnit as U, Length, Overflow, PanelId, Ratio,
+    Rect, Ui, Viewport, Visibility, Work,
 };
 
 type Pair = [U; 2];
@@ -11,6 +11,9 @@ const ZERO: Pair = [U::ZERO; 2];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Geometry {
     pub rect: Rect,
+    pub transform: Affine,
+    pub radius: U,
+    pub clip_parent: Option<PanelId>,
     pub clip: Rect,
     pub content_box: Rect,
     pub opacity: Ratio,
@@ -51,6 +54,8 @@ struct Constraints {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Placement {
+    transform: Affine,
+    clip_parent: Option<PanelId>,
     origin: Pair,
     clip: Rect,
     opacity: Ratio,
@@ -66,6 +71,36 @@ pub(crate) struct Cache {
     inset: Edges,
     size: Pair,
     scroll: Pair,
+}
+
+fn clips(o: Overflow) -> bool {
+    matches!(o, Overflow::Scroll | Overflow::Clip)
+}
+
+impl Geometry {
+    pub fn bounds(self) -> Rect {
+        self.transform.bounds(self.rect)
+    }
+
+    fn contains(self, point: Pair, axes: [bool; 2]) -> bool {
+        let Some(local) = self.transform.unmap(point) else {
+            return false;
+        };
+        let rect = self.rect;
+        if (0..2).any(|a| axes[a] && (local[a] < rect.origin[a] || local[a] >= rect.end(a))) {
+            return false;
+        }
+        if self.radius == U::ZERO || axes != [true; 2] {
+            return true;
+        }
+        let distance = |a: usize| {
+            let lo = rect.origin[a] + self.radius;
+            let hi = rect.end(a) - self.radius;
+            let d = (lo - local[a]).max(local[a] - hi).max(U::ZERO);
+            i64::from(d.raw()).pow(2)
+        };
+        distance(0) + distance(1) <= i64::from(self.radius.raw()).pow(2)
+    }
 }
 
 impl Cache {
@@ -118,7 +153,21 @@ impl Ui {
     pub fn hit_test(&self, point: Pair) -> Option<PanelId> {
         self.order.iter().rev().copied().find(|id| {
             let g = self.rows[id.index()].geometry;
-            g.hittable && g.clip.contains(point) && g.rect.contains(point)
+            if !g.hittable || !g.clip.contains(point) || !g.contains(point, [true; 2]) {
+                return false;
+            }
+            let mut next = g.clip_parent;
+            while let Some(parent) = next {
+                let row = &self.rows[parent.index()];
+                if !row
+                    .geometry
+                    .contains(point, row.style.layout.overflow.map(clips))
+                {
+                    return false;
+                }
+                next = row.geometry.clip_parent;
+            }
+            true
         })
     }
 
@@ -169,6 +218,8 @@ impl Ui {
             0,
             Placement {
                 origin,
+                transform: Affine::default(),
+                clip_parent: None,
                 clip: bounds,
                 opacity: Ratio::ONE,
                 visible: true,
@@ -340,6 +391,14 @@ impl Ui {
             origin: placement.origin,
             size: cache.size,
         };
+        let transform = placement.transform.compose(&row.style, rect);
+        let short = rect.size[0].min(rect.size[1]);
+        let radius = row
+            .style
+            .radius
+            .scaled(row.style.scale[0])
+            .resolve(short)
+            .clamp(U::ZERO, short.scaled(1, 2));
         let inset = cache.inset;
         let room = inset.inside(rect.size);
         let opacity = placement.opacity.product(row.style.opacity);
@@ -349,10 +408,12 @@ impl Ui {
         self.measure_children(i, room, work);
         let content = self.content_size(i, room, [false; 2]);
         let mut clip = placement.clip;
+        let mut clip_parent = placement.clip_parent;
         let mut scroll = ZERO;
         for a in 0..2 {
-            if matches!(l.overflow[a], Overflow::Clip | Overflow::Scroll) {
-                let clipped = clip.intersect(rect);
+            if clips(l.overflow[a]) {
+                clip_parent = Some(self.rows[i].id);
+                let clipped = clip.intersect(transform.bounds(rect));
                 clip.origin[a] = clipped.origin[a];
                 clip.size[a] = clipped.size[a];
             }
@@ -363,6 +424,9 @@ impl Ui {
         }
         let geometry = Geometry {
             rect,
+            transform,
+            radius,
+            clip_parent: placement.clip_parent,
             clip: placement.clip,
             content_box: Rect {
                 origin: std::array::from_fn(|a| rect.origin[a] + inset.before[a]),
@@ -377,6 +441,8 @@ impl Ui {
         self.publish_geometry(i, geometry);
         let origin = std::array::from_fn(|a| rect.origin[a] + inset.before[a] - scroll[a]);
         let next = Placement {
+            transform,
+            clip_parent,
             origin,
             clip,
             opacity,

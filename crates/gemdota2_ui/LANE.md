@@ -18,4 +18,6 @@ Load language tables with `Locale::extend` and share via `set_locale`. Bind scop
 
 `Fonts::add(family, weight, italic, bytes)` registers an installed face. Share the immutable set with `set_fonts`. Label glyphs are visual-order baseline positions relative to `geometry.content_box`. Uncovered characters count as missing. `--test text` checks hhea/hmtx/cmap-derived numbers, wrapping, fallback, bidi and cached glyphs at 4K.
 
+`geometry.rect` is the layout box. Apply `geometry.transform` to points or use `geometry.bounds()` for the projected extent. Retain the clip chain (`clip_parent`) for rounded or transformed ancestor clips. The hit path inverts precisely these maps. `--test layout transformed_child` checks the nested case.
+
 Next are motion and interaction. No performance measurements yet.

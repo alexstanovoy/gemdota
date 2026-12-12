@@ -229,6 +229,11 @@ impl Default for TextStyle {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Style {
+    pub transform: crate::Transform,
+    pub pre_scale: Ratio,
+    pub pre_rotate: i32,
+    pub transform_origin: [Length; 2],
+    pub radius: Length,
     pub layout: LayoutStyle,
     pub text: TextStyle,
     pub scale: [Ratio; 2],
@@ -242,6 +247,11 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
+            transform: crate::Transform::default(),
+            pre_scale: Ratio::ONE,
+            pre_rotate: 0,
+            transform_origin: [Length::Percent(Ratio(32768)); 2],
+            radius: Length::ZERO,
             layout: LayoutStyle {
                 padding: [Length::ZERO; 4],
                 margin: [Length::ZERO; 4],
@@ -271,6 +281,15 @@ impl Style {
         let layout = &mut self.layout;
         let mut parts = v.split_ascii_whitespace();
         match name.as_ref() {
+            "transform" => set(&mut self.transform, crate::Transform::parse(v)),
+            "pre-transform-scale2d" => set(&mut self.pre_scale, Ratio::parse(v)),
+            "pre-transform-rotate2d" => set(&mut self.pre_rotate, crate::transform::angle(v)),
+            "transform-origin" => {
+                for (slot, word) in self.transform_origin.iter_mut().zip(parts) {
+                    set(slot, Length::parse(word));
+                }
+            }
+            "border-radius" => set(&mut self.radius, parts.next().and_then(Length::parse)),
             "width" => set(&mut layout.size[0], Length::parse(v)),
             "height" => set(&mut layout.size[1], Length::parse(v)),
             "min-width" => set(&mut layout.min[0], Length::parse(v)),

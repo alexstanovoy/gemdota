@@ -7,7 +7,9 @@ mod geometry;
 mod layout;
 mod style;
 mod text;
+mod transform;
 pub use text::{FontId, Fonts, Glyph, Label, Line};
+pub use transform::{Affine, Transform};
 
 pub use dialog::{DialogVar, LocKey, Locale, PlayerText, UiText};
 use std::{num::NonZeroU32, sync::Arc};
@@ -373,7 +375,13 @@ impl Ui {
                 let layout_changed = old.layout != style.layout
                     || old.text != style.text
                     || old.scale != style.scale;
-                let arrange = layout_changed || old.opacity != style.opacity;
+                let arrange = layout_changed
+                    || old.opacity != style.opacity
+                    || old.transform != style.transform
+                    || old.pre_scale != style.pre_scale
+                    || old.pre_rotate != style.pre_rotate
+                    || old.transform_origin != style.transform_origin
+                    || old.radius != style.radius;
                 self.rows[i].style = style;
                 self.changed.push(self.rows[i].id);
                 if arrange {
