@@ -2,7 +2,7 @@
 
 | Implemented | Check |
 |---|---|
-| Rust 2024 workspace, monotonic clock ports, shared scene keys, sourced scenario expectations | Targeted Clippy and `regressing_port_never_rewinds_the_clock` passed. |
+| Rust 2024 workspace, sealed monotonic clock ports, shared scene keys, sourced scenario expectations | Targeted Clippy and `regressing_port_never_rewinds_the_clock` passed. |
 | Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Eight `scenarios::playout` tests passed at 10–240 Hz, including a server pause and one resync across 100 same-instant receipts. |
 | Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
@@ -13,12 +13,12 @@
 | SceneReader publishes ordered instance lifetimes and transform changes per cut | Two `scenarios::scene` tests passed. Independent CPU reconstruction, delayed consumers, lost history and fresh baselines. |
 | Engine to mixer using the audio lane | `a_projected_marker` with deterministic-render passed in 0.12 s. Installed attack soundevent with three simultaneous layers and a 50 ms child. Absolute samples at 1× and 8× without frames. No gameplay trigger claimed. |
 | Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
-| Coarse host clocks | `coarse_clock_callbacks` reproduced a dropped reply. The wire now preserves causal order on equal readings and rejects actual clock regression. |
+| Coarse host clocks | `coarse_clock_callbacks` reproduced a dropped reply. The wire now preserves causal order on equal readings and rejects actual clock regression. Lockstep catch-up also passed after a one-second host stall. |
 | Scripted network | `one_stalled_frame` passed in 0.07 s. A one-second stall delayed six ticks, each handler ran once. The reader reproduced every public pose from the independent pre-Seat records. Receipt reached tick 7 while presentation held at tick 2. |
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Ten source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Both render HTML probes have one animation frame callback. Rustc rejected both forbidden product features through the shared guard. |
+| Negative checks | Eleven source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Both render HTML probes have one animation frame callback. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Scores and victory | `live_scoreboard_binds` passed in 0.43 s. Both players and heroes, only local gold, no work on rebinding, cleared rows on close and a server-confirmed Radiant victory. |
 | Glyph bindings | `installed_glyphs_share` passed. Exact stock cap bytes, physical bounds, UVs, tint and one upload for two occurrences. Page exhaustion, font-set mismatch and device loss covered. Full HUD composition remains open. |

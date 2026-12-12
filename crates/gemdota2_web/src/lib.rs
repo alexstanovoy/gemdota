@@ -2,35 +2,27 @@
 //! in microseconds relative to performance.timeOrigin. No polling timer.
 include!("../../../tools/product_guard.rs");
 
-use gemdota2_engine::api::{ClockPort, Input};
+use gemdota2_engine::api::{HostTime, Input};
 use gemdota2_feed::Wire;
 use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
 
-#[derive(Default)]
-struct Browser(Duration);
-impl ClockPort for Browser {
-    fn read(&self) -> Duration {
-        self.0
-    }
-}
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
-pub struct WebClient(Wire<Browser>);
+pub struct WebClient(Wire<HostTime>);
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WebClient {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(name: String, micros: u64) -> Result<WebClient, String> {
-        let mut wire = Wire::new(Browser(Duration::from_micros(micros)));
+        let mut wire = Wire::new(HostTime::measured(Duration::from_micros(micros)));
         wire.input(Input::Connect(name))
             .map_err(|e| format!("opening: {e:?}"))?;
         Ok(WebClient(wire))
     }
 
     pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<(), String> {
-        self.0.clock_mut().0 = Duration::from_micros(micros);
+        *self.0.clock_mut() = HostTime::measured(Duration::from_micros(micros));
         self.0
             .frame(frame)
             .map_err(|e| format!("server frame: {e:?}"))

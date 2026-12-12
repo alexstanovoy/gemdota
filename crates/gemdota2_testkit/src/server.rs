@@ -289,9 +289,10 @@ impl Client {
                     self.match_start
                 }
                 ServerMsg::Events { tick, .. } => {
-                    self.match_start
+                    let nominal = self.match_start
                         + (u64::from(*tick) * 1_000_000_000)
-                            .div_ceil(u64::from(self.app.rate().unwrap().hz()))
+                            .div_ceil(u64::from(self.app.rate().unwrap().hz()));
+                    nominal.max(self.clock.port_mut().nanos + 1)
                 }
                 _ => self.clock.port_mut().nanos + 1,
             };

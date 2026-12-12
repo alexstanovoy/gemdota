@@ -1,17 +1,7 @@
 //! Headless host and sourced assertions for DotaOSS scenarios.
 
-use gemdota2_engine::api::ClockPort;
-use std::{fmt::Debug, time::Duration};
-
-#[derive(Default)]
-pub struct Manual {
-    pub nanos: u64,
-}
-impl ClockPort for Manual {
-    fn read(&self) -> Duration {
-        Duration::from_nanos(self.nanos)
-    }
-}
+pub use gemdota2_engine::api::Manual;
+use std::fmt::Debug;
 
 pub struct Expected<T> {
     kind: &'static str,

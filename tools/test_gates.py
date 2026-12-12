@@ -19,6 +19,14 @@ class Gates(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(SystemExit, "reason|hidden"):
                 list(gates.exceptions("sample", source))
 
+    def test_only_hosts_can_stamp_measurements(self):
+        source = "let t = HostTime::measured(raw);"
+        for target in ("native", "web"):
+            gates.clock_access(target, "port.rs", source)
+        for target in ("engine", "feed", "audio", "testkit"):
+            with self.assertRaisesRegex(SystemExit, "G1"):
+                gates.clock_access(target, "logic.rs", source)
+
     def test_indirect_target_dependencies_are_checked(self):
         def graph(crate, target):
             if crate == "engine" and target == gates.WASM:

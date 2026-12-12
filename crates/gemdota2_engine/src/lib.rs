@@ -38,7 +38,9 @@ pub mod api {
     };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
-    pub use super::clock::{Clock, ClockError, ClockPort, Duration, Instant};
+    #[cfg(feature = "snapshot")]
+    pub use super::clock::Manual;
+    pub use super::clock::{Clock, ClockError, ClockPort, Duration, HostTime, Instant};
     pub use gemdota2_gpu_types::{
         FrameHeader, Instance, InstanceKey, SceneChange, TemplateId, Transform,
     };

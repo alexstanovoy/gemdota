@@ -138,3 +138,26 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
         Expected::contract("no duplicate cut", true),
     );
 }
+
+#[test]
+fn advancing_a_lockstep_host_during_a_stall_cannot_rewind_the_next_delivery() {
+    let server = Server::demo();
+    let [mut local, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    local.elapse(Duration::from_nanos(1_000_000_000));
+    let resume = local.now();
+    Client::step(&mut local, &mut other);
+    expect(
+        local.now().since(resume).is_ok(),
+        Expected::contract(
+            "after a late acknowledgement the response cannot predate it",
+            true,
+        ),
+    );
+    expect(
+        local.frame().header().tick,
+        Expected::contract(
+            "the capped position can now use the second complete record",
+            2,
+        ),
+    );
+}

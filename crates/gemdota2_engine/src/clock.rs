@@ -1,6 +1,48 @@
-/// The only clock input. Hosts measure from process start or the browser time origin.
-pub trait ClockPort {
+mod sealed {
+    pub trait Port {}
+}
+
+/// The port is sealed. Only hosts import readings into the event loop.
+///
+/// ```compile_fail,E0277
+/// use gemdota2_engine::api::ClockPort;
+/// struct Invented;
+/// impl ClockPort for Invented {
+///     fn read(&self) -> core::time::Duration { core::time::Duration::ZERO }
+/// }
+/// ```
+pub trait ClockPort: sealed::Port {
     fn read(&self) -> core::time::Duration;
+}
+
+/// A host reading, checked for regression by the clock before dispatch.
+/// G1 restricts measurement import to the native and browser hosts.
+pub struct HostTime(core::time::Duration);
+impl HostTime {
+    pub fn measured(value: core::time::Duration) -> Self {
+        Self(value)
+    }
+}
+
+impl sealed::Port for HostTime {}
+impl ClockPort for HostTime {
+    fn read(&self) -> core::time::Duration {
+        self.0
+    }
+}
+
+#[cfg(feature = "snapshot")]
+#[derive(Default)]
+pub struct Manual {
+    pub nanos: u64,
+}
+#[cfg(feature = "snapshot")]
+impl sealed::Port for Manual {}
+#[cfg(feature = "snapshot")]
+impl ClockPort for Manual {
+    fn read(&self) -> core::time::Duration {
+        core::time::Duration::from_nanos(self.nanos)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

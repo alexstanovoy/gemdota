@@ -11,7 +11,6 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
 WASM = "wasm32-unknown-unknown"
-PORTS = {"native", "web", "testkit"}
 PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes", "web-probe", "fixture", "match-data"}
 # Only standalone measurement workers read a JS clock. Count each call.
 PROBE_CLOCKS = {
@@ -59,6 +58,15 @@ def check_non_rust(path, text):
                 raise SystemExit(f"{path}: G1 probe clock count changed")
             text = re.sub(clock, "", text)
         forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
+
+
+def clock_access(name, path, text):
+    if name in {"native", "web"} or path in {
+        "crates/gemdota2_engine/src/clock.rs",
+        "crates/gemdota2_engine/src/lib.rs",
+    }:
+        return
+    forbid(path, text, "G1 host time import", r"\bHostTime\b|::measured\b")
 
 
 def runtime_keys(path, text):
@@ -110,8 +118,7 @@ def sources():
             if name == "e2e":
                 forbid(path, text, "ambient test input", r"\b(?:Instant|SystemTime)::now|\b(?:rand|getrandom)\s*::")
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
-            if name not in PORTS:
-                forbid(path, text, "clock port", r'\bimpl\b[^{};]*\bClockPort\s+for\b')
+            clock_access(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):
