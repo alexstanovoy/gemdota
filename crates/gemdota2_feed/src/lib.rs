@@ -195,10 +195,14 @@ impl SessionPort for Session {
             .and_then(Seat::session_mut)
             .ok_or(Fault::NotSeated)?;
         let context = session.order_context().ok_or(Fault::IncompleteTick)?;
-        if let Verdict::Illegal(reason) = context.check(None, order.order(), order.queued()) {
+        if let Verdict::Illegal(reason) = context.check(order.unit(), order.order(), order.queued())
+        {
             return Err(Fault::Illegal(reason));
         }
-        let mut request = IssuedOrder::hero(order.order());
+        let mut request = match order.unit() {
+            Some(unit) => IssuedOrder::courier(unit, order.order()),
+            None => IssuedOrder::hero(order.order()),
+        };
         if order.queued() {
             request = request.queued();
         }

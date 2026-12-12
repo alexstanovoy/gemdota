@@ -97,6 +97,7 @@ pub enum InputError {
     StaleFrame,
     ChangedBinding,
     NoHero,
+    NoCourier,
     Hidden,
     InvalidSlot,
     InvalidTarget,
@@ -107,12 +108,16 @@ pub enum InputError {
 /// Session admission is still required before this becomes a wire message.
 #[derive(Debug)]
 pub struct RoutedOrder {
+    pub(crate) unit: Option<EntityId>,
     pub(crate) seen: u32,
     pub(crate) queued: bool,
     pub(crate) order: Order,
 }
 
 impl RoutedOrder {
+    pub fn unit(&self) -> Option<EntityId> {
+        self.unit
+    }
     pub fn seen(&self) -> u32 {
         self.seen
     }

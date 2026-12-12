@@ -22,6 +22,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Shared pointer routing checks the displayed frame, physical viewport and primary pointer capture. Inactive stock chat blocked the center ray. Gating hit testing for the inactive subtree fixed it without changing text or styling. Both live pointer and focus-change checks passed.
 
+- The live courier delivery order carried the owner’s courier ID and displayed role slot. The server acknowledged it. Removing a role without changing the ability ID rejected both an old press and a new request. Both cases passed.
+
 ## Earlier verification
 
 | Scope | Result |

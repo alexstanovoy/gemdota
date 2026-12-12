@@ -1,5 +1,7 @@
 //! A live history for one point of view. The session admits records and the
 //! engine keeps their presentation horizon, including the older discrete state.
+mod courier;
+pub use courier::CourierCommand;
 mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
@@ -494,6 +496,7 @@ impl World {
             }
         }
         Ok(RoutedOrder {
+            unit: None,
             seen: stamp.tick,
             queued: false,
             order: action.order(),

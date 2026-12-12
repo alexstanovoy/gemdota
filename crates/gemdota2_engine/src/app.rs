@@ -41,6 +41,7 @@ pub enum Input {
     Select(Presented, EntityId),
     Play(Presented, Action),
     QueueOrder(Presented, Action),
+    Courier(Presented, crate::api::CourierCommand),
     EndTurn,
     Leave,
 }
@@ -435,6 +436,18 @@ impl<S: SessionPort> ClientApp<S> {
                     .route(stamp, slot, action)?;
                 routed.queued = matches!(input, Input::QueueOrder(..))
                     && bota_core::order_queues(routed.order());
+                self.session
+                    .issue(routed)
+                    .map_err(AppError::Session)?
+                    .message()
+            }
+            Input::Courier(stamp, command) if playing => {
+                let seat = self.lobby().slot.ok_or(InputError::WrongPhase)?;
+                let routed = self
+                    .world
+                    .as_ref()
+                    .ok_or(InputError::WrongPhase)?
+                    .route_courier(stamp, seat, command)?;
                 self.session
                     .issue(routed)
                     .map_err(AppError::Session)?
