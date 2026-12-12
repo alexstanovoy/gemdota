@@ -25,6 +25,7 @@ pub struct Deadline {
 #[derive(Clone, Copy)]
 struct Entry {
     time: Span,
+    suppress_constant: Option<bool>,
     clip: ClipId,
     marker: usize,
     edge: Edge,
@@ -98,6 +99,11 @@ impl Schedule {
                         if (0..=i128::from(span)).contains(&time) {
                             self.entries.push(Entry {
                                 time: Span(time as u32),
+                                suppress_constant: if edge == Edge::Start {
+                                    event.suppress_constant
+                                } else {
+                                    None
+                                },
                                 clip: id,
                                 marker,
                                 edge,
@@ -154,6 +160,28 @@ impl Schedule {
 }
 
 impl Track {
+    pub(super) fn suppresses_constant(&self, at: GameTime) -> bool {
+        let Some(segment) = self.current() else {
+            return false;
+        };
+        let Some(age) = segment.timing.age_at(at) else {
+            return false;
+        };
+        let mut time = age.micros();
+        if segment.looping && segment.duration.0 > 0 {
+            time %= u64::from(segment.duration.0)
+        }
+        let end = self
+            .schedule
+            .entries
+            .partition_point(|e| u64::from(e.time.0) <= time);
+        self.schedule.entries[..end]
+            .iter()
+            .rev()
+            .find_map(|e| e.suppress_constant)
+            .unwrap_or(false)
+    }
+
     fn next_marker(&self) -> Option<Deadline> {
         let current = self.current()?;
         let schedule = &self.schedule;
@@ -208,5 +236,60 @@ impl<'a> Animator<'a> {
         track.schedule.next += 1;
         track.schedule.wrap(current);
         self.graph.clip(deadline.clip)?.markers.get(deadline.marker)
+    }
+}
+
+/// Optional deadline for an activity that draws again at a cycle boundary.
+/// The host enables this for continuing free variation, never inferred gameplay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Variation {
+    pub at: GameTime,
+    pub handle: Handle,
+    ordinal: u32,
+}
+
+impl Animator<'_> {
+    pub fn next_variation(&self, slot: crate::Slot) -> Option<Variation> {
+        if self.suspended.is_some() {
+            return None;
+        }
+        let segment = self.current(slot)?;
+        segment.activity?;
+        let length = u64::from(segment.duration.0);
+        let pass = segment.timing.age.micros().checked_div(length)? + 1;
+        let at = segment.timing.reaches(Age::from_micros(pass * length)?)?;
+        let ordinal = segment.key.ordinal.checked_add(u32::try_from(pass).ok()?)?;
+        (at >= self.latest).then_some(Variation {
+            at,
+            handle: segment.handle,
+            ordinal,
+        })
+    }
+
+    pub fn vary(
+        &mut self,
+        due: Variation,
+        active: &[crate::ModifierId],
+    ) -> Result<Handle, super::AnimError> {
+        let slot = due.handle.slot();
+        if self.next_variation(slot) != Some(due) {
+            return Err(super::AnimError::StaleHandle);
+        }
+        let current = self.current(slot).ok_or(super::AnimError::StaleHandle)?;
+        let activity = current.activity.ok_or(super::AnimError::NoSequence)?;
+        let intent = super::AnimIntent {
+            selection: super::Selection::Activity(activity, active),
+            phase: current.phase,
+            key: crate::DrawKey {
+                ordinal: due.ordinal,
+                ..current.key
+            },
+            timing: crate::Timing {
+                at: due.at,
+                age: Age::ZERO,
+                rate: current.timing.rate,
+            },
+        };
+        self.start(slot, intent)
     }
 }

@@ -6,7 +6,7 @@ use crate::{
 };
 
 mod marker;
-pub use marker::{Deadline, Edge};
+pub use marker::{Deadline, Edge, Variation};
 
 pub const OVERLAYS: usize = 9;
 const TRACKS: usize = OVERLAYS + 1;
@@ -79,6 +79,7 @@ pub enum Phase {
     Recovery,
     Gesture,
     Ambient,
+    Constant,
     Death,
 }
 
@@ -156,6 +157,7 @@ impl Fade {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub handle: Handle,
+    pub activity: Option<ActivityId>,
     pub key: DrawKey,
     pub phase: Phase,
     pub sequence: SequenceId,
@@ -377,12 +379,14 @@ impl<'a> Animator<'a> {
     pub fn start(&mut self, slot: Slot, intent: AnimIntent<'_>) -> Result<Handle, AnimError> {
         self.check_time(intent.timing.at)?;
         let at = self.suspended.unwrap_or(intent.timing.at);
-        let id = match intent.selection {
-            Selection::Activity(activity, active) => self
-                .graph
-                .select(activity, active, intent.key)
-                .ok_or(AnimError::NoSequence)?,
-            Selection::Named(id) => id,
+        let (id, activity) = match intent.selection {
+            Selection::Activity(activity, active) => (
+                self.graph
+                    .select(activity, active, intent.key)
+                    .ok_or(AnimError::NoSequence)?,
+                Some(activity),
+            ),
+            Selection::Named(id) => (id, None),
         };
         let seq = self.graph.sequence(id).ok_or(AnimError::NoSequence)?;
         let duration = self
@@ -420,6 +424,7 @@ impl<'a> Animator<'a> {
         track.fade_out(at, fade);
         let segment = Segment {
             handle,
+            activity,
             key: intent.key,
             phase: intent.phase,
             sequence: id,
@@ -511,14 +516,28 @@ impl<'a> AnimState<'a> {
     pub fn drivers(self) -> &'a PoseInputs {
         self.animator.drivers()
     }
+    fn sample(self, segment: &Segment) -> Option<LayerSample> {
+        let mut layer = segment.sample(self.at)?;
+        if segment.phase == Phase::Constant
+            && self
+                .animator
+                .tracks
+                .iter()
+                .any(|track| track.suppresses_constant(self.at))
+        {
+            layer.weight = Weight::ZERO;
+        }
+        Some(layer)
+    }
+
     pub fn current(self, slot: Slot) -> Option<LayerSample> {
-        self.animator.current(slot)?.sample(self.at)
+        self.sample(self.animator.current(slot)?)
     }
     pub fn layers(self, slot: Slot) -> impl Iterator<Item = LayerSample> + 'a {
         self.animator
             .segments(slot)
             .iter()
-            .filter_map(move |s| s.sample(self.at))
+            .filter_map(move |s| self.sample(s))
             .filter(|s| s.weight > Weight::ZERO)
     }
 }

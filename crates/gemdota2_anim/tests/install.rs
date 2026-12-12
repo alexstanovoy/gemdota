@@ -944,3 +944,95 @@ fn tower_constant_overlay_keeps_its_full_pose_and_creep_variants_remain_selectab
     );
     assert_eq!(creep.sequence_count(), 154);
 }
+
+#[test]
+fn authored_suppression_clears_at_the_explicit_false_marker_even_on_direct_seek() {
+    let graph = load(&Install::open(), "invoker");
+    let mut animator = Animator::new(&graph);
+    let slot = Slot::overlay(0).unwrap();
+    let orbs = graph.activity("ACT_DOTA_CONSTANT_LAYER").unwrap();
+    let layer = animator
+        .start(
+            slot,
+            AnimIntent {
+                phase: Phase::Constant,
+                ..intent(orbs, -400_000, 1)
+            },
+        )
+        .unwrap();
+    let taunt = graph.activity("ACT_DOTA_TAUNT").unwrap();
+    let juggling = graph.modifier("juggle_gesture").unwrap();
+    animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                selection: Selection::Activity(taunt, &[juggling]),
+                phase: Phase::Gesture,
+                ..intent(taunt, 0, 2)
+            },
+        )
+        .unwrap();
+    // A true marker on frame zero, then false on frame 190 of 202 at 30 fps.
+    assert_eq!(
+        animator
+            .state(GameTime(0))
+            .unwrap()
+            .current(slot)
+            .unwrap()
+            .weight,
+        Weight::ZERO
+    );
+    assert_eq!(
+        animator
+            .state(GameTime(6_333_332))
+            .unwrap()
+            .layers(slot)
+            .count(),
+        0
+    );
+    let resumed = animator
+        .state(GameTime(6_333_333))
+        .unwrap()
+        .current(slot)
+        .unwrap();
+    assert_eq!(resumed.handle, layer);
+    assert_eq!(resumed.weight, Weight::ONE);
+}
+
+#[test]
+fn weighted_idle_deadline_can_select_a_nonlooping_variant_then_return_to_a_loop() {
+    let graph = load(&Install::open(), "gyrocopter");
+    let mut animator = Animator::new(&graph);
+    let idle = graph.activity("ACT_DOTA_IDLE").unwrap();
+    assert_eq!(
+        graph
+            .candidates(idle, &[])
+            .unwrap()
+            .map(|v| (v.sequence.index(), v.weight))
+            .collect::<Vec<_>>(),
+        [(24, 10), (27, 1)]
+    );
+    // v1 tickets for ordinals 5, 6 and 7 in eleven buckets are 8, 10 and 1.
+    animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                key: DrawKey { ordinal: 5, ..KEY },
+                ..intent(idle, 0, 0)
+            },
+        )
+        .unwrap();
+    let first = animator.next_variation(Slot::Base).unwrap();
+    assert_eq!(first.at, GameTime(3_066_667));
+    dispatch_before(&mut animator, first.at.0);
+    animator.vary(first, &[]).unwrap();
+    let alt = animator.current(Slot::Base).unwrap();
+    assert_eq!(alt.sequence.index(), 27);
+    assert!(!alt.looping);
+    let second = animator.next_variation(Slot::Base).unwrap();
+    assert_eq!(second.at, GameTime(9_200_000));
+    dispatch_before(&mut animator, second.at.0);
+    animator.vary(second, &[]).unwrap();
+    assert_eq!(animator.current(Slot::Base).unwrap().sequence.index(), 24);
+    assert_eq!(animator.vary(first, &[]), Err(AnimError::StaleHandle));
+}

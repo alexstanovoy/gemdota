@@ -62,6 +62,7 @@ pub struct Marker {
     pub at: Span,
     pub end: Option<Span>,
     pub event: anim::AnimEvent,
+    pub suppress_constant: Option<bool>,
 }
 
 pub struct Clip {

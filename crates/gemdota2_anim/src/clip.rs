@@ -247,7 +247,20 @@ impl Clip {
             .events
             .drain(..)
             .map(|event| {
+                let suppress_constant = match &event.data {
+                    heatel::anim::EventData::Other(Some(data))
+                        if event.name == "AE_DOTA_SUPPRESS_CONSTANT_LAYER" =>
+                    {
+                        Some(
+                            data.get("suppress")
+                                .and_then(heatel::kv3::Value::as_bool)
+                                .ok_or("missing constant-layer suppression flag")?,
+                        )
+                    }
+                    _ => None,
+                };
                 Ok(crate::Marker {
+                    suppress_constant,
                     at: frame_time(event.frame)?,
                     end: event.end_frame.map(frame_time).transpose()?,
                     event,
