@@ -409,3 +409,59 @@ impl<'a> CastBindings<'a> {
         })
     }
 }
+
+/// Some summon abilities are declared in the summoner's script. Index declaration
+/// owners once at cook time. Never pick an owner by file or roster iteration order.
+pub struct AbilitySources<'a> {
+    global: &'a Kv,
+    owners: std::collections::BTreeMap<String, Option<&'a Kv>>,
+}
+
+impl<'a> AbilitySources<'a> {
+    pub fn new(global: &'a Kv, units: impl IntoIterator<Item = &'a Kv>) -> Self {
+        let mut owners = std::collections::BTreeMap::new();
+        for unit in units {
+            for (name, _) in unit.children_of("AbilityDefinitions") {
+                owners
+                    .entry(name.to_ascii_lowercase())
+                    .and_modify(|owner| *owner = None)
+                    .or_insert(Some(unit));
+            }
+        }
+        Self { global, owners }
+    }
+}
+
+impl CastBindings<'_> {
+    /// Bind the actor's actual slot to the actor's own graph. The declaring
+    /// script supplies only KV fields. No other unit's rig can supply a clip.
+    pub fn bind_slot<'a>(
+        &mut self,
+        id: AbilityKey,
+        sources: &AbilitySources<'_>,
+        actor: &'a Kv,
+        slot: u16,
+    ) -> Result<&'a str, String> {
+        let name = actor
+            .get(&format!("Ability{slot}"))
+            .and_then(Kv::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("missing actor ability slot {slot}"))?;
+        let local = actor
+            .children_of("AbilityDefinitions")
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case(name));
+        let owner = if local {
+            actor
+        } else {
+            match sources.owners.get(&name.to_ascii_lowercase()) {
+                Some(Some(row)) => *row,
+                Some(None) => return Err(format!("ambiguous ability declaration for {name}")),
+                None => actor,
+            }
+        };
+        self.bind(id, sources.global, owner, name)?;
+        Ok(name)
+    }
+}

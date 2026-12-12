@@ -598,3 +598,82 @@ fn explicit_base_reference_precedes_class_and_uses_case_insensitive_definition_k
         .unwrap();
     assert_eq!(cleared.cast, Some("ACT_INVALID"));
 }
+
+#[test]
+fn summon_slots_resolve_the_declaring_scripts_cast_on_the_visible_units_own_rig() {
+    let files = install()
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+        .map(|e| install().script(&e.path()))
+        .collect::<Vec<_>>();
+    let owners = files
+        .iter()
+        .filter_map(|doc| doc.get("DOTAHeroes"))
+        .flat_map(Kv::children)
+        .map(|(_, u)| u)
+        .filter(|u| u.get("Enabled").and_then(Kv::as_str) == Some("1"));
+    let sources = AbilitySources::new(global(), owners);
+    let file = install().script("scripts/npc/npc_units.txt");
+    let units = file.get("DOTAUnits").unwrap();
+    for (key, model, activity) in [
+        (
+            "lone_druid_spirit_bear_fetch",
+            "models/heroes/lone_druid/spirit_bear.vmdl",
+            "ACT_DOTA_CAST_ABILITY_4",
+        ),
+        (
+            "dark_troll_warlord_raise_dead",
+            "models/creeps/neutral_creeps/n_creep_troll_dark_b/n_creep_troll_dark_b.vmdl",
+            "ACT_DOTA_CAST_ABILITY_2",
+        ),
+    ] {
+        let (unit, slot) = units
+            .children()
+            .iter()
+            .find_map(|(_, u)| {
+                if u.get("Model")?.as_str()? != model {
+                    return None;
+                }
+                let slot = u.children().iter().find_map(|(field, v)| {
+                    if v.as_str() != Some(key) {
+                        return None;
+                    }
+                    field.strip_prefix("Ability")?.parse::<u16>().ok()
+                })?;
+                Some((u, slot))
+            })
+            .unwrap();
+        let graph = graph(unit);
+        let mut bindings = CastBindings::new(&graph, GestureSlots::new(0, 1, 2).unwrap());
+        let id = AbilityKey(8);
+        assert_eq!(bindings.bind_slot(id, &sources, unit, slot).unwrap(), key);
+        let expected = graph.activity(activity).unwrap();
+        assert_eq!(
+            bindings.get(id).unwrap().cast,
+            ActivityLink::Model(expected)
+        );
+        let mut actor = Animator::new(&graph);
+        let chosen = bindings.start(&mut actor, cast_fact(8)).unwrap();
+        assert_eq!(
+            actor.current(chosen.handle.slot()).unwrap().activity,
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn ambiguous_foreign_declarations_cannot_bind_by_picking_the_first_hero() {
+    let script = heatel::keyvalues::parse_kv;
+    let a = script(r#""AbilityDefinitions" { "same" {"AbilityCastAnimation" "first"} }"#).unwrap();
+    let b = script(r#""AbilityDefinitions" { "same" {"AbilityCastAnimation" "second"} }"#).unwrap();
+    let unit = script(r#""Ability1" "same""#).unwrap();
+    let owners = AbilitySources::new(global(), [&a, &b]);
+    let rig = graph(hero(&install().hero("axe"), "axe"));
+    let mut book = CastBindings::new(&rig, GestureSlots::new(0, 1, 2).unwrap());
+    assert_eq!(
+        book.bind_slot(AbilityKey(1), &owners, &unit, 1),
+        Err("ambiguous ability declaration for same".to_owned())
+    );
+    assert!(book.get(AbilityKey(1)).is_none());
+}
