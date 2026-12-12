@@ -17,6 +17,7 @@ pub struct UnitTemplate {
     pub name: String,
     pub hero: Option<HeroId>,
     pub model: Option<String>,
+    pub base_class: Option<String>,
     pub scale: Scale,
     pub placement: Option<Placement>,
 }
@@ -83,6 +84,7 @@ impl Catalog {
                 id: template_id(name),
                 name: name.to_owned(),
                 hero,
+                base_class: entry.nonempty("BaseClass").map(str::to_owned),
                 model,
                 scale,
                 placement: None,
@@ -134,6 +136,7 @@ impl Catalog {
                     id: template_id(&name),
                     name,
                     hero: None,
+                    base_class: Some(placement.class.clone()),
                     model: Some(model.to_owned()),
                     scale: Scale { q16: 1 << 16 },
                     placement: Some(placement),

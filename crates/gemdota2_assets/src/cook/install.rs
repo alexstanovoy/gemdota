@@ -14,6 +14,7 @@ pub struct Install {
     source: DirSource,
     index: Vpk,
     overlays: Vec<Vpk>,
+    shared: Option<(DirSource, Vpk)>,
 }
 
 impl Install {
@@ -31,6 +32,7 @@ impl Install {
             source,
             index,
             overlays: Vec::new(),
+            shared: None,
         })
     }
 
@@ -45,6 +47,20 @@ impl Install {
         package.verify_directory_md5()?;
         self.overlays.push(package);
         Ok(self)
+    }
+
+    /// All lookups prefer the game archive over shared engine assets. Include
+    /// both directories in the installation fingerprint when using this mount.
+    pub fn with_core(mut self, root: impl AsRef<Path>) -> Result<Self> {
+        let source = DirSource::new(root.as_ref());
+        let shared = Vpk::open(&source, "pak01_dir.vpk")?;
+        shared.verify_directory_md5()?;
+        self.shared = Some((source, shared));
+        Ok(self)
+    }
+
+    pub fn shared(&self) -> Option<&Vpk> {
+        self.shared.as_ref().map(|(_, vpk)| vpk)
     }
 
     pub(super) fn packages(&self) -> impl Iterator<Item = &Vpk> {
@@ -78,7 +94,11 @@ impl Install {
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        validate_path(path).is_ok() && self.packages().any(|vpk| vpk.get(path).is_some())
+        validate_path(path).is_ok()
+            && self
+                .packages()
+                .chain(self.shared())
+                .any(|vpk| vpk.get(path).is_some())
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -87,6 +107,9 @@ impl Install {
             if let Some(entry) = vpk.get(path) {
                 return Ok(vpk.read(&self.source, entry)?);
             }
+        }
+        if let Some((source, vpk)) = &self.shared {
+            return Ok(vpk.read_file(source, path)?);
         }
         Err(heatel::Error::NotFound(path.to_owned()).into())
     }

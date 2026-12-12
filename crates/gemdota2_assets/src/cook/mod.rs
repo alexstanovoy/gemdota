@@ -18,5 +18,7 @@ pub use catalog::{Catalog, UnitTemplate};
 pub use cosmetics::Cosmetics;
 pub use install::{Install, install_digest};
 pub use models::model;
-pub use plan::{Cooked, Plan};
+pub use plan::{Audit, Cooked, Plan};
 pub use textures::texture;
+mod coverage;
+pub use coverage::Coverage;

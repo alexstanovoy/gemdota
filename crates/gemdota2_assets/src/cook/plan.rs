@@ -112,6 +112,11 @@ impl Plan {
     }
 
     pub fn texture(&mut self, path: &str, class: Class, role: Role) -> Result<Link<Texture>> {
+        if path.ends_with(".png") {
+            return self.exact(path, &[class as u8, role as u8], |key| {
+                Task::Texture(key, class, role)
+            });
+        }
         self.schedule(path, &[class as u8, role as u8], |key| {
             Task::Texture(key, class, role)
         })
@@ -158,6 +163,7 @@ impl Plan {
             .map(|p| p.dir_path().to_owned())
             .collect::<Vec<_>>();
         archives.write(&mut bytes);
+        install.shared().is_some().write(&mut bytes);
         for id in self.pending.keys().chain(self.ready.keys()) {
             id.write(&mut bytes);
         }
@@ -190,7 +196,41 @@ impl Plan {
         })
     }
 
-    fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
+    /// Run the real importers and typed validation without retaining a full
+    /// installation in memory. Include failures from transitive dependencies.
+    pub fn audit(mut self, install: &Install) -> Audit {
+        let mut results = BTreeMap::new();
+        for (id, (_, manifest)) in std::mem::take(&mut self.ready) {
+            results.insert(id, (String::new(), manifest.inspect(self.tier)));
+        }
+        while let Some((id, job)) = self.pending.pop_last() {
+            let mut target = Inspect {
+                tier: self.tier,
+                refs: Vec::new(),
+            };
+            let result = self
+                .import(install, &job, &mut target)
+                .map(|()| target.refs);
+            results.insert(id, (job.path, result));
+        }
+        let mut audit = Audit::default();
+        for (id, (path, result)) in results {
+            let problem = match result {
+                Err(e) => Some(e.to_string()),
+                Ok(refs) => refs
+                    .into_iter()
+                    .find_map(|child| match audit.rows.get(&child) {
+                        Some((name, Some(_))) => Some(format!("dependency {name}")),
+                        Some((_, None)) => None,
+                        None => Some("undeclared dependency".to_owned()),
+                    }),
+            };
+            audit.rows.insert(id, (path, problem));
+        }
+        audit
+    }
+
+    fn import(&mut self, install: &Install, job: &Job, writer: &mut impl Sink) -> Result<()> {
         match job.task {
             Task::Map(key) => writer.insert(
                 key,
@@ -252,5 +292,39 @@ impl Plan {
                 writer.insert(key, &material)
             }
         }
+    }
+}
+
+trait Sink {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()>;
+}
+impl Sink for Writer {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()> {
+        Writer::insert(self, key, value)
+    }
+}
+struct Inspect {
+    tier: Tier,
+    refs: Vec<Id>,
+}
+impl Sink for Inspect {
+    fn insert<T: Asset>(&mut self, _: Link<T>, value: &T) -> Result<()> {
+        self.refs = value.inspect(self.tier)?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Audit {
+    rows: BTreeMap<Id, (String, Option<String>)>,
+}
+impl Audit {
+    pub fn issue<T: Asset>(&self, key: Link<T>) -> Result<Option<String>> {
+        Ok(self.rows.get(&key.id()).ok_or(Error::Dependency)?.1.clone())
+    }
+    pub fn rows(&self) -> impl Iterator<Item = (crate::Kind, &str, Option<&str>)> {
+        self.rows
+            .iter()
+            .map(|(id, (path, issue))| (id.kind, path.as_str(), issue.as_deref()))
     }
 }
