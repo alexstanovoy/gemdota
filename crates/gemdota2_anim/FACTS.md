@@ -37,3 +37,5 @@ The raw table above counts local fields. Fifteen of the 474 omissions declare an
 The 130 unresolved model names include 52 passive declarations and nine attack autocasts. A passive proc has no ordinary cast windup. Route an authorized swing independently through the attack binding. For a passive that becomes castable or an attack toggle that changes behavior, retain the effective gameplay mode and the disclosed execution kind. Never infer a swing from a cast or toggle.
 
 One child also inherits its parent's explicit channel. Three inherit DEFAULT gesture placement. Effective channel counts are 1,297 absent, five missing, one tagged and seven plain. Effective gesture slots are 1,167 absent, 137 DEFAULT, five ABSOLUTE and one ATTACK.
+
+Two abilities have a different declaring and acting unit. The unit's explicit ability slot and own model resolve both Spirit Bear Fetch and Dark Troll Raise Dead. Use the disclosed actor's template and action lifetime. No extra simulator field is needed when those are already present.
