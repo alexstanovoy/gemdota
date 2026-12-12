@@ -79,7 +79,14 @@ fn composed_hud_matches_build_6997_top_bar_minimap_and_axe_observation() {
     };
     hud.bind(UiTime::ZERO, &facts).unwrap();
     let ui = &hud.ui;
-    let panel = |name| ui.panel(ui.resolve(ui.root(), name).unwrap()).unwrap();
+    let panel = |name| {
+        let parent = if name == "LevelLabel" {
+            ui.resolve(ui.root(), "xp").unwrap()
+        } else {
+            ui.root()
+        };
+        ui.panel(ui.resolve(parent, name).unwrap()).unwrap()
+    };
     // Pixel geometry read from the 1920x1080 6997 HUD tooltip dump.
     for (id, x, y, w, h) in [
         ("lower_hud", 0, 574, 1920, 506),
@@ -915,4 +922,171 @@ fn pick_clock_updates_one_label_without_remeasuring_the_header() {
     let timer = screen.ui.resolve(screen.ui.root(), "ClockLabel").unwrap();
     assert_eq!(screen.ui.changed(), &[timer]);
     assert_eq!(screen.ui.panel(timer).unwrap().text.as_deref(), Some("10"));
+}
+
+#[test]
+fn scoreboard_projects_ten_scoped_rows_and_revokes_withheld_values() {
+    use gemdota2_ui::PlayerText;
+    use gemdota2_ui::hud::{ScoreRow, Scoreboard};
+    let mut hud = Hud::mount(mount(40), 4).unwrap();
+    let mut roster = Scoreboard::default();
+    roster.radiant[0] = Some(ScoreRow {
+        name: PlayerText::new("Player <b>").unwrap(),
+        hero_name: Some(install().locale.token("npc_dota_hero_axe").unwrap()),
+        level: Some(3),
+        gold: Some(1080),
+        kills: 2,
+        deaths: 1,
+        assists: 5,
+        ultimate_seconds: Some(17),
+        ..Default::default()
+    });
+    let mut facts = HudFacts {
+        scoreboard: Some(&roster),
+        hero: Some(axe()),
+        ..Default::default()
+    };
+    facts.top.radiant_score = 9;
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let ui = &hud.ui;
+    let table = ui.resolve(ui.root(), "scoreboard").unwrap();
+    assert_eq!(
+        ui.panel(table).unwrap().geometry.rect.size,
+        [1522, 810].map(U::px)
+    );
+    assert_eq!(
+        ui.descendants(table)
+            .unwrap()
+            .iter()
+            .filter(|p| p.kind == "DOTAScoreboardPlayer")
+            .count(),
+        10
+    );
+    let row = ui.resolve(table, "RadiantScore0").unwrap();
+    let values = |ui: &gemdota2_ui::Ui| {
+        ui.descendants(row)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.text.clone())
+            .collect::<Vec<_>>()
+    };
+    // hud/dota_hud_scoreboard.vcss uses uppercase on .HeroNameLabel.
+    for expected in ["Player <b>", "AXE", "3", "1080", "2", "1", "5", "17"] {
+        assert!(values(ui).iter().any(|v| v == expected), "{expected}");
+    }
+    assert_eq!(
+        ui.panel(ui.resolve(table, "RadiantScoreLabel").unwrap())
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("9")
+    );
+    let mut redacted = roster.clone();
+    let entry = redacted.radiant[0].as_mut().unwrap();
+    entry.gold = None;
+    entry.ultimate_seconds = None;
+    facts.scoreboard = Some(&redacted);
+    hud.bind(UiTime::from_micros(1), &facts).unwrap();
+    assert!(!values(&hud.ui).iter().any(|v| v == "1080" || v == "17"));
+    facts.scoreboard = None;
+    hud.bind(UiTime::from_micros(2), &facts).unwrap();
+    assert!(!hud.ui.panel(table).unwrap().geometry.visible);
+}
+
+#[test]
+fn stock_command_buttons_death_and_victory_follow_disclosed_actions() {
+    use gemdota2_ui::hud::{Buyback, Courier, CourierAbility, Death, GameEnd, TeamAbility, Winner};
+    let at = UiTime::from_micros;
+    let mut hud = Hud::mount(mount(41), 4).unwrap();
+    let mut facts = HudFacts {
+        hero: Some(axe()),
+        ..Default::default()
+    };
+    let action = |n| Some(ActionId::new(n, 1));
+    facts.controls.glyph = Some(TeamAbility {
+        action: action(1),
+        charges: Some(1),
+        ..Default::default()
+    });
+    facts.controls.scan = Some(TeamAbility {
+        charges: Some(0),
+        recharging: Ratio::fraction(1, 4),
+        ..Default::default()
+    });
+    facts.controls.courier = Some(Courier {
+        items: 3,
+        select: action(2),
+        deliver: action(3),
+        burst: Some(CourierAbility {
+            action: action(4),
+            cooldown_seconds: 0,
+        }),
+        shield: Some(CourierAbility {
+            cooldown_seconds: 7,
+            action: None,
+        }),
+        ..Default::default()
+    });
+    hud.bind(at(0), &facts).unwrap();
+    hud.ui.present(at(500_000)).unwrap();
+    let ui = &hud.ui;
+    let part = |id| ui.panel(ui.resolve(ui.root(), id).unwrap()).unwrap();
+    // 6997 capture: buttons are (6,186) and (6,230) in GlyphScanContainer.
+    assert_eq!(
+        part("RadarButton").geometry.rect,
+        Rect::px(250, 986, 44, 44)
+    );
+    assert_eq!(part("glyph").geometry.rect, Rect::px(250, 1030, 44, 44));
+    assert_eq!(part("GlyphButton").action, action(1));
+    assert_eq!(part("CooldownCover").value, Ratio::fraction(1, 4));
+    assert_eq!(part("ItemsOnCourier").text.as_deref(), Some("3"));
+    assert_eq!(part("DeliverItemsButton").action, action(3));
+    assert_eq!(part("ShieldCooldownLabel").text.as_deref(), Some("7"));
+    assert_eq!(
+        part("SelectCourierButton").geometry.rect.size,
+        [28, 28].map(U::px)
+    );
+    assert_eq!(
+        part("DeliverItemsButton").geometry.rect.size,
+        [48, 48].map(U::px)
+    );
+    facts.controls.death = Some(Death {
+        respawn_seconds: 18,
+        buyback: Some(Buyback {
+            cost: 310,
+            cooldown_seconds: 0,
+            action: action(5),
+        }),
+    });
+    hud.bind(at(1_000_000), &facts).unwrap();
+    let panel = hud
+        .ui
+        .resolve(hud.ui.root(), "death_panel_buyback")
+        .unwrap();
+    let control = |id| hud.ui.panel(hud.ui.resolve(panel, id).unwrap()).unwrap();
+    assert_eq!(control("RespawnLabel").text.as_deref(), Some("18"));
+    assert_eq!(control("BuybackCostLabel").text.as_deref(), Some("310"));
+    assert!(control("BuybackButton").geometry.hittable);
+    assert_eq!(control("BuybackButton").action, action(5));
+    facts.controls.death = None;
+    facts.controls.end = Some(GameEnd {
+        winner: Winner::Dire,
+        continue_action: action(6),
+        signout_delayed: false,
+    });
+    hud.bind(at(2_000_000), &facts).unwrap();
+    hud.ui.present(at(8_000_000)).unwrap();
+    let ui = &hud.ui;
+    assert!(!ui.panel(panel).unwrap().geometry.visible);
+    let title = ui
+        .panel(ui.resolve(ui.root(), "VictoryLabel").unwrap())
+        .unwrap();
+    assert_eq!(title.text.as_ref().unwrap().to_lowercase(), "dire victory");
+    assert!(title.geometry.visible);
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "ContinueButton").unwrap())
+            .unwrap()
+            .action,
+        action(6)
+    );
 }

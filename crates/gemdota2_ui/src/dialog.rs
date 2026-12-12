@@ -76,7 +76,7 @@ impl Locale {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocKey(Arc<str>);
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerText(Arc<str>);
 
 impl PlayerText {
@@ -374,6 +374,33 @@ impl Ui {
         for j in i..self.nodes[i].end {
             if self.nodes[j].binding.uses(&var.field) {
                 self.dirty_text.push(j);
+            }
+        }
+        Ok(())
+    }
+
+    /// Clear withheld data instead of substituting zero for a hidden fact.
+    pub(crate) fn optional(
+        &mut self,
+        scope: PanelId,
+        name: &str,
+        value: Option<UiText>,
+    ) -> Result<(), Error> {
+        let i = self.check(scope)?;
+        if let Some(value) = value {
+            if matches!(value, UiText::Number(_) | UiText::Unsigned(_)) {
+                let var = self.integer_var(scope, name)?;
+                return self.set_var(&var, value);
+            }
+            return self.string(scope, name, value);
+        }
+        let values = &mut self.nodes[i].binding.values;
+        if let Some(index) = values.iter().position(|(f, _)| f.name.as_ref() == name) {
+            let (field, _) = values.swap_remove(index);
+            for j in i..self.nodes[i].end {
+                if self.nodes[j].binding.uses(&field) {
+                    self.dirty_text.push(j);
+                }
             }
         }
         Ok(())
