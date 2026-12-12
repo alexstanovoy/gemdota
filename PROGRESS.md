@@ -6,6 +6,7 @@
 | Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Six `scenarios::playout` tests passed at 10–240 Hz. |
 | Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
+| Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs. |
 
 Next up are the real server scenario and the scene/audio boundaries. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 

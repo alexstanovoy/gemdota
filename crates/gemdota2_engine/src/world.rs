@@ -310,3 +310,108 @@ impl<'a> UnitSample<'a> {
         self.start.interpolate(self.finish, self.fraction)
     }
 }
+
+use crate::input::{Action, InputError, Presented, RoutedOrder};
+use bota_proto::SlotId;
+
+impl WorldFrame<'_> {
+    pub fn presented(&self) -> Presented {
+        Presented {
+            epoch: self.header.epoch,
+            sequence: self.header.sequence,
+            tick: self.header.tick,
+        }
+    }
+
+    pub fn hero(&self, slot: SlotId) -> Option<UnitSample<'_>> {
+        self.unit(self.earlier.player(slot)?.unit?)
+    }
+}
+
+impl World {
+    pub fn latest_tick(&self) -> Option<Tick> {
+        self.records
+            .back()
+            .map(|record| Tick::from_record(record.view.tick))
+    }
+
+    fn displayed(&self, stamp: Presented) -> Result<usize, InputError> {
+        let first = self.records.front().ok_or(InputError::StaleFrame)?;
+        let index = stamp
+            .sequence
+            .checked_sub(first.sequence)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(InputError::StaleFrame)?;
+        if stamp.epoch != self.epoch
+            || self
+                .records
+                .get(index)
+                .is_none_or(|r| r.view.tick != stamp.tick)
+        {
+            return Err(InputError::StaleFrame);
+        }
+        Ok(index)
+    }
+
+    pub fn still_visible(&self, id: EntityId) -> bool {
+        self.visible_since.contains_key(&id)
+    }
+
+    pub fn confirm_target(&self, stamp: Presented, id: EntityId) -> Result<(), InputError> {
+        self.displayed(stamp)?;
+        if self
+            .visible_since
+            .get(&id)
+            .is_none_or(|since| *since > stamp.tick)
+        {
+            return Err(InputError::Hidden);
+        }
+        Ok(())
+    }
+
+    pub fn route(
+        &self,
+        stamp: Presented,
+        slot: SlotId,
+        action: Action,
+    ) -> Result<RoutedOrder, InputError> {
+        let index = self.displayed(stamp)?;
+        let observed = &self.records[index].view;
+        let hero = observed
+            .player(slot)
+            .and_then(|p| p.unit)
+            .ok_or(InputError::NoHero)?;
+        self.confirm_target(stamp, hero)?;
+        if let Some(id) = action.target() {
+            self.confirm_target(stamp, id)?;
+        }
+
+        let ability = match action {
+            Action::Learn(s) | Action::Cast(s, _) => Some(usize::from(s.0)),
+            _ => None,
+        };
+        let binding = |view: &WorldView| {
+            view.unit(hero)
+                .and_then(|unit| unit.abilities.get(ability?))
+                .map(|a| a.id)
+        };
+        let expected = binding(observed);
+        if ability.is_some() && expected.is_none() {
+            return Err(InputError::InvalidSlot);
+        }
+        // Until the wire carries a revision, check every retained binding. Even
+        // A -> B -> A is a new binding. A skipped record cannot certify one.
+        for record in self.records.range(index + 1..) {
+            if record.view.player(slot).and_then(|p| p.unit) != Some(hero)
+                || (ability.is_some()
+                    && (!record.view.skipped_ticks.is_empty() || binding(&record.view) != expected))
+            {
+                return Err(InputError::ChangedBinding);
+            }
+        }
+        Ok(RoutedOrder {
+            seen: stamp.tick,
+            order: action.order(),
+        })
+    }
+}
