@@ -94,6 +94,7 @@ fn layer_attack_and_release_use_sample_endpoints_and_muted_voices_do_not_trigger
             looping: Some([0, 1]),
             pitch: Rate::NORMAL,
             gain,
+            onset: Gain::UNITY,
             fade_in: 0,
             fade_out: 0,
             speech: None,

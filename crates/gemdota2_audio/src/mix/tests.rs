@@ -28,6 +28,7 @@ fn start() -> Start {
         looping: None,
         pitch: Rate::NORMAL,
         gain: Gain::UNITY,
+        onset: Gain::UNITY,
         fade_in: 0,
         fade_out: 0,
         speech: None,

@@ -11,6 +11,7 @@ impl AudioEngine {
         let mut budget = MAX_COMMANDS;
         while self.now < until {
             self.expire()?;
+            self.finish_tracks()?;
             let dirty = std::mem::take(&mut self.dirty);
             let mut i = 0;
             while i < self.active.len() {
@@ -31,6 +32,7 @@ impl AudioEngine {
                 }
                 i += 1;
             }
+            self.finish_tracks()?;
             while let Some(i) = self.pending.iter().position(|p| {
                 p.waiting.is_none_or(|id| media.get(id).is_some())
                     && self
@@ -41,6 +43,7 @@ impl AudioEngine {
                 budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
                 let pending = self.pending.remove(i);
                 self.start(pending, media)?;
+                self.finish_tracks()?;
             }
             let mut next = until;
             for live in &self.active {
@@ -79,7 +82,8 @@ impl AudioEngine {
                     .is_some_and(|s| s <= self.now)
             {
                 if p.fading.is_some() {
-                    self.active.remove(i);
+                    let live = self.active.remove(i);
+                    self.terminal(live, End::Cancelled)?;
                 } else {
                     self.stop(i, End::Finished, 0)?;
                 }
@@ -88,6 +92,48 @@ impl AudioEngine {
             }
         }
         Ok(())
+    }
+
+    // End commands may stop other tracks. Drain iteratively so a graph cannot
+    // recurse through the host stack. Each iteration retires at least one id.
+    fn finish_tracks(&mut self) -> Result<(), Error> {
+        while let Some(id) = self.endings.pop_first() {
+            if let Some(i) = self.active.iter().position(|v| v.id == id) {
+                self.stop(i, End::Limit, 0)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn terminal(&mut self, mut removed: Live, reason: End) -> Result<(), Error> {
+        if !removed.terminal
+            || reason == End::VisibilityLost
+            || !disclosed(&self.view, &removed.job)
+        {
+            return Ok(());
+        }
+        let elapsed = self.elapsed(removed.job.request.at);
+        let out = self.evaluate(&removed.job, &mut removed.state, elapsed, true, true)?;
+        self.stop_requests(&removed.job, &out);
+        self.variables.extend(out.writes);
+        Ok(())
+    }
+    fn stop_requests(&mut self, job: &Job, out: &Evaluation) {
+        if out.stops.is_empty() && out.limits.is_empty() {
+            return;
+        }
+        for live in &self.active {
+            if live
+                .track
+                .as_ref()
+                .is_some_and(|q| out.stops.contains(&q.name))
+                || out
+                    .limits
+                    .iter()
+                    .any(|limit| limit.max == 0 && self.match_limit(limit, live, job))
+            {
+                self.endings.insert(live.id);
+            }
+        }
     }
 
     fn evaluate(
@@ -130,21 +176,23 @@ impl AudioEngine {
             self.stop(i, End::OutOfRange, 0)?;
             return Ok(());
         }
-        if let (Some(voice), Some(p)) = (&out.voice, &mut live.playing)
-            && p.start.gain != voice.gain
-        {
-            self.emit(
-                live.job.request.key,
-                self.logical(live.job.request.at),
-                Action::Change {
-                    id: live.id,
-                    gain: voice.gain,
-                    ramp: 0,
-                },
-            )?;
-            p.start.gain = voice.gain;
+        if let (Some(voice), Some(p)) = (&out.voice, &mut live.playing) {
+            let (gain, ramp) = self.ramp(&live.job, &live.state, voice)?;
+            if p.start.gain != gain {
+                self.emit(
+                    live.job.request.key,
+                    self.logical(live.job.request.at),
+                    Action::Change {
+                        id: live.id,
+                        gain,
+                        ramp,
+                    },
+                )?;
+                p.start.gain = gain;
+            }
         }
         live.deadline = self.wake(&live.job, &out, elapsed);
+        self.stop_requests(&live.job, &out);
         self.effects(&live.job, live.id, out)?;
         let last = self.active.len();
         self.active.push(live);
@@ -233,10 +281,11 @@ impl AudioEngine {
                 });
                 return Ok(());
             };
-            let Some(playing) = self.prepare(&job, id, voice, clip, skipped) else {
+            let Some(mut playing) = self.prepare(&job, id, voice, clip, skipped) else {
                 self.report(&job, Decision::Expired);
                 return Ok(());
             };
+            (playing.start.gain, playing.start.fade_in) = self.ramp(&job, &state, voice)?;
             Some(playing)
         } else {
             None
@@ -259,6 +308,7 @@ impl AudioEngine {
             self.report(&job, Decision::Silent);
         }
         let deadline = self.wake(&job, &out, 0);
+        let terminal = out.queue.is_some() || !out.writes.is_empty() || out.dependent;
         let (kind, duration, track) = (out.kind, out.duration, out.queue.clone());
         self.effects(&job, id, out)?;
         if keep {
@@ -271,9 +321,28 @@ impl AudioEngine {
                 kind,
                 duration,
                 track,
+                terminal,
             });
         }
         Ok(())
+    }
+
+    // The envelope endpoints come from the same program. Several stacks start
+    // above zero. A preview must never commit opvar writes or child starts.
+    fn ramp(&self, job: &Job, state: &State, voice: &Voice) -> Result<(crate::Gain, u32), Error> {
+        let length = u64::from(voice.fade_in);
+        if length == 0 {
+            return Ok((voice.gain, 0));
+        }
+        let remaining = length.saturating_sub(frames(self.elapsed(job.request.at)));
+        if remaining == 0 {
+            return Ok((voice.gain, 0));
+        }
+        let end = (length * UNIT as u64).div_ceil(u64::from(SAMPLE_RATE)) as i64;
+        let target = self
+            .evaluate(job, &mut state.clone(), end, false, false)?
+            .voice;
+        Ok((target.map_or(voice.gain, |v| v.gain), remaining as u32))
     }
 
     fn prepare(
@@ -319,6 +388,7 @@ impl AudioEngine {
             rate: clip.rate(),
             looping,
             pitch: voice.pitch,
+            onset: voice.gain,
             gain: voice.gain,
             fade_in: voice.fade_in,
             fade_out: voice.fade_out,
@@ -496,16 +566,20 @@ impl AudioEngine {
                 .iter()
                 .filter_map(|v| {
                     let p = v.playing.as_ref()?;
-                    let peak = u64::from(p.start.gain.peak()) * u64::from(p.clip.peak_millionths());
-                    let audible = if p.fading.is_some() { 0 } else { peak };
-                    Some((p.start.priority, audible, p.anchor, v.job.request.key, v.id))
+                    let audible = self.audibility(p);
+                    Some((
+                        p.start.priority,
+                        audible,
+                        v.job.due.unwrap_or(p.anchor),
+                        v.job.request.key,
+                        v.id,
+                    ))
                 })
                 .min();
             let Some((priority, peak, _, _, id)) = target else {
                 return Err(Error::WorkLimit);
             };
-            let incoming_peak =
-                u64::from(new.start.gain.peak()) * u64::from(new.clip.peak_millionths());
+            let incoming_peak = self.audibility(new);
             if incoming_peak == 0 || (new.start.priority, incoming_peak) < (priority, peak) {
                 self.report(job, Decision::Refused);
                 return Ok(false);
@@ -528,6 +602,17 @@ impl AudioEngine {
             }
         }
         Ok(true)
+    }
+    fn audibility(&self, voice: &Playing) -> u128 {
+        if voice.fading.is_some() {
+            return 0;
+        }
+        let level = self
+            .catalog
+            .routing
+            .gain_millionths(self.mix, voice.start.group)
+            .max(0) as u128;
+        u128::from(voice.start.gain.peak()) * u128::from(voice.clip.peak_millionths()) * level
     }
     fn match_limit(&self, limit: &Limit, live: &Live, job: &Job) -> bool {
         limit.matches(

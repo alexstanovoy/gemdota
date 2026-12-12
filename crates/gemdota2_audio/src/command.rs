@@ -161,6 +161,8 @@ pub struct Start {
     /// Half-open interval of source frames.
     pub looping: Option<[u32; 2]>,
     pub pitch: Rate,
+    /// Linear ramp from onset to gain in domain frames. Stops fade in output frames.
+    pub onset: Gain,
     pub gain: Gain,
     pub fade_in: u32,
     pub fade_out: u32,

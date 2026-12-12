@@ -154,3 +154,45 @@ fn battle_request_loops_the_authored_range_and_death_changes_track_at_the_comman
     assert!(e.commands().iter().any(|c| c.header.at == Sample(1000)
         && matches!(c.action,Action::Stop{id,reason:End::Limit,..} if id==starts[0].1.id)));
 }
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn stopping_a_silent_director_releases_its_once_only_flag_and_unauthorized_score_is_ignored() {
+    let bank = bank(&Install::open());
+    let mut e = engine(&bank);
+    let media = Media::new(0);
+    let mut hidden = req(1);
+    hidden.audience = Audience::Withheld;
+    e.set_control(
+        hidden,
+        control(&bank, "state_death_music_request"),
+        1_000_000,
+    )
+    .unwrap();
+    e.advance(Sample(1), &media).unwrap();
+    assert_eq!(e.pending_count(), 0);
+    e.cancel(req(33).key, End::Cancelled).unwrap();
+    let mut another = req(34);
+    another.at = Time::Ui(Sample(1));
+    e.submit(Cue {
+        event: bank.event("DOTAMusic.MainLoop").unwrap(),
+        request: another,
+    })
+    .unwrap();
+    let mut death = req(35);
+    death.at = Time::Ui(Sample(1));
+    e.set_control(
+        death,
+        control(&bank, "state_death_music_request"),
+        1_000_000,
+    )
+    .unwrap();
+    e.advance(Sample(2), &media).unwrap();
+    assert!(
+        e.receipts()
+            .iter()
+            .any(|r| matches!(r.decision, Decision::Waiting(_))
+                && r.sample == Sample(1)
+                && bank.name(r.event) == "valve_dota_001.music.killed")
+    );
+}

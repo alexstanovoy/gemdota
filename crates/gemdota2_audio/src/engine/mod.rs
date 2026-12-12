@@ -109,6 +109,7 @@ struct Live {
     kind: i64,
     duration: i64,
     track: Option<Queue>,
+    terminal: bool,
 }
 
 #[derive(Clone)]
@@ -131,6 +132,8 @@ pub struct AudioEngine {
     now: Sample,
     clock: Clock,
     mix: MixId,
+    resume_mix: Option<MixId>,
+    endings: BTreeSet<VoiceId>,
     view: View,
     dirty: bool,
     variables: Variables,
@@ -164,6 +167,8 @@ impl AudioEngine {
             now: at,
             clock: Clock::new(at, game, Rate::NORMAL),
             mix: MixId::default(),
+            resume_mix: None,
+            endings: BTreeSet::new(),
             view: View::default(),
             dirty: false,
             variables: Variables::new(),
@@ -326,6 +331,9 @@ impl AudioEngine {
         if id.0 as usize >= self.catalog.routing().mix_count() {
             return Err(Error::UnknownAsset);
         }
+        if id == self.mix {
+            return Ok(());
+        }
         self.emit(Key::default(), Time::Ui(self.now), Action::Mix(id))?;
         self.mix = id;
         self.dirty = true;
@@ -338,6 +346,16 @@ impl AudioEngine {
                 p.cursor = p.cursor_at(self.now, speed);
                 p.anchor = self.now;
             }
+        }
+        if rate == Rate::PAUSED && self.clock.rate != Rate::PAUSED {
+            if let Some(paused) = self.catalog.routing.mix("Paused_Mix") {
+                self.resume_mix = Some(self.mix);
+                self.set_mix(paused)?;
+            }
+        } else if rate != Rate::PAUSED
+            && let Some(previous) = self.resume_mix.take()
+        {
+            self.set_mix(previous)?;
         }
         self.clock.set_rate(self.now, rate);
         self.emit(Key::default(), Time::Ui(self.now), Action::Rate(rate))
@@ -449,7 +467,7 @@ impl AudioEngine {
         }
         self.pending
             .retain(|p| p.job.parent != Some(id) || p.job.independent);
-        Ok(())
+        self.terminal(removed, reason)
     }
     fn logical(&self, domain: Time) -> Time {
         match domain {

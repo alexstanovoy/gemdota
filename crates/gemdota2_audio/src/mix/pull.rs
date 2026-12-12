@@ -123,7 +123,7 @@ impl Mixer {
                 let gain = if start.fade_in == 0 {
                     start.gain
                 } else {
-                    Gain::SILENT
+                    start.onset
                 };
                 self.active.push(Voice {
                     start,
@@ -133,7 +133,7 @@ impl Mixer {
                     step: start.step(speed),
                     from: gain,
                     to: start.gain,
-                    ramp: start.fade_in,
+                    ramp: u64::from(start.fade_in) * UNIT as u64,
                     elapsed: 0,
                     stopping: false,
                 });
@@ -186,7 +186,7 @@ impl Mixer {
             let mut activity = [0.; 32];
             // Retain preserves insertion order, including when a voice ends mid-block.
             self.active
-                .retain_mut(|voice| voice.mix(&mut buses, &mut activity));
+                .retain_mut(|voice| voice.mix(&mut buses, &mut activity, self.rate));
             let result = self
                 .levels
                 .output(&self.routing, self.mix, &activity, &mut buses);
@@ -210,8 +210,8 @@ struct Voice {
     step: u128,
     from: Gain,
     to: Gain,
-    ramp: u32,
-    elapsed: u32,
+    ramp: u64,
+    elapsed: u64,
     stopping: bool,
 }
 impl Voice {
@@ -232,12 +232,16 @@ impl Voice {
     fn ramp_to(&mut self, gain: Gain, ramp: u32) {
         self.from = self.gain();
         self.to = gain;
-        self.ramp = ramp;
+        self.ramp = u64::from(ramp) * UNIT as u64;
         self.elapsed = 0;
     }
-    fn mix(&mut self, buses: &mut Buses, activity: &mut [f32; 32]) -> bool {
-        if self.step == 0 && !self.stopping {
-            return true;
+    fn mix(&mut self, buses: &mut Buses, activity: &mut [f32; 32], speed: Rate) -> bool {
+        if self.step == 0 {
+            if !self.stopping {
+                return true;
+            }
+            self.elapsed = self.elapsed.saturating_add(UNIT as u64);
+            return self.elapsed < self.ramp;
         }
         let index = self.start.group.0 as usize;
         let gain = self.gain();
@@ -258,7 +262,12 @@ impl Voice {
         if gain.peak() != 0 && self.clip.peak_millionths() != 0 {
             activity[index] += gain.trigger as f32 / UNIT as f32;
         }
-        self.elapsed = self.elapsed.saturating_add(1);
+        let delta = if self.game && !self.stopping {
+            u64::from(speed.0)
+        } else {
+            UNIT as u64
+        };
+        self.elapsed = self.elapsed.saturating_add(delta);
         self.cursor = self.start.advance(self.cursor, self.step, 1);
         !(self.stopping && self.elapsed >= self.ramp) && self.cursor.frame() < self.clip.frames()
     }

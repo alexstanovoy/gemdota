@@ -578,3 +578,31 @@ fn command_and_pcm_streams_match_across_checkpoint_with_camera_and_held_clip() {
         drop(copy.drain());
     }
 }
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn pause_selects_the_authored_mix_and_restores_the_previous_bus_configuration() {
+    let (bank, media) = stock();
+    let mut e = engine(&bank);
+    let previous = bank.routing().mix("Aghanim_Mix").unwrap();
+    e.set_mix(previous).unwrap();
+    e.set_rate(Rate::PAUSED).unwrap();
+    e.advance(Sample(12), &media).unwrap();
+    e.set_rate(Rate::NORMAL).unwrap();
+    let mixes = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c.action {
+            Action::Mix(id) => Some((c.header.at, id)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        mixes,
+        [
+            (Sample(0), previous),
+            (Sample(0), bank.routing().mix("Paused_Mix").unwrap()),
+            (Sample(12), previous)
+        ]
+    );
+}

@@ -61,3 +61,6 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   projection 798 µs (p99 1,133 µs), unchanged advance 0.6 µs. Selected media
   7,287,260 PCM bytes. This motivated compiled links and node reuse. Final cost
   and remaining coverage below will supersede this baseline.
+- `set_rate(PAUSED)` selects the stock pause mix when present and restores the
+  previous mix on resume. Start ramps retain their nonzero authored onset, hold
+  with gameplay and scale with rate. Exact fade and director restart scenarios passed.
