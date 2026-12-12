@@ -19,6 +19,10 @@ PROBE_CLOCKS = {
     "crates/gemdota2_assets/tools/worker.js": 6,
     "crates/gemdota2_render/examples/web_match.html": 2,
 }
+FRAME_PROBES = {
+    "crates/gemdota2_render/examples/web_match.html",
+    "crates/gemdota2_render/examples/web_probe.html",
+}
 ESCAPES = ROOT / "tools/gates/escapes.json"
 
 
@@ -47,12 +51,24 @@ def check_non_rust(path, text):
     if path.endswith(".wgsl"):
         forbid(path, text, "G18 unordered shader work", r"\batomic[A-Z]\w*|\bsubgroup\w+")
     elif path.endswith((".js", ".html")):
+        if len(re.findall(r"\brequestAnimationFrame\b", text)) != int(path in FRAME_PROBES):
+            raise SystemExit(f"{path}: G1 animation frame callback count changed")
         if path in PROBE_CLOCKS:
             clock = r"\bperformance\.now\s*\(\s*\)"
             if len(re.findall(clock, text)) != PROBE_CLOCKS[path]:
                 raise SystemExit(f"{path}: G1 probe clock count changed")
             text = re.sub(clock, "", text)
         forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
+
+
+def runtime_keys(path, text):
+    # Two fields name transitions in the replay evidence schema. They never
+    # name a concrete modifier. Keep registration and lookup sites covered.
+    if path == "crates/gemdota2_audio/src/bindings.rs":
+        for edge, role in (("add", "Applied"), ("remove", "Removed")):
+            text = text.replace(f'Some("modifier_{edge}") => Trigger::Modifier{role},', "", 1)
+    forbid(path, text, "G2 runtime special case",
+           r'"(?:npc_dota_|modifier_|particles/units/)|\b(?:AbilityId|EffectId)::[A-Z]')
 
 
 def inherited(path, package):
@@ -105,7 +121,7 @@ def sources():
                 forbid(path, text, "G7 public surface", r'gemdota2_engine\s*::\s*(?!api\b)\w+')
             if name not in ("testkit", "e2e") and "/src/" in path:
                 forbid(path, text, "G20 match rate", r'\bTICKS_PER_SECOND\b|(?:\*|/)\s*30\b')
-                forbid(path, text, "G2 runtime special case", r'"(?:npc_dota_|modifier_|particles/units/)|\b(?:AbilityId|EffectId)::[A-Z]')
+                runtime_keys(path, text)
     reviewed = collections.Counter((row["file"], row["id"], row["reason"]) for row in json.loads(ESCAPES.read_text()))
     if actual != reviewed:
         raise SystemExit(f"G19 escapes changed\nadded {actual-reviewed}\nremoved {reviewed-actual}")

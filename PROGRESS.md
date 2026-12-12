@@ -18,7 +18,7 @@
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Eight source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Rustc rejected both forbidden product features through the shared guard. |
+| Negative checks | Ten source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Both render HTML probes have one animation frame callback. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Scores and victory | `live_scoreboard_binds` passed in 0.43 s. Both players and heroes, only local gold, no work on rebinding, cleared rows on close and a server-confirmed Radiant victory. |
 | Match chat | `live_team_chat_appears` passed in 0.46 s. Localized channel, sender retained at receipt, literal user text, no line before echo or extra dirty work. |

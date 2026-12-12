@@ -44,10 +44,30 @@ class Gates(unittest.TestCase):
 
     def test_an_extra_probe_clock_fails(self):
         for path, count in gates.PROBE_CLOCKS.items():
+            prefix = "new Promise(requestAnimationFrame);" if path in gates.FRAME_PROBES else ""
             source = "performance.now();"
-            gates.check_non_rust(path, source * count)
+            gates.check_non_rust(path, prefix + source * count)
             with self.assertRaisesRegex(SystemExit, "probe clock count changed"):
-                gates.check_non_rust(path, source * (count+1))
+                gates.check_non_rust(path, prefix + source * (count + 1))
+
+    def test_modifier_edge_labels_are_not_registry_keys(self):
+        path = "crates/gemdota2_audio/src/bindings.rs"
+        for edge, role in (("add", "Applied"), ("remove", "Removed")):
+            label = f'Some("modifier_{edge}") => Trigger::Modifier{role},'
+            gates.runtime_keys(path, label)
+            for name, text in [(path, label + ' "modifier_silence"'),
+                               ("engine.rs", label), (path, '"modifier_add"')]:
+                with self.assertRaisesRegex(SystemExit, "G2"):
+                    gates.runtime_keys(name, text)
+
+    def test_unreviewed_animation_frame_callbacks_fail(self):
+        with self.assertRaisesRegex(SystemExit, "G1"):
+            gates.check_non_rust("unreviewed.html", "new Promise(requestAnimationFrame)")
+        for path in gates.FRAME_PROBES:
+            source = "performance.now();" * gates.PROBE_CLOCKS.get(path, 0)
+            gates.check_non_rust(path, source + "new Promise(requestAnimationFrame)")
+            with self.assertRaisesRegex(SystemExit, "G1"):
+                gates.check_non_rust(path, source + "requestAnimationFrame(f);requestAnimationFrame(g)")
 
     def test_only_inherited_pinned_dependencies_are_allowed(self):
         with self.assertRaisesRegex(SystemExit, "workspace dependency"):
