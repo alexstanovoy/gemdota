@@ -7,6 +7,7 @@ mod time;
 pub use time::{Clock, GameTime, Rate, Sample, Time};
 
 mod clip;
+mod stream;
 pub use clip::{Clip, Media};
 
 mod command;
@@ -27,10 +28,21 @@ mod space;
 pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
 
 mod engine;
-pub use engine::{Ambience, AudioEngine, Counts, Decision, Error, Face, Receipt, Scape};
+pub use engine::{
+    Ambience, Announcement, AudioEngine, Building, Counts, Credit, Decision, Error, Face,
+    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side,
+};
 
 mod dialogue;
 pub use dialogue::{Book, Choice, Query, Reply, Speaker};
 
 mod face;
 pub use face::{Channel, Flex, Phonemes};
+
+mod bindings;
+pub use bindings::{
+    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Trigger,
+};
+
+pub mod device;
+pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};

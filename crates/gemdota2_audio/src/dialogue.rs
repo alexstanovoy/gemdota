@@ -82,6 +82,7 @@ pub(crate) struct Line {
 pub struct Book {
     pub sources: Vec<String>,
     pub scripts: Vec<String>,
+    pub classname: Option<String>,
     criteria: BTreeMap<String, Criterion>,
     pub(crate) rules: Vec<Rule>,
     pub(crate) refs: BTreeMap<String, RuleId>,
@@ -139,6 +140,9 @@ impl Book {
                 expression: item.match_expr.unwrap_or_else(|| item.name.clone()),
                 weight: fixed(item.weight.unwrap_or(1.)),
             };
+            if row.key == "classname" && !row.expression.starts_with(['!', '<', '>']) {
+                self.classname = Some(row.expression.clone());
+            }
             self.criteria.insert(item.name.to_ascii_lowercase(), row);
         }
         for group in rules.groups {

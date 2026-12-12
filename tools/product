@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case ${1:-} in
-    native) args=(-p gemdota2_native) ;;
+    native) args=(-p gemdota2_native --bin gemdota2_native) ;;
     web) args=(-p gemdota2_web --target wasm32-unknown-unknown) ;;
     *) echo 'usage: tools/product native|web' >&2; exit 2 ;;
 esac

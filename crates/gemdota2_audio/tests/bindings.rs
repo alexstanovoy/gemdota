@@ -1,0 +1,152 @@
+mod support;
+use gemdota2_audio::*;
+use std::sync::Arc;
+use support::Install;
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
+    let install = Install::open();
+    let mut read = |p: &str| install.read(p);
+    let (mut cook, mut map) = (Cooker::default(), Bindings::read(&mut read).unwrap());
+    let stats = map.inventory();
+    assert_eq!(stats.heroes, 127);
+    assert_eq!(stats.items, 566);
+    assert_eq!(stats.hero_abilities, 1310);
+    assert_eq!(stats.authored_abilities, 543);
+    assert_eq!(stats.authored_items, 2);
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    map.load(&mut cook, &mut read).unwrap();
+    eprintln!(
+        "inventory {stats:?}; loaded events={} programs={}",
+        cook.graph.event_names().len(),
+        cook.graph.stack_names().len()
+    );
+    assert_eq!(stats.units, 356);
+    assert_eq!(stats.shared_abilities, 675);
+    assert_eq!(map.definitions(Definition::Ability).count(), 1310);
+    assert_eq!(map.definitions(Definition::Item).count(), 566);
+    for kind in [
+        Definition::Hero,
+        Definition::Ability,
+        Definition::SharedAbility,
+        Definition::Item,
+    ] {
+        for trigger in [
+            Trigger::AbilityCast,
+            Trigger::ItemUsed,
+            Trigger::AttackLaunched,
+            Trigger::Death,
+        ] {
+            let n = map.definitions(kind).count() - map.unbound(kind, trigger).count();
+            if n > 0 {
+                eprintln!("{kind:?} {trigger:?}: {n}");
+            }
+        }
+    }
+    for miss in &map.missing {
+        eprintln!("missing {:?} {} {}", miss.trigger, miss.subject, miss.event);
+    }
+    let coverage = map.coverage();
+    assert_eq!(coverage[&Trigger::RuneActivated], 8);
+    assert_eq!(coverage[&Trigger::ItemPickup], 14);
+    assert_eq!(coverage[&Trigger::ItemDrop], 14);
+    assert_eq!(coverage[&Trigger::WorldDrop], 14);
+    for (kind, name, expected) in [
+        (
+            Trigger::AbilityCast,
+            "pudge_meat_hook",
+            "Hero_Pudge.AttackHookExtend",
+        ),
+        (
+            Trigger::Contact,
+            "pudge_meat_hook",
+            "Hero_Pudge.AttackHookImpact",
+        ),
+        (
+            Trigger::AbilityCast,
+            "phoenix_supernova",
+            "Hero_Phoenix.SuperNova.Begin",
+        ),
+        (
+            Trigger::AbilityCast,
+            "faceless_void_chronosphere",
+            "Hero_FacelessVoid.Chronosphere",
+        ),
+        (
+            Trigger::AbilityCast,
+            "legion_commander_duel",
+            "Hero_LegionCommander.Duel",
+        ),
+        (
+            Trigger::AbilityKill,
+            "axe_culling_blade",
+            "Hero_Axe.Culling_Blade_Success",
+        ),
+        (
+            Trigger::ItemUsed,
+            "item_blink",
+            "DOTA_Item.BlinkDagger.Activate",
+        ),
+        (
+            Trigger::AttackLaunched,
+            "npc_dota_hero_axe",
+            "Hero_Axe.Attack",
+        ),
+        (Trigger::Interface, "shop_open", "Shop.PanelUp"),
+        (Trigger::RuneActivated, "haste", "Rune.Haste"),
+    ] {
+        assert_eq!(map.events(kind, name).next(), Some(expected), "{name}");
+    }
+    assert!(
+        map.events(Trigger::AbilityCast, "axe_culling_blade")
+            .next()
+            .is_none()
+    );
+    let routing = Routing::read(&read("scripts/soundmixers.txt").unwrap(), None).unwrap();
+    let bank = Arc::new(Catalog::compile(&cook.graph, routing, map.roots()).unwrap());
+    let hooks = map.bind(&bank).unwrap();
+    eprintln!(
+        "fact table: {:?}, compiled events {} clips {}",
+        map.coverage(),
+        bank.event_count(),
+        bank.clips().len()
+    );
+    let mut media = Media::new(8 << 20);
+    let id = bank.event("General.Coins").unwrap();
+    for clip in bank.files(id) {
+        media
+            .insert(clip, Clip::decode(&read(bank.path(clip)).unwrap()).unwrap())
+            .unwrap();
+    }
+    let mut engine = AudioEngine::new(
+        bank,
+        Epoch::default(),
+        Perspective::Player { seat: 2, team: 0 },
+        Seed {
+            match_id: 1,
+            perspective: 2,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let trigger = hooks.lookup(Trigger::GoldAward, "").unwrap();
+    for seat in 1..=2 {
+        let request = Request {
+            epoch: Epoch::default(),
+            key: Key {
+                occurrence: seat as u64,
+                ..Default::default()
+            },
+            at: Time::Ui(Sample(0)),
+            audience: Audience::Player(seat),
+            source: Some(Source::Listener),
+        };
+        hooks.fire(&mut engine, trigger, request).unwrap();
+    }
+    engine.advance(Sample(1), &media).unwrap();
+    assert_eq!(engine.commands().len(), 1);
+    assert_eq!(engine.commands()[0].header.key.occurrence, 2);
+    assert!(matches!(engine.commands()[0].action,Action::Start(s) if s.event==id));
+}

@@ -1,4 +1,4 @@
-//! Decode on an asset worker. Only fully decoded, immutable clips can own voices.
+//! Decode on an asset worker. Voices retain immutable metadata and either PCM or a stream handle.
 use heatel::{
     Budget,
     sound::{Lipsync, Sound, SoundFormat},
@@ -6,11 +6,12 @@ use heatel::{
 use std::{ops::Range, sync::Arc};
 
 const MAX_PCM_BYTES: usize = 96 << 20;
-const MAX_ENCODED_BYTES: usize = 16 << 20;
+pub(crate) const MAX_ENCODED_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Debug)]
 pub struct Clip {
     data: Arc<[f32]>,
+    frames: u32,
     rate: u32,
     channels: u16,
     looping: Option<Range<u32>>,
@@ -37,6 +38,7 @@ impl Clip {
             peak = peak.max(sample.abs());
         }
         Ok(Self {
+            frames: (data.len() / usize::from(channels)) as u32,
             data: data.into(),
             rate,
             channels,
@@ -59,7 +61,32 @@ impl Clip {
             SoundFormat::Container => return Err("VSND contains a graph program".into()),
             _ => return Err("unsupported VSND encoding".into()),
         };
-        let mut clip = Self::pcm(sound.sample_rate(), sound.channels(), data)?;
+        Self::pcm(sound.sample_rate(), sound.channels(), data)?.metadata(bytes, &sound, &mut budget)
+    }
+    pub(crate) fn stream_header(
+        bytes: &[u8],
+        sound: &Sound<'_>,
+        frames: u32,
+        budget: &mut Budget,
+    ) -> Result<Self, String> {
+        Self {
+            data: Arc::default(),
+            frames,
+            rate: sound.sample_rate(),
+            channels: sound.channels(),
+            looping: None,
+            peak: 1_000_000,
+            lips: None,
+        }
+        .metadata(bytes, sound, budget)
+    }
+    fn metadata(
+        self,
+        bytes: &[u8],
+        sound: &Sound<'_>,
+        budget: &mut Budget,
+    ) -> Result<Self, String> {
+        let mut clip = self;
         if let Some(start) = sound.loop_start() {
             let end = match sound.loop_end() {
                 Some(end) => end.checked_add(1).ok_or("loop end overflow")?,
@@ -67,7 +94,7 @@ impl Clip {
             };
             clip = clip.with_loop(start..end)?;
         }
-        let lips = Lipsync::parse(bytes, &mut budget).map_err(|e| e.to_string())?;
+        let lips = Lipsync::parse(bytes, budget).map_err(|e| e.to_string())?;
         if !lips.is_empty() {
             clip.lips = Some(Arc::new(lips));
         }
@@ -85,7 +112,7 @@ impl Clip {
         self.looping.clone()
     }
     pub fn frames(&self) -> u32 {
-        (self.data.len() / usize::from(self.channels)) as u32
+        self.frames
     }
     pub fn rate(&self) -> u32 {
         self.rate
@@ -96,6 +123,10 @@ impl Clip {
     pub fn peak_millionths(&self) -> u32 {
         self.peak
     }
+    pub fn streamed(&self) -> bool {
+        self.data.is_empty()
+    }
+    /// Empty for a stream, whose resident pages belong to its Media.
     pub fn samples(&self) -> &[f32] {
         &self.data
     }
@@ -159,14 +190,23 @@ fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
 /// evicts unpinned entries and records the sample when each decode becomes ready.
 #[derive(Debug)]
 pub struct Media {
-    clips: std::collections::BTreeMap<crate::ClipId, Arc<Clip>>,
-    limit: usize,
-    used: usize,
+    pub(crate) clips: std::collections::BTreeMap<crate::ClipId, Arc<Clip>>,
+    pub(crate) streams: std::collections::BTreeMap<crate::ClipId, crate::stream::Stream>,
+    pub(crate) encoded_limit: usize,
+    pub(crate) encoded: usize,
+    pub(crate) limit: usize,
+    pub(crate) used: usize,
 }
 impl Media {
     pub fn new(limit_bytes: usize) -> Self {
+        Self::with_budgets(limit_bytes, 0)
+    }
+    pub fn with_budgets(limit_bytes: usize, encoded_limit: usize) -> Self {
         Self {
             clips: Default::default(),
+            streams: Default::default(),
+            encoded: 0,
+            encoded_limit,
             limit: limit_bytes,
             used: 0,
         }
@@ -178,6 +218,9 @@ impl Media {
         self.clips.get(&id)
     }
     pub fn insert(&mut self, id: crate::ClipId, clip: Clip) -> Result<(), &'static str> {
+        if clip.streamed() {
+            return Err("register streaming clips with Media::stream");
+        }
         let bytes = size_of_val(clip.samples());
         if self.clips.contains_key(&id) {
             return Err("duplicate clip registration");
@@ -198,6 +241,10 @@ impl Media {
             return false;
         }
         if let Some(clip) = self.clips.remove(&id) {
+            if let Some(stream) = self.streams.remove(&id) {
+                self.encoded -= stream.encoded;
+                self.used -= size_of_val(&*stream.pcm);
+            }
             self.used -= size_of_val(clip.samples());
         }
         true

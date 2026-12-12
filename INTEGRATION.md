@@ -33,3 +33,5 @@ Mount the validated pack through `AssetEvent::Mount`. The application owns a fre
 `ResidentAppearance::pick_mesh` binds one authored hitbox set and mesh selection to an animation rig. `WorldFrame::picker` takes a physical cursor and camera with a caller-supplied ground depth. Supply the CPU pose at the presented instant to `consider`. Picked orders retain that cut. Model and screen math are integer throughout.
 
 `Upload` resolves the chosen LOD, skin, model groups and typed material links against resident pages. It accepts static hero materials. Unsupported shader families and dynamic programs fail explicitly. Supply the resulting scene to the renderer and projection at device setup. The integrated test reads back transforms and vertex positions only.
+
+`gemdota2_audio::DeviceSupervisor` and the stereo converter are device-independent. The native crate owns CPAL and the web crate owns the Wasm producer and worklet. Generation-specific callbacks can report underruns or revoke only their own reader. Chrome probe assets live under `crates/gemdota2_web/audio`. Build the native media example from the audio crate and the browser example with web feature `snapshot`.

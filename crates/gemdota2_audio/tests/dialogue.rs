@@ -1,0 +1,265 @@
+mod support;
+use gemdota2_audio::*;
+use std::sync::Arc;
+use support::Install;
+fn request(at: u64, n: u64) -> Request {
+    Request {
+        epoch: Epoch::default(),
+        key: Key {
+            occurrence: n,
+            ..Default::default()
+        },
+        at: Time::Game(GameTime::micros(at as i64)),
+        audience: Audience::Public,
+        source: Some(Source::Listener),
+    }
+}
+fn fixture(talker: &str, voice: &str) -> (AudioEngine, Arc<Catalog>, Arc<Book>, BookId) {
+    let src = Install::open();
+    let mut read = |p: &str| src.read(p);
+    let book = Arc::new(Book::read(&mut read, talker).unwrap());
+    let mut cooker = Cooker::default();
+    cooker
+        .load(&mut read, "soundstacks/soundstacks_manifest.vrman")
+        .unwrap();
+    cooker.load(&mut read, voice).unwrap();
+    let bank = Arc::new(
+        Catalog::compile(
+            &cooker.graph,
+            Routing::default(),
+            book.events()
+                .filter(|name| cooker.graph.event_definition(name).is_some()),
+        )
+        .unwrap(),
+    );
+    let mut e = AudioEngine::new(
+        bank.clone(),
+        Epoch::default(),
+        Perspective::Player { seat: 1, team: 2 },
+        Seed {
+            match_id: 99,
+            perspective: 1,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let id = e.register_book(book.clone()).unwrap();
+    (e, bank, book, id)
+}
+fn setup() -> (AudioEngine, Media, BookId, Follow) {
+    let (mut e, bank, _, book) = fixture(
+        "scripts/talker/response_rules_axe.vrr",
+        "soundevents/voscripts/game_sounds_vo_axe.vsndevts",
+    );
+    let mut media = Media::new(4 << 20);
+    for clip in bank.clips() {
+        media
+            .insert(clip, Clip::pcm(SAMPLE_RATE, 1, vec![0.25; 480]).unwrap())
+            .unwrap();
+    }
+    let who = Follow {
+        subject: Subject {
+            name: 34,
+            generation: 7,
+        },
+        attachment: 0,
+    };
+    let mut view = View::default();
+    view.emitters.insert(
+        who,
+        Emitter {
+            class: "npc_dota_hero_axe".into(),
+            ..Default::default()
+        },
+    );
+    e.project(Epoch::default(), view).unwrap();
+    (e, media, book, who)
+}
+fn line(book: BookId, who: Follow, concept: &str) -> Query<'_> {
+    Query {
+        speaker: Speaker::Unit(who.subject),
+        book,
+        concept,
+        facts: &[("classname", "npc_dota_hero_axe")],
+        muted: false,
+        interrupt: false,
+    }
+}
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn allied_and_enemy_speech_are_distinct_and_hidden_speakers_never_preempt() {
+    let (mut e, media, book, who) = setup();
+    let query = line(book, who, "TLK_DOTA_SPAWN");
+    let mut r = request(0, 1);
+    r.source = Some(Source::Follow(who));
+    r.audience = Audience::EnemiesOf(2);
+    assert_eq!(e.respond_ranked(r, query, 200).unwrap(), None);
+    r.audience = Audience::Team(2);
+    assert!(e.respond_ranked(r, query, 5).unwrap().is_some());
+    r.audience = Audience::EnemiesOf(3);
+    r.key.occurrence += 1;
+    assert_eq!(e.respond_ranked(r, query, 4).unwrap(), None);
+    assert!(e.respond_ranked(r, query, 6).unwrap().is_some());
+    e.advance(Sample(24001), &media).unwrap();
+    assert_eq!(e.commands().len(), 1);
+    assert_eq!(e.commands()[0].header.key, r.key);
+    let mut hidden = r;
+    hidden.key.occurrence += 1;
+    hidden.audience = Audience::Withheld;
+    assert_eq!(e.respond_ranked(hidden, query, 255).unwrap(), None);
+    assert_eq!(e.voice_count(), 1);
+    e.project(Epoch::default(), View::default()).unwrap();
+    assert!(matches!(
+        e.commands().last().unwrap().action,
+        Action::Stop {
+            reason: End::VisibilityLost,
+            ..
+        }
+    ));
+    assert_eq!(e.respond_ranked(r, query, 255).unwrap(), None);
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn move_and_attack_share_a_cooldown_through_the_exact_last_sample() {
+    let (mut e, media, book, who) = setup();
+    let mut r = request(0, 10);
+    r.audience = Audience::Player(1);
+    let first = e
+        .respond(r, line(book, who, "TLK_DOTA_MOVE"))
+        .unwrap()
+        .unwrap();
+    let end = first.delay + 480;
+    let ready = end + 48_000 + 3 * 48_000;
+    let attack = line(book, who, "TLK_DOTA_ATTACK");
+    e.advance(Sample(ready - 1), &media).unwrap();
+    assert_eq!(e.voice_count(), 0);
+    let mut r = request(0, 11);
+    r.at = Time::Game(e.clock().game_at(e.sample()));
+    assert_eq!(e.respond(r, attack).unwrap(), None);
+    e.advance(Sample(ready), &media).unwrap();
+    r.at = Time::Game(e.clock().game_at(e.sample()));
+    assert!(e.respond(r, attack).unwrap().is_some());
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn public_credit_feeds_the_installed_double_kill_rule_without_a_killer_position() {
+    let (mut e, _, book, id) = fixture(
+        "scripts/talker/response_rules_announcer_killing_spree.vrr",
+        "soundevents/voscripts/game_sounds_vo_announcer_killing_spree.vsndevts",
+    );
+    assert_eq!(book.sources.len(), 2);
+    assert_eq!(book.rule_count(), 1 + 42); // Shared group, then the stock spree book.
+    e.begin_kill_history();
+    let kill = |n| KillCredit {
+        ordinal: n,
+        victim: Participant {
+            seat: n as u16 + 1,
+            team: Side::Dire,
+        },
+        credit: Credit::Individual(Participant {
+            seat: 1,
+            team: Side::Radiant,
+        }),
+        first_blood: Some(false),
+    };
+    let mut hidden = request(0, 1);
+    hidden.audience = Audience::Withheld;
+    assert!(e.record_kill(hidden, kill(1)).unwrap().is_none());
+    let one = e.record_kill(request(0, 1), kill(1)).unwrap().unwrap();
+    assert_eq!((one.streak, one.multiple), (Some(1), Some(1)));
+    let two = e
+        .record_kill(request(5_999_999, 2), kill(2))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (two.streak, two.multiple, two.team_streak),
+        (Some(2), Some(2), Some(2))
+    );
+    let choice = e
+        .announce(
+            request(5_999_999, 2),
+            id,
+            Some(Side::Radiant),
+            Announcement::Kill(two),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        book.rule(choice.speech.rule),
+        "announcer_killing_spree_CustomIsKillMessageIsDoubleKillIsPlayerTeam_Radiant"
+    );
+    assert_eq!(e.record_kill(request(5_999_999, 2), kill(2)).unwrap(), None);
+    let next = e
+        .record_kill(request(12_000_000, 3), kill(3))
+        .unwrap()
+        .unwrap();
+    assert_eq!((next.streak, next.multiple), (Some(3), Some(1)));
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn mid_game_announcer_suppresses_unknown_streaks_and_a_shared_finish_does_not_credit_the_attacker()
+{
+    let (mut e, _, _, _) = fixture(
+        "scripts/talker/response_rules_announcer.vrr",
+        "soundevents/voscripts/game_sounds_vo_announcer.vsndevts",
+    );
+    let radiant = Participant {
+        seat: 1,
+        team: Side::Radiant,
+    };
+    let dire = Participant {
+        seat: 3,
+        team: Side::Dire,
+    };
+    let one = e
+        .record_kill(
+            request(0, 1),
+            KillCredit {
+                ordinal: 1,
+                victim: dire,
+                credit: Credit::Individual(radiant),
+                first_blood: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (one.streak, one.multiple, one.first_blood, one.team_streak),
+        (None, None, None, None)
+    );
+    let two = e
+        .record_kill(
+            request(1, 2),
+            KillCredit {
+                ordinal: 2,
+                victim: radiant,
+                credit: Credit::Shared(Side::Dire),
+                first_blood: None,
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (two.streak, two.multiple, two.team_streak),
+        (None, None, Some(1))
+    );
+    let three = e
+        .record_kill(
+            request(2, 3),
+            KillCredit {
+                ordinal: 3,
+                victim: dire,
+                credit: Credit::Individual(radiant),
+                first_blood: Some(false),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (three.streak, three.multiple, three.team_streak),
+        (Some(1), Some(1), Some(1))
+    );
+}

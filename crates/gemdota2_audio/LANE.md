@@ -87,3 +87,99 @@ Peak test process RSS during the probe was 65,428 KiB including VPK/cook work.
 - Next compare real-client transcripts for gameplay bindings, operator fields,
   speech choices, DSP and replay-speed policy. The client voice limit is 64.
   Device latency, browser PCM, mobile cost and parity with Dota remain unverified.
+
+## Trigger inventory
+
+`Bindings::read` traverses stock NPC includes, item scripts and shared abilities.
+`load` resolves a whole-install audit. For a selected match, add chosen animation
+markers and Panorama sound fields, `resolve` against the mounted graph, include
+`roots` in the catalog and `bind` to get typed hook IDs. The host chooses a hook
+only from a projected edge or local input. `unit` suppresses a table role owned
+by the selected animation. `unbound`, `missing` and `ambiguous` distinguish
+unassigned rows from absent resources and inconclusive observations.
+
+Initial install scan passed 127 enabled heroes, 1,310 distinct hero ability
+definitions, 675 shared ability rows, 566 item rows and 356 units. 543 hero
+definitions and 2 items specify AbilitySound. Coverage by role and missing
+simulator edges are tracked below. Device and announcer integration continue.
+
+### Disclosed voice facts and gaps
+
+`Audience::Team` and `EnemiesOf` are explicit recipient grants. Use
+`respond_ranked` with a source-priority byte, or `respond` for equal priority.
+Ties preserve order, higher priority can interrupt, withheld speakers never
+participate. `record_kill` folds ordered public hero-death credit at signed game
+time. Only call `begin_kill_history` for a complete feed. `announce` uses the
+selected book's own classname and VRR criteria. The shared group plus 42 spree
+groups, six-second multi-kill window, reconnect, competing lines, fog loss and
+the move/attack cooldown boundary have exact install checks.
+
+| Role awaiting simulator input | Minimum disclosed fact, with event-time audience |
+|---|---|
+| Start, release, cancel, channel and shared cooldown | Stable action ID, inflictor through recovery, actual phase edges and reason, effective rate/hold, disclosed origin, aim and target |
+| Flight, impact and release | Flight ID, parent action if known, every contact with point, victim and hit or miss, latch, turn and release separately from projectile end |
+| Effect loops, forms, zones and linked outcomes | Per-occurrence application, activation, refresh, stack, pulse and removal with precise end reason, relation participants, winner, reward or survival, public age at first disclosure |
+| Attack and movement | Swing ID, windup and cancel, release to strike/flight link, actual contact including zero damage, disclosed attack class, movement and surface marker anchors |
+| Death, award and streak | Real death vs temporary removal, death disposition/transform and cause, individually credited and victim seats or explicit shared credit, public first-blood award. Gross awards already exist |
+| Building warning, courier, boss and smoke | Threat start/end, building deny flag, courier team and smoke termination cause. No previous-body or hidden-boss queries |
+| Upgrade and inventory feedback | Applied skill point/slot, confirmed ordinary pickup, drop or transfer with recipient, resolved item activation, proc or target outcome and location. Distinguish purchase from a cheat grant |
+| Missing view, fog and reconnect | Event-time position precision independent of source visibility, per-field audience, signed unpaused game time on skipped ticks and continuity baseline. A rendered fog mask never grants audio |
+
+AbilityCast already states effect commitment. UI, markers, music, talker selection
+and audible variation remain client work. A missing sound name is an asset or
+capture gap and never calls for a wire sound ID.
+
+## Output supervision
+
+`DeviceSupervisor::new(mixer, capacity)` owns the final mix. On a producer
+thread call `produce(media, commands, committed_until)` and drain `consumed`.
+One call renders up to 512 stereo frames. A single `DeviceReader` reads
+preallocated atomic slots, converts sample rate and channels, advances through
+starvation and counts it. Replacing an output revokes every old callback.
+`reanchor` takes a restored mixer for a seek, focus change or new epoch.
+The native host owns CPAL. Call
+`NativeDevice::open` or `NativeDevice::open_on`, prime the queue and `play`. On route loss call
+`recover` outside the callback, prime and play the new generation. Four
+focused tests passed including 44.1/96 kHz, mono, starvation and ring wrap.
+
+`Media::mobile()` chooses separate 16 MiB PCM and 16 MiB encoded payload
+ceilings. `with_budgets` overrides them. Transport buffers, decoder scratch,
+indexes, lipsync, catalog and device rings are additional. `load` pages MP3s
+larger than 256 KiB decoded. `stream` forces paging. Up to eight simultaneous
+decoders keep eight 4,096-frame pages each, at most 256 KiB stereo each.
+Controlled prefetch happens on the producer in `produce_streaming` or
+`Media::prepare` before an offline pull. Pinned streams resist eviction.
+Real music matched full decode bit for bit at four source offsets including
+seek, wrap and tail. The 8× battle track test pulled 8,192 frames without a
+missing page or device starvation.
+
+### Browser
+
+From `gemdota2_web` serve `audio/device.js` and
+`audio/worklet.js` side by side over HTTPS or localhost. On the page call
+`audioDevice(worker, onStatus)`. On the dedicated producer worker call
+`serveAudio((rate, generation) => producer)`. A producer advances the committed
+commands with `produce_streaming`, then uses `BrowserDevice::attach(&mut supervisor, rate)`'s
+`render(Float32Array)` to fill each requested block. See `examples/browser_probe.rs`.
+Call `reanchor` on perspective or seek and supply the correct checkpoint in
+the worker's new connection. The adapter also rebinds after focus/route changes.
+The worklet uses four transferred 512-frame buffers (16 KiB). It accepts actual
+quantum lengths and reports queue depth, starvation and output timestamps.
+
+Headless Chromium over loopback with gesture-required autoplay passed startup,
+forced failure, trusted retry, rebind and two 49,152-frame worker runs. The last
+128-frame quantum reported 0 starved samples, 2,048 frames queued. A 92 s
+music stream retained 2,963,459 encoded bytes and 262,144 PCM bytes. Per run
+the producer spent 38.3 / 34.8 ms on streaming and VMIX, including first fill.
+Wasm decoded 32 stock Axe voice clips (3,151,449 scalar samples) in 52.3 ms.
+The headless device timestamp is diagnostic only.
+
+Build `probe_media` as a native release example, then `browser_probe` as a
+wasm32-unknown-unknown release example with `snapshot,deterministic-render`.
+Run `python3 -B audio/probe/check.py` with Chromium and matching wasm-bindgen.
+Set `AUDIO_TARGET` to the workspace target directory when integrated.
+The probe creates transient original media only in a temporary local folder.
+
+The Linux native route test starts a child with a process-local ALSA null
+configuration. It negotiated stereo at 48 kHz, played and recovered into a
+new generation without opening physical speakers.

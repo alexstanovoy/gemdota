@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Audio path probe</title>
+<button id="start">Start audio</button>
+<script type="module">
+import {audioDevice} from "./device.js";
+const worker = new Worker("./worker.js", {type:"module"});
+const result = {gestures:0, starts:0, failures:0};
+window.result = result;
+const device = audioDevice(worker, data => {
+    if (data.type === "failure") {
+        result.failures += 1;
+        if (result.failures === 1 && data.error.includes("retry")) result.retry = true;
+        else result.error = data.error;
+    }
+    if (data.type === "started") {
+        ++result.starts;
+        result.generation = data.generation;
+    }
+    if (data.type === "metrics" && data.generation === result.generation) {
+        result.metrics = data;
+        if (result.starts === 1) device.reanchor();
+        else if (result.starts === 2) {
+            device.close().then(() => {
+                worker.terminate();
+                result.done = true;
+            });
+        }
+    }
+});
+worker.onerror = e => { result.error = e.message; };
+worker.onmessage = ({data}) => {
+    if (data.ready) result.ready = true;
+    if (data.error) result.error = data.error;
+    if (data.decode) result.decode = data.decode;
+    if (data.mix) {
+        result.mix ??= [];
+        result.mix.push(data.mix);
+        device.metrics();
+    }
+};
+document.addEventListener("pointerdown",e => { if(e.isTrusted) result.gestures++; });
+</script>

@@ -101,9 +101,25 @@ impl AudioEngine {
     }
 
     pub fn respond(&mut self, request: Request, query: Query<'_>) -> Result<Option<Choice>, Error> {
+        self.respond_ranked(request, query, 0)
+    }
+
+    /// Priority comes from the disclosed line request. Equal priorities keep
+    /// their original order. Authored interrupts outrank ordinary requests.
+    pub fn respond_ranked(
+        &mut self,
+        request: Request,
+        query: Query<'_>,
+        priority: u8,
+    ) -> Result<Option<Choice>, Error> {
         let Some(source) = self.authorize(request)? else {
             return Ok(None);
         };
+        if let (Speaker::Unit(who), Source::Follow(follow)) = (query.speaker, source)
+            && who != follow.subject
+        {
+            return Ok(None);
+        }
         if query.muted
             || !query.speaker.permitted(&self.view)
             || self.cancelled.contains(&request.key)
@@ -120,8 +136,19 @@ impl AudioEngine {
             return Err(Error::WorkLimit);
         }
         let policy = Policy::lookup(query.concept);
-        let interrupt = policy.interrupt || query.interrupt;
+        self.expire()?;
+        let force = policy.interrupt || query.interrupt;
+        let priority = if force { u8::MAX } else { priority };
         let same = |job: &Job| job.speech.is_some_and(|s| s.speaker == query.speaker);
+        let highest = self
+            .active
+            .iter()
+            .map(|v| &v.job)
+            .chain(self.pending.iter().map(|p| &p.job))
+            .filter(|j| same(j))
+            .filter_map(|j| j.speech.map(|s| s.priority))
+            .max();
+        let interrupt = force || highest.is_some_and(|higher| priority > higher);
         let restart = |job: &Job| {
             policy.restart
                 && job
@@ -162,6 +189,7 @@ impl AudioEngine {
         let Some(mut choice) = self.choose(request.key, query, &book, history)? else {
             return Ok(None);
         };
+        choice.speech.priority = priority;
         let line = book.line(choice.speech);
         choice.delay = policy.delay.saturating_add(line.delay);
         if self.pending.len() + line.sounds.len() > MAX_PENDING {
@@ -273,6 +301,7 @@ impl AudioEngine {
                 book: query.book,
                 rule,
                 response: index as u16,
+                priority: 0,
             };
             return Ok(Some(Choice {
                 speech,

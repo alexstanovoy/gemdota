@@ -52,3 +52,8 @@ const _: () = assert!(
     gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE,
     "DotaOSS product cannot contain test features"
 );
+
+#[cfg(target_arch = "wasm32")]
+mod audio;
+#[cfg(target_arch = "wasm32")]
+pub use audio::BrowserDevice;
