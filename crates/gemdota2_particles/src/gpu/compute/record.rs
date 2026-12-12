@@ -3,11 +3,11 @@
 //! samples stays in the device's previous Particle buffer.
 use super::{Command, Frame, Work};
 use crate::{
-    Force, Operator as Op, ParticlePool, PreEmission, ScalarSource, SystemInstance, TimeRange,
-    Vec3,
+    Force, Initializer, Operator as Op, ParticlePool, PreEmission, ScalarField, ScalarSource,
+    SetMethod, SystemInstance, TimeRange, Vec3,
     bridge::{SystemDefinition, Update},
     gpu::{ABSENT, Particle},
-    math::{fraction, lerp, particle_random, power},
+    math::{fraction, lerp, particle_random, power, sine_cycles, smoothstep},
     ops::{OperatorContext, ParticleStep, lock_strength},
 };
 
@@ -20,6 +20,35 @@ struct Row {
     birth: Option<Particle>,
     source: u32,
     commands: Vec<Command>,
+}
+
+// The host can sample providers that read immutable birth data, age and
+// control points. Never sample an attribute whose latest value is device-only.
+fn independent(input: &crate::ScalarInput) -> bool {
+    !matches!(
+        input.source,
+        ScalarSource::ParticleSpeed | ScalarSource::Attribute { .. } | ScalarSource::Degrees { .. }
+    )
+}
+
+fn channel(field: ScalarField) -> Option<u8> {
+    Some(match field {
+        ScalarField::Radius => 0,
+        ScalarField::Rotation => 1,
+        ScalarField::RotationSpeed => 2,
+        ScalarField::Yaw => 3,
+        ScalarField::Pitch => 4,
+        ScalarField::AlphaAlternate => 5,
+        ScalarField::TrailLength => 6,
+        ScalarField::StatusSpecExp => 7,
+        _ => return None,
+    })
+}
+
+fn reads_parent(def: &SystemDefinition) -> bool {
+    def.initializers.iter().any(|s|matches!(s.function,Initializer::CreateFromParent{..}|Initializer::InheritFromParent{..}))
+        ||def.emitters.iter().any(|s|matches!(s.function.mode,crate::emit::Mode::ParentDeath{..}))
+        ||def.operators.iter().any(|s|matches!(&s.function,Update::Particle(op) if matches!(op.as_ref(),Op::InheritFromParentParticlesV2{..})))
 }
 
 fn supports(op: &Op) -> bool {
@@ -41,21 +70,20 @@ fn supports(op: &Op) -> bool {
             range: 0.,
             ..
         } => true,
-        Op::InterpolateRadius { scale, .. } => scale.iter().all(|v| {
-            !matches!(
-                v.source,
-                ScalarSource::ParticleSpeed
-                    | ScalarSource::Attribute { .. }
-                    | ScalarSource::Degrees { .. }
-            )
-        }),
+        Op::LerpScalar { field, .. }
+        | Op::RampScalar { field, .. }
+        | Op::OscillateScalar { field, .. }
+        | Op::OscillateScalarSimple { field, .. }
+        | Op::ClampScalar { field, .. } => channel(*field).is_some(),
+        Op::Set { field, input, .. } => channel(*field).is_some() && independent(input),
+        Op::InterpolateRadius { scale, .. } => scale.iter().all(independent),
         _ => false,
     }
 }
 
 impl Deferred {
     fn per_row(def: &SystemDefinition) -> usize {
-        let independent = def.children.is_empty()
+        let independent = !def.children.iter().any(|c| reads_parent(&c.definition))
             && def.runnable
             && !def.operators.is_empty()
             && def.constraints.is_empty()
@@ -158,6 +186,100 @@ impl Deferred {
         let dt = p.pool.step_time[i];
         let mut rng = particle_random(ctx.seed, p.pool.draw_key[i], ordinal);
         match *op {
+            Op::Set {
+                field,
+                method,
+                ref input,
+                share,
+            } => {
+                let at = p.scalar_context(ctx);
+                let value = input.eval(&at, &mut rng);
+                let mode = match method {
+                    SetMethod::Replace => 0.,
+                    SetMethod::ScaleInitial => 1.,
+                    SetMethod::AddToInitial => 2.,
+                    SetMethod::RampCurrent => 3.,
+                    SetMethod::ScaleCurrent => 4.,
+                    SetMethod::AddToCurrent => 5.,
+                };
+                row.scalar(
+                    field,
+                    mode,
+                    value,
+                    p.birth_value(field),
+                    (ctx.strength * share).clamp(0., 1.),
+                    dt,
+                );
+            }
+            Op::ClampScalar { field, min, max } => row.scalar(field, 6., min, max.max(min), 1., 0.),
+            Op::LerpScalar {
+                field,
+                time,
+                target,
+            } => row.scalar(
+                field,
+                7.,
+                target,
+                p.birth_value(field),
+                p.progress(time),
+                0.,
+            ),
+            Op::RampScalar {
+                field,
+                spline,
+                rate,
+                start,
+                end,
+                proportional,
+            } => {
+                let (rate, start, end) = (rng.range(rate), rng.range(start), rng.range(end));
+                let time = if proportional {
+                    p.time(TimeRange::lifetime(0., 1.))
+                } else {
+                    age
+                };
+                if (start..=end).contains(&time) {
+                    let factor = spline.map_or(1., |(bias, ease_out)| {
+                        let mut t = fraction(time, [start, end]);
+                        if ease_out {
+                            t = 1. - (2. * t - 1.).abs();
+                        }
+                        smoothstep(crate::Bias::standard(t, bias))
+                    });
+                    row.scalar(field, 8., rate * factor, ctx.strength, 1., dt);
+                }
+            }
+            Op::OscillateScalarSimple {
+                field,
+                rate,
+                frequency,
+                multiplier,
+                offset,
+            } => {
+                let t = frequency * (multiplier * ctx.system_age + offset);
+                let wave = sine_cycles(f64::from(t) * 0.5);
+                row.scalar(field, 8., rate, wave, 1., dt);
+            }
+            Op::OscillateScalar {
+                field,
+                rate,
+                frequency,
+                phase,
+                multiplier,
+                start,
+                end,
+                normalized,
+                proportional,
+            } => {
+                let fraction = p.time(TimeRange::lifetime(0., 1.));
+                let t = if normalized { fraction } else { age };
+                if (rng.range(start)..=rng.range(end)).contains(&t) {
+                    let clock = if proportional { fraction } else { age };
+                    let phase = rng.range(frequency) * (clock * multiplier + phase);
+                    let rate = rng.range(rate) * sine_cycles(f64::from(phase) * 0.5);
+                    row.scalar(field, 8., rate, ctx.strength, 1., dt);
+                }
+            }
             Op::VectorNoise {
                 field,
                 min,
@@ -360,6 +482,19 @@ impl Row {
         self.source = ABSENT;
         self.commands.clear();
         true
+    }
+    fn scalar(&mut self, field: ScalarField, mode: f32, a: f32, b: f32, share: f32, dt: f32) {
+        self.push(
+            14,
+            [
+                channel(field).expect("admitted scalar field") as f32,
+                mode,
+                a,
+                b,
+                share,
+                dt,
+            ],
+        );
     }
     fn push<const N: usize>(&mut self, kind: u32, args: [f32; N]) {
         let mut data = [0.; 7];
