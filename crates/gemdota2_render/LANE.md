@@ -313,3 +313,11 @@ Initial causes identified by source inspection and the install inventory
   applies the same depth rule to coincident surfaces.
 - The edge capture reaches a texture-free solid shader. Bottom lane also
   reaches crystal shader variants that the material adapter rejects.
+
+### Wide vertices
+
+Reused main's Upload bridge (9ea5a9e), including staging bounds, material
+rollback and primitive tint. The build-6997 regression checks both exclamation
+cards and bm_sky1. Their original maximum Z values are 10,402,016,256 /
+30,811,383,808 raw Q16 units. All three report the expected scaling limit.
+The geometry fixture checks coordinate range after the placement transform.

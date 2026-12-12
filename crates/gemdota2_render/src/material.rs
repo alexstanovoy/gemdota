@@ -42,8 +42,8 @@ pub fn format(texture: &Texture) -> F {
         Format::Bc5 => F::Bc5RgUnorm,
         Format::Bc6h => F::Bc6hRgbUfloat,
         Format::Bc7 => F::Bc7RgbaUnorm,
-        Format::Etc2Rgba => F::Etc2Rgba8Unorm,
         Format::Etc2Rgb => F::Etc2Rgb8Unorm,
+        Format::Etc2Rgba => F::Etc2Rgba8Unorm,
         Format::Astc4 | Format::Astc6 => F::Astc {
             block: if texture.format() == Format::Astc4 {
                 wgpu::AstcBlock::B4x4
@@ -96,7 +96,8 @@ pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
     pages: Vec<(Link<Texture>, &'a Texture, Vec<u8>)>,
-    table: Vec<(Link<assets::Material>, Material)>,
+    table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
+    pub(crate) remaining: usize,
 }
 
 impl<'a> Surfaces<'a> {
@@ -105,9 +106,27 @@ impl<'a> Surfaces<'a> {
         Self {
             pack,
             assets,
+            remaining: usize::try_from(pack.raw_bytes()).unwrap_or(usize::MAX),
             pages: Vec::new(),
             table: Vec::new(),
         }
+    }
+
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes)
+            .ok_or(Error::Limit("pack staging bytes"))?;
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint(&self) -> (usize, usize, usize) {
+        (self.pages.len(), self.table.len(), self.remaining)
+    }
+    pub(crate) fn restore(&mut self, checkpoint: (usize, usize, usize)) {
+        self.pages.truncate(checkpoint.0);
+        self.table.truncate(checkpoint.1);
+        self.remaining = checkpoint.2;
     }
 
     pub fn pages(&self) -> impl Iterator<Item = Page<'_>> {
@@ -122,7 +141,7 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn materials(&self) -> impl Iterator<Item = Material> + '_ {
-        self.table.iter().map(|(_, material)| *material)
+        self.table.iter().map(|(_, _, material)| *material)
     }
 
     pub fn image(&mut self, link: Link<Texture>) -> Result<(Image, Packing), Error> {
@@ -139,6 +158,7 @@ impl<'a> Surfaces<'a> {
             if t.cube() || t.volume() {
                 return Err(Error::Invalid("expected a 2D texture"));
             }
+            self.charge(t.gpu_bytes())?;
             self.pages.push((link, t, t.levels().concat()));
             self.pages.len() - 1
         };
@@ -152,8 +172,17 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn bind(&mut self, link: Link<assets::Material>) -> Result<crate::MaterialId, Error> {
+        self.tinted(link, [1.; 4])
+    }
+
+    pub(crate) fn tinted(
+        &mut self,
+        link: Link<assets::Material>,
+        tint: [f32; 4],
+    ) -> Result<crate::MaterialId, Error> {
+        let bits = tint.map(f32::to_bits);
         let id = |i: usize| crate::MaterialId::new(i as u32);
-        if let Some(i) = self.table.iter().position(|m| m.0 == link) {
+        if let Some(i) = self.table.iter().position(|m| m.0 == link && m.1 == bits) {
             return Ok(id(i));
         }
         let key = self
@@ -163,8 +192,14 @@ impl<'a> Surfaces<'a> {
         let AssetState::Ready(material) = self.assets.surface(self.pack, key) else {
             return Err(Error::Invalid("material unavailable"));
         };
-        let surface = self.compile(material)?;
-        self.table.push((link, surface));
+        let before = self.checkpoint();
+        let mut surface = self
+            .compile(material)
+            .inspect_err(|_| self.restore(before))?;
+        for (value, factor) in surface.tint.iter_mut().zip(tint) {
+            *value *= factor;
+        }
+        self.table.push((link, bits, surface));
         Ok(id(self.table.len() - 1))
     }
 

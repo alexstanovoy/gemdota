@@ -11,6 +11,8 @@
 ))]
 compile_error!("product builds cannot enable renderer verification features");
 
+mod upload;
+pub use upload::Upload;
 mod animation;
 mod cull;
 mod geometry;

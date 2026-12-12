@@ -30,7 +30,9 @@ pub fn golden(index: usize, suffix: &str) -> PathBuf {
 }
 
 fn fixed(n: f32) -> i32 {
-    (n * 65536.).round() as i32
+    let scaled=(n*65536.).round();
+    assert!((-2147483648.0..2147483648.0).contains(&scaled),"fixture coordinate out of Q16.16 range after transform");
+    scaled as i32
 }
 fn linear(n: f32) -> f32 {
     if n <= 0.04045 {

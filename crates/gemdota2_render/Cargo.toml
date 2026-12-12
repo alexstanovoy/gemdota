@@ -10,6 +10,7 @@ snapshot = ["dep:futures-channel"]
 fixture = ["dep:serde", "wgpu/serde"]
 
 [dependencies]
+gemdota2_gpu_types = { path = "../../../../../gemdota2/crates/gemdota2_gpu_types", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["derive","std"], optional = true }
 gemdota2_anim = { path = "../../../../gd2-anim/gemdota2/crates/gemdota2_anim", default-features = false }
 gemdota2_assets = { path = "../../../../gd2-assets/gemdota2/crates/gemdota2_assets", default-features = false }
