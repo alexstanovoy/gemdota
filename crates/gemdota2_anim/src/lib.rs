@@ -15,6 +15,7 @@ mod blend;
 mod clip;
 mod cloth;
 mod draw;
+pub mod face;
 mod graph;
 mod sample;
 mod skeleton;
