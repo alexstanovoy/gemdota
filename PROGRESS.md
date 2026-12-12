@@ -41,7 +41,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. |
-| Animation | `cc1c855` → `fa397c5` → `c482d52` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
+| Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` | Signed game time, distinct occurrence keys and explicit base precedence tested. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |
 | Render | `0599b4e` → `e32c642` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
 
