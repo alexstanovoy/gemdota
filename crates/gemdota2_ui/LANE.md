@@ -61,3 +61,7 @@ The shaper preserves advances from each font. `Glyph::ink` and `Label::ink` give
 `HudFacts.scoreboard` mounts two sets of five score rows. A missing row, gold or ultimate timer revokes the old text. `HudFacts.controls` binds glyph, radar, courier, shop and buyback actions, death timer and winner. Supply permission-filtered actions. The tests check installed scoreboard typography, hidden data removal and transitions through buyback and victory.
 
 `Hud::with_history` takes the host's chat capacity. Supply a disclosed oldest-first message window and chat target. `HudFacts.map` supplies terrain, optional sight image and ordered icons from the viewer's projected map. `Marker::center` is normalized from top left. Use `minimap_hit` for the final transformed marker target. Removing map data revokes hits immediately.
+
+## Render handoff
+
+`Ui::draw_list()` establishes a CPU baseline and `DrawList::refresh` supplies retained quad ranges. The [v1 contract](DRAW.md) covers coordinates, clipping, text, atlas sources, ordering and reset. The draw tests cover 4K clip/corner values, exact glyph extent, retained changes, gap recovery and z reorder.

@@ -227,6 +227,7 @@ impl Ui {
                     .sort_unstable_by_key(|&j| std::cmp::Reverse((self.rows[j].style.z_index, j)));
             }
             self.order_dirty = false;
+            self.order_revision = self.order_revision.wrapping_add(1);
         }
         if self.nodes[0].cache.arranged.is_some() {
             return;

@@ -5,6 +5,7 @@
 mod cascade;
 mod dialog;
 mod document;
+pub mod draw;
 pub use document::Document;
 mod geometry;
 pub mod hud;
@@ -217,6 +218,8 @@ pub struct Ui {
     changed: Vec<PanelId>,
     order: Vec<PanelId>,
     order_dirty: bool,
+    revision: u64,
+    order_revision: u64,
 }
 
 impl Ui {
@@ -261,6 +264,8 @@ impl Ui {
             changed: Vec::new(),
             order: Vec::new(),
             order_dirty: true,
+            revision: 0,
+            order_revision: 0,
         };
         ui.mount(
             &document,
@@ -384,6 +389,9 @@ impl Ui {
         self.changed.sort_unstable();
         self.changed.dedup();
         work.changed = self.changed.len();
+        if work.changed > 0 {
+            self.revision = self.revision.wrapping_add(1);
+        }
         PointerResult { activate, work }
     }
     fn mark_style(&mut self, i: usize) {
