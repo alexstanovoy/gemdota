@@ -239,3 +239,25 @@ For `python3 -B examples/compare.py` put the reference project's
 `tools/reference` on PYTHONPATH. The comparison reads only the stock
 screenshots, capture metadata and two terrain outputs. Fixture v1 SHA-256
 `41202d22bcb71303dafc45b0dc4648e1e35e35e26826bf49bfe4115939bbd1f3`.
+
+## Live particle handoff
+
+After the particle lane's compute merge, `draw_evaluated(view, t, target, LiveParticles)`
+borrows its `gpu::compute::Evaluator` on the same device and queue. Call after
+dispatch. Supply only permission-filtered sprites with resolved gates, sheet
+frames, effect ID, system ordinal and current count. The renderer checks
+epoch, identity, count and drawable flag, then gathers just these dense
+ranges GPU to GPU before sampling. Unchanged groups reuse the allocation.
+Ranges changing size or binding rebuild the particle pass. No CPU download in
+play. Enable the particles dependency's `compute` feature and forward
+`deterministic-render` for exact comparisons.
+
+The focused Vulkan Chronosphere test matched all 2,048 checked bytes of
+drawable device rows with the independent CPU simulation, including reversed
+span order and alternating buffers. The test also rejects a stale draw.
+Clippy and the wasm32 library check passed. The two timed runs above used
+the same frozen, already emitted particle rows and live GPU sampling. Their
+cost excludes the newly added evaluator dispatch and gather. The fixture
+uses the first sprite sheet frame and simplified additive/alpha blending.
+It still needs animated sheets, non-sprite draws, equipment, environmental
+lighting and actual match visibility for visual parity.

@@ -5,7 +5,7 @@ edition = "2024"
 
 [features]
 default = []
-deterministic-render = ["gemdota2_anim/deterministic-render"]
+deterministic-render = ["gemdota2_anim/deterministic-render", "gemdota2_particles/deterministic-render"]
 snapshot = ["dep:futures-channel"]
 fixture = ["dep:serde", "wgpu/serde"]
 
@@ -13,7 +13,7 @@ fixture = ["dep:serde", "wgpu/serde"]
 serde = { version = "1.0.229", default-features = false, features = ["derive","std"], optional = true }
 gemdota2_anim = { path = "../../../../gd2-anim/gemdota2/crates/gemdota2_anim", default-features = false }
 gemdota2_assets = { path = "../../../../gd2-assets/gemdota2/crates/gemdota2_assets", default-features = false }
-gemdota2_particles = { path = "../../../../../gemdota2/crates/gemdota2_particles", default-features = false }
+gemdota2_particles = { path = "../../../../../gemdota2/crates/gemdota2_particles", default-features = false, features = ["compute"] }
 futures-channel = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 thiserror = { version = "2.0", default-features = false }

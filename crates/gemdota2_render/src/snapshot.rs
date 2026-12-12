@@ -16,6 +16,7 @@ pub struct Draw {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snapshot {
     /// Birth ID, parent ID and sampled Q16.16 center/radius in renderer order.
+    pub particle_rows: Vec<u8>,
     pub particles: Vec<([u32; 4], [i32; 4])>,
     pub palettes: Vec<crate::Bone>,
     pub draws: Vec<Draw>,
@@ -58,7 +59,8 @@ impl Renderer {
         let size =
             image_bytes * 2 + b.draws.size() + b.visible.size() + b.slots.size() + b.bones.size();
         let particle_bytes = self.particles.as_ref().map_or(0, |p| p.sampled.size());
-        let staging = self.staging(size + particle_bytes)?;
+        let rows = self.particles.as_ref().map_or(0, |p| p.input.size());
+        let staging = self.staging(size + particle_bytes + rows)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (offset, texture) in [(0, output), (image_bytes, self.targets.depth.texture())] {
             encoder.copy_texture_to_buffer(
@@ -81,6 +83,7 @@ impl Renderer {
         }
         if let Some(p) = &self.particles {
             encoder.copy_buffer_to_buffer(&p.sampled, 0, &staging, offset, particle_bytes);
+            encoder.copy_buffer_to_buffer(&p.input, 0, &staging, offset + particle_bytes, rows);
         }
         let bytes = self.map(encoder, staging).await?;
         let images = bytes[..(image_bytes * 2) as usize].chunks_exact(image_bytes as usize);
@@ -97,6 +100,7 @@ impl Renderer {
         let (indices, tail) = tail.split_at(b.visible.size() as usize);
         let (slots, tail) = tail.split_at(b.slots.size() as usize);
         let (bones, particle_data) = tail.split_at(b.bones.size() as usize);
+        let (particle_data, particle_rows) = particle_data.split_at(particle_bytes as usize);
         let particles = words::<GpuSprite>(particle_data)
             .into_iter()
             .map(|p| (p.identity, p.center_radius))
@@ -151,6 +155,7 @@ impl Renderer {
             .map(|b| crate::Bone([b.x, b.y, b.z]))
             .collect();
         Ok(Snapshot {
+            particle_rows: particle_rows.to_vec(),
             particles,
             palettes,
             color,
