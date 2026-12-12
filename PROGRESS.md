@@ -56,7 +56,7 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` → `41ebb9a` → `5cc61f2` → `6d78086` → `7f4ddb4` → `ee52dc3` → `c6fd810` | Panorama [draw v1](crates/gemdota2_ui/DRAW.md), skrifa 0.44, scoped HUD controls. The engine binds roster, draft, abilities, chat and result. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` → `d00d077` → `256c570` → `f304da2` | Pack v6, worker completion epochs, cache, checked actor narrowing. Native dev-only particle decoder. [Delivery](crates/gemdota2_assets/DELIVERY.md). |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` → `0cd44af` → `ab2c799` | Signed anchors and occurrence keys. Checked 127 heroes, one inherited channel, three inherited slots and summon declaration ownership. |
-| Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` → `51a3f27` → `e04a5ed` → `03e7b36` → `85ee999` → `5284767` | Device-independent effect IDs and signed times. Vulkan evaluator, fallback per unsupported node, 17,195 complete hero trees reported by the lane. |
+| Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` → `51a3f27` → `e04a5ed` → `03e7b36` → `85ee999` → `5284767` → `034bba7` | Device-independent effect IDs and signed times. Vulkan evaluator, fallback per unsupported node, 17,195 complete hero trees reported by the lane. |
 | Render | `0599b4e` → `e32c642` → `9d74289` → `fc8642e` → `2459b61` → `b4fc30a` → `1e7355b` → `dd90785` → `f223cd9` | Transactional actor slots, cooked surfaces, checked WGSL math, live GPU particle spans and mask uploads. [Workloads](crates/gemdota2_render/LANE.md). |
 
 

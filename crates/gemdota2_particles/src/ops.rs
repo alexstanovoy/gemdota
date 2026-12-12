@@ -2944,7 +2944,40 @@ impl<'a> ParticleStep<'a> {
         self.set_scalar(field, next);
     }
 
-    fn set_scalar(&mut self, field: ScalarField, value: f32) {
+    /// Trace once. The device uses the same target and applies the translation
+    /// to its own current and previous positions in program order.
+    pub(crate) fn project(
+        &mut self,
+        ground: &Ground,
+        context: &OperatorContext<'_>,
+        ordinal: usize,
+    ) -> Option<(Vec3, f32, Option<Vec3>)> {
+        let index = self.index;
+        let at = self.scalar_context(context);
+        let mut random = particle_random(context.seed, self.pool.draw_key[index], ordinal);
+        let pool = &mut self.pool;
+        match ground.project(&at, &mut random) {
+            Projection::Missing => pool.missing_input[index] = true,
+            Projection::Kill => pool.dead[index] = true,
+            Projection::Keep => {}
+            Projection::Place(position, normal) => {
+                let share = if ground.lerp > 0. {
+                    (pool.step_time[index] / ground.lerp).clamp(0., 1.)
+                } else {
+                    1.
+                };
+                let delta = (position - pool.pos[index]) * share;
+                pool.pos[index] += delta;
+                pool.prev_pos[index] += delta;
+                if let Some(value) = normal {
+                    pool.normal[index] = value;
+                }
+                return Some((position, share, normal));
+            }
+        }
+        None
+    }
+    pub(crate) fn set_scalar(&mut self, field: ScalarField, value: f32) {
         let index = self.index;
         let pool = &mut self.pool;
         match field {
@@ -3318,7 +3351,7 @@ impl Operator {
                 let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let output = range.each_ref().map(|v| v.eval(&at, &mut rng));
                 let pos = at.vectors.position * scale;
-                let noise = value_noise(
+                let noise = crate::math::scalar_noise(
                     context.seed,
                     [pos.x, pos.y, pos.z, context.system_age * time_scale],
                 );
@@ -3367,28 +3400,7 @@ impl Operator {
                 particle.set_scalar(field, result);
             }
             Self::Ground(ref ground) => {
-                let at = particle.scalar_context(context);
-                let mut random =
-                    particle_random(context.seed, particle.pool.draw_key[index], ordinal);
-                let pool = &mut particle.pool;
-                match ground.project(&at, &mut random) {
-                    Projection::Missing => pool.missing_input[index] = true,
-                    Projection::Kill => pool.dead[index] = true,
-                    Projection::Keep => {}
-                    Projection::Place(position, normal) => {
-                        let share = if ground.lerp > 0. {
-                            (pool.step_time[index] / ground.lerp).clamp(0., 1.)
-                        } else {
-                            1.
-                        };
-                        let delta = (position - pool.pos[index]) * share;
-                        pool.pos[index] += delta;
-                        pool.prev_pos[index] += delta;
-                        if let Some(value) = normal {
-                            pool.normal[index] = value;
-                        }
-                    }
-                }
+                particle.project(ground, context, ordinal);
             }
             Self::MaintainPath {
                 path,
@@ -3497,7 +3509,10 @@ impl Operator {
                 input,
                 output,
             } => {
-                let mapped = lerp(output, fraction(particle.pool.vel[index].length(), input));
+                let mapped = lerp(
+                    output,
+                    crate::math::device_fraction(particle.pool.vel[index].length(), input),
+                );
                 let old = particle.attributes().get(field);
                 particle.set_scalar(field, lerp([old, mapped], context.strength));
             }
@@ -3697,18 +3712,20 @@ impl Operator {
                 rigid,
                 use_bones,
                 rotation,
-            } => lock_to_bone(
-                particle,
-                context.points,
-                cp,
-                BoneConstraint {
-                    fade,
-                    previous_scale,
-                    rigid,
-                    use_bones,
-                    rotation,
-                },
-            ),
+            } => {
+                let _ = lock_to_bone(
+                    particle,
+                    context.points,
+                    cp,
+                    BoneConstraint {
+                        fade,
+                        previous_scale,
+                        rigid,
+                        use_bones,
+                        rotation,
+                    },
+                );
+            }
             Self::MoveToHitbox {
                 cp,
                 lifetime,
@@ -4185,20 +4202,20 @@ fn skin_particle(particle: &mut ParticleStep<'_>, points: &ControlPoints, cp: Cp
     }
 }
 
-struct BoneConstraint {
-    fade: [f32; 2],
-    previous_scale: f32,
-    rigid: bool,
-    use_bones: bool,
-    rotation: u8,
+pub(crate) struct BoneConstraint {
+    pub fade: [f32; 2],
+    pub previous_scale: f32,
+    pub rigid: bool,
+    pub use_bones: bool,
+    pub rotation: u8,
 }
 
-fn lock_to_bone(
+pub(crate) fn lock_to_bone(
     particle: &mut ParticleStep<'_>,
     points: &ControlPoints,
     cp: CpIndex,
     constraint: BoneConstraint,
-) {
+) -> Option<Vec3> {
     let BoneConstraint {
         fade,
         previous_scale,
@@ -4213,7 +4230,7 @@ fn lock_to_bone(
         if age <= fade[0] {
             1.0
         } else if age >= fade[1] {
-            return;
+            return None;
         } else {
             1.0 - (age - fade[0]) / (fade[1] - fade[0]).max(1e-6)
         }
@@ -4221,7 +4238,7 @@ fn lock_to_bone(
         1.0
     };
     if weight <= 0.0 {
-        return;
+        return None;
     }
 
     // Lazily bind particles created without CreateOnModel (e.g. CreateWithinSphere + LockToBone)
@@ -4273,7 +4290,7 @@ fn lock_to_bone(
             pool.yaw[index] += dz * weight;
             pool.rotation[index] += dz * weight;
         }
-        return;
+        return Some(delta);
     }
 
     // Skinned mesh snapshot lock (when bound to a snapshot without bone_transforms).
@@ -4297,10 +4314,11 @@ fn lock_to_bone(
         if rotation == 2 {
             pool.normal[index] = curr_norm;
         }
-        return;
+        return Some(delta);
     }
 
     pool.missing_input[index] = true;
+    None
 }
 
 fn move_to_hitbox(

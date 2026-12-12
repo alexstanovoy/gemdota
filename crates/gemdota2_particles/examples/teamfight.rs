@@ -269,6 +269,7 @@ fn main() {
     let mut peak_device = 0;
     let mut rows = 0u64;
     let mut device_rows = 0u64;
+    let mut feedback_rows = 0u64;
     let mut operations = 0;
     let mut upload = 0;
     let mut sampled = 0usize;
@@ -340,6 +341,7 @@ fn main() {
         peak_device = peak_device.max(stats.device_rows);
         rows += u64::from(stats.rows);
         device_rows += u64::from(stats.device_rows);
+        feedback_rows += u64::from(stats.motion_feedback_rows);
         operations += stats.operations;
         upload += stats.upload_bytes;
         {
@@ -397,7 +399,7 @@ fn main() {
     let metrics: Vec<_> = cpu.iter().map(CpuParticleSim::metrics).collect();
     println!("matched checkpoints={checked} bytes={checked_bytes}");
     println!(
-        "rows={rows} device_rows={device_rows} ops={operations} peak={peak} peak_device={peak_device} peak_batches={peak_batches} draw_samples={sampled} missing_batches={missing}"
+        "rows={rows} device_rows={device_rows} motion_feedback={feedback_rows} ops={operations} peak={peak} peak_device={peak_device} peak_batches={peak_batches} draw_samples={sampled} missing_batches={missing}"
     );
     println!(
         "slots={} emitted={} dropped={} skipped={} reference_bytes={} device_buffers={} upload_bytes/frame={}",

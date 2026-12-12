@@ -1,7 +1,8 @@
 //! Persistent compute evaluator. The shared scheduler samples emitters, CPs,
 //! field providers and lifetime predicates. An independent node either runs
 //! its complete numerical update on the device or stays on the CPU. The latter
-//! also covers nodes that feed other nodes or need host-only scene geometry.
+//! includes unknown data dependencies. Feedback rows mirror only those channels
+//! needed by the scheduler for queries, child births or CP writes.
 //!
 //! Call [Evaluator::dispatch] once per presentation sample. Queue submission
 //! orders it before the renderer. [Evaluator::output] contains dense
@@ -43,6 +44,9 @@ pub enum Error {
 pub struct Stats {
     pub rows: u32,
     pub device_rows: u32,
+    /// Device rows that must also expose motion to the host scheduler.
+    pub motion_feedback_rows: u32,
+    pub motion_feedback_systems: u32,
     pub operations: usize,
     pub device_systems: u32,
     pub upload_bytes: usize,
@@ -58,6 +62,7 @@ pub struct Span {
     pub count: u32,
     pub drawable: bool,
     pub device: bool,
+    pub motion_feedback: bool,
 }
 
 #[repr(C)]
@@ -118,6 +123,7 @@ impl Frame {
             count: node.pool.len() as u32,
             drawable: node.drawable(),
             device: node.deferred.is_some(),
+            motion_feedback: node.deferred.as_ref().is_some_and(|d| d.feedback.motion),
         });
         if let Some(deferred) = &mut node.deferred {
             deferred.append(&node.pool, self);
@@ -148,6 +154,10 @@ impl Frame {
             if span.device {
                 stats.device_rows += span.count;
                 stats.device_systems += 1;
+                if span.motion_feedback {
+                    stats.motion_feedback_rows += span.count;
+                    stats.motion_feedback_systems += 1;
+                }
             }
         }
         stats
