@@ -44,8 +44,10 @@ png = { version = "0.18", default-features = false }
 [lints.rust]
 unsafe_code = "forbid"
 warnings = "deny"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(gemdota_product)'] }
 
 [lints.clippy]
-all = "deny"
+all = { level = "deny", priority = -1 }
+disallowed_methods = "deny"
 
 [workspace]

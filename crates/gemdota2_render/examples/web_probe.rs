@@ -1,5 +1,5 @@
 //! WebGPU capability and correctness check for a secure origin. This is an
-//! analytic scene, not a benchmark. Run the direct path first on new devices.
+//! analytic scene. Run the direct path first on new devices.
 #![cfg(target_arch = "wasm32")]
 
 use gemdota2_render::*;
@@ -11,7 +11,7 @@ const UNIT: i32 = 65536;
 const IDENTITY: [[f32;4];4] = [[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
 
 #[wasm_bindgen]
-pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<String,JsValue> {
+pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe,JsValue> {
     console_error_panic_hook::set_once();
     let [width,height] = [canvas.width(),canvas.height()];
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -37,11 +37,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<String,J
     let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut renderer = setup(&device,&queue,config).map_err(|e|e.to_string())?;
     if let Some(error) = guard.pop().await { return Err(error.to_string().into()); }
-    let frame = match surface.get_current_texture() {
-        CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => frame,
-        _ => return Err("cannot acquire WebGPU canvas".into()),
-    };
-    let output = frame.texture.create_view(&wgpu::TextureViewDescriptor { format:Some(format),..Default::default() });
+    let (frame,output) = acquire(&surface,format)?;
     let view = View {
         view_projection: IDENTITY, light_projection: IDENTITY,
         sample:Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap(),
@@ -62,9 +58,44 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<String,J
     if !image.depth.iter().all(|z| *z == 0.25_f32.to_bits()) || image.draws[1].visible != [[64,0]] {
         return Err("incorrect depth or visible slot".into());
     }
-    Ok(format!("{:?} {tier:?} {width}×{height} {format:?} {batching:?} draws={} timestamps={} bytes={} storage={}",
+    let report = format!("{:?} {tier:?} {width}×{height} {format:?} {batching:?} draws={} timestamps={} bytes={} storage={}",
         adapter.get_info(), stats.draws, renderer.timestamps_available(),renderer.resident_bytes(),
-        device.limits().max_storage_buffer_binding_size))
+        device.limits().max_storage_buffer_binding_size);
+    Ok(Probe {renderer,surface,queue,view,format,report})
+}
+
+fn acquire(surface: &wgpu::Surface<'_>, format:wgpu::TextureFormat) -> Result<(wgpu::SurfaceTexture,wgpu::TextureView),JsValue> {
+    let frame = match surface.get_current_texture() {
+        CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        _ => return Err("cannot acquire WebGPU canvas".into()),
+    };
+    let output = frame.texture.create_view(&wgpu::TextureViewDescriptor { format:Some(format),..Default::default() });
+    Ok((frame,output))
+}
+
+#[wasm_bindgen]
+pub struct Probe {
+    renderer: Renderer,
+    surface: wgpu::Surface<'static>,
+    queue: wgpu::Queue,
+    view: View,
+    format: wgpu::TextureFormat,
+    report: String,
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub fn report(&self) -> String { self.report.clone() }
+
+    /// One motion sample per host animation frame, no synchronous readback.
+    pub fn draw(&mut self, fraction:u16) -> Result<(), JsValue> {
+        let (frame,output) = acquire(&self.surface,self.format)?;
+        self.view.sample = Sample::from_q16(fraction);
+        self.renderer.draw(self.view,&output).map_err(|e|e.to_string())?;
+        self.queue.present(frame);
+        while self.renderer.take_timing().is_some() {}
+        Ok(())
+    }
 }
 
 fn setup(device:&wgpu::Device,queue:&wgpu::Queue,config:Config) -> Result<Renderer,Error> {

@@ -6,15 +6,43 @@
 <canvas width="512" height="256" style="max-width:100%"></canvas>
 <pre style="white-space:pre-wrap"></pre>
 <script type="module">
-import init,{probe} from './web_probe.js'
-const output=document.querySelector('pre')
-window.result=(async()=>{
-    if(!isSecureContext || !navigator.gpu) throw Error('WebGPU needs a secure context and an adapter')
+import init, {probe} from './web_probe.js'
+
+const output = document.querySelector('pre')
+const canvas = document.querySelector('canvas')
+const query = new URL(location.href).searchParams
+
+async function cadence(scene) {
+    const next = () => new Promise(requestAnimationFrame)
+    const deltas = []
+    let last = await next()
+    for (let frame = 0; frame < 240; ++frame) {
+        scene.draw(Math.floor(frame * 65536 / 240))
+        const now = await next()
+        deltas.push(now - last)
+        last = now
+    }
+    scene.draw(32768)
+    deltas.sort((a,b) => a-b)
+    const hz = 240000 / deltas.reduce((sum,n) => sum+n, 0)
+    return `Analytic quad, 240 rAF intervals, ${hz.toFixed(1)} fps, p99 ${deltas[237].toFixed(1)} ms`
+}
+
+window.result = (async () => {
+    if (!isSecureContext || !navigator.gpu) throw Error('WebGPU needs a secure context and an adapter')
     await init()
-    const first=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
-    const mode=new URL(location.href).searchParams.get('mode')
-    const result=await probe(document.querySelector('canvas'),mode==='indirect')
-    output.textContent=`PASS ${result} isolated=${crossOriginIsolated} firstAdapter=${!!first}`
+    const first = await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+    const measure = query.has('cadence')
+    if (measure) {
+        canvas.width = 1920
+        canvas.height = 1080
+    }
+    const scene = await probe(canvas, query.get('mode') === 'indirect')
+    output.textContent = `PASS ${scene.report()} isolated=${crossOriginIsolated} firstAdapter=${!!first}`
+    if (measure) output.textContent += '\n' + await cadence(scene)
     return output.textContent
-})().catch(e=>{output.textContent='FAIL '+e; throw e})
+})().catch(error => {
+    output.textContent = 'FAIL ' + error
+    throw error
+})
 </script>

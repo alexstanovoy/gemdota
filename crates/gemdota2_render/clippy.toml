@@ -1,0 +1,16 @@
+# The integrated workspace supplies its own clock and entropy denylist.
+disallowed-methods = [
+    "std::time::Instant::now",
+    "std::time::Instant::elapsed",
+    "std::time::SystemTime::now",
+    "std::time::SystemTime::elapsed",
+    "std::hash::RandomState::new",
+    "rand::thread_rng",
+    "rand::rng",
+    "rand::random",
+    "getrandom::fill",
+    "getrandom::u32",
+    "getrandom::u64",
+    "js_sys::Date::now",
+    "web_sys::Performance::now",
+]

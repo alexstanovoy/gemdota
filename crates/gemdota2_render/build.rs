@@ -104,7 +104,12 @@ fn bindings(code: &mut String, shader: &str, module: &Module, info: &ModuleInfo)
         let name = var.name.as_ref().unwrap();
         let stages: std::collections::BTreeSet<_> = module.entry_points.iter().enumerate()
             .filter(|(i, _)| !info.get_entry_point(*i)[h].is_empty())
-            .map(|(_, ep)| format!("wgpu::ShaderStages::{}", format!("{:?}", ep.stage).to_uppercase()))
+            .map(|(_, ep)| match ep.stage {
+                naga::ShaderStage::Vertex => "wgpu::ShaderStages::VERTEX",
+                naga::ShaderStage::Fragment => "wgpu::ShaderStages::FRAGMENT",
+                naga::ShaderStage::Compute => "wgpu::ShaderStages::COMPUTE",
+                _ => panic!("unsupported stage in {shader}"),
+            })
             .collect();
         let (kind, binding) = resource(var.space, &module.types[var.ty].inner);
         let usage = if kind == "Buffer" {

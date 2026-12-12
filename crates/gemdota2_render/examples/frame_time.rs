@@ -32,6 +32,7 @@ fn main() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[expect(clippy::disallowed_methods, reason = "headless render timing harness")]
 fn measure(stock:&stock::Stock, device:&wgpu::Device, queue:&wgpu::Queue, copies:u32, mode:Batching) {
     use std::time::{Duration, Instant};
     const WARM: usize = 64;

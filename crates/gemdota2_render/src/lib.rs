@@ -1,6 +1,9 @@
 //! The presentation side of the scene boundary. A host supplies the device, target,
 //! sampled time and an ordered stream of facts already projected to one viewer.
 
+#[cfg(all(gemdota_product, any(feature="snapshot",feature="deterministic-render")))]
+compile_error!("product builds cannot enable renderer verification features");
+
 mod cull;
 mod geometry;
 mod gpu { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }

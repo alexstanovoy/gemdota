@@ -6,6 +6,11 @@ mod gpu;
 use gemdota2_render::*;
 
 
+fn device_and_queue() -> (wgpu::Device, wgpu::Queue) {
+    static GPU: std::sync::OnceLock<(wgpu::Device, wgpu::Queue)> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| pollster::block_on(gpu::device())).clone()
+}
+
 const UNIT: i32 = 65536;
 const IDENTITY: [[f32;4];4] = [
     [1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.],
@@ -17,6 +22,15 @@ fn camera() -> View {
         eye: [0,0,2*UNIT], light_direction: [0.,0.,1.], sun: [1.;3], ambient: [0.;3],
         fog_bounds: [-1.,-1.,2.,2.], fog_light: 0., exposure: 1.,
     }
+}
+
+fn white() -> Page<'static> {
+    Page { size:[1,1], display:[1,1], layers:1, mips:1,
+        format:wgpu::TextureFormat::Rgba8UnormSrgb, data:&[255;4] }
+}
+
+fn unlit(layer:u32) -> Material {
+    Material::unlit(Image { page:PageId::new(0),layer })
 }
 
 fn vertex([x,y]: [i32;2]) -> Vertex {
@@ -46,12 +60,12 @@ fn apply(renderer: &mut Renderer, sequence: u64, changes: &[Delta<'_>]) -> Resul
 
 #[test]
 fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
-    let (device, queue) = pollster::block_on(gpu::device());
+    let (device, queue) = device_and_queue();
     let config = gpu::config([17,9], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
     let page = Page { size: [1,1],display:[1,1], layers: 2, mips: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb, data: &[0,255,0,255,255,0,0,255] };
-    let mat = Material { casts_shadow: true, ..Material::unlit(Image {page: PageId::new(0), layer:1}) };
+    let mat = Material { casts_shadow: true, ..unlit(1) };
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None}];
     let models = [Model {capacity:130,bones:1,parts:&parts}];
@@ -99,7 +113,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
 
 #[test]
 fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([8,4],Batching::Indirect);
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());
@@ -176,7 +190,7 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     let front = [Part {material:MaterialId::new(1),..part}];
     let models = [Model { capacity:1,bones:1,parts:&back },Model {capacity:1,bones:1,parts:&front}];
     let scene = Scene { first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None };
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([3,3],Batching::Indirect);
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let output = gpu::output(&device,config);
@@ -200,12 +214,12 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
 
 #[test]
 fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([3,3],Batching::Indirect);
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());
-    let page = Page { size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4] };
-    let mat = Material { casts_shadow:true,..Material::unlit(Image {page:PageId::new(0),layer:0}) };
+    let page = white();
+    let mat = Material { casts_shadow:true,..unlit(0) };
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:Some(2)};
     let parts = [part,Part {near:2,far:None,..part}];
@@ -234,13 +248,12 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
 
 #[test]
 fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([3,3],Batching::Indirect);
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());
-    let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,
-        format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4]};
-    let base = Material::unlit(Image {page:PageId::new(0),layer:0});
+    let page = white();
+    let base = unlit(0);
     let materials = [Material {blend:Blend::Alpha,..base},base,Material {blend:Blend::Alpha,..base}];
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let parts = [0,1,2].map(|i| [Part {
@@ -273,14 +286,14 @@ fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
     assert_eq!(Tier::choose(F::empty()),Err(Error::Compression));
     assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2),Ok(Tier::Etc2));
     assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2 | F::TEXTURE_COMPRESSION_ASTC),Ok(Tier::Astc));
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([4,4],Batching::Direct);
     let epoch = Epoch::new(10);
     let empty = Scene {first_sequence:0,epoch, pages:&[],materials:&[],models:&[],fog_size:[1,1],overlay:None};
     let page = Page {size:[4,4],display:[4,4],layers:1,mips:2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:&[0;8]};
     let load = |scene:&Scene<'_>|Renderer::new(&device,&queue,config,scene).err();
     assert_eq!(load(&Scene {pages:&[page],..empty}),Some(Error::Page(PageId::new(0),"wrong byte length for mip chain")));
-    let material = Material::unlit(Image {page:PageId::new(0),layer:0});
+    let material = unlit(0);
     assert_eq!(load(&Scene {materials:&[material],..empty}),Some(Error::Page(PageId::new(0),"missing page")));
     assert_eq!(Renderer::new(&device,&queue, Config {max_bytes:1,..config}, &empty).err(), Some(Error::Limit("GPU payload")));
     let mut renderer = Renderer::new(&device,&queue,config,&empty).unwrap();
@@ -293,10 +306,10 @@ fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
 
 #[test]
 fn descending_positions_round_down_in_the_published_bracket() {
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([1,1],Batching::Indirect);
-    let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4]};
-    let mat = Material::unlit(Image {page:PageId::new(0),layer:0});
+    let page = white();
+    let mat = unlit(0);
     let vertices = [[-1,-1],[1,-1],[1,1]].map(vertex);
     let part = Part {vertices:&vertices,indices:&[0,1,2],material:MaterialId::new(0),near:0,far:None};
     let model = Model {capacity:1,bones:1,parts:&[part]};
@@ -317,7 +330,7 @@ fn descending_positions_round_down_in_the_published_bracket() {
 
 #[test]
 fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
-    let (device,queue) = pollster::block_on(gpu::device());
+    let (device,queue) = device_and_queue();
     let config = gpu::config([4,2],Batching::Direct);
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());

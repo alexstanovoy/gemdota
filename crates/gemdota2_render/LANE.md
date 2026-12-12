@@ -161,3 +161,7 @@ Admission also checks core binding, dispatch, layer, mip and payload limits.
 `Delta::Atlas` replaces a whole-block rectangle of one single-mip overlay
 layer. The R8 glyph test changed two texels with four uploaded bytes and
 proved that an invalid later patch rolls back the entire batch.
+
+The example page also accepts `?cadence` (or `?mode=indirect&cadence`) for
+240 moving canvas samples at 1080p, reporting rAF intervals separately from
+correctness. This is a diagnostic quad, not the mobile acceptance workload.
