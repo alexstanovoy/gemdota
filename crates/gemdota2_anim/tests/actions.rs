@@ -299,6 +299,7 @@ fn scaled_cast_keeps_authored_rate_and_the_selected_gesture_during_recovery() {
 fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_route() {
     let mut attacks = 0;
     let mut inherited = [0; 3];
+    let mut missing = [0; 3];
     let mut cast = [0; 5];
     let mut channel = [0; 5];
     let routes = GestureSlots::new(0, 1, 2).unwrap();
@@ -386,7 +387,34 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
                         assert!(actor.current(Slot::Base).is_none());
                         1
                     }
+                    ActivityLink::Passive(_) => {
+                        assert_eq!(stage, CastStage::Windup(1));
+                        assert_eq!(result, Err(ActionError::PassiveDeclaration));
+                        assert!(actor.current(Slot::Base).is_none());
+                        missing[0] += 1;
+                        2
+                    }
+                    ActivityLink::Attack(_) => {
+                        assert_eq!(stage, CastStage::Windup(1));
+                        assert_eq!(result, Err(ActionError::NeedsSwing));
+                        assert!(actor.current(Slot::Base).is_none());
+                        // Supply a separate actual swing. The cast request alone
+                        // must not trigger the attack or consume its occurrence.
+                        let fact = attack(Some(100 << 16), Some(150 << 16));
+                        let active = binding
+                            .start(&mut actor, fact, &[], occurrence(), request.time)
+                            .unwrap();
+                        assert_eq!(
+                            actor.current(active.handle.slot()).unwrap().phase,
+                            Phase::Attack
+                        );
+                        missing[1] += 1;
+                        2
+                    }
                     ActivityLink::Unresolved(name) => {
+                        if stage == CastStage::Windup(1) {
+                            missing[2] += 1;
+                        }
                         assert_ne!(name, "ACT_INVALID");
                         assert_eq!(result, Err(ActionError::MissingActivity));
                         2
@@ -428,6 +456,7 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
     // Include the 15 explicit _base links above as well as verifying the
     // original 1,310 local rows independently of the resolver.
     assert_eq!(inherited, [10, 3, 2]);
+    assert_eq!(missing, [52, 9, 69]);
     assert_eq!(cast, [459, 86, 130, 10, 625]);
     assert_eq!(
         [

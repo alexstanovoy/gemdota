@@ -13,6 +13,8 @@ pub enum GestureSlot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AbilityAnimation<'a> {
     pub cast: Option<&'a str>,
+    /// Default behavior only. Upgrades and actual execution belong to gameplay.
+    pub behavior: Option<&'a str>,
     pub channel: Option<&'a str>,
     pub gesture: Option<GestureSlot>,
     pub playback: Rate,
@@ -111,6 +113,7 @@ impl<'a> AbilityAnimation<'a> {
             playback,
             ignores_model_scale: field("AnimationIgnoresModelScale") == Some("1"),
             cast: field("AbilityCastAnimation"),
+            behavior: field("AbilityBehavior"),
             channel: field("AbilityChannelAnimation"),
             gesture,
             points,

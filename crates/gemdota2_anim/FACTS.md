@@ -33,3 +33,5 @@ The 76 explicit invalid values suppress an animation. The 130 other failed looku
 Ask for an effective gameplay form, stance, upgrade or inflictor only where it changes the visible action and cannot be read directly. Choosing an alternate activity on the same body requires an authored client mapping or an independent observation. A missing clip by itself adds no simulator requirement.
 
 The raw table above counts local fields. Fifteen of the 474 omissions declare an explicit `_base` reference. Their parent scripts supply ten suppressions, three plain activities and two tagged activities. The effective totals are 459 absent, 86 suppressed, 130 unresolved against the base body, ten tagged and 625 plain. No `ability_base` cast animation exists in this install.
+
+The 130 unresolved model names include 52 passive declarations and nine attack autocasts. A passive proc has no ordinary cast windup. Route an authorized swing independently through the attack binding. For a passive that becomes castable or an attack toggle that changes behavior, retain the effective gameplay mode and the disclosed execution kind. Never infer a swing from a cast or toggle.

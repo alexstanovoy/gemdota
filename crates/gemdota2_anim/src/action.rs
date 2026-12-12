@@ -35,6 +35,8 @@ pub enum ActionError {
     UnboundAbility,
     NoMapping,
     Disabled,
+    PassiveDeclaration,
+    NeedsSwing,
     MissingActivity,
     InvalidLevel,
     DistanceWithheld,
@@ -237,6 +239,11 @@ pub enum ActivityLink {
     Unspecified,
     /// Explicit negative in the script. Never replace it with a parent activity.
     Disabled,
+    /// Default passive with no matching cast activity on this body.
+    Passive(String),
+    /// Autocast attack with no separate matching cast activity. A disclosed
+    /// swing uses AttackBinding. A toggle or proc cannot start a swing here.
+    Attack(String),
     Unresolved(String),
     Model(ActivityId),
 }
@@ -252,10 +259,38 @@ impl ActivityLink {
                 .map_or_else(|| Self::Unresolved(name.to_owned()), Self::Model),
         }
     }
+    fn cast(graph: &SequenceGraph, row: &crate::AbilityAnimation<'_>) -> Self {
+        let declared = Self::read(graph, row.cast);
+        let Self::Unresolved(name) = declared else {
+            return declared;
+        };
+        let flags = row.behavior.unwrap_or_default();
+        let has = |flag: &str| flags.split('|').any(|value| value.trim() == flag);
+        if has("DOTA_ABILITY_BEHAVIOR_ATTACK") && has("DOTA_ABILITY_BEHAVIOR_AUTOCAST") {
+            return Self::Attack(name);
+        }
+        if has("DOTA_ABILITY_BEHAVIOR_PASSIVE")
+            && ![
+                "DOTA_ABILITY_BEHAVIOR_UNIT_TARGET",
+                "DOTA_ABILITY_BEHAVIOR_POINT",
+                "DOTA_ABILITY_BEHAVIOR_NO_TARGET",
+                "DOTA_ABILITY_BEHAVIOR_TOGGLE",
+                "DOTA_ABILITY_BEHAVIOR_CHANNELLED",
+                "DOTA_ABILITY_BEHAVIOR_ATTACK",
+            ]
+            .into_iter()
+            .any(has)
+        {
+            return Self::Passive(name);
+        }
+        Self::Unresolved(name)
+    }
     fn resolve(&self) -> Result<ActivityId, ActionError> {
         match self {
             Self::Unspecified => Err(ActionError::NoMapping),
             Self::Disabled => Err(ActionError::Disabled),
+            Self::Passive(_) => Err(ActionError::PassiveDeclaration),
+            Self::Attack(_) => Err(ActionError::NeedsSwing),
             Self::Unresolved(_) => Err(ActionError::MissingActivity),
             Self::Model(id) => Ok(*id),
         }
@@ -308,7 +343,7 @@ impl<'a> CastBindings<'a> {
         self.entries.insert(
             id,
             BoundAbility {
-                cast: ActivityLink::read(self.graph, row.cast),
+                cast: ActivityLink::cast(self.graph, &row),
                 channel: ActivityLink::read(self.graph, row.channel),
                 gesture: row.gesture,
                 playback: row.playback,
