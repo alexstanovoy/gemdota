@@ -117,6 +117,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
         .unwrap();
     let identity = glam::Mat4::IDENTITY.to_cols_array_2d();
     let view = View {
+        environment: None,
         sample: Sample::END,
         view_projection: identity,
         light_projection: identity,

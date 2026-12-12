@@ -16,6 +16,10 @@ pub struct Layer {
     pub scale: f32,
     pub rotation_degrees: f32,
     pub tint: [f32; 3],
+    pub secondary: [f32; 3],
+    pub offset: [f32; 2],
+    pub scroll: [f32; 2],
+    pub normal: Option<(Image, NormalPacking)>,
     pub ycocg: bool,
 }
 
@@ -32,6 +36,13 @@ pub struct Water {
     pub reflection: [f32; 4],
     pub refraction: [f32; 4],
     pub fog: [f32; 4],
+    pub shade_fog: bool,
+    pub shadow_factor: f32,
+    pub world_scale: f32,
+    pub time_scale: f32,
+    pub flow_exponent: f32,
+    pub glint: [f32; 4],
+    pub reflection_tint: [f32; 3],
 }
 
 pub fn format(texture: &Texture) -> F {
@@ -60,6 +71,25 @@ pub fn format(texture: &Texture) -> F {
     }
 }
 
+pub(crate) fn linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn normal((image, packing): (Image, Packing)) -> (Image, NormalPacking) {
+    (
+        image,
+        match packing {
+            Packing::Dxt5Normal => NormalPacking::AlphaGreen,
+            Packing::HemiOct | Packing::HemiOctBlueToAlpha => NormalPacking::HemiOct,
+            Packing::NormalRg => NormalPacking::Rg,
+            _ => NormalPacking::Rgb,
+        },
+    )
+}
+
 struct Params<'a>(&'a assets::Material);
 
 impl Params<'_> {
@@ -85,6 +115,10 @@ impl Params<'_> {
             })
             .unwrap_or(default)
     }
+    fn color(&self, key: &str) -> [f32; 3] {
+        self.rgb(key, [1.; 3]).map(linear)
+    }
+
     fn enabled(&self, key: &str) -> bool {
         self.0.flag(key) == Some(true)
     }
@@ -98,6 +132,7 @@ pub struct Surfaces<'a> {
     pages: Vec<(Link<Texture>, &'a Texture, Vec<u8>)>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
     pub(crate) remaining: usize,
+    flow: Option<Link<Texture>>,
 }
 
 impl<'a> Surfaces<'a> {
@@ -109,7 +144,15 @@ impl<'a> Surfaces<'a> {
             remaining: usize::try_from(pack.raw_bytes()).unwrap_or(usize::MAX),
             pages: Vec::new(),
             table: Vec::new(),
+            flow: None,
         }
+    }
+
+    /// Bind the level's world-space flow map before compiling its water VMAT.
+    #[must_use]
+    pub fn with_water_flow(mut self, flow: Link<Texture>) -> Self {
+        self.flow = Some(flow);
+        self
     }
 
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
@@ -217,16 +260,24 @@ impl<'a> Surfaces<'a> {
             Surface::Water => "g_tFlow",
             _ => "g_tColor",
         };
-        let mut texture = |key: &str| source.texture(key).map(|link| self.image(link)).transpose();
+        let flow = self.flow;
+        let mut texture = |key: &str| {
+            let link = if key == "g_tFlow" {
+                flow.or_else(|| source.texture(key))
+            } else {
+                source.texture(key)
+            };
+            link.map(|link| self.image(link)).transpose()
+        };
         let (color, packing) = texture(base)?.ok_or(Error::Invalid("missing VMAT base input"))?;
         let mut m = Material::unlit(color);
         m.surface = family;
         m.ycocg = packing == Packing::YCoCg;
         m.casts_shadow = !p.enabled("F_DO_NOT_CAST_SHADOWS");
         m.double_sided = p.enabled("F_RENDER_BACKFACES");
-        let tint = p.rgb("g_vColorTint", [1.; 3]);
+        let tint = p.color("g_vColorTint");
         m.tint = crate::cull::with_w(tint, 1.);
-        m.secondary_tint = p.rgb("g_vColorTint2", [1.; 3]);
+        m.secondary_tint = p.color("g_vColorTint2");
         if p.enabled("F_ALPHA_TEST") {
             m.cutoff = p.scalar("g_flAlphaTestReference", 0.5);
         }
@@ -238,17 +289,7 @@ impl<'a> Surfaces<'a> {
         if m.blend != Blend::Opaque {
             m.casts_shadow = false;
         }
-        m.normal = texture("g_tNormal")?.map(|(image, packing)| {
-            (
-                image,
-                match packing {
-                    Packing::Dxt5Normal => NormalPacking::AlphaGreen,
-                    Packing::HemiOct | Packing::HemiOctBlueToAlpha => NormalPacking::HemiOct,
-                    Packing::NormalRg => NormalPacking::Rg,
-                    _ => NormalPacking::Rgb,
-                },
-            )
-        });
+        m.normal = texture("g_tNormal")?.map(normal);
         match family {
             Surface::Hero => {
                 m.masks = [
@@ -267,10 +308,13 @@ impl<'a> Surfaces<'a> {
                 ]
                 .map(|key| p.scalar(key, 0.));
                 m.exponent = p.scalar("g_flSpecularExponent", 32.);
-                let scale = |rgb: &str, strength: &str| {
-                    p.rgb(rgb, [1.; 3]).map(|x| x * p.scalar(strength, 1.))
-                };
-                m.specular = scale("g_vSpecularColor", "g_flSpecularScale");
+                let scale =
+                    |rgb: &str, strength: &str| p.color(rgb).map(|x| x * p.scalar(strength, 1.));
+                m.specular = p.color("g_vSpecularColor");
+                m.specular_scale = p.scalar("g_flSpecularScale", 1.0);
+                m.rim_floor = p.scalar("g_flRimLightBlendToFull", 0.0);
+                m.warp_rows = p.enabled("g_bDiffuseWarpMaskSelectsWarpTopOrBottom");
+                m.warp_after_shadow = p.enabled("g_bDiffuseWarpApplyShadowsAfterWarp");
                 m.rim = scale("g_vRimLightColor", "g_flRimLightScale");
                 m.emission = scale("g_vSelfIllumTint", "g_flSelfIllumScale");
             }
@@ -290,7 +334,15 @@ impl<'a> Surfaces<'a> {
                     ycocg: packing == Packing::YCoCg,
                     scale: p.scalar(&format!("g_flTexCoordScale{i}"), 1.),
                     rotation_degrees: p.scalar(&format!("g_flTexCoordRotate{i}"), 0.),
-                    tint: p.rgb(&format!("g_vColorTint{i}"), [1.; 3]),
+                    tint: p.color(&format!("g_vColorTint{i}")),
+                    secondary: p.color(&format!("g_vColorTintB{i}")),
+                    normal: None,
+                    offset: p.rgb(&format!("g_vTexCoordOffset{i}"), [0.; 3])[..2]
+                        .try_into()
+                        .unwrap(),
+                    scroll: p.rgb(&format!("g_vTexCoordScroll{i}"), [0.; 3])[..2]
+                        .try_into()
+                        .unwrap(),
                 };
                 let mut layers = [layer(0, color, packing); 4];
                 for (i, l) in layers.iter_mut().enumerate().skip(1) {
@@ -298,12 +350,30 @@ impl<'a> Surfaces<'a> {
                         .ok_or(Error::Invalid("missing terrain layer"))?;
                     *l = layer(i, map, packing);
                 }
+                if p.enabled("F_NORMAL_MAP") {
+                    for (i, l) in layers.iter_mut().enumerate() {
+                        l.normal = texture(&format!("g_tNormal{i}"))?.map(normal);
+                    }
+                }
+                if p.enabled("F_TINT_MASK") {
+                    m.masks[0] = texture("g_tTintMasks")?.map(|v| v.0);
+                }
                 m.terrain = Some(layers);
             }
             Surface::Water => {
                 m.masks[0] = texture("g_tNoise")?.map(|v| v.0);
                 m.casts_shadow = false;
                 m.water = Some(Water {
+                    shade_fog: p.enabled("F_USE_FOG_COLOR"),
+                    shadow_factor: p.scalar("g_flWaterFogShadowFactor", 1.),
+                    time_scale: p.scalar("g_flFlowTimeScale", 1.),
+                    flow_exponent: p.scalar("g_flNormalFlowLerpExp", 1.),
+                    world_scale: p.scalar("g_flWorldPositionScale", 1.),
+                    reflection_tint: p.color("g_vReflectionTint"),
+                    glint: crate::cull::with_w(
+                        p.rgb("g_vReflectionDir", [0., -1., 0.]),
+                        p.scalar("g_flReflectionPower", 1.),
+                    ),
                     normal_scale: p.scalar("g_flNormalUvScale", 500.),
                     interval: p.scalar("g_flNormalFlowTimeIntervalInSeconds", 0.6),
                     scroll: p.scalar("g_flNormalFlowUvScrollDistance", 0.18),

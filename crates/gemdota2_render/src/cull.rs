@@ -66,7 +66,29 @@ impl View {
         let mut frusta = [[0; 4]; 12];
         frusta[..6].copy_from_slice(&planes(self.view_projection));
         frusta[6..].copy_from_slice(&planes(self.light_projection));
+        let e = self.environment.unwrap_or_default();
+        if self.environment.is_some()
+            && (e.fog_end <= e.fog_start
+                || e.fog_exponent <= 0.0
+                || e.shade
+                    .iter()
+                    .chain(&e.ground)
+                    .chain(&e.specular)
+                    .chain(&e.specular_direction)
+                    .chain(&e.distance_fog)
+                    .chain(&e.veil_tint)
+                    .chain([&e.fog_start, &e.fog_end, &e.fog_exponent])
+                    .any(|x| !x.is_finite()))
+        {
+            return Err(Error::Invalid("environment"));
+        }
         Ok(GpuFrame {
+            shade: with_w(e.shade, f32::from(self.environment.is_some())),
+            ground: with_w(e.ground, 0.),
+            specular: with_w(e.specular, 0.),
+            specular_direction: with_w(e.specular_direction, e.fog_exponent),
+            fog: with_w(e.distance_fog, e.fog_start),
+            veil: with_w(e.veil_tint, e.fog_end),
             camera: self.view_projection,
             light_camera: self.light_projection,
             eye: with_w(self.eye, 0),
@@ -126,6 +148,65 @@ pub(crate) fn compact(
                 indices[(bucket.output + draw.instance_count) as usize] = [index, bucket.material];
                 draw.instance_count += 1;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Environment, Error, Sample, View};
+
+    #[test]
+    fn regional_light_and_fog_parameters_use_separate_slots_and_validate_the_interval() {
+        let matrix = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j)));
+        let mut view = View {
+            sample: Sample::START,
+            view_projection: matrix,
+            light_projection: matrix,
+            eye: [0; 3],
+            light_direction: [0., 0., 1.],
+            sun: [1.; 3],
+            ambient: [0.; 3],
+            fog_bounds: [0., 0., 1., 1.],
+            fog_light: 0.,
+            exposure: 1.,
+            environment: None,
+        };
+        assert_eq!(view.uniform([1, 1], false).unwrap().shade[3], 0.);
+        let zone = Environment {
+            shade: [0.25, 0.5, 0.75],
+            distance_fog: [0., 0.25, 0.5],
+            veil_tint: [0.5, 0.25, 0.],
+            fog_start: 16.,
+            fog_end: 128.,
+            fog_exponent: 2.,
+            ..Default::default()
+        };
+        view.environment = Some(zone);
+        let frame = view.uniform([1, 1], false).unwrap();
+        assert_eq!(frame.shade, [0.25, 0.5, 0.75, 1.]);
+        assert_eq!(frame.fog, [0., 0.25, 0.5, 16.]);
+        assert_eq!(frame.veil, [0.5, 0.25, 0., 128.]);
+        assert_eq!(frame.specular_direction[3], 2.);
+        for invalid in [
+            Environment {
+                fog_end: 16.,
+                ..zone
+            },
+            Environment {
+                fog_exponent: 0.,
+                ..zone
+            },
+            Environment {
+                ground: [f32::NAN; 3],
+                ..zone
+            },
+        ] {
+            view.environment = Some(invalid);
+            assert_eq!(
+                view.uniform([1, 1], false).err(),
+                Some(Error::Invalid("environment"))
+            );
         }
     }
 }

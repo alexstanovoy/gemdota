@@ -170,6 +170,7 @@ pub(super) fn verify_actor(
         [-x / 128., -y / 128., 0.75, 1.],
     ];
     let view = gpu::View {
+        environment: None,
         sample,
         view_projection: clip,
         light_projection: clip,

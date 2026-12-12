@@ -280,28 +280,28 @@ snapshot and deterministic-render. Then run `examples/compare.py target/before`
 using the same reference metrics module. This is full-image ΔE2000 / SSIM.
 The 13 bound cases have 15 frames. Five more frames are unbound.
 
-| Scene | Identity | Tick | Before |
-|---|---|---:|---:|
-| 01_terrain_day_mid | 73f1331d93ba21cf | 35 | 16.970 / 0.4884 |
-| 02_terrain_night_mid | 3ddaa40ff7575c59 | 31 | 22.329 / 0.5125 |
-| 03_terrain_fow_river | fdaf710d05069881 | 31 | 13.467 / 0.6294 |
-| 03a_terrain_river_vision | 402b5589b8fa78d2 | 30 | 13.444 / 0.6311 |
-| 07_river_nw | f91b4d7321ddca16 | 34 | 14.249 / 0.5926 |
-| 08_river_se1 | 3eafa163639d43ee | 33 | 17.983 / 0.5307 |
-| 09_river_se2 | 20065e4f77201e18 | 32 | 19.120 / 0.4098 |
-| 10_river_nw2 | dc9d57e7544a97c2 | 32 | 15.607 / 0.5312 |
-| 11_river_night_mid | bcd31d6b120e2c84 | 31 | 21.755 / 0.6405 |
-| 12_river_night_se1 | 4ff09246c121c33f | 33 | 22.546 / 0.5810 |
-| 13_void_west_edge | 468fef7589e6b7f1 | 32 | 21.209 / 0.5117 |
-| 14_grass_mid_jungle | — | 30 | 18.315 / 0.4328 |
-| 15_grass_radiant_jungle | — | 30 | 15.047 / 0.6079 |
-| 16_grass_bot_lane | — | 30 | 18.093 / 0.4446 |
-| 17_grass_top_lane | — | 31 | 20.307 / 0.4503 |
-| audio_ambient_day | 98e0f98676a0bec2 | 31 | 17.012 / 0.4843 |
-| audio_ambient_day | 98e0f98676a0bec2 | 330 | 16.998 / 0.4883 |
-| audio_ambient_night | 4ea4e13601a58cf8 | 31 | 22.344 / 0.5157 |
-| audio_ambient_night | 4ea4e13601a58cf8 | 331 | 22.200 / 0.5227 |
-| dota_river | — | 30 | 13.325 / 0.5975 |
+| Scene | Identity | Tick | Before | Zones |
+|---|---|---:|---:|---:|
+| 01_terrain_day_mid | 73f1331d93ba21cf | 35 | 16.970 / 0.4884 | 17.261 / 0.5735 |
+| 02_terrain_night_mid | 3ddaa40ff7575c59 | 31 | 22.329 / 0.5125 | 13.524 / 0.6058 |
+| 03_terrain_fow_river | fdaf710d05069881 | 31 | 13.467 / 0.6294 | 14.220 / 0.6885 |
+| 03a_terrain_river_vision | 402b5589b8fa78d2 | 30 | 13.444 / 0.6311 | 14.136 / 0.6915 |
+| 07_river_nw | f91b4d7321ddca16 | 34 | 14.249 / 0.5926 | 13.815 / 0.6637 |
+| 08_river_se1 | 3eafa163639d43ee | 33 | 17.983 / 0.5307 | 17.381 / 0.6307 |
+| 09_river_se2 | 20065e4f77201e18 | 32 | 19.120 / 0.4098 | 16.767 / 0.4925 |
+| 10_river_nw2 | dc9d57e7544a97c2 | 32 | 15.607 / 0.5312 | 10.663 / 0.6317 |
+| 11_river_night_mid | bcd31d6b120e2c84 | 31 | 21.755 / 0.6405 | 10.913 / 0.7170 |
+| 12_river_night_se1 | 4ff09246c121c33f | 33 | 22.546 / 0.5810 | 12.548 / 0.6739 |
+| 13_void_west_edge | 468fef7589e6b7f1 | 32 | 21.209 / 0.5117 | 22.008 / 0.5413 |
+| 14_grass_mid_jungle | — | 30 | 18.315 / 0.4328 | 16.233 / 0.5450 |
+| 15_grass_radiant_jungle | — | 30 | 15.047 / 0.6079 | 18.482 / 0.6154 |
+| 16_grass_bot_lane | — | 30 | 18.093 / 0.4446 | 17.041 / 0.5480 |
+| 17_grass_top_lane | — | 31 | 20.307 / 0.4503 | 18.334 / 0.5400 |
+| audio_ambient_day | 98e0f98676a0bec2 | 31 | 17.012 / 0.4843 | 17.349 / 0.5605 |
+| audio_ambient_day | 98e0f98676a0bec2 | 330 | 16.998 / 0.4883 | 17.259 / 0.5696 |
+| audio_ambient_night | 4ea4e13601a58cf8 | 31 | 22.344 / 0.5157 | 13.561 / 0.6073 |
+| audio_ambient_night | 4ea4e13601a58cf8 | 331 | 22.200 / 0.5227 | 13.296 / 0.6273 |
+| dota_river | — | 30 | 13.325 / 0.5975 | 13.899 / 0.6762 |
 
 Initial causes identified by source inspection and the install inventory
 
@@ -327,5 +327,23 @@ lane's body mask and resolves placement skins before material overrides.
 All 2,394 installed tree entities specify body 1. The surveyed pine and oak
 models default to mask 9 (two empty groups) and require their model group.
 The fixture now selects that group through the placement, including shadow
-geometry, without a tree-specific rendering branch. Verification follows
-with the post-change sweep.
+geometry, without a tree-specific rendering branch.
+
+### Regional lighting and surface inputs
+
+Zones is the first corrected sweep under target/after. All 20 GPU
+colour/depth pairs repeated exactly. No stock frame matched. SSIM rose
+on all 20. Mid now has 56 visible materials and 120,509 triangles.
+The day frames still look too dark. The largest ΔE improvements are at
+night. The same visibility baseline and unsynchronized water and ambient
+effects still limit the comparisons.
+
+- Supply View.environment for the zone sample, or None for direct lights.
+  The fixture normalizes ent_dota_lightinfo weights at the camera focus,
+  with authored sun, specular, shadow, distance fog and veil inputs.
+- Surfaces::with_water_flow takes the map's data-texture link. The shader
+  uses map bounds, phased normal flows, bed depth, refraction and glint.
+  Sky irradiance stands in for reflection until a mirrored view is added.
+- Terrain shares the hero lookup slots for four rotated tangent normals.
+  VMAT tint masks select the primary and B tints per layer. The hero path
+  consumes specular scale, rim floor, warp selection and shadow order.

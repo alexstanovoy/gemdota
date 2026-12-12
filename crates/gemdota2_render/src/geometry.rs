@@ -312,6 +312,9 @@ impl Material {
         let mut uv_transform = [[0.; 4]; 4];
         let mut terrain_tint = [[1.; 4]; 4];
         let mut indices = [0; 4];
+        let mut terrain_secondary = [[0.; 4]; 4];
+        let mut terrain_scroll = [[0.; 4]; 4];
+        let mut terrain_normal = [[0.; 4]; 4];
         if let Some(layers) = self.terrain {
             if self.surface != Surface::MultiBlend || layers[0].color != self.color {
                 return Err(Error::Invalid("terrain family"));
@@ -337,10 +340,31 @@ impl Material {
                     page.display[1] as f32 / page.size[1] as f32,
                 ];
                 terrain_tint[i] = with_w(layer.tint, if layer.ycocg { 1. } else { 0. });
+                terrain_secondary[i] = with_w(layer.secondary, 0.);
+                terrain_scroll[i] = [
+                    layer.offset[0],
+                    layer.offset[1],
+                    layer.scroll[0],
+                    layer.scroll[1],
+                ];
+                if let Some((image, packing)) = layer.normal {
+                    let normal = pages
+                        .get(image.page.get() as usize)
+                        .ok_or(Error::Invalid("terrain normal page"))?;
+                    if normal.format.is_srgb() || image.layer >= normal.layers {
+                        return Err(Error::Invalid("terrain normal layer"));
+                    }
+                    terrain_normal[i] = [
+                        normal.display[0] as f32 / normal.size[0] as f32,
+                        normal.display[1] as f32 / normal.size[1] as f32,
+                        packing as u32 as f32,
+                        image.layer as f32,
+                    ];
+                }
                 indices[i] = layer.color.layer;
             }
         }
-        let mut water = [[0.; 4]; 5];
+        let mut water = [[0.; 4]; 8];
         if self.water.is_some() != (self.surface == Surface::Water) {
             return Err(Error::Invalid("water family"));
         }
@@ -351,6 +375,14 @@ impl Material {
                 w.reflection,
                 w.refraction,
                 w.fog,
+                [
+                    w.world_scale,
+                    w.time_scale,
+                    w.flow_exponent,
+                    w.shadow_factor,
+                ],
+                w.glint,
+                with_w(w.reflection_tint, f32::from(w.shade_fog)),
             ];
             if water.iter().flatten().any(|v| !v.is_finite())
                 || w.interval <= 0.
@@ -362,7 +394,26 @@ impl Material {
                 return Err(Error::Invalid("water parameters"));
             }
         }
+        let hero = [
+            self.specular_scale,
+            self.rim_floor,
+            f32::from(self.warp_rows),
+            f32::from(self.warp_after_shadow),
+        ];
+        if terrain_scroll
+            .iter()
+            .flatten()
+            .chain(terrain_secondary.iter().flatten())
+            .chain(&hero)
+            .any(|n| !n.is_finite())
+        {
+            return Err(Error::Invalid("material response"));
+        }
         Ok(GpuMaterial {
+            hero,
+            terrain_secondary,
+            terrain_scroll,
+            terrain_normal,
             uv_transform,
             terrain_tint,
             indices,

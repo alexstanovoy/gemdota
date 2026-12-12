@@ -17,7 +17,7 @@ fn read(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-fn cuts(world: &WorldDescriptors) -> Vec<Cut> {
+fn cuts(world: &DotaEnvironment) -> Vec<Cut> {
     let mut cuts = Vec::new();
     let root = PathBuf::from(env::var_os("GEMDOTA_GOLDENS").unwrap());
     for entry in fs::read_dir(root).unwrap() {
@@ -74,7 +74,8 @@ pub fn run(out: &Path) {
         .overlay("maps/dota.vpk")
         .unwrap();
     let world = install.world("maps/dota/world.vwrld_c").unwrap();
-    let shots = cuts(&world);
+    let lighting = environment(&root);
+    let shots = cuts(&lighting);
     let mut groups: Vec<Vec<&Cut>> = Vec::new();
     for shot in &shots {
         if let Some(group) = groups.iter_mut().find(|g| {
@@ -90,7 +91,7 @@ pub fn run(out: &Path) {
     for group in groups {
         let first = group[0];
         let map = map_geometry(&install, &world, &[first.view]);
-        let fixture = assemble(&install, map, Vec::new(), vec![first.view]);
+        let fixture = assemble(&install, &lighting, map, Vec::new(), vec![first.view]);
         let config = crate::gpu::config(first.size, Batching::Indirect);
         let output = crate::gpu::output(&device, config);
         let attachment = output.create_view(&Default::default());

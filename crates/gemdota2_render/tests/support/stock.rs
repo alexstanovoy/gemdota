@@ -356,6 +356,7 @@ pub fn view(copies: u32, sample: Sample) -> View {
     let sun =
         glam::camera::rh::proj::directx::orthographic(-width, width, -width, width, 1., width * 3.);
     View {
+        environment: None,
         sample,
         view_projection: (projection * glam::camera::rh::view::look_at_mat4(eye, center, Vec3::Z))
             .to_cols_array_2d(),

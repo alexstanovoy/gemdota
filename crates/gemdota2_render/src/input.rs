@@ -225,6 +225,10 @@ pub struct Material {
     pub fresnel: Option<Image>,
     pub diffuse_warp: Option<Image>,
     pub ambient_scale: f32,
+    pub specular_scale: f32,
+    pub rim_floor: f32,
+    pub warp_rows: bool,
+    pub warp_after_shadow: bool,
     /// Minimum VMAT mask values for diffuse warp, metal, glow, specular and exponent.
     pub floors: [f32; 5],
     /// Hero masks 1/2 or prop tint/specular masks.
@@ -255,6 +259,10 @@ impl Material {
             fresnel: None,
             diffuse_warp: None,
             ambient_scale: 1.,
+            specular_scale: 1.,
+            rim_floor: 0.,
+            warp_rows: false,
+            warp_after_shadow: true,
             floors: [0.; 5],
             tint: [1.; 4],
             secondary_tint: [1.; 3],
@@ -329,6 +337,8 @@ pub enum Batching {
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct View {
+    /// Region and day/night sample at the camera focus, when supplied by the map.
+    pub environment: Option<Environment>,
     pub sample: Sample,
     pub view_projection: [[f32; 4]; 4],
     pub light_projection: [[f32; 4]; 4],
@@ -392,4 +402,20 @@ pub struct Style {
     pub exponent: f32,
     /// Linear outline colour and strength. Zero alpha clears selection.
     pub outline: [f32; 4],
+}
+
+/// Linear regional lighting and atmospheric input. Sight itself is always
+/// the independently projected Delta::Fog mask.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Environment {
+    pub shade: [f32; 3],
+    pub ground: [f32; 3],
+    pub specular: [f32; 3],
+    pub specular_direction: [f32; 3],
+    pub distance_fog: [f32; 3],
+    pub fog_start: f32,
+    pub fog_end: f32,
+    pub fog_exponent: f32,
+    pub veil_tint: [f32; 3],
 }

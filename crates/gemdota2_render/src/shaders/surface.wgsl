@@ -89,11 +89,35 @@ fn decode_color(color: vec4f, ycocg: bool) -> vec4f {
     return vec4f(linear, 1.0);
 }
 
-fn terrain_sample(page:texture_2d_array<f32>,uv:vec2f,du:vec2f,dv:vec2f,tr:vec4f,tint:vec4f,index:u32)->vec4f{
+struct LayerSample {
+    color:vec4f,
+    normal:vec3f,
+}
+
+fn terrain_sample(page:texture_2d_array<f32>, bump:texture_2d_array<f32>, uv:vec2f, du:vec2f, dv:vec2f,
+                  m:GpuMaterial, k:u32) -> LayerSample {
+    let tr=m.uv_transform[k];
+    let movement=m.terrain_scroll[k];
     let basis=mat2x2f(tr.xy,vec2f(-tr.y,tr.x));
-    let p=basis*(uv-0.5)+0.5;
-    let c=textureSampleGrad(page,repeat_sampler,fract(p)*tr.zw,index,(basis*du)*tr.zw,(basis*dv)*tr.zw);
-    return decode_color(c,tint.a>0.0)*vec4f(tint.rgb,1.0);
+    let p=fract(basis*(uv-0.5)+0.5+movement.xy+movement.zw*frame.time.x);
+    let u=basis*du;
+    let v=basis*dv;
+    let raw=textureSampleGrad(page,repeat_sampler,p*tr.zw,m.indices[k],u*tr.zw,v*tr.zw);
+    let primary=m.terrain_tint[k];
+    var tint=primary.rgb;
+    if m.flags.z!=0u {
+        let scale=m.uv_masks.xy;
+        let mask=textureSampleGrad(mask_one,repeat_sampler,p*scale,m.layers.z,u*scale,v*scale);
+        tint=mix(m.terrain_secondary[k].rgb,tint,mask[k]);
+    }
+    let info=m.terrain_normal[k];
+    var n=vec3f(0.,0.,1.);
+    if info.z!=0.0 {
+        let sample=textureSampleGrad(bump,repeat_sampler,p*info.xy,u32(info.w),u*info.xy,v*info.xy);
+        let ts=decode_normal(sample,u32(info.z));
+        n=vec3f(transpose(basis)*ts.xy/length(tr.xy),ts.z);
+    }
+    return LayerSample(decode_color(raw,primary.a>0.)*vec4f(tint,1.),n);
 }
 
 fn modulation(x:f32,mask:f32,softness:f32)->f32{
@@ -101,7 +125,7 @@ fn modulation(x:f32,mask:f32,softness:f32)->f32{
     return smoothstep(max(0.0,mask-s),min(1.0,mask+s),x);
 }
 
-fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
+fn albedo(i: Interpolants, m: GpuMaterial, ts: ptr<function,vec3f>) -> vec4f {
     let layer = m.layers.x;
     let uv = fract(i.uv) * m.uv_main.xy;
     let du = dpdx(i.uv) * m.uv_main.xy;
@@ -110,15 +134,18 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
     let dx=dpdx(i.uv);
     let dy=dpdy(i.uv);
     if m.flags.x==3u && m.uv_transform[0].z>0.0 {
-        let a=terrain_sample(colors,i.uv,dx,dy,m.uv_transform[0],m.terrain_tint[0],m.indices.x);
-        let b=terrain_sample(layer_one,i.uv,dx,dy,m.uv_transform[1],m.terrain_tint[1],m.indices.y);
-        let c=terrain_sample(layer_two,i.uv,dx,dy,m.uv_transform[2],m.terrain_tint[2],m.indices.z);
-        let d=terrain_sample(layer_three,i.uv,dx,dy,m.uv_transform[3],m.terrain_tint[3],m.indices.w);
-        let y=modulation(i.blend.x,b.a,i.softness.x);
-        let z=min(1.0-y,modulation(i.blend.y,c.a,i.softness.y));
-        let w=min(1.0-y-z,modulation(i.blend.z,d.a,i.softness.z));
-        return vec4f(a.rgb*(1.0-y-z-w)+b.rgb*y+c.rgb*z+d.rgb*w,1);
+        let a=terrain_sample(colors,normals,i.uv,dx,dy,m,0u);
+        let b=terrain_sample(layer_one,mask_two,i.uv,dx,dy,m,1u);
+        let c=terrain_sample(layer_two,fresnel_warp,i.uv,dx,dy,m,2u);
+        let d=terrain_sample(layer_three,diffuse_warp,i.uv,dx,dy,m,3u);
+        let y=modulation(i.blend.x,b.color.a,i.softness.x);
+        let z=min(1.0-y,modulation(i.blend.y,c.color.a,i.softness.y));
+        let w=min(1.0-y-z,modulation(i.blend.z,d.color.a,i.softness.z));
+        let x=1.0-y-z-w;
+        *ts=a.normal*x+b.normal*y+c.normal*z+d.normal*w;
+        return vec4f(a.color.rgb*x+b.color.rgb*y+c.color.rgb*z+d.color.rgb*w,1);
     }
+    if m.flags.x==4u { return vec4f(1.0); }
     let first = decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer, du, dv), packed);
     if m.flags.x != 3u { return first; }
     return first * i.blend.x
@@ -127,8 +154,8 @@ fn albedo(i: Interpolants, m: GpuMaterial) -> vec4f {
          + decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer + 3u, du, dv), packed) * i.blend.w;
 }
 
-fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
-    let color = albedo(i, m);
+fn coverage(i: Interpolants, m: GpuMaterial, ts:ptr<function,vec3f>) -> vec4f {
+    let color = albedo(i, m, ts);
     let alpha = color.a * i.tint.a * m.tint.a;
     return vec4f(color.rgb, alpha);
 }
@@ -136,7 +163,13 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
 @fragment fn shadow_fragment(i: Interpolants) {
     let m = materials[i.material];
     let slot=slots[i.owner];
-    if coverage(i, m).a < m.secondary_cutoff.w || (slot.response.x == 1.0 && slot.status.a == 1.0) { discard; }
+    let du=dpdx(i.uv)*m.uv_main.xy;
+    let dv=dpdy(i.uv)*m.uv_main.xy;
+    if m.secondary_cutoff.w>0.0 {
+        let raw=textureSampleGrad(colors,repeat_sampler,fract(i.uv)*m.uv_main.xy,m.layers.x,du,dv);
+        if decode_color(raw,m.lookups.z!=0u).a * i.tint.a * m.tint.a < m.secondary_cutoff.w { discard; }
+    }
+    if slot.response.x == 1.0 && slot.status.a == 1.0 { discard; }
 }
 
 fn decode_normal(value: vec4f, packing: u32) -> vec3f {
@@ -159,19 +192,23 @@ struct Surface {
     diffuse: vec3f,
 }
 
-fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3f) -> Surface {
+fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3f, terrain:vec3f, reach:f32) -> Surface {
     let du = dpdx(i.uv);
     let dv = dpdy(i.uv);
     var n = normalize(select(-i.normal, i.normal, front));
-    if m.flags.y != 0u {
+    var ts=terrain;
+    if m.flags.y != 0u && m.flags.x!=4u {
         let raw = textureSampleGrad(normals, repeat_sampler, fract(i.uv) * m.uv_main.zw, m.layers.y, du * m.uv_main.zw, dv * m.uv_main.zw);
-        let t = normalize(i.tangent.xyz - n * dot(n, i.tangent.xyz));
-        let b = cross(n, t) * i.tangent.w;
-        n = normalize(mat3x3f(t, b, n) * decode_normal(raw, m.flags.y));
+        ts=decode_normal(raw,m.flags.y);
+    }
+    let tangent=i.tangent.xyz - n * dot(n, i.tangent.xyz);
+    if any(ts.xy!=vec2f(0.0)) && dot(tangent,tangent)>0.0 {
+        let t=normalize(tangent);
+        n=normalize(mat3x3f(t,cross(n,t)*i.tangent.w,n)*ts);
     }
     var a = vec4f(0.0);
     var b = vec4f(1.0);
-    if m.flags.z != 0u { a = textureSampleGrad(mask_one, repeat_sampler, fract(i.uv) * m.uv_masks.xy, m.layers.z, du * m.uv_masks.xy, dv * m.uv_masks.xy); }
+    if m.flags.z != 0u && m.flags.x<=2u { a = textureSampleGrad(mask_one, repeat_sampler, fract(i.uv) * m.uv_masks.xy, m.layers.z, du * m.uv_masks.xy, dv * m.uv_masks.xy); }
     if m.flags.w != 0u { b = textureSampleGrad(mask_two, repeat_sampler, fract(i.uv) * m.uv_masks.zw, m.layers.w, du * m.uv_masks.zw, dv * m.uv_masks.zw); }
     var tint = m.tint.rgb * i.tint.rgb;
     var specular = m.specular_exponent.rgb;
@@ -189,13 +226,15 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3
             fresnel = textureSampleLevel(fresnel_warp, clamp_sampler, vec2f(nv, 0.5) * m.uv_warps.xy, m.lookups.x, 0.0).rgb;
         }
         if m.lookups.y != 0xffffffffu {
-            let lookup = vec2f(saturate(nl * 0.5 + 0.5), 0.5);
+            let row=select(0.5,select(0.25,0.75,a.g>=0.5),m.hero.z!=0.);
+            let incidence=select(nl*reach,nl,m.hero.w!=0.);
+            let lookup = vec2f(saturate(incidence * 0.5 + 0.5), row);
             let warp = textureSampleLevel(diffuse_warp, clamp_sampler, lookup * m.uv_warps.zw, m.lookups.y, 0.0).rgb;
-            diffuse = mix(diffuse, warp, max(a.g, m.factors.x));
+            diffuse = mix(diffuse, warp, select(max(a.g,m.factors.x),1.,m.hero.z!=0.));
         }
-        specular = mix(paint, specular, b.b) * max(b.r, m.floors.z) * max(fresnel.b, metal);
+        specular = mix(paint, specular, b.b) * m.hero.x * max(b.r, m.floors.z) * max(fresnel.b, metal);
         exponent *= max(b.a, m.floors.w);
-        rim *= b.g * fresnel.r * (1.0 - metal);
+        rim *= max(b.g,m.hero.y) * fresnel.r * (1.0 - metal);
         emission *= max(a.a, m.floors.y);
         tint *= 1.0 - metal;
     } else if m.flags.x == 2u {
@@ -214,31 +253,54 @@ fn shadow_visibility(world: vec3f) -> f32 {
     return select(1.0, textureSampleCompare(shadow, compare, uv, p.z), inside);
 }
 
-fn water(i:Interpolants,m:GpuMaterial,v:vec3f,flow_sample:vec4f)->vec3f {
-    let uv=i.world.xy/m.water[0].x;
-    let noise=textureSampleLevel(mask_one,repeat_sampler,i.world.xy*m.water[1].x,m.layers.z,0.).r;
-    let t=fract(frame.time.x/m.water[0].y+noise*m.water[1].y);
-    let flow=(2.0*flow_sample.rg-1.0)*m.water[0].z;
-    let n0=textureSampleLevel(normals,repeat_sampler,uv-flow*t,m.layers.y,0.);
-    let n1=textureSampleLevel(normals,repeat_sampler,uv-flow*fract(t+0.5),m.layers.y,0.);
-    let normal=decode_normal(mix(n1,n0,1.0-abs(2.0*t-1.0)),m.flags.y);
-    let n=normalize(vec3f(normal.xy*m.water[0].w,normal.z));
+// Two half-cycles of the authored world flow. The stock restart stride
+// and still-water slope keep successive phase resets out of lockstep.
+fn water_normal(world:vec2f,m:GpuMaterial)->vec3f {
+    let bounds=(world-frame.fog_bounds.xy)/frame.fog_bounds.zw;
+    let flow=textureSampleLevel(colors,clamp_sampler,vec2f(bounds.x,1.-bounds.y)*m.uv_main.xy,m.layers.x,0.).rg*2.-1.;
+    let plane=world*vec2f(1.,-1.)*m.water[5].x;
+    let uv=plane/m.water[0].x;
+    let noise=textureSampleLevel(mask_one,repeat_sampler,plane*m.water[1].x,m.layers.z,0.).g;
+    let cycle=frame.time.x*m.water[5].y/(2.*m.water[0].y)+noise*m.water[1].y;
+    let phases=cycle+vec2f(0.,0.5);
+    let shift=floor(phases)*0.311+vec2f(0.,0.5);
+    let slide=flow*m.water[0].z;
+    let n0=textureSampleLevel(normals,repeat_sampler,uv+shift.x+slide*fract(phases.x),m.layers.y,0.);
+    let n1=textureSampleLevel(normals,repeat_sampler,uv+shift.y+slide*fract(phases.y),m.layers.y,0.);
+    let w=pow(abs(fract(phases.yx)*2.-1.),vec2f(m.water[5].z));
+    let slope=(decode_normal(n0,m.flags.y).xy+1.)*w.x+(decode_normal(n1,m.flags.y).xy+1.)*w.y-1.;
+    let xy=slope*(dot(flow,flow)+0.1)*m.water[0].w;
+    return normalize(vec3f(xy,sqrt(max(0.,1.-dot(xy,xy)))));
+}
+
+fn water(i:Interpolants,m:GpuMaterial,v:vec3f)->vec3f {
+    let n=water_normal(i.world.xy,m);
     let refraction=m.water[3];
     let reflection=m.water[2];
-    var st=i.clip.xy/frame.viewport+n.xy*refraction.a;
-    var floor_z=textureLoad(bed,vec2i(clamp(st*frame.viewport,vec2f(0.),frame.viewport-1.0)),0);
-    if floor_z<i.clip.z {st=i.clip.xy/frame.viewport;floor_z=textureLoad(bed,vec2i(i.clip.xy),0);}
-    let src=textureSampleLevel(background,clamp_sampler,st,0.).rgb;
-    // Perspective depth is affine in 1/w. Solve the camera-space thickness
-    // using clip z at the eye as its coefficient.
-    let coefficient=(frame.camera*vec4f(vec3f(frame.eye.xyz)/65536.,1.)).z;
+    let floor_z=textureLoad(bed,vec2i(i.clip.xy),0);
+    // Perspective depth is affine in 1/w. Project the view-ray segment
+    // onto world Z to get the water column, independent of camera pitch.
+    let camera=vec3f(frame.eye.xyz)/65536.;
+    let coefficient=(frame.camera*vec4f(camera,1.)).z;
     let inverse_depth=i.clip.w+(floor_z-i.clip.z)/select(-1.,coefficient,coefficient!=0.);
-    let thickness=max(0.,1./max(0.000001,inverse_depth)-1./i.clip.w);
-    let transmission=exp(-thickness/m.water[4].w);
-    let refracted=mix(m.water[4].rgb,src*refraction.rgb,transmission);
+    let column=(camera.z-i.world.z)*(i.clip.w/max(0.000001,inverse_depth)-1.);
+    let depth=saturate(column/m.water[4].w);
+    let st=i.clip.xy/frame.viewport;
+    let bend=n.xy*(70.*16.*depth/max(1.,distance(camera,i.world)));
+    let refract_uv=st-bend*refraction.a;
+    let pixel=vec2i(clamp(refract_uv*frame.viewport,vec2f(0.),frame.viewport-1.));
+    let uv=select(st,refract_uv,textureLoad(bed,pixel,0)>=i.clip.z);
+    let src=textureSampleLevel(background,clamp_sampler,uv,0.).rgb;
+    let bottom=src*mix(vec3f(1.),refraction.rgb,saturate(depth*3.5));
+    let shaded=m.water[7].w>0. && frame.shade.w>0.;
+    let fog_light=select(vec3f(1.),mix(frame.sun_exposure.rgb,frame.shade.rgb,m.water[5].w),shaded);
+    let body=mix(bottom,m.water[4].rgb*fog_light,depth);
     let f0=m.water[1].z;
     let fresnel=f0+(1.-f0)*pow(1.-saturate(dot(n,v)),5.);
-    return mix(refracted,reflection.rgb,saturate(fresnel*reflection.a));
+    let mirror=fresnel*saturate(2.*depth)*saturate((depth-0.05)*20.);
+    let sky=frame.ambient_fog.rgb*m.water[7].rgb*select(vec3f(1.),frame.fog.rgb,shaded);
+    let glint=pow(saturate(dot(m.water[6].xyz,reflect(v,n))),m.water[6].w);
+    return body+sky*mirror+reflection.rgb*select(vec3f(1.),frame.specular.rgb,shaded)*glint;
 }
 
 struct Pixel {
@@ -269,19 +331,29 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
 
 @fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
     let m = materials[i.material];
-    let base = coverage(i, m);
+    var ts=vec3f(0.,0.,1.);
+    let base = coverage(i, m, &ts);
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
-    let s = evaluate(i, m, base.rgb, front, eye);
+
     let uv = (i.world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
     let visibility = textureSample(sight, clamp_sampler, uv).r;
     let shadow_factor = shadow_visibility(i.world);
+    let s=evaluate(i,m,base.rgb,front,eye,ts,shadow_factor);
     var color = s.color;
-    if m.flags.x == 4u {color=water(i,m,eye,base);} else if m.flags.x != 0u {
-        let light = frame.light.xyz;
-        let spec = pow(saturate(dot(s.normal, normalize(light + eye))), s.exponent);
-        let direct = frame.sun_exposure.rgb * shadow_factor * s.diffuse;
-        color = s.color * (frame.ambient_fog.rgb * m.factors.y + direct) + direct * spec * s.specular
-              + s.rim + s.emission;
+    if m.flags.x == 4u {color=water(i,m,eye);} else if m.flags.x != 0u {
+        let reach=shadow_factor*s.diffuse;
+        let direct=frame.sun_exposure.rgb*reach;
+        var indirect=frame.ambient_fog.rgb;
+        var spec_dir=frame.light.xyz;
+        var spec_light=direct;
+        if frame.shade.w>0. {
+            let hemisphere=mix(frame.ground.rgb,frame.ambient_fog.rgb,s.normal.z*0.5+0.5);
+            indirect=hemisphere*(1.-reach);
+            spec_dir=frame.specular_direction.xyz;
+            spec_light=frame.specular.rgb*shadow_factor;
+        }
+        let spec = pow(saturate(dot(s.normal, normalize(spec_dir + eye))), s.exponent);
+        color = s.color * (indirect*m.factors.y+direct) + spec_light*spec*s.specular + s.rim + s.emission;
     }
     if base.a < m.secondary_cutoff.w { discard; }
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
@@ -289,5 +361,11 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let owner=slots[i.owner];
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}
-    return Pixel(vec4f(pixel.rgb*mix(frame.ambient_fog.w, 1.0, visibility),pixel.a), owner.outline);
+    var lit=mix(pixel.rgb*frame.ambient_fog.w+frame.veil.rgb,pixel.rgb,visibility);
+    if frame.shade.w>0. {
+        let d=distance(vec3f(frame.eye.xyz)/65536.,i.world);
+        let t=saturate((d-frame.fog.w)/(frame.veil.w-frame.fog.w));
+        lit=mix(lit,frame.fog.rgb,pow(t,frame.specular_direction.w));
+    }
+    return Pixel(vec4f(lit,pixel.a),owner.outline);
 }
