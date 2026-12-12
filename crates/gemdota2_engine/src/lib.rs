@@ -9,11 +9,13 @@ compile_error!("DotaOSS product cannot contain test features");
 extern crate alloc;
 mod clock;
 mod playout;
+mod queue;
 
 pub mod api {
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,
     };
+    pub use super::queue::{Event, Queue, QueueError, Source};
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
     pub use super::clock::{Clock, ClockError, ClockPort, Duration, Instant};
