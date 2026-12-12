@@ -718,3 +718,173 @@ fn every_installed_language_resolves_screen_tokens_and_shapes_localized_hero_nam
     );
     assert!(unresolved.is_empty(), "uncovered characters {unresolved:?}");
 }
+
+#[test]
+fn installed_hero_grid_fits_the_full_authorized_roster_and_shapes_every_hero_in_every_locale() {
+    use gemdota2_ui::{
+        Locale, UiText,
+        menu::{Availability, HeroPick, PickView},
+    };
+    let data = install();
+    let roster = data.heroes();
+    assert_eq!(roster.len(), 127);
+    let mut screen = HeroPick::mount(mount(22), &roster).unwrap();
+    screen
+        .bind(
+            UiTime::ZERO,
+            PickView {
+                availability: &[Availability::Available; 127],
+                inspected: Some(roster[0].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 24,
+                revision: 1,
+            },
+        )
+        .unwrap();
+    screen.ui.present(UiTime::from_micros(1_000_000)).unwrap();
+    let mut origins = BTreeSet::new();
+    for hero in &roster {
+        let id = screen.card(hero.id).unwrap();
+        let g = screen.ui.panel(id).unwrap().geometry;
+        assert!(g.hittable && g.visible, "{:?} absent", hero.id);
+        let area = g.bounds().intersect(g.clip);
+        assert_eq!(
+            area.size,
+            [51, 83].map(U::px),
+            "hero {:?} at {:?}",
+            hero.id,
+            g.bounds()
+        );
+        assert!(origins.insert(area.origin), "overlap at {:?}", area.origin);
+        let target = screen
+            .ui
+            .hit_test([area.origin[0] + U::px(25), area.origin[1] + U::px(41)])
+            .and_then(|h| screen.ui.target(h));
+        assert_eq!(target.map(|t| t.panel), Some(id), "hero {:?}", hero.id);
+    }
+    use std::{collections::BTreeSet, sync::Arc};
+    let mut ui = mount(23).open("DOTAAbilityDetails").unwrap();
+    let title = ui.resolve(ui.root(), "AbilityName").unwrap();
+    let slot = ui.text_var(title, "name").unwrap();
+    for lang in data.languages() {
+        let mut locale = Locale::with_fallback(&lang, data.locale.clone());
+        locale
+            .extend(
+                &data
+                    .read(&format!("resource/localization/abilities_{lang}.txt"))
+                    .unwrap(),
+            )
+            .unwrap();
+        ui.set_locale(Arc::new(locale));
+        for hero in &roster {
+            ui.set_text(&slot, UiText::Token(hero.name.clone()))
+                .unwrap();
+            ui.flush();
+            let label = ui.panel(title).unwrap();
+            assert_eq!(
+                label.label.as_ref().unwrap().missing,
+                0,
+                "{lang} {:?} {:?}",
+                hero.id,
+                label.text
+            );
+            assert!(
+                !label.text.as_ref().unwrap().contains("#|"),
+                "{lang} {:?}",
+                label.text
+            );
+        }
+    }
+}
+
+#[test]
+fn full_hud_hit_order_reaches_the_bound_slot_at_the_client_dump_location() {
+    use gemdota2_ui::hud::ItemSlot;
+    let action = ActionId::new(0, 71);
+    let item = ActionId::new(1, 72);
+    let mut input = HudFacts::default();
+    let abilities = [
+        AbilitySlot {
+            content: AbilityId::new(10),
+            enabled: true,
+            learned: true,
+            action: Some(action),
+            ..Default::default()
+        },
+        AbilitySlot::default(),
+        AbilitySlot::default(),
+        AbilitySlot::default(),
+    ];
+    input.abilities = &abilities;
+    input.hero = Some(axe());
+    input.inventory.items[0] = ItemSlot {
+        content: ItemId::new(2),
+        enabled: true,
+        action: Some(item),
+        ..Default::default()
+    };
+    let mut hud = Hud::mount(mount(24), 6).unwrap();
+    hud.bind(UiTime::ZERO, &input).unwrap();
+    let ui = &hud.ui;
+    for (x, y, expected) in [(851, 973, action), (1171, 965, item)] {
+        let hit = ui.hit_test(ui.viewport().point(x, y)).unwrap();
+        let target = ui.target(hit).unwrap();
+        let panel = ui.panel(hit).unwrap();
+        assert_eq!(
+            target.action,
+            Some(expected),
+            "hit {} {:?} at ({x},{y})",
+            panel.kind,
+            panel.name
+        );
+    }
+}
+
+#[test]
+fn all_main_shop_products_have_painted_hit_targets_in_the_stock_grid() {
+    use gemdota2_ui::hud::{ShopTab, ShopView};
+    let (catalog, offers) = install().shop();
+    assert_eq!(catalog.len(), 170);
+    let mut hud = Hud::with_shop(mount(30), 6, &catalog).unwrap();
+    for (step, tab) in [ShopTab::Basics, ShopTab::Upgrades].into_iter().enumerate() {
+        let t = step as u64 * 1_000_000;
+        let facts = HudFacts {
+            shop: ShopView {
+                open: true,
+                tab,
+                offers: &offers,
+                query: None,
+            },
+            ..HudFacts::default()
+        };
+        hud.bind(UiTime::from_micros(t), &facts).unwrap();
+        hud.ui.present(UiTime::from_micros(t + 500_000)).unwrap();
+        let ui = &hud.ui;
+        let mut failed = vec![];
+        for (n, item) in catalog.iter().enumerate() {
+            let panel = ui
+                .panel(ui.resolve(ui.root(), &format!("Product{n}")).unwrap())
+                .unwrap();
+            assert_eq!(panel.geometry.visible, item.tab == tab);
+            if item.tab != tab {
+                continue;
+            }
+            let g = panel.geometry.bounds().intersect(panel.geometry.clip);
+            let center = std::array::from_fn(|i| g.origin[i] + U::from_raw(g.size[i].raw() / 2));
+            let hit = ui.hit_test(center);
+            if hit.and_then(|id| ui.target(id)).and_then(|t| t.action) != Some(offers[n].action) {
+                let other = hit
+                    .and_then(|id| ui.panel(id).ok())
+                    .map(|p| (&p.kind, &p.name));
+                failed.push((n, g, other));
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} items unreachable in {tab:?}, first {:?}",
+            failed.len(),
+            failed.first()
+        );
+    }
+}

@@ -104,3 +104,92 @@ impl Install {
         )
     }
 }
+
+impl Install {
+    /// Host-side catalog fixture. Preserve the declared #base order.
+    pub fn heroes(&self) -> Vec<gemdota2_ui::menu::Hero> {
+        use gemdota2_ui::{
+            hud::HeroId,
+            menu::{Attribute, Hero},
+        };
+        use heatel::keyvalues::{decode_text, parse_kv};
+        let file = self.read("scripts/npc/npc_heroes.txt").unwrap();
+        let source = decode_text(&file).unwrap();
+        let mut roster = Vec::new();
+        for include in source
+            .lines()
+            .filter_map(|s| s.trim().strip_prefix("#base "))
+        {
+            let path = include.trim().trim_matches('"');
+            let file = self.read(&format!("scripts/npc/{path}")).unwrap();
+            let kv = parse_kv(&decode_text(&file).unwrap()).unwrap();
+            for (name, data) in kv.children_of("DOTAHeroes") {
+                if !data.flag("Enabled") {
+                    continue;
+                }
+                let id = HeroId::new(data.trimmed("HeroID").unwrap().parse().unwrap()).unwrap();
+                let attribute = match data.trimmed("AttributePrimary").unwrap() {
+                    "DOTA_ATTRIBUTE_STRENGTH" => Attribute::Strength,
+                    "DOTA_ATTRIBUTE_AGILITY" => Attribute::Agility,
+                    "DOTA_ATTRIBUTE_INTELLECT" => Attribute::Intelligence,
+                    "DOTA_ATTRIBUTE_ALL" => Attribute::Universal,
+                    value => panic!("unknown attribute {value}"),
+                };
+                let name = self.locale.token(name).unwrap();
+                roster.push(Hero {
+                    id,
+                    attribute,
+                    name,
+                    portrait: None,
+                });
+            }
+        }
+        roster
+    }
+}
+
+impl Install {
+    pub fn shop(&self) -> (Vec<gemdota2_ui::hud::Product>, Vec<gemdota2_ui::hud::Offer>) {
+        use gemdota2_ui::{
+            ActionId,
+            hud::{ItemId, Offer, Product, ShopTab},
+        };
+        use heatel_dota::shops;
+        let catalog = shops::catalog(
+            &self.read("scripts/shops.txt").unwrap(),
+            &self.read("scripts/npc/items.txt").unwrap(),
+            &self.read("scripts/npc/neutral_items.txt").unwrap(),
+        )
+        .unwrap();
+        let mut products = Vec::new();
+        let mut offers = Vec::new();
+        for column in &catalog.categories {
+            let tab = match column.tab() {
+                shops::ShopTab::Basic => ShopTab::Basics,
+                shops::ShopTab::Upgrades => ShopTab::Upgrades,
+                _ => continue,
+            };
+            let name = self
+                .locale
+                .token(&format!("DOTA_SUBSHOP_{}", column.name))
+                .unwrap();
+            for key in &column.items {
+                let item = &catalog.items[key];
+                // The test host assigns one opaque key per product in shop order.
+                let id = ItemId::new(products.len() as u32 + 1).unwrap();
+                products.push(
+                    Product::from_key(&self.locale, id, key, name.clone(), tab, None).unwrap(),
+                );
+                offers.push(Offer {
+                    item: id,
+                    cost: item.cost.unwrap_or(0),
+                    stock: None,
+                    owned: false,
+                    can_purchase: item.purchasable,
+                    action: ActionId::new(id.get(), 1),
+                });
+            }
+        }
+        (products, offers)
+    }
+}
