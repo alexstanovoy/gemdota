@@ -14,6 +14,9 @@ deterministic-render = []
 snapshot = ["dep:futures-channel"]
 
 [dependencies]
+gemdota2_assets.workspace = true
+heatel.workspace = true
+heatel_dota.workspace = true
 gemdota2_gpu_types.workspace = true
 futures-channel = { workspace = true, features = ["std"], optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
@@ -24,8 +27,6 @@ wgpu = { workspace = true, features = ["std", "wgsl"] }
 wgpu = { workspace = true, features = ["vulkan", "dx12", "metal"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-heatel.workspace = true
-heatel_dota.workspace = true
 glam = { workspace = true, features = ["std"] }
 pollster.workspace = true
 png.workspace = true

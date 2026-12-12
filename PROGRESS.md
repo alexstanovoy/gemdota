@@ -23,6 +23,7 @@
 | Server to audio | `live_cast_commit` passed in 0.27 s. Explicit commit policy, installed AbilitySound, authorized follow, exact occurrence and sample. Trigger parity with Dota remains open. |
 | Server to assets to animation | `a_disclosed_template` with `cook` passed in 0.83 s including a cold one-body in-memory fixture. Confirms 73 installed sequences, matching rig lengths and wrong-template rejection. |
 | Fixed-point picking | Three new `cook` scenarios passed for a live tower selection, an aimed cast confirmed against the picked enemy, and invalid viewport rejection. Analytic camera, authored box sets and bind poses. Non-box hit shapes are explicitly unsupported. |
+| Headless device path | `live_bracket_and_cooked_skeleton` with `render` passed in 1.08 s. A live transform, cooked material, original rig and palette reached Vulkan. Diffuse warp now uses the same linear lookup role on cook and render. |
 
 Next up are scene consumption and FX bindings. Verify the stock camera, terrain depth, posed picking and overlap priority against the reference. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 

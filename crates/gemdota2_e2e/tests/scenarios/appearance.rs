@@ -124,7 +124,7 @@ fn picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground() {
     );
 }
 
-fn mount(
+pub(super) fn mount(
     actor: bota_proto::UnitTemplateId,
 ) -> (
     ClientApp<Session>,

@@ -156,6 +156,10 @@ impl<S: SessionPort> ClientApp<S> {
         };
         self.queue.push(at, rank, Work::Asset(event))
     }
+    pub fn pack(&self) -> Option<&gemdota2_assets::Pack> {
+        self.resources.pack()
+    }
+
     pub fn assets(&self) -> Option<&gemdota2_assets::Assets> {
         self.resources.active()
     }

@@ -56,6 +56,10 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
+    pub fn pack(&self) -> Option<&Pack> {
+        Some(&self.mount.as_ref()?.0)
+    }
+
     pub fn active(&self) -> Option<&Assets> {
         Some(&self.mount.as_ref()?.1)
     }

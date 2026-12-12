@@ -31,3 +31,5 @@ Mount the validated pack through `AssetEvent::Mount`. The application owns a fre
 `gemdota2_render::Projection` maps ordered visible body parts to model slots. Supply the presented bracket, a model-specific elevation, scale, bounds and palette. The projection sends an ordered batch to `Renderer::apply` and returns the Q0.16 sample. An upload refusal leaves the previous mapping intact. Recreate the projection with the renderer on a new baseline.
 
 `ResidentAppearance::pick_mesh` binds one authored hitbox set and mesh selection to an animation rig. `WorldFrame::picker` takes a physical cursor and camera with a caller-supplied ground depth. Supply the CPU pose at the presented instant to `consider`. Picked orders retain that cut. Model and screen math are integer throughout.
+
+`Upload` resolves the chosen LOD, skin, model groups and typed material links against resident pages. It accepts static hero materials. Unsupported shader families and dynamic programs fail explicitly. Supply the resulting scene to the renderer and projection at device setup. The integrated test reads back transforms and vertex positions only.

@@ -580,9 +580,12 @@ dependencies = [
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_particles",
+ "gemdota2_render",
  "gemdota2_testkit",
  "gemdota2_ui",
  "heatel",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -639,6 +642,7 @@ dependencies = [
  "bytemuck",
  "console_error_panic_hook",
  "futures-channel",
+ "gemdota2_assets",
  "gemdota2_gpu_types",
  "glam",
  "heatel",

@@ -5,6 +5,8 @@ mod scenarios {
     mod assets;
     mod audio;
     mod clock;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod device;
     mod feed;
     mod input;
     mod local_lobby;

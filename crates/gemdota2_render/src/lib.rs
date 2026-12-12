@@ -9,6 +9,8 @@ compile_error!("product builds cannot enable renderer verification features");
 
 pub const PRODUCT_SAFE: bool = !cfg!(any(feature = "snapshot", feature = "deterministic-render"));
 
+mod upload;
+pub use upload::Upload;
 mod projection;
 pub use projection::{Body, Projection};
 mod cull;
