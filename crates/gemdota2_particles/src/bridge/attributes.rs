@@ -414,6 +414,24 @@ pub(super) fn initializer(
             }
             _ => None,
         },
+        S::PositionPlaceOnGround(p)
+            if p.field == source::Field::POSITION
+                && p.preserve_offset.is_none()
+                && (!p.set_normal || p.normal == source::Field::NORMAL) =>
+        {
+            Some(Initializer::Ground(Box::new(crate::geometry::Ground {
+                offset: scalar_input(&p.offset)?,
+                direction: vector_input(&p.direction)?,
+                distance: scalar_input(&p.max_trace_length)?,
+                trace_offset: 0.,
+                miss: p.miss,
+                set_normal: p.set_normal,
+                radius_offset: p.offset_by_radius,
+                scale_by_radius: false,
+                previous_only: p.previous_only,
+                lerp: 0.,
+            })))
+        }
         S::CreateSequentialPath(value) if !value.pairs && !value.save_offset => {
             Some(Initializer::CreateSequentialPath {
                 path: (&value.path).into(),
@@ -956,6 +974,24 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             rate: (*rate_degrees as f32).to_radians(),
         },
         S::Decay { .. } => Operator::Decay,
+        S::MovementPlaceOnGround(p)
+            if p.references == [None, None]
+                && p.lerp_control_point.is_none()
+                && p.preserve_offset.is_none() =>
+        {
+            Operator::Ground(Box::new(crate::geometry::Ground {
+                offset: scalar_input(&p.offset)?,
+                direction: vector_input(&p.direction)?,
+                distance: ScalarInput::literal(p.max_trace_length),
+                trace_offset: p.trace_offset,
+                miss: p.miss,
+                set_normal: p.set_normal,
+                radius_offset: 0.,
+                scale_by_radius: p.scale_offset,
+                previous_only: false,
+                lerp: p.lerp_rate,
+            }))
+        }
         S::MaintainSequentialPath(p) if p.tolerance == 0. => Operator::MaintainPath {
             path: (&p.path).into(),
             count: scalar_input(&p.count)?,

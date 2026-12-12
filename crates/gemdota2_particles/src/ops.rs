@@ -6,6 +6,7 @@ use glam::{Quat, Vec3};
 
 use crate::{
     cp::{ControlPoints, CpIndex, CpMask, Skin},
+    geometry::{Ground, Projection},
     math::{
         SplitMix64, atan2, fraction, length_squared, lerp, lerp_vec, nonnegative, normalize,
         particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
@@ -71,6 +72,11 @@ impl PointVector {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum PreEmission {
+    Center {
+        target: CpIndex,
+        offset: Vec3,
+        average: bool,
+    },
     /// Positions up to four points in the same frame. `None` selects world space.
     SetControlPointPositions {
         relative_to: Option<CpIndex>,
@@ -162,6 +168,7 @@ pub(crate) struct PreContext<'a> {
     pub(crate) system_age: f32,
     pub(crate) end_cap_age: f32,
     pub(crate) in_end_cap: bool,
+    pub(crate) pool: &'a ParticlePool,
     pub(crate) strength: f32,
     pub(crate) rng: &'a mut SplitMix64,
 }
@@ -191,7 +198,7 @@ impl PreEmission {
             // A point nobody wrote is no shift, not a gap: most heroes carry no gem colour.
             Self::HsvShiftToCp { .. } => CpMask::EMPTY,
             Self::StopAfter { duration, .. } => duration.reads(),
-            Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
+            Self::Center { .. } | Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
             Self::SelectivelyEnableChildren { first, count, .. } => {
                 first.reads().union(count.reads())
             }
@@ -216,6 +223,20 @@ impl PreEmission {
         }
         state.ran = true;
         match self {
+            Self::Center {
+                target,
+                offset,
+                average,
+            } => {
+                if !cx.pool.is_empty() {
+                    let center = if *average {
+                        cx.pool.pos.iter().copied().sum::<Vec3>() / cx.pool.len() as f32
+                    } else {
+                        cx.pool.bounds_center().expect("nonempty particle pool")
+                    };
+                    points.write_position(*target, center + *offset);
+                }
+            }
             Self::SetControlPointPositions {
                 relative_to,
                 positions,
@@ -366,7 +387,8 @@ impl PreEmission {
             Self::SetControlPointOrientation { once, .. }
             | Self::SetSingleControlPointPosition { once, .. } => *once,
             Self::SetControlPointPositions { once, .. } => *once,
-            Self::RemapSpeedToCp { .. }
+            Self::Center { .. }
+            | Self::RemapSpeedToCp { .. }
             | Self::HsvShiftToCp { .. }
             | Self::StopAfter { .. }
             | Self::SetParentControlPointsToChildCp { .. }
@@ -506,6 +528,7 @@ impl CpOffset {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum Initializer {
+    Ground(Box<Ground>),
     /// Uniform volume within a shell, with optional outward speed in world units per second.
     CreateWithinSphere {
         cp: CpIndex,
@@ -823,6 +846,7 @@ impl Initializer {
                 local_to.map_or(CpMask::EMPTY, CpMask::of)
             }
             Self::VelocityNoise { local_to, .. } => local_to.map_or(CpMask::EMPTY, CpMask::of),
+            Self::Ground(ground) => ground.reads(),
             Self::Set { input, .. } => input.reads(),
             Self::SetVector { input, .. } => input.reads(),
             Self::DistanceToCp {
@@ -859,6 +883,26 @@ impl Initializer {
         seed: u64,
     ) {
         match *self {
+            Self::Ground(ref ground) => {
+                let at = birth_context(points, particle, creation_time);
+                match ground.project(&at, rng) {
+                    Projection::Missing => particle.missing_input = true,
+                    Projection::Kill => particle.dead = true,
+                    Projection::Keep => {}
+                    Projection::Place(position, normal) => {
+                        if ground.previous_only {
+                            particle.prev_pos = position;
+                            particle.previous_given = true;
+                        } else {
+                            particle.prev_pos += position - particle.pos;
+                            particle.pos = position;
+                        }
+                        if let Some(value) = normal {
+                            particle.normal = value;
+                        }
+                    }
+                }
+            }
             Self::CreateFromParent {
                 velocity_scale,
                 increment,
@@ -2012,6 +2056,7 @@ pub struct VectorOscillation {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum Operator {
+    Ground(Box<Ground>),
     /// Semi-implicit movement with gravity and nonnegative per-second damping.
     BasicMovement {
         gravity: Vec3,
@@ -2544,6 +2589,7 @@ impl Operator {
             Self::MoveToHitbox {
                 cp, interpolation, ..
             } => CpMask::of(*cp).union(interpolation.reads()),
+            Self::Ground(ground) => ground.reads(),
             Self::Set { input, .. } => input.reads(),
             Self::DistanceToCp {
                 cp,
@@ -2647,6 +2693,29 @@ impl Operator {
     ) {
         let index = particle.index;
         match *self {
+            Self::Ground(ref ground) => {
+                let at = particle.scalar_context(context);
+                let mut random = particle_random(context.seed, at.id, ordinal);
+                let pool = &mut particle.pool;
+                match ground.project(&at, &mut random) {
+                    Projection::Missing => pool.missing_input[index] = true,
+                    Projection::Kill => pool.dead[index] = true,
+                    Projection::Keep => {}
+                    Projection::Place(position, normal) => {
+                        let share = if ground.lerp > 0. {
+                            (pool.step_time[index] / ground.lerp).clamp(0., 1.)
+                        } else {
+                            1.
+                        };
+                        let delta = (position - pool.pos[index]) * share;
+                        pool.pos[index] += delta;
+                        pool.prev_pos[index] += delta;
+                        if let Some(value) = normal {
+                            pool.normal[index] = value;
+                        }
+                    }
+                }
+            }
             Self::MaintainPath {
                 path,
                 ref count,
@@ -3254,7 +3323,8 @@ impl Operator {
                     particle.set_vector(field, lerp_vec(current, value, share));
                 }
             }
-            Self::BasicMovement { .. }
+            Self::Ground(_)
+            | Self::BasicMovement { .. }
             | Self::MaintainPath { .. }
             | Self::MaintainOffset { .. }
             | Self::DistanceCull { .. }

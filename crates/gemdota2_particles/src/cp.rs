@@ -4,6 +4,7 @@ use std::{ops::Index, sync::Arc};
 
 use glam::{Mat3, Quat, Vec3};
 
+use crate::binding::Pose;
 use crate::math::{normalize, normalize_orientation, rotate};
 
 pub const MAX_CONTROL_POINTS: usize = 64;
@@ -274,6 +275,7 @@ pub struct ControlPoints {
     /// takes the rest from the system above.
     own: CpMask,
     cuts: CpMask,
+    terrain: Option<Arc<dyn crate::geometry::Terrain>>,
 }
 
 impl Default for ControlPoints {
@@ -292,6 +294,7 @@ impl Default for ControlPoints {
             written: CpMask::of(CpIndex::ORIGIN),
             own: CpMask::EMPTY,
             cuts: CpMask::EMPTY,
+            terrain: None,
         }
     }
 }
@@ -389,17 +392,61 @@ impl ControlPoints {
         self.own = self.own.with(cp);
     }
 
+    pub fn set_terrain(&mut self, terrain: Arc<dyn crate::geometry::Terrain>) {
+        self.terrain = Some(terrain);
+    }
+    pub fn terrain(&self) -> Option<&dyn crate::geometry::Terrain> {
+        self.terrain.as_deref()
+    }
+
+    pub(crate) fn pose(&self, cp: CpIndex) -> Pose {
+        let i = cp.get();
+        Pose {
+            point: self[cp].clone(),
+            model_origin: self.model_origin[i],
+            skin: self.bones[i].clone(),
+            joints: self.bone_transforms[i].clone(),
+            cut: self.cuts.contains_all(CpMask::of(cp)),
+        }
+    }
+
+    pub(crate) fn place(&mut self, cp: CpIndex, pose: Pose) {
+        let i = cp.get();
+        if pose.cut {
+            self.mark_cut(cp);
+        }
+        self.set(cp, pose.point);
+        self.bones[i] = pose.skin;
+        self.bone_transforms[i] = pose.joints;
+        self.model_origin[i] = pose.model_origin;
+    }
+
+    pub fn clear_cuts(&mut self) {
+        self.cuts = CpMask::EMPTY;
+    }
+
     /// Discontinuous input. Do not emit along the gap between these poses.
     pub fn mark_cut(&mut self, cp: CpIndex) {
         self.cuts = self.cuts.with(cp);
     }
 
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
+        self.terrain.clone_from(&frame.terrain);
+        let old = self.written;
+        for cp in CpMask(old.0 & !self.own.0 & !frame.written.0).indices() {
+            let i = cp.get();
+            self.points[i] = ControlPoint::default();
+            self.model_origin[i] = None;
+            self.bone_transforms[i] = None;
+            self.bones[i] = None;
+            self.remember(i);
+        }
         self.written = self.own.union(frame.written);
         for cp in frame.written.indices() {
             let i = cp.get();
             let target = &frame.points[i];
-            let reset = frame.cuts.contains_all(CpMask::of(cp))
+            let reset = !old.contains_all(CpMask::of(cp))
+                || frame.cuts.contains_all(CpMask::of(cp))
                 || self.points[i].entity_tag != target.entity_tag;
             self.points[i].clone_from(target);
             self.bones[i].clone_from(&frame.bones[i]);
@@ -418,6 +465,7 @@ impl ControlPoints {
     /// Takes the points of the system above, except those this system set itself. What the
     /// system above set stays set here.
     pub(crate) fn inherit(&mut self, parent: &Self) {
+        self.terrain.clone_from(&parent.terrain);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {
             let index = cp.get();

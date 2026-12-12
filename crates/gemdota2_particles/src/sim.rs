@@ -409,6 +409,7 @@ impl SystemInstance {
                 continue;
             }
             let mut context = PreContext {
+                pool: &self.pool,
                 strength,
                 system_age: age,
                 end_cap_age: end.unwrap_or_default(),

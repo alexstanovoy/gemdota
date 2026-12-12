@@ -2,6 +2,7 @@
 //! The engine owns cue selection, attachment sampling and visibility. Only presentation
 //! uses floating point. No system reads a clock, archive or ambient random source.
 
+pub mod binding;
 pub mod bridge;
 pub mod cp;
 pub mod emit;

@@ -274,3 +274,95 @@ fn hook_checkpoint_replays_dense_birth_order_and_moving_control_points() {
         assert_eq!(state.particles[15].position, [0.; 3]);
     }
 }
+
+#[test]
+fn hook_binding_keeps_the_disclosed_segment_separate_from_the_socket() {
+    use gemdota2_particles::EntityId;
+    use gemdota2_particles::binding::{
+        Anchor, Axis, Binding, Bindings, Component, ContextId, Endpoint, Pose, Sampling, SocketId,
+    };
+    let owner = EntityId {
+        index: 42,
+        generation: 3,
+    };
+    let socket = Anchor::Entity {
+        entity: owner,
+        socket: SocketId::new(1),
+    };
+    let end = Anchor::Visible(Endpoint::End);
+    let head = CpIndex::new(3).unwrap();
+    let value = CpIndex::new(4).unwrap();
+    let local = CpIndex::new(5).unwrap();
+    let mut sampled = Binding::at(CpIndex::ORIGIN, socket);
+    sampled.sampling = Sampling::Once;
+    let mut offset = Binding::at(local, Anchor::Parent(head));
+    offset.offset = Vec3::X;
+    let mut driven = Binding::at(value, Anchor::Context(ContextId::new(2).unwrap()));
+    driven.components[0] = Some(Component {
+        context: ContextId::new(7).unwrap(),
+        axis: Axis::Y,
+    });
+    let mut bindings =
+        Bindings::new(vec![sampled, Binding::at(head, end), offset, driven]).unwrap();
+    for x in [1., 2.] {
+        let sample = bindings
+            .sample(|anchor| {
+                let mut pose = Pose::default();
+                pose.point.pos = match anchor {
+                    a if a == socket => Vec3::splat(x),
+                    a if a == end => {
+                        pose.point.orientation = Quat::from_xyzw(0., 0., 1., 0.);
+                        Vec3::X * x
+                    }
+                    Anchor::Context(key) if key.get() == 2 => Vec3::new(0., 0., 3.),
+                    Anchor::Context(key) if key.get() == 7 => Vec3::Y * x,
+                    _ => return None,
+                };
+                Some(pose)
+            })
+            .unwrap();
+        assert_eq!(sample[CpIndex::ORIGIN].pos, Vec3::ONE);
+        assert_eq!(sample[head].pos, Vec3::X * x);
+        assert_eq!(sample[local].pos, Vec3::X * (x - 1.));
+        assert_eq!(sample[value].pos, Vec3::new(x, 0., 3.));
+    }
+    // A missing visible span is never completed from a stale or hidden endpoint.
+    assert_eq!(bindings.sample(|_| None).unwrap_err().target, head);
+}
+
+#[test]
+fn ripple_projects_onto_supplied_terrain_and_cannot_draw_without_it() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    use std::sync::Arc;
+    #[derive(Debug)]
+    struct Plane(f32);
+    impl Terrain for Plane {
+        fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+            assert_eq!(end - start, Vec3::NEG_Z * 1024.);
+            Trace::Hit {
+                position: Vec3::new(start.x, start.y, self.0),
+                normal: Vec3::Z,
+            }
+        }
+    }
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::splat(300.), Quat::IDENTITY);
+    let ripple = |cps: &ControlPoints| {
+        let mut sim = spawn("faceless_void_chronosphere_rim_ripple", cps);
+        sim.advance(GameTime::from_micros(150_000), cps).unwrap();
+        sim
+    };
+    let missing = ripple(&points);
+    assert_eq!(missing.root().particles().len(), 0);
+    assert!(missing.root().counts().skipped >= 32);
+    for height in [6., 32.] {
+        points.set_terrain(Arc::new(Plane(height)));
+        let sim = ripple(&points);
+        let pool = sim.root().particles();
+        assert_eq!(pool.len(), 32);
+        // The last position initializer places all 32 at the traced ground + 12.
+        for p in pool.pos() {
+            assert_eq!(p.z, height + 12.);
+        }
+    }
+}

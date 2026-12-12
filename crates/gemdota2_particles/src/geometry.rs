@@ -306,3 +306,79 @@ fn shell(pos: Vec3, center: Vec3, min: f32, max: f32) -> Vec3 {
     }
     center + normalize(offset) * length.clamp(min, max)
 }
+
+/// Deterministic query into the same disclosed map geometry as the scene.
+/// Missing geometry is distinct from a trace which reached its end.
+pub trait Terrain: std::fmt::Debug + Send + Sync {
+    fn trace(&self, start: Vec3, end: Vec3) -> Trace;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trace {
+    Unavailable,
+    Miss,
+    Hit { position: Vec3, normal: Vec3 },
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Ground {
+    pub offset: ScalarInput,
+    pub direction: VectorInput,
+    pub distance: ScalarInput,
+    pub trace_offset: f32,
+    pub miss: source::TraceMiss,
+    pub set_normal: bool,
+    pub radius_offset: f32,
+    pub scale_by_radius: bool,
+    pub previous_only: bool,
+    pub lerp: f32,
+}
+
+pub(crate) enum Projection {
+    Missing,
+    Keep,
+    Kill,
+    Place(Vec3, Option<Vec3>),
+}
+
+impl Ground {
+    pub(crate) fn reads(&self) -> CpMask {
+        self.offset
+            .reads()
+            .union(self.direction.reads())
+            .union(self.distance.reads())
+    }
+
+    pub(crate) fn project(
+        &self,
+        at: &crate::scalar::ScalarContext<'_>,
+        rng: &mut SplitMix64,
+    ) -> Projection {
+        use source::TraceMiss;
+        let Some(terrain) = at.points.terrain() else {
+            return Projection::Missing;
+        };
+        let Some(direction) = self.direction.eval(at, rng).try_normalize() else {
+            return Projection::Missing;
+        };
+        let start = at.vectors.position - direction * self.trace_offset;
+        let end = start + direction * self.distance.eval(at, rng).max(0.);
+        let (point, normal) = match terrain.trace(start, end) {
+            Trace::Unavailable => return Projection::Missing,
+            Trace::Miss => match self.miss {
+                TraceMiss::Kill => return Projection::Kill,
+                TraceMiss::Nothing => return Projection::Keep,
+                TraceMiss::TraceEnd => (end, -direction),
+            },
+            Trace::Hit { position, normal } if position.is_finite() && normal.is_normalized() => {
+                (position, normal)
+            }
+            Trace::Hit { .. } => return Projection::Missing,
+        };
+        let radius = at.current.radius;
+        let scale = if self.scale_by_radius { radius } else { 1. };
+        let offset = self.offset.eval(at, rng) * scale + self.radius_offset * radius;
+        let axis = if self.set_normal { normal } else { -direction };
+        Projection::Place(point + axis * offset, self.set_normal.then_some(normal))
+    }
+}

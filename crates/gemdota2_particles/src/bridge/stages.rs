@@ -295,6 +295,16 @@ pub(super) fn pre_emission(input: &source::PreEmission, phase: EndCapPhase) -> O
         });
     }
     match input {
+        source::PreEmission::SetControlPointToCenter {
+            control_point,
+            offset,
+            average,
+            target: source::ParentSet::Own,
+        } => Some(PreEmission::Center {
+            target: cp(*control_point),
+            offset: (*offset).into(),
+            average: *average,
+        }),
         source::PreEmission::SetControlPointPositions(value) => {
             Some(PreEmission::SetControlPointPositions {
                 once: value.set_once,

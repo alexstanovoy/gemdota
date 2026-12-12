@@ -33,3 +33,9 @@ occurrence. `gpu::State::capture` exports dense attributes, transforms and birth
 readback comparison. Two further checks passed (`--test install -- gpu_layout hook_checkpoint`)
 including independent decoding of Chronosphere's four-particle root burst and both ends
 of a moving 16-link Hook path after checkpoint replay. No shader dispatch was tested.
+
+`binding::Bindings` samples named values per axis, visible span endpoints and entity/socket
+poses into the same CP input. Use a separate occurrence per disclosed span. Sample-once,
+follow, cuts and parent-space offsets are explicit. Supply the map through
+`ControlPoints::set_terrain` (or the binding set). A missing trace is counted and the
+particle omitted. Two binding and terrain cases passed (`hook_binding ripple_projects`).
