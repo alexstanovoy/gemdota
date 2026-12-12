@@ -47,3 +47,5 @@ Process RSS 10,160 KiB (6,632 anonymous), peak 47,004 KiB. The initial run befor
 ## Stock screens
 
 Added installed OpenType name/weight/style registration, ordered language table overlays, unsigned and filtered string fields, signed match times and regeneration. The 6997 install contains 28 dota language tables. The loader uses game/dota OpenType faces and game/core TrueType fallback. The installed-font check includes Cyrillic, Japanese, Korean, Chinese, Arabic and Thai. The separate .uifont container is still unsupported.
+
+Use `LayoutIndex::observe` on each VXML at cook time, then `Stock::new` with the index, reader, viewport, mount time and shared locale/fonts. `hud::Hud::mount(stock, capacity)` returns one retained tree. `bind(at, &HudFacts)` updates abilities, main inventory, backpack, neutral and teleport slots, hero resources and stats, gold, minimap orientation and both teams. The engine supplies visible counters, active timers, portraits and action revisions. See `tests/stock.rs` for build 6997 geometry, text and state checks. Shop and combat events are next.

@@ -133,6 +133,7 @@ impl Ui {
             state,
             scope,
             action: None,
+            value: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
             name: xml
