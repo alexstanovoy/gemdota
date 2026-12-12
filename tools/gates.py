@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Fast source checks and resolved, target-specific graph checks."""
+import collections
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+CRATES = ROOT / "crates"
+WASM = "wasm32-unknown-unknown"
+PORTS = {"native", "web", "testkit"}
+PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes"}
+ESCAPES = ROOT / "tools/gates/escapes.json"
+
+
+def exceptions(path, text):
+    for match in re.finditer(r'#\s*!?\s*\[\s*(allow|expect)\s*\((.*?)\)\s*\]', text, re.S):
+        name, body = match.groups()
+        lint, _, reason = body.partition("reason")
+        value = re.fullmatch(r'\s*=\s*"([^"]+)"\s*,?\s*', reason)
+        if not value:
+            raise SystemExit(f"{path}: {name} needs a literal reason")
+        yield path, name + ":" + "".join(lint.split()).rstrip(","), value[1]
+    for match in re.finditer(r'\bescape\s*::\s*(\w+)\s*\(\s*"([^"]+)"', text):
+        yield path, "escape::" + match[1], match[2]
+
+
+def forbid(path, text, rule, pattern):
+    match = re.search(pattern, text)
+    if match:
+        line = text.count("\n", 0, match.start()) + 1
+        raise SystemExit(f"{path}:{line}: {rule}: {match[0]}")
+
+
+def sources():
+    actual = collections.Counter()
+    for manifest in sorted(CRATES.glob("*/Cargo.toml")):
+        package = tomllib.loads(manifest.read_text())
+        if package.get("lints") != {"workspace": True} or "workspace" in package:
+            raise SystemExit(f"{manifest}: inherit workspace lints and membership")
+        name = manifest.parent.name.removeprefix("gemdota2_")
+        for file in sorted(manifest.parent.rglob("*.rs")):
+            path = file.relative_to(ROOT).as_posix()
+            text = file.read_text()
+            actual.update(exceptions(path, text))
+            forbid(path, text, "G19 hidden exemption", r'cfg_attr\s*\([^]]*\b(?:allow|expect)\s*\(|\bescape\s*::(?!\s*\w+\s*\(\s*")')
+            if name == "e2e":
+                forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
+            if name not in PORTS:
+                forbid(path, text, "clock port", r'\bimpl\b[^{};]*\bClockPort\s+for\b')
+            if name in ("engine", "gpu_types"):
+                forbid(path, text, "G14 pure logic", r'\b(?:std|rayon|f32|f64|getrandom|rand|thread_local)\b')
+                forbid(path, text, "G16 frame step", r'\b(?:dt|frame_dt|dt_secs)\b|\bdelta\s*:\s*Duration')
+            if name in ("native", "web"):
+                forbid(path, text, "G7 public surface", r'gemdota2_engine\s*::\s*(?!api\b)\w+')
+            if name not in ("testkit", "e2e") and "/src/" in path:
+                forbid(path, text, "G20 match rate", r'\bTICKS_PER_SECOND\b|(?:\*|/)\s*30\b')
+                forbid(path, text, "G2 runtime special case", r'"(?:npc_dota_|modifier_|particles/units/)|\b(?:AbilityId|EffectId)::[A-Z]')
+    reviewed = collections.Counter((row["file"], row["id"], row["reason"]) for row in json.loads(ESCAPES.read_text()))
+    if actual != reviewed:
+        raise SystemExit(f"G19 escapes changed\nadded {actual-reviewed}\nremoved {reviewed-actual}")
+    print(f"source checks passed, {actual.total()} reviewed exceptions", flush=True)
+
+
+def tree(crate, target):
+    args = ["cargo", "tree", "--locked", "-p", "gemdota2_" + crate,
+            "--edges", "normal", "--prefix", "none", "--format", "{p}|{f}"]
+    if target:
+        args += ["--target", target]
+    for line in subprocess.check_output(args, text=True).splitlines():
+        package, features = line.removesuffix(" (*)").split("|")
+        yield package.split()[0], set(features.split(","))
+
+
+def graphs():
+    for host, target in [("native", None), ("web", WASM)]:
+        for name, features in tree(host, target):
+            if name in {"gemdota2_testkit", "gemdota2_e2e"} or features & PROBES:
+                raise SystemExit(f"G14 {host} product reaches {name} {features & PROBES}")
+        for name, _ in tree("engine", target):
+            if name in {"wgpu", "winit", "web-sys", "js-sys", "cpal", "getrandom",
+                        "bota_client_core", "bota_server", "gemdota2_render", "tokio", "socket2"}:
+                raise SystemExit(f"G7 engine reaches {name} for {host}")
+
+
+if __name__ == "__main__":
+    sources()
+    if "--source-only" not in sys.argv:
+        graphs()

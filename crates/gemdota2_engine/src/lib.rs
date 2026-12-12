@@ -1,0 +1,16 @@
+#![no_std]
+
+#[cfg(all(
+    gemdota_product,
+    any(feature = "snapshot", feature = "deterministic-render")
+))]
+compile_error!("DotaOSS product cannot contain test features");
+
+mod clock;
+
+pub mod api {
+    pub const PRODUCT_SAFE: bool =
+        !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
+    pub use super::clock::{Clock, ClockError, ClockPort, Duration, Instant};
+    pub use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
+}

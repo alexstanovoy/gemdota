@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case ${1:-} in
+    native) args=(-p gemdota2_native) ;;
+    web) args=(-p gemdota2_web --target wasm32-unknown-unknown) ;;
+    *) echo 'usage: tools/product native|web' >&2; exit 2 ;;
+esac
+shift
+python3 tools/gates.py
+exec cargo rustc --release --locked "${args[@]}" "$@" -- --cfg gemdota_product

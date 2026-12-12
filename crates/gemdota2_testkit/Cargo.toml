@@ -1,0 +1,12 @@
+[package]
+name = "gemdota2_testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gemdota2_engine = { workspace = true, features = ["snapshot"] }

@@ -1,0 +1,10 @@
+# Simulator handoff
+
+Pinned at `9bdf4d86`. No protocol edits in the client.
+
+| Need | Evidence and proposed minimum |
+|---|---|
+| Deterministic admission through play | `LocalLobby` pre-seats bots. `LocalMatch::step_with_lines` allows tactical calls only. `game_loop::run_with` accepts TCP listeners and its manual Outside clock controls the service limit only. Expose the planned `Host::advance(now, ports)` with in-memory framed delivery for hello, lobby chat, selection and play. Until then use a real private loopback server, lockstep and causal reads. |
+| Pure session | Native `bota_client_core` compiles socket and entropy paths with default features off. Split `bota_client::Session` and `ReadySeat` from transport. Keep the current Seat adapter outside the engine. |
+| Observed order | `ClientSession::issue` uses the latest tick, mutates the ledger before enqueue and has no binding revision. Accept a validated observed tick and binding revision and reserve the ledger transactionally. Carry explicit order fates. Never infer acceptance from movement. |
+| Game time | Supply the planned signed optional `MatchClock.game`, pause and day anchors, including event time for skipped ticks. Tick/rate is transport time. |

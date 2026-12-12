@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${1:-} != --inside ]]; then
+    export CARGO_BUILD_JOBS=4 HEAVY_MEMORY_EST=${HEAVY_MEMORY_EST:-10G} HEAVY_VRAM_EST=${HEAVY_VRAM_EST:-0}
+    exec "${HEAVY:?source the unit environment first}" "$PWD/tools/precheck" --inside
+fi
+python3 tools/gates.py
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features --profile test-release -- -D warnings
+cargo test --locked --workspace --all-features --profile test-release --quiet
+cargo check --locked -p gemdota2_web --target wasm32-unknown-unknown --quiet
+tools/check-product

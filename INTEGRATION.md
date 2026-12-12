@@ -1,0 +1,21 @@
+# DotaOSS integration
+
+The engine owns the clock, viewer, world history, binding decisions and occurrence order. Each lane publishes its smallest typed Rust API in its own crate. Keep standalone lane builds independent. Adapters on main convert at the boundary. A lane never needs the engine, a host, another lane's working copy or raw simulator state.
+
+| Boundary | Data and units | Responsibility |
+|---|---|---|
+| Platform → engine | Monotonic nanoseconds from one origin. Timestamp inputs, arrivals, load completions and controls. | Host measures. Engine orders by instant, rank and sequence. |
+| Feed → engine | Match rate from MatchInfo, complete team snapshots with ordered events. Skips have events only. | Fold through the pinned Seat. No game event inferred from view differences. |
+| Engine → anim | Entity lifetime, authorized action occurrence, signed game time, activity and segment anchors, brad angles, fixed weights. | Lane samples authored layers, bones and sockets. No assumed tick rate. |
+| Engine → particles | System lifetime, parent, binding space, authorized CP sources and marker time. | Lane executes the authored graph. A hidden source cannot supply a position. |
+| Engine → audio | Occurrence, role/layer, clip/program key, voice, bus, start/change/stop, absolute stereo frame at 48 kHz. | Lane pulls half-open sample ranges independently of drawing. No device time in decisions. |
+| Engine ↔ UI | Typed bindings, viewport and monotonic UI time. Layout units are 1/64 px. | Lane returns retained paint and hits in the same order. Engine routes against the displayed revision. |
+| Assets → consumers | Validated immutable typed resources with content identity and schema. Completion has a feed epoch and timestamp. | Host performs I/O. Lane validates and decodes. No file reads in engine. |
+| Engine → render | Ordered scene cuts with epoch, sequence, bracketing ticks, Q0.16 fraction and generational keys. Positions in Q16.16 world units. | Render owns GPU layouts and upload. CPU mirror applies the same records. No reads of mutable engine state. |
+
+## Shared Rust vocabulary
+
+- `gemdota2_engine::api` is the host surface. `Instant` and `Duration` are distinct. `TickRate` scales transport time only. Game clock values are signed, optional before play and frozen during pause.
+- `gemdota2_gpu_types` carries semantic instance keys and integer transforms, with no device dependency. Shader layout conversions stay on the render side. `deterministic-render` is for verification only.
+- Identity is scoped by feed epoch. Each complete batch has one sequence. A missing batch requires a baseline before reuse. A tick plus ordinal identifies a standalone event, never an ongoing action. Do not substitute a vector index for a lifetime.
+- The lane's `LANE.md` records exact constructors, tests, missing facts and measurements. Only committed branch tips enter main. Local workspace tables, lockfiles and dependency paths are reconciled here.

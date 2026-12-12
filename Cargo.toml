@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+bota_proto = { path = "../wip/gemdota2-core/bota/crates/bota_proto", default-features = false }
+gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
+gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = false }
+gemdota2_testkit = { path = "crates/gemdota2_testkit", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "deny", check-cfg = ['cfg(gemdota_product)'] }
+
+[workspace.lints.clippy]
+disallowed_methods = "deny"
+disallowed_macros = "deny"
+float_arithmetic = "deny"
+iter_over_hash_type = "deny"
+allow_attributes_without_reason = "deny"
+
+[profile.test-release]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+
+[profile.test-release.package."*"]
+debug-assertions = false
+overflow-checks = false
+
+[profile.release]
+overflow-checks = true

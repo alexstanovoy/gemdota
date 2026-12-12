@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+for feature in snapshot deterministic-render; do
+    if message=$(cargo rustc -p gemdota2_native --locked --profile test-release --features "$feature" -- --cfg gemdota_product 2>&1); then
+        echo "product admitted $feature" >&2
+        exit 1
+    fi
+    if ! grep -q "DotaOSS product cannot contain test features" <<<"$message"; then
+        echo "$message" >&2
+        exit 1
+    fi
+done
