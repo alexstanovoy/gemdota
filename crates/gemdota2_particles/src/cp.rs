@@ -8,7 +8,7 @@ use crate::binding::Pose;
 use crate::math::{normalize, normalize_orientation, rotate};
 
 pub const MAX_CONTROL_POINTS: usize = 64;
-pub const MAX_SNAPSHOT_POINTS: usize = 5000;
+pub const MAX_SNAPSHOT_POINTS: usize = heatel::particle::MAX_SNAPSHOT_POINTS;
 pub const MAX_BONES: usize = 4096;
 /// How near to vertical a direction is before its right side no longer follows from it.
 const LEVEL_EPSILON: f32 = 1e-3;
@@ -82,6 +82,41 @@ impl CpIndex {
     }
 }
 
+/// An authored box in joint space. The host resolves bone names to the
+/// currently bound model's indices before handing the set to the evaluator.
+#[derive(Clone, Copy, Debug)]
+pub struct Hitbox {
+    pub bone: u16,
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+#[derive(Debug)]
+pub struct Hitboxes {
+    pub(crate) name: Arc<str>,
+    pub(crate) boxes: Box<[Hitbox]>,
+}
+
+impl Hitboxes {
+    pub fn new(name: &str, boxes: Vec<Hitbox>) -> Option<Arc<Self>> {
+        if boxes.is_empty()
+            || boxes.len() > MAX_BONES
+            || boxes.iter().any(|b| {
+                usize::from(b.bone) >= MAX_BONES
+                    || !b.min.is_finite()
+                    || !b.max.is_finite()
+                    || !b.min.cmple(b.max).all()
+            })
+        {
+            return None;
+        }
+        Some(Arc::new(Self {
+            name: name.into(),
+            boxes: boxes.into(),
+        }))
+    }
+}
+
 pub type Equipment = Arc<[(Arc<str>, crate::bridge::AssetId)]>;
 
 #[derive(Clone, Debug)]
@@ -99,6 +134,7 @@ pub struct ControlPoint {
     pub object_radius: Option<f32>,
     /// Named equipment from the authorized model view. Missing slots never use the body.
     pub equipment: Option<Equipment>,
+    pub hitboxes: Option<Arc<Hitboxes>>,
 }
 
 impl Default for ControlPoint {
@@ -115,6 +151,7 @@ impl Default for ControlPoint {
             model: None,
             object_radius: None,
             equipment: None,
+            hitboxes: None,
         }
     }
 }
@@ -428,6 +465,10 @@ impl ControlPoints {
         self.model_origin[i] = pose.model_origin;
     }
 
+    pub fn is_cut(&self, cp: CpIndex) -> bool {
+        self.cuts.contains_all(CpMask::of(cp))
+    }
+
     pub fn clear_cuts(&mut self) {
         self.cuts = CpMask::EMPTY;
     }
@@ -438,6 +479,7 @@ impl ControlPoints {
     }
 
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
+        self.cuts = frame.cuts;
         self.terrain.clone_from(&frame.terrain);
         let old = self.written;
         for cp in CpMask(old.0 & !self.own.0 & !frame.written.0).indices() {
@@ -472,6 +514,7 @@ impl ControlPoints {
     /// Takes the points of the system above, except those this system set itself. What the
     /// system above set stays set here.
     pub(crate) fn inherit(&mut self, parent: &Self) {
+        self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.terrain.clone_from(&parent.terrain);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {

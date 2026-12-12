@@ -86,8 +86,9 @@ impl Decoded {
     }
 }
 
-// Build 6997 uses both integers and directly mapped literal float inputs for
-// child groups. A dynamic input is not a fixed group and must not be rounded.
+// Build 6997 uses both integers and literal float inputs for child groups.
+// PF_TYPE_LITERAL reads m_flLiteralValue regardless of inactive mapping fields,
+// like the typed float-input reader. Never truncate a dynamic or fractional group.
 fn normalize_groups(document: &mut Document, key: &str) -> Result<()> {
     const FIELD: &str = "m_nChildGroupID";
     let Value::Object(root) = &mut document.root else {
@@ -104,22 +105,19 @@ fn normalize_groups(document: &mut Document, key: &str) -> Result<()> {
         if item.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
             continue;
         }
+        let constant = group
+            .get("m_nType")
+            .is_none_or(|t| t.as_str() == Some("PF_TYPE_LITERAL"));
         let literal = group
             .get("m_flLiteralValue")
-            .and_then(Value::as_f64)
-            .filter(|n| n.fract() == 0. && (-1.0..=65536.0).contains(n));
-        if group.get("m_nType").and_then(Value::as_str) != Some("PF_TYPE_LITERAL")
-            || group.get("m_nMapType").and_then(Value::as_str) != Some("PF_MAP_TYPE_DIRECT")
-            || literal.is_none()
-        {
-            return Err(Error::malformed(
-                "vpcf",
-                "m_nChildGroupID requires a direct integral literal",
-            ));
-        }
+            .map_or(Some(0.), Value::as_f64)
+            .filter(|n| constant && n.fract() == 0. && (-1.0..=65536.0).contains(n))
+            .ok_or_else(|| {
+                Error::malformed("vpcf", "m_nChildGroupID requires an integral literal")
+            })?;
         let edited = normalized.get_or_insert_with(|| items.to_vec());
         if let Value::Object(object) = &mut edited[i] {
-            object.insert(FIELD, Value::Int(literal.expect("checked literal") as i64));
+            object.insert(FIELD, Value::Int(literal as i64));
         }
     }
     if let Some(items) = normalized {

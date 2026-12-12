@@ -56,12 +56,22 @@ macro_rules! columns {
             $(pub(crate) $internal: $internal_type,)+
         }
 
-        #[derive(Clone, Debug)]
+        #[derive(Debug)]
         pub struct ParticlePool {
             limit: usize,
             next_id: ParticleId,
             $(pub(crate) $public: Vec<$public_type>,)+
             $(pub(crate) $internal: Vec<$internal_type>,)+
+        }
+
+        impl Clone for ParticlePool {
+            fn clone(&self)->Self {
+                let mut copy=Self::new(self.limit);
+                copy.next_id=self.next_id;
+                $(copy.$public.extend_from_slice(&self.$public);)+
+                $(copy.$internal.extend_from_slice(&self.$internal);)+
+                copy
+            }
         }
 
         impl ParticlePool {
@@ -118,12 +128,12 @@ macro_rules! columns {
 }
 
 columns!(
-    id: ParticleId, draw_key:u64, pos: Vec3, prev_pos: Vec3, vel: Vec3, color_rgb: Vec3,
+    id: ParticleId, draw_key:u64, pos: Vec3, prev_pos: Vec3, vel: Vec3, color_rgb: Vec3,glow:Vec3,
     alpha: f32, alpha2: f32, radius: f32, rotation: f32, rot_speed: f32, yaw: f32, pitch: f32,
     spec_exp: f32,
     age: f32, lifetime: f32, sequence: u32, second_sequence:u32, trail_length: f32, scratch: [f32; SCRATCH_FIELDS],
     parent_index: Option<ParticleId>, snapshot_index: Option<usize>, normal: Vec3;
-    missing_input: bool, dead: bool, fade:f32, step_time: f32, snapshot_cp: Option<CpIndex>, normal_offset: f32,
+    path_position:Vec3,path_fraction:Option<f32>,birth: f64, missing_input: bool, dead: bool, fade:f32, step_time: f32, snapshot_cp: Option<CpIndex>, normal_offset: f32,
     bone_cp: Option<CpIndex>, bone_index: Option<u16>, bone_local_pos: Vec3, bone_local_normal: Vec3,
     start_radius: f32, start_alpha: f32, start_rotation: f32, start_rot_speed: f32,
     start_yaw: f32, start_pitch: f32, start_spec_exp: f32,
@@ -217,7 +227,8 @@ impl Particle {
         self.start_scratch = self.scratch;
         self.start_color = self.color_rgb;
         self.step_time = age;
-        self.age = age;
+        self.birth -= f64::from(self.age);
+        self.age += age;
     }
 }
 
@@ -253,13 +264,13 @@ impl ParticlePool {
         Some(id)
     }
 
-    pub(crate) fn begin_step(&mut self, dt: f32) {
+    pub(crate) fn begin_step(&mut self, dt: f32, at: f64) {
         self.prev_pos.copy_from_slice(&self.pos);
         self.alpha.copy_from_slice(&self.unfaded_alpha);
         self.fade.fill(1.0);
         self.step_time.fill(dt);
-        for age in &mut self.age {
-            *age += dt;
+        for (age, birth) in self.age.iter_mut().zip(&self.birth) {
+            *age = (at - birth).max(0.) as f32;
         }
     }
 

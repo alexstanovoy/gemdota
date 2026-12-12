@@ -585,3 +585,169 @@ fn supernova_egg_preserves_all_stages_and_inherited_orientation() {
     );
     assert_eq!(inherited.control_points()[target].forward, Vec3::X);
 }
+
+#[test]
+fn duel_ring_resolves_model_sequences_from_the_authored_model() {
+    use gemdota2_particles::Initializer;
+    fn named(def: &bridge::SystemDefinition) -> Option<&[u32]> {
+        def.initializers
+            .iter()
+            .find_map(|s| match &s.function {
+                Initializer::NamedSequence {
+                    indices,
+                    secondary: true,
+                    ..
+                } => Some(indices.as_ref()),
+                _ => None,
+            })
+            .or_else(|| def.children.iter().find_map(|c| named(&c.definition)))
+    }
+    let archive = install();
+    let tree = bridge::compile(&archive.hero("legion_duel_ring"), archive).unwrap();
+    assert!(tree.coverage.program_complete(), "{:?}", tree.coverage);
+    let sequences = named(&tree.definition).unwrap();
+    assert_eq!(sequences.len(), 2);
+    assert_ne!(sequences[0], sequences[1]);
+}
+
+#[test]
+fn axe_call_preserves_the_raw_root_stage_count_and_each_child_reference() {
+    let archive = install();
+    let path = archive.hero("axe_beserkers_call");
+    let tree = bridge::compile(&path, archive).unwrap();
+    let bytes = archive
+        .package
+        .read_file(&archive.source, &format!("{path}_c"))
+        .unwrap();
+    let raw = heatel::Resource::parse(&bytes)
+        .unwrap()
+        .kv3(b"DATA")
+        .unwrap()
+        .unwrap();
+    let entries = |key: &str| {
+        raw.root
+            .get(key)
+            .and_then(|v| v.as_array())
+            .unwrap_or_default()
+            .iter()
+    };
+    let references: Vec<_> = entries("m_Children")
+        .filter(|child| {
+            !child
+                .get("m_bDisableChild")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+        .filter_map(|child| child.get("m_ChildRef")?.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let children: Vec<_> = tree
+        .definition
+        .children
+        .iter()
+        .map(|child| child.definition.path.as_ref())
+        .collect();
+    assert_eq!(children, references);
+    let count = |name: &str| {
+        entries(name)
+            .filter(|stage| {
+                !stage
+                    .get("m_bDisableOperator")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    let stages = &tree.definition;
+    let raw_count = [
+        "m_Emitters",
+        "m_Initializers",
+        "m_PreEmissionOperators",
+        "m_Operators",
+        "m_ForceGenerators",
+        "m_Constraints",
+    ]
+    .into_iter()
+    .map(count)
+    .sum::<usize>();
+    let compiled = stages.emitters.len()
+        + stages.initializers.len()
+        + stages.pre_emission.len()
+        + stages.operators.len()
+        + stages.forces.len()
+        + stages.constraints.len();
+    assert_eq!(compiled + stages.unsupported, raw_count);
+    assert_eq!(
+        stages.renderers.len() + stages.unbound_renderers,
+        count("m_Renderers")
+    );
+}
+
+#[test]
+fn axe_call_lowers_its_offset_and_preserves_the_authored_burst() {
+    let archive = install();
+    let path = archive.hero("axe_beserkers_call");
+    let source = archive.read(&path).unwrap();
+    let tree = bridge::compile(&path, archive).unwrap();
+    assert!(
+        tree.coverage.program_complete(),
+        "{:?} {:?}",
+        tree.coverage,
+        source.initializers
+    );
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::splat(250.), Quat::IDENTITY);
+    let sim = spawn("axe_beserkers_call", &points);
+    let count = source
+        .emitters
+        .iter()
+        .filter_map(|e| match e.class {
+            heatel::particle::Emitter::Instantaneous {
+                count: heatel::particle::FloatInput::Literal(n),
+                start_time: heatel::particle::FloatInput::Literal(0.),
+                ..
+            } => Some(n as u64),
+            _ => None,
+        })
+        .sum::<u64>()
+        + u64::from(source.initial_particles);
+    assert_eq!(sim.root().counts().emitted, count);
+}
+
+#[test]
+fn satchel_reads_literal_group_zero_with_inactive_notch_mapping() {
+    let path = "particles/items7_fx/archimedes_satchel.vpcf";
+    let archive = install();
+    let bytes = archive
+        .package
+        .read_file(&archive.source, &format!("{path}_c"))
+        .unwrap();
+    let doc = heatel::Resource::parse(&bytes)
+        .unwrap()
+        .kv3(b"DATA")
+        .unwrap()
+        .unwrap();
+    let input = doc
+        .root
+        .get("m_PreEmissionOperators")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|stage| stage.get("m_nChildGroupID"))
+        .unwrap();
+    assert_eq!(
+        input.get("m_nType").unwrap().as_str(),
+        Some("PF_TYPE_LITERAL")
+    );
+    assert_eq!(
+        input.get("m_nMapType").unwrap().as_str(),
+        Some("PF_MAP_TYPE_NOTCHED")
+    );
+    assert_eq!(input.get("m_flLiteralValue").unwrap().as_f64(), Some(0.));
+    let decoded = bridge::Decoded::from_document(doc).unwrap();
+    assert!(decoded.system.pre_emission.iter().any(|f| matches!(
+        f.class,
+        heatel::particle::PreEmission::SelectivelyEnableChildren { group: 0, .. }
+    )));
+}

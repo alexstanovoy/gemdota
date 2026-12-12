@@ -36,7 +36,7 @@ Next up are scene consumption and FX bindings. Verify the stock camera, terrain 
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
-| Particles | `0bf716f` | EffectStream mints public effect IDs only at known game instants. Three counted argument-count exemptions in ops.rs pending the lane cleanup. |
+| Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |
 | Render | `0599b4e` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
 
 The render lane measured 363 µs p99 for 220 direct bodies on this machine with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.

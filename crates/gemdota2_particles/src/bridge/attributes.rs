@@ -101,14 +101,15 @@ pub(super) fn initializer(
             input: vector_input(value)?,
             write_previous: *write_previous,
         }),
-        S::RandomColor {
-            min,
-            max,
-            field: source::Field::COLOR,
-        } => Some(Initializer::RandomColor {
-            min: Vec3::from_array(*min),
-            max: Vec3::from_array(*max),
-        }),
+        S::RandomColor { min, max, field }
+            if matches!(*field, source::Field::COLOR | source::Field::GLOW_RGB) =>
+        {
+            Some(Initializer::RandomColor {
+                glow: *field == source::Field::GLOW_RGB,
+                min: Vec3::from_array(*min),
+                max: Vec3::from_array(*max),
+            })
+        }
         S::RandomSequence {
             min,
             max,
@@ -138,11 +139,11 @@ pub(super) fn initializer(
             max,
             transform: frame,
             local,
-            proportional: false,
+            proportional,
         } => Some(Initializer::PositionOffset {
-            min: vector(min)?,
-            max: vector(max)?,
-            local_to: if *local {
+            bounds: Box::new([vector_input(min)?, vector_input(max)?]),
+            proportional: *proportional,
+            local_to: if *local && *frame != source::Transform::Identity {
                 Some(transform(*frame)?)
             } else {
                 None
@@ -150,8 +151,7 @@ pub(super) fn initializer(
         }),
         S::CreateWithinBox(value) if value.even.is_none() => Some(Initializer::CreateWithinBox {
             cp: cp(value.control_point),
-            min: vector(&value.min)?,
-            max: vector(&value.max)?,
+            bounds: Box::new([vector_input(&value.min)?, vector_input(&value.max)?]),
             local: value.local,
         }),
         S::CreateWithinSphere(value) => sphere(value),
@@ -226,6 +226,40 @@ pub(super) fn initializer(
                 method: set_method_of(*set_method),
             })
         }
+        S::AgeNoise {
+            absolute,
+            absolute_inverted,
+            offset,
+            age_min,
+            age_max,
+            scale,
+            scale_location,
+            offset_location,
+        } => Some(Initializer::AgeNoise {
+            range: [*age_min, *age_max],
+            noise: crate::NoiseDomain {
+                offset: *offset,
+                scale: *scale,
+                position_scale: *scale_location,
+                position_offset: (*offset_location).into(),
+            },
+            absolute: *absolute,
+            invert: *absolute_inverted,
+        }),
+        S::RemapInitialDirectionToTransformToVector {
+            transform: frame,
+            field: source::Field::NORMAL,
+            scale,
+            offset_rotation_degrees,
+            offset_axis,
+            normalize,
+        } => Some(Initializer::InitialDirection {
+            cp: transform(*frame)?,
+            axis: (*offset_axis).into(),
+            angle: offset_rotation_degrees.to_radians(),
+            scale: *scale,
+            unit: *normalize,
+        }),
         S::CreationNoise(n) if n.world_time_scale == 0. => Some(Initializer::Noise {
             field: ramp_field(n.field, status_effect_only)?,
             output: [n.output_min, n.output_max]
@@ -291,27 +325,54 @@ pub(super) fn initializer(
                 rigid: value.rigid,
             })
         }
-        S::CreateOnModel(value)
-            if (value.use_mesh || value.use_bones)
-                && value.bone_velocity == 0.0
-                && value.hitbox_from_control_point.is_none()
-                && (!value.local || transform(value.transform) == Some(cp(value.model))) =>
-        {
-            Some(Initializer::CreateOnModel {
+        S::CreateOnModel(value) if value.bone_velocity == 0. && value.force_in_model == 0 => {
+            let surface = if value.use_mesh {
+                crate::ModelSurface::Mesh
+            } else if value.use_bones {
+                crate::ModelSurface::Bones
+            } else {
+                crate::ModelSurface::Hitboxes(value.set.as_str().into())
+            };
+            let selection = if let Some(point) = value.hitbox_from_control_point {
+                ScalarInput {
+                    source: ScalarSource::ControlPointComponent {
+                        cp: cp(point),
+                        component: 0,
+                    },
+                    mapping: ScalarMapping::Direct,
+                }
+            } else {
+                scalar_input(&value.desired_hitbox)?
+            };
+            Some(Initializer::OnModel(Box::new(crate::ModelPlacement {
                 cp: cp(value.model),
-                scale: vector(&value.scale)?,
-                direction_bias: vector(&value.direction_bias)?,
-                local: value.local,
-                use_bones: value.use_bones,
-                desired_hitbox: scalar(&value.desired_hitbox)?.round() as i32,
-                shell_size: scalar(&value.shell_size)?.clamp(0.0, 1.0),
-            })
+                surface,
+                selection,
+                scale: vector_input(&value.scale)?,
+                bias: vector_input(&value.direction_bias)?,
+                local: if value.local {
+                    Some(transform(value.transform)?)
+                } else {
+                    None
+                },
+                shell: scalar_input(&value.shell_size)?,
+                place: true,
+            })))
         }
-        S::SetHitboxToModel(value) => Some(Initializer::SetHitboxToModel {
+        S::SetHitboxToModel(value) => Some(Initializer::OnModel(Box::new(crate::ModelPlacement {
             cp: cp(value.control_point),
-            desired_hitbox: value.desired,
-            offset: Vec3::from_array(value.direction_bias),
-        }),
+            surface: if value.use_bones {
+                crate::ModelSurface::Bones
+            } else {
+                crate::ModelSurface::Hitboxes(value.set.as_str().into())
+            },
+            selection: ScalarInput::literal(value.desired as f32),
+            scale: vector_input(&value.scale)?,
+            bias: crate::VectorInput::Literal(value.direction_bias.into()),
+            local: None,
+            shell: scalar_input(&value.shell_size)?,
+            place: false,
+        }))),
         S::NormalAlignToCp {
             transform: frame,
             axis,
@@ -371,17 +432,17 @@ pub(super) fn initializer(
             velocity: vector_input(velocity)?,
             scale: *scale,
         }),
-        S::PositionWarp(value)
-            if value.scale_control_point.is_none()
-                && value.radius_component.is_none()
-                && value.time == 0.0
-                && !value.invert
-                && !value.use_count =>
-        {
+        S::PositionWarp(w) if w.radius_component.is_none_or(|i| i < 3) => {
             Some(Initializer::PositionWarp {
-                cp: cp(value.control_point),
-                scale: [vector(&value.min)?, vector(&value.max)?],
-                previous_scale: value.previous_scale,
+                cp: cp(w.control_point),
+                scale: Box::new([vector_input(&w.min)?, vector_input(&w.max)?]),
+                scale_cp: w.scale_control_point.map(cp),
+                radius: w.radius_component,
+                time: w.time,
+                start: w.start_time,
+                invert: w.invert,
+                by_count: w.use_count,
+                previous_scale: w.previous_scale,
             })
         }
         S::InitFromCpSnapshot(value)
@@ -423,7 +484,11 @@ pub(super) fn initializer(
                     Vec3::from_array(*rgb)
                 }
                 .clamp(Vec3::ZERO, Vec3::ONE);
-                Some(Initializer::RandomColor { min: c, max: c })
+                Some(Initializer::RandomColor {
+                    min: c,
+                    max: c,
+                    glow: false,
+                })
             }
             _ => None,
         },
@@ -445,14 +510,14 @@ pub(super) fn initializer(
                 lerp: 0.,
             })))
         }
-        S::CreateSequentialPath(value) if !value.pairs && !value.save_offset => {
-            Some(Initializer::CreateSequentialPath {
-                path: (&value.path).into(),
-                count: scalar_input(&value.count)?,
-                max_distance: scalar_input(&value.max_distance)?,
-                looped: value.looped,
-            })
-        }
+        S::CreateSequentialPath(value) => Some(Initializer::CreateSequentialPath {
+            pairs: value.pairs,
+            save: value.save_offset,
+            path: (&value.path).into(),
+            count: scalar_input(&value.count)?,
+            max_distance: scalar_input(&value.max_distance)?,
+            looped: value.looped,
+        }),
         _ => None,
     }
 }
@@ -1005,6 +1070,37 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
                 lerp: p.lerp_rate,
             }))
         }
+        S::LockToSavedSequentialPath { pairs, path } => Operator::LockPath {
+            pairs: *pairs,
+            path: path.into(),
+        },
+        S::Noise {
+            field,
+            min,
+            max,
+            scale,
+            time_scale,
+            additive,
+        } => Operator::Noise {
+            field: ramp_field(*field, status_effect_only)?,
+            range: [scalar_input(min)?, scalar_input(max)?],
+            scale: *scale,
+            time_scale: *time_scale,
+            additive: *additive,
+            angle: field.is_angle() && !(status_effect_only && *field == source::Field::ROLL),
+        },
+        S::PercentageBetweenTransforms(value) => Operator::Percentage {
+            field: ramp_field(value.field, status_effect_only)?,
+            input: value.input,
+            output: value
+                .output
+                .map(|v| angle_rate(value.field, v, status_effect_only)),
+            start: transform(value.start)?,
+            end: transform(value.end)?,
+            radial: value.radial,
+            active: value.active_range,
+            method: set_method_of(value.set_method),
+        },
         S::MaintainSequentialPath(p) if p.tolerance == 0. => Operator::MaintainPath {
             path: (&p.path).into(),
             count: scalar_input(&p.count)?,

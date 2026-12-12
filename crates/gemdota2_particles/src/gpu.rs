@@ -207,6 +207,9 @@ pub struct Instance {
     pub live: u32,
     pub first_cp: u32,
     pub first_particle: u32,
+    pub first_emitter: u32,
+    pub emitter_count: u32,
+    pub end_cap_us: [u32; 2],
 }
 
 #[repr(C, align(16))]
@@ -218,8 +221,10 @@ pub struct Control {
     pub velocity: [f32; 3],
     pub model: u32,
     pub entity: [u32; 2],
-    pub has_entity: u32,
-    pub reserved: u32,
+    /// Bit 0 means bound entity. Bit 1 cuts pose interpolation.
+    pub flags: u32,
+    /// Negative if the visible object has no supplied radius.
+    pub object_radius: f32,
 }
 
 impl Control {
@@ -235,8 +240,8 @@ impl Control {
                 entity: point
                     .entity_tag
                     .map_or([0; 2], |id| [id.index, id.generation]),
-                has_entity: point.entity_tag.is_some().into(),
-                reserved: 0,
+                flags: u32::from(point.entity_tag.is_some()) | (u32::from(points.is_cut(cp)) << 1),
+                object_radius: point.object_radius.unwrap_or(-1.),
             }
         })
     }
@@ -268,13 +273,65 @@ pub struct Particle {
     pub specular: f32,
 }
 
-/// Test/readback state, never a required per-frame upload. CPU snapshots retain
-/// solver history. A GPU evaluator also needs scratch and birth attributes.
+/// Emitter counters have their own persistent rows. The fractional credit is
+/// split into two floats for the shader. CPU checkpoint clones retain full precision.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
+pub struct Emitter {
+    pub requested: [u32; 2],
+    pub pending: [u32; 2],
+    pub credit: [f32; 2],
+    pub finished: u32,
+    pub reserved: u32,
+}
+
+/// Persistent simulation attributes, separate from the rows fetched by the
+/// raster pass. A particle and its history compact to the same dense index.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
+pub struct History {
+    pub draw_key: [u32; 2],
+    pub birth_us: [u32; 2],
+    pub color: [f32; 3],
+    pub radius: f32,
+    pub alpha: f32,
+    pub alpha2: f32,
+    pub lifetime: f32,
+    pub trail_length: f32,
+    pub rotation: f32,
+    pub roll_speed: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub specular: f32,
+    pub slot: u32,
+    pub count: u32,
+    pub unfaded_alpha: f32,
+    pub bone_local_position: [f32; 3],
+    pub bone: u32,
+    pub bone_local_normal: [f32; 3],
+    pub bone_cp: u32,
+    pub snapshot: u32,
+    pub snapshot_cp: u32,
+    pub normal_offset: f32,
+    pub step_time: f32,
+    pub scratch: [f32; crate::SCRATCH_FIELDS],
+    pub initial_scratch: [f32; crate::SCRATCH_FIELDS],
+    pub reserved: [u32; 2],
+    pub path_position: [f32; 3],
+    pub path_fraction: f32,
+    pub glow: [f32; 3],
+    pub padding: u32,
+}
+
+/// Test/readback state, never a required per-frame upload. Replaying also
+/// needs the authorized model/terrain tables and ordered CP sample history.
 #[derive(Default, Debug, PartialEq)]
 pub struct State {
     pub systems: Vec<Instance>,
     pub controls: Vec<Control>,
     pub particles: Vec<Particle>,
+    pub history: Vec<History>,
+    pub emitters: Vec<Emitter>,
 }
 
 impl State {
@@ -282,6 +339,8 @@ impl State {
         self.systems.clear();
         self.controls.clear();
         self.particles.clear();
+        self.history.clear();
+        self.emitters.clear();
         self.node(root);
     }
 
@@ -304,8 +363,54 @@ impl State {
             live: p.len() as u32,
             first_cp: self.controls.len() as u32,
             first_particle: self.particles.len() as u32,
+            first_emitter: self.emitters.len() as u32,
+            emitter_count: instance.emitters.len() as u32,
+            end_cap_us: pair(instance.end_time.unwrap_or(u64::MAX)),
         });
         self.controls.extend(Control::from_points(points));
+        self.emitters.extend(instance.emitters.iter().map(|state| {
+            let hi = state.credit as f32;
+            Emitter {
+                requested: pair(state.requested),
+                pending: pair(state.pending.unwrap_or(u64::MAX)),
+                credit: [hi, (state.credit - f64::from(hi)) as f32],
+                finished: state.finished.into(),
+                reserved: 0,
+            }
+        }));
+        self.history.extend((0..p.len()).map(|i| History {
+            draw_key: pair(p.draw_key[i]),
+            birth_us: pair((p.birth[i] * 1_000_000.).round() as u64),
+            color: p.start_color[i].to_array(),
+            radius: p.start_radius[i],
+            alpha: p.start_alpha[i],
+            alpha2: p.start_alpha2[i],
+            lifetime: p.start_lifetime[i],
+            trail_length: p.start_trail_length[i],
+            rotation: p.start_rotation[i],
+            roll_speed: p.start_rot_speed[i],
+            yaw: p.start_yaw[i],
+            pitch: p.start_pitch[i],
+            specular: p.start_spec_exp[i],
+            slot: p.birth_place[i].slot,
+            count: p.birth_place[i].count,
+            unfaded_alpha: p.unfaded_alpha[i],
+            bone_local_position: p.bone_local_pos[i].to_array(),
+            bone: p.bone_index[i].map_or(ABSENT, u32::from),
+            bone_local_normal: p.bone_local_normal[i].to_array(),
+            bone_cp: p.bone_cp[i].map_or(ABSENT, |cp| cp.get() as u32),
+            snapshot: p.snapshot_index[i].map_or(ABSENT, |i| i as u32),
+            snapshot_cp: p.snapshot_cp[i].map_or(ABSENT, |cp| cp.get() as u32),
+            normal_offset: p.normal_offset[i],
+            step_time: p.step_time[i],
+            scratch: p.scratch[i],
+            initial_scratch: p.start_scratch[i],
+            reserved: [0; 2],
+            path_position: p.path_position[i].to_array(),
+            path_fraction: p.path_fraction[i].unwrap_or(-1.),
+            glow: p.glow[i].to_array(),
+            padding: 0,
+        }));
         self.particles.extend((0..p.len()).map(|i| Particle {
             id: pair(p.id[i]),
             parent: pair(p.parent_index[i].unwrap_or(u64::MAX)),

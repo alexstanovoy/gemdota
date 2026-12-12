@@ -1,5 +1,7 @@
 //! No arguments scans all installed hero definitions as roots. With file stems,
 //! report the exact unsupported occurrences in each chosen effect tree.
+#[path = "census/frame_cost.rs"]
+mod frame_cost;
 #[path = "../tests/support/mod.rs"]
 mod support;
 use gemdota2_particles::bridge::{self, SystemDefinition};
@@ -39,60 +41,118 @@ fn inspect(def: &SystemDefinition, seen: &mut BTreeSet<String>) {
     }
 }
 
-fn main() {
-    let archive = install();
-    let mut details = false;
-    for name in std::env::args().skip(1) {
-        details = true;
-        let tree = bridge::compile(&archive.hero(&name), archive).unwrap();
-        println!("{name} {:?}", tree.coverage);
-        inspect(&tree.definition, &mut BTreeSet::new());
-    }
-    if details {
-        return;
-    }
-    let mut classes = BTreeMap::new();
-    let mut roots = 0;
-    let mut errors = 0;
-    let (mut full, mut resolved, mut simulated, mut rendered) = (0, 0, 0, 0);
-    let (mut systems, mut capacity, mut stages, mut renderers) = (0, 0, 0, 0);
-    for entry in archive.package.entries() {
-        let path = entry.path();
-        let Some(root) = path
-            .strip_suffix("_c")
-            .filter(|name| name.starts_with("particles/units/heroes/") && name.ends_with(".vpcf"))
-        else {
-            continue;
+#[derive(Default)]
+struct Census {
+    roots: usize,
+    failed: usize,
+    deps: usize,
+    stages: usize,
+    renderers: usize,
+    program: usize,
+    expanded: usize,
+    slots: usize,
+    functions: usize,
+    draws: usize,
+    missing_children: usize,
+    unsupported: usize,
+    renderer_gaps: usize,
+    classes: BTreeMap<String, usize>,
+}
+
+impl Census {
+    fn include(&mut self, tree: Option<&bridge::Coverage>) {
+        self.roots += 1;
+        let Some(c) = tree else {
+            self.failed += 1;
+            return;
         };
-        roots += 1;
-        let tree = match bridge::compile(root, archive) {
-            Ok(tree) => tree,
-            Err(error) => {
-                eprintln!("{error}");
-                errors += 1;
-                continue;
-            }
-        };
-        let c = tree.coverage;
-        full += usize::from(c.program_complete());
-        resolved += usize::from(c.dependencies_resolved());
-        simulated += usize::from(c.missing_children.is_empty() && c.unsupported.is_empty());
-        rendered += usize::from(c.missing_children.is_empty() && c.renderer_gaps.is_empty());
-        systems += c.systems;
-        capacity += c.capacity;
-        stages += c.stages;
-        renderers += c.renderers;
-        for (class, count) in c.unsupported.into_iter().chain(c.renderer_gaps) {
-            *classes.entry(class).or_insert(0) += count;
+        self.deps += usize::from(c.dependencies_resolved());
+        self.stages += usize::from(c.missing_children.is_empty() && c.unsupported.is_empty());
+        self.renderers += usize::from(c.missing_children.is_empty() && c.renderer_gaps.is_empty());
+        self.program += usize::from(c.program_complete());
+        self.expanded += c.systems;
+        self.slots += c.capacity;
+        self.functions += c.stages;
+        self.draws += c.renderers;
+        self.missing_children += c.missing_occurrences;
+        self.unsupported += c.unsupported.values().sum::<usize>();
+        self.renderer_gaps += c.renderer_gaps.values().sum::<usize>();
+        for (class, n) in c.unsupported.iter().chain(&c.renderer_gaps) {
+            *self.classes.entry(class.clone()).or_default() += n;
         }
     }
-    println!(
-        "roots={roots} failed={errors} deps={resolved} stages={simulated} renderers={rendered} program={full}"
-    );
-    println!("expanded={systems} slots={capacity} stages={stages} renderers={renderers}");
-    let mut classes: Vec<_> = classes.into_iter().collect();
-    classes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-    for (class, count) in classes {
-        println!("{count} {class}");
+
+    fn report(self, name: &str) {
+        println!(
+            "{name} roots={} failed={} deps={} stages={} renderers={} program={}",
+            self.roots, self.failed, self.deps, self.stages, self.renderers, self.program
+        );
+        println!(
+            "{name} expanded={} slots={} missing_children={} stages={} stage_gaps={} renderers={} renderer_gaps={}",
+            self.expanded,
+            self.slots,
+            self.missing_children,
+            self.functions,
+            self.unsupported,
+            self.draws,
+            self.renderer_gaps
+        );
+        let mut classes: Vec<_> = self.classes.into_iter().collect();
+        classes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        for (class, count) in classes {
+            println!("{name} {count} {class}");
+        }
+    }
+}
+
+fn census(all: bool) {
+    let archive = install();
+    let mut package = Census::default();
+    let mut heroes = Census::default();
+    for entry in archive.package.entries() {
+        let path = entry.path();
+        if !path.ends_with(".vpcf_c") {
+            continue;
+        }
+        let hero = path.starts_with("particles/units/heroes/");
+        if !hero && !all {
+            continue;
+        }
+        let root = path.trim_end_matches("_c");
+        let result = bridge::compile(root, archive);
+        if let Err(error) = &result {
+            eprintln!("{error}");
+        }
+        let coverage = result.as_ref().ok().map(|tree| &tree.coverage);
+        if hero {
+            heroes.include(coverage);
+        }
+        if all {
+            package.include(coverage);
+        }
+    }
+    heroes.report("heroes");
+    if all {
+        package.report("package");
+    }
+}
+
+fn main() {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let all = args.first().is_some_and(|value| value == "--all");
+    if all {
+        args.remove(0);
+    }
+    if args.first().is_some_and(|value| value == "--frames") {
+        frame_cost::run(&args[1..]);
+    } else {
+        for name in &args {
+            let tree = bridge::compile(&install().hero(name), install()).unwrap();
+            println!("{name} {:?}", tree.coverage);
+            inspect(&tree.definition, &mut BTreeSet::new());
+        }
+    }
+    if all || args.is_empty() {
+        census(all);
     }
 }

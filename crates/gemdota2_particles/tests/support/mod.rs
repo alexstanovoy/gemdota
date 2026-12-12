@@ -68,6 +68,23 @@ impl Resources for Install {
         )
     }
 
+    fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
+        let bytes = self
+            .package
+            .read_file(&self.source, &format!("{model}_c"))
+            .ok()?;
+        let set = heatel::anim::AnimationSet::read(&Resource::parse(&bytes).ok()?).ok()?;
+        names
+            .iter()
+            .map(|name| {
+                set.sequences
+                    .iter()
+                    .position(|seq| seq.name.eq_ignore_ascii_case(name))
+                    .map(|i| i as u32)
+            })
+            .collect()
+    }
+
     fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {
         self.package
             .get(&format!("{path}_c"))
