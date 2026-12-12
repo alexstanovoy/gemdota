@@ -675,7 +675,9 @@ fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
         assert_eq!(
             [
                 cloth.static_nodes(),
-                cloth.first_position_driven(),
+                cloth
+                    .first_position_driven()
+                    .expect("partition on current hero rigs"),
                 cloth.node_count(),
                 cloth.driven_bones().count(),
                 cloth.rod_count(),
@@ -1172,4 +1174,73 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
         }
     }
     assert_eq!(slots, [1170, 134, 5, 1]);
+}
+
+#[test]
+fn older_phys_without_a_position_partition_keeps_its_nodes_and_bone_simulation() {
+    use heatel::keyvalues::Kv;
+    use std::collections::BTreeSet;
+    let install = install();
+    let units = install.script("scripts/npc/npc_units.txt");
+    let models = units
+        .get("DOTAUnits")
+        .unwrap()
+        .block()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, unit)| unit.get("Model").and_then(Kv::as_str))
+        .filter(|path| path.ends_with(".vmdl"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(models.len(), 194);
+    let mut legacy = 0;
+    let mut beast = false;
+    let mut courier = false;
+    for path in models {
+        let data = install.bytes(&format!("{path}_c"));
+        let resource = heatel::Resource::parse(&data).unwrap();
+        let Some(phys) = resource.kv3(b"PHYS").transpose().unwrap() else {
+            continue;
+        };
+        let Some(model) = phys.root.get("m_pFeModel") else {
+            continue;
+        };
+        let Some(nodes) = model
+            .get("m_nNodeCount")
+            .and_then(heatel::kv3::Value::as_usize)
+        else {
+            continue;
+        };
+        if nodes == 0 || model.get("m_nFirstPositionDrivenNode").is_some() {
+            continue;
+        }
+        legacy += 1;
+        let graph = SequenceGraph::read(&resource).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let cloth = graph.cloth().unwrap();
+        assert_eq!(cloth.first_position_driven(), None);
+        assert_eq!(cloth.node_count(), nodes);
+        if path == "models/creeps/neutral_creeps/n_creep_beast/n_creep_beast.vmdl" {
+            assert_eq!(
+                (cloth.node_count(), cloth.static_nodes(), cloth.rod_count()),
+                (4, 2, 2)
+            );
+            beast = true;
+        }
+        if path == "models/courier/baby_rosh/babyroshan_ti9_flying.vmdl" {
+            assert_eq!(
+                (cloth.node_count(), cloth.static_nodes(), cloth.rod_count()),
+                (11, 3, 19)
+            );
+            courier = true;
+        }
+        let mut mats = BoneMatrices::new(&graph);
+        let mut solver = ClothSim::new(&graph).unwrap();
+        for at in [0, 16_667] {
+            mats.solve(&graph, graph.bind_pose()).unwrap();
+            solver
+                .step(GameTime(at), glam::Mat4::IDENTITY, &mut mats)
+                .unwrap();
+        }
+        assert!(mats.palette().iter().all(|m| m.is_finite()));
+    }
+    assert_eq!((legacy, beast, courier), (18, true, true));
 }

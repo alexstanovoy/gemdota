@@ -77,7 +77,7 @@ struct Stray {
 pub struct Cloth {
     nodes: Vec<Node>,
     pinned: usize,
-    driven: usize,
+    driven: Option<usize>,
     offsets: Vec<Offset>,
     follows: Vec<Follow>,
     rods: Vec<Rod>,
@@ -102,8 +102,14 @@ impl Cloth {
     pub fn static_nodes(&self) -> usize {
         self.pinned
     }
-    pub fn first_position_driven(&self) -> usize {
+    /// Legacy PHYS has no explicit boundary. Preserve this distinction for consumers.
+    pub fn first_position_driven(&self) -> Option<usize> {
         self.driven
+    }
+    // Without a declared suffix the entire non-static range participates. The
+    // inverse mass and goal locks still determine which nodes actually move.
+    fn free_range(&self) -> std::ops::Range<usize> {
+        self.pinned..self.driven.unwrap_or(self.nodes.len())
     }
     pub fn node_count(&self) -> usize {
         self.nodes.len()

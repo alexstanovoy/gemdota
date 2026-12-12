@@ -221,11 +221,15 @@ impl Reader<'_> {
 
     fn compile(&self, rig: &ModelRig) -> Result<Cloth> {
         let pinned = integer(field(self.model, "m_nStaticNodes")?)?;
-        let driven = integer(field(self.model, "m_nFirstPositionDrivenNode")?)?;
-        if pinned > driven || driven > self.count {
+        let driven = self
+            .model
+            .get("m_nFirstPositionDrivenNode")
+            .map(integer)
+            .transpose()?;
+        if pinned > self.count || driven.is_some_and(|end| pinned > end || end > self.count) {
             return Err("invalid cloth node partitions".into());
         }
-        let mut nodes = self.nodes(rig, pinned, driven)?;
+        let mut nodes = self.nodes(rig, pinned, driven.unwrap_or(self.count))?;
         let offsets = self.offsets(&mut nodes)?;
         let follows = self
             .list("m_FollowNodes")?

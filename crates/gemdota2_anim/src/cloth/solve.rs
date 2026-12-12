@@ -169,7 +169,7 @@ impl<'a> ClothSim<'a> {
             let a = frame.transform_point3(cap.a);
             let ab = frame.transform_point3(cap.b) - a;
             let len2 = ab.length_squared();
-            for i in cloth.pinned..cloth.driven {
+            for i in cloth.free_range() {
                 if !cloth.nodes[i].dynamic {
                     continue;
                 }
@@ -219,7 +219,7 @@ impl<'a> ClothSim<'a> {
             self.orientations[basis.node] = Some(q.normalize());
         }
         // Some rigs drive the dynamic bones themselves, without a fitted node.
-        for i in cloth.pinned..cloth.driven {
+        for i in cloth.free_range() {
             if let Some(id) = cloth.nodes[i].bone {
                 let mut model = bones.model[id.index()];
                 if let Some(q) = self.orientations[i] {
