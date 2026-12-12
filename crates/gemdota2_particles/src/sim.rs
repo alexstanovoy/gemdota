@@ -256,11 +256,19 @@ impl SystemInstance {
                 Self::new(child.definition.clone(), seed, step_limit)
             })
             .collect();
+        let mut pool = ParticlePool::new(definition.max_particles);
+        if definition.children.iter().any(|c| {
+            c.definition.emitters.iter().any(|emitter| {
+                matches!(emitter.function.mode, crate::emit::Mode::ParentDeath { .. })
+            })
+        }) {
+            pool.departed = Vec::with_capacity(definition.max_particles);
+        }
         Self {
             children,
             #[cfg(feature = "compute")]
             deferred: None,
-            pool: ParticlePool::new(definition.max_particles),
+            pool,
             points: Box::default(),
             seed,
             elapsed: 0,
@@ -464,6 +472,7 @@ impl SystemInstance {
             );
         }
         self.update(first, parent);
+        self.pool.exhausted = self.pool.is_empty() && !self.pending_emission(false);
         self.step_children(step);
         self.points.remember_positions();
         if let Some((destroy, cap)) = stop {
@@ -548,7 +557,7 @@ impl SystemInstance {
             );
             let live = self.pool.len() + requested.min(self.pool.capacity() as u64) as usize;
             let emitter = &mut self.emitters[i];
-            let batch = emitter.sample(stage, times, &at, live, self.seed);
+            let batch = emitter.sample(stage, times, &at, live, self.seed, parent);
             self.counts.invocations += 1;
             if batch.count > 0 {
                 self.pending
@@ -602,7 +611,12 @@ impl SystemInstance {
                 self.points[CpIndex::ORIGIN].pos,
                 id,
             );
-            if let Some(parent) = parent.filter(|p| !p.is_empty()) {
+            if next.batch.parent_stride != 0 {
+                let source = parent.expect("departure batch has a parent").departed
+                    [(offset / u64::from(next.batch.parent_stride)) as usize];
+                particle.parent_index = Some(source.id);
+                particle.pos = source.position;
+            } else if let Some(parent) = parent.filter(|p| !p.is_empty()) {
                 particle.parent_index = Some(parent.id[(id % parent.len() as u64) as usize]);
             }
             particle.draw_key = draw_key;

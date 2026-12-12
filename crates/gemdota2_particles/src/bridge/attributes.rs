@@ -305,8 +305,12 @@ pub(super) fn initializer(
                 rigid: value.rigid,
             })
         }
-        S::CreateOnModel(value) if value.bone_velocity == 0. && value.force_in_model == 0 => {
-            let surface = if value.use_mesh {
+        S::CreateOnModel(value)
+            if value.bone_velocity == 0. && matches!(value.force_in_model, 0 | 1) =>
+        {
+            let surface = if value.force_in_model == 1 {
+                crate::ModelSurface::Volume
+            } else if value.use_mesh {
                 crate::ModelSurface::Mesh
             } else if value.use_bones {
                 crate::ModelSurface::Bones
@@ -859,7 +863,8 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             target,
             time,
         } => Operator::LerpScalar {
-            field: set_field(*field, status_effect_only)?,
+            // LerpScalar targets are already stored in attribute units, including radians.
+            field: ramp_field(*field, status_effect_only)?,
             target: scalar(target)?,
             time: TimeRange::Seconds(*time),
         },

@@ -232,6 +232,44 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                 if op.f==2.{p.color=value;}
                 if op.f==3.{p.normal=value;}
             }
+            case 14u:{
+                let channel=u32(op.a);
+                var current=p.radius;
+                switch channel {
+                    case 1u:{current=p.roll;}
+                    case 2u:{current=p.speed;}
+                    case 3u:{current=p.yaw;}
+                    case 4u:{current=p.pitch;}
+                    case 5u:{current=p.alpha2;}
+                    case 6u:{current=p.length;}
+                    case 7u:{current=p.specular;}
+                    default:{}
+                }
+                var value=op.c;
+                switch u32(op.b){
+                    case 1u:{value=product(value,op.d);}
+                    case 2u:{value=add(value,op.d);}
+                    case 3u:{value=add(current,product(value,op.f));}
+                    case 4u:{value=product(value,current);}
+                    case 5u:{value=add(value,current);}
+                    case 6u:{value=clamp(current,op.c,op.d);}
+                    case 7u:{current=op.d;}
+                    case 8u:{value=add(current,product(product(value,op.f),op.d));}
+                    default:{}
+                }
+                let next=interpolate(current,value,op.e);
+                switch channel{
+                    case 0u:{p.radius=max(next,0.);}
+                    case 1u:{p.roll=next;}
+                    case 2u:{p.speed=next;}
+                    case 3u:{p.yaw=next;}
+                    case 4u:{p.pitch=next;}
+                    case 5u:{p.alpha2=clamp(next,0.,1.);}
+                    case 6u:{p.length=max(next,0.);}
+                    case 7u:{p.specular=max(next,0.);}
+                    default:{}
+                }
+            }
             default:{}
         }
     }

@@ -47,6 +47,18 @@ impl Default for ParticleDefaults {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Departure {
+    pub id: ParticleId,
+    pub position: Vec3,
+    pub previous: Vec3,
+    pub velocity: Vec3,
+    pub color: Vec3,
+    pub normal: Vec3,
+    pub sequence: u32,
+    pub attributes: Attributes,
+}
+
 // One column list keeps insertion, stable compaction and truncation in sync.
 macro_rules! columns {
     ($($public:ident: $public_type:ty),+; $($internal:ident: $internal_type:ty),+ $(,)?) => {
@@ -60,6 +72,8 @@ macro_rules! columns {
         pub struct ParticlePool {
             limit: usize,
             next_id: ParticleId,
+            pub(crate) departed: Vec<Departure>,
+            pub(crate) exhausted: bool,
             $(pub(crate) $public: Vec<$public_type>,)+
             $(pub(crate) $internal: Vec<$internal_type>,)+
         }
@@ -68,6 +82,9 @@ macro_rules! columns {
             fn clone(&self)->Self {
                 let mut copy=Self::new(self.limit);
                 copy.next_id=self.next_id;
+                copy.exhausted=self.exhausted;
+                copy.departed=Vec::with_capacity(self.departed.capacity());
+                copy.departed.extend_from_slice(&self.departed);
                 $(copy.$public.extend_from_slice(&self.$public);)+
                 $(copy.$internal.extend_from_slice(&self.$internal);)+
                 copy
@@ -80,7 +97,7 @@ macro_rules! columns {
                 let limit = capacity;
                 Self {
                     limit,
-                    next_id: 0,
+                    next_id: 0,departed:Vec::new(),exhausted:false,
                     $($public: Vec::with_capacity(limit),)+
                     $($internal: Vec::with_capacity(limit),)+
                 }
@@ -90,7 +107,7 @@ macro_rules! columns {
             $(pub fn $public(&self) -> &[$public_type] { &self.$public })+
 
             pub fn storage_bytes(&self) -> usize {
-                0 $(+ self.$public.capacity() * size_of::<$public_type>())+
+                self.departed.capacity()*size_of::<Departure>() $(+ self.$public.capacity() * size_of::<$public_type>())+
                   $(+ self.$internal.capacity() * size_of::<$internal_type>())+
             }
 
@@ -103,9 +120,13 @@ macro_rules! columns {
             }
 
             pub(crate) fn retain_live(&mut self) -> usize {
+                self.departed.clear();
                 let mut live = 0;
                 for index in 0..self.len() {
                     if self.dead[index] {
+                        if self.departed.capacity()!=0 && !self.missing_input[index] && self.pos[index].is_finite() {
+                            self.departed.push(self.parent_sample(index));
+                        }
                         continue;
                     }
                     if live != index {
@@ -233,6 +254,30 @@ impl Particle {
 }
 
 impl ParticlePool {
+    pub(crate) fn parent_sample(&self, i: usize) -> Departure {
+        Departure {
+            id: self.id[i],
+            position: self.pos[i],
+            previous: self.prev_pos[i],
+            velocity: self.vel[i],
+            color: self.color_rgb[i],
+            normal: self.normal[i],
+            sequence: self.sequence[i],
+            attributes: Attributes {
+                alpha: self.alpha[i],
+                ..self.attributes(i)
+            },
+        }
+    }
+
+    pub(crate) fn departed_parent(&self, id: ParticleId) -> Option<Departure> {
+        let i = self
+            .departed
+            .binary_search_by_key(&id, |sample| sample.id)
+            .ok()?;
+        Some(self.departed[i])
+    }
+
     pub fn len(&self) -> usize {
         self.id.len()
     }

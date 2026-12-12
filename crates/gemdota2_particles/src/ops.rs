@@ -1172,6 +1172,20 @@ impl Initializer {
                 increment,
                 random,
             } => {
+                // A death-driven burst is already bound to its departing parent.
+                // Compaction must not reassign it to a survivor or strand it.
+                if let Some(parent) = parent
+                    && let Some(id) = particle.parent_index
+                    && let Some(sample) = parent.departed_parent(id)
+                {
+                    particle.pos = if sub_frame {
+                        sample.previous.lerp(sample.position, subframe)
+                    } else {
+                        sample.position
+                    };
+                    particle.vel += sample.velocity * velocity_scale;
+                    return;
+                }
                 let Some(parent) = parent.filter(|pool| !pool.is_empty()) else {
                     particle.missing_input = true;
                     return;
@@ -1197,7 +1211,7 @@ impl Initializer {
                 particle.vel += parent.vel[slot] * velocity_scale;
             }
             Self::InheritFromParent { field, scale } => {
-                if let Some(parent) = parent.filter(|pool| !pool.is_empty()) {
+                if let Some(parent) = parent {
                     inherit_at_birth(particle, parent, field, scale);
                 } else {
                     particle.missing_input = true;
@@ -1939,6 +1953,7 @@ pub enum ModelSurface {
     Mesh,
     Bones,
     Hitboxes(Arc<str>),
+    Volume,
 }
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -1989,6 +2004,15 @@ impl ModelPlacement {
         };
         let surface = &points[cp];
         let (position, normal) = match &self.surface {
+            ModelSurface::Volume => {
+                let volume = surface.volume.as_ref()?;
+                let sample = &volume.points()[pick(volume.points().len())?];
+                let (origin, orientation) = points.model_frame(cp);
+                (
+                    origin + rotate(orientation, sample.position * scale) + bias,
+                    rotate(orientation, sample.normal),
+                )
+            }
             ModelSurface::Mesh => {
                 let index = pick(surface.snapshot.as_ref()?.points().len())?;
                 let (mut p, n) = points.sample(cp, index, Skin::Weighted)?;
@@ -2022,7 +2046,7 @@ impl ModelPlacement {
                                 * 0.5,
                         )
                     }
-                    ModelSurface::Mesh => unreachable!(),
+                    ModelSurface::Mesh | ModelSurface::Volume => unreachable!(),
                 };
                 let (p, n, turn) = points.sample_bone(cp, bone, local, Vec3::Z)?;
                 particle.bone_index = Some(bone);
@@ -4208,35 +4232,26 @@ fn inherit_at_birth(
     field: ParticleField,
     scale: f32,
 ) {
-    let Some(source) = particle
-        .parent_index
-        .and_then(|id| parent.id.binary_search(&id).ok())
-    else {
+    let Some(sample) = particle.parent_index.and_then(|id| {
+        parent
+            .id
+            .binary_search(&id)
+            .ok()
+            .map(|i| parent.parent_sample(i))
+            .or_else(|| parent.departed_parent(id))
+    }) else {
+        particle.missing_input = true;
         return;
     };
     match field {
-        ParticleField::Position => particle.pos = parent.pos[source],
-        ParticleField::PreviousPosition => particle.prev_pos = parent.prev_pos[source],
-        ParticleField::Velocity => particle.vel = parent.vel[source],
-        ParticleField::Color => particle.color_rgb = parent.color_rgb[source],
-        ParticleField::Sequence => particle.sequence = parent.sequence[source],
-        ParticleField::Normal => particle.normal = parent.normal[source],
+        ParticleField::Position => particle.pos = sample.position,
+        ParticleField::PreviousPosition => particle.prev_pos = sample.previous,
+        ParticleField::Velocity => particle.vel = sample.velocity,
+        ParticleField::Color => particle.color_rgb = sample.color,
+        ParticleField::Sequence => particle.sequence = sample.sequence,
+        ParticleField::Normal => particle.normal = sample.normal,
         ParticleField::Scalar(field) => {
-            let value = match field {
-                ScalarField::AlphaAlternate => parent.alpha2[source],
-                ScalarField::Alpha => parent.alpha[source],
-                ScalarField::Radius => parent.radius[source],
-                ScalarField::Rotation => parent.rotation[source],
-                ScalarField::RotationSpeed => parent.rot_speed[source],
-                ScalarField::Yaw => parent.yaw[source],
-                ScalarField::Pitch => parent.pitch[source],
-                ScalarField::StatusSpecExp => parent.spec_exp[source],
-                ScalarField::Lifetime => parent.lifetime[source],
-                ScalarField::TrailLength => parent.trail_length[source],
-                ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
-                ScalarField::Sequence => parent.sequence[source] as f32,
-            };
-            particle.write_scalar(field, value * scale);
+            particle.write_scalar(field, sample.attributes.get(field) * scale)
         }
     }
 }
@@ -4283,7 +4298,7 @@ fn inherit(
 }
 
 impl ParticlePool {
-    fn attributes(&self, index: usize) -> Attributes {
+    pub(crate) fn attributes(&self, index: usize) -> Attributes {
         let pool = self;
         Attributes {
             alpha: pool.unfaded_alpha[index],

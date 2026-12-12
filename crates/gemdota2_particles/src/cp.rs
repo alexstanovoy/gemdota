@@ -141,6 +141,8 @@ pub struct ControlPoint {
     /// Named equipment from the authorized model view. Missing slots never use the body.
     pub equipment: Option<Equipment>,
     pub hitboxes: Option<Arc<Hitboxes>>,
+    /// Interior samples in model space, supplied by the host for volume spawns.
+    pub volume: Option<Arc<CpSnapshot>>,
 }
 
 impl Default for ControlPoint {
@@ -158,6 +160,7 @@ impl Default for ControlPoint {
             object_radius: None,
             equipment: None,
             hitboxes: None,
+            volume: None,
         }
     }
 }
@@ -422,7 +425,7 @@ impl ControlPoints {
         self.model_origin[cp.get()] = Some(frame);
     }
 
-    fn model_frame(&self, cp: CpIndex) -> (Vec3, Quat) {
+    pub(crate) fn model_frame(&self, cp: CpIndex) -> (Vec3, Quat) {
         self.model_origin[cp.get()]
             .unwrap_or((self.points[cp.get()].pos, self.points[cp.get()].orientation))
     }

@@ -32,6 +32,10 @@ pub enum Mode {
         rate: Option<ScalarInput>,
     },
     Noise(Box<Noise>),
+    /// A new burst at each departing parent particle.
+    ParentDeath {
+        count: u32,
+    },
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -123,7 +127,7 @@ impl Emitter {
     }
 
     pub(crate) fn continuous(&self) -> bool {
-        !matches!(self.mode, Mode::Burst { .. })
+        !matches!(self.mode, Mode::Burst { .. } | Mode::ParentDeath { .. })
     }
 
     pub(crate) fn reads(&self) -> CpMask {
@@ -132,6 +136,7 @@ impl Emitter {
             .union(self.duration.reads())
             .union(match &self.mode {
                 Mode::Burst { count, .. } => count.reads(),
+                Mode::ParentDeath { .. } => CpMask::EMPTY,
                 Mode::Continuous(rate) => rate.reads(),
                 Mode::Maintain { count, scale, rate } => count
                     .reads()
@@ -162,6 +167,7 @@ pub(crate) struct EmitterState {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Batch {
     pub count: u64,
+    pub parent_stride: u32,
     start: f64,
     end: f64,
     rate: f64,
@@ -213,6 +219,7 @@ impl EmitterState {
         at: &ScalarContext<'_>,
         live: usize,
         seed: u64,
+        parent: Option<&crate::ParticlePool>,
     ) -> Batch {
         if self.finished {
             return Batch::default();
@@ -234,6 +241,20 @@ impl EmitterState {
         let gate = stage.gate;
         let mut limit = u64::MAX;
         let rate = match &stage.function.mode {
+            Mode::ParentDeath { count } => {
+                let Some(parent) = parent else {
+                    self.finished = true;
+                    return Batch::default();
+                };
+                self.finished |= parent.exhausted;
+                if !gate.is_open(to as f32) {
+                    return Batch::default();
+                }
+                return Batch {
+                    parent_stride: *count,
+                    ..Batch::burst(parent.departed.len() as u64 * u64::from(*count), to)
+                };
+            }
             Mode::Burst { count, limit } => {
                 let left = self.pending.get_or_insert_with(|| eval(count) as u64);
                 let total = (*left).min(u64::from(limit.unwrap_or(u32::MAX)));
@@ -296,6 +317,7 @@ impl EmitterState {
         self.credit = integral % 1_000_000.;
         Batch {
             count: count.min(limit),
+            parent_stride: 0,
             start,
             end,
             rate,
