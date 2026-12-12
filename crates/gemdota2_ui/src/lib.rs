@@ -3,12 +3,15 @@
 
 mod cascade;
 mod geometry;
+mod layout;
 mod style;
 
 use std::num::NonZeroU32;
 
 use cascade::{Block, Cascade};
 use heatel::panorama::{self, Layout, MAX_LAYOUT_DEPTH, MAX_PANELS, Stylesheet};
+use layout::Cache;
+pub use layout::Geometry;
 
 pub use geometry::{LayoutUnit, PhysicalPx, Rect, Viewport};
 pub use style::{
@@ -93,6 +96,7 @@ pub struct Panel {
     pub classes: Vec<String>,
     pub state: State,
     pub style: Style,
+    pub geometry: Geometry,
     tag: String,
     attributes: Vec<panorama::Attribute>,
 }
@@ -111,11 +115,18 @@ struct Node {
     end: usize,
     inline: Block,
     visible: bool,
+    children: Vec<usize>,
+    hit: bool,
+    hit_children: bool,
+    cache: Cache,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     pub styled: usize,
+    pub measured: usize,
+    pub arranged: usize,
+    pub changed: usize,
 }
 
 /// One document, with its retained panel table. Bindings only change data.
@@ -126,16 +137,21 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    viewport: Viewport,
+    changed: Vec<PanelId>,
+    order: Vec<PanelId>,
+    order_dirty: bool,
 }
 
 impl Ui {
     /// The reader gets normalized relative pack paths, including the _c extension.
     pub fn new(
         id: DocumentId,
+        viewport: Viewport,
         layout: Layout,
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<Self, Error> {
-        Self::from_styles(id, layout, |path| {
+        Self::from_styles(id, viewport, layout, |path| {
             let data = read(path).ok_or_else(|| Error::MissingSheet(path.into()))?;
             Ok(panorama::read_style(&data)?)
         })
@@ -144,6 +160,7 @@ impl Ui {
     /// Mount an already decoded VXML and its VCSS imports from the asset service.
     pub fn from_styles(
         id: DocumentId,
+        viewport: Viewport,
         layout: Layout,
         read: impl FnMut(&str) -> Result<Stylesheet, Error>,
     ) -> Result<Self, Error> {
@@ -154,6 +171,10 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            viewport,
+            changed: Vec::new(),
+            order: Vec::new(),
+            order_dirty: true,
         };
         ui.mount(layout.root.ok_or(Error::NoRoot)?, None, 0, 0)?;
         ui.flush();
@@ -183,6 +204,10 @@ impl Ui {
             end: 0,
             inline: self.css.inline(xml.attr("style"))?,
             visible: flag("visible", true),
+            children: Vec::with_capacity(xml.children.len()),
+            hit: flag("hittest", true),
+            hit_children: flag("hittestchildren", true),
+            cache: Cache::default(),
         });
         let state = State {
             disabled: !flag("enabled", true),
@@ -200,8 +225,10 @@ impl Ui {
             classes: xml.classes,
             attributes: xml.attributes,
             style: Style::default(),
+            geometry: Geometry::default(),
         });
         for (ordinal, child) in xml.children.into_iter().enumerate() {
+            self.nodes[slot].children.push(self.rows.len());
             self.mount(child, Some(id), ordinal as u32, depth + 1)?;
         }
         self.nodes[slot].end = self.rows.len();
@@ -287,10 +314,12 @@ impl Ui {
 
     /// Recompute only disjoint dirty ranges in document order.
     pub fn flush(&mut self) -> Work {
+        self.changed.clear();
         let mut work = Work::default();
         self.dirty.sort_unstable();
         let mut end = 0;
-        for &start in &self.dirty {
+        for n in 0..self.dirty.len() {
+            let start = self.dirty[n];
             if start < end {
                 continue;
             }
@@ -304,11 +333,25 @@ impl Ui {
                 if !self.nodes[i].visible {
                     style.layout.visibility = Visibility::Collapse;
                 }
+                let old = &self.rows[i].style;
+                self.order_dirty |= old.z_index != style.z_index;
+                let layout_changed = old.layout != style.layout
+                    || old.text != style.text
+                    || old.scale != style.scale;
+                let arrange = layout_changed || old.opacity != style.opacity;
                 self.rows[i].style = style;
+                self.changed.push(self.rows[i].id);
+                if arrange {
+                    self.invalidate(i, layout_changed);
+                }
                 work.styled += 1;
             }
         }
         self.dirty.clear();
+        self.layout(&mut work);
+        self.changed.sort_unstable();
+        self.changed.dedup();
+        work.changed = self.changed.len();
         work
     }
 }

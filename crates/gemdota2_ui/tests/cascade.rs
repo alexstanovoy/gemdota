@@ -33,9 +33,12 @@ fn child_match_can_skip_a_nearer_descendant_and_inline_wins_source_ties() {
         Label { color: #000; }
         #Name { margin: 1px 2px; width: 23px; width: 31px; }
     ";
-    let mut ui = Ui::from_styles(DocumentId::new(8).unwrap(), xml, |_| {
-        Ok(heatel::panorama::parse_css(css).unwrap())
-    })
+    let mut ui = Ui::from_styles(
+        DocumentId::new(8).unwrap(),
+        gemdota2_ui::Viewport::new(1920, 1080).unwrap(),
+        xml,
+        |_| Ok(heatel::panorama::parse_css(css).unwrap()),
+    )
     .unwrap();
     let name = ui.resolve(ui.root(), "Name").unwrap();
     let style = &ui.panel(name).unwrap().style;

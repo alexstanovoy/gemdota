@@ -1,0 +1,519 @@
+use crate::{
+    Align, Error, Flow, LayoutStyle, LayoutUnit as U, Length, Overflow, PanelId, Ratio, Rect, Ui,
+    Viewport, Visibility, Work,
+};
+
+type Pair = [U; 2];
+const ZERO: Pair = [U::ZERO; 2];
+
+/// Resolved in viewport-relative layout units. `clip` is the intersection of
+/// clipping ancestors and the safe viewport. A node may extend past it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Geometry {
+    pub rect: Rect,
+    pub clip: Rect,
+    pub opacity: Ratio,
+    pub visible: bool,
+    pub hittable: bool,
+    pub scroll: Pair,
+    pub content: Pair,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Edges {
+    before: Pair,
+    after: Pair,
+}
+
+impl Edges {
+    fn resolve(values: [Length; 4], basis: Pair, border: [U; 4]) -> Self {
+        let edge = |i: usize| values[i].resolve(basis[1 - i % 2]) + border[i];
+        Self {
+            before: [edge(3), edge(0)],
+            after: [edge(1), edge(2)],
+        }
+    }
+    fn total(self, a: usize) -> U {
+        self.before[a] + self.after[a]
+    }
+    fn inside(self, size: Pair) -> Pair {
+        std::array::from_fn(|a| (size[a] - self.total(a)).max(U::ZERO))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Constraints {
+    room: Pair,
+    squish: [bool; 2],
+    share: Option<(usize, U)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placement {
+    origin: Pair,
+    clip: Rect,
+    opacity: Ratio,
+    visible: bool,
+    hit: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    measured: Option<Constraints>,
+    arranged: Option<Placement>,
+    margin: Edges,
+    inset: Edges,
+    size: Pair,
+    scroll: Pair,
+}
+
+impl Cache {
+    fn extent(&self, axis: usize) -> U {
+        (self.size[axis] + self.margin.total(axis)).max(U::ZERO)
+    }
+}
+
+impl Flow {
+    fn axis(self) -> usize {
+        usize::from(matches!(self, Self::Down | Self::Up | Self::DownWrap))
+    }
+    fn wraps(self) -> bool {
+        matches!(self, Self::RightWrap | Self::DownWrap)
+    }
+    fn reverse(self) -> bool {
+        matches!(self, Self::Left | Self::Up)
+    }
+}
+
+impl Ui {
+    /// Every panel is present, including currently hidden panels. Traverse
+    /// forward for drawing, backward for hits.
+    pub fn paint_order(&self) -> &[PanelId] {
+        &self.order
+    }
+    pub fn changed(&self) -> &[PanelId] {
+        &self.changed
+    }
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+
+    pub fn resize(&mut self, viewport: Viewport) {
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.invalidate(0, true);
+        }
+    }
+
+    pub fn set_scroll(&mut self, id: PanelId, scroll: Pair) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.nodes[i].cache.scroll != scroll {
+            self.nodes[i].cache.scroll = scroll;
+            self.invalidate(i, false);
+        }
+        Ok(())
+    }
+
+    pub fn hit_test(&self, point: Pair) -> Option<PanelId> {
+        self.order.iter().rev().copied().find(|id| {
+            let g = self.rows[id.index()].geometry;
+            g.hittable && g.clip.contains(point) && g.rect.contains(point)
+        })
+    }
+
+    /// A fit parent may change size, and any parent may reposition siblings.
+    /// Child constraints and placement keys stop propagation into unchanged branches.
+    pub(crate) fn invalidate(&mut self, mut i: usize, measure: bool) {
+        loop {
+            let cache = &mut self.nodes[i].cache;
+            cache.arranged = None;
+            if measure {
+                cache.measured = None;
+            }
+            let Some(parent) = self.rows[i].parent else {
+                break;
+            };
+            i = parent.index();
+        }
+    }
+
+    pub(crate) fn layout(&mut self, work: &mut Work) {
+        if self.order_dirty {
+            self.order.clear();
+            let mut stack = vec![0usize];
+            while let Some(i) = stack.pop() {
+                self.order.push(self.rows[i].id);
+                let start = stack.len();
+                stack.extend_from_slice(&self.nodes[i].children);
+                stack[start..]
+                    .sort_unstable_by_key(|&j| std::cmp::Reverse((self.rows[j].style.z_index, j)));
+            }
+            self.order_dirty = false;
+        }
+        if self.nodes[0].cache.arranged.is_some() {
+            return;
+        }
+        let bounds = self.viewport.bounds();
+        self.measure(
+            0,
+            Constraints {
+                room: bounds.size,
+                squish: [true; 2],
+                share: None,
+            },
+            work,
+        );
+        let origin = self.offset(0, bounds.size);
+        self.arrange(
+            0,
+            Placement {
+                origin,
+                clip: bounds,
+                opacity: Ratio::ONE,
+                visible: true,
+                hit: true,
+            },
+            work,
+        );
+    }
+
+    fn measure(&mut self, i: usize, query: Constraints, work: &mut Work) {
+        if self.nodes[i].cache.measured == Some(query) {
+            return;
+        }
+        work.measured += 1;
+        let l = self.rows[i].style.layout;
+        let margin = Edges::resolve(l.margin, query.room, [U::ZERO; 4]);
+        let inset = Edges::resolve(l.padding, query.room, l.border);
+        let limit = margin.inside(query.room);
+        let clamp = |a: usize, v: U| {
+            let basis = query.room[a];
+            let max = l.max[a].absolute(basis).unwrap_or(U::from_raw(i32::MAX));
+            let mut value = v.min(max).max(l.min[a].resolve(basis)).max(U::ZERO);
+            if query.squish[a] {
+                value = value.min(limit[a]);
+            }
+            value
+        };
+        let mut size = [None; 2];
+        for a in 0..2 {
+            let value = match l.size[a] {
+                Length::Fill(_) => Some(
+                    query
+                        .share
+                        .filter(|&(axis, _)| a == axis)
+                        .map_or(limit[a], |(_, v)| v),
+                ),
+                len => len.absolute(query.room[a]),
+            };
+            size[a] = value.map(|v| clamp(a, v));
+        }
+        for a in 0..2 {
+            let relative = match l.size[a] {
+                Length::Width(f) => size[0].map(|v| f.apply(v)),
+                Length::Height(f) => size[1].map(|v| f.apply(v)),
+                _ => None,
+            };
+            if let Some(v) = relative {
+                size[a] = Some(clamp(a, v));
+            }
+        }
+        let resolved = if l.visibility == Visibility::Collapse {
+            ZERO
+        } else if let [Some(w), Some(h)] = size {
+            [w, h]
+        } else {
+            let available = std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, limit[a])));
+            let room = inset.inside(available);
+            self.measure_children(i, room, work);
+            let fit = self.content_size(i, room, size.map(|x| x.is_none()));
+            std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
+        };
+        let cache = &mut self.nodes[i].cache;
+        cache.measured = Some(query);
+        cache.arranged = None;
+        cache.size = resolved;
+        cache.margin = margin;
+        cache.inset = inset;
+    }
+
+    /// Measure non-filling children first. Allocate the remainder by cumulative
+    /// weight so rounded shares add up to exactly the available width or height.
+    fn measure_children(&mut self, i: usize, room: Pair, work: &mut Work) {
+        let l = self.rows[i].style.layout;
+        let axis = l.flow.axis();
+        let count = self.nodes[i].children.len();
+        let mut query = Constraints {
+            room,
+            squish: l.overflow.map(|o| o == Overflow::Squish),
+            share: None,
+        };
+        let mut occupied = U::ZERO;
+        let mut weight = 0i64;
+        for n in 0..count {
+            let child = self.nodes[i].children[n];
+            let child_style = self.rows[child].style.layout;
+            if child_style.visibility == Visibility::Collapse {
+                continue;
+            }
+            if let Some(f) = fill(l.flow, child_style) {
+                let margin = Edges::resolve(child_style.margin, room, [U::ZERO; 4]);
+                occupied += margin.total(axis);
+                weight += i64::from(f.raw());
+                continue;
+            }
+            self.measure(child, query, work);
+            if !child_style.ignore_flow {
+                occupied += self.nodes[child].cache.extent(axis);
+            }
+        }
+        if weight == 0 {
+            return;
+        }
+        let free = (room[axis] - occupied).max(U::ZERO);
+        let mut cumulative = 0i64;
+        let mut previous = U::ZERO;
+        for n in 0..count {
+            let child = self.nodes[i].children[n];
+            let Some(f) = fill(l.flow, self.rows[child].style.layout) else {
+                continue;
+            };
+            cumulative += i64::from(f.raw());
+            let numerator = i128::from(free.raw()) * i128::from(cumulative);
+            let end =
+                U::from_raw(((numerator + i128::from(weight / 2)) / i128::from(weight)) as i32);
+            query.share = Some((axis, end - previous));
+            self.measure(child, query, work);
+            previous = end;
+        }
+    }
+
+    fn content_size(&self, i: usize, room: Pair, fitting: [bool; 2]) -> Pair {
+        let flow = self.rows[i].style.layout.flow;
+        let a = flow.axis();
+        let b = 1 - a;
+        let mut line = Line::default();
+        let mut free = ZERO;
+        for &child in &self.nodes[i].children {
+            let l = self.rows[child].style.layout;
+            if l.visibility == Visibility::Collapse {
+                continue;
+            }
+            let cache = &self.nodes[child].cache;
+            // A percentage cannot establish the size of its own containing box.
+            let extent = |axis: usize| {
+                if fitting[axis] && matches!(l.size[axis], Length::Percent(_)) {
+                    cache.margin.total(axis).max(U::ZERO)
+                } else {
+                    cache.extent(axis)
+                }
+            };
+            if flow == Flow::None || l.ignore_flow {
+                free[a] = free[a].max(extent(a));
+                free[b] = free[b].max(extent(b));
+            } else {
+                line.push(extent(a), extent(b), flow.wraps().then_some(room[a]));
+                if fitting[a] && fill(flow, l).is_some() {
+                    free[a] = room[a];
+                }
+            }
+        }
+        free[a] = free[a].max(line.longest);
+        free[b] = free[b].max(line.top + line.height);
+        free
+    }
+
+    fn arrange(&mut self, i: usize, placement: Placement, work: &mut Work) {
+        if self.nodes[i].cache.arranged == Some(placement) {
+            return;
+        }
+        work.arranged += 1;
+        self.nodes[i].cache.arranged = Some(placement);
+        let row = &self.rows[i];
+        let l = row.style.layout;
+        let cache = &self.nodes[i].cache;
+        let rect = Rect {
+            origin: placement.origin,
+            size: cache.size,
+        };
+        let inset = cache.inset;
+        let room = inset.inside(rect.size);
+        let opacity = placement.opacity.product(row.style.opacity);
+        let visible =
+            placement.visible && l.visibility == Visibility::Visible && opacity > Ratio::ZERO;
+        let hit = placement.hit && visible && !row.state.disabled;
+        self.measure_children(i, room, work);
+        let content = self.content_size(i, room, [false; 2]);
+        let mut clip = placement.clip;
+        let mut scroll = ZERO;
+        for a in 0..2 {
+            if matches!(l.overflow[a], Overflow::Clip | Overflow::Scroll) {
+                let clipped = clip.intersect(rect);
+                clip.origin[a] = clipped.origin[a];
+                clip.size[a] = clipped.size[a];
+            }
+            if l.overflow[a] == Overflow::Scroll {
+                scroll[a] = self.nodes[i].cache.scroll[a]
+                    .clamp(U::ZERO, (content[a] - room[a]).max(U::ZERO));
+            }
+        }
+        let geometry = Geometry {
+            rect,
+            clip: placement.clip,
+            opacity,
+            visible,
+            hittable: hit && self.nodes[i].hit,
+            scroll,
+            content,
+        };
+        self.publish_geometry(i, geometry);
+        let origin = std::array::from_fn(|a| rect.origin[a] + inset.before[a] - scroll[a]);
+        let next = Placement {
+            origin,
+            clip,
+            opacity,
+            visible,
+            hit: hit && self.nodes[i].hit_children,
+        };
+        self.position_children(i, room, next, work);
+    }
+
+    fn publish_geometry(&mut self, i: usize, geometry: Geometry) {
+        if self.rows[i].geometry != geometry {
+            self.rows[i].geometry = geometry;
+            self.changed.push(self.rows[i].id);
+        }
+    }
+
+    fn offset(&self, i: usize, room: Pair) -> Pair {
+        let l = self.rows[i].style.layout;
+        let cache = &self.nodes[i].cache;
+        std::array::from_fn(|a| {
+            let remaining = room[a] - cache.size[a] - cache.margin.total(a);
+            cache.margin.before[a] + aligned(l.align[a], remaining) + l.offset[a].resolve(room[a])
+        })
+    }
+
+    fn position_children(&mut self, i: usize, room: Pair, base: Placement, work: &mut Work) {
+        let flow = self.rows[i].style.layout.flow;
+        let a = flow.axis();
+        let b = 1 - a;
+        let mut line = Line::default();
+        let (packed, mut cursors) = self.flow_cursors(i, flow, room[a]);
+        for n in 0..self.nodes[i].children.len() {
+            let j = self.nodes[i].children[n];
+            let l = self.rows[j].style.layout;
+            if l.visibility == Visibility::Collapse {
+                self.collapse(j);
+                continue;
+            }
+            let cache = &self.nodes[j].cache;
+            let mut offset = self.offset(j, room);
+            if flow != Flow::None && !l.ignore_flow {
+                let advance = cache.extent(a);
+                let delta =
+                    |axis: usize| cache.margin.before[axis] + l.offset[axis].resolve(room[axis]);
+                if flow.wraps() {
+                    let [x, y] = line.push(advance, cache.extent(b), Some(room[a]));
+                    offset[a] = x + delta(a);
+                    offset[b] = y + delta(b);
+                } else if flow.reverse() {
+                    cursors[0] -= advance;
+                    offset[a] = cursors[0] + delta(a);
+                } else {
+                    let group = if n < packed { 0 } else { l.align[a] as usize };
+                    offset[a] = cursors[group] + delta(a);
+                    cursors[group] += advance;
+                }
+            }
+            let origin = std::array::from_fn(|axis| base.origin[axis] + offset[axis]);
+            self.arrange(j, Placement { origin, ..base }, work);
+        }
+    }
+
+    fn collapse(&mut self, i: usize) {
+        if self.nodes[i].cache.arranged.is_none() && self.rows[i].geometry == Geometry::default() {
+            return;
+        }
+        for j in i..self.nodes[i].end {
+            self.nodes[j].cache.arranged = None;
+            self.publish_geometry(j, Geometry::default());
+        }
+    }
+
+    /// A start-aligned child keeps all preceding siblings in sequence.
+    fn flow_cursors(&self, i: usize, flow: Flow, room: U) -> (usize, [U; 3]) {
+        let a = flow.axis();
+        if flow.reverse() {
+            return (usize::MAX, [room; 3]);
+        }
+        let mut lengths = [U::ZERO; 3];
+        if flow == Flow::None || flow.wraps() || room <= self.rows[i].geometry.content[a] {
+            return (usize::MAX, lengths);
+        }
+        let mut packed = 0;
+        for (n, &j) in self.nodes[i].children.iter().enumerate().rev() {
+            let l = self.rows[j].style.layout;
+            if l.visibility == Visibility::Collapse || l.ignore_flow {
+                continue;
+            }
+            if l.align[a] == Align::Start {
+                packed = n + 1;
+                break;
+            }
+            lengths[l.align[a] as usize] += self.nodes[j].cache.extent(a);
+        }
+        (
+            packed,
+            [U::ZERO, (room - lengths[1]).scaled(1, 2), room - lengths[2]],
+        )
+    }
+}
+
+fn aligned(align: Align, free: U) -> U {
+    match align {
+        Align::Start => U::ZERO,
+        Align::Center => free.scaled(1, 2),
+        Align::End => free,
+    }
+}
+
+fn fill(flow: Flow, child: LayoutStyle) -> Option<Ratio> {
+    if flow == Flow::None
+        || flow.wraps()
+        || child.ignore_flow
+        || child.visibility == Visibility::Collapse
+    {
+        return None;
+    }
+    if let Length::Fill(weight) = child.size[flow.axis()]
+        && weight > Ratio::ZERO
+    {
+        Some(weight)
+    } else {
+        None
+    }
+}
+
+#[derive(Default)]
+struct Line {
+    cursor: U,
+    top: U,
+    height: U,
+    longest: U,
+}
+
+impl Line {
+    fn push(&mut self, width: U, height: U, wrap: Option<U>) -> Pair {
+        if self.cursor > U::ZERO && wrap.is_some_and(|room| self.cursor + width > room) {
+            self.top += self.height;
+            self.cursor = U::ZERO;
+            self.height = U::ZERO;
+        }
+        let start = [self.cursor, self.top];
+        self.cursor += width;
+        self.height = self.height.max(height);
+        self.longest = self.longest.max(self.cursor);
+        start
+    }
+}
