@@ -1174,3 +1174,86 @@ fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_messag
     let line = hud.ui.resolve(hud.ui.root(), "ChatLine0").unwrap();
     assert!(hud.ui.panel(line).unwrap().text.is_none());
 }
+
+#[test]
+fn framed_ability_tooltip_uses_the_captured_anchor_and_dismisses_on_a_slot_rebind() {
+    use gemdota2_ui::{
+        Target,
+        hud::{Details, Edge, Tooltip, TooltipBody},
+    };
+    let mut hud = Hud::mount(mount(51), 4).unwrap();
+    let slot = hud.ability_buttons().next().unwrap();
+    let ability = AbilitySlot {
+        content: AbilityId::new(1),
+        enabled: true,
+        learned: true,
+        action: Some(ActionId::new(5, 77)),
+        ..Default::default()
+    };
+    let bar = vec![ability.clone(); 4];
+    let loc = &install().locale;
+    let tip = Tooltip {
+        target: Target {
+            panel: slot,
+            action: ability.action,
+        },
+        side: Edge::Right,
+        body: TooltipBody::Ability(Details {
+            name: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call")
+                    .unwrap(),
+            ),
+            description: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
+                    .unwrap(),
+            ),
+            lore: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call_Lore")
+                    .unwrap(),
+            ),
+            level: Some(0),
+            cast_type: Some(loc.token("DOTA_ToolTip_Ability_NoTarget").unwrap()),
+            mana: vec![90, 100, 110, 120],
+            cooldown: vec![18, 16, 14, 12],
+            ..Details::default()
+        }),
+    };
+    let facts = |abilities| HudFacts {
+        abilities,
+        hero: Some(axe()),
+        tooltip: Some(&tip),
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts(&bar)).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+    let ui = &hud.ui;
+    let id = ui.resolve(ui.root(), "DOTATooltipAbilityWindow").unwrap();
+    let panel = |name| ui.panel(ui.resolve(id, name).unwrap()).unwrap();
+    let text = |name| panel(name).text.as_deref().unwrap();
+    // 6997 HUD with Axe's first ability hovered. Text and horizontal
+    // placement are independently observable at the panel boundary.
+    assert_eq!(text("AbilityName"), "BERSERKER'S CALL");
+    assert_eq!(text("AbilityLevel"), "Level 0");
+    assert_eq!(text("AbilityCastType"), "ABILITY: No Target");
+    assert_eq!(text("AbilityManaCost"), "90 / 100 / 110 / 120");
+    assert_eq!(text("AbilityCooldown"), "18 / 16 / 14 / 12");
+    assert_eq!(
+        text("DescriptionText"),
+        "Axe taunts nearby enemy units, forcing them to attack him while he gains bonus armor during the duration."
+    );
+    assert_eq!(panel("Contents").geometry.rect.size[0], U::px(360));
+    assert_eq!(panel("AbilityDetails").geometry.rect.size[0], U::px(356));
+    assert_eq!(panel("LeftArrow").geometry.rect.size, [24, 24].map(U::px));
+    assert_eq!(
+        ui.panel(id).unwrap().geometry.rect.origin[0].raw() / 64,
+        883
+    );
+    assert_eq!(panel("Contents").geometry.rect.origin[0].raw() / 64, 902);
+    assert!(panel("AbilityName").geometry.visible);
+    assert!(!panel("Contents").geometry.hittable);
+    let mut rebound = bar.clone();
+    rebound[0].action = Some(ActionId::new(5, 78));
+    hud.bind(UiTime::from_micros(600_000), &facts(&rebound))
+        .unwrap();
+    assert!(!hud.ui.panel(id).unwrap().geometry.visible);
+}

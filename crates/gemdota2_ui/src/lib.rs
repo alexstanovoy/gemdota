@@ -217,6 +217,7 @@ pub struct Ui {
     changed: Vec<PanelId>,
     order: Vec<PanelId>,
     order_dirty: bool,
+    tooltip_anchor: Option<(PanelId, PanelId, hud::Edge)>,
     revision: u64,
     order_revision: u64,
 }
@@ -263,6 +264,7 @@ impl Ui {
             changed: Vec::new(),
             order: Vec::new(),
             order_dirty: true,
+            tooltip_anchor: None,
             revision: 0,
             order_revision: 0,
         };

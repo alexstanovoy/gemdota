@@ -232,6 +232,9 @@ impl Ui {
         if self.nodes[0].cache.arranged.is_some() {
             return;
         }
+        if let Some((id, _, _)) = self.tooltip_anchor {
+            self.invalidate(id.index(), false);
+        }
         let bounds = self.viewport.bounds();
         self.measure(
             0,
@@ -561,7 +564,16 @@ impl Ui {
                 }
             }
             let origin = std::array::from_fn(|axis| base.origin[axis] + offset[axis]);
-            self.arrange(j, Placement { origin, ..base }, work);
+            let mut child = Placement { origin, ..base };
+            if let Some((window, target, side)) = self.tooltip_anchor
+                && j == window.index()
+            {
+                let anchor = self.rows[target.index()].geometry;
+                child.visible &= anchor.visible;
+                child.origin =
+                    tooltip_origin(self.viewport.bounds(), anchor.bounds(), cache.size, side);
+            }
+            self.arrange(j, child, work);
         }
     }
 
@@ -650,4 +662,17 @@ impl Line {
         self.longest = self.longest.max(self.cursor);
         start
     }
+}
+
+fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) -> Pair {
+    use crate::hud::Edge;
+    let mut point: Pair =
+        std::array::from_fn(|a| anchor.origin[a] + (anchor.size[a] - size[a]).scaled(1, 2));
+    match side {
+        Edge::Right => point[0] = anchor.end(0),
+        Edge::Left => point[0] = anchor.origin[0] - size[0],
+        Edge::Above => point[1] = anchor.origin[1] - size[1],
+        Edge::Below => point[1] = anchor.end(1),
+    }
+    std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
 }

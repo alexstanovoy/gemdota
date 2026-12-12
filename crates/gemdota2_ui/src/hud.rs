@@ -16,6 +16,7 @@ mod slots;
 pub use feed::{Kill, Participant, Side};
 pub use shop::{Offer, Product, ShopTab, ShopView};
 mod status;
+mod tooltip;
 use crate::{
     Document, Error, PanelId, Stock, Ui, UiTime, Work,
     stock::{element, root},
@@ -23,6 +24,7 @@ use crate::{
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{HeroStats, Resource, Stats, TopBar, TopPlayer};
+pub use tooltip::{Details, Edge, Tooltip, TooltipBody};
 
 macro_rules! id {
     ($name:ident) => {
@@ -44,6 +46,7 @@ id!(HeroId);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudFacts<'a> {
+    pub tooltip: Option<&'a Tooltip>,
     pub chat: ChatView<'a>,
     pub map: Option<std::sync::Arc<Minimap>>,
     pub controls: HudControls,
@@ -67,6 +70,7 @@ pub struct Hud {
     scores: scoreboard::Scores,
     buttons: controls::Controls,
     chat: chat::Chat,
+    tooltips: tooltip::Tooltips,
     status: status::Status,
     minimap: PanelId,
     minimap_frame: PanelId,
@@ -103,7 +107,7 @@ impl Hud {
         tree.children.retain(|child| {
             matches!(
                 child.id.as_deref(),
-                Some("HUDElements" | "GameEndContainer")
+                Some("HUDElements" | "GameEndContainer" | "Tooltips")
             )
         });
         let elements = element(tree, "HUDElements")?;
@@ -137,7 +141,9 @@ impl Hud {
         controls::compose(&mut stock, &mut doc)?;
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
+        tooltip::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
+        let tooltips = tooltip::Tooltips::new(&mut ui)?;
         let chat = chat::Chat::new(&mut ui, chat_capacity)?;
         let buttons = controls::Controls::new(&ui)?;
         let scores = scoreboard::Scores::new(&ui)?;
@@ -155,6 +161,7 @@ impl Hud {
             shop,
             scores,
             buttons,
+            tooltips,
             chat,
             status,
             minimap,
@@ -206,6 +213,7 @@ impl Hud {
         }
         self.ui
             .toggle(self.ui.root(), "HUDFlipped", facts.flipped)?;
+        self.tooltips.bind(&mut self.ui, facts.tooltip)?;
         self.ui.present(at)
     }
 }
