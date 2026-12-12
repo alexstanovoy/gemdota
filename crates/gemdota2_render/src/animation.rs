@@ -11,7 +11,7 @@ pub(crate) struct Animation {
     bindings: wgpu::BindGroup,
     sample: wgpu::Buffer,
     template: [u32; 4],
-    first: GameMicros,
+    window: std::ops::RangeInclusive<GameMicros>,
     previous: Option<GameMicros>,
     owners: Vec<InstanceId>,
     pub bytes: u64,
@@ -59,6 +59,22 @@ impl Renderer {
         let template = batch
             .sample(GameTime(first.get()))
             .map_err(Error::Animation)?;
+        // The batch borrows the animators, whereas the GPU program outlives
+        // them. Retain its validated time range as well as its packed words.
+        let mut last = first.get();
+        let mut high = i64::MAX;
+        for _ in 0..64 {
+            if last == high {
+                break;
+            }
+            let probe = high.midpoint(last);
+            let probe = if probe == last { high } else { probe };
+            if batch.sample(GameTime(probe)).is_ok() {
+                last = probe;
+            } else {
+                high = probe - 1;
+            }
+        }
         let data = bytemuck::cast_slice(batch.assets());
         let state = bytemuck::cast_slice(batch.instances());
         let bytes = (data.len() + state.len() + 16) as u64;
@@ -71,12 +87,17 @@ impl Renderer {
         {
             return Err(Error::Limit("animation pages"));
         }
+        let layout = crate::gpu::Animation0::layout(&self.device);
         let pipeline = self
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("sample authored pose"),
-                layout: None,
-                module: &pipeline::shader(&self.device, "animation", gpu::SHADER),
+                layout: Some(&pipeline::layout(&self.device, &[Some(&layout)])),
+                module: &pipeline::shader(
+                    &self.device,
+                    "animation",
+                    include_str!(concat!(env!("OUT_DIR"), "/animation.wgsl")),
+                ),
                 entry_point: Some("animate"),
                 compilation_options: Default::default(),
                 cache: None,
@@ -97,18 +118,13 @@ impl Renderer {
         };
         let data = upload(data);
         let state = upload(state);
-        let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pose"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[&sample, &data, &state, &self.buffers.bones]
-                .into_iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupEntry {
-                    binding: i as u32,
-                    resource: b.as_entire_binding(),
-                })
-                .collect::<Vec<_>>(),
-        });
+        let bindings = crate::gpu::Animation0 {
+            sample_time: &sample,
+            data: &data,
+            state: &state,
+            palette: &self.buffers.bones,
+        }
+        .bind(&self.device, &layout);
         self.clear_animation();
         self.resident += bytes;
         self.animation = Some(Animation {
@@ -116,7 +132,7 @@ impl Renderer {
             bindings,
             sample,
             template,
-            first,
+            window: first..=GameMicros::new(last),
             previous: None,
             bytes,
             owners: actors.iter().map(|a| a.0).collect(),
@@ -149,7 +165,7 @@ impl Animation {
         time: GameMicros,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<bool, Error> {
-        if time < self.first {
+        if !self.window.contains(&time) {
             return Err(Error::Time);
         }
         if self.previous == Some(time) {

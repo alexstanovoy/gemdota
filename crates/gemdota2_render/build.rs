@@ -29,7 +29,45 @@ fn main() {
         bindings(&mut code, name, &module, &info);
         fs::write(out.join(format!("{file}.wgsl")), source).unwrap();
     }
+    // Validate the external pose program and emit it from the same IR on
+    // native and WebGPU. Naga and Tint differ on implicit operator precedence.
+    let source = gemdota2_anim::gpu::SHADER;
+    let mut module = parse(source);
+    for (_, function) in module.functions.iter_mut() {
+        simplify_loop_tails(&mut function.body, false);
+    }
+    let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    bindings(&mut code, "Animation", &module, &info);
+    let canonical =
+        naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+            .expect("emit animation WGSL");
+    fs::write(out.join("animation.wgsl"), canonical).unwrap();
     fs::write(out.join("bindings.rs"), code).unwrap();
+}
+
+// Tint tracks non-uniform exits through later loop iterations. An explicit
+// continue at the very end of a loop body does exactly what falling through
+// does, including the continuing block. Keep all real early exits intact.
+fn simplify_loop_tails(block: &mut naga::Block, at_tail: bool) {
+    use naga::Statement;
+    let last = block.len().saturating_sub(1);
+    if at_tail && matches!(block.last(), Some(Statement::Continue)) {
+        block.cull(last..);
+    }
+    for (i, s) in block.iter_mut().enumerate() {
+        let tail = at_tail && i == last;
+        match s {
+            Statement::Loop { body, .. } => simplify_loop_tails(body, true),
+            Statement::Block(inner) => simplify_loop_tails(inner, tail),
+            Statement::If { accept, reject, .. } => {
+                simplify_loop_tails(accept, tail);
+                simplify_loop_tails(reject, tail);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn parse(source: &str) -> Module {

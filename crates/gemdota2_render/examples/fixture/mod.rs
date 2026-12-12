@@ -254,8 +254,10 @@ impl Fixture {
             .map_err(|e| e.to_string())?;
         let rows: Vec<Particle> = self
             .rows
-            .chunks_exact(size_of::<Particle>())
-            .map(bytemuck::pod_read_unaligned)
+            .as_chunks::<{ size_of::<Particle>() }>()
+            .0
+            .iter()
+            .map(|bytes| bytemuck::pod_read_unaligned(bytes))
             .collect();
         renderer
             .set_particles(EPOCH, &rows, &self.sprites)

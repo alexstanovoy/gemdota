@@ -961,6 +961,39 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
             .color,
         [0; 1024]
     );
+    for (seq, finish, tint, expected) in [
+        (2, Finish::Ethereal, [0., 0., 1., 1.], [0, 0, 255, 255]),
+        (3, Finish::Frozen, [0., 1., 1., 1.], [0, 255, 255, 255]),
+        (4, Finish::Base, [0.; 4], [255; 4]),
+    ] {
+        let next = Style {
+            finish,
+            tint,
+            opacity: 1.,
+            ..Style::default()
+        };
+        apply(
+            &mut renderer,
+            seq,
+            &[
+                Delta::Style(id(0, 1), next),
+                Delta::Keyframe(id(0, 1), body),
+            ],
+        )
+        .unwrap();
+        renderer.draw(view, &target).unwrap();
+        let picture = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        assert_eq!(
+            &picture.color[4 * (8 * 16 + 4)..][..4],
+            &expected,
+            "{finish:?}"
+        );
+        assert_eq!(
+            &picture.color[4 * (8 * 16 + 3)..][..4],
+            &[0; 4],
+            "outline cleared"
+        );
+    }
 }
 
 #[test]

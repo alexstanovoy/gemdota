@@ -39,7 +39,7 @@ corners in 1/64 physical pixels. `Delta::Atlas` patches a single-mip layer.
 Use the build wrapper with four jobs and DOTA_DIR pointing to game/dota.
 From this directory run `cargo test --release --all-features`. To inspect the
 private 960×540 diagnostic set RENDER_CAPTURE to a PNG path. No admitted golden.
-All 12 tests and Clippy with warnings denied passed on the native release
+The initial 12 tests and Clippy with warnings denied passed on the native release
 build with all targets and features. Mean absolute fixed/float difference was
 0.000134 per 8-bit channel on the five-body image.
 
@@ -101,18 +101,15 @@ fixed and 296,216 KiB float, including driver and fixtures. First scene
 setup through first frame took 138/61 ms after device creation. Direct had
 lower GPU span on all three loads. No causal attribution for host outliers.
 
-## Integration and remaining work
+## Integration
 
-Drop the local workspace and clippy.toml. Inherit workspace dependencies
-(including native test-only heatel and heatel_dota) and lints. Register the
-single `expect:clippy::disallowed_methods` in `examples/frame_time.rs` with
-reason `headless render timing harness`. Product builds reject both probe features.
-
-The host still needs to connect animation segments to palette changes,
-particle batches, equipment, map lighting and Panorama paint. Water/refraction,
-cubemap/status shading, curved clips and multiple UI atlas pages remain open.
-Costs exclude these, simulation and display. Pixel 10, mobile pack fidelity,
-full-client cadence and visual parity are unverified.
+Replace the standalone workspace, dependency paths, lint tables and clippy.toml
+at integration. The native timing exceptions in the reviewed list are
+`expect:clippy::disallowed_methods` for `examples/frame_time.rs`
+(`headless render timing harness`) and `examples/match_scene.rs`
+(`combined scene timing harness`). Product builds reject snapshot, fixture
+and deterministic-render. The animation shader source is a build dependency
+too. Use the same animation features for both dependency edges.
 
 ## Connected lanes
 
@@ -152,8 +149,93 @@ are excluded. All-lit fog is an explicit input for this diagnostic.
 Time-varying actors and injected CPs exercise the renderer independently
 of replay decisions. Geometry and texture payloads remain local.
 
-First deterministic capture repeated exactly. The stock distance check
-uses the two 6997 camera records at 1920×1080 and the reference project's
-CIEDE2000 and SSIM. River frame mean 13.434 / 0.6312. Mid mean 16.969 /
-0.4884. Both fail the scenario targets. No admission. Chromium's first
-attempt rejected an ambiguous expression in the upstream animation WGSL.
+### Stock distance
+
+All pixels, sRGB → CIE Lab D65 → ΔE2000. SSIM is the reference implementation
+on luminance. The world region uses x=[0,1920), y=[86,842). Reference cameras
+come from the actual frame metadata with build 6997's measured 829.28 px
+focal length. No fitted constants from these images. Both captures fail
+mean ΔE ≤3 and SSIM ≥0.95. No new golden and no reference edits.
+
+| Capture / identity / tick | Full mean / p95 ΔE | Full SSIM | World mean ΔE / SSIM | RGB-equal pixels |
+|---|---|---:|---|---:|
+| 03a river vision / 402b5589b8fa78d2 / 30 | 13.434 / 30.347 | 0.6312 | 13.150 / 0.6492 | 29 / 2,073,600 |
+| 01 day mid / 73f1331d93ba21cf / 35 | 16.969 / 35.552 | 0.4884 | 17.390 / 0.4742 | 2 / 2,073,600 |
+
+The camera aligns landmark positions. River colour, cliff layers, vegetation,
+tinting, illumination and missing dynamic effects differ visibly. This measures
+the complete image gap under incomplete environmental inputs. It does not
+isolate a shader-only residual. The three rendered images and GPU samples
+repeated exactly when the deterministic fixture was resubmitted.
+
+### Native cost
+
+RTX 5090 Vulkan, 1920×1080 and 2048² shadows. 32 warm frames, 720 measured
+samples, 240 distinct instants in a scripted second. CPU time to submit,
+GPU timestamps and a fence every frame. No snapshot code, simulation or
+present in the timed run. One shared-host run per build. 196,071,009 bytes
+of logical GPU payload, 203 texture pages, 448 bytes uploaded per frame.
+
+| Mode | Wall mean / p50 / p95 / p99 / max ms | 4.167 ms misses | GPU mean ms | Peak RSS KiB |
+|---|---|---:|---:|---:|
+| Deterministic | 0.972 / 0.788 / 1.797 / 2.967 / 3.284 | 0 | 0.548 | 769,064 |
+| Shipped math | 1.054 / 0.766 / 2.671 / 3.522 / 5.188 | 3 single | 0.571 | 889,056 |
+
+Shipped mean GPU times in µs were pose 75.6, cull 5.2, sprite motion 2.5,
+shadow 54.1, opaque 196.5, water + transparency + sprites 154.7, post 8.0.
+Shipped CPU to submit averaged 315 µs. Logical GPU bytes exclude the output,
+driver, transient uploads and timer staging. RSS includes decoded assets.
+
+### Chromium WebGPU
+
+Chromium 156.0.8078.129, ANGLE Vulkan RTX 5090, private 60 Hz Weston,
+1920×1080 BC. Same fixture. After 32 warmups, 240 animation-frame samples
+delivered **59.92 fps**. GPU timestamps were present. No synchronous GPU
+waits. Measured frame callbacks include browser scheduling. No claim about
+physical scanout. All 15 native tests passed. The three captured PNGs stayed
+byte-identical across the browser shader normalization change.
+
+| ms | mean | p50 | p95 | p99 | max |
+|---|---:|---:|---:|---:|---:|
+| rAF | 16.689 | 16.700 | 16.800 | 16.800 | 19.800 |
+| CPU to submit | 0.447 | 0.400 | 0.800 | 3.300 | 5.700 |
+| GPU span | 1.723 | 1.704 | 1.769 | 1.835 | 3.473 |
+
+Tint rejected implicit WGSL arithmetic/bitwise grouping and a redundant
+tail continue in the animation instruction loop. The build reflects the
+shared animation program with Naga, drops only continues at the very end
+of loop bodies and emits explicit grouping on both targets.
+
+### Pixel 10 sensitivity
+
+No handset run. Using SPEC §3.4's 26–62× GPU factors, **the desktop WebGPU
+mean of 1.723 ms scales to 44.8–106.8 ms at 1080p** or 56.6–134.9 ms when
+scaling all work by 2424/1920 at phone resolution. Browser p99 projects to
+60.2–143.6 ms there. CPU to submit at 1.33–2.65× is 0.59–1.18 ms on average,
+already including wasm. The 15 fps / 66.7 ms budget is at risk. Native's
+0.571 ms GPU mean would give a more optimistic 18.8–44.7 ms at phone resolution.
+The scaling factors also multiply scheduling gaps. They cannot model thermals,
+tile traffic, BC→ASTC/ETC2 changes, driver ceilings or phone memory pressure.
+
+### Reproduce privately
+
+From this crate with DOTA_DIR and GEMDOTA_GOLDENS set, use the host resource
+wrapper. Serve only the local measurement directory on loopback. Never publish
+the fixture, shader inputs or screenshots. The binary is versioned fixture
+input for a trusted local development host. Production reads the asset graph.
+
+```sh
+mkdir -p target/match
+cargo run --release --features fixture --example match_scene -- cook target/match/scene.bin
+cargo run --release --features fixture,snapshot,deterministic-render --example match_scene -- capture target/match/scene.bin
+cargo run --release --features fixture,deterministic-render --example match_scene -- time target/match/scene.bin
+cargo run --release --features fixture --example match_scene -- time target/match/scene.bin
+cargo build --release --target wasm32-unknown-unknown --features fixture --example web_match
+wasm-bindgen --target web --out-dir target/match target/wasm32-unknown-unknown/release/examples/web_match.wasm
+cp examples/web_match.html target/match/index.html
+```
+
+For `python3 -B examples/compare.py` put the reference project's
+`tools/reference` on PYTHONPATH. The comparison reads only the stock
+screenshots, capture metadata and two terrain outputs. Fixture v1 SHA-256
+`41202d22bcb71303dafc45b0dc4648e1e35e35e26826bf49bfe4115939bbd1f3`.
