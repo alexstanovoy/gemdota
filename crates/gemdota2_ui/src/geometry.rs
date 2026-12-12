@@ -127,6 +127,9 @@ impl Viewport {
         Some(inner)
     }
 
+    pub fn scale(self, v: LayoutUnit) -> PhysicalPx {
+        PhysicalPx(v.scaled(self.size[1], DESIGN_HEIGHT).raw())
+    }
     pub fn bounds(self) -> Rect {
         Rect {
             origin: [LayoutUnit::ZERO; 2],

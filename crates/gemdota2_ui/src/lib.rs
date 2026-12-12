@@ -14,7 +14,9 @@ mod layout;
 pub mod menu;
 pub use input::{ActionId, Pointer, PointerEvent, PointerResult, Target};
 mod motion;
+mod raster;
 pub use motion::UiTime;
+pub use raster::{GlyphMask, RasterKey};
 mod stock;
 pub use stock::{LayoutIndex, Stock};
 mod style;
@@ -204,6 +206,7 @@ pub struct Ui {
     active: Vec<usize>,
     initialized: bool,
     fonts: Arc<Fonts>,
+    metrics: raster::MetricCache,
     locale: Arc<Locale>,
     dirty_text: Vec<usize>,
     viewport: Viewport,
@@ -247,6 +250,7 @@ impl Ui {
             active: Vec::new(),
             initialized: false,
             fonts: Arc::default(),
+            metrics: Default::default(),
             locale: Arc::default(),
             dirty_text: Vec::new(),
             viewport,

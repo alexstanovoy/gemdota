@@ -1,0 +1,97 @@
+use gemdota2_ui::{DocumentId, Fonts, LayoutUnit as U, Rect, Ui, Viewport};
+use heatel::{
+    DirSource, Vpk,
+    panorama::{Attribute, Layout, Panel},
+};
+
+fn label(font: &str, text: &str) -> Ui {
+    let dir = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let bytes = if font.ends_with(".ttf") {
+        let core = DirSource::new(dir.join("../core"));
+        Vpk::open(&core, "pak01_dir.vpk")
+            .unwrap()
+            .read_file(&core, &format!("vgui/fonts/{font}"))
+            .unwrap()
+    } else {
+        std::fs::read(dir.join("panorama/fonts").join(font)).unwrap()
+    };
+    let mut faces = Fonts::default();
+    faces.add_opentype(bytes.into()).unwrap();
+    let xml = Layout {
+        root: Some(Panel {
+            kind: "Label".into(),
+            attributes: vec![
+                Attribute {
+                    name: "text".into(),
+                    value: text.into(),
+                },
+                Attribute {
+                    name: "style".into(),
+                    value: "font-size:32px;".into(),
+                },
+            ],
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let mut ui = Ui::new(
+        DocumentId::new(5).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        xml,
+        |_| None,
+    )
+    .unwrap();
+    ui.set_fonts(faces.into());
+    ui.flush();
+    ui
+}
+
+#[test]
+fn truetype_stem_has_exact_font_bounds_and_fractional_edge_coverage() {
+    // Installed arial.ttf head 2048 units/em, hhea ascent 1854. At 32px
+    // one font unit equals one layout subpixel. cmap I=44, hmtx=569,
+    // glyf is a single rectangle [191,0,385,1466] in y-up font space.
+    let ui = label("arial.ttf", "I ");
+    let row = &ui.panels()[0];
+    let run = row.label.as_ref().unwrap();
+    let stem = run.glyphs[0];
+    assert_eq!(stem.glyph, 44);
+    assert_eq!(stem.advance, U::from_raw(569));
+    assert_eq!(
+        row.text_box(),
+        Some(Rect {
+            origin: [191, 388].map(U::from_raw),
+            size: [194, 1466].map(U::from_raw)
+        })
+    );
+    assert_eq!(run.glyphs[1].ink, None);
+    let key = stem.raster_key(ui.viewport()).unwrap();
+    let mask = ui.fonts().rasterize(key).unwrap();
+    assert_eq!(mask.bearing, [2, -23]);
+    assert_eq!(mask.size, [5, 23]);
+    assert_eq!(mask.alpha.len(), 115);
+    assert_eq!(&mask.alpha[..5], &[4, 231, 231, 231, 4]);
+    for row in mask.alpha[5..].chunks_exact(5) {
+        assert_eq!(row, &[4, 255, 255, 255, 4]);
+    }
+    assert!(run.glyphs[1].raster_key(ui.viewport()).is_none());
+    let high = ui
+        .fonts()
+        .rasterize(stem.raster_key(Viewport::new(3840, 2160).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(high.size, [8, 46]);
+}
+
+#[test]
+fn cff_and_truetype_curves_keep_the_counter_and_repeat_exactly() {
+    for font in ["radiance-regular.otf", "arial.ttf"] {
+        let ui = label(font, "O");
+        let glyph = ui.panels()[0].label.as_ref().unwrap().glyphs[0];
+        let key = glyph.raster_key(ui.viewport()).unwrap();
+        let mask = ui.fonts().rasterize(key).unwrap();
+        let [w, h] = mask.size.map(|v| v as usize);
+        assert_eq!(mask.alpha[(h / 2) * w + w / 2], 0);
+        assert!(mask.alpha.contains(&255));
+        assert_eq!(ui.fonts().rasterize(key).unwrap(), mask);
+    }
+}

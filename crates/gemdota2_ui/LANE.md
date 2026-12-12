@@ -51,3 +51,7 @@ These are batch averages with each UI already mounted. No GPU, device uploads, c
 - The tested boundary ends at the panel table and typed actions. Verify GPU rendering, actual menu service transitions, full client frame times and device behavior after integration.
 - OpenType fallbacks cover the sampled strings. Six separate .uifont containers remain undecoded. Exact font fidelity, arbitrary date formats, IME, some paint effects and perspective transforms remain open.
 - Remount for larger catalog or row capacity and locale changes to screen-owned search indexes. Extend typed bindings to additional widgets as their facts become available. No Valve assets or generated pixel goldens are stored here.
+
+## Glyph coverage
+
+The shaper preserves advances from each font. `Glyph::ink` and `Label::ink` give OpenType bounds relative to the content box. `Panel::text_box()` adds the content origin. Apply the panel transform and clip chain afterward. Rasterize a glyph on an atlas miss via `Fonts::rasterize(glyph.raster_key(viewport)?)`. Scope keys to the font set. Masks are tight R8, top row first, integer bearing relative to the baseline. Spaces have advance with no mask. `tests/raster.rs` checks the exact TrueType stem and CFF/TrueType counters against the install.
