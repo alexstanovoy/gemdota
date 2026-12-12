@@ -52,7 +52,18 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
             field,
             initial,
             mapping,
-        } if !field.is_angle() => (
+        } if field.is_angle() => (
+            ScalarSource::Degrees {
+                field: super::attributes::scalar_field(*field)?,
+                initial: *initial,
+            },
+            Some(mapping),
+        ),
+        I::ParticleFloat {
+            field,
+            initial,
+            mapping,
+        } => (
             ScalarSource::Attribute {
                 field: super::attributes::scalar_field(*field)?,
                 initial: *initial,
@@ -494,6 +505,15 @@ pub(super) fn cp_offset(input: &source::Operator) -> Option<CpOffset> {
 
 pub(super) fn force_of(force: &source::Force) -> Option<Force> {
     Some(match force {
+        source::Force::CurlNoise(n) => Force::Noise {
+            kind: n.kind,
+            frequency: vector(&n.frequency)?,
+            scale: vector(&n.scale)?,
+            offset: vector(&n.offset)?,
+            rate: vector(&n.offset_rate)?,
+            seed: scalar(&n.worley_seed)? as i32,
+            jitter: scalar(&n.worley_jitter)?,
+        },
         source::Force::RandomForce { min, max } if min == max => {
             Force::Constant(Vec3::from_array(*min))
         }

@@ -7,6 +7,12 @@ use glam::{Mat3, Quat, Vec3};
 use crate::binding::Pose;
 use crate::math::{normalize, normalize_orientation, rotate};
 
+/// A disclosed render-side visibility query. Hosts supply the actual
+/// visibility fraction for the sample radius. No game visibility is inferred.
+pub trait Visibility: std::fmt::Debug + Send + Sync {
+    fn fraction(&self, position: Vec3, radius: f32) -> f32;
+}
+
 pub const MAX_CONTROL_POINTS: usize = 64;
 pub const MAX_SNAPSHOT_POINTS: usize = heatel::particle::MAX_SNAPSHOT_POINTS;
 pub const MAX_BONES: usize = 4096;
@@ -320,6 +326,7 @@ pub struct ControlPoints {
     own: CpMask,
     cuts: CpMask,
     terrain: Option<Arc<dyn crate::geometry::Terrain>>,
+    pub(crate) visibility: Option<Arc<dyn Visibility>>,
 }
 
 impl Default for ControlPoints {
@@ -339,6 +346,7 @@ impl Default for ControlPoints {
             own: CpMask::EMPTY,
             cuts: CpMask::EMPTY,
             terrain: None,
+            visibility: None,
         }
     }
 }
@@ -436,6 +444,10 @@ impl ControlPoints {
         self.own = self.own.with(cp);
     }
 
+    pub fn set_visibility(&mut self, visibility: Arc<dyn Visibility>) {
+        self.visibility = Some(visibility);
+    }
+
     pub fn set_terrain(&mut self, terrain: Arc<dyn crate::geometry::Terrain>) {
         self.terrain = Some(terrain);
     }
@@ -481,6 +493,7 @@ impl ControlPoints {
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
         self.cuts = frame.cuts;
         self.terrain.clone_from(&frame.terrain);
+        self.visibility.clone_from(&frame.visibility);
         let old = self.written;
         for cp in CpMask(old.0 & !self.own.0 & !frame.written.0).indices() {
             let i = cp.get();
@@ -516,6 +529,7 @@ impl ControlPoints {
     pub(crate) fn inherit(&mut self, parent: &Self) {
         self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.terrain.clone_from(&parent.terrain);
+        self.visibility.clone_from(&parent.visibility);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {
             let index = cp.get();

@@ -97,3 +97,10 @@ The initial hero census now ranks each remaining class by roots with that single
 blocker. Run the census with `--impact` and save its `complete` paths. Passing
 a previous list as the next argument rejects the loss of any earlier complete tree.
 The starting set contains 15,326 paths. The renderer's 128-byte Particle row stays fixed.
+
+The five-node Meat Hook tree and the sixty-node Chronosphere tree now compile through
+GPU program encoding. Supply the visible fraction via `ControlPoints::set_visibility`
+or `Bindings::set_visibility` before sampling occlusion-dependent effects. A missing
+query suppresses that batch. The installed sprite-card default texture applies to an
+empty layer only. Dedicated checks cover the defaults, mapped angles, strength,
+alternate alpha and Hook visibility. No trigger or pixel claim is implied.

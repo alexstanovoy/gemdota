@@ -751,3 +751,79 @@ fn satchel_reads_literal_group_zero_with_inactive_notch_mapping() {
         heatel::particle::PreEmission::SelectivelyEnableChildren { group: 0, .. }
     )));
 }
+
+#[test]
+fn highest_impact_sprite_and_attribute_dependencies_compile_over_the_tree() {
+    let archive = install();
+    for name in [
+        "antimage_counter",
+        "alchemist_acid_spray_c",
+        "arc_warden_death",
+        "abaddon_death_coil_c",
+        "alchemist_berserk_buff_d",
+        "brewmaster_thunder_clap_debris_large",
+        "bloodseeker_bloodrage_overhead",
+    ] {
+        let tree = bridge::compile(&archive.hero(name), archive).unwrap();
+        assert!(
+            tree.coverage.program_complete(),
+            "{name}: {:?}",
+            tree.coverage
+        );
+    }
+    let def = bridge::compile(&archive.hero("antimage_counter_bloom"), archive)
+        .unwrap()
+        .definition;
+    let texture = archive
+        .package
+        .get("materials/particle/base_sprite.vtex_c")
+        .unwrap();
+    assert_eq!(def.renderers[0].function.assets[0].1.get(), texture.crc());
+}
+
+#[test]
+fn hook_and_chronosphere_have_no_uncompiled_descendants() {
+    let archive = install();
+    for (name, nodes, slots) in [
+        ("pudge_meathook", 5, 146),
+        ("faceless_void_chronosphere", 60, 2910),
+    ] {
+        let tree = bridge::compile(&archive.hero(name), archive).unwrap();
+        assert!(
+            tree.coverage.program_complete(),
+            "{name} {:?}",
+            tree.coverage
+        );
+        assert_eq!(tree.coverage.systems, nodes);
+        assert_eq!(tree.coverage.capacity, slots);
+        let device = gemdota2_particles::gpu::Program::compile(&tree.definition).unwrap();
+        assert_eq!(device.systems.len(), nodes);
+    }
+}
+
+#[test]
+fn hook_chain_remaps_observed_visibility_and_requires_a_disclosed_query() {
+    use gemdota2_particles::Visibility;
+    #[derive(Debug)]
+    struct Observed(f32);
+    impl Visibility for Observed {
+        fn fraction(&self, _position: Vec3, _radius: f32) -> f32 {
+            self.0
+        }
+    }
+    let mut points = ControlPoints::default();
+    for index in [1, 2, 3, 4, 5, 6, 7, 60, 61] {
+        points.set_transform(
+            CpIndex::new(index).unwrap(),
+            Vec3::splat(if index == 4 { 1. } else { 0. }),
+            Quat::IDENTITY,
+        );
+    }
+    let absent = spawn("pudge_meathook_chain", &points);
+    assert!(absent.root().counts().skipped > 0);
+    for (input, expected) in [(0., 0.), (0.05, 0.5), (0.1, 1.), (0.9, 1.)] {
+        points.set_visibility(std::sync::Arc::new(Observed(input)));
+        let sim = spawn("pudge_meathook_chain", &points);
+        assert_eq!(sim.root().particles().alpha2(), &[expected; 16]);
+    }
+}

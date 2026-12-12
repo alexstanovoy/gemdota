@@ -140,6 +140,10 @@ impl Bindings {
         })
     }
 
+    pub fn set_visibility(&mut self, visibility: Arc<dyn crate::Visibility>) {
+        self.points.set_visibility(visibility);
+    }
+
     pub fn set_terrain(&mut self, terrain: Arc<dyn crate::geometry::Terrain>) {
         self.points.set_terrain(terrain);
     }

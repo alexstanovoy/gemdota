@@ -645,8 +645,6 @@ impl SystemInstance {
                 if strength <= 0. {
                     continue;
                 }
-                let color = particle.color_rgb;
-                let glow = particle.glow;
                 stage.function.apply(
                     &mut particle,
                     &self.points,
@@ -656,11 +654,8 @@ impl SystemInstance {
                     offset as usize,
                     self.seed,
                     subframe,
+                    strength,
                 );
-                if strength < 1. {
-                    particle.color_rgb = color.lerp(particle.color_rgb, strength);
-                    particle.glow = glow.lerp(particle.glow, strength);
-                }
                 self.counts.invocations += 1;
             }
             particle.birth = self.end_time.map_or(0., seconds) + birth;
@@ -735,6 +730,13 @@ impl SystemInstance {
                     }
                 }
                 Update::Particle(operator) => {
+                    if matches!(operator.as_ref(), Operator::Visibility { .. })
+                        && self.points.visibility.is_none()
+                    {
+                        self.fed = false;
+                        self.counts.skipped += 1;
+                        continue;
+                    }
                     let context = OperatorContext {
                         points: &self.points,
                         parent,
