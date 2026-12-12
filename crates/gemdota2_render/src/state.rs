@@ -58,13 +58,26 @@ impl State {
         }
     }
 
+    pub fn palette_range(&self, id:InstanceId) -> Result<(u32,u32),Error> {
+        let pool=self.pools.get(id.model.get() as usize).filter(|pool|id.slot < pool.count).ok_or(Error::Instance(id))?;
+        let life=self.life[(pool.first + id.slot) as usize];
+        if !life.live || life.generation!=Some(id.generation) {return Err(Error::Instance(id));}
+        Ok((pool.palette+id.slot*pool.bones,pool.bones))
+    }
+
+    pub fn restore_palette(&mut self,id:InstanceId) {
+        let pool=self.pools[id.model.get() as usize];
+        self.dirty_palettes[(pool.first+id.slot) as usize]=true;
+        self.dirty=true;
+    }
+
+    pub fn check_epoch(&self,epoch:Epoch)->Result<(),Error>{
+        if epoch!=self.epoch {return Err(Error::Epoch {expected:self.epoch,actual:epoch});}
+        Ok(())
+    }
+
     pub fn apply(&mut self, queue: &wgpu::Queue, batch: Batch<'_>) -> Result<(), Error> {
-        if batch.epoch != self.epoch {
-            return Err(Error::Epoch {
-                expected: self.epoch,
-                actual: batch.epoch,
-            });
-        }
+        self.check_epoch(batch.epoch)?;
         if batch.sequence != self.sequence {
             return Err(Error::Sequence {
                 expected: self.sequence,

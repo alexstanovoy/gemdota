@@ -29,7 +29,8 @@ pub struct Renderer {
     shadows: usize,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
-    resident: u64,
+    pub(crate) resident: u64,
+    pub(crate) animation: Option<crate::animation::Animation>,
     timer: Option<Timer>,
 }
 
@@ -296,6 +297,7 @@ impl Renderer {
             previous: None,
             frame: 0,
             resident,
+            animation:None,
             timer: if config.timestamps {
                 Timer::new(device, queue)
             } else {
@@ -305,7 +307,11 @@ impl Renderer {
     }
 
     pub fn apply(&mut self, batch: Batch<'_>) -> Result<(), Error> {
-        self.state.apply(&self.queue, batch)
+        self.state.apply(&self.queue, batch)?;
+        if self.animation.as_ref().is_some_and(|a| a.retires(batch.changes)) {
+            self.clear_animation();
+        }
+        Ok(())
     }
 
     #[must_use]
@@ -326,6 +332,11 @@ impl Renderer {
 
     /// Encode all passes and submit once. Skip this call entirely while idle.
     pub fn draw(&mut self, view: View, output: &TextureView) -> Result<FrameStats, Error> {
+        self.draw_at(view,crate::GameMicros::new(0),output)
+    }
+
+    /// Use the game stamp from the same cut as the view. No frame delta.
+    pub fn draw_at(&mut self,view:View, time:crate::GameMicros, output:&TextureView)->Result<FrameStats,Error>{
         let target = output.texture();
         if [target.width(), target.height()] != self.config.size
             || target.sample_count() != 1
@@ -336,6 +347,10 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
         let frame = view.uniform(self.config.size, encode)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let animated = if let Some(animation) = &mut self.animation {
+            animation.sample(&self.queue,&mut encoder,time)?
+        } else {false};
         self.frame = self
             .frame
             .checked_add(1)
@@ -351,7 +366,7 @@ impl Renderer {
             uploaded_bytes += size_of::<GpuFrame>() as u64;
             self.previous = Some(frame);
         }
-        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if animated {uploaded_bytes+=16;}
         let mut compute = false;
         if recull && !self.buckets.is_empty() {
             match &mut self.visibility {
@@ -394,7 +409,7 @@ impl Renderer {
             frame: self.frame,
             uploaded_bytes,
             draws: shadows + main + final_draws,
-            compute_dispatches: u32::from(compute),
+            compute_dispatches: u32::from(compute)+u32::from(animated),
         })
     }
 

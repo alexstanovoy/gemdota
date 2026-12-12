@@ -167,3 +167,45 @@ fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
         }
     }
 }
+
+#[cfg(feature="deterministic-render")]
+#[test]
+fn animation_program_feeds_both_surface_passes_and_matches_the_cpu_palette() {
+    use gemdota2_anim as a;
+    use gemdota2_render::{Epoch,InstanceId,ModelId};
+    let bytes=stock::install::Install::open().model_bytes("axe");
+    let graph=a::SequenceGraph::read(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    let mut player=a::Animator::new(&graph);
+    player.start(a::Slot::Base, a::AnimIntent{
+        selection:a::Selection::Activity(graph.activity("ACT_DOTA_ATTACK").unwrap(),&[]),
+        phase:a::Phase::Attack,
+        key:a::DrawKey{match_id:a::MatchId(1),perspective:a::Perspective(1),instance:a::InstanceId(1),
+            occurrence:a::OccurrenceId(1),role:0,path:0,ordinal:0},
+        timing:a::Timing{at:a::GameTime(0),age:a::Age::from_micros(0).unwrap(),rate:a::Rate::NORMAL},
+    }).unwrap();
+    let (device,queue)=pollster::block_on(gpu::device());
+    let stock=Stock::load();
+    let config=gpu::config([320,180],Batching::Indirect);
+    let mut renderer=stock.scene(1,|s|Renderer::new(&device,&queue,config,s)).unwrap();
+    let actor=InstanceId{model:ModelId::new(1),slot:0,generation:1};
+    publish(&mut renderer,0,&stock.changes(1,0));
+    renderer.set_animation(Epoch::new(1), GameMicros::new(0),&[(actor,&player)]).unwrap();
+    let output=gpu::output(&device,config);
+    let target=output.create_view(&Default::default());
+    let mut sampler=a::PoseSampler::new(&graph);
+    let mut cpu=a::gpu::Palette::new(&graph).unwrap();
+    let offset=stock.bodies[0].poses[0].len();
+    for t in [0,241357,499999] {
+        sampler.sample(player.state(a::GameTime(t)).unwrap()).unwrap();
+        let palette=cpu.solve(sampler.local()).unwrap();
+        renderer.draw_at(view(1,Sample::START),GameMicros::new(t),&target).unwrap();
+        let image=pollster::block_on(renderer.snapshot(&output)).unwrap();
+        for (joint,matrix) in palette.iter().enumerate(){
+            assert_eq!(image.palettes[offset+joint].0,*matrix,"{t} joint {joint}");
+        }
+        let samples=pollster::block_on(renderer.samples(actor)).unwrap();
+        for (vertex,actual) in stock.bodies[1].vertices.iter().zip(samples.skinned) {
+            assert_eq!(actual,reference_vertex(vertex,&image.palettes[offset..]));
+        }
+    }
+}

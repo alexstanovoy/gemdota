@@ -7,6 +7,7 @@
 ))]
 compile_error!("product builds cannot enable renderer verification features");
 
+mod animation;
 mod cull;
 mod geometry;
 mod gpu {
@@ -32,6 +33,8 @@ pub use input::*;
 pub enum Error {
     #[error("game time bracket must increase")]
     Time,
+    #[error("animation program rejected: {0:?}")]
+    Animation(gemdota2_anim::gpu::Error),
     #[error("wrong viewer epoch, expected {expected:?}, received {actual:?}")]
     Epoch { expected: Epoch, actual: Epoch },
     #[error("scene sequence gap, expected {expected}, received {actual}")]

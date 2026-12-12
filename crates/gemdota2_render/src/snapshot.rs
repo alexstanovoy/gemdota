@@ -15,6 +15,7 @@ pub struct Draw {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    pub palettes:Vec<crate::Bone>,
     pub draws: Vec<Draw>,
     /// Physical bytes in target order, with row padding removed.
     pub color: Vec<u8>,
@@ -94,7 +95,7 @@ impl Renderer {
         {
             return Err(Error::Readback("instance table"));
         }
-        if bones[..size_of_val(self.state.bones.as_slice())]
+        if self.animation.is_none() && bones[..size_of_val(self.state.bones.as_slice())]
             != *bytemuck::cast_slice::<_, u8>(&self.state.bones)
         {
             return Err(Error::Readback("bone table"));
@@ -133,7 +134,10 @@ impl Renderer {
                 visible: indices[range].to_vec(),
             });
         }
+        let palettes = words::<GpuBone>(&bones[..size_of_val(self.state.bones.as_slice())])
+            .into_iter().map(|b| crate::Bone([b.x,b.y,b.z])).collect();
         Ok(Snapshot {
+            palettes,
             color,
             depth,
             draws,

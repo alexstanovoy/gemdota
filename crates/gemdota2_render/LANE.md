@@ -113,3 +113,13 @@ particle batches, equipment, map lighting and Panorama paint. Water/refraction,
 cubemap/status shading, curved clips and multiple UI atlas pages remain open.
 Costs exclude these, simulation and display. Pixel 10, mobile pack fidelity,
 full-client cadence and visual parity are unverified.
+
+## Connected lanes
+
+The standalone manifest reads the GPU animation and cooked material lanes,
+and the integrated particle crate. Rebase all three to workspace dependencies.
+`set_animation(epoch, first, &[(id, &animator)])` installs a complete event-rate
+program. `draw_at(view, game_micros, output)` computes directly into the bone
+table consumed by both passes. A revoke or manual change to an owned palette
+retires that program. The caller republishes the remaining owners. An installed
+Axe attack passed exact palette and vertex checks at 0, 241357 and 499999 µs.
