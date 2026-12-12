@@ -1017,3 +1017,37 @@ fn splash_has_two_births_per_retired_parent_in_stable_order() {
     assert_eq!(child.counts().dropped, 2);
     assert_eq!(child.particles().parent_index(), &[Some(0), Some(0)]);
 }
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn profile_markers_are_ordered_and_a_refusal_cannot_emit_a_partial_phase() {
+    use gemdota2_particles::gpu::compute::{Error, Evaluator, Launch, Phase};
+    let archive = install();
+    let (device, queue) = device::device();
+    let points = ControlPoints::default();
+    let at = GameTime::from_micros(0);
+    let launch = Launch {
+        definition: bridge::compile(&archive.hero("legion_duel_ring"), archive)
+            .unwrap()
+            .definition,
+        start: Start {
+            at,
+            id: EffectId::new(1).unwrap(),
+            variation: 0,
+            held: true,
+        },
+        points: &points,
+    };
+    let mut evaluator = Evaluator::new(&device, &queue, &[launch]).unwrap();
+    let mut phases = Vec::new();
+    let error = evaluator.dispatch_profiled(at, &[], &[], None, |phase| phases.push(phase));
+    assert!(matches!(error, Err(Error::InputCount)));
+    assert!(phases.is_empty());
+    evaluator
+        .dispatch_profiled(at, &[points], &[], None, |phase| phases.push(phase))
+        .unwrap();
+    assert!(matches!(
+        &phases[..],
+        [Phase::Simulate, Phase::Pack, Phase::Upload, Phase::Submit]
+    ));
+}

@@ -121,6 +121,83 @@ fn report(label: &str, mut ns: [u64; FRAMES]) {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "CPU time in the headless particle measurement only"
+)]
+fn running_ns() -> u64 {
+    use rustix::time::{ClockId, clock_gettime};
+    let now = clock_gettime(ClockId::ThreadCPUTime);
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
+}
+#[cfg(not(target_os = "linux"))]
+fn running_ns() -> u64 {
+    0
+}
+
+fn tail(name: &str, wall: &[u64; FRAMES], cpu: &[u64; FRAMES]) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    report(&format!("{name} thread"), *cpu);
+    let mut order = std::array::from_fn::<_, FRAMES, _>(|i| i);
+    order.sort_unstable_by_key(|&i| std::cmp::Reverse(wall[i]));
+    let slow = &order[..FRAMES / 100 + 1];
+    let total: u64 = slow.iter().map(|&i| wall[i]).sum();
+    let running: u64 = slow.iter().map(|&i| cpu[i]).sum();
+    println!(
+        "tail {name} slowest {} frames {:?} wall_ns={total} running_ns={running} off_thread_pct={:.1}",
+        slow.len(),
+        slow,
+        total.saturating_sub(running) as f64 * 100. / total.max(1) as f64
+    );
+}
+
+fn flatten<'a>(node: &'a SystemDefinition, out: &mut Vec<&'a SystemDefinition>) {
+    out.push(node);
+    for child in &node.children {
+        flatten(&child.definition, out);
+    }
+}
+
+fn rank(definitions: &[Arc<SystemDefinition>], spans: &[gpu::compute::Span], counts: &[u64]) {
+    let mut nodes = Vec::new();
+    for root in definitions {
+        flatten(root, &mut nodes);
+    }
+    assert_eq!(nodes.len(), counts.len());
+    let mut groups = std::collections::BTreeMap::new();
+    for ((def, span), n) in nodes.iter().zip(spans).zip(counts) {
+        let (_, total, count) = groups
+            .entry((span.device, &def.path))
+            .or_insert((*def, 0u64, 0));
+        *total += n;
+        *count += 1;
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, (_, n, _))| std::cmp::Reverse(*n));
+    for ((device, path), (def, n, count)) in groups {
+        let short = path.rsplit('/').next().unwrap();
+        let label = if device { "gpu" } else { "cpu" };
+        let ops = def
+            .operators
+            .iter()
+            .map(|op| format!("{:?}", op.function))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let forces = def.forces.iter().map(|s| &s.function).collect::<Vec<_>>();
+        let constraints = def
+            .constraints
+            .iter()
+            .map(|s| &s.function)
+            .collect::<Vec<_>>();
+        println!(
+            "node {label} {n} {count} {short} {ops} forces={forces:?} constraints={constraints:?}"
+        );
+    }
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "headless teamfight timing harness"
@@ -163,6 +240,10 @@ fn main() {
     let mut render = [0; FRAMES];
     let mut host = [0; FRAMES];
     let mut compute = [0; FRAMES];
+    let mut host_run = [0; FRAMES];
+    let mut cpu_run = [0; FRAMES];
+    let mut parts = [[0; FRAMES]; 4];
+    let mut parts_cpu = [[0; FRAMES]; 4];
     let mut peak = 0;
     let mut peak_device = 0;
     let mut rows = 0u64;
@@ -184,11 +265,13 @@ fn main() {
         gpu.spans().len(),
         initial.device_systems
     );
+    let mut counts = vec![0u64; gpu.spans().len()];
     for index in 0..FRAMES {
         let time = GameTime::from_micros((index + 1) as i64 * 1_000_000 / 240);
         for (i, input) in points.iter_mut().enumerate() {
             move_origin(input, i, index + 1);
         }
+        let cpu_start = running_ns();
         let start = Instant::now();
         for (effect, input) in cpu.iter_mut().zip(&points) {
             effect.advance(time, input).unwrap();
@@ -207,15 +290,31 @@ fn main() {
             missing += stats.missing;
         }
         render[index] = start.elapsed().as_nanos() as u64;
+        cpu_run[index] = running_ns() - cpu_start;
         peak_batches = peak_batches.max(batches);
+        let start_run = running_ns();
         let start = Instant::now();
         let stamps = wgpu::ComputePassTimestampWrites {
             query_set: &queries,
             beginning_of_pass_write_index: Some(index as u32 * 2),
             end_of_pass_write_index: Some(index as u32 * 2 + 1),
         };
-        let stats = gpu.dispatch(time, &points, &[], Some(stamps)).unwrap();
+        let (mut last, mut last_run) = (start, start_run);
+        let stats = gpu
+            .dispatch_profiled(time, &points, &[], Some(stamps), |phase| {
+                let now = Instant::now();
+                let running = running_ns();
+                parts[phase as usize][index] = (now - last).as_nanos() as u64;
+                parts_cpu[phase as usize][index] = running - last_run;
+                last = now;
+                last_run = running;
+            })
+            .unwrap();
         host[index] = start.elapsed().as_nanos() as u64;
+        host_run[index] = running_ns() - start_run;
+        for (n, span) in counts.iter_mut().zip(gpu.spans()) {
+            *n += u64::from(span.count);
+        }
         peak = peak.max(stats.rows);
         peak_device = peak_device.max(stats.device_rows);
         rows += u64::from(stats.rows);
@@ -245,12 +344,6 @@ fn main() {
                     .find(|span| (span.first..span.first + span.count).contains(&(i as u32)))
                     .unwrap();
                 let mut systems = Vec::new();
-                fn flatten<'a>(node: &'a SystemDefinition, out: &mut Vec<&'a SystemDefinition>) {
-                    out.push(node);
-                    for child in &node.children {
-                        flatten(&child.definition, out);
-                    }
-                }
                 flatten(&definitions[span.effect.get() as usize - 1], &mut systems);
                 let def = systems[span.system as usize];
                 eprintln!("{} {span:?} operators {:?}", def.path, def.operators);
@@ -303,4 +396,18 @@ fn main() {
     );
     report("gpu host", host);
     report("gpu pass", compute);
+    tail(
+        "cpu sim+draws",
+        &std::array::from_fn(|i| reference[i] + render[i]),
+        &cpu_run,
+    );
+    tail("gpu host", &host, &host_run);
+    for (i, name) in ["prepare", "pack", "upload", "submit"]
+        .into_iter()
+        .enumerate()
+    {
+        report(name, parts[i]);
+        tail(name, &parts[i], &parts_cpu[i]);
+    }
+    rank(&definitions, gpu.spans(), &counts);
 }

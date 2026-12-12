@@ -96,3 +96,11 @@ m=crates/gemdota2_particles/Cargo.toml
 "$HEAVY" cargo run --offline --release --manifest-path "$m" --features deterministic-render --example teamfight
 "$HEAVY" cargo run --offline --release --manifest-path "$m" --example census -- --impact
 ```
+
+## Live-row migration
+
+The instrumented baseline reproduces 600 exact frames and the 296,300/1,411,065
+device rows. CPU sim+draw p99 1.069 ms, hybrid host p99 1.200 ms. The seven slowest
+hybrid frames spent 0.2% off-thread on Linux. Preparing operators averaged 454 of
+540 µs. The prior shared-host tail did not reproduce on this pass. The top three CPU
+nodes are Chronosphere surface B (180,020), flecks (153,437), surface A (124,020).

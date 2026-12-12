@@ -33,3 +33,6 @@ wgpu = { workspace = true, features = ["webgpu"], optional = true }
 [[example]]
 name = "teamfight"
 required-features = ["deterministic-render"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { workspace = true, features = ["time"] }
