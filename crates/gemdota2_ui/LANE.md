@@ -20,4 +20,6 @@ Load language tables with `Locale::extend` and share via `set_locale`. Bind scop
 
 `geometry.rect` is the layout box. Apply `geometry.transform` to points or use `geometry.bounds()` for the projected extent. Retain the clip chain (`clip_parent`) for rounded or transformed ancestor clips. The hit path inverts precisely these maps. `--test layout transformed_child` checks the nested case.
 
-Next are motion and interaction. No performance measurements yet.
+`present(UiTime::from_micros(t))` samples transitions then commits pending bindings at t. Time cannot regress. `flush()` commits at the current instant. `has_motion()` signals pending motion. Size/position, opacity and planar transform transitions use absolute timestamps. The layout tests cover an interrupted slide, uneven samples, hits during motion and a delayed width change.
+
+Next are pointer and focus interaction. No performance measurements yet.

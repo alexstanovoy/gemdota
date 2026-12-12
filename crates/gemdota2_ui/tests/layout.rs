@@ -138,3 +138,75 @@ fn transformed_child_and_rounded_clip_share_the_inverse_hit_mapping() {
     assert_eq!(ui.hit_test([U::px(51), U::px(145)]), Some(ui.root()));
     assert_eq!(ui.hit_test([U::px(300), U::px(50)]), Some(ui.root()));
 }
+
+#[test]
+fn click_during_slide_and_reversal_tracks_analytic_geometry_across_cadences() {
+    let make = || {
+        scene(
+            node("Root", vec![node("Button", vec![])]),
+            "#Root {width: 500px;height:100px;}
+         #Button {width:40px;height:40px;transition-property: transform, opacity;
+                  transition-duration: 200ms; transition-timing-function: linear;}
+         #Button.Moving {transform: translateX(200px);opacity: 0.5;}",
+        )
+    };
+    let at = gemdota2_ui::UiTime::from_micros;
+    let mut ui = make();
+    let button = ui.resolve(ui.root(), "Button").unwrap();
+    let moving = ui.class("Moving").unwrap();
+    ui.set_class(button, &moving, true).unwrap();
+    ui.present(at(5_000)).unwrap();
+    assert!(ui.has_motion());
+    let work = ui.present(at(105_000)).unwrap();
+    assert_eq!((work.animated, work.measured, work.styled), (1, 0, 0));
+    let g = ui.panel(button).unwrap().geometry;
+    assert_eq!(g.bounds(), Rect::px(100, 0, 40, 40));
+    assert_eq!(g.opacity.raw(), 49152);
+    assert_eq!(ui.hit_test([U::px(120), U::px(20)]), Some(button));
+    assert_eq!(ui.hit_test([U::px(20), U::px(20)]), Some(ui.root()));
+    let mut stepped = make();
+    stepped.set_class(button, &moving, true).unwrap();
+    for t in [5_000, 5_100, 11_040, 98_750, 105_000] {
+        stepped.present(at(t)).unwrap();
+    }
+    assert_eq!(stepped.panels(), ui.panels());
+    ui.set_class(button, &moving, false).unwrap();
+    ui.present(at(105_000)).unwrap();
+    ui.present(at(205_000)).unwrap();
+    assert_eq!(
+        ui.panel(button).unwrap().geometry.bounds(),
+        Rect::px(50, 0, 40, 40)
+    );
+    assert!(matches!(
+        ui.present(at(205_000 - 1)),
+        Err(gemdota2_ui::Error::TimeRegression)
+    ));
+    ui.present(at(305_000)).unwrap();
+    assert_eq!(
+        ui.panel(button).unwrap().geometry.bounds(),
+        Rect::px(0, 0, 40, 40)
+    );
+    assert!(!ui.has_motion());
+    assert_eq!(ui.present(at(1_000_000)).unwrap(), Work::default());
+}
+
+#[test]
+fn delayed_size_transition_reflows_its_sibling_but_reuses_its_measurement() {
+    let mut ui = scene(
+        node("Row", vec![node("A", vec![]), node("B", vec![])]),
+        "#Row { width:200px;height:30px;flow-children:right; }
+         #Row > Panel {width:20px;height:10px; transition: width 1s linear 0.1s;}
+         #Row > #A.Wide {width:120px;}",
+    );
+    let a = ui.resolve(ui.root(), "A").unwrap();
+    ui.set_class(a, &ui.class("Wide").unwrap(), true).unwrap();
+    ui.flush();
+    let at = gemdota2_ui::UiTime::from_micros;
+    ui.present(at(100_000)).unwrap();
+    assert_eq!(rect(&ui, "B").origin[0], U::px(20));
+    let work = ui.present(at(600_000)).unwrap();
+    assert_eq!(work.measured, 2);
+    assert_eq!(rect(&ui, "B").origin[0], U::px(70));
+    ui.present(at(1_100_000)).unwrap();
+    assert_eq!(rect(&ui, "B").origin[0], U::px(120));
+}

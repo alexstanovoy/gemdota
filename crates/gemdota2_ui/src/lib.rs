@@ -5,6 +5,8 @@ mod cascade;
 mod dialog;
 mod geometry;
 mod layout;
+mod motion;
+pub use motion::UiTime;
 mod style;
 mod text;
 mod transform;
@@ -29,6 +31,8 @@ pub use style::{
 pub enum Error {
     #[error("layout has no root panel")]
     NoRoot,
+    #[error("UI time moved backwards")]
+    TimeRegression,
     #[error("invalid stylesheet path {0:?}")]
     InvalidPath(String),
     #[error("missing stylesheet {0}")]
@@ -133,6 +137,7 @@ struct Node {
     hit: bool,
     hit_children: bool,
     cache: Cache,
+    tracks: Vec<motion::Track>,
     shape_key: Option<(LayoutUnit, bool)>,
     binding: dialog::Binding,
 }
@@ -140,6 +145,7 @@ struct Node {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     pub styled: usize,
+    pub animated: usize,
     pub formatted: usize,
     pub shaped: usize,
     pub measured: usize,
@@ -155,6 +161,9 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    time: UiTime,
+    active: Vec<usize>,
+    initialized: bool,
     fonts: Arc<Fonts>,
     locale: Arc<Locale>,
     dirty_text: Vec<usize>,
@@ -192,6 +201,9 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            time: UiTime::ZERO,
+            active: Vec::new(),
+            initialized: false,
             fonts: Arc::default(),
             locale: Arc::default(),
             dirty_text: Vec::new(),
@@ -202,6 +214,7 @@ impl Ui {
         };
         ui.mount(layout.root.ok_or(Error::NoRoot)?, None, 0, 0)?;
         ui.flush();
+        ui.initialized = true;
         Ok(ui)
     }
 
@@ -232,6 +245,7 @@ impl Ui {
             hit: flag("hittest", true),
             hit_children: flag("hittestchildren", true),
             cache: Cache::default(),
+            tracks: Vec::new(),
             shape_key: None,
             binding: dialog::Binding::default(),
         });
@@ -343,10 +357,27 @@ impl Ui {
         Ok(())
     }
 
-    /// Recompute only disjoint dirty ranges in document order.
+    /// Sample existing transitions at the supplied instant, then apply data
+    /// changes stamped at that instant. Route input against this same table.
+    pub fn present(&mut self, at: UiTime) -> Result<Work, Error> {
+        if at < self.time {
+            return Err(Error::TimeRegression);
+        }
+        Ok(self.update(at))
+    }
+
+    /// Commit at the most recently presented instant.
     pub fn flush(&mut self) -> Work {
+        self.update(self.time)
+    }
+
+    fn update(&mut self, at: UiTime) -> Work {
         self.changed.clear();
         let mut work = Work::default();
+        if at != self.time {
+            self.time = at;
+            self.sample_tracks(&mut work);
+        }
         self.dirty.sort_unstable();
         let mut end = 0;
         for n in 0..self.dirty.len() {
@@ -364,6 +395,7 @@ impl Ui {
                 if !self.nodes[i].visible {
                     style.layout.visibility = Visibility::Collapse;
                 }
+                self.retarget(i, &mut style);
                 let old = &self.rows[i].style;
                 if old.text.case != style.text.case {
                     self.dirty_text.push(i);
@@ -389,6 +421,9 @@ impl Ui {
                 }
                 work.styled += 1;
             }
+        }
+        if !self.dirty.is_empty() {
+            self.active.retain(|&i| !self.nodes[i].tracks.is_empty());
         }
         self.dirty.clear();
         self.update_labels(&mut work);
