@@ -43,6 +43,7 @@ impl<T> AssetKey<T> {
 pub struct Completion {
     pub(crate) request: Request,
     pub(crate) start: usize,
+    pub(crate) heap_bytes: usize,
     pub(crate) pages: Vec<Page>,
 }
 impl Completion {
@@ -72,6 +73,8 @@ pub struct Census {
     pub pending: usize,
     pub missing: usize,
     pub missing_textures: usize,
+    /// Slot table and decoded payload allocations, excluding allocator overhead and index.
+    pub resident_bytes: u64,
 }
 
 enum Slot {
@@ -91,7 +94,7 @@ pub struct Assets {
 impl Assets {
     pub fn new(pack: &Pack, epoch: Epoch) -> Self {
         let mut census = Census::default();
-        let slots = pack
+        let slots: Vec<_> = pack
             .slots()
             .map(|(kind, present)| {
                 if present {
@@ -104,6 +107,7 @@ impl Assets {
                 }
             })
             .collect();
+        census.resident_bytes = std::mem::size_of_val(slots.as_slice()) as u64;
         Self {
             graph: pack.graph(),
             epoch,
@@ -128,6 +132,7 @@ impl Assets {
         }
         self.census.pending -= count;
         self.census.ready += count;
+        self.census.resident_bytes += completion.heap_bytes as u64;
         Ok(())
     }
 

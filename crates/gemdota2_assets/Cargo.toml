@@ -39,3 +39,7 @@ disallowed_methods = "deny"
 float_arithmetic = "deny"
 iter_over_hash_type = "deny"
 allow_attributes_without_reason = "deny"
+
+[[example]]
+name = "asset_cost"
+required-features = ["cook"]

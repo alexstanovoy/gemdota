@@ -108,20 +108,22 @@ macro_rules! assets {
         })+
 
         impl Page {
-            pub(crate) fn decode(kind: Kind, tier: Tier, refs: &[Id], bytes: &[u8]) -> Result<Self> {
+            pub(crate) fn decode(kind: Kind, tier: Tier, refs: &[Id], bytes: &[u8]) -> Result<(Self,usize)> {
                 // Fixed-width fields, at most 4x expansion for Vec/String headers.
-                let mut input = Reader::new(bytes, bytes.len() * 4 + 4096);
-                let page = match kind {
+                let budget=bytes.len()*4+4096;
+                let mut input = Reader::new(bytes, budget);
+                let (page,size) = match kind {
                     $(Kind::$name => {
                         let value = $name::read(&mut input)?;
                         if value.inspect(tier)? != refs {
                             return Err(Error::Invalid("resource dependency list"));
                         }
-                        Self::$name(Box::new(value))
+                        (Self::$name(Box::new(value)),size_of::<$name>())
                     }),+
                 };
+                let heap_bytes=budget-input.remaining_budget()+size;
                 input.end()?;
-                Ok(page)
+                Ok((page,heap_bytes))
             }
         }
     }

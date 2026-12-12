@@ -342,19 +342,18 @@ impl Pack {
         let mut pages = Vec::with_capacity(range.len());
         let mut input = Reader::new(bytes, 0);
         let mut scratch = Vec::new();
+        let mut heap_bytes = 0;
         for entry in &self.entries[range.clone()] {
             let location = entry.location.as_ref().ok_or(Error::Invalid("shard row"))?;
             let data = location.unpack(input.take(location.stored as usize)?, &mut scratch)?;
-            pages.push(Page::decode(
-                entry.id.kind,
-                self.identity.tier,
-                &entry.refs,
-                data,
-            )?);
+            let (page, used) = Page::decode(entry.id.kind, self.identity.tier, &entry.refs, data)?;
+            heap_bytes += used;
+            pages.push(page);
         }
         input.end()?;
         Ok(Completion {
             request,
+            heap_bytes,
             start: range.start,
             pages,
         })

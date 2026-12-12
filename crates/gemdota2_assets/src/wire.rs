@@ -35,6 +35,9 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    pub fn remaining_budget(&self) -> usize {
+        self.budget
+    }
     pub fn end(self) -> Result<()> {
         if !self.rest.is_empty() {
             return Err(Error::Invalid("trailing bytes"));
