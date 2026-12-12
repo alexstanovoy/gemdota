@@ -1,0 +1,288 @@
+//! Native VTEX import. Never unpack the compiler's normal-map or YCoCg
+//! swizzle on the way to a second block codec. The shader undoes it once.
+use crate::{
+    Error, Result, Texture, Tier,
+    texture::{Class, Format, Packing, Role},
+};
+use ctt_astcenc::{Context, Flags, Preset, Profile, Swizzle, bindings, config_init};
+use heatel::texture::{
+    EmbeddedImage, PixelFormat, Rgba8Options, TextureContent, TextureMeta, TextureMip, VTex,
+    embedded_image,
+};
+
+/// `skip` is the requested number of top mips to drop. UI and lookups
+/// always retain their authored resolution.
+pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) -> Result<Texture> {
+    if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded_image(source)? {
+        return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
+    }
+    let vtex = VTex::parse(source)?;
+    let meta = vtex.meta();
+    if meta.flags.is_volume() || meta.mip_count == 0 || meta.mip_count > 15 {
+        return Err(Error::Invalid("volume texture or mip count"));
+    }
+    let first = if class == Class::Interface || role == Role::Lookup {
+        0
+    } else {
+        skip.min(meta.mip_count - 1)
+    };
+    let extent = [meta.width, meta.height].map(|v| (v >> first).max(1));
+    let display = meta
+        .display_rect
+        .map_or(extent, |size| size.map(|v| (v >> first).max(1)));
+    let faces = meta.flags.face_count();
+    let layers = meta
+        .depth
+        .max(1)
+        .checked_mul(faces)
+        .filter(|n| *n <= 2048)
+        .ok_or(Error::Limit("layers"))?;
+    let packing = match vtex.content() {
+        TextureContent::Colour
+            if role == Role::Normal && vtex.pixel_format() == PixelFormat::Bc5 =>
+        {
+            Packing::NormalRg
+        }
+        TextureContent::Colour => Packing::Plain,
+        TextureContent::Normal => Packing::Dxt5Normal,
+        TextureContent::YCoCg => Packing::YCoCg,
+        TextureContent::HemiOct {
+            blue_to_alpha: true,
+        } => Packing::HemiOctBlueToAlpha,
+        TextureContent::HemiOct {
+            blue_to_alpha: false,
+        } => Packing::HemiOct,
+        _ => return Err(Error::Invalid("VTEX packing")),
+    };
+    let srgb = role == Role::Colour && packing == Packing::Plain && meta.encoding_hint().is_none();
+    let original = blocks(vtex.pixel_format());
+    if vtex.pixel_format() == PixelFormat::Bc6h && tier != Tier::Bc {
+        return Err(Error::Invalid("HDR texture requires HDR-capable tier"));
+    }
+    let format = target(tier, class, original);
+    let mut texture = Texture {
+        format,
+        packing,
+        srgb,
+        extent,
+        display,
+        layers: layers as u16,
+        cube: faces == 6,
+        levels: Vec::new(),
+    };
+    let mut encoder = Encoder::new(format, srgb)?;
+    let end = if role == Role::Lookup {
+        1
+    } else {
+        meta.mip_count
+    };
+    for level in first..end {
+        let mip = vtex.mip(level).ok_or(Error::Invalid("missing VTEX mip"))?;
+        let storage = texture.storage().map(|v| (v >> (level - first)).max(1));
+        let data = encoder.level(mip, original, storage, faces)?;
+        texture.levels.push(data);
+    }
+    texture.validate(tier)?;
+    Ok(texture)
+}
+
+fn blocks(pixel: PixelFormat) -> Option<Format> {
+    match pixel {
+        PixelFormat::Bc1 => Some(Format::Bc1),
+        PixelFormat::Bc3 => Some(Format::Bc3),
+        PixelFormat::Bc4 => Some(Format::Bc4),
+        PixelFormat::Bc5 => Some(Format::Bc5),
+        PixelFormat::Bc6h => Some(Format::Bc6h),
+        PixelFormat::Bc7 => Some(Format::Bc7),
+        PixelFormat::Etc2Rgba => Some(Format::Etc2Rgba),
+        _ => None,
+    }
+}
+
+fn target(tier: Tier, class: Class, original: Option<Format>) -> Format {
+    match tier {
+        Tier::Bc => original
+            .filter(|format| format.tier() == Tier::Bc)
+            .unwrap_or(Format::Bc3),
+        Tier::Astc if class == Class::World => Format::Astc6,
+        Tier::Astc => Format::Astc4,
+        Tier::Etc2 => Format::Etc2Rgba,
+    }
+}
+
+fn embedded_jpeg(
+    jpeg: &[u8],
+    meta: TextureMeta,
+    tier: Tier,
+    class: Class,
+    role: Role,
+) -> Result<Texture> {
+    use zune_jpeg::{
+        JpegDecoder,
+        zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
+    };
+    let options = DecoderOptions::default()
+        .set_max_width(8192)
+        .set_max_height(8192)
+        .jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(jpeg), options);
+    let rgba = decoder
+        .decode()
+        .map_err(|_| Error::Invalid("JPEG pixels"))?;
+    let info = decoder.info().ok_or(Error::Invalid("JPEG dimensions"))?;
+    let extent = [u32::from(info.width), u32::from(info.height)];
+    let format = target(tier, class, None);
+    let srgb = role == Role::Colour;
+    let image = Encoder::new(format, srgb)?.encode(rgba, extent, format.storage(extent))?;
+    let texture = Texture {
+        format,
+        packing: Packing::Plain,
+        srgb,
+        extent,
+        display: meta.display_rect.unwrap_or(extent),
+        layers: 1,
+        cube: false,
+        levels: vec![image],
+    };
+    texture.validate(tier)?;
+    Ok(texture)
+}
+
+struct Encoder {
+    format: Format,
+    astc: Option<Context>,
+}
+
+impl Encoder {
+    fn new(format: Format, srgb: bool) -> Result<Self> {
+        let mut astc = None;
+        if format.tier() == Tier::Astc {
+            let profile = if srgb { Profile::LdrSrgb } else { Profile::Ldr };
+            let block = format.block();
+            let config = config_init(profile, block, block, 1, Preset::Fast, Flags::empty())
+                .map_err(|_| Error::Invalid("ASTC configuration"))?;
+            astc = Some(Context::new(&config).map_err(|_| Error::Invalid("ASTC context"))?);
+        }
+        Ok(Self { format, astc })
+    }
+
+    fn level(
+        &mut self,
+        mip: TextureMip<'_>,
+        original: Option<Format>,
+        storage: [u32; 2],
+        faces: u32,
+    ) -> Result<Vec<u8>> {
+        let [w, h, depth] = mip.dimensions();
+        let block = self.format.block();
+        let size = u64::from(storage[0].div_ceil(block))
+            * u64::from(storage[1].div_ceil(block))
+            * self.format.block_bytes() as u64
+            * u64::from(depth)
+            * u64::from(faces);
+        if size > 64 << 20 {
+            return Err(Error::Limit("texture mip"));
+        }
+        if original == Some(self.format) && size == mip.data().len() as u64 {
+            return Ok(mip.data().to_vec());
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        for layer in 0..depth {
+            for face in 0..faces {
+                let pixels = match original {
+                    Some(format) => {
+                        let data = mip.image(layer, face).ok_or(Error::Invalid("VTEX face"))?;
+                        unpack(data, format, w as usize, h as usize)?
+                    }
+                    None => mip.decode_rgba8(layer, face, Rgba8Options::default())?,
+                };
+                bytes.extend(self.encode(pixels, [w, h], storage)?);
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn encode(&mut self, rgba: Vec<u8>, extent: [u32; 2], storage: [u32; 2]) -> Result<Vec<u8>> {
+        let [w, h] = self.format.storage(storage);
+        let mut pixels = pad(rgba, extent, [w, h])?;
+        if let Some(astc) = &mut self.astc {
+            let block = self.format.block();
+            let mut bytes = vec![0; (w / block * (h / block)) as usize * 16];
+            let mut slice = pixels.as_mut_ptr().cast();
+            let mut image = bindings::astcenc_image {
+                dim_x: w,
+                dim_y: h,
+                dim_z: 1,
+                data_type: bindings::astcenc_type_ASTCENC_TYPE_U8,
+                data: &mut slice,
+            };
+            astc.compress(&mut image, Swizzle::IDENTITY, &mut bytes)
+                .and_then(|()| astc.compress_reset())
+                .map_err(|_| Error::Invalid("ASTC encoding"))?;
+            return Ok(bytes);
+        }
+        if self.format == Format::Etc2Rgba {
+            for texel in pixels.chunks_exact_mut(4) {
+                texel.swap(0, 2);
+            }
+            return Ok(ctt_etcpak::etc2_rgba::compress_blocks(
+                &ctt_etcpak::Surface::new(&pixels, w, h),
+                false,
+            ));
+        }
+        if self.format == Format::Bc3 {
+            return Ok(ctt_etcpak::bc3::compress_blocks(&ctt_etcpak::Surface::new(
+                &pixels, w, h,
+            )));
+        }
+        Err(Error::Invalid("native block extent"))
+    }
+}
+
+fn unpack(data: &[u8], format: Format, w: usize, h: usize) -> Result<Vec<u8>> {
+    use texture2ddecoder as decode;
+    let mut pixels = vec![0; w * h];
+    let decoder = match format {
+        Format::Bc1 => decode::decode_bc1a,
+        Format::Bc3 => decode::decode_bc3,
+        Format::Bc4 => decode::decode_bc4,
+        Format::Bc5 => decode::decode_bc5,
+        Format::Bc7 => decode::decode_bc7,
+        Format::Etc2Rgba => decode::decode_etc2_rgba8,
+        _ => return Err(Error::Invalid("source block format")),
+    };
+    decoder(data, w, h, &mut pixels).map_err(Error::Invalid)?;
+    Ok(pixels
+        .into_iter()
+        .flat_map(|v| {
+            let [b, g, r, a] = v.to_le_bytes();
+            [r, g, b, a]
+        })
+        .collect())
+}
+
+fn pad(pixels: Vec<u8>, [w, h]: [u32; 2], [pw, ph]: [u32; 2]) -> Result<Vec<u8>> {
+    if w == 0
+        || h == 0
+        || w > pw
+        || h > ph
+        || pw > 16386
+        || ph > 16386
+        || pixels.len() != (w * h * 4) as usize
+    {
+        return Err(Error::Invalid("texture storage dimensions"));
+    }
+    if w == pw && h == ph {
+        return Ok(pixels);
+    }
+    let mut out = Vec::with_capacity((pw * ph * 4) as usize);
+    for y in 0..ph {
+        let start = (y.min(h - 1) * w * 4) as usize;
+        let end = start + (w * 4) as usize;
+        out.extend_from_slice(&pixels[start..end]);
+        for _ in w..pw {
+            out.extend_from_slice(&pixels[end - 4..end]);
+        }
+    }
+    Ok(out)
+}

@@ -4,12 +4,14 @@
 mod assets;
 mod pack;
 mod schema;
+pub mod texture;
 mod wire;
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 pub use pack::{Encoded, Identity, Pack, Request, Writer};
 pub use schema::{
     Asset, Compression, Kind, Link, SourceModel, SourcePanorama, SourceParticle, SourceSound, Tier,
 };
+pub use texture::Texture;
 
 #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
 pub mod cook;

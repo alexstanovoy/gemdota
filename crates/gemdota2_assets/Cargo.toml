@@ -9,7 +9,7 @@ publish = false
 
 [features]
 default = []
-cook = ["dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
+cook = ["dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
 
 [dependencies]
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
@@ -17,6 +17,8 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 thiserror = { version = "2", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+texture2ddecoder = { version = "0.1.2", default-features = false, optional = true }
+zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"], optional = true }
 heatel = { path = "../../../../gemdota2-core/heatel", default-features = false, features = ["encode"], optional = true }
 heatel_dota = { path = "../../../../gemdota2-core/heatel/crates/heatel_dota", default-features = false, optional = true }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }
