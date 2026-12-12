@@ -36,21 +36,24 @@ impl Fields for Value {
 /// Convert authored binary32 values once. Round to nearest, ties away from
 /// zero. No platform math, intermediate float rounding or saturating casts.
 pub(super) fn fixed(value: f32, fractional: u8) -> Result<i32> {
+    i32::try_from(wide(value, fractional)?).map_err(|_| Error::Invalid("fixed-point range"))
+}
+
+pub(super) fn wide(value: f32, fractional: u8) -> Result<i64> {
     let raw = value.to_bits();
     let shift = ((raw >> 23) & 255) as i32 - 150 + i32::from(fractional);
     let mantissa = i64::from((raw & 0x7f_ffff) | 0x80_0000);
     let magnitude = match shift {
         ..=-25 => 0,
         -24..=-1 => (mantissa + (1 << (-shift - 1))) >> -shift,
-        0..=8 => mantissa << shift,
+        0..=39 => mantissa << shift,
         _ => return Err(Error::Invalid("fixed-point range")),
     };
-    i32::try_from(if raw >> 31 == 0 {
+    Ok(if raw >> 31 == 0 {
         magnitude
     } else {
         -magnitude
     })
-    .map_err(|_| Error::Invalid("fixed-point range"))
 }
 
 pub(super) fn position([x, y, z]: [f32; 3]) -> Result<[i32; 3]> {

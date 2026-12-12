@@ -6,6 +6,8 @@ pub mod material;
 pub mod model;
 mod pack;
 mod schema;
+mod template;
+pub use template::{HeroId, Placement, Scale, TemplateId};
 pub mod texture;
 pub use material::Material;
 pub use model::Model;

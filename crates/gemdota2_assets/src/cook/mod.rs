@@ -12,3 +12,5 @@ mod mesh;
 mod models;
 mod vertex;
 pub use models::model;
+mod catalog;
+pub use catalog::{Catalog, UnitTemplate};

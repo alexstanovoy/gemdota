@@ -9,10 +9,11 @@ use heatel::{
 
 use crate::{Error, Result};
 
-/// One VPK mount. Resource reads are CRC-checked by heatel.
+/// An ordered VPK mount. Resource reads are CRC-checked by heatel.
 pub struct Install {
     source: DirSource,
     index: Vpk,
+    overlays: Vec<Vpk>,
 }
 
 impl Install {
@@ -26,24 +27,60 @@ impl Install {
         let source = DirSource::new(root.as_ref());
         let index = Vpk::open(&source, archive)?;
         index.verify_directory_md5()?;
-        Ok(Self { source, index })
+        Ok(Self {
+            source,
+            index,
+            overlays: Vec::new(),
+        })
     }
 
-    pub fn archive(&self) -> &str {
-        self.index.dir_path()
+    /// Last mounted package takes priority. A map can reference its own resources
+    /// as well as the base install, with the same precedence in every importer.
+    pub fn overlay(mut self, archive: &str) -> Result<Self> {
+        validate_path(archive)?;
+        if self.overlays.len() >= 64 {
+            return Err(Error::Limit("VPK mounts"));
+        }
+        let package = Vpk::open(&self.source, archive)?;
+        package.verify_directory_md5()?;
+        self.overlays.push(package);
+        Ok(self)
     }
+
+    pub(super) fn packages(&self) -> impl Iterator<Item = &Vpk> {
+        self.overlays
+            .iter()
+            .rev()
+            .chain(std::iter::once(&self.index))
+    }
+
+    pub fn entities(&self, world: &str) -> Result<Vec<heatel::world::EntityLump>> {
+        validate_path(world)?;
+        Ok(heatel::world::active_entity_lumps(
+            &self.source,
+            &self.packages().collect::<Vec<_>>(),
+            world,
+        )?)
+    }
+
+    /// Entries of the main archive only. Use contains/read for layered lookup.
 
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.index.entries()
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        validate_path(path).is_ok() && self.index.get(path).is_some()
+        validate_path(path).is_ok() && self.packages().any(|vpk| vpk.get(path).is_some())
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         validate_path(path)?;
-        Ok(self.index.read_file(&self.source, path)?)
+        for vpk in self.packages() {
+            if let Some(entry) = vpk.get(path) {
+                return Ok(vpk.read(&self.source, entry)?);
+            }
+        }
+        Err(heatel::Error::NotFound(path.to_owned()).into())
     }
 
     /// Borrows the original block table and payload only for the duration of the import.

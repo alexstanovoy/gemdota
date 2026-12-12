@@ -89,7 +89,11 @@ impl Plan {
 
     pub fn identity(&self, install: &Install, digest: [u8; 32]) -> Identity {
         let mut bytes = vec![self.skip];
-        install.archive().to_owned().write(&mut bytes);
+        let archives = install
+            .packages()
+            .map(|p| p.dir_path().to_owned())
+            .collect::<Vec<_>>();
+        archives.write(&mut bytes);
         for id in self.pending.keys() {
             id.write(&mut bytes);
         }
