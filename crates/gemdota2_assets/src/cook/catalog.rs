@@ -80,7 +80,7 @@ impl Catalog {
                 .map(str::to_owned);
             let scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
             catalog.templates.push(UnitTemplate {
-                id: template_id(name),
+                id: TemplateId::named(name),
                 name: name.to_owned(),
                 hero,
                 model,
@@ -131,7 +131,7 @@ impl Catalog {
                     body: entity.get("body").and_then(Value::as_u64),
                 };
                 additions.push(UnitTemplate {
-                    id: template_id(&name),
+                    id: TemplateId::named(&name),
                     name,
                     hero: None,
                     model: Some(model.to_owned()),
@@ -142,15 +142,6 @@ impl Catalog {
         }
         self.templates.extend(additions);
         Ok(())
-    }
-}
-
-fn template_id(name: &str) -> TemplateId {
-    TemplateId {
-        digest: *blake3::hash(name.as_bytes())
-            .as_bytes()
-            .first_chunk()
-            .expect("128 bits"),
     }
 }
 

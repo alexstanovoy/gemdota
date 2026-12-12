@@ -21,8 +21,9 @@
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
 | Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
 | Server to audio | `live_cast_commit` passed in 0.27 s. Explicit commit policy, installed AbilitySound, authorized follow, exact occurrence and sample. Trigger parity with Dota remains open. |
+| Server to assets to animation | `a_disclosed_template` with `cook` passed in 0.83 s including a cold one-body in-memory fixture. Confirms 73 installed sequences, matching rig lengths and wrong-template rejection. |
 
-Next up are integrated asset resolution, scene consumption and FX bindings. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are model-based picking, scene consumption and FX bindings. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|

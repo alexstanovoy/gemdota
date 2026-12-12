@@ -222,7 +222,7 @@ impl Encoder {
             return Ok(bytes);
         }
         if self.format == Format::Etc2Rgba {
-            for texel in pixels.chunks_exact_mut(4) {
+            for texel in pixels.as_chunks_mut::<4>().0 {
                 texel.swap(0, 2);
             }
             return Ok(ctt_etcpak::etc2_rgba::compress_blocks(

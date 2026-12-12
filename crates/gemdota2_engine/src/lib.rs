@@ -18,7 +18,7 @@ pub mod api {
     pub use super::app::{
         AppError, ClientApp, Input, LobbyView, Phase, SessionPort, Transmission, Update,
     };
-    pub use super::assets::{AssetError, AssetEvent};
+    pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,

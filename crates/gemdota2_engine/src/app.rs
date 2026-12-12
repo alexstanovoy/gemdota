@@ -159,6 +159,12 @@ impl<S: SessionPort> ClientApp<S> {
     pub fn assets(&self) -> Option<&gemdota2_assets::Assets> {
         self.resources.active()
     }
+    pub fn appearance(
+        &self,
+        body: &crate::api::UnitSample<'_>,
+    ) -> Result<crate::api::ResidentAppearance<'_>, AssetError> {
+        self.resources.resolve(body)
+    }
     pub fn stale_assets(&self) -> u64 {
         self.resources.stale
     }

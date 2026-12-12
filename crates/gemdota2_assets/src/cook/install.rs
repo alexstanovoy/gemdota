@@ -64,7 +64,6 @@ impl Install {
     }
 
     /// Entries of the main archive only. Use contains/read for layered lookup.
-
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.index.entries()
     }

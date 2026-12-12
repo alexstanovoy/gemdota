@@ -29,6 +29,22 @@ pub struct TemplateId {
 }
 wire!(TemplateId { digest });
 
+impl TemplateId {
+    pub(crate) fn named(name: &str) -> Self {
+        TemplateId {
+            digest: *blake3::hash(name.as_bytes())
+                .as_bytes()
+                .first_chunk()
+                .expect("128 bits"),
+        }
+    }
+
+    /// Verify the disclosed registry key at binding, before any model is displayed.
+    pub fn matches(self, name: &str) -> bool {
+        self == Self::named(name)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
     pub(crate) q16: i32,

@@ -1,5 +1,7 @@
 mod scenarios {
     mod animation;
+    #[cfg(feature = "cook")]
+    mod appearance;
     mod assets;
     mod audio;
     mod clock;
