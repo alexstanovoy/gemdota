@@ -56,3 +56,8 @@ heatel system alone can be converted with `.into()`, with lost parameters report
 The full Supernova egg tree compiles with its sheet data, and the inherited pose follows CP1.
 Five analytic cases verify continuous births across a cut, the area of a repeating fade,
 the 5,000-particle limit and explicit overflow count, end-cap-only emission and easing.
+
+Emission merges by birth time then file ordinal. Local variation keys use the exposed
+occurrence, child ordinal, emitter ordinal, emitter-local requested birth and stage index.
+Two more analytic checks passed for independent interleaved draws and 137 births over
+241 uneven intervals. Neither frame index nor storage slot participates in the key.

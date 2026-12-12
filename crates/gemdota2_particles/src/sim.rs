@@ -112,8 +112,30 @@ pub struct SystemInstance {
     children: Vec<SystemInstance>,
     pre: Vec<PreState>,
     emitters: Vec<EmitterState>,
+    pending: Vec<Pending>,
     counts: Counts,
     fed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    emitter: usize,
+    first: u64,
+    batch: Batch,
+    offset: u64,
+    next: f64,
+}
+
+impl Pending {
+    fn new(emitter: usize, first: u64, batch: Batch) -> Self {
+        Self {
+            emitter,
+            first,
+            batch,
+            offset: 0,
+            next: batch.birth(0),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -269,6 +291,9 @@ impl SystemInstance {
             held: false,
             pre: vec![PreState::default(); definition.pre_emission.len()],
             emitters: vec![EmitterState::default(); definition.emitters.len()],
+            pending: Vec::with_capacity(
+                definition.emitters.len() + usize::from(definition.initial_particles > 0),
+            ),
             definition,
             counts: Counts::default(),
             fed: true,
@@ -469,12 +494,12 @@ impl SystemInstance {
 
     fn emit(&mut self, times: [f64; 2], first: bool, parent: Option<&ParticlePool>) {
         let cap = self.phase == Phase::EndCap;
+        self.pending.clear();
+        let mut requested = 0_u64;
         if first && !cap && self.definition.initial_particles > 0 {
-            self.births(
-                Batch::burst(self.definition.initial_particles as u64, 0.),
-                times,
-                parent,
-            );
+            requested = self.definition.initial_particles as u64;
+            self.pending
+                .push(Pending::new(0, 0, Batch::burst(requested, 0.)));
         }
         for i in 0..self.emitters.len() {
             let stage = &self.definition.emitters[i];
@@ -495,29 +520,52 @@ impl SystemInstance {
                 seconds(self.elapsed) as f32,
                 self.end_age().unwrap_or(0.),
             );
-            let batch = self.emitters[i].sample(stage, times, &at, self.pool.len(), self.seed);
+            let live = self.pool.len() + requested.min(self.pool.capacity() as u64) as usize;
+            let emitter = &mut self.emitters[i];
+            let batch = emitter.sample(stage, times, &at, live, self.seed);
             self.counts.invocations += 1;
             if batch.count > 0 {
-                self.births(batch, times, parent);
+                self.pending
+                    .push(Pending::new(stage.ordinal + 1, emitter.requested, batch));
+                emitter.requested = emitter.requested.saturating_add(batch.count);
+                requested = requested.saturating_add(batch.count);
             }
         }
+        self.births(requested, times, parent);
     }
 
-    fn births(&mut self, batch: Batch, [start, end]: [f64; 2], parent: Option<&ParticlePool>) {
+    fn births(&mut self, requested: u64, [start, end]: [f64; 2], parent: Option<&ParticlePool>) {
         let first = self.pool.len();
-        let births = batch.count.min((self.pool.capacity() - first) as u64);
-        self.counts.dropped = self.counts.dropped.saturating_add(batch.count - births);
+        let births = requested.min((self.pool.capacity() - first) as u64);
+        self.counts.dropped = self.counts.dropped.saturating_add(requested - births);
         if births == 0 {
             return;
         }
         let positions = self.points.frame_end();
-        for offset in 0..births {
-            let birth = batch.birth(offset);
+        // Merge the sorted emitter sequences. Equal times keep declaration order.
+        for slot in 0..births {
+            let next = self
+                .pending
+                .iter_mut()
+                .min_by(|a, b| a.next.total_cmp(&b.next))
+                .expect("pending births");
+            let birth = next.next;
+            let offset = next.offset;
+            let draw_key =
+                particle_random(self.seed, next.first.saturating_add(offset), next.emitter).next();
+            next.offset += 1;
+            next.next = if next.offset == next.batch.count {
+                f64::INFINITY
+            } else {
+                next.batch.birth(next.offset)
+            };
+            let subframe = if end > start {
+                ((birth - start) / (end - start)).clamp(0., 1.) as f32
+            } else {
+                1.
+            };
             if end > start {
-                self.points.place_between_steps(
-                    &positions,
-                    ((birth - start) / (end - start)).clamp(0., 1.) as f32,
-                );
+                self.points.place_between_steps(&positions, subframe);
             }
             let id = self
                 .pool
@@ -531,13 +579,9 @@ impl SystemInstance {
             if let Some(parent) = parent.filter(|p| !p.is_empty()) {
                 particle.parent_index = Some(parent.id[(id % parent.len() as u64) as usize]);
             }
-            let subframe = if end > start {
-                ((birth - start) / (end - start)) as f32
-            } else {
-                1.
-            };
+            particle.draw_key = draw_key;
             particle.birth_place = Place {
-                slot: first as u32 + offset as u32,
+                slot: first as u32 + slot as u32,
                 count: first as u32 + births as u32,
                 last_is_one: self.definition.defaults.last_slot_is_one,
             };
@@ -558,7 +602,7 @@ impl SystemInstance {
                     &mut particle,
                     &self.points,
                     parent,
-                    &mut particle_random(self.seed ^ 0x494e4954, id, stage.ordinal),
+                    &mut particle_random(self.seed ^ 0x494e4954, draw_key, stage.ordinal),
                     birth as f32,
                     offset as usize,
                     self.seed,
@@ -838,7 +882,8 @@ impl SystemInstance {
             + size_of::<ControlPoints>()
             + self.children.capacity() * size_of::<Self>()
             + self.pre.capacity() * size_of::<PreState>()
-            + self.emitters.capacity() * size_of::<EmitterState>();
+            + self.emitters.capacity() * size_of::<EmitterState>()
+            + self.pending.capacity() * size_of::<Pending>();
         metrics.live += self.pool.len();
         metrics.counts.emitted += self.counts.emitted;
         metrics.counts.culled += self.counts.culled;

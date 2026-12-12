@@ -2122,7 +2122,7 @@ impl Force {
             Self::Random { min, max } => {
                 let mut rng = particle_random(
                     context.seed ^ u64::from(pool.age[index].to_bits()),
-                    pool.id[index],
+                    pool.draw_key[index],
                     ordinal,
                 );
                 sample_box(&mut rng, min, max)
@@ -2803,7 +2803,8 @@ impl Operator {
         match *self {
             Self::Ground(ref ground) => {
                 let at = particle.scalar_context(context);
-                let mut random = particle_random(context.seed, at.id, ordinal);
+                let mut random =
+                    particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let pool = &mut particle.pool;
                 match ground.project(&at, &mut random) {
                     Projection::Missing => pool.missing_input[index] = true,
@@ -2833,7 +2834,7 @@ impl Operator {
                 live_count,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(context.seed, at.id, ordinal);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let count = if live_count {
                     particle.pool.len() as u32
                 } else {
@@ -2938,7 +2939,7 @@ impl Operator {
             }
             Self::MaxVelocity { ref min, ref max } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(context.seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let (min, max) = (min.eval(&at, &mut rng), max.eval(&at, &mut rng));
                 let pool = &mut particle.pool;
                 let speed = length_squared(pool.vel[index]).sqrt() as f32;
@@ -3000,7 +3001,7 @@ impl Operator {
                 if pool.age[index] <= pool.step_time[index] {
                     return;
                 }
-                let mut rng = particle_random(context.seed, pool.id[index], ordinal);
+                let mut rng = particle_random(context.seed, pool.draw_key[index], ordinal);
                 let [start, end] = window
                     .map(|[low, high, exponent]| lerp([low, high], power(rng.unit(), exponent)));
                 let displacement = context.points.displacement(cp);
@@ -3042,7 +3043,7 @@ impl Operator {
                 ref scale,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(context.seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let [low, high] = input.each_ref().map(|value| value.eval(&at, &mut rng));
                 let [from, to] = output.each_ref().map(|value| value.eval(&at, &mut rng));
                 let offset =
@@ -3070,7 +3071,7 @@ impl Operator {
                 local,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(context.seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let point = &context.points[cp];
                 let step_time = particle.pool.step_time[index];
                 let angle = rate.eval(&at, &mut rng).to_radians() * step_time;
@@ -3169,7 +3170,7 @@ impl Operator {
                 constant,
                 ref interpolation,
             } => {
-                let mut rng = particle_random(context.seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let share = interpolation
                     .eval(&particle.scalar_context(context), &mut rng)
                     .clamp(0.0, 1.0);
@@ -3254,13 +3255,13 @@ impl Operator {
                 particle.pool.dead[index] |= particle.pool.radius[index] < threshold;
             }
             Self::FadeIn { duration } => {
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let length = duration.draw(&mut rng);
                 let clock = duration.clock(particle);
                 particle.fade(smoothstep(fraction(clock, [0.0, length])));
             }
             Self::FadeOut { duration, ease } => {
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let length = duration.draw(&mut rng);
                 let clock = duration.clock(particle);
                 let progress = fraction(
@@ -3290,7 +3291,7 @@ impl Operator {
                 bias,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(seed, at.id, ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let range = scale.each_ref().map(|v| v.eval(&at, &mut rng));
                 let progress = particle.progress(time);
                 let t = if ease {
@@ -3318,7 +3319,7 @@ impl Operator {
                 ref share,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let value = input.eval(&at, &mut rng);
                 let share = share.eval(&at, &mut rng);
                 let initial = if field == VectorField::Color {
@@ -3376,7 +3377,7 @@ impl Operator {
                 normalized,
                 proportional,
             } => {
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let age = particle.pool.age[index];
                 let life = particle.time(TimeRange::Lifetime([0., 1.]));
                 let time = if normalized { life } else { age };
@@ -3398,7 +3399,7 @@ impl Operator {
                 share,
             } => {
                 let at = particle.scalar_context(context);
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let value = input.eval(&at, &mut rng);
                 let step_time = particle.pool.step_time[index];
                 let next = method.apply(
@@ -3418,7 +3419,7 @@ impl Operator {
                 end,
                 proportional,
             } => {
-                let mut rng = particle_random(seed, particle.pool.id[index], ordinal);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
                 let (rate, start, end) = (rng.range(rate), rng.range(start), rng.range(end));
                 let age = particle.pool.age[index];
                 let time = match particle.pool.lifetime[index] {
@@ -3523,7 +3524,7 @@ fn oscillate_vector(
     if lifetime <= 0.0 {
         return;
     }
-    let mut rng = particle_random(context.seed, particle.pool.id[index], ordinal);
+    let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
     let (start, end) = (rng.range(oscillation.start), rng.range(oscillation.end));
     let in_window = if oscillation.window_in_lifetime {
         age / lifetime

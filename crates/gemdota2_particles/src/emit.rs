@@ -156,9 +156,10 @@ pub(crate) struct EmitterState {
     pending: Option<u64>,
     credit: f64,
     pub finished: bool,
+    pub requested: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(crate) struct Batch {
     pub count: u64,
     start: f64,
@@ -282,11 +283,17 @@ impl EmitterState {
         if end <= start || rate <= 0. || !rate.is_finite() {
             return Batch::default();
         }
-        let credit = self.credit;
-        let integral = credit + rate * (gate.area(end) - gate.area(start)).max(0.);
-        // Remove cancellation at exact integer crossings of microsecond boundaries.
-        let count = (integral + f64::EPSILON * rate * end * 4.) as u64;
-        self.credit = (integral - count as f64).min(1.);
+        // Integrate in millionths of a birth. Integer rates over whole game
+        // microseconds then have exact crossings, even with jittered samples.
+        let credit = self.credit / 1_000_000.;
+        let area = if gate.is_unbounded() {
+            ((end - start) * 1_000_000.).round()
+        } else {
+            (gate.area(end) - gate.area(start)).max(0.) * 1_000_000.
+        };
+        let integral = self.credit + rate * area;
+        let count = (integral / 1_000_000.) as u64;
+        self.credit = integral % 1_000_000.;
         Batch {
             count: count.min(limit),
             start,

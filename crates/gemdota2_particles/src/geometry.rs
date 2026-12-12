@@ -212,7 +212,11 @@ impl Constraint {
         let i = particle.index;
         let pos = particle.pool.pos[i];
         let at = particle.scalar_context(context);
-        let mut rng = particle_random(context.seed ^ 0x43535452, at.id, ordinal);
+        let mut rng = particle_random(
+            context.seed ^ 0x43535452,
+            particle.pool.draw_key[i],
+            ordinal,
+        );
         let target = match self {
             Self::Distance {
                 center,

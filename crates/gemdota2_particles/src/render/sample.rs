@@ -233,7 +233,7 @@ impl Batch<'_> {
             strength: self.strength,
         };
         let at = pool.scalar_context(i, &context);
-        let mut rng = particle_random(context.seed ^ 0x44524157, at.id, self.ordinal);
+        let mut rng = particle_random(context.seed ^ 0x44524157, pool.draw_key[i], self.ordinal);
         let mut position = pool.pos[i];
         let mut radius = pool.radius[i];
         let mut color = pool.color_rgb[i];

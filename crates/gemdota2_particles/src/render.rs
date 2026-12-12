@@ -136,7 +136,7 @@ pub struct Batch<'a> {
 
 impl Batch<'_> {
     pub fn variation(&self, particle: usize) -> Option<u64> {
-        let id = *self.particles.id().get(particle)?;
+        let id = *self.particles.draw_key().get(particle)?;
         Some(crate::math::particle_random(self.system.seed() ^ 0x44524157, id, self.ordinal).next())
     }
 }

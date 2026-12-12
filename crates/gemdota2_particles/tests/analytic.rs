@@ -188,3 +188,52 @@ fn radius_and_color_use_the_declared_easing_curve() {
         &[Vec3::splat(27. / 32.)]
     );
 }
+
+#[test]
+fn interleaved_emitters_reserve_in_birth_order_and_keep_independent_draws() {
+    let mut f = fixture();
+    f.0.emitters = vec![continuous(2.), burst(1., 0.25)];
+    f.0.initializers
+        .push(stage(source::Initializer::RandomColor {
+            min: [0.; 3],
+            max: [1.; 3],
+            field: source::Field::COLOR,
+        }));
+    let points = ControlPoints::default();
+    let mut coarse = f.start(&points);
+    coarse
+        .advance(GameTime::from_micros(1_000_000), &points)
+        .unwrap();
+    assert_eq!(coarse.root().particles().age(), &[0.75, 0.5, 0.]);
+    let mut fine = f.start(&points);
+    for us in [250_000, 500_000, 1_000_000] {
+        fine.advance(GameTime::from_micros(us), &points).unwrap();
+    }
+    assert_eq!(
+        coarse.root().particles().color_rgb(),
+        fine.root().particles().color_rgb()
+    );
+    // Changing only the second emitter cannot change the first emitter's colors.
+    f.0.emitters[1] = burst(2., 0.25);
+    let mut extra = f.start(&points);
+    extra
+        .advance(GameTime::from_micros(1_000_000), &points)
+        .unwrap();
+    assert_eq!(
+        &extra.root().particles().color_rgb()[2..],
+        &fine.root().particles().color_rgb()[1..]
+    );
+}
+
+#[test]
+fn integer_rate_keeps_exact_crossings_after_many_unequal_intervals() {
+    let mut f = fixture();
+    f.0.emitters.push(continuous(137.));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    for frame in 1..=241 {
+        let us = frame * 1_000_000 / 241;
+        sim.advance(GameTime::from_micros(us), &points).unwrap();
+        assert_eq!(sim.root().counts().emitted, (137 * us / 1_000_000) as u64);
+    }
+}
