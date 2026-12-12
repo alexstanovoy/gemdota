@@ -1,0 +1,305 @@
+use super::{Controls, remove};
+use crate::{
+    Document, Error, PanelId, PlayerText, Ratio, Stock, Target, Ui, UiText,
+    stock::{element, root},
+    style::decimal,
+};
+use heatel::panorama::{Attribute, Panel as Xml};
+
+/// A convar in thousandths of one unit. The accepted range and display
+/// precision come from each installed slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Amount(i32);
+impl Amount {
+    pub const fn from_millis(n: i32) -> Self {
+        Self(n)
+    }
+    pub const fn millis(self) -> i32 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Check,
+    Choice(Vec<(PanelId, String)>),
+    Slider { min: Amount, max: Amount },
+    Key,
+    DropDown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub panel: PanelId,
+    pub name: String,
+    pub kind: FieldKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingValue<'a> {
+    Check(bool),
+    Choice(&'a str),
+    Slider(Amount),
+    Key(Option<PlayerText>),
+    DropDown(UiText),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingAction {
+    Section(PanelId),
+    Change(PanelId),
+    Choose { field: PanelId, option: PanelId },
+    Close,
+    ClearSearch,
+}
+
+pub struct Settings {
+    pub ui: Ui,
+    fields: Vec<Field>,
+    navigation: Vec<(PanelId, PanelId)>,
+    controls: Controls<SettingAction>,
+}
+
+fn key(p: &Xml) -> Option<&str> {
+    p.attr("convar").or_else(|| p.attr("bind"))
+}
+
+fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool) -> bool {
+    if let Some(name) = key(node) {
+        return accept(name);
+    }
+    let mut any = false;
+    node.children.retain_mut(|child| {
+        let found = supported(child, accept);
+        any |= found;
+        found || (key(child).is_none() && child.attr("subsection").is_none())
+    });
+    any
+}
+
+fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Document, Error> {
+    let mut layout = stock.layout("PopupSettingsReborn")?;
+    let button = layout
+        .snippets
+        .iter()
+        .find(|s| s.name == "SettingsSectionNavigationButton")
+        .ok_or_else(|| Error::MissingSnippet("SettingsSectionNavigationButton".into()))?
+        .panel
+        .clone();
+    let tree = root(&mut layout)?;
+    tree.classes.retain(|name| name != "Hidden");
+    remove(tree, &["ReloadPageButton"]);
+    let body = element(tree, "SettingsBody")?;
+    body.children
+        .retain_mut(|section| section.attr("section").is_some() && supported(section, &accept));
+    let mut tabs = Vec::new();
+    for (n, section) in body.children.iter().enumerate() {
+        let mut tab = button.clone();
+        tab.id = Some(format!("Section{n}"));
+        if let Some(path) = section.attr("icon") {
+            element(&mut tab, "SectionIcon")?
+                .attributes
+                .push(Attribute {
+                    name: "src".into(),
+                    value: path.into(),
+                });
+        }
+        tabs.push(tab);
+    }
+    element(tree, "SettingsNavigationButtonsContainer")?.children = tabs;
+    let mut doc = Document::from(layout);
+    doc.register(stock.layout("DOTASettingsSlider")?)?;
+    doc.register(stock.layout("DOTASettingsEnum")?)?;
+    doc.register(stock.layout("DOTASettingsKeyBinder")?)?;
+    Ok(doc)
+}
+
+impl Settings {
+    /// The host supplies the set of supported convars and key actions.
+    pub fn mount(mut stock: Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Self, Error> {
+        let doc = prepare(&mut stock, accept)?;
+        let mut ui = stock.mount(doc)?;
+        let mut controls = Controls::new();
+        let mut navigation = Vec::new();
+        let body = ui.named("SettingsBody")?;
+        let sections = ui
+            .descendants(body)?
+            .iter()
+            .filter(|p| p.parent == Some(body))
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        for (n, panel) in sections.into_iter().enumerate() {
+            let label = ui.token(
+                ui.panel(panel)?
+                    .attr("section")
+                    .ok_or(Error::InvalidBinding("section without title"))?,
+            )?;
+            let tab = ui.named(&format!("Section{n}"))?;
+            let button = ui.resolve(tab, "SectionButton")?;
+            ui.string(tab, "section_name", UiText::Token(label))?;
+            controls.bind(&mut ui, button, SettingAction::Section(panel), 0)?;
+            navigation.push((panel, button));
+        }
+        let mut fields = Vec::new();
+        for p in ui.descendants(body)? {
+            let Some(key) = p.attr("convar").or_else(|| p.attr("bind")) else {
+                continue;
+            };
+            let kind = match p.kind.as_str() {
+                "DOTASettingsCheckbox" => FieldKind::Check,
+                "DOTASettingsKeyBinder" => FieldKind::Key,
+                "DOTASettingsEnumDropDown" => FieldKind::DropDown,
+                "DOTASettingsEnum" => FieldKind::Choice(
+                    ui.descendants(p.id)?
+                        .iter()
+                        .filter_map(|c| c.attr("value").map(|v| (c.id, v.to_owned())))
+                        .collect(),
+                ),
+                "DOTASettingsSlider" => {
+                    let number = |key| {
+                        p.attr(key)
+                            .and_then(|s| decimal(s, 1000, 1))
+                            .map(Amount)
+                            .ok_or(Error::InvalidBinding("missing slider bounds"))
+                    };
+                    FieldKind::Slider {
+                        min: number("min")?,
+                        max: number("max")?,
+                    }
+                }
+                _ => continue,
+            };
+            fields.push(Field {
+                panel: p.id,
+                kind,
+                name: key.to_owned(),
+            });
+        }
+        for field in &fields {
+            controls.bind(&mut ui, field.panel, SettingAction::Change(field.panel), 0)?;
+            if let FieldKind::Choice(values) = &field.kind {
+                for &(option, _) in values {
+                    controls.bind(
+                        &mut ui,
+                        option,
+                        SettingAction::Choose {
+                            field: field.panel,
+                            option,
+                        },
+                        0,
+                    )?;
+                }
+            }
+            let title = match field.kind {
+                FieldKind::Slider { .. } => "Title",
+                FieldKind::Choice(_) | FieldKind::Key => "title",
+                _ => continue,
+            };
+            if let Some(text) = ui
+                .panel(field.panel)?
+                .attr("text")
+                .filter(|s| s.starts_with('#'))
+                && let Ok(key) = ui.token(text)
+            {
+                ui.set_token(ui.resolve(field.panel, title)?, Some(key))?;
+            }
+        }
+        for (name, action) in [
+            ("CloseButton", SettingAction::Close),
+            (
+                "SettingsNavigationSearchClearButton",
+                SettingAction::ClearSearch,
+            ),
+        ] {
+            let id = ui.named(name)?;
+            controls.bind(&mut ui, id, action, 0)?;
+        }
+        let mut result = Self {
+            ui,
+            fields,
+            navigation,
+            controls,
+        };
+        if let Some(&(section, _)) = result.navigation.first() {
+            result.select(section)?;
+        }
+        result.ui.flush();
+        Ok(result)
+    }
+
+    pub fn fields(&self) -> &[Field] {
+        &self.fields
+    }
+    pub fn action(&self, target: Target) -> Option<SettingAction> {
+        self.controls.resolve(&self.ui, target)
+    }
+
+    pub fn select(&mut self, section: PanelId) -> Result<(), Error> {
+        if !self.navigation.iter().any(|(p, _)| *p == section) {
+            return Err(Error::InvalidBinding("unknown settings section"));
+        }
+        for &(id, button) in &self.navigation {
+            self.ui.set_selected(button, id == section)?;
+            self.ui.toggle(id, "ActiveSection", id == section)?;
+        }
+        let body = self.ui.named("SettingsBody")?;
+        let y = self.ui.panel(section)?.geometry.rect.origin[1]
+            - self.ui.panel(body)?.geometry.content_box.origin[1]
+            + self.ui.panel(body)?.geometry.scroll[1];
+        self.ui.set_scroll(body, [crate::LayoutUnit::ZERO, y])
+    }
+
+    pub fn set(&mut self, id: PanelId, value: SettingValue<'_>) -> Result<(), Error> {
+        let field = self
+            .fields
+            .iter()
+            .find(|f| f.panel == id)
+            .ok_or(Error::InvalidBinding("unknown settings control"))?;
+        let ui = &mut self.ui;
+        match (&field.kind, value) {
+            (FieldKind::Check, SettingValue::Check(v)) => ui.set_selected(id, v),
+            (FieldKind::Choice(values), SettingValue::Choice(choice))
+                if values.iter().any(|(_, v)| v == choice) =>
+            {
+                for (option, v) in values {
+                    ui.set_selected(*option, v == choice)?;
+                }
+                Ok(())
+            }
+            (FieldKind::Key, SettingValue::Key(k)) => {
+                ui.native_text(ui.resolve(id, "value")?, k.map(UiText::Player))
+            }
+            (FieldKind::DropDown, SettingValue::DropDown(key)) => ui.native_text(id, Some(key)),
+            (FieldKind::Slider { min, max }, SettingValue::Slider(v))
+                if *min <= v && v <= *max && max > min =>
+            {
+                let fraction = Ratio::fraction(v.0.abs_diff(min.0), max.0.abs_diff(min.0));
+                ui.set_progress(ui.resolve(id, "Slider")?, fraction)?;
+                let row = ui.panel(id)?;
+                let value = if row.attr("percentage") == Some("true") {
+                    let denom = row
+                        .attr("value100percent")
+                        .and_then(|s| decimal(s, 1000, 1))
+                        .filter(|&v| v > 0)
+                        .unwrap_or(1000);
+                    UiText::Percentage(crate::geometry::div_round(
+                        i64::from(v.0) * 100,
+                        i64::from(denom),
+                    ))
+                } else {
+                    UiText::Fixed {
+                        millis: v.0,
+                        precision: row
+                            .attr("displayprecision")
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0),
+                    }
+                };
+                ui.native_text(ui.resolve(id, "Value")?, Some(value))
+            }
+            _ => Err(Error::InvalidBinding(
+                "value outside the installed setting's domain",
+            )),
+        }
+    }
+}

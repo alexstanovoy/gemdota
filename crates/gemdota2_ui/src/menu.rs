@@ -1,9 +1,13 @@
 //! Stock screen composition and Rust commands. State changes are supplied by
 //! the engine. Activations carry the revision of the displayed controls.
 mod dashboard;
+mod pick;
+mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};
 pub use dashboard::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat};
 use heatel::panorama::Panel as Xml;
+pub use pick::{Attribute, Availability, Hero, HeroPick, PickAction, PickView};
+pub use settings::{Amount, Field, FieldKind, SettingAction, SettingValue, Settings};
 
 struct Controls<A>(Vec<(PanelId, A)>);
 

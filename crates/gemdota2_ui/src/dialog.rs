@@ -69,6 +69,11 @@ pub enum UiText {
     Player(PlayerText),
     Number(i32),
     Unsigned(u32),
+    Percentage(i32),
+    Fixed {
+        millis: i32,
+        precision: u8,
+    },
     Count {
         current: u16,
         total: u16,
@@ -177,7 +182,9 @@ impl Ui {
         }
         self.locale = locale;
         for i in 0..self.rows.len() {
-            if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
+            if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
+                || self.nodes[i].binding.token.is_some()
+            {
                 self.prepare_label(i);
                 self.invalidate_label(i);
             }
@@ -190,7 +197,9 @@ impl Ui {
     /// Native text controls with no XML text pattern (e.g. search input).
     pub(crate) fn native_text(&mut self, id: PanelId, value: Option<UiText>) -> Result<(), Error> {
         let i = self.check(id)?;
-        if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
+        if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
+            || self.nodes[i].binding.token.is_some()
+        {
             return Err(Error::MissingVariable(
                 self.rows[i].name.clone().unwrap_or_default(),
             ));
@@ -319,70 +328,24 @@ impl Ui {
 
     fn format_label(&self, i: usize) -> Option<String> {
         let parts = &self.nodes[i].binding.parts;
-        if parts.is_empty() {
-            return match self.nodes[i].binding.native.as_ref()? {
-                UiText::Player(p) => Some(p.0.to_string()),
-                UiText::Number(n) => Some(n.to_string()),
-                UiText::Unsigned(n) => Some(n.to_string()),
-                UiText::Token(t) => self.locale.get(t).map(str::to_owned),
-                _ => None,
-            };
-        }
         let mut result = String::new();
+        if parts.is_empty() {
+            self.nodes[i]
+                .binding
+                .native
+                .as_ref()?
+                .write_to(&self.locale, &mut result)?;
+        }
         for part in parts {
-            let s = match part {
-                Part::Literal(s) => s.as_str(),
-                Part::Variable(field) => match self.value(i, field)? {
-                    UiText::Token(token) => self.locale.get(token)?,
-                    UiText::Player(user) => user.0.as_ref(),
-                    UiText::Signed(n) => {
-                        if *n != 0 {
-                            write!(result, "{n:+}").ok()?;
-                        }
-                        ""
-                    }
-                    UiText::RegenTenths(n) => {
-                        let value = n.unsigned_abs();
-                        write!(
-                            result,
-                            "{}{}.{}",
-                            if *n < 0 { '-' } else { '+' },
-                            value / 10,
-                            value % 10
-                        )
-                        .ok()?;
-                        ""
-                    }
-                    UiText::Clock(n) => {
-                        let value = n.unsigned_abs();
-                        write!(
-                            result,
-                            "{}{}:{:02}",
-                            if *n < 0 { "-" } else { "" },
-                            value / 60,
-                            value % 60
-                        )
-                        .ok()?;
-                        ""
-                    }
-                    UiText::Count { current, total } => {
-                        write!(result, "{current}/{total}").ok()?;
-                        ""
-                    }
-                    UiText::Unsigned(n) => {
-                        write!(result, "{n}").ok()?;
-                        ""
-                    }
-                    UiText::Number(n) => {
-                        write!(result, "{n}").ok()?;
-                        ""
-                    }
-                },
-            };
-            if result.len() + s.len() > MAX_TEXT_BYTES {
+            match part {
+                Part::Literal(s) => result.push_str(s),
+                Part::Variable(field) => {
+                    self.value(i, field)?.write_to(&self.locale, &mut result)?
+                }
+            }
+            if result.len() > MAX_TEXT_BYTES {
                 return None;
             }
-            result.push_str(s);
         }
         Some(match self.rows[i].style.text.case {
             Case::Upper => result.to_uppercase(),
@@ -448,5 +411,56 @@ impl Locale {
             }
         }
         Ok(())
+    }
+}
+
+impl UiText {
+    fn write_to(&self, locale: &Locale, out: &mut String) -> Option<()> {
+        match self {
+            Self::Token(key) => out.push_str(locale.get(key)?),
+            Self::Player(user) => out.push_str(user.as_str()),
+            Self::Signed(0) => (),
+            Self::Signed(n) => write!(out, "{n:+}").ok()?,
+            Self::Number(n) => write!(out, "{n}").ok()?,
+            Self::Unsigned(n) => write!(out, "{n}").ok()?,
+            Self::Percentage(n) => write!(out, "{n}%").ok()?,
+            Self::Count { current, total } => write!(out, "{current}/{total}").ok()?,
+            Self::Fixed { millis, precision } => {
+                let digits = usize::from((*precision).min(3));
+                let scale = 10_i64.pow(digits as u32);
+                let value = crate::geometry::div_round(i64::from(*millis) * scale, 1000);
+                let n = i64::from(value).abs();
+                if value < 0 {
+                    out.push('-');
+                }
+                write!(out, "{}", n / scale).ok()?;
+                if digits > 0 {
+                    write!(out, ".{:0digits$}", n % scale).ok()?;
+                }
+            }
+            Self::RegenTenths(n) => {
+                let v = n.unsigned_abs();
+                write!(
+                    out,
+                    "{}{}.{}",
+                    if *n < 0 { '-' } else { '+' },
+                    v / 10,
+                    v % 10
+                )
+                .ok()?;
+            }
+            Self::Clock(n) => {
+                let v = n.unsigned_abs();
+                write!(
+                    out,
+                    "{}{}:{:02}",
+                    if *n < 0 { "-" } else { "" },
+                    v / 60,
+                    v % 60
+                )
+                .ok()?;
+            }
+        }
+        (out.len() <= MAX_TEXT_BYTES).then_some(())
     }
 }

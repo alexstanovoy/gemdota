@@ -469,3 +469,173 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
         Some("Lobby Host: Alex")
     );
 }
+
+#[test]
+fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
+    use gemdota2_ui::{
+        Pointer, PointerEvent,
+        menu::{Attribute, Availability, Hero, HeroPick, PickAction, PickView},
+    };
+    let roster = [
+        ("axe", Attribute::Strength),
+        ("pudge", Attribute::Strength),
+        ("faceless_void", Attribute::Agility),
+        ("phoenix", Attribute::Universal),
+        ("legion_commander", Attribute::Strength),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (key, attribute))| Hero {
+        id: gemdota2_ui::hud::HeroId::new(1 + i as u32).unwrap(),
+        attribute,
+        name: install()
+            .locale
+            .token(&format!("npc_dota_hero_{key}:n"))
+            .unwrap(),
+        portrait: None,
+    })
+    .collect::<Vec<_>>();
+    let mut screen = HeroPick::mount(mount(7), &roster).unwrap();
+    let mut facts = [Availability::Available; 5];
+    facts[1] = Availability::Banned;
+    let at = UiTime::from_micros;
+    screen
+        .bind(
+            at(0),
+            PickView {
+                availability: &facts,
+                inspected: Some(roster[0].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 17,
+                revision: 4,
+            },
+        )
+        .unwrap();
+    screen.ui.present(at(1_000_000)).unwrap();
+    let ui = &screen.ui;
+    assert!(ui.resolve(ui.root(), "Footer").is_err());
+    let card = ui.panel(screen.card(roster[1].id).unwrap()).unwrap();
+    assert!(card.classes.iter().any(|s| s == "Banned"));
+    assert!(!card.geometry.hittable);
+    let first = ui.panel(screen.card(roster[0].id).unwrap()).unwrap();
+    assert_eq!(first.geometry.rect.size, [51, 83].map(U::px));
+    let label = ui
+        .panel(ui.resolve(ui.root(), "HeroInspectHeroName").unwrap())
+        .unwrap();
+    assert_eq!(label.text.as_ref().unwrap().to_lowercase(), "axe");
+    assert!(label.geometry.visible);
+    let lock = ui.resolve(ui.root(), "LockInButton").unwrap();
+    let geometry = ui.panel(lock).unwrap().geometry;
+    assert!(geometry.visible);
+    let pos = geometry.bounds().origin.map(|x| x + U::px(12));
+    screen
+        .ui
+        .pointer(at(1_000_001), Pointer::Mouse, PointerEvent::Down(pos))
+        .unwrap();
+    let hit = screen
+        .ui
+        .pointer(at(1_000_002), Pointer::Mouse, PointerEvent::Up(pos))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(hit), Some(PickAction::LockIn(roster[0].id)));
+    screen
+        .bind(
+            at(1_000_003),
+            PickView {
+                availability: &facts,
+                inspected: Some(roster[1].id),
+                can_lock: false,
+                locked: false,
+                remaining_seconds: 16,
+                revision: 5,
+            },
+        )
+        .unwrap();
+    assert_eq!(screen.action(hit), None);
+    assert!(!screen.ui.panel(lock).unwrap().geometry.hittable);
+}
+
+#[test]
+fn settings_discover_installed_types_limits_choices_and_keys() {
+    use gemdota2_ui::{
+        PlayerText,
+        menu::{Amount, FieldKind, SettingValue, Settings},
+    };
+    let mut screen = Settings::mount(mount(8), |key| {
+        matches!(
+            key,
+            "dota_minimap_position_option"
+                | "volume"
+                | "dota_camera_speed"
+                | "dota_camera_edgemove"
+                | "HeroAttack"
+        )
+    })
+    .unwrap();
+    let field = |name: &str| {
+        screen
+            .fields()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .clone()
+    };
+    let map = field("dota_minimap_position_option");
+    let volume = field("volume");
+    let camera = field("dota_camera_speed");
+    let pan = field("dota_camera_edgemove");
+    let attack = field("HeroAttack");
+    let FieldKind::Choice(options) = map.kind else {
+        panic!("expected radio group")
+    };
+    assert_eq!(
+        options.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+        ["0", "1"]
+    );
+    assert!(screen.set(map.panel, SettingValue::Choice("2")).is_err());
+    screen.set(map.panel, SettingValue::Choice("1")).unwrap();
+    screen
+        .set(volume.panel, SettingValue::Slider(Amount::from_millis(750)))
+        .unwrap();
+    assert!(
+        screen
+            .set(
+                camera.panel,
+                SettingValue::Slider(Amount::from_millis(8_000_001))
+            )
+            .is_err()
+    );
+    screen
+        .set(
+            camera.panel,
+            SettingValue::Slider(Amount::from_millis(8_000_000)),
+        )
+        .unwrap();
+    screen.set(pan.panel, SettingValue::Check(true)).unwrap();
+    screen
+        .set(
+            attack.panel,
+            SettingValue::Key(Some(PlayerText::new("A").unwrap())),
+        )
+        .unwrap();
+    screen.ui.flush();
+    let ui = &screen.ui;
+    let child = |p, name| ui.panel(ui.resolve(p, name).unwrap()).unwrap();
+    assert!(ui.panel(options[1].0).unwrap().state.selected);
+    assert!(!ui.panel(options[0].0).unwrap().state.selected);
+    assert_eq!(child(volume.panel, "Slider").value, Ratio::fraction(3, 4));
+    assert_eq!(child(volume.panel, "Value").text.as_deref(), Some("75%"));
+    assert_eq!(child(camera.panel, "Value").text.as_deref(), Some("8000"));
+    assert_eq!(child(attack.panel, "value").text.as_deref(), Some("A"));
+    assert!(ui.panel(pan.panel).unwrap().state.selected);
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "SettingsContainer").unwrap())
+            .unwrap()
+            .geometry
+            .rect
+            .size[0],
+        U::px(1320)
+    );
+}
