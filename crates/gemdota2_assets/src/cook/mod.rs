@@ -14,3 +14,5 @@ mod vertex;
 pub use models::model;
 mod catalog;
 pub use catalog::{Catalog, UnitTemplate};
+mod cosmetics;
+pub use cosmetics::Cosmetics;

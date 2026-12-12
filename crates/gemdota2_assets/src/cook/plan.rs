@@ -1,5 +1,6 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
+use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
 use std::collections::BTreeMap;
 
 use super::{
@@ -19,6 +20,7 @@ pub struct Plan {
     tier: Tier,
     skip: u8,
     pending: BTreeMap<Id, Job>,
+    ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
 }
 
 struct Job {
@@ -29,6 +31,9 @@ struct Job {
 enum Task {
     Model(Link<Model>, Class),
     Original(Link<SourceModel>),
+    Particle(Link<SourceParticle>),
+    Sound(Link<SourceSound>),
+    Panorama(Link<SourcePanorama>),
     Texture(Link<Texture>, Class, Role),
     Material(Link<Material>, Class),
 }
@@ -46,7 +51,37 @@ impl Plan {
             tier,
             skip: skip_top_mips,
             pending: BTreeMap::new(),
+            ready: BTreeMap::new(),
         }
+    }
+
+    /// Bind an already resolved appearance to this plan. Its identity includes
+    /// the selected gear, form, placement and every active modifier.
+    pub fn appearance(&mut self, manifest: Appearance) -> Result<Link<Appearance>> {
+        manifest.validate(self.tier)?;
+        let mut bytes = Vec::new();
+        manifest.write(&mut bytes);
+        let key = Link::from_digest(
+            *blake3::hash(&bytes)
+                .as_bytes()
+                .first_chunk()
+                .expect("128 bits"),
+        );
+        if self.ready.len() >= 1 << 18 {
+            return Err(Error::Limit("appearances"));
+        }
+        self.ready.entry(key.id()).or_insert((key, manifest));
+        Ok(key)
+    }
+
+    pub fn source_particle(&mut self, path: &str) -> Result<Link<SourceParticle>> {
+        self.schedule(path, &[], Task::Particle)
+    }
+    pub fn source_sound(&mut self, path: &str) -> Result<Link<SourceSound>> {
+        self.schedule(path, &[], Task::Sound)
+    }
+    pub fn source_panorama(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
+        self.schedule(path, &[], Task::Panorama)
     }
 
     pub fn model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
@@ -94,7 +129,7 @@ impl Plan {
             .map(|p| p.dir_path().to_owned())
             .collect::<Vec<_>>();
         archives.write(&mut bytes);
-        for id in self.pending.keys() {
+        for id in self.pending.keys().chain(self.ready.keys()) {
             id.write(&mut bytes);
         }
         Identity::new(digest, *blake3::hash(&bytes).as_bytes(), self.tier)
@@ -104,11 +139,17 @@ impl Plan {
         let identity = self.identity(install, digest);
         let mut writer = Writer::new(identity, 8 << 20)?;
         let mut missing = Vec::new();
+        for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
+            writer.insert(key, &appearance)?;
+        }
         while let Some((_, job)) = self.pending.pop_last() {
             if !install.contains(&job.path) {
                 match job.task {
                     Task::Model(key, ..) => writer.missing(key)?,
                     Task::Original(key) => writer.missing(key)?,
+                    Task::Particle(key) => writer.missing(key)?,
+                    Task::Sound(key) => writer.missing(key)?,
+                    Task::Panorama(key) => writer.missing(key)?,
                     Task::Texture(key, ..) => writer.missing(key)?,
                     Task::Material(key, ..) => writer.missing(key)?,
                 }
@@ -130,6 +171,24 @@ impl Plan {
 
     fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
         match job.task {
+            Task::Sound(key) => writer.insert(
+                key,
+                &SourceSound {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Particle(key) => writer.insert(
+                key,
+                &SourceParticle {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Panorama(key) => writer.insert(
+                key,
+                &SourcePanorama {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
             Task::Original(key) => writer.insert(
                 key,
                 &SourceModel {

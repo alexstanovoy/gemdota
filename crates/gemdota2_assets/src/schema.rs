@@ -1,3 +1,4 @@
+use crate::Appearance;
 use crate::Model;
 use crate::{Material, Texture};
 use std::marker::PhantomData;
@@ -151,4 +152,5 @@ assets! {
     Texture = 5,
     Material = 6,
     Model = 7,
+    Appearance = 8,
 }

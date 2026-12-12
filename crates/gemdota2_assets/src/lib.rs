@@ -1,7 +1,9 @@
 //! Immutable, typed assets for the native and browser clients.
 //! Only the native `cook` feature reads the player's mounted installation.
 #![forbid(unsafe_code)]
+pub mod appearance;
 mod assets;
+pub use appearance::{Appearance, Selection};
 pub mod material;
 pub mod model;
 mod pack;
