@@ -14,3 +14,14 @@ Example — two visible casts enter recovery with identical `ActionPhaseView`. B
 | Time | Match rate and transport tick | Signed game-time and pause anchors for every delivered event, including skipped observations. |
 
 Client-owned data includes activities, ordered modifier tags, equipment, gesture slots, pose parameters, random draws, cloth and sockets. Keep these out of the wire. Model omissions need installed bindings or capture evidence. They do not justify adding simulator presentation fields.
+
+## Installed route coverage on 7.42a build 6997
+
+Every enabled body selected a regular attack at both (distance 0, speed 100) and (450, 400). The second speed exercises fast variants. Of 127 bodies, 43 declare attack-speed thresholds and seven declare range thresholds. The three without a plain attack all carry an explicit range tier from zero.
+
+| 1,310 merged hero definitions | Plain activity | Requires tags | Absent on base model | Explicitly disabled | Unspecified |
+|---|---:|---:|---:|---:|---:|
+| Cast | 622 | 8 | 130 | 76 | 474 |
+| Channel | 6 | 1 | 5 | 0 | 1,298 |
+
+These are routing outcomes, not 1,310 playable casts. The catalog includes passive and unused definitions. The roster test checks required modifiers separately and never assumes them in play. Missing activity references, including Meat Hook's cast, remain explicit. An authored override or channel is not evidence that the game chose it. Resolve the corresponding client hook before using it.

@@ -1,5 +1,5 @@
 //! Activity references in the installed scripts. The caller supplies *disclosed* identities.
-use crate::Span;
+use crate::{Rate, Span};
 use heatel::keyvalues::Kv;
 
 /// Authored placement. Omission is represented by None, including on channelled spells.
@@ -15,7 +15,9 @@ pub struct AbilityAnimation<'a> {
     pub cast: Option<&'a str>,
     pub channel: Option<&'a str>,
     pub gesture: Option<GestureSlot>,
-    points: Vec<Span>,
+    pub playback: Rate,
+    pub ignores_model_scale: bool,
+    pub(crate) points: Vec<Span>,
 }
 
 impl<'a> AbilityAnimation<'a> {
@@ -55,7 +57,14 @@ impl<'a> AbilityAnimation<'a> {
             .split_ascii_whitespace()
             .map(seconds)
             .collect::<Result<_, _>>()?;
+        let playback = match field("AnimationPlaybackRate") {
+            None => Rate::NORMAL,
+            Some(s) => Rate::ratio(u64::from(millionths(s)?), 1_000_000)
+                .ok_or("invalid animation playback rate")?,
+        };
         Ok(Some(Self {
+            playback,
+            ignores_model_scale: field("AnimationIgnoresModelScale") == Some("1"),
             cast: field("AbilityCastAnimation"),
             channel: field("AbilityChannelAnimation"),
             gesture,
@@ -65,10 +74,7 @@ impl<'a> AbilityAnimation<'a> {
 
     /// One-based ability level. A single point applies at every trained level.
     pub fn cast_point(&self, level: u32) -> Option<Span> {
-        let index = level.checked_sub(1)? as usize;
-        self.points
-            .get(if self.points.len() == 1 { 0 } else { index })
-            .copied()
+        point_at(&self.points, level)
     }
 }
 
@@ -82,7 +88,18 @@ pub fn attack_point(unit: &Kv, defaults: Option<&Kv>) -> Result<Option<Span>, St
         .transpose()
 }
 
+pub(crate) fn point_at(points: &[Span], level: u32) -> Option<Span> {
+    let index = level.checked_sub(1)? as usize;
+    points
+        .get(if points.len() == 1 { 0 } else { index })
+        .copied()
+}
+
 fn seconds(value: &str) -> Result<Span, String> {
+    millionths(value).map(Span)
+}
+
+fn millionths(value: &str) -> Result<u32, String> {
     let invalid = || format!("invalid animation point {value:?}");
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if value.is_empty() || value == "." || !fraction.bytes().all(|b| b.is_ascii_digit()) {
@@ -102,6 +119,5 @@ fn seconds(value: &str) -> Result<Span, String> {
     whole
         .checked_mul(1_000_000)
         .and_then(|n| n.checked_add(micros + round))
-        .map(Span)
         .ok_or_else(invalid)
 }

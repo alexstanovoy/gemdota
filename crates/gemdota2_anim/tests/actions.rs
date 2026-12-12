@@ -169,3 +169,234 @@ fn attack_gain_and_progress_drive_the_same_occurrence_through_recovery() {
     assert_eq!(held.phase, Phase::Recovery);
     assert_eq!(held.handle, active.handle);
 }
+
+fn global() -> &'static Kv {
+    static ABILITIES: std::sync::OnceLock<Kv> = std::sync::OnceLock::new();
+    ABILITIES
+        .get_or_init(|| install().script("scripts/npc/npc_abilities.txt"))
+        .get("DOTAAbilities")
+        .unwrap()
+}
+
+fn cast_fact(id: u32) -> CastFact<'static> {
+    CastFact {
+        ability: Some(AbilityKey(id)),
+        stage: CastStage::Windup(1),
+        modifiers: &[],
+        key: occurrence(),
+        time: ActionTime::Elapsed(Timing {
+            at: GameTime(0),
+            age: Age::ZERO,
+            rate: Rate::NORMAL,
+        }),
+    }
+}
+
+#[test]
+fn distinct_cast_and_channel_routes_keep_omissions_and_reject_hidden_inflictors() {
+    let file = install().hero("pudge");
+    let unit = hero(&file, "pudge");
+    let graph = graph(unit);
+    let mut actor = Animator::new(&graph);
+    let mut book = CastBindings::new(&graph, GestureSlots::new(1, 2, 3).unwrap());
+    book.bind(AbilityKey(8), global(), unit, "pudge_meat_hook")
+        .unwrap();
+    book.bind(AbilityKey(9), global(), unit, "pudge_dismember")
+        .unwrap();
+    assert_eq!(
+        book.start(&mut actor, cast_fact(8)),
+        Err(ActionError::MissingActivity)
+    );
+    assert_eq!(
+        book.start(
+            &mut actor,
+            CastFact {
+                stage: CastStage::Channel,
+                ..cast_fact(8)
+            }
+        ),
+        Err(ActionError::NoMapping)
+    );
+    assert_eq!(
+        book.start(
+            &mut actor,
+            CastFact {
+                ability: None,
+                ..cast_fact(9)
+            }
+        ),
+        Err(ActionError::InflictorWithheld)
+    );
+    assert!(actor.current(Slot::Base).is_none());
+    let cast = book.start(&mut actor, cast_fact(9)).unwrap();
+    assert_eq!(
+        actor.current(cast.handle.slot()).unwrap().sequence.index(),
+        15
+    );
+    let channel = book
+        .start(
+            &mut actor,
+            CastFact {
+                stage: CastStage::Channel,
+                ..cast_fact(9)
+            },
+        )
+        .unwrap();
+    let held = actor.current(channel.handle.slot()).unwrap();
+    assert_eq!(held.phase, Phase::Channel);
+    assert_eq!(
+        graph.sequence(held.sequence).unwrap().name,
+        "pudge_dismember_mid_anim"
+    );
+    assert_eq!(
+        actor.stop(cast.handle, GameTime(0), Stop::Snap),
+        Err(AnimError::StaleHandle)
+    );
+}
+
+#[test]
+fn scaled_cast_keeps_authored_rate_and_the_selected_gesture_during_recovery() {
+    for (hero_name, key, speed, slot) in [
+        ("brewmaster", "brewmaster_thunder_clap", 125000, Slot::Base),
+        (
+            "nevermore",
+            "nevermore_shadowraze1",
+            100000,
+            Slot::overlay(4).unwrap(),
+        ),
+    ] {
+        let file = install().hero(hero_name);
+        let unit = hero(&file, hero_name);
+        let graph = graph(unit);
+        let routes = GestureSlots::new(4, 6, 7).unwrap();
+        let mut book = CastBindings::new(&graph, routes);
+        book.bind(AbilityKey(77), global(), unit, key).unwrap();
+        let mut actor = Animator::new(&graph);
+        let active = book.start(&mut actor, cast_fact(77)).unwrap();
+        assert_eq!(active.handle.slot(), slot);
+        let timing = actor.current(slot).unwrap().timing;
+        assert_eq!(timing.age_at(GameTime(100000)).unwrap().micros(), speed);
+        let time = ActionTime::Elapsed(Timing {
+            at: GameTime(100001),
+            age: Age::from_micros(100000).unwrap(),
+            rate: Rate::HOLD,
+        });
+        active.reanchor(&mut actor, time, true).unwrap();
+        assert_eq!(
+            actor
+                .current(slot)
+                .unwrap()
+                .timing
+                .age_at(GameTime(200000))
+                .unwrap()
+                .micros(),
+            speed
+        );
+    }
+}
+
+#[test]
+fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_route() {
+    let mut attacks = 0;
+    let mut cast = [0; 5];
+    let mut channel = [0; 5];
+    let routes = GestureSlots::new(0, 1, 2).unwrap();
+    for entry in install()
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+    {
+        let path = entry.path();
+        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
+        let file = install().script(&path);
+        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
+            continue;
+        };
+        if unit.get("Enabled").and_then(Kv::as_str) != Some("1") {
+            continue;
+        }
+        let graph = graph(unit);
+        let activity = graph.activity("ACT_DOTA_ATTACK").unwrap();
+        let binding = AttackBinding::read(&graph, unit, None, activity).unwrap();
+        let mut actor = Animator::new(&graph);
+        for (distance, speed) in [(0, 100), (450, 400)] {
+            let handle = binding
+                .start(
+                    &mut actor,
+                    attack(Some(distance << 16), Some(speed << 16)),
+                    &[],
+                    occurrence(),
+                    cast_fact(0).time,
+                )
+                .unwrap_or_else(|e| panic!("{key} attack {distance}/{speed}: {e:?}"));
+            assert_eq!(
+                actor.current(handle.handle.slot()).unwrap().activity,
+                Some(activity)
+            );
+        }
+        attacks += 1;
+        let mut book = CastBindings::new(&graph, routes);
+        let rows = unit
+            .get("AbilityDefinitions")
+            .and_then(Kv::block)
+            .unwrap_or_default();
+        for (i, (name, _)) in rows.iter().enumerate() {
+            let id = AbilityKey(i as u32);
+            book.bind(id, global(), unit, name).unwrap();
+            let row = book.get(id).unwrap();
+            for (stage, link, counts) in [
+                (CastStage::Windup(1), &row.cast, &mut cast),
+                (CastStage::Channel, &row.channel, &mut channel),
+            ] {
+                let mut actor = Animator::new(&graph);
+                let request = CastFact {
+                    stage,
+                    ..cast_fact(i as u32)
+                };
+                let result = book.start(&mut actor, request);
+                let index = match link {
+                    ActivityLink::Unspecified => {
+                        assert_eq!(result, Err(ActionError::NoMapping));
+                        0
+                    }
+                    ActivityLink::Unresolved(key) => {
+                        assert_eq!(result, Err(ActionError::MissingActivity));
+                        if key == "ACT_INVALID" { 1 } else { 2 }
+                    }
+                    ActivityLink::Model(activity) => {
+                        let variants = graph.variants(*activity).unwrap();
+                        if variants.iter().all(|v| !v.required.is_empty()) {
+                            assert_eq!(result, Err(ActionError::Animation(AnimError::NoSequence)));
+                            let tagged = CastFact {
+                                modifiers: &variants[0].required,
+                                ..request
+                            };
+                            let choice = book.start(&mut actor, tagged).unwrap();
+                            assert_eq!(
+                                actor.current(choice.handle.slot()).unwrap().activity,
+                                Some(*activity)
+                            );
+                            3
+                        } else {
+                            let choice = result.unwrap_or_else(|e| panic!("{key} {name}: {e:?}"));
+                            let expected = if stage == CastStage::Channel {
+                                Slot::Base
+                            } else {
+                                row.gesture.map_or(Slot::Base, |s| routes.slot(s))
+                            };
+                            assert_eq!(choice.handle.slot(), expected);
+                            let played = actor.current(expected).unwrap();
+                            assert!(variants.iter().any(|v|v.sequence==played.sequence && v.required.is_empty()));
+                            4
+                        }
+                    }
+                };
+                counts[index] += 1;
+            }
+        }
+    }
+    // Raw KV activity names joined to all ASEQ activity rows, independent of draws.
+    assert_eq!(attacks, 127);
+    assert_eq!(cast, [474, 76, 130, 8, 622]);
+    assert_eq!(channel, [1298, 0, 5, 1, 6]);
+}

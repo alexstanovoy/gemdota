@@ -87,6 +87,20 @@ impl Rate {
         game: NonZeroU32::MIN,
     };
 
+    pub(crate) fn ratio(clip: u64, game: u64) -> Option<Self> {
+        if game == 0 {
+            return None;
+        }
+        let (mut a, mut b) = (clip, game);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        Some(Self {
+            clip: u32::try_from(clip / a).ok()?,
+            game: NonZeroU32::new(u32::try_from(game / a).ok()?)?,
+        })
+    }
+
     /// Effective point already includes speed. A zero-length phase needs an explicit edge.
     pub fn fit(authored: Span, effective: Span) -> Option<Self> {
         Some(Self {
@@ -132,6 +146,24 @@ impl Timing {
             .0
             .checked_add(u64::try_from(advance).ok()?)
             .map(Age)
+    }
+
+    /// Scale both a revealed phase and future progress by the same authored factor.
+    pub(crate) fn scaled(self, factor: Rate) -> Option<Self> {
+        if factor == Rate::NORMAL {
+            return Some(self);
+        }
+        let age =
+            u128::from(self.age.bits()) * u128::from(factor.clip) / u128::from(factor.game.get());
+        let rate = Rate::ratio(
+            u64::from(self.rate.clip) * u64::from(factor.clip),
+            u64::from(self.rate.game.get()) * u64::from(factor.game.get()),
+        )?;
+        Some(Self {
+            at: self.at,
+            age: Age(u64::try_from(age).ok()?),
+            rate,
+        })
     }
 
     /// Keep the sub-microsecond phase if no new progress was reported.
@@ -186,16 +218,10 @@ impl ActionProgress {
         // Round up by at most one fractional bit so adding the floor of the
         // remaining advance still lands exactly on an integral marker.
         let age = Age(u64::try_from(phase.div_ceil(u128::from(threshold.get()))).ok()?);
-        let mut a = u64::from(self.per_second.0) * u64::from(authored.0);
-        let mut b = u64::from(threshold.get()) * 1_000_000;
-        let (clip, game) = (a, b);
-        while b != 0 {
-            (a, b) = (b, a % b);
-        }
-        let rate = Rate {
-            clip: u32::try_from(clip / a).ok()?,
-            game: NonZeroU32::new(u32::try_from(game / a).ok()?)?,
-        };
+        let rate = Rate::ratio(
+            u64::from(self.per_second.0) * u64::from(authored.0),
+            u64::from(threshold.get()) * 1_000_000,
+        )?;
         Some(Timing { at, age, rate })
     }
 }

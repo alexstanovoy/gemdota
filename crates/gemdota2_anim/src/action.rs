@@ -31,6 +31,11 @@ pub enum ActionTime {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionError {
+    InflictorWithheld,
+    UnboundAbility,
+    NoMapping,
+    MissingActivity,
+    InvalidLevel,
     DistanceWithheld,
     SpeedWithheld,
     MissingPoint,
@@ -52,6 +57,7 @@ pub struct ActiveAction {
     pub handle: Handle,
     phase: Phase,
     point: Option<Span>,
+    playback: crate::Rate,
 }
 
 impl ActionTime {
@@ -82,7 +88,11 @@ impl ActiveAction {
         } else {
             self.phase
         };
-        Ok(actor.reanchor(self.handle, phase, time.timing(self.point)?)?)
+        let timing = time
+            .timing(self.point)?
+            .scaled(self.playback)
+            .ok_or(ActionError::InvalidTiming)?;
+        Ok(actor.reanchor(self.handle, phase, timing)?)
     }
 }
 
@@ -196,6 +206,165 @@ impl<'a> AttackBinding<'a> {
             handle,
             phase,
             point: self.point,
+            playback: crate::Rate::NORMAL,
+        })
+    }
+}
+
+/// Engine key for a permitted ability or item. The adapter owns the key space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AbilityKey(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastStage {
+    /// One-based level at start.
+    Windup(u32),
+    Channel,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CastFact<'a> {
+    pub ability: Option<AbilityKey>,
+    pub stage: CastStage,
+    pub modifiers: &'a [ModifierId],
+    pub key: DrawKey,
+    pub time: ActionTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActivityLink {
+    Unspecified,
+    Unresolved(String),
+    Model(ActivityId),
+}
+
+impl ActivityLink {
+    fn read(graph: &SequenceGraph, name: Option<&str>) -> Self {
+        match name {
+            None => Self::Unspecified,
+            Some(name) => graph
+                .activity(name)
+                .map_or_else(|| Self::Unresolved(name.to_owned()), Self::Model),
+        }
+    }
+    fn resolve(&self) -> Result<ActivityId, ActionError> {
+        match self {
+            Self::Unspecified => Err(ActionError::NoMapping),
+            Self::Unresolved(_) => Err(ActionError::MissingActivity),
+            Self::Model(id) => Ok(*id),
+        }
+    }
+}
+
+pub struct BoundAbility {
+    pub cast: ActivityLink,
+    pub channel: ActivityLink,
+    pub gesture: Option<crate::GestureSlot>,
+    pub playback: crate::Rate,
+    pub ignores_model_scale: bool,
+    points: Vec<Span>,
+}
+
+impl BoundAbility {
+    pub fn cast_point(&self, level: u32) -> Option<Span> {
+        crate::bindings::point_at(&self.points, level)
+    }
+}
+
+/// Client-owned per-rig table. The same binding operation accepts a unit's own
+/// definitions, shared abilities or an explicitly disclosed alternate form.
+pub struct CastBindings<'a> {
+    graph: &'a SequenceGraph,
+    slots: crate::GestureSlots,
+    entries: std::collections::BTreeMap<AbilityKey, BoundAbility>,
+}
+
+impl<'a> CastBindings<'a> {
+    pub fn new(graph: &'a SequenceGraph, slots: crate::GestureSlots) -> Self {
+        Self {
+            graph,
+            slots,
+            entries: Default::default(),
+        }
+    }
+    pub fn bind(
+        &mut self,
+        id: AbilityKey,
+        global: &Kv,
+        unit: &Kv,
+        key: &str,
+    ) -> Result<(), String> {
+        if self.entries.contains_key(&id) {
+            return Err(format!("duplicate animation binding {id:?}"));
+        }
+        let row = crate::AbilityAnimation::read(global, unit, key)?
+            .ok_or_else(|| format!("missing definition for {key}"))?;
+        self.entries.insert(
+            id,
+            BoundAbility {
+                cast: ActivityLink::read(self.graph, row.cast),
+                channel: ActivityLink::read(self.graph, row.channel),
+                gesture: row.gesture,
+                playback: row.playback,
+                ignores_model_scale: row.ignores_model_scale,
+                points: row.points,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn get(&self, key: AbilityKey) -> Option<&BoundAbility> {
+        self.entries.get(&key)
+    }
+
+    /// A channel edge selects only its own authored activity. The caller explicitly
+    /// ends a previous segment if the gameplay action stopped or was interrupted.
+    pub fn start(
+        &self,
+        actor: &mut Animator<'_>,
+        fact: CastFact<'_>,
+    ) -> Result<ActiveAction, ActionError> {
+        if !std::ptr::eq(self.graph, actor.graph()) {
+            return Err(AnimError::WrongGraph.into());
+        }
+        let id = fact.ability.ok_or(ActionError::InflictorWithheld)?;
+        let binding = self.get(id).ok_or(ActionError::UnboundAbility)?;
+        let (activity, slot, point, phase, playback) = match fact.stage {
+            CastStage::Windup(0) => return Err(ActionError::InvalidLevel),
+            CastStage::Windup(level) => (
+                binding.cast.resolve()?,
+                binding.gesture.map_or(Slot::Base, |g| self.slots.slot(g)),
+                binding.cast_point(level),
+                Phase::Cast,
+                binding.playback,
+            ),
+            CastStage::Channel => (
+                binding.channel.resolve()?,
+                Slot::Base,
+                None,
+                Phase::Channel,
+                crate::Rate::NORMAL,
+            ),
+        };
+        let timing = fact
+            .time
+            .timing(point)?
+            .scaled(playback)
+            .ok_or(ActionError::InvalidTiming)?;
+        let handle = actor.start(
+            slot,
+            AnimIntent {
+                selection: Selection::Activity(activity, fact.modifiers),
+                phase,
+                key: fact.key,
+                timing,
+            },
+        )?;
+        Ok(ActiveAction {
+            handle,
+            phase,
+            point,
+            playback,
         })
     }
 }
