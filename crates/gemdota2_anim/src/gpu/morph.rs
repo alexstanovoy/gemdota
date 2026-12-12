@@ -120,7 +120,7 @@ impl MorphPage {
         }
         let mut out = [[0; 4]; 2];
         let [begin, end] = [self.words[vertex as usize], self.words[vertex as usize + 1]];
-        for record in self.words[begin as usize..end as usize].chunks_exact(7) {
+        for record in self.words[begin as usize..end as usize].as_chunks::<7>().0 {
             let w = i64::from(weights[record[0] as usize].0);
             for (i, &v) in record[1..].iter().enumerate() {
                 let value = (i64::from(v as i32) * w) >> 16;
