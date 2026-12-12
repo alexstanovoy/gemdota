@@ -105,3 +105,34 @@ On the private headless Weston display, ANGLE reported NVIDIA RTX 5090
 and the presented black-to-red ramp passed both endpoint probes. Headless
 Chrome without a compositor gave an invalid screenshot despite good readback.
 Pixel 10, mobile packs and on-device cadence are unverified.
+
+## Fixed workloads on this machine
+
+RTX 5090 Vulkan, 610.57.04. 1920×1080, 2048² shadow, 11 draws, one submit.
+The harness repeats the five body meshes in view, moves each on a bracket
+and publishes an authored idle key every eighth sample. 64 warmup frames,
+720 timed, one GPU fence per frame, pass timestamps on. No snapshot feature.
+Includes queue uploads and CPU encode. Excludes startup, present, maps,
+wearables, effects, UI, animation sampling and game simulation. Shared host
+under heavy.sh, four build jobs, no isolation. Values in µs, one run per build.
+
+| Bodies | Mode | Fixed mean / p99 / max | Float mean / p99 / max | Fixed GPU span | Payload bytes |
+|---:|---|---|---|---:|---:|
+| 5 | direct | 103 / 162 / 1806 | 173 / 1912 / 3902 | 34 | 46,944,788 |
+| 5 | indirect | 135 / 215 / 1964 | 222 / 1639 / 4496 | 51 | 46,945,068 |
+| 50 | direct | 157 / 206 / 2058 | 157 / 228 / 2323 | 63 | 47,072,948 |
+| 50 | indirect | 159 / 236 / 2285 | 197 / 245 / 2262 | 82 | 47,073,228 |
+| 220 | direct | 239 / 363 / 2411 | 283 / 919 / 5839 | 144 | 47,557,108 |
+| 220 | indirect | 255 / 395 / 2263 | 310 / 420 / 3220 | 163 | 47,557,388 |
+
+Fixed missed 0/4320 at 4.167 ms. Float missed two single frames. At 220 bodies,
+765,336 triangles/pass, fixed indirect averaged 74,564 uploaded bytes/frame,
+4.3 µs cull, 46.3 shadow, 82.8 world, 6.1 post. Process high-water RSS was
+307,764 KiB fixed and 295,464 KiB float, including the driver and fixtures.
+First device-warm scene setup through first frame was 104/83 ms. Direct was
+cheaper on these small bucket counts. Use direct for the initial phone probe.
+These measurements cannot establish end-to-end cadence on any target.
+
+Reproduce from this directory with DOTA_DIR set and the host build wrapper.
+Run `cargo run --release --example frame_time --features deterministic-render`
+and `cargo run --release --example frame_time`. See the example for exact inputs.
