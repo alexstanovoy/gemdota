@@ -96,20 +96,18 @@ impl<P: ClockPort> Wire<P> {
         self.receive_with(decode_payload(payload).map_err(WireError::Codec)?, on_tick)
     }
 
+    /// A sink must retain its own partial-write offset. Resume only when a
+    /// blocked sink can accept that frame. Abandon the stream on transport loss.
     pub fn send_all<E>(
         &mut self,
         mut write: impl FnMut(&ClientMsg) -> Result<(), E>,
     ) -> Result<(), E> {
-        while let Some(out) = self.app.pop_outgoing() {
-            write(out.message())?;
-        }
+        while self.app.send_next(|out| write(out.message()))?.is_some() {}
         Ok(())
     }
 
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, WireError> {
         self.app
-            .pop_outgoing()
-            .map(|out| encode_frame_to_vec(out.message()).map_err(WireError::Codec))
-            .transpose()
+            .send_next(|out| encode_frame_to_vec(out.message()).map_err(WireError::Codec))
     }
 }

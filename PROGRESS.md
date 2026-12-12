@@ -32,6 +32,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Offline mix driver passed a new live case with O, Q to learn and Q to cast, and no render callback. Both stereo channels were silent before the release, produced a signal within 100 ms and matched bit-for-bit for a single pull and 127/512-frame blocks. The same check now follows the integrated path’s command assertions.
 
+- Blocked writes lost the second opening frame. Two checks now pass for ordered retry on the same stream, no duplicate greeting and the original enqueue stamp after a one-second delay. Reconnection still needs an authoritative command cursor.
+
 ## Earlier verification
 
 | Scope | Result |

@@ -223,6 +223,20 @@ impl<S: SessionPort> ClientApp<S> {
     pub fn wakeup(&self) -> Option<Instant> {
         self.queue.wakeup()
     }
+    /// Remove the oldest transmission only once a framed sink takes ownership.
+    /// A nonblocking refusal preserves its original input stamp and position.
+    pub fn send_next<T, E>(
+        &mut self,
+        accept: impl FnOnce(&Transmission) -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        let Some(first) = self.outbox.front() else {
+            return Ok(None);
+        };
+        let accepted = accept(first)?;
+        self.outbox.pop_front();
+        Ok(Some(accepted))
+    }
+
     pub fn pop_outgoing(&mut self) -> Option<Transmission> {
         self.outbox.pop_front()
     }

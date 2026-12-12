@@ -285,3 +285,74 @@ fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
         Expected::contract("no offset persists past the coarse clock interval", 10_000),
     );
 }
+
+#[test]
+fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
+    use gemdota2_feed::Wire;
+    let mut wire = Wire::new(Manual { nanos: 20 });
+    wire.input(Input::Connect("june".into())).unwrap();
+    let mut accepted = Vec::new();
+    let result = wire.send_all(|msg| {
+        if accepted.is_empty() {
+            accepted.push(msg.clone());
+            Ok(())
+        } else {
+            Err("busy")
+        }
+    });
+    expect(
+        result,
+        Expected::contract("the sink did not take the catalogue", Err("busy")),
+    );
+    expect(
+        accepted.len(),
+        Expected::contract("only hello was written", 1),
+    );
+    wire.send_all::<()>(|msg| {
+        accepted.push(msg.clone());
+        Ok(())
+    })
+    .unwrap();
+    expect(
+        matches!(
+            accepted.as_slice(),
+            [ClientMsg::Hello { .. }, ClientMsg::Catalogue(_)]
+        ),
+        Expected::contract(
+            "unaccepted catalogue is retained and hello is never duplicated",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
+    let mut app = ClientApp::new(Session::default());
+    let mut clock = Clock::new(Manual { nanos: 79 });
+    let at = clock.now().unwrap();
+    app.input(at, Input::Connect("pilot".into())).unwrap();
+    app.advance_to(at, |_| {}).unwrap();
+    let blocked = app.send_next(|_| Err::<(), _>("full"));
+    expect(blocked, Expected::contract("no acceptance", Err("full")));
+    clock.port_mut().nanos += 1_000_000_000;
+    app.advance_to(clock.now().unwrap(), |_| {}).unwrap();
+    let stamp = app.send_next::<_, ()>(|t| Ok(t.at())).unwrap();
+    expect(
+        stamp,
+        Expected::contract(
+            "wire delay cannot alter the original enqueue time",
+            Some(at),
+        ),
+    );
+    let next = app
+        .send_next::<_, ()>(|t| Ok(matches!(t.message(), ClientMsg::Catalogue(_))))
+        .unwrap();
+    expect(
+        next,
+        Expected::contract("catalogue remains second", Some(true)),
+    );
+    let empty = app
+        .send_next::<(), ()>(|_| panic!("empty queue called sink"))
+        .unwrap();
+    expect(empty, Expected::contract("no spurious sink call", None));
+}
