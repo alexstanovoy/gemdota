@@ -74,3 +74,45 @@ fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
         }
     }
 }
+
+#[test]
+fn legacy_snapshot_carries_authored_stream_offsets() {
+    let root = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let core = gemdota2_assets::cook::Install::open(root.join("../core")).unwrap();
+    core.resource("particles/dev/placeholder.vsnap", |r| {
+        let d = r.kv3(b"DATA").unwrap()?.root;
+        let fields = d.get("attributes").unwrap().slice();
+        assert_eq!(d.get("num_particles").unwrap().as_usize(), Some(900));
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[3].get("name").unwrap().as_str(), Some("hitbox"));
+        assert_eq!(fields[3].get("type").unwrap().as_str(), Some("string"));
+        assert_eq!(
+            fields[3].get("data_offset").unwrap().as_usize(),
+            Some(32400)
+        );
+        assert!(d.get("string_list").is_none());
+        let error = heatel::particle::Snapshot::read(r).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("invalid attribute stream values")
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_client_decoder_accepts_source_literal_group_operands_for_world_pings() {
+    let game = super::install();
+    game.resource("particles/ui_mouseactions/ping_world.vpcf", |r| {
+        let authored = r.kv3(b"DATA").unwrap()?.root;
+        let decoded = gemdota2_particles::bridge::Decoded::read(r)?;
+        assert_eq!(
+            decoded.system.children.len(),
+            authored.get("m_Children").map_or(0, |v| v.slice().len())
+        );
+        Ok(())
+    })
+    .unwrap();
+}

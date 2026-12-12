@@ -661,6 +661,7 @@ dependencies = [
  "ctt-astcenc",
  "ctt-etcpak",
  "dotadem",
+ "gemdota2_particles",
  "heatel",
  "heatel_dota",
  "miniz_oxide 0.9.1",

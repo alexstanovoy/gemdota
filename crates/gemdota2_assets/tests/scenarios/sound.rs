@@ -104,3 +104,61 @@ fn an_addon_wave_requires_its_explicit_event_bank() {
         std::fs::read(root.join("conquest/sounds/capture_point_channel.vsnd_c")).unwrap()
     );
 }
+
+#[test]
+fn every_recovered_wave_has_the_same_stem_in_compiler_inputs() {
+    use heatel::kv3::Value;
+    use std::collections::BTreeSet;
+    let game = super::install();
+    let mut names = BTreeSet::new();
+    for entry in game.entries().filter(|entry| entry.ext() == "vsndevts_c") {
+        let events = game
+            .resource(&entry.path(), |r| {
+                Ok(heatel::sound::read_sound_events(
+                    r,
+                    &mut Budget::new(256 << 20),
+                )?)
+            })
+            .unwrap();
+        for name in events.into_iter().flat_map(|event| event.files) {
+            let name = name.to_ascii_lowercase().replace('\\', "/");
+            if let Some(path) = name.strip_suffix(".wav") {
+                names.insert(path.to_owned());
+            }
+        }
+    }
+    let mut proven = 0;
+    let mut missing = vec![];
+    for path in names {
+        let source = format!("{path}.wav");
+        if !game.contains_resource(&source) {
+            missing.push(source);
+            continue;
+        }
+        let expected = format!("{path}.mp3");
+        game.resource(&source, |r| {
+            let declared = if let Some(edit) = r.kv3(b"RED2") {
+                edit?
+                    .root
+                    .get("m_InputDependencies")
+                    .unwrap()
+                    .slice()
+                    .iter()
+                    .any(|entry| {
+                        entry.get("m_RelativeFilename").and_then(Value::as_str) == Some(&expected)
+                    })
+            } else {
+                r.block(b"REDI")
+                    .unwrap()
+                    .split(|&b| b == 0)
+                    .any(|v| v == expected.as_bytes())
+            };
+            assert!(declared, "unproven source {source}");
+            Ok(())
+        })
+        .unwrap();
+        proven += 1;
+    }
+    assert_eq!(proven, 616);
+    assert_eq!(missing, ["sounds/teamfancontent/ti_2023/89511038_2.wav"]);
+}

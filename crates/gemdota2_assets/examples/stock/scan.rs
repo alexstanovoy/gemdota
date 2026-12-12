@@ -184,7 +184,7 @@ fn effects(install: &Install, report: &mut Coverage) -> Result<()> {
             report.observe("snapshot decode", &path, issue)?;
             continue;
         }
-        let issue = particle::System::read(&resource)
+        let issue = gemdota2_particles::bridge::Decoded::read(&resource)
             .err()
             .map(|e| e.to_string());
         if let Some(reason) = &issue {

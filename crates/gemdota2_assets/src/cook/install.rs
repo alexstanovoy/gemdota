@@ -100,11 +100,15 @@ impl Install {
     }
 
     pub fn contains(&self, path: &str) -> bool {
-        validate_path(path).is_ok()
-            && self
-                .packages()
-                .chain(self.shared())
-                .any(|vpk| vpk.get(path).is_some())
+        self.byte_len(path).is_some()
+    }
+
+    /// Exact size of the original entry, including its preload bytes.
+    pub fn byte_len(&self, path: &str) -> Option<u64> {
+        validate_path(path).ok()?;
+        self.packages()
+            .chain(self.shared())
+            .find_map(|vpk| vpk.get(path).map(|e| e.size()))
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {

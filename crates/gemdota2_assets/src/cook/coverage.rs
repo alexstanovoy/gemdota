@@ -66,6 +66,21 @@ impl Coverage {
         out
     }
 
+    /// A repaired parent can expose new dependencies. Require the exact names,
+    /// require those new inputs to work, and recheck the original universe.
+    pub fn check_growth(mut self, previous: &str, additions: &[(&str, &str)]) -> Result<()> {
+        for &(class, name) in additions {
+            let rows = self
+                .classes
+                .get_mut(class)
+                .ok_or(Error::Invalid("unknown coverage class"))?;
+            if rows.remove(name) != Some(None) {
+                return Err(Error::Invalid("unverified coverage addition"));
+            }
+        }
+        Self::check(previous, &self.report())
+    }
+
     /// A changed stock universe needs a separately reviewed baseline. A new
     /// failure cannot be exchanged for a gain elsewhere in the same class.
     pub fn check(previous: &str, current: &str) -> Result<()> {

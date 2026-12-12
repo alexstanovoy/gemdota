@@ -12,7 +12,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !matches!(action.as_str(), "--check" | "--record" | "--report") {
         return Err("stock --check|--record|--report [domain ...]".into());
     }
-    let requested = args.collect::<Vec<_>>();
+    let mut requested = Vec::new();
+    let mut additions = Vec::new();
+    for arg in args {
+        if let Some(name) = arg.strip_prefix("--add=") {
+            additions.push(name.to_owned());
+        } else {
+            requested.push(arg);
+        }
+    }
+    let additions = additions
+        .iter()
+        .map(|name| name.split_once('=').ok_or("--add=CLASS=PATH"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !additions.is_empty() && (requested.len() != 1 || action != "--record") {
+        return Err("additions require --record with exactly one domain".into());
+    }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("coverage");
     let directory = std::path::PathBuf::from(env::var_os("DOTA_DIR").ok_or("set DOTA_DIR")?);
     let install = Install::open(&directory)?
@@ -31,7 +46,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if !requested.is_empty() && !requested.iter().any(|s| s == name) {
             continue;
         }
-        let report = scan::collect(&install, name)?.report();
+        let snapshot = scan::collect(&install, name)?;
+        let report = snapshot.report();
         let path = root.join(format!("{name}.tsv"));
         let mut failures = 0;
         for line in report.lines().skip(1) {
@@ -48,7 +64,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if action != "--report" {
             if path.try_exists()? || action == "--check" {
                 let baseline = fs::read_to_string(&path)?;
-                Coverage::check(&baseline, &report)?;
+                if additions.is_empty() {
+                    Coverage::check(&baseline, &report)?;
+                } else {
+                    snapshot.check_growth(&baseline, &additions)?;
+                }
                 if action == "--check" && report != baseline {
                     return Err(format!("refresh improved coverage with --record {name}").into());
                 }
