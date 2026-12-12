@@ -137,6 +137,7 @@ pub struct Panel {
     pub state: State,
     pub action: Option<ActionId>,
     pub value: Option<Ratio>,
+    pub map: Option<Arc<hud::Minimap>>,
     pub style: Style,
     pub text: Option<String>,
     pub runs: Vec<TextRun>,

@@ -1,5 +1,9 @@
 //! Stock HUD view models. Values describe one displayed observation, including
 //! visibility and action bindings. No gameplay event is inferred from a delta.
+mod chat;
+mod minimap;
+pub use chat::{Channel, ChatView, Message};
+pub use minimap::{Marker, Minimap};
 mod controls;
 pub use controls::{
     Buyback, Courier, CourierAbility, Death, GameEnd, HudControls, TeamAbility, Winner,
@@ -40,6 +44,8 @@ id!(HeroId);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudFacts<'a> {
+    pub chat: ChatView<'a>,
+    pub map: Option<std::sync::Arc<Minimap>>,
     pub controls: HudControls,
     pub scoreboard: Option<&'a Scoreboard>,
     pub shop: ShopView<'a>,
@@ -60,6 +66,7 @@ pub struct Hud {
     shop: shop::Shop,
     scores: scoreboard::Scores,
     buttons: controls::Controls,
+    chat: chat::Chat,
     status: status::Status,
     minimap: PanelId,
     minimap_frame: PanelId,
@@ -73,9 +80,18 @@ impl Hud {
         Self::with_shop(stock, ability_capacity, &[])
     }
     pub fn with_shop(
+        stock: Stock<'_>,
+        ability_capacity: usize,
+        catalog: &[Product],
+    ) -> Result<Self, Error> {
+        Self::with_history(stock, ability_capacity, catalog, 0)
+    }
+    /// The caller specifies its maximum retained chat window at mount.
+    pub fn with_history(
         mut stock: Stock<'_>,
         ability_capacity: usize,
         catalog: &[Product],
+        chat_capacity: usize,
     ) -> Result<Self, Error> {
         if ability_capacity > heatel::panorama::MAX_PANELS {
             return Err(Error::Limit("ability capacity"));
@@ -95,7 +111,8 @@ impl Hud {
             matches!(
                 child.id.as_deref(),
                 Some(
-                    "scoreboard"
+                    "HudChat"
+                        | "scoreboard"
                         | "topbar"
                         | "combat_events"
                         | "shop"
@@ -119,7 +136,9 @@ impl Hud {
         feed::compose(&mut stock, &mut doc)?;
         controls::compose(&mut stock, &mut doc)?;
         scoreboard::compose(&mut stock, &mut doc)?;
+        chat::compose(&mut stock, &mut doc, chat_capacity)?;
         let mut ui = stock.mount(doc)?;
+        let chat = chat::Chat::new(&mut ui, chat_capacity)?;
         let buttons = controls::Controls::new(&ui)?;
         let scores = scoreboard::Scores::new(&ui)?;
         let shop = shop::Shop::new(&mut ui, catalog)?;
@@ -136,6 +155,7 @@ impl Hud {
             shop,
             scores,
             buttons,
+            chat,
             status,
             minimap,
             minimap_frame,
@@ -162,6 +182,7 @@ impl Hud {
             return Err(Error::TimeRegression);
         }
         self.shop.validate(&facts.shop)?;
+        self.chat.validate(&facts.chat)?;
         if facts.kills.last().is_some_and(|k| k.at > at) || !facts.kills.is_sorted_by_key(|k| k.at)
         {
             return Err(Error::InvalidBinding(
@@ -170,6 +191,8 @@ impl Hud {
         }
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
+        self.ui.set_map(self.minimap, facts.map.as_ref())?;
+        self.chat.bind(&mut self.ui, &facts.chat)?;
         self.buttons.bind(&mut self.ui, facts.controls)?;
         self.scores
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;

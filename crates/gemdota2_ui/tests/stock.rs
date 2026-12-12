@@ -1090,3 +1090,87 @@ fn stock_command_buttons_death_and_victory_follow_disclosed_actions() {
         action(6)
     );
 }
+
+#[test]
+fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
+    use gemdota2_ui::{
+        Image, TextureId,
+        hud::{Marker, Minimap},
+    };
+    use std::sync::Arc;
+    let mut hud = Hud::mount(mount(42), 4).unwrap();
+    let tex = |id, size| Image::loaded(TextureId::new(id).unwrap(), [size; 2]).unwrap();
+    let marker = |n| Marker {
+        image: tex(n, 16),
+        center: [Ratio::fraction(1, 2).unwrap(); 2],
+        action: Some(ActionId::new(n, 1)),
+    };
+    let mut facts = HudFacts {
+        map: Some(Arc::new(Minimap {
+            terrain: tex(1, 512),
+            sight: Some(tex(2, 64)),
+            markers: vec![marker(3), marker(4)],
+        })),
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    assert_eq!(
+        hud.minimap_hit([122, 958].map(U::px)),
+        Some(ActionId::new(4, 1))
+    );
+    facts.flipped = true;
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    assert_eq!(
+        hud.minimap_hit([1798, 958].map(U::px)),
+        Some(ActionId::new(4, 1))
+    );
+    facts.map = None;
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    assert!(hud.minimap_hit([1798, 958].map(U::px)).is_none());
+    assert!(hud.ui.panel(hud.minimap()).unwrap().map.is_none());
+}
+
+#[test]
+fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_message_twice() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Channel, ChatView, Message},
+    };
+    let mut hud = Hud::with_history(mount(43), 4, &[], 2).unwrap();
+    let chat = [Message {
+        sender: PlayerText::new("Player").unwrap(),
+        body: PlayerText::new("<b>{s:persona}</b>").unwrap(),
+        expired: false,
+        channel: Channel::Allies,
+    }];
+    let mut facts = HudFacts {
+        chat: ChatView {
+            messages: &chat,
+            active: true,
+            draft: Some(PlayerText::new("ok").unwrap()),
+            submit: Some(ActionId::new(1, 11)),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+    let ui = &hud.ui;
+    let name = |id| ui.panel(ui.resolve(ui.root(), id).unwrap()).unwrap();
+    assert_eq!(name("HudChat").geometry.rect, Rect::px(560, 400, 800, 460));
+    assert_eq!(
+        name("ChatTargetLabel").text.as_deref(),
+        Some("To (Allies):")
+    );
+    assert_eq!(
+        name("ChatLine0").text.as_deref(),
+        Some("[Allies] Player: <b>{s:persona}</b>")
+    );
+    assert!(name("ChatLine0").geometry.visible);
+    assert_eq!(name("ChatInput").text.as_deref(), Some("ok"));
+    assert_eq!(name("ChatInput").action, facts.chat.submit);
+    facts.chat = ChatView::default();
+    hud.bind(UiTime::from_micros(600_000), &facts).unwrap();
+    let line = hud.ui.resolve(hud.ui.root(), "ChatLine0").unwrap();
+    assert!(hud.ui.panel(line).unwrap().text.is_none());
+}

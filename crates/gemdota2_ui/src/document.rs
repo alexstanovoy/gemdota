@@ -134,6 +134,7 @@ impl Ui {
             scope,
             action: None,
             value: None,
+            map: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
             name: xml
