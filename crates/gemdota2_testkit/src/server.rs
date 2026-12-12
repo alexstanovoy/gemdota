@@ -32,6 +32,19 @@ pub struct Server {
 
 impl Server {
     pub fn solo() -> Self {
+        Self::start(solo_options())
+    }
+
+    pub fn demo() -> Self {
+        Self::start(ServerOpts {
+            map: bota_core::DEMO_ID,
+            rules: RulePreset::HeroDemo,
+            cheats: true,
+            ..solo_options()
+        })
+    }
+
+    fn start(options: ServerOpts) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("local test listener");
         let address = listener.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -43,7 +56,7 @@ impl Server {
         let task = thread::Builder::new()
             .name("scenario-server".into())
             .stack_size(8 * 1024 * 1024)
-            .spawn(move || game_loop::run_with(listener, solo_options(), outside))
+            .spawn(move || game_loop::run_with(listener, options, outside))
             .expect("start server");
         Self {
             address,

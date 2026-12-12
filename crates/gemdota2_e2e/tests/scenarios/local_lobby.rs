@@ -210,3 +210,62 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
     opponent.act(Input::EndTurn);
     player.until("match ends", |app| app.phase() == Phase::Ended);
 }
+
+#[test]
+fn displayed_enemy_receives_a_targeted_melee_strike() {
+    let server = Server::demo();
+    let mut player = server.connect("left");
+    player.until("first player seated", |app| app.lobby().slot == Some(ME));
+    let mut opponent = server.connect("right");
+    for (client, pick) in [(&mut player, HeroId::AXE), (&mut opponent, HeroId::PUDGE)] {
+        client.until("selection", |app| app.phase() == Phase::Selecting);
+        client.act(Input::Pick(pick));
+        client.act(Input::Ready(true));
+    }
+    for client in [&mut player, &mut opponent] {
+        client.until("opening record", |app| app.phase() == Phase::Playing);
+    }
+    let frame = player.frame();
+    let hero = frame.hero(ME).unwrap();
+    let enemy = frame.hero(SlotId(1)).unwrap();
+    let attacker = hero.observation().id;
+    let victim = enemy.observation().id;
+    expect(
+        (hero.observation().pos, enemy.observation().pos),
+        Expected::contract(
+            "7.42a demo hero starts, map data entities 2659 and 2660",
+            (Vec2::from_ints(7104, 10560), Vec2::from_ints(7168, 10624)),
+        ),
+    );
+    let aim = Target::Unit(victim);
+    play(
+        &mut player,
+        1,
+        Action::Attack(aim),
+        Order::Attack { target: aim },
+    );
+    for _ in 0..player.app().rate().unwrap().hz() {
+        Client::step(&mut player, &mut opponent);
+        if player.events().iter().any(|e| matches!(e,EventKind::Damaged {source:Some(id),target,..} if *id==attacker && *target==victim)) { break; }
+    }
+    let attacks = player
+        .events()
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::AttackLaunched {
+                attacker: id,
+                target,
+            } if *id == attacker => Some(*target),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    expect(
+        attacks,
+        Expected::contract("one release against the observed unit", vec![Some(victim)]),
+    );
+    let hits=player.events().iter().filter(|e|matches!(e,EventKind::Damaged{source:Some(id),target,inflictor:None,amount,..} if *id==attacker && *target==victim && *amount>0)).count();
+    expect(
+        hits,
+        Expected::contract("one disclosed ordinary melee damage event", 1),
+    );
+}
