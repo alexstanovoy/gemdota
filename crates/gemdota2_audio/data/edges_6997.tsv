@@ -128,3 +128,17 @@ heal	huskar_berserkers_blood	Hero_Huskar.Cauterize.Heal	caster	9106529759:51572
 effect	pudge_rot	Hero_Pudge.Rot	caster	fact:9106673868:7834
 effect	item_radiance	DOTA_Item.Radiance.Target.Loop	target	fact:9106673868:36304
 channel	lion_mana_drain	Hero_Lion.ManaDrain	supplied	fact:9106066264:42146
+# Neutral emissions. Each successful summon has a key. Ensnare waits for application.
+spawn	dark_troll_warlord_raise_dead	n_creep_TrollWarlord.RaiseDead	caster	9105888027:11732
+effect	dark_troll_warlord_ensnare	n_creep_TrollWarlord.Ensnare	target	9107079036:27282
+chain	harpy_storm_chain_lightning	n_creep_HarpyStorm.ChainLighting	target	9106172645:28640
+pulse	big_thunder_lizard_slam	n_creep_Thunderlizard_Big.Stomp	caster	9107079036:45122
+# Explicit outcome or manual release. Use the same occurrence as the equivalent modifier edge.
+result:on	largo_amphibian_rhapsody	Hero_Largo.AmphibianRhapsody.ToggleOn	caster	9106673868:20422
+result:off	largo_amphibian_rhapsody	Hero_Largo.AmphibianRhapsody.ToggleOff	caster	9106673868:20504
+release	primal_beast_onslaught_release	Hero_PrimalBeast.Onslaught	caster	9106457968:10232
+release	primal_beast_onslaught_release	Hero_PrimalBeast.Onslaught.Cast	world	9106457968:10232
+release	phoenix_icarus_dive_stop	Hero_Phoenix.IcarusDive.Stop	caster	9106444506:14554
+release	hoodwink_sharpshooter_release	Hero_Hoodwink.Sharpshooter.Cast	caster	9106073603:32004
+release	hoodwink_sharpshooter_release	Hero_Hoodwink.Sharpshooter.Projectile	world	9106073603:32004
+release	phoenix_sun_ray_stop	Hero_Phoenix.SunRay.Stop	caster	9108172231:42656

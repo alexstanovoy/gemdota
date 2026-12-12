@@ -466,3 +466,135 @@ fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample(
         );
     }
 }
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn resolved_releases_and_neutral_contacts_have_exact_emitter_and_multiplicity() {
+    let (map, cook) = table();
+    let bank = std::sync::Arc::new(
+        Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap(),
+    );
+    let hooks = map.bind(&bank).unwrap();
+    for (trigger, key, event, origin) in [
+        (
+            Trigger::Spawned,
+            "dark_troll_warlord_raise_dead",
+            "n_creep_TrollWarlord.RaiseDead",
+            Origin::Caster,
+        ),
+        (
+            Trigger::EffectStart,
+            "dark_troll_warlord_ensnare",
+            "n_creep_TrollWarlord.Ensnare",
+            Origin::Target,
+        ),
+        (
+            Trigger::ChainStart,
+            "harpy_storm_chain_lightning",
+            "n_creep_HarpyStorm.ChainLighting",
+            Origin::Target,
+        ),
+        (
+            Trigger::Pulse,
+            "big_thunder_lizard_slam",
+            "n_creep_Thunderlizard_Big.Stomp",
+            Origin::Caster,
+        ),
+    ] {
+        let [row] = map.bindings(trigger, key) else {
+            panic!("{key}")
+        };
+        assert_eq!((row.event.as_str(), row.origin), (event, origin));
+        assert!(bank.files(bank.event(event).unwrap()).next().is_some());
+        for other in [Trigger::Damaged, Trigger::AbilityCast, Trigger::CastStart] {
+            assert!(hooks.lookup(other, key).is_none());
+        }
+    }
+    let mut engine = AudioEngine::new(
+        bank,
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 1,
+            perspective: 2,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let origins = Origins {
+        caster: Some(Source::Listener),
+        point: Some(Point::default()),
+        target: None,
+    };
+    let mut count = 0;
+    for (edge, key, modifier_edge, modifier, layers) in [
+        (
+            hooks.result("on").unwrap(),
+            "largo_amphibian_rhapsody",
+            Trigger::ModifierApplied,
+            "modifier_largo_amphibian_rhapsody_self",
+            1,
+        ),
+        (
+            hooks.result("off").unwrap(),
+            "largo_amphibian_rhapsody",
+            Trigger::ModifierRemoved,
+            "modifier_largo_amphibian_rhapsody_self",
+            1,
+        ),
+        (
+            Trigger::Release,
+            "primal_beast_onslaught_release",
+            Trigger::ModifierApplied,
+            "modifier_primal_beast_onslaught_movement_adjustable",
+            2,
+        ),
+        (
+            Trigger::Release,
+            "hoodwink_sharpshooter_release",
+            Trigger::ModifierRemoved,
+            "modifier_hoodwink_sharpshooter_windup",
+            2,
+        ),
+        (
+            Trigger::Release,
+            "phoenix_icarus_dive_stop",
+            Trigger::ModifierRemoved,
+            "modifier_phoenix_icarus_dive",
+            1,
+        ),
+        (
+            Trigger::Release,
+            "phoenix_sun_ray_stop",
+            Trigger::ModifierRemoved,
+            "modifier_phoenix_sun_ray",
+            1,
+        ),
+    ] {
+        assert!(hooks.lookup(Trigger::AbilityCast, key).is_none());
+        let signature = |trigger, subject| {
+            map.bindings(trigger, subject)
+                .iter()
+                .map(|r| (&r.event, r.origin))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(signature(edge, key), signature(modifier_edge, modifier));
+        let req = Request {
+            epoch: Epoch::default(),
+            key: Key {
+                occurrence: count as u64,
+                ..Default::default()
+            },
+            at: Time::Game(GameTime::default()),
+            audience: Audience::Public,
+            source: None,
+        };
+        count += layers;
+        for (role, name) in [(edge, key), (modifier_edge, modifier)] {
+            hooks
+                .fire_at(&mut engine, hooks.lookup(role, name).unwrap(), req, origins)
+                .unwrap();
+            assert_eq!(engine.pending_count(), count, "{name}");
+        }
+    }
+}
