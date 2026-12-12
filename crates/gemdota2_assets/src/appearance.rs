@@ -1,0 +1,271 @@
+//! One resolved appearance for a visible form and its explicitly selected
+//! cosmetics. Consumers share the same body, equipment, tags and replacements.
+use crate::{
+    Error, HeroId, Link, Material, Model, Placement, Result, Scale, SourceParticle, TemplateId,
+    Tier, schema::Id, wire::wire,
+};
+
+/// Styles are keys in an ordered KV block. Some shipped keys are nonnumeric.
+/// A named key is distinct from any numeric index, including zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StyleId {
+    token: [u8; 16],
+}
+wire!(StyleId { token });
+impl StyleId {
+    pub fn named(key: &str) -> Self {
+        Self {
+            token: *blake3::hash(key.as_bytes())
+                .as_bytes()
+                .first_chunk()
+                .expect("128 bits"),
+        }
+    }
+    pub fn index(id: u16) -> Self {
+        Self::named(&id.to_string())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Selection {
+    id: u32,
+    style: StyleId,
+}
+wire!(Selection { id, style });
+impl Selection {
+    pub fn new(id: u32, style: u16) -> Option<Self> {
+        Self::with_style(id, StyleId::index(style))
+    }
+    pub fn with_style(id: u32, style: StyleId) -> Option<Self> {
+        (id != 0).then_some(Self { id, style })
+    }
+    pub fn id(self) -> u32 {
+        self.id
+    }
+    pub fn style(self) -> StyleId {
+        self.style
+    }
+}
+
+#[derive(Debug)]
+pub struct Appearance {
+    pub template: TemplateId,
+    pub hero: Option<HeroId>,
+    pub placement: Option<Placement>,
+    pub scale: Scale,
+    pub base: Part,
+    pub equipment: Vec<Equipment>,
+    pub changes: Vec<Visual>,
+    pub portrait: Option<Portrait>,
+}
+wire!(Appearance {
+    template,
+    hero,
+    placement,
+    scale,
+    base,
+    equipment,
+    changes,
+    portrait
+});
+
+#[derive(Debug)]
+pub struct Equipment {
+    pub selection: Selection,
+    pub slot: String,
+    pub wearable: Option<Part>,
+    pub additional: Vec<Part>,
+}
+wire!(Equipment {
+    selection,
+    slot,
+    wearable,
+    additional
+});
+
+#[derive(Debug)]
+pub struct Part {
+    pub model: Link<Model>,
+    pub skin: u16,
+    pub groups: Vec<Choice>,
+    /// One entry per wearable bone. None keeps the local hierarchy.
+    pub bone_merge: Vec<Option<u16>>,
+}
+wire!(Part {
+    model,
+    skin,
+    groups,
+    bone_merge
+});
+
+#[derive(Debug, Clone)]
+pub struct Choice {
+    pub group: String,
+    pub selector: u32,
+}
+wire!(Choice { group, selector });
+
+/// Style-filtered modifiers in registry order. Activity, sound and emitter
+/// consumers own interpretation of the extra fields. Nothing fires here.
+#[derive(Debug)]
+pub struct Visual {
+    pub item: Selection,
+    pub kind: String,
+    pub asset: String,
+    pub modifier: String,
+    pub extra: Vec<Field>,
+    pub model: Option<Link<Model>>,
+    pub particle: Option<Link<SourceParticle>>,
+}
+wire!(Visual {
+    item,
+    kind,
+    asset,
+    modifier,
+    extra,
+    model,
+    particle
+});
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+}
+wire!(Field { name, value });
+
+#[derive(Debug)]
+pub struct Portrait {
+    pub position: [f32; 3],
+    pub angles: [f32; 3],
+    pub fov: f32,
+    pub far: f32,
+    pub light: Light,
+    pub background: Option<Background>,
+    pub hide_particles: bool,
+}
+wire!(Portrait {
+    position,
+    angles,
+    fov,
+    far,
+    light,
+    background,
+    hide_particles
+});
+
+#[derive(Debug)]
+pub struct Light {
+    pub position: [f32; 3],
+    pub angles: [f32; 3],
+    pub fov: f32,
+    pub distance: f32,
+    pub color: [f32; 3],
+    pub scale: f32,
+    pub ambient: [f32; 3],
+    pub ambient_direction: [f32; 3],
+    pub ambient_scale: f32,
+    pub shadow: [f32; 3],
+    pub shadow_scale: f32,
+}
+wire!(Light {
+    position,
+    angles,
+    fov,
+    distance,
+    color,
+    scale,
+    ambient,
+    ambient_direction,
+    ambient_scale,
+    shadow,
+    shadow_scale
+});
+
+#[derive(Debug)]
+pub struct Background {
+    pub material: Link<Material>,
+    pub tints: [[f32; 3]; 4],
+}
+wire!(Background { material, tints });
+
+impl Appearance {
+    pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
+        let mut refs = vec![self.base.model.id()];
+        if self.scale.q16() <= 0
+            || self.equipment.len() > 256
+            || self.changes.len() > 8192
+            || !self.base.bone_merge.is_empty()
+        {
+            return Err(Error::Invalid("appearance"));
+        }
+        let mut slots = std::collections::BTreeSet::new();
+        for item in &self.equipment {
+            if item.selection.id() == 0 || item.slot.is_empty() || !slots.insert(&item.slot) {
+                return Err(Error::Invalid("equipment slot"));
+            }
+            for part in item.wearable.iter().chain(&item.additional) {
+                if part.bone_merge.len() > 4096
+                    || part.bone_merge.iter().flatten().any(|&i| i >= 4096)
+                {
+                    return Err(Error::Invalid("wearable bone map"));
+                }
+                refs.push(part.model.id());
+            }
+        }
+        for change in &self.changes {
+            if change.kind.is_empty()
+                || change.extra.len() > 256
+                || !self.equipment.iter().any(|e| e.selection == change.item)
+            {
+                return Err(Error::Invalid("cosmetic modifier"));
+            }
+            refs.extend(change.particle.map(Link::id));
+            refs.extend(change.model.map(Link::id));
+        }
+        if let Some(p) = &self.portrait {
+            let light = &p.light;
+            if [
+                p.position,
+                p.angles,
+                light.position,
+                light.angles,
+                light.color,
+                light.ambient,
+                light.ambient_direction,
+                light.shadow,
+            ]
+            .as_flattened()
+            .iter()
+            .any(|v| !v.is_finite())
+                || [
+                    p.fov,
+                    p.far,
+                    light.fov,
+                    light.distance,
+                    light.scale,
+                    light.ambient_scale,
+                    light.shadow_scale,
+                ]
+                .iter()
+                .any(|v| !v.is_finite())
+                || !(1.0..=179.0).contains(&p.fov)
+                || p.far <= 0.0
+            {
+                return Err(Error::Invalid("portrait framing"));
+            }
+            if let Some(background) = &p.background {
+                if background
+                    .tints
+                    .as_flattened()
+                    .iter()
+                    .any(|v| !v.is_finite())
+                {
+                    return Err(Error::Invalid("portrait tint"));
+                }
+                refs.push(background.material.id());
+            }
+        }
+        Ok(refs)
+    }
+}

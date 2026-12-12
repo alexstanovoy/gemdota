@@ -4,6 +4,7 @@ use crate::api::{
     Action, InputError, Instant, Presented, Queue, QueueError, RoutedOrder, Source, Tick,
     TickContext, TickRate, World, WorldError, WorldFrame,
 };
+use crate::assets::{AssetError, AssetEvent, Resources};
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use bota_proto::{
     Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
@@ -38,6 +39,7 @@ pub enum Input {
 }
 
 enum Work {
+    Asset(AssetEvent),
     Server(Box<ServerMsg>),
     Input(Input),
 }
@@ -83,6 +85,7 @@ pub trait SessionPort {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppError<E> {
+    Asset(AssetError),
     Queue(QueueError),
     Input(InputError),
     Session(E),
@@ -111,6 +114,7 @@ impl Transmission {
 }
 
 pub struct ClientApp<S> {
+    resources: Resources,
     session: S,
     queue: Queue<Work, 256>,
     outbox: VecDeque<Transmission>,
@@ -124,6 +128,7 @@ pub struct ClientApp<S> {
 impl<S: SessionPort> ClientApp<S> {
     pub fn new(session: S) -> Self {
         Self {
+            resources: Resources::default(),
             session,
             queue: Queue::default(),
             outbox: VecDeque::with_capacity(OUTBOX),
@@ -143,6 +148,20 @@ impl<S: SessionPort> ClientApp<S> {
             .push(at, Source::Server, Work::Server(Box::new(msg)))
     }
 
+    pub fn assets_event(&mut self, at: Instant, event: AssetEvent) -> Result<(), QueueError> {
+        let rank = if matches!(event, AssetEvent::Mount(_)) {
+            Source::Control
+        } else {
+            Source::Asset
+        };
+        self.queue.push(at, rank, Work::Asset(event))
+    }
+    pub fn assets(&self) -> Option<&gemdota2_assets::Assets> {
+        self.resources.active()
+    }
+    pub fn stale_assets(&self) -> u64 {
+        self.resources.stale
+    }
     pub fn wakeup(&self) -> Option<Instant> {
         self.queue.wakeup()
     }
@@ -191,6 +210,7 @@ impl<S: SessionPort> ClientApp<S> {
         while let Some(event) = self.queue.pop_due(now).map_err(AppError::Queue)? {
             let at = event.at();
             match event.into_payload() {
+                Work::Asset(event) => self.resources.apply(event).map_err(AppError::Asset)?,
                 Work::Input(input) => self.route(at, input)?,
                 Work::Server(message) => {
                     if let Err(error) = self.receive(at, *message, &mut on_tick) {

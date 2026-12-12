@@ -9,6 +9,16 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+gemdota2_assets = { path = "crates/gemdota2_assets", default-features = false }
+blake3 = { version = "1.8.7", default-features = false }
+miniz_oxide = { version = "0.9.1", default-features = false }
+texture2ddecoder = { version = "0.1.2", default-features = false }
+zune-jpeg = { version = "0.5.15", default-features = false }
+heatel_dota = { path = "../wip/gemdota2-core/heatel/crates/heatel_dota", default-features = false }
+ruzstd = { version = "0.9.1", default-features = false }
+ctt-astcenc = { version = "0.6.1", default-features = false }
+ctt-etcpak = { version = "0.6.1", default-features = false }
+serde_json = { version = "1", default-features = false }
 gemdota2_ui = { path = "crates/gemdota2_ui", default-features = false }
 harfrust = { version = "0.12", default-features = false }
 read-fonts = { version = "0.41", default-features = false }

@@ -5,6 +5,7 @@ include!("../../../tools/product_guard.rs");
 
 extern crate alloc;
 mod app;
+mod assets;
 mod clock;
 mod input;
 mod playout;
@@ -17,6 +18,7 @@ pub mod api {
     pub use super::app::{
         AppError, ClientApp, Input, LobbyView, Phase, SessionPort, Transmission, Update,
     };
+    pub use super::assets::{AssetError, AssetEvent};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,

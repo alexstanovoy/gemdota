@@ -1,0 +1,194 @@
+//! Block-compressed GPU images. Extents distinguish authored content, display
+//! rectangles and physical storage rounded up to a whole compression block.
+use crate::{
+    Error, Result, Tier,
+    schema::Id,
+    wire::{tags, wire},
+};
+
+tags! {pub enum Class { Interface = 1, Hero = 2, World = 3 }}
+tags! {pub enum Role { Colour = 1, Normal = 2, Data = 3, Lookup = 4 }}
+tags! {pub enum Format {
+    Bc1 = 1, Bc3 = 2, Bc4 = 3, Bc5 = 4, Bc6h = 5, Bc7 = 6,
+    Astc4 = 7, Astc6 = 8, Etc2Rgba = 9,
+}}
+tags! {pub enum Packing {
+    Plain = 0, YCoCg = 1, Dxt5Normal = 2, HemiOct = 3, HemiOctBlueToAlpha = 4, NormalRg = 5,
+}}
+
+impl Format {
+    pub fn block(self) -> u32 {
+        if self == Self::Astc6 { 6 } else { 4 }
+    }
+    pub fn block_bytes(self) -> usize {
+        if matches!(self, Self::Bc1 | Self::Bc4) {
+            8
+        } else {
+            16
+        }
+    }
+    pub fn tier(self) -> Tier {
+        match self {
+            Self::Astc4 | Self::Astc6 => Tier::Astc,
+            Self::Etc2Rgba => Tier::Etc2,
+            _ => Tier::Bc,
+        }
+    }
+    pub(crate) fn storage(self, extent: [u32; 2]) -> [u32; 2] {
+        extent.map(|v| v.next_multiple_of(self.block()))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Texture {
+    pub(crate) format: Format,
+    pub(crate) packing: Packing,
+    pub(crate) srgb: bool,
+    pub(crate) extent: [u32; 2],
+    pub(crate) display: [u32; 2],
+    pub(crate) layers: u16,
+    pub(crate) cube: bool,
+    pub(crate) levels: Vec<Vec<u8>>,
+}
+wire!(Texture {
+    format,
+    packing,
+    srgb,
+    extent,
+    display,
+    layers,
+    cube,
+    levels
+});
+
+impl Texture {
+    pub fn format(&self) -> Format {
+        self.format
+    }
+    pub fn packing(&self) -> Packing {
+        self.packing
+    }
+    pub fn srgb(&self) -> bool {
+        self.srgb
+    }
+    pub fn extent(&self) -> [u32; 2] {
+        self.extent
+    }
+    pub fn display(&self) -> [u32; 2] {
+        self.display
+    }
+    pub fn storage(&self) -> [u32; 2] {
+        self.format.storage(self.extent)
+    }
+    /// Includes all six faces for each cube.
+    pub fn layers(&self) -> u16 {
+        self.layers
+    }
+    pub fn cube(&self) -> bool {
+        self.cube
+    }
+    pub fn levels(&self) -> &[Vec<u8>] {
+        &self.levels
+    }
+    pub fn gpu_bytes(&self) -> usize {
+        self.levels.iter().map(Vec::len).sum()
+    }
+
+    fn layout(&self, level: usize) -> (usize, usize) {
+        let [x, y] = self
+            .storage()
+            .map(|v| (v >> level).max(1).div_ceil(self.format.block()) as usize);
+        (x * self.format.block_bytes(), y)
+    }
+
+    pub(crate) fn validate(&self, tier: Tier) -> Result<Vec<Id>> {
+        if self.format.tier() != tier
+            || self.srgb
+                && (self.packing != Packing::Plain
+                    || matches!(self.format, Format::Bc4 | Format::Bc5 | Format::Bc6h))
+        {
+            return Err(Error::Invalid("texture tier or transfer"));
+        }
+        if self.layers == 0
+            || self.layers > 2048
+            || self.cube && (!self.layers.is_multiple_of(6) || self.extent[0] != self.extent[1])
+            || self.extent.iter().any(|v| !(1..=16384).contains(v))
+            || self
+                .display
+                .into_iter()
+                .zip(self.extent)
+                .any(|(d, s)| d == 0 || d > s)
+            || self.levels.is_empty()
+            || self.levels.len() > self.extent[0].max(self.extent[1]).ilog2() as usize + 1
+        {
+            return Err(Error::Invalid("texture dimensions"));
+        }
+        for (level, bytes) in self.levels.iter().enumerate() {
+            let (stride, rows) = self.layout(level);
+            if (stride * rows).checked_mul(self.layers as usize) != Some(bytes.len()) {
+                return Err(Error::Invalid("texture mip length"));
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn upload(&self) -> Upload<'_> {
+        Upload {
+            texture: self,
+            level: 0,
+            layer: 0,
+            row: 0,
+        }
+    }
+}
+
+pub struct Upload<'a> {
+    texture: &'a Texture,
+    level: usize,
+    layer: usize,
+    row: usize,
+}
+pub struct BlockRows<'a> {
+    pub level: usize,
+    pub layer: usize,
+    pub first_block_row: usize,
+    pub block_rows: usize,
+    pub row_bytes: usize,
+    pub bytes: &'a [u8],
+}
+impl<'a> Upload<'a> {
+    pub fn done(&self) -> bool {
+        self.level == self.texture.levels.len()
+    }
+
+    /// Consumes whole block rows of one mip and one face. None with work
+    /// pending means the shared byte budget cannot hold the next row.
+    pub fn take(&mut self, budget: &mut usize) -> Option<BlockRows<'a>> {
+        let level = self.texture.levels.get(self.level)?;
+        let (stride, rows) = self.texture.layout(self.level);
+        let n = (*budget / stride).min(rows - self.row);
+        if n == 0 {
+            return None;
+        }
+        let start = (self.layer * rows + self.row) * stride;
+        let chunk = BlockRows {
+            level: self.level,
+            layer: self.layer,
+            first_block_row: self.row,
+            block_rows: n,
+            row_bytes: stride,
+            bytes: &level[start..start + n * stride],
+        };
+        *budget -= chunk.bytes.len();
+        self.row += n;
+        if self.row == rows {
+            self.row = 0;
+            self.layer += 1;
+            if self.layer == self.texture.layers as usize {
+                self.layer = 0;
+                self.level += 1;
+            }
+        }
+        Some(chunk)
+    }
+}

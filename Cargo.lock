@@ -59,10 +59,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "arrayvec"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures",
+]
 
 [[package]]
 name = "block-buffer"
@@ -242,6 +261,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -266,6 +294,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "ctt-astcenc"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc6dc5595dd5b65dd4cf644bf0d9159f0bd3de2e37c539a1a8df12fb1ecfdd77"
+dependencies = [
+ "bitflags",
+ "cc",
+ "paste",
+]
+
+[[package]]
+name = "ctt-etcpak"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d56f34893228fab7feeb599eeff99a4202b5cbfccd8a280c630365a7f49bce0"
+dependencies = [
+ "cc",
+ "paste",
 ]
 
 [[package]]
@@ -342,6 +391,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_assets"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "ctt-astcenc",
+ "ctt-etcpak",
+ "heatel",
+ "heatel_dota",
+ "miniz_oxide 0.9.1",
+ "ruzstd",
+ "serde_json",
+ "texture2ddecoder",
+ "thiserror",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "gemdota2_audio"
 version = "0.1.0"
 dependencies = [
@@ -355,6 +421,7 @@ name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
  "bota_proto",
+ "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",
@@ -369,6 +436,7 @@ version = "0.1.0"
 dependencies = [
  "bota_core",
  "bota_proto",
+ "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_gpu_types",
  "gemdota2_ui",
@@ -471,8 +539,16 @@ dependencies = [
  "png",
  "ruzstd",
  "serde_json",
+ "texpresso",
  "texture2ddecoder",
  "thiserror",
+]
+
+[[package]]
+name = "heatel_dota"
+version = "0.2.3"
+dependencies = [
+ "heatel",
 ]
 
 [[package]]
@@ -867,6 +943,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "texpresso"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8550677e2259d675a7841cb1403db35f330cc9e58674c8c5caa12dd12c51dc71"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "texture2ddecoder"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1063,4 +1148,19 @@ checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",
+]
+
+[[package]]
+name = "zune-core"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+dependencies = [
+ "zune-core",
 ]
