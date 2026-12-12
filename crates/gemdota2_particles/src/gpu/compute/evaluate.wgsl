@@ -307,13 +307,20 @@ fn noise(seed:u32,p:vec4<f32>)->vec3<f32>{
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
     let i=invocation.x;
-    if i>=work[0].total {return;}
+    if i>=(work[0].total&0x7fffffffu) {return;}
+    let capacity=arrayLength(&raw_alpha)/2u;
+    let raw_in=(work[0].total>>31u)*capacity;
     let link=work[i];
     var p:Particle;
     if (link.source&0x80000000u)!=0u{p=seeds[link.source&0x7fffffffu];}
     else {p=previous[link.source];}
     var unfaded=link.alpha;
-    if (link.source&0x80000000u)==0u {unfaded=raw_alpha[work[0].pad.x+link.source];}
+    if (link.source&0x80000000u)==0u {unfaded=raw_alpha[raw_in+link.source];}
+    if link.pad.y!=0u {
+        if link.pad.y==2u {p.previous=p.position;}
+        p.age=bitcast<f32>(link.pad.x);
+        p.alpha=unfaded;
+    }
     var saved_pos:vec3<f32>;
     var saved_vel:vec3<f32>;
     var fade=1.;
@@ -593,6 +600,6 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
             default:{}
         }
     }
-    raw_alpha[work[0].pad.y+i]=unfaded;
+    raw_alpha[capacity-raw_in+i]=unfaded;
     output[i]=p;
 }

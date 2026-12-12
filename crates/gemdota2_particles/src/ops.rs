@@ -2120,6 +2120,9 @@ impl FadeDuration {
     }
 
     pub(crate) fn draw(self, rng: &mut SplitMix64) -> f32 {
+        if self.range[0].to_bits() == self.range[1].to_bits() {
+            return self.range[0];
+        }
         lerp(self.range, power(rng.unit(), self.exponent))
     }
 
@@ -2776,7 +2779,90 @@ pub enum Operator {
     },
 }
 
+/// Coefficients shared by the particles that took a full time step. Births
+/// with a partial step still sample their own time. Random and attribute
+/// providers are always evaluated in the original draw order.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Coefficients {
+    #[default]
+    Varying,
+    Movement(f32, f32),
+    Turn(f32, Quat),
+    Radius([f32; 2]),
+}
+
+fn retained(dt: f32, drag: f32) -> f32 {
+    if dt == 0. || drag == 0. {
+        1.
+    } else {
+        power(1. - drag, 30. * dt)
+    }
+}
+
+impl Coefficients {
+    pub(crate) fn prepare(op: &Operator, points: &ControlPoints, strength: f32, step: f32) -> Self {
+        match op {
+            Operator::BasicMovement { drag, .. } => {
+                let dt = step * strength;
+                Self::Movement(dt, retained(dt, *drag))
+            }
+            Operator::RotateAroundAxis {
+                cp,
+                axis: VectorInput::Literal(axis),
+                rate,
+                local,
+            } if rate.is_constant() => {
+                let angle = rate.constant().unwrap().to_radians() * step;
+                Self::Turn(step, axis_turn(&points[*cp], *local, *axis, angle))
+            }
+            Operator::InterpolateRadius { scale, .. } => {
+                if let [Some(a), Some(b)] = scale.each_ref().map(ScalarInput::constant) {
+                    Self::Radius([a, b])
+                } else {
+                    Self::Varying
+                }
+            }
+            _ => Self::Varying,
+        }
+    }
+    pub(crate) fn retention(self, dt: f32, drag: f32) -> f32 {
+        if let Self::Movement(t, value) = self
+            && t == dt
+        {
+            value
+        } else {
+            retained(dt, drag)
+        }
+    }
+    pub(crate) fn radius(
+        self,
+        p: &ParticleStep<'_>,
+        ctx: &OperatorContext<'_>,
+        scale: &[ScalarInput; 2],
+        ordinal: usize,
+    ) -> [f32; 2] {
+        if let Self::Radius(range) = self {
+            return range;
+        }
+        let at = p.scalar_context(ctx);
+        let mut rng = particle_random(ctx.seed, p.pool.draw_key[p.index], ordinal);
+        scale.each_ref().map(|s| s.eval(&at, &mut rng))
+    }
+}
+
+fn axis_turn(point: &crate::ControlPoint, local: bool, axis: Vec3, angle: f32) -> Quat {
+    let mut direction = normalize(axis);
+    if direction == Vec3::ZERO {
+        direction = Vec3::Z;
+    }
+    if local {
+        direction = point.transform_direction(direction);
+    }
+    turn_about(direction, angle)
+}
+
 pub(crate) struct OperatorContext<'a> {
+    pub(crate) coefficients: Coefficients,
     pub(crate) points: &'a ControlPoints,
     pub(crate) parent: Option<&'a ParticlePool>,
     pub(crate) seed: u64,
@@ -2813,6 +2899,27 @@ impl<'a> ParticleStep<'a> {
 
     fn attributes(&self) -> Attributes {
         self.pool.attributes(self.index)
+    }
+    pub(crate) fn turn(&self, ctx: &OperatorContext<'_>, op: &Operator, ordinal: usize) -> Quat {
+        let step = self.pool.step_time[self.index];
+        if let Coefficients::Turn(t, turn) = ctx.coefficients
+            && t == step
+        {
+            return turn;
+        }
+        let Operator::RotateAroundAxis {
+            cp,
+            axis,
+            rate,
+            local,
+        } = op
+        else {
+            unreachable!()
+        };
+        let at = self.scalar_context(ctx);
+        let mut rng = particle_random(ctx.seed, self.pool.draw_key[self.index], ordinal);
+        let angle = rate.eval(&at, &mut rng).to_radians() * step;
+        axis_turn(&ctx.points[*cp], *local, axis.eval(&at, &mut rng), angle)
     }
     pub(crate) fn scalar_context<'c>(&self, context: &'c OperatorContext<'c>) -> ScalarContext<'c> {
         self.pool.scalar_context(self.index, context)
@@ -3309,11 +3416,7 @@ impl Operator {
                 let pool = &mut particle.pool;
                 let dt = pool.step_time[index] * context.strength;
                 // Authored drag is the fraction lost per 1/30 second, independent of match rate.
-                let retained = if dt == 0.0 {
-                    1.0
-                } else {
-                    power(1.0 - drag, 30.0 * dt)
-                };
+                let retained = context.coefficients.retention(dt, drag);
                 pool.vel[index] = (pool.vel[index] + gravity * dt) * retained;
                 pool.pos[index] += pool.vel[index] * dt;
             }
@@ -3522,25 +3625,9 @@ impl Operator {
                 );
                 particle.set_scalar(field, next);
             }
-            Self::RotateAroundAxis {
-                cp,
-                ref axis,
-                ref rate,
-                local,
-            } => {
-                let at = particle.scalar_context(context);
-                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+            Self::RotateAroundAxis { cp, .. } => {
                 let point = &context.points[cp];
-                let step_time = particle.pool.step_time[index];
-                let angle = rate.eval(&at, &mut rng).to_radians() * step_time;
-                let mut direction = normalize(axis.eval(&at, &mut rng));
-                if direction == Vec3::ZERO {
-                    direction = Vec3::Z;
-                }
-                if local {
-                    direction = point.transform_direction(direction);
-                }
-                let turn = turn_about(direction, angle);
+                let turn = particle.turn(context, self, ordinal);
                 let pool = &mut particle.pool;
                 for position in [&mut pool.pos[index], &mut pool.prev_pos[index]] {
                     let turned = point.pos + rotate(turn, *position - point.pos);
@@ -3762,9 +3849,9 @@ impl Operator {
                 ease,
                 bias,
             } => {
-                let at = particle.scalar_context(context);
-                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
-                let range = scale.each_ref().map(|v| v.eval(&at, &mut rng));
+                let range = context
+                    .coefficients
+                    .radius(particle, context, scale, ordinal);
                 let progress = particle.progress(time);
                 let t = if ease {
                     smoothstep(progress)

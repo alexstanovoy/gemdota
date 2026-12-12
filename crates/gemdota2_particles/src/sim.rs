@@ -735,7 +735,14 @@ impl SystemInstance {
                         self.counts.skipped += 1;
                         continue;
                     }
+                    let step = self.pool.step_time.first().copied().unwrap_or_default();
                     let context = OperatorContext {
+                        coefficients: crate::ops::Coefficients::prepare(
+                            operator,
+                            &self.points,
+                            strength,
+                            step,
+                        ),
                         points: &self.points,
                         parent,
                         seed: self.seed,

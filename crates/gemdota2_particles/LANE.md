@@ -118,3 +118,10 @@ render ABI. Neighbour reads use the immutable prior row plus motion through the
 authored step. Host mirrors only scalars required for death checks. Alternating
 whole writes and 128 KiB chunks gave upload p99 309/312 µs and host p99 1.025/1.029
 ms. Retained whole writes. Most host time still goes to preparation.
+
+In the first Linux CPU sample (216 ticks), scalar-context construction led with
+16 ticks. Caching full-step rotation, retention and constant radius ranges,
+compacting contiguous survivors and sharing bit-identical command streams
+preserved 600 frames. Preparation p99 fell from 837 to 637 µs, CPU sim+draw
+1.011 to 0.924 ms. Transfer fell 630,510 → 516,411 B/frame, yet upload p99
+rose 75 → 327 µs and hybrid p99 1.086 → 1.148 ms. Measurements vary with load.

@@ -23,6 +23,7 @@ struct Row {
     birth: Option<Particle>,
     source: u32,
     commands: Vec<Command>,
+    steps: u32,
 }
 
 // The host can sample providers that read immutable birth data, age and
@@ -265,6 +266,7 @@ impl Deferred {
                     birth: None,
                     source: ABSENT,
                     commands: Vec::with_capacity(instructions),
+                    steps: 0,
                 })
                 .collect();
             let (radius_predicate, alpha_predicate) = predicates(def);
@@ -283,11 +285,14 @@ impl Deferred {
         for (i, row) in self.rows.iter_mut().take(pool.len()).enumerate() {
             let born = row.bind(pool, i);
             row.push(0, [pool.age[i], f32::from(!born)]);
+            row.steps += 1;
         }
     }
     pub(crate) fn compact(&mut self, dead: &[bool]) {
-        let mut target = 0;
-        for (i, &died) in dead.iter().enumerate() {
+        let Some(mut target) = dead.iter().position(|&d| d) else {
+            return;
+        };
+        for (i, &died) in dead.iter().enumerate().skip(target + 1) {
             if !died {
                 self.rows.swap(i, target);
                 target += 1;
@@ -582,24 +587,9 @@ impl Deferred {
                     row.push(20, [c.x, c.y, c.z, scale, f32::from(normalize)]);
                 }
             }
-            Op::RotateAroundAxis {
-                cp,
-                ref axis,
-                ref rate,
-                local,
-            } => {
-                let at = p.scalar_context(ctx);
-                let point = &ctx.points[cp];
-                let angle = rate.eval(&at, &mut rng).to_radians() * dt;
-                let mut axis = crate::math::normalize(axis.eval(&at, &mut rng));
-                if axis == Vec3::ZERO {
-                    axis = Vec3::Z;
-                }
-                if local {
-                    axis = point.transform_direction(axis);
-                }
-                let c = point.pos;
-                let q = crate::math::turn_about(axis, angle);
+            Op::RotateAroundAxis { cp, .. } => {
+                let c = ctx.points[cp].pos;
+                let q = p.turn(ctx, op, ordinal);
                 row.push(21, [c.x, c.y, c.z, ctx.strength]);
                 row.push(22, q.to_array());
             }
@@ -760,11 +750,7 @@ impl Deferred {
             }
             Op::BasicMovement { gravity, drag, .. } => {
                 let dt = dt * ctx.strength;
-                let retention = if dt == 0. {
-                    1.
-                } else {
-                    power(1. - drag, 30. * dt)
-                };
+                let retention = ctx.coefficients.retention(dt, drag);
                 row.push(2, [gravity.x, gravity.y, gravity.z, dt, retention]);
             }
             Op::Decay | Op::EndCapTimedDecay { .. } => op.apply(p, ctx, ordinal),
@@ -831,8 +817,7 @@ impl Deferred {
                 ease,
                 bias,
             } => {
-                let at = p.scalar_context(ctx);
-                let [a, b] = scale.each_ref().map(|s| s.eval(&at, &mut rng));
+                let [a, b] = ctx.coefficients.radius(p, ctx, scale, ordinal);
                 let t = p.progress(time);
                 let t = if ease {
                     t
@@ -915,19 +900,41 @@ impl Deferred {
                 slot.source
             };
             slot.source = frame.work.len() as u32;
+            // The first age marker fits in the work row. Adjacent particles
+            // commonly share the complete remaining stream. Compare *bits* to
+            // preserve signed zero and never intern based on a hash alone.
+            let (pad, commands) = if let Some((begin, ops)) = slot.commands.split_first() {
+                debug_assert_eq!(begin.kind, 0);
+                ([begin.data[0].to_bits(), 1 + begin.data[1] as u32], ops)
+            } else {
+                ([0; 2], &[][..])
+            };
+            let count = commands.len();
+            let stream = &mut frame.commands;
+            let first = if stream.len() >= count
+                && bytemuck::cast_slice::<_, u8>(&stream[stream.len() - count..])
+                    == bytemuck::cast_slice::<_, u8>(commands)
+            {
+                stream.len() - count
+            } else {
+                let first = stream.len();
+                stream.extend_from_slice(commands);
+                first
+            };
             frame.work.push(Work {
                 source,
-                first: frame.commands.len() as u32,
-                count: slot.commands.len() as u32,
+                first: first as u32,
+                count: count as u32,
                 total: 0,
                 color: birth.color,
                 radius: birth.radius,
                 alpha: birth.alpha,
                 alpha2: birth.alpha2,
-                pad: [0; 2],
+                pad,
             });
-            frame.operations += slot.commands.iter().filter(|op| op.kind != 0).count();
-            frame.commands.append(&mut slot.commands);
+            frame.operations += slot.commands.len() - slot.steps as usize;
+            slot.commands.clear();
+            slot.steps = 0;
         }
     }
 }
@@ -943,6 +950,7 @@ impl Row {
         self.birth = Some(Particle::from_pool(pool, index));
         self.source = ABSENT;
         self.commands.clear();
+        self.steps = 0;
         true
     }
     fn scalar(&mut self, field: ScalarField, mode: f32, a: f32, b: f32, share: f32, dt: f32) {

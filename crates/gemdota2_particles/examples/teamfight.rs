@@ -180,21 +180,42 @@ fn rank(definitions: &[Arc<SystemDefinition>], spans: &[gpu::compute::Span], cou
     for ((device, path), (def, n, count)) in groups {
         let short = path.rsplit('/').next().unwrap();
         let label = if device { "gpu" } else { "cpu" };
-        let ops = def
-            .operators
-            .iter()
-            .map(|op| format!("{:?}", op.function))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let forces = def.forces.iter().map(|s| &s.function).collect::<Vec<_>>();
-        let constraints = def
-            .constraints
-            .iter()
-            .map(|s| &s.function)
-            .collect::<Vec<_>>();
-        println!(
-            "node {label} {n} {count} {short} {ops} forces={forces:?} constraints={constraints:?}"
-        );
+        println!("node {label} {n} {count} {short}");
+        if !device {
+            for stage in &def.pre_emission {
+                if matches!(
+                    stage.function,
+                    gemdota2_particles::PreEmission::Center { .. }
+                ) {
+                    println!("center {short} {:?}", stage.function);
+                }
+            }
+            for stage in &def.operators {
+                if !matches!(stage.function, bridge::Update::Particle(_)) {
+                    println!("cp {short} {:?}", stage.function);
+                }
+            }
+            for child in &def.children {
+                use gemdota2_particles::{Initializer as Init, Operator as Op};
+                let child = &child.definition;
+                let name = child.path.rsplit('/').next().unwrap();
+                for stage in &child.initializers {
+                    if matches!(
+                        stage.function,
+                        Init::CreateFromParent { .. } | Init::InheritFromParent { .. }
+                    ) {
+                        println!("birth {short} -> {name} {:?}", stage.function);
+                    }
+                }
+                for stage in &child.operators {
+                    if let bridge::Update::Particle(op) = &stage.function
+                        && matches!(**op, Op::InheritFromParentParticlesV2 { .. })
+                    {
+                        println!("inherit {short} -> {name} {op:?}");
+                    }
+                }
+            }
+        }
     }
 }
 
