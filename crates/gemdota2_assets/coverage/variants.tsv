@@ -1,0 +1,36 @@
+GD2-COVERAGE	1	6997
+class	couriers	158	160	38d3fec9a00153e75cdc0810df1acc899053d0c455f45e62f4134bf5ee3a71cb
+missing	couriers	models/courier/baby_rosh/babyroshan_alt.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c
+missing	couriers	models/courier/baby_rosh/babyroshan_alt_flying.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c
+class	lane creeps	123	124	98f9ed96f02e3fa8c790ea31c0f851f4ab21e4491e7561ed463359013efd146c
+missing	lane creeps	models/creeps/lane_creeps/creep_dc_radiant/creep_dc_radiant_melee_mega.vmdl_c	dependency materials/models/creeps/lane_creeps/creep_dc_radiant/melee_mega/creep_dc_radiant_melee_mega_lucky_frog.vmat_c
+class	materials	1682	1689	a75f4cbc8f54e36c5ce6edb920f21098c97adad2bbb415de96e6f15f910db970
+missing	materials	materials/.vmat_c	installed resource: pak01_dir.vpk:materials/.vmat_c: no such file
+missing	materials	materials/blends/mod_dire_citadel_001b.vmat_c	installed resource: pak01_dir.vpk:materials/blends/mod_dire_citadel_001b.vmat_c: no such file
+missing	materials	materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c	installed resource: pak01_dir.vpk:materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c: no such file
+missing	materials	materials/models/creeps/lane_creeps/creep_dc_radiant/melee_mega/creep_dc_radiant_melee_mega_lucky_frog.vmat_c	installed resource: pak01_dir.vpk:materials/models/creeps/lane_creeps/creep_dc_radiant/melee_mega/creep_dc_radiant_melee_mega_lucky_frog.vmat_c: no such file
+missing	materials	materials/models/props_gameplay/dota_ar_frame/dota_ar_frame.vmat_c	installed resource: pak01_dir.vpk:materials/models/props_gameplay/dota_ar_frame/dota_ar_frame.vmat_c: no such file
+missing	materials	materials/models/props_gameplay/gold_bag_carnival.vmat_c	installed resource: pak01_dir.vpk:materials/models/props_gameplay/gold_bag_carnival.vmat_c: no such file
+missing	materials	materials/models/props_nature/cliff_wall_05_snow.vmat_c	installed resource: pak01_dir.vpk:materials/models/props_nature/cliff_wall_05_snow.vmat_c: no such file
+class	model files	2578	2578	d767cf61beb79683ccd4c47165e3a968668ae06a400854d4f377f316268eb3cd
+class	models	2569	2578	d767cf61beb79683ccd4c47165e3a968668ae06a400854d4f377f316268eb3cd
+missing	models	models/courier/baby_rosh/babyroshan_alt.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c
+missing	models	models/courier/baby_rosh/babyroshan_alt_flying.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c
+missing	models	models/creeps/lane_creeps/creep_dc_radiant/creep_dc_radiant_melee_mega.vmdl_c	dependency materials/models/creeps/lane_creeps/creep_dc_radiant/melee_mega/creep_dc_radiant_melee_mega_lucky_frog.vmat_c
+missing	models	models/props_debris/clay_pot003.vmdl_c	dependency materials/.vmat_c
+missing	models	models/props_gameplay/dota_ar_frame/dota_ar_frame.vmdl_c	dependency materials/models/props_gameplay/dota_ar_frame/dota_ar_frame.vmat_c
+missing	models	models/props_gameplay/gold_bag.vmdl_c	dependency materials/models/props_gameplay/gold_bag_carnival.vmat_c
+missing	models	models/props_nature/cliff_wall_05.vmdl_c	dependency materials/models/props_nature/cliff_wall_05_snow.vmat_c
+missing	models	models/props_structures/bad_ancient001.vmdl_c	dependency materials/.vmat_c
+missing	models	models/props_structures/column001.vmdl_c	dependency materials/blends/mod_dire_citadel_001b.vmat_c
+class	neutral creeps	66	66	b17d1496979d49279bc8b70fc60472508d269636c9d3d0bd35b5dc2f3b9890e4
+class	other creeps	43	43	7bd5da3276cdfde9c5b111c005866dd43ef44a99910baeaa46eee9563f24e1af
+class	other props	1552	1556	01aeed33778e2a39313aad815aba09a7687536893eba937ef05ae7df87b3e830
+missing	other props	models/props_debris/clay_pot003.vmdl_c	dependency materials/.vmat_c
+missing	other props	models/props_gameplay/dota_ar_frame/dota_ar_frame.vmdl_c	dependency materials/models/props_gameplay/dota_ar_frame/dota_ar_frame.vmat_c
+missing	other props	models/props_gameplay/gold_bag.vmdl_c	dependency materials/models/props_gameplay/gold_bag_carnival.vmat_c
+missing	other props	models/props_nature/cliff_wall_05.vmdl_c	dependency materials/models/props_nature/cliff_wall_05_snow.vmat_c
+class	structures	627	629	4210a2c79ccb419c025088cc78d96cf169dcc05707367a278cc72de9f05715c0
+missing	structures	models/props_structures/bad_ancient001.vmdl_c	dependency materials/.vmat_c
+missing	structures	models/props_structures/column001.vmdl_c	dependency materials/blends/mod_dire_citadel_001b.vmat_c
+class	textures	4170	4170	0e2d11e8fd17d850b65d3e82bab1f1fb3c32ffb43700630b5d1c678e8009b1b7

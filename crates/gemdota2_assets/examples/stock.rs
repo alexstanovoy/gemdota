@@ -19,7 +19,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_core(directory.join("../core"))?
         .overlay("maps/dota.vpk")?;
     let mut checked = 0;
-    for name in ["roster", "map", "effects", "images", "sound"] {
+    for name in [
+        "roster",
+        "map",
+        "effects",
+        "images",
+        "sound",
+        "variants",
+        "documents",
+    ] {
         if !requested.is_empty() && !requested.iter().any(|s| s == name) {
             continue;
         }

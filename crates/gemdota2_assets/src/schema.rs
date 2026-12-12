@@ -14,7 +14,22 @@ pub struct Compression {
     pub etc2: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Desktop,
+    Mobile,
+}
+
 impl Compression {
+    /// Select once from the adapter's advertised features, before requesting
+    /// the device and the URL. Mobile UI retains native-pixel resolution.
+    pub fn tier(self, target: Target) -> Result<Tier> {
+        self.select(match target {
+            Target::Desktop => &[Tier::Bc],
+            Target::Mobile => &[Tier::Astc, Tier::Etc2],
+        })
+    }
+
     /// Called before device creation or fetching a tier. Preferences are host policy.
     pub fn select(self, preferred: &[Tier]) -> Result<Tier> {
         preferred

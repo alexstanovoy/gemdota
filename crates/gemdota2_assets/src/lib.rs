@@ -31,7 +31,7 @@ pub use pack::{Encoded, Identity, Pack, Request, Writer};
 pub use particle::ParticleSet;
 pub use schema::{
     Asset, Compression, Kind, Link, SourceMap, SourceModel, SourcePanorama, SourceParticle,
-    SourceSnapshot, SourceSound, Tier,
+    SourceSnapshot, SourceSound, Target, Tier,
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;

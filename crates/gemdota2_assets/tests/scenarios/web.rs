@@ -103,3 +103,21 @@ fn requesting_a_page_never_fetches_the_adjacent_audio_bank() {
         content.len()
     );
 }
+
+#[test]
+fn the_adapter_must_support_the_selected_delivery_tier_before_fetch() {
+    use gemdota2_assets::{Compression, Target};
+    let mut formats = Compression {
+        bc: true,
+        astc: true,
+        etc2: true,
+    };
+    assert_eq!(formats.tier(Target::Desktop).unwrap(), Tier::Bc);
+    assert_eq!(formats.tier(Target::Mobile).unwrap(), Tier::Astc);
+    formats.astc = false;
+    assert_eq!(formats.tier(Target::Mobile).unwrap(), Tier::Etc2);
+    formats.etc2 = false;
+    assert!(formats.tier(Target::Mobile).is_err());
+    formats.bc = false;
+    assert!(formats.tier(Target::Desktop).is_err());
+}

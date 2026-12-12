@@ -37,7 +37,7 @@ pub(super) fn read(
         .ok_or(Error::Invalid("model DATA"))??;
     let ctrl = resource.kv3_in(b"CTRL", &mut budget).transpose()?;
     let rig = ModelRig::read(resource)?;
-    if rig.bones.len() > 4096 || data.rows("m_meshGroups").len() > 64 {
+    if rig.bones.len() > 4096 || data.rows("m_meshGroups").len() > crate::model::MAX_GROUPS {
         return Err(Error::Limit("model bones or groups"));
     }
     let bones = rig
