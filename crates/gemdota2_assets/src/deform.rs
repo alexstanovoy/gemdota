@@ -10,7 +10,8 @@ use crate::{
 #[derive(Debug)]
 pub struct Cloth {
     pub static_nodes: u16,
-    pub first_position_driven: u16,
+    /// Older PHYS revisions have no position-driven partition field.
+    pub first_position_driven: Option<u16>,
     pub bones: Vec<Option<u16>>,
 }
 wire!(Cloth {
@@ -24,7 +25,9 @@ impl Cloth {
         if n == 0
             || n > 4096
             || self.static_nodes as usize > n
-            || self.first_position_driven as usize > n
+            || self
+                .first_position_driven
+                .is_some_and(|i| i < self.static_nodes || i as usize > n)
             || self.bones.iter().flatten().any(|&b| b as usize >= bones)
         {
             return Err(Error::Invalid("cloth controller map"));

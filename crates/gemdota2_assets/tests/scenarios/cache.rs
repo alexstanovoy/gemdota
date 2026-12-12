@@ -1,4 +1,4 @@
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 use gemdota2_assets::{
     AssetState, Assets, Cache, Epoch, Error, Identity, Link, SourceSound, Tier, Writer,
 };

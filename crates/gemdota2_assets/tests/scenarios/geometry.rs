@@ -1,9 +1,4 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-use gemdota2_assets::{
-    AssetState, Assets, Epoch, Pack, Tier,
-    cook::{Install, Plan},
-    texture::Class,
-};
+use gemdota2_assets::{AssetState, Assets, Epoch, Pack, Tier, cook::Plan, texture::Class};
 use heatel::{
     Resource,
     model::{Model, ModelRig},
@@ -11,11 +6,11 @@ use heatel::{
 
 #[test]
 fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let path = "models/heroes/pudge/pudge.vmdl";
     let mut plan = Plan::new(Tier::Bc, 0);
     let link = plan.model(path, Class::Hero).unwrap();
-    let cooked = plan.cook(&install, [0; 32]).unwrap();
+    let cooked = plan.cook(install, [0; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
     let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(9));
@@ -77,8 +72,9 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
 #[test]
 fn enabled_hero_geometry_agrees_with_build_6997_mdat_counts() {
     use heatel::keyvalues::{parse_ordered, text};
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let mut models = 0;
+    let (mut faces, mut cloth, mut nodes) = (0, 0, 0);
     let mut sockets = 0;
     let mut triangles = [0, 0];
     let mut switches = 0;
@@ -94,9 +90,16 @@ fn enabled_hero_geometry_agrees_with_build_6997_mdat_counts() {
                 continue;
             }
             let path = hero.nonempty("Model").unwrap();
-            match gemdota2_assets::cook::model(&install, path, Class::Hero) {
+            match gemdota2_assets::cook::model(install, path, Class::Hero) {
                 Ok(model) => {
                     models += 1;
+                    if model.meshes.iter().any(|mesh| mesh.face.is_some()) {
+                        faces += 1;
+                    }
+                    if let Some(rig) = &model.cloth {
+                        cloth += 1;
+                        nodes += rig.bones.len();
+                    }
                     sockets += model.attachments.len();
                     if model.switch_distances == [0.0, 1.0] {
                         switches += 1;
@@ -119,13 +122,15 @@ fn enabled_hero_geometry_agrees_with_build_6997_mdat_counts() {
     );
     assert_eq!((models, sockets, switches), (127, 1112, 117));
     assert_eq!(triangles, [531687, 335170]);
+    assert_eq!((cloth, nodes), (99, 9362));
+    assert_eq!(faces, 121);
 }
 
 #[test]
 fn hitbox_corners_keep_the_authored_order_and_offer_sorted_bounds() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let model = gemdota2_assets::cook::model(
-        &install,
+        install,
         "models/heroes/muerta/muerta_base.vmdl",
         Class::Hero,
     )

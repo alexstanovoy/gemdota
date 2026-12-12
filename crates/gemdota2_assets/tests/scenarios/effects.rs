@@ -1,14 +1,9 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-use gemdota2_assets::{
-    AssetState, Assets, Epoch, Pack, Texture, Tier,
-    cook::{Install, Plan},
-    texture::Class,
-};
+use gemdota2_assets::{AssetState, Assets, Epoch, Pack, Texture, Tier, cook::Plan, texture::Class};
 use heatel::texture::TextureMeta;
 
 #[test]
 fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let mut plan = Plan::new(Tier::Bc, 0);
     // Independent, unique definitions counted in the build 6997 child graphs.
     let mut roots = Vec::new();
@@ -22,7 +17,7 @@ fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
         let path = format!("particles/units/heroes/{name}.vpcf");
         roots.push((plan.particle(&path, Class::Hero).unwrap(), path, count));
     }
-    let cooked = plan.cook(&install, [1; 32]).unwrap();
+    let cooked = plan.cook(install, [1; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
     let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(1));

@@ -80,3 +80,9 @@ fn truncation_corruption_and_unknown_version_are_refused() {
         Err(Error::Version(99))
     ));
 }
+
+#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
+mod scenarios;
+
+#[path = "scenarios/cache.rs"]
+mod cache;

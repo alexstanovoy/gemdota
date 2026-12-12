@@ -9,7 +9,8 @@ publish = false
 
 [features]
 default = []
-cook = ["dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
+cache = []
+cook = ["cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
 
 [dependencies]
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }

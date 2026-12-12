@@ -1,9 +1,10 @@
+#![deny(clippy::float_arithmetic)]
 //! Immutable, typed assets for the native and browser clients.
 //! Only the native `cook` feature reads the player's mounted installation.
 #![forbid(unsafe_code)]
 pub mod appearance;
 mod assets;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 mod cache;
 #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
 pub mod cook;
@@ -19,7 +20,7 @@ mod wire;
 
 pub use appearance::{Appearance, Selection};
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
 pub use material::Material;
 pub use model::Model;

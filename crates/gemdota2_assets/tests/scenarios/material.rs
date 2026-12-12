@@ -1,8 +1,7 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
 use gemdota2_assets::{
     AssetState, Assets, Epoch, Error, Identity, Link, Material, MissingReason, Pack, Texture, Tier,
     Writer,
-    cook::{Install, Plan},
+    cook::Plan,
     material::{Parameter, Value},
     texture::Class,
 };
@@ -47,7 +46,7 @@ fn missing_texture_removes_the_surface_and_counts_once() {
 
 #[test]
 fn axe_material_loads_the_shader_and_its_actual_texture_graph() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let mut plan = Plan::new(Tier::Bc, 0);
     let root = plan
         .material(
@@ -55,8 +54,8 @@ fn axe_material_loads_the_shader_and_its_actual_texture_graph() {
             Class::Hero,
         )
         .unwrap();
-    let identity = plan.identity(&install, [1; 32]);
-    let cooked = plan.cook(&install, [1; 32]).unwrap();
+    let identity = plan.identity(install, [1; 32]);
+    let cooked = plan.cook(install, [1; 32]).unwrap();
     assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
     let pack = Pack::open(&cooked.bytes.index, identity).unwrap();
     let mut assets = Assets::new(&pack, Epoch::new(7));

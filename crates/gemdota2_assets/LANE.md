@@ -1,6 +1,6 @@
 # Assets
 
-The default build reads packs on native and wasm. Enable `cook` on the native importer. For integration, inherit workspace lints and move the standalone dependencies to the workspace, including the pinned heatel and heatel_dota paths.
+The default build reads packs on native and wasm. Enable `cache` for native disk storage or `cook` for the importer and disk cache. Keep the main workspace dependency and lint tables at integration. The reader accepts schema 4 only.
 
 ## Integration
 
@@ -10,12 +10,12 @@ The default build reads packs on native and wasm. Enable `cook` on the native im
 4. Feed `Cosmetics::assemble(&install, template, selections, &mut plan)` to `plan.appearance`. The body, portrait, persona, equipment, bone maps and style-filtered modifiers are shared. Activate changes only from authorized facts. `Plan` also accepts individual models, materials, textures and original domain resources. `plan.particle` follows VPCF references, including snapshots, models, materials and textures with sprite sheets. Repeated child declarations remain in the original VPCF.
 5. On a native `Cache::open(expected)` miss use `plan.cook`, then `cache.store`. The index is published after every shard passes validation. On web, open the index with `Pack::open`. `pack.key(link)` and `keys::<T>()` produce typed handles. `pack.closure(key,epoch)` lists the required shards.
 6. Create `Assets::new(&pack, epoch)` per feed. A loader calls `cache.load` or fetches each request by digest and exact length for `pack.decode`. The host stamps the result. Call `publish` or `failed` at that event, with a fresh epoch after cancellation. `get` borrows Ready data, reports Pending or names a Missing reason. Suppress missing `surface` bindings.
-7. Use `Model::levels` and `visible` with authored masks. Switch values have no verified camera-distance interpretation. Positions are Q16.16 inches and joint weights sum to 32768 over both sets. `Mesh::face` holds sparse deltas and checked flex programs. `Model::cloth` maps nodes to bones. Pass linked `SourceModel.bytes` to animation for full ASEQ and PHYS.
+7. Use `Model::levels` and `visible` with authored masks. Switch values have no verified camera-distance interpretation. Positions are Q16.16 inches and joint weights sum to 32768 over both sets. `Mesh::face` holds sparse deltas and checked flex programs. `Model::cloth` maps nodes to bones. Pass linked `SourceModel.bytes` to animation for full ASEQ and PHYS. Older PHYS can omit `first_position_driven`. The loader preserves that absence.
 8. `Texture::upload().take(&mut byte_budget)` borrows whole rows. Respect storage vs display size, packing and transfer. BC passes through. ASTC uses 4×4 for UI and heroes, 6×6 for world. ETC2 RGBA retains alpha. Unsupported HDR mobile and volume inputs return errors.
 
 ## Evidence
 
-Focused release tests with `--features cook` and DOTA_DIR exercised build 6997. No game files or generated packs are stored in this repository.
+With DOTA_DIR set, run `cargo test --release --all-targets --all-features`. One integration binary shares immutable inputs. The acceptance run passed 21 tests and exposed a missing partition field on 18 unit models. After the schema fix the affected scenario and a new legacy/current PHYS round trip passed, **23 tests covered**. Clippy with warnings denied and the wasm32-unknown-unknown release reader check passed.
 
 | Check | Result |
 |---|---|
@@ -26,12 +26,12 @@ Focused release tests with `--features cook` and DOTA_DIR exercised build 6997. 
 | Effects | Hook, Chronosphere, Supernova egg, Duel ring and victory yielded 5, 22, 20, 23 and 6 distinct systems. All references in those closures resolved. |
 | Format and cache | Deterministic order, truncation, corruption, mixed shards, late epoch, stale identity, atomic admission and repair |
 
-`cargo run --release --features cook --example asset_cost -- 2 14 41 104 110` on schema 2 before particle closure expansion, Linux, 9950X3D, full BC, five default loadouts. Thread CPU time, 5 × 100,000 iterations. Median **440 ns/frame** (411–480 ns) for typed resident lookup and first-LOD triangle counts across 5 appearances and 31 models. No GPU or full frame measured.
+`cargo run --release --features cook --example asset_cost -- 2 14 41 104 110` on Linux, 9950X3D, schema 4, full BC, five default loadouts including particle resources. Thread CPU time, 5 × 100,000 iterations. Median **439 ns/frame** (439–479 ns) for typed resident lookup and first-LOD triangle counts across 5 appearances and 31 models. No GPU or full frame measured.
 
 | In-memory probe | Cost |
 |---|---|
-| Cook including install tables, excluding full install digest | 1.192 s CPU, 425 MiB peak process RSS |
-| Index and two shards, 308 ready, zero missing | 14,802,177 bytes stored, 28,948,146 bytes raw |
-| Decode and publish | 48.0 ms CPU, 29,297,155 bytes decoded including 17,284,632 texture bytes, excluding allocator and index |
+| Cook including install tables, excluding full install digest | 1.264 s CPU, 425 MiB peak process RSS |
+| Index and two shards, 351 ready, zero missing | 16,248,579 bytes stored, 35,104,868 bytes raw |
+| Decode and publish | 56.0 ms CPU, 35,481,871 bytes decoded including 23,303,304 texture bytes, excluding allocator and index |
 
-Next checks cover pack misuse, complete integration and native/wasm acceptance. The host owns scheduling, graphics and device measurements.
+Next on main, bind the schema 4 graph to the host loader, verify older cloth handling in animation and measure real GPU uploads and mobile rendering. The digest test used a small file tree. The cost probe kept the pack in memory and skipped hashing the 71 GiB installation.

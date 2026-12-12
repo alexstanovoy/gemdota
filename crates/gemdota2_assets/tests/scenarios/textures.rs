@@ -1,8 +1,6 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-
 use gemdota2_assets::{
     Compression, Tier,
-    cook::{Install, texture},
+    cook::texture,
     texture::{Class, Format, Role},
 };
 use heatel::texture::VTex;
@@ -12,7 +10,7 @@ const NORMAL: &str = "materials/models/heroes/axe/axe_body_normal_psd_2e7a70df.v
 
 #[test]
 fn original_blocks_and_mips_survive_budgeted_uploads() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let source = install.read(COLOUR).unwrap();
     let vtex = VTex::parse(&source).unwrap();
     let texture = texture(&source, Tier::Bc, Class::Hero, Role::Colour, 0).unwrap();
@@ -42,7 +40,7 @@ fn original_blocks_and_mips_survive_budgeted_uploads() {
 
 #[test]
 fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     let adapter = Compression {
         bc: false,
         astc: true,
