@@ -8,6 +8,7 @@
 //! [`Animator::next_marker`] deadlines separately. Keep [`ClothSim`] on a visual
 //! copy of the matrices if the analytic pose is also needed for picking.
 
+mod action;
 mod activity;
 mod anchor;
 mod animator;
@@ -23,6 +24,7 @@ mod sample;
 mod skeleton;
 mod time;
 
+pub use action::*;
 pub use activity::*;
 pub use anchor::*;
 pub use animator::*;

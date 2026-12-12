@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActivityId(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ModifierId(usize);
+pub struct ModifierId(pub(crate) usize);
 
 #[derive(Debug)]
 pub struct Variant {
