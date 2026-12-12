@@ -183,3 +183,20 @@ The probe creates transient original media only in a temporary local folder.
 The Linux native route test starts a child with a process-local ALSA null
 configuration. It negotiated stereo at 48 kHz, played and recovered into a
 new generation without opening physical speakers.
+
+### Direct UI and actor inputs
+
+At cook time feed layout and stylesheet resources to `Bindings::layout` and
+`stylesheet`. The UI supplies the selected literal at the actual action or
+style edge via `Hooks::panel_sound`. Nested timers stay in the UI.
+`Bindings::animation` collects marker references. Call `Hooks::fire_marker`
+on the animation lane's unsuppressed deadline and `cancel` for a sequence
+change only when its marker asks. An explicit stop is scoped to the same
+projected source. `speak` maps typed `VoiceEvent` and speech markers into
+the same response evaluator. Local orders require the local speaker.
+
+The independent archive scan read 946 soundevent resources (105,628 distinct
+names), 1,884 layouts, 1,917 styles and all 127 enabled base models. It found
+173 resolved Panorama names and 6,614 PlaySound, 30 position, 74 stop, 188
+attack, 5 backstab and 448 speech markers. An empty game-selected attack
+marker still needs the disclosed attack variant/SoundSet.

@@ -510,7 +510,15 @@ fn marker_name(marker: &heatel::anim::AnimEvent) -> Option<&str> {
     use heatel::anim::EventData;
     match &marker.data {
         EventData::PlaySound { sound, .. } => Some(sound),
-        EventData::Other(Some(value)) if marker.name == "AE_DOTA_PLAY_SOUND_ATTACK" => {
+        EventData::Other(Some(value))
+            if matches!(
+                marker.name.as_str(),
+                "AE_DOTA_PLAY_SOUND_ATTACK"
+                    | "AE_DOTA_PLAY_SOUND_ATTACK_BACKSTAB"
+                    | "AE_CL_PLAYSOUND_POSITION"
+                    | "AE_CL_STOPSOUND"
+            ) =>
+        {
             value.get("name")?.as_str()
         }
         _ => None,
@@ -521,6 +529,27 @@ impl Hooks {
     /// Retain the animation lane's exact deadline and suppression decision.
     pub fn animation(&self, marker: &heatel::anim::AnimEvent) -> Option<HookId> {
         self.lookup(Trigger::Marker, marker_name(marker)?)
+    }
+    /// Call at an actual unsuppressed marker. Pass speech markers to
+    /// AudioEngine::speak instead. The animation owner cancels stop-on-change
+    /// markers by their exact request key.
+    pub fn fire_marker(
+        &self,
+        engine: &mut AudioEngine,
+        request: Request,
+        marker: &heatel::anim::AnimEvent,
+    ) -> Result<bool, Error> {
+        let Some(hook) = self.animation(marker) else {
+            return Ok(false);
+        };
+        if marker.name == "AE_CL_STOPSOUND" {
+            for &event in &self.plans[hook.0].1 {
+                engine.stop_marker(request, event)?;
+            }
+        } else {
+            self.fire(engine, hook, request)?;
+        }
+        Ok(true)
     }
     /// Only the chosen variant can own this role. A scheduled marker suppresses
     /// the table binding even when its media has not arrived yet.

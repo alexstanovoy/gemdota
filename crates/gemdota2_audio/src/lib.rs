@@ -30,7 +30,7 @@ pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
 mod engine;
 pub use engine::{
     Ambience, Announcement, AudioEngine, Building, Counts, Credit, Decision, Error, Face,
-    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side,
+    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side, Talker, VoiceEvent,
 };
 
 mod dialogue;
@@ -46,3 +46,4 @@ pub use bindings::{
 
 pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
+mod panorama;

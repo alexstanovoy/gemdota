@@ -20,7 +20,9 @@ pub use announcer::{
 };
 mod ambient;
 pub use ambient::{Ambience, Scape};
+mod lines;
 mod speech;
+pub use lines::{Talker, VoiceEvent};
 pub use speech::Face;
 
 const MAX_PENDING: usize = 2048;

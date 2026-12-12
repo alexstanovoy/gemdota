@@ -263,3 +263,103 @@ fn mid_game_announcer_suppresses_unknown_streaks_and_a_shared_finish_does_not_cr
         (Some(1), Some(1), Some(1))
     );
 }
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn projected_speech_uses_disclosed_classname_and_rejects_an_enemy_order_request() {
+    let (mut e, _, book, who) = setup();
+    let mut view = View::default();
+    view.emitters.insert(
+        who,
+        Emitter {
+            class: "npc_dota_hero_axe".into(),
+            ..Default::default()
+        },
+    );
+    e.project(Epoch::default(), view).unwrap();
+    let talker = Talker {
+        book,
+        speaker: who.subject,
+        facts: &[],
+        priority: 1,
+        muted: false,
+    };
+    let mut req = request(0, 4);
+    req.audience = Audience::Player(1);
+    assert_eq!(e.speak(req, talker, VoiceEvent::MoveOrder).unwrap(), None);
+    let picked = e.speak(req, talker, VoiceEvent::Spawn).unwrap().unwrap();
+    assert_eq!(
+        (picked.candidates, picked.speech.response, picked.delay),
+        (7, 0, 24000)
+    );
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn a_stop_marker_can_only_end_its_own_projected_source() {
+    use heatel::{
+        anim::{AnimEvent, EventData},
+        kv3::Value,
+    };
+    let install = Install::open();
+    let mut cooker = Cooker::default();
+    let mut read = |p: &str| install.read(p);
+    cooker
+        .load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    let sound = "General.Buy";
+    let mut bindings = Bindings::default();
+    let start = AnimEvent {
+        name: "AE_CL_PLAYSOUND_POSITION".into(),
+        frame: 0,
+        end_frame: None,
+        cycle: 0.,
+        data: EventData::Other(Some(Value::object([("name", Value::from(sound))]))),
+    };
+    let stop = AnimEvent {
+        name: "AE_CL_STOPSOUND".into(),
+        ..start.clone()
+    };
+    bindings.animation(&start);
+    bindings.animation(&stop);
+    bindings.resolve(&cooker);
+    let bank =
+        Arc::new(Catalog::compile(&cooker.graph, Routing::default(), bindings.roots()).unwrap());
+    let hooks = bindings.bind(&bank).unwrap();
+    let mut media = Media::new(2048);
+    for id in bank.clips() {
+        media
+            .insert(id, Clip::pcm(SAMPLE_RATE, 1, vec![1.; 96]).unwrap())
+            .unwrap();
+    }
+    let mut e = AudioEngine::new(
+        bank,
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 9,
+            perspective: 0,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let mut r = request(0, 1);
+    r.source = Some(Source::WorldPoint(Point::default()));
+    assert!(hooks.fire_marker(&mut e, r, &start).unwrap());
+    e.advance(Sample(1), &media).unwrap();
+    assert_eq!(e.voice_count(), 1);
+    let mut wrong = r;
+    wrong.at = Time::Ui(Sample(1));
+    wrong.source = Some(Source::WorldPoint(Point([0, 1, 0])));
+    hooks.fire_marker(&mut e, wrong, &stop).unwrap();
+    assert_eq!(e.voice_count(), 1);
+    r.at = wrong.at;
+    hooks.fire_marker(&mut e, r, &stop).unwrap();
+    assert!(matches!(
+        e.commands().last().unwrap().action,
+        Action::Stop {
+            reason: End::Cancelled,
+            ..
+        }
+    ));
+}
