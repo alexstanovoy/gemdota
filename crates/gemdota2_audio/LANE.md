@@ -48,4 +48,8 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   including timer deadlines, track priority, sync points and imported child arguments.
   Install tests passed day/night three-layer request times and actual decoded
   battle_01 loop bounds, late admission and transition to death music.
-- Next are admission stress scenarios, coverage and cost.
+- Admission tests fill all 64 voices, delay a missing lower-priority clip, verify
+  refusal and then a deterministic steal at voice 65. Exact checks also cover
+  duplicate delivery, cancel at equality, stale epoch rejection, projection
+  rotation and distance, two simultaneous layers and release times.
+- Next are coverage and cost.
