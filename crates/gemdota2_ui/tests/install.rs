@@ -172,3 +172,43 @@ fn installed_keyframes_start_with_their_class_and_collapsed_descendants_do_no_id
     assert!(!ui.has_motion());
     assert_eq!(ui.present(at(15_000_000)).unwrap(), Work::default());
 }
+
+#[test]
+fn stock_hud_retains_boxes_and_clicks_at_double_resolution_and_stays_idle() {
+    use gemdota2_ui::{ActionId, Pointer, PointerEvent, UiTime, Viewport, Work};
+    let mut ui = ability_bar();
+    let slot = ui.resolve(ui.root(), "Ability0").unwrap();
+    let button = ui.resolve(slot, "AbilityButton").unwrap();
+    let before = ui.viewport();
+    let first: Vec<_> = ui
+        .panels()
+        .iter()
+        .map(|p| before.physical(p.geometry.rect).map(|v| v.raw()))
+        .collect();
+    let high = Viewport::new(3840, 2160).unwrap();
+    ui.resize(high);
+    ui.flush();
+    for (p, logical) in ui.panels().iter().zip(first) {
+        assert_eq!(
+            high.physical(p.geometry.rect).map(|v| v.raw()),
+            logical.map(|v| v * 2)
+        );
+    }
+    for n in 1..=300 {
+        assert_eq!(
+            ui.present(UiTime::from_micros(1_000_000 * n / 240))
+                .unwrap(),
+            Work::default()
+        );
+    }
+    let action = ActionId::new(17, 1);
+    ui.bind_action(button, Some(action)).unwrap();
+    // Centre of the first ability image from the 6997 panel dump.
+    let point = high.point(62, 246);
+    ui.pointer(ui.time(), Pointer::Mouse, PointerEvent::Down(point))
+        .unwrap();
+    let event = ui
+        .pointer(ui.time(), Pointer::Mouse, PointerEvent::Up(point))
+        .unwrap();
+    assert_eq!(event.activate.map(|t| t.action), Some(Some(action)));
+}

@@ -33,3 +33,5 @@ Initial run on 9950X3D under shared load, median / p95 batch mean per operation.
 Selector matches are retained per row. `Work.matched` counts selector checks on dirty rows, `Work.styled` counts actual cascades after comparing matches and inherited fields.
 
 Use `bind_image(panel, Image::loaded(texture_id, display_size))` with validated asset metadata. None restores the stock source. The layout scenario checks natural sizing and paint-only texture replacement.
+
+Installed 4K scenario asserts all 350 boxes scale exactly, 300 idle samples visit no rows and a pointer at the reference image centre activates the correct binding. Stale document handles and invalid import paths return typed errors.

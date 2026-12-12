@@ -163,3 +163,36 @@ fn native_widget_styles_apply_only_inside_their_instance_and_share_imports() {
     let name = ui.resolve(child, "Name").unwrap();
     assert_eq!(ui.panel(name).unwrap().style.text.color, [255, 0, 0, 255]);
 }
+
+#[test]
+fn stale_handles_and_invalid_pack_paths_are_rejected_before_mutation() {
+    use gemdota2_ui::{Error, UiTime, Viewport};
+    let viewport = Viewport::new(1920, 1080).unwrap();
+    let xml = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let old = Ui::new(DocumentId::new(1).unwrap(), viewport, xml.clone(), |_| None).unwrap();
+    let mut ui = Ui::new(DocumentId::new(2).unwrap(), viewport, xml.clone(), |_| None).unwrap();
+    assert!(matches!(
+        ui.set_visible(old.root(), false),
+        Err(Error::StaleHandle)
+    ));
+    assert_eq!(
+        ui.present(UiTime::ZERO).unwrap(),
+        gemdota2_ui::Work::default()
+    );
+    let invalid = Layout {
+        styles: vec![StyleInclude {
+            path: "../outside.css".into(),
+        }],
+        ..xml
+    };
+    let result = Ui::new(DocumentId::new(3).unwrap(), viewport, invalid, |_| {
+        panic!("invalid path sent to reader")
+    });
+    assert!(matches!(result,Err(Error::InvalidPath(path)) if path=="../outside.css"));
+}
