@@ -376,3 +376,183 @@ fn readback_rows_keep_birth_attributes_separate_from_current_values() {
     assert_eq!(std::mem::size_of::<gpu::Particle>(), 128);
     assert_eq!(std::mem::offset_of!(gpu::Particle, normal), 80);
 }
+
+#[test]
+fn saved_piecewise_path_follows_its_original_control_point_pair() {
+    let mut f = fixture();
+    let control = |i| source::ControlPoint::new(i).unwrap();
+    let path = source::Path {
+        start: control(0),
+        mid: None,
+        end: control(2),
+        bulge_control: 0,
+        bulge: 0.,
+        mid_point: 0.5,
+        start_offset: [0.; 3],
+        mid_offset: [0.; 3],
+        end_offset: [0.; 3],
+    };
+    f.0.emitters.push(burst(5., 0.));
+    f.0.initializers
+        .push(stage(source::Initializer::CreateSequentialPath(Box::new(
+            source::SequentialPath {
+                max_distance: Literal(0.),
+                count: Literal(5.),
+                looped: true,
+                pairs: true,
+                save_offset: true,
+                path: path.clone(),
+            },
+        ))));
+    f.0.operators
+        .push(stage(source::Operator::LockToSavedSequentialPath {
+            pairs: true,
+            path,
+        }));
+    let mut points = ControlPoints::default();
+    let middle = CpIndex::new(1).unwrap();
+    points.set_transform(middle, Vec3::X * 8., Quat::IDENTITY);
+    points.set_transform(
+        CpIndex::new(2).unwrap(),
+        Vec3::new(8., 8., 0.),
+        Quat::IDENTITY,
+    );
+    let mut sim = f.start(&points);
+    assert_eq!(sim.root().particles().pos()[1], Vec3::X * 4.);
+    assert_eq!(sim.root().particles().pos()[3], Vec3::new(8., 4., 0.));
+    points.set_transform(middle, Vec3::Y * 8., Quat::IDENTITY);
+    sim.advance(GameTime::from_micros(10_000), &points).unwrap();
+    assert_eq!(sim.root().particles().pos()[1], Vec3::Y * 4.);
+    assert_eq!(sim.root().particles().pos()[3], Vec3::new(4., 8., 0.));
+}
+
+#[test]
+fn timed_position_warp_scales_a_radius_relative_offset_in_the_cp_frame() {
+    let mut f = fixture();
+    let cp = source::ControlPoint::new(0).unwrap();
+    let literal = source::VectorInput::Literal;
+    f.0.constants.radius = 4.;
+    f.0.emitters.push(burst(1., 0.5));
+    f.0.initializers
+        .push(stage(source::Initializer::PositionOffset {
+            min: literal([1., 0., 0.]),
+            max: literal([1., 0., 0.]),
+            transform: source::Transform::Identity,
+            local: false,
+            proportional: true,
+        }));
+    f.0.initializers
+        .push(stage(source::Initializer::PositionWarp(Box::new(
+            source::Warp {
+                min: literal([1.; 3]),
+                max: literal([3.; 3]),
+                control_point: cp,
+                scale_control_point: None,
+                radius_component: Some(0),
+                time: 1.,
+                start_time: 0.,
+                previous_scale: 1.,
+                invert: false,
+                use_count: false,
+            },
+        ))));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    assert_eq!(sim.root().particles().pos(), &[Vec3::X * 8.]);
+    assert_eq!(sim.root().particles().radius(), &[8.]);
+}
+
+#[test]
+fn dynamic_and_fractional_child_groups_are_rejected_instead_of_truncated() {
+    for (kind, value) in [
+        ("PF_TYPE_LITERAL", 1.5),
+        ("PF_TYPE_CONTROL_POINT_COMPONENT", 1.),
+    ] {
+        let mut input = Object::new();
+        input.insert("m_nType", kind);
+        input.insert("m_flLiteralValue", Value::Float(value));
+        let mut function = Object::new();
+        function.insert("_class", "C_OP_SelectivelyEnableChildren");
+        function.insert("m_nChildGroupID", Value::Object(input));
+        let mut object = Object::new();
+        object.insert(
+            "m_PreEmissionOperators",
+            Value::Array(vec![Value::Object(function)]),
+        );
+        let doc = Document {
+            format: [0; 16],
+            root: Value::Object(object),
+        };
+        assert_eq!(
+            bridge::Decoded::from_document(doc).unwrap_err().to_string(),
+            "vpcf: m_nChildGroupID requires an integral literal"
+        );
+    }
+}
+
+#[test]
+fn collision_projects_velocity_once_even_with_multiple_constraint_passes() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    use std::sync::Arc;
+    #[derive(Debug)]
+    struct Ground;
+    impl Terrain for Ground {
+        fn trace(&self, start: Vec3, end: Vec3) -> Trace {
+            if start.z > 0. && end.z <= 0. {
+                Trace::Hit {
+                    position: Vec3::ZERO,
+                    normal: Vec3::Z,
+                }
+            } else {
+                Trace::Miss
+            }
+        }
+    }
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    f.0.initializers
+        .push(stage(source::Initializer::InheritVelocity {
+            control_point: source::ControlPoint::new(0).unwrap(),
+            scale: 1.,
+        }));
+    f.0.operators.push(stage(source::Operator::BasicMovement {
+        gravity: source::VectorInput::Literal([0.; 3]),
+        drag: Literal(0.),
+        max_constraint_passes: 3,
+    }));
+    f.0.constraints
+        .push(stage(source::Constraint::WorldTrace(Box::new(
+            source::WorldTrace {
+                disabled: false,
+                radius_scale: Literal(0.),
+                bounce: Literal(0.5),
+                slide: Literal(1.),
+                random_direction_scale: Literal(0.),
+                decay_bounce: false,
+                kill_on_contact: false,
+                min_speed: -1.,
+                bounce_killed: false,
+                set_normal: true,
+                stick_field: source::Field::DISABLED,
+                stop_speed: Literal(-1.),
+            },
+        ))));
+    let mut points = ControlPoints::default();
+    points.set(
+        CpIndex::ORIGIN,
+        gemdota2_particles::ControlPoint {
+            pos: Vec3::Z,
+            entity_velocity: Vec3::NEG_Z * 8.,
+            ..Default::default()
+        },
+    );
+    points.set_terrain(Arc::new(Ground));
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(250_000), &points)
+        .unwrap();
+    assert_eq!(sim.root().particles().pos(), &[Vec3::ZERO]);
+    assert_eq!(sim.root().particles().normal(), &[Vec3::Z]);
+    assert_eq!(sim.root().particles().vel(), &[Vec3::Z * 4.]);
+}

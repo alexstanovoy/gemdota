@@ -165,6 +165,7 @@ pub struct Sample {
     pub radius: f32,
     pub color: Vec3,
     pub alpha: f32,
+    pub glow: Vec3,
     pub roll: f32,
     pub normal: Vec3,
     pub sequence: u32,
@@ -374,6 +375,7 @@ impl Batch<'_> {
         };
         Some(Sample {
             birth: pool.id[i],
+            glow: pool.glow[i],
             position,
             radius,
             color,

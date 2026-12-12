@@ -646,6 +646,7 @@ impl SystemInstance {
                     continue;
                 }
                 let color = particle.color_rgb;
+                let glow = particle.glow;
                 stage.function.apply(
                     &mut particle,
                     &self.points,
@@ -658,6 +659,7 @@ impl SystemInstance {
                 );
                 if strength < 1. {
                     particle.color_rgb = color.lerp(particle.color_rgb, strength);
+                    particle.glow = glow.lerp(particle.glow, strength);
                 }
                 self.counts.invocations += 1;
             }
@@ -779,7 +781,7 @@ impl SystemInstance {
                         }
                     }
                     if let Operator::BasicMovement { passes, .. } = operator.as_ref() {
-                        for _ in 0..*passes {
+                        for pass in 0..*passes {
                             let mut moved = false;
                             for stage in &self.definition.constraints {
                                 if !stage.enabled(first, age, end.is_some()) {
@@ -799,6 +801,7 @@ impl SystemInstance {
                                         &mut particle,
                                         &context,
                                         stage.ordinal,
+                                        pass,
                                     );
                                     self.counts.invocations += 1;
                                 }

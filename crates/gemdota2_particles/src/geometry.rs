@@ -43,6 +43,42 @@ impl Path {
         let ends = CpMask::of(self.start).with(self.end);
         self.mid.map_or(ends, |cp| ends.with(cp))
     }
+    pub(crate) fn points_read(&self, pairs: bool) -> CpMask {
+        if !pairs {
+            return self.reads();
+        }
+        let (a, b) = (self.start.get(), self.end.get());
+        (a.min(b)..=a.max(b)).fold(CpMask::EMPTY, |mask, i| {
+            mask.with(CpIndex::new(i).expect("bounded path"))
+        })
+    }
+
+    pub(crate) fn position(
+        &self,
+        points: &ControlPoints,
+        share: f32,
+        seed: u64,
+        pairs: bool,
+    ) -> Vec3 {
+        let start = self.start.get();
+        let end = self.end.get();
+        let spans = start.abs_diff(end);
+        if !pairs || spans <= 1 {
+            return self.evaluate(points, share, seed);
+        }
+        let t = share * spans as f32;
+        let span = (t as usize).min(spans - 1);
+        let cp = |i| {
+            CpIndex::new(if start < end { start + i } else { start - i }).expect("bounded path")
+        };
+        let path = Self {
+            start: cp(span),
+            end: cp(span + 1),
+            ..*self
+        };
+        path.evaluate(points, t - span as f32, seed)
+    }
+
     pub(crate) fn evaluate(&self, points: &ControlPoints, t: f32, seed: u64) -> Vec3 {
         let [a, b, c] = self.offsets;
         let start = points[self.start].pos + a;
@@ -87,6 +123,8 @@ pub(crate) fn share(index: u64, count: u32, looped: bool) -> f32 {
 
 #[derive(serde::Serialize, Debug)]
 pub enum Constraint {
+    Disabled,
+    Trace(Box<Collision>),
     Distance {
         center: Option<CpIndex>,
         local: bool,
@@ -115,6 +153,22 @@ impl Constraint {
     pub(crate) fn compile(c: &source::Constraint) -> Option<Self> {
         use source::Constraint as C;
         Some(match c {
+            C::WorldTrace(t) if t.disabled => Self::Disabled,
+            C::WorldTrace(t)
+                if t.stick_field == source::Field::DISABLED
+                    && matches!(t.random_direction_scale, source::FloatInput::Literal(0.)) =>
+            {
+                Self::Trace(Box::new(Collision {
+                    radius: scalar_input(&t.radius_scale)?,
+                    bounce: scalar_input(&t.bounce)?,
+                    slide: scalar_input(&t.slide)?,
+                    keep_length: t.decay_bounce,
+                    kill: t.kill_on_contact,
+                    minimum: t.min_speed,
+                    bounce_killed: t.bounce_killed,
+                    set_normal: t.set_normal,
+                }))
+            }
             C::Distance(d) => {
                 let (center, local) = match d.transform {
                     source::Transform::Identity => (None, false),
@@ -173,6 +227,12 @@ impl Constraint {
 
     pub(crate) fn reads(&self) -> CpMask {
         match self {
+            Self::Disabled => CpMask::EMPTY,
+            Self::Trace(t) => t
+                .radius
+                .reads()
+                .union(t.bounce.reads())
+                .union(t.slide.reads()),
             Self::Distance {
                 center,
                 offset,
@@ -208,6 +268,7 @@ impl Constraint {
         particle: &mut ParticleStep<'_>,
         context: &OperatorContext<'_>,
         ordinal: usize,
+        pass: u8,
     ) -> bool {
         let i = particle.index;
         let pos = particle.pool.pos[i];
@@ -218,6 +279,14 @@ impl Constraint {
             ordinal,
         );
         let target = match self {
+            Self::Disabled => return false,
+            Self::Trace(collision) => {
+                // Project each movement segment once. Other constraints may iterate.
+                if pass == 0 {
+                    collision.apply(particle, &at, &mut rng);
+                }
+                return false;
+            }
             Self::Distance {
                 center,
                 local,
@@ -384,5 +453,64 @@ impl Ground {
         let offset = self.offset.eval(at, rng) * scale + self.radius_offset * radius;
         let axis = if self.set_normal { normal } else { -direction };
         Projection::Place(point + axis * offset, self.set_normal.then_some(normal))
+    }
+}
+
+#[derive(serde::Serialize, Debug)]
+pub struct Collision {
+    radius: ScalarInput,
+    bounce: ScalarInput,
+    slide: ScalarInput,
+    minimum: f32,
+    keep_length: bool,
+    kill: bool,
+    bounce_killed: bool,
+    set_normal: bool,
+}
+
+impl Collision {
+    fn apply(
+        &self,
+        particle: &mut ParticleStep<'_>,
+        at: &crate::scalar::ScalarContext<'_>,
+        rng: &mut SplitMix64,
+    ) {
+        let i = particle.index;
+        let pool = &mut particle.pool;
+        let start = pool.prev_pos[i];
+        let delta = pool.pos[i] - start;
+        let Some(direction) = delta.try_normalize() else {
+            return;
+        };
+        let reach = 0.5 * pool.radius[i] * self.radius.eval(at, rng).max(0.);
+        let result = at.points.terrain().map_or(Trace::Unavailable, |terrain| {
+            terrain.trace(start, pool.pos[i] + reach * direction)
+        });
+        let (point, normal) = match result {
+            Trace::Miss => return,
+            Trace::Hit { position, normal } if position.is_finite() && normal.is_normalized() => {
+                (position, normal)
+            }
+            _ => {
+                pool.missing_input[i] = true;
+                return;
+            }
+        };
+        pool.pos[i] = point + normal * reach;
+        if self.set_normal {
+            pool.normal[i] = normal;
+        }
+        let speed = pool.vel[i].length();
+        pool.dead[i] |= self.kill || speed < self.minimum;
+        if !pool.dead[i] || self.bounce_killed {
+            let normal_part = normal * pool.vel[i].dot(normal);
+            let tangent = pool.vel[i] - normal_part;
+            let next = tangent * self.slide.eval(at, rng) - normal_part * self.bounce.eval(at, rng);
+            pool.vel[i] = if self.keep_length {
+                normalize(next) * speed
+            } else {
+                next
+            };
+        }
     }
 }

@@ -682,3 +682,72 @@ fn axe_call_preserves_the_raw_root_stage_count_and_each_child_reference() {
         count("m_Renderers")
     );
 }
+
+#[test]
+fn axe_call_lowers_its_offset_and_preserves_the_authored_burst() {
+    let archive = install();
+    let path = archive.hero("axe_beserkers_call");
+    let source = archive.read(&path).unwrap();
+    let tree = bridge::compile(&path, archive).unwrap();
+    assert!(
+        tree.coverage.program_complete(),
+        "{:?} {:?}",
+        tree.coverage,
+        source.initializers
+    );
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::splat(250.), Quat::IDENTITY);
+    let sim = spawn("axe_beserkers_call", &points);
+    let count = source
+        .emitters
+        .iter()
+        .filter_map(|e| match e.class {
+            heatel::particle::Emitter::Instantaneous {
+                count: heatel::particle::FloatInput::Literal(n),
+                start_time: heatel::particle::FloatInput::Literal(0.),
+                ..
+            } => Some(n as u64),
+            _ => None,
+        })
+        .sum::<u64>()
+        + u64::from(source.initial_particles);
+    assert_eq!(sim.root().counts().emitted, count);
+}
+
+#[test]
+fn satchel_reads_literal_group_zero_with_inactive_notch_mapping() {
+    let path = "particles/items7_fx/archimedes_satchel.vpcf";
+    let archive = install();
+    let bytes = archive
+        .package
+        .read_file(&archive.source, &format!("{path}_c"))
+        .unwrap();
+    let doc = heatel::Resource::parse(&bytes)
+        .unwrap()
+        .kv3(b"DATA")
+        .unwrap()
+        .unwrap();
+    let input = doc
+        .root
+        .get("m_PreEmissionOperators")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|stage| stage.get("m_nChildGroupID"))
+        .unwrap();
+    assert_eq!(
+        input.get("m_nType").unwrap().as_str(),
+        Some("PF_TYPE_LITERAL")
+    );
+    assert_eq!(
+        input.get("m_nMapType").unwrap().as_str(),
+        Some("PF_MAP_TYPE_NOTCHED")
+    );
+    assert_eq!(input.get("m_flLiteralValue").unwrap().as_f64(), Some(0.));
+    let decoded = bridge::Decoded::from_document(doc).unwrap();
+    assert!(decoded.system.pre_emission.iter().any(|f| matches!(
+        f.class,
+        heatel::particle::PreEmission::SelectivelyEnableChildren { group: 0, .. }
+    )));
+}

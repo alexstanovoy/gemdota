@@ -78,3 +78,8 @@ parsed and 13,552 had no reported gaps. One package parse failure out of 83,716.
 The six-root probe peaked at 2,226 live particles and 4,490,944 owned state bytes.
 Combined simulation and render-input p50/p99 were 402/725 µs over 600 samples.
 The scene supplies diagnostic CP values and a plane, with no inferred game hooks.
+
+Added warp timing, radius-relative offsets, saved segmented paths, glow, noise, percentage
+remaps and supported world collisions. Axe Call now has no flagged compilation gaps.
+The one failing package file used a literal group with inactive map metadata. Its check
+passes together with rejection of dynamic and fractional group inputs and a bounce case.

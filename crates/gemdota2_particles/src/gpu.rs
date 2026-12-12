@@ -317,6 +317,10 @@ pub struct History {
     pub scratch: [f32; crate::SCRATCH_FIELDS],
     pub initial_scratch: [f32; crate::SCRATCH_FIELDS],
     pub reserved: [u32; 2],
+    pub path_position: [f32; 3],
+    pub path_fraction: f32,
+    pub glow: [f32; 3],
+    pub padding: u32,
 }
 
 /// Test/readback state, never a required per-frame upload. Replaying also
@@ -402,6 +406,10 @@ impl State {
             scratch: p.scratch[i],
             initial_scratch: p.start_scratch[i],
             reserved: [0; 2],
+            path_position: p.path_position[i].to_array(),
+            path_fraction: p.path_fraction[i].unwrap_or(-1.),
+            glow: p.glow[i].to_array(),
+            padding: 0,
         }));
         self.particles.extend((0..p.len()).map(|i| Particle {
             id: pair(p.id[i]),
