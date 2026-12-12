@@ -51,7 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for edge in joined.get(&id).expect("registered id").keys() {
             for row in table.bindings(*edge, key) {
                 bindings.push(format!(
-                    "{edge:?}={}:{}:{:?}",
+                    "{}={}:{}:{:?}",
+                    table.describe(*edge),
                     row.event,
                     if bank.silent(bank.event(&row.event).unwrap()) {
                         "silent"

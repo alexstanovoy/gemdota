@@ -42,7 +42,7 @@ pub use face::{Channel, Flex, Phonemes};
 mod bindings;
 pub use bindings::{
     Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Origin, Origins,
-    RegistryHooks, Trigger,
+    OutcomeId, RegistryHooks, Trigger,
 };
 
 pub mod device;
