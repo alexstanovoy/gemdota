@@ -214,10 +214,19 @@ impl Client {
     }
 
     pub fn until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>) -> bool) {
+        self.receive_until(goal, |app, _| predicate(app));
+    }
+
+    pub fn until_snapshot(&mut self) {
+        self.receive_until("snapshot before its events", |_, snapshot| snapshot);
+    }
+
+    fn receive_until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>, bool) -> bool) {
+        let mut snapshot = false;
         let mut pings = 0;
         let mut last = None;
         for _ in 0..128 {
-            if predicate(&self.app) {
+            if predicate(&self.app, snapshot) {
                 return;
             }
             let message = self.receive();
@@ -227,6 +236,7 @@ impl Client {
                     break;
                 }
             }
+            snapshot = matches!(message, ServerMsg::Snapshot { .. });
             last = Some(std::mem::discriminant(&message));
             // Distinct causal receipts get one ns in the script. Complete ticks
             // are anchored by index, independent of TCP fragmentation and pings.

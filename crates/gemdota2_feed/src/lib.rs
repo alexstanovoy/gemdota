@@ -22,10 +22,64 @@ pub enum Fault {
 pub struct Session {
     lobby: Lobby,
     seat: Option<Seat>,
-    incomplete: bool,
+    pending: Option<Box<Pending>>,
+}
+
+struct Pending {
+    view: bota_proto::WorldView,
+    workshop: Option<bota_proto::WorkshopCastabilityView>,
 }
 
 impl Session {
+    // Hold the incomplete suffix outside Seat. Order checks and ledger writes
+    // continue against the previous complete record even during a long stall.
+    fn stage(&mut self, message: ServerMsg) -> Result<Option<ServerMsg>, Fault> {
+        match message {
+            ServerMsg::Snapshot { view } => {
+                if self.pending.is_some() || self.seat.as_ref().and_then(Seat::session).is_none() {
+                    return Err(Fault::IncompleteTick);
+                }
+                self.pending = Some(Box::new(Pending {
+                    view,
+                    workshop: None,
+                }));
+                Ok(None)
+            }
+            ServerMsg::WorkshopCastability(extra) => {
+                let pending = self.pending.as_mut().ok_or(Fault::IncompleteTick)?;
+                if pending.workshop.is_some() {
+                    return Err(Fault::IncompleteTick);
+                }
+                pending.workshop = Some(extra);
+                Ok(None)
+            }
+            ServerMsg::Events { tick, .. } => {
+                let pending = self.pending.take().ok_or(Fault::IncompleteTick)?;
+                if pending.view.tick != tick {
+                    return Err(Fault::IncompleteTick);
+                }
+                let seat = self.seat.as_mut().ok_or(Fault::NotSeated)?;
+                seat.ingest(ServerMsg::Snapshot { view: pending.view }, &mut ())
+                    .map_err(|e| Fault::Session(e.into()))?;
+                if let Some(extra) = pending.workshop {
+                    seat.ingest(ServerMsg::WorkshopCastability(extra), &mut ())
+                        .map_err(|e| Fault::Session(e.into()))?;
+                }
+                Ok(Some(message))
+            }
+            ServerMsg::MatchOver { .. } | ServerMsg::MatchAborted { .. }
+                if self.pending.is_some() =>
+            {
+                Err(Fault::IncompleteTick)
+            }
+            ServerMsg::Welcome { .. } => {
+                self.pending = None;
+                Ok(Some(message))
+            }
+            other => Ok(Some(other)),
+        }
+    }
+
     fn welcome(&mut self, message: &ServerMsg) -> Result<(), Fault> {
         match message {
             ServerMsg::Welcome { .. } => self.lobby.observe(message),
@@ -61,6 +115,9 @@ impl SessionPort for Session {
         if self.seat.is_none() {
             self.welcome(&message)?;
         }
+        let Some(message) = self.stage(message)? else {
+            return Ok(Update::Other);
+        };
         let seat = self.seat.as_mut().ok_or(Fault::NotSeated)?;
         let start = if let ServerMsg::MatchStart { info } = &message {
             Some((
@@ -100,16 +157,12 @@ impl SessionPort for Session {
                     team,
                 }
             }
-            Ingested::Snapshot { .. } => {
-                self.incomplete = true;
-                Update::Other
-            }
+            Ingested::Snapshot { .. } => return Err(Fault::IncompleteTick),
             Ingested::TickComplete { .. } => {
                 let view = seat
                     .session()
                     .and_then(|s| s.current_arc())
                     .ok_or(Fault::IncompleteTick)?;
-                self.incomplete = false;
                 Update::Complete {
                     view: Arc::clone(view),
                     events,
@@ -122,9 +175,6 @@ impl SessionPort for Session {
     }
 
     fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Fault> {
-        if self.incomplete {
-            return Err(Fault::IncompleteTick);
-        }
         let session = self
             .seat
             .as_mut()
@@ -144,9 +194,6 @@ impl SessionPort for Session {
     }
 
     fn end_turn(&mut self) -> Option<u32> {
-        if self.incomplete {
-            return None;
-        }
         self.seat.as_mut()?.session_mut()?.end_turn()
     }
 }

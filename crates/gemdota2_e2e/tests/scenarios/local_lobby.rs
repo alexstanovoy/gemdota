@@ -259,3 +259,40 @@ fn displayed_enemy_receives_a_targeted_melee_strike() {
         Expected::contract("one disclosed ordinary melee damage event", 1),
     );
 }
+
+#[test]
+fn an_input_between_snapshot_and_events_uses_the_last_complete_record() {
+    let server = Server::demo();
+    let [mut player, mut opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let previous = player.frame().header();
+    player.act(Input::EndTurn);
+    opponent.act(Input::EndTurn);
+    player.until_snapshot();
+    expect(
+        player.frame().header(),
+        Expected::contract("pending snapshot cannot advance the rendered cut", previous),
+    );
+    let target = Vec2::from_ints(7370, 10600);
+    play(
+        &mut player,
+        1,
+        Action::Move(target),
+        Order::Move {
+            target: Target::Pos(target),
+        },
+    );
+    player.until("pending tick completion", |app| {
+        app.latest_tick().unwrap().index() == 2
+    });
+    opponent.until("other seat completion", |app| {
+        app.latest_tick().unwrap().index() == 2
+    });
+    Client::step(&mut player, &mut opponent);
+    expect(
+        player.app().rejection(),
+        Expected::contract(
+            "previously seen tick is legal during the next delivery",
+            None,
+        ),
+    );
+}
