@@ -1244,3 +1244,51 @@ fn older_phys_without_a_position_partition_keeps_its_nodes_and_bone_simulation()
     }
     assert_eq!((legacy, beast, courier), (18, true, true));
 }
+
+#[test]
+fn cloth_surface_shapes_and_twist_chains_come_from_their_phys_tables() {
+    for (unit, faces, twists) in [
+        ("dark_willow", [26, 15], 0),
+        ("furion", [0, 5], 0),
+        ("spectre", [100, 100], 0),
+        ("gyrocopter", [0, 0], 24),
+        ("life_stealer", [0, 0], 14),
+        ("meepo", [0, 0], 6),
+    ] {
+        let graph = load(install(), unit);
+        let cloth = graph.cloth().unwrap();
+        assert_eq!(cloth.surface_counts(), faces);
+        assert_eq!(cloth.twist_count(), twists);
+        let mut solver = ClothSim::new(&graph).unwrap();
+        let mut mats = BoneMatrices::new(&graph);
+        for n in 0..8 {
+            mats.solve(&graph, graph.bind_pose()).unwrap();
+            solver
+                .step(
+                    GameTime(n * 16667),
+                    glam::Mat4::from_translation(glam::Vec3::X * n as f32),
+                    &mut mats,
+                )
+                .unwrap();
+        }
+        assert!(mats.palette().iter().all(|m| m.is_finite()));
+    }
+}
+
+#[test]
+fn vertex_maps_restrict_collider_targets_in_model_node_space() {
+    let graph = load(install(), "oracle");
+    let cloth = graph.cloth().unwrap();
+    // PHYS first map starts at node 16 with six full entries then three zeroes.
+    assert_eq!(cloth.vertex_map_count(), 2);
+    assert_eq!(cloth.vertex_map_weight(0, 15), Some(0));
+    assert_eq!(cloth.vertex_map_weight(0, 16), Some(255));
+    assert_eq!(cloth.vertex_map_weight(0, 22), Some(0));
+    assert_eq!(cloth.vertex_map_weight(0, 68), Some(0));
+    assert_eq!(cloth.vertex_map_weight(2, 17), None);
+    assert!(cloth.mapped_colliders() > 0);
+    let graph = load(install(), "primal_beast");
+    let cloth = graph.cloth().unwrap();
+    assert_eq!(cloth.vertex_map_count(), 3);
+    assert_eq!(cloth.box_count(), 1);
+}

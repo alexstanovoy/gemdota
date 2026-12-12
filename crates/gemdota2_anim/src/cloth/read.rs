@@ -1,3 +1,5 @@
+mod filter;
+mod surface;
 use super::*;
 use heatel::{Resource, kv3::Value, model::ModelRig};
 
@@ -96,6 +98,7 @@ impl Reader<'_> {
 
     fn nodes(&self, rig: &ModelRig, pinned: usize, driven: usize) -> Result<Vec<Node>> {
         let names = self.list("m_CtrlName")?;
+        let masks = self.list("m_TreeCollisionMasks")?;
         let poses = self.list("m_InitPose")?;
         let masses = self.list("m_NodeInvMasses")?;
         let integrators = self.list("m_NodeIntegrator")?;
@@ -123,7 +126,15 @@ impl Reader<'_> {
                 .map(number)
                 .transpose()?
                 .unwrap_or_default();
+            // The collision tree stores its dynamic leaves first.
+            let mask = i
+                .checked_sub(pinned)
+                .and_then(|j| masks.get(j))
+                .map(integer)
+                .transpose()?
+                .unwrap_or(65535);
             nodes.push(Node {
+                collision_mask: u16::try_from(mask).map_err(|_| "invalid collision mask")?,
                 bone,
                 rest,
                 orientation,
@@ -176,7 +187,7 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn colliders(&self) -> Result<Vec<Collider>> {
+    fn colliders(&self, map_count: usize) -> Result<Vec<Collider>> {
         let mut out = Vec::new();
         for (key, tapered) in [("m_TaperedCapsuleRigids", true), ("m_SphereRigids", false)] {
             for row in self.list(key)? {
@@ -189,7 +200,14 @@ impl Reader<'_> {
                 } else {
                     [sphere(field(row, "vSphere")?)?; 2]
                 };
-                out.push(Collider { node, a, b, r0, r1 });
+                out.push(Collider {
+                    node,
+                    a,
+                    b,
+                    r0,
+                    r1,
+                    filter: self.filter(row, map_count)?,
+                });
             }
         }
         if self.count * out.len() > 1 << 20 {
@@ -312,6 +330,7 @@ impl Reader<'_> {
         if extra > 32 {
             return Err("cloth iteration budget exceeded".into());
         }
+        let maps = self.vertex_maps()?;
         Ok(Cloth {
             nodes,
             pinned,
@@ -319,7 +338,11 @@ impl Reader<'_> {
             offsets,
             follows,
             rods,
-            colliders: self.colliders()?,
+            surface: self.surface()?,
+            twists: self.twists()?,
+            colliders: self.colliders(maps.len())?,
+            boxes: self.boxes(maps.len())?,
+            maps,
             bases,
             reverse,
             fits: self.fits(weights.len())?,
