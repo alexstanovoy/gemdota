@@ -4,6 +4,7 @@ use crate::api::{
     AbilityKeybind, AbilityPress, Action, Chord, Hotkey, Input, InputError, Keys, Picker,
     Presented, WorldFrame,
 };
+use crate::input::Binding;
 use bota_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
 
 #[must_use]
@@ -23,16 +24,14 @@ pub enum KeyRoute {
 enum Intent {
     Move,
     Attack,
-    Spell(AbilitySlot),
+    Spell(Binding),
 }
 
 struct Pending {
     first: Presented,
     seat: SlotId,
     actor: EntityId,
-    layout: u32,
     intent: Intent,
-    aim: Aim,
     shift: bool,
 }
 
@@ -92,45 +91,24 @@ impl InputRouter {
         let hero = frame.hero(seat).ok_or(InputError::NoHero)?;
         let actor = hero.observation();
         let stamp = frame.presented();
-        let mut pending = Pending {
-            first: stamp,
-            seat,
-            actor: actor.id,
-            layout: actor.ability_layout_epoch,
-            intent: Intent::Move,
-            aim: Aim::Point,
-            shift,
-        };
-        let learn = core::mem::take(&mut self.learn);
-        let immediate = |action| KeyRoute::Issue(order(stamp, action, shift));
-        match key {
-            Hotkey::Stop => return Ok(immediate(Action::Stop)),
-            Hotkey::Hold => return Ok(immediate(Action::Hold)),
-            Hotkey::Move => {}
-            Hotkey::Attack => pending.intent = Intent::Attack,
-            Hotkey::Cast(position) | Hotkey::Quick(position) | Hotkey::Alternate(position) => {
-                let index = match position {
-                    AbilityKeybind::Slot(n) => usize::from(n),
-                    AbilityKeybind::Ultimate => actor
-                        .abilities
-                        .iter()
-                        .position(|a| {
-                            a.visible
-                                && bota_core::ability_def(a.id).is_some_and(|def| def.ultimate)
-                        })
-                        .ok_or(InputError::InvalidSlot)?,
+        let intent = match key {
+            Hotkey::Move => Intent::Move,
+            Hotkey::Attack => Intent::Attack,
+            Hotkey::Hold | Hotkey::Stop => {
+                self.learn = false;
+                let action = if key == Hotkey::Stop {
+                    Action::Stop
+                } else {
+                    Action::Hold
                 };
-                let slot = AbilitySlot(u8::try_from(index).map_err(|_| InputError::InvalidSlot)?);
-                let ability = actor
-                    .abilities
-                    .get(index)
-                    .filter(|a| a.visible)
-                    .ok_or(InputError::InvalidSlot)?;
-                if learn {
-                    return Ok(immediate(Action::Learn(slot)));
-                }
+                return Ok(KeyRoute::Issue(order(stamp, action, shift)));
+            }
+            Hotkey::Cast(position) | Hotkey::Quick(position) | Hotkey::Alternate(position) => {
+                let slot = position.resolve(actor)?;
+                let binding = Binding::at(actor, seat, slot).ok_or(InputError::InvalidSlot)?;
                 if matches!(key, Hotkey::Alternate(_)) {
-                    let action = match ability.alternate_action {
+                    self.learn = false;
+                    let action = match binding.alternate {
                         Some(AlternateAction::ToggleAuto) => Action::ToggleAuto(slot),
                         Some(AlternateAction::SelfUnit) => {
                             Action::Cast(slot, Target::Unit(actor.id))
@@ -140,14 +118,25 @@ impl InputRouter {
                         }
                         _ => return Ok(KeyRoute::Ignored),
                     };
-                    return Ok(immediate(action));
+                    return Ok(KeyRoute::Issue(order(stamp, action, shift)));
                 }
-                pending.intent = Intent::Spell(slot);
-                pending.aim = ability.aim;
+                return Ok(self.arm(
+                    AbilityPress { stamp, binding },
+                    shift,
+                    matches!(key, Hotkey::Quick(_)),
+                ));
             }
             _ => unreachable!("local shortcuts already handled"),
-        }
-        Ok(self.arm(pending, matches!(key, Hotkey::Quick(_))))
+        };
+        self.learn = false;
+        self.pending = Some(Pending {
+            first: stamp,
+            seat,
+            actor: actor.id,
+            intent,
+            shift,
+        });
+        Ok(KeyRoute::Aim(Aim::Point))
     }
 
     pub fn key_up(&self, chord: Chord) -> KeyRoute {
@@ -159,41 +148,33 @@ impl InputRouter {
     }
 
     pub fn ability(&mut self, button: AbilityPress, shift: bool) -> KeyRoute {
-        self.pending = None;
-        let (first, seat, actor, layout, slot, aim) = button.parts();
-        if core::mem::take(&mut self.learn) {
-            return KeyRoute::Issue(Input::Play(first, Action::Learn(slot)));
-        }
-        self.arm(
-            Pending {
-                first,
-                seat,
-                actor,
-                layout,
-                intent: Intent::Spell(slot),
-                aim,
-                shift,
-            },
-            false,
-        )
+        self.arm(button, shift, false)
     }
 
-    fn arm(&mut self, intent: Pending, quick: bool) -> KeyRoute {
-        if let Intent::Spell(slot) = intent.intent
-            && intent.aim == Aim::Own
-        {
+    fn arm(&mut self, button: AbilityPress, shift: bool, quick: bool) -> KeyRoute {
+        self.pending = None;
+        let AbilityPress { stamp, binding } = button;
+        if core::mem::take(&mut self.learn) {
+            return KeyRoute::Issue(Input::Play(stamp, Action::Learn(binding.slot)));
+        }
+        if binding.aim == Aim::Own {
             return KeyRoute::Issue(order(
-                intent.first,
-                Action::Cast(slot, Target::None),
-                intent.shift,
+                stamp,
+                Action::Cast(binding.slot, Target::None),
+                shift,
             ));
         }
-        let aim = intent.aim;
-        self.pending = Some(intent);
+        self.pending = Some(Pending {
+            first: stamp,
+            seat: binding.seat,
+            actor: binding.actor,
+            intent: Intent::Spell(binding),
+            shift,
+        });
         if quick {
-            KeyRoute::Quick(aim)
+            KeyRoute::Quick(binding.aim)
         } else {
-            KeyRoute::Aim(aim)
+            KeyRoute::Aim(binding.aim)
         }
     }
 
@@ -227,22 +208,16 @@ impl InputRouter {
                 Some(unit) => unit,
                 None => Target::Pos(ground()?),
             }),
-            Intent::Spell(slot) => {
-                if actor.ability_layout_epoch != pending.layout
-                    || actor
-                        .abilities
-                        .get(usize::from(slot.0))
-                        .is_none_or(|a| !a.visible || a.aim != pending.aim)
-                {
+            Intent::Spell(binding) => {
+                if Binding::at(actor, pending.seat, binding.slot) != Some(binding) {
                     return Err(InputError::ChangedBinding);
                 }
-                let aim = match pending.aim {
-                    Aim::Unit => target.ok_or(InputError::InvalidTarget)?,
-                    Aim::Building if target.is_some() => target.ok_or(InputError::InvalidTarget)?,
-                    Aim::Point | Aim::Building | Aim::Tree => Target::Pos(ground()?),
-                    Aim::Vector | Aim::Own => return Err(InputError::InvalidTarget),
+                let aim = match (binding.aim, target) {
+                    (Aim::Unit | Aim::Building, Some(unit)) => unit,
+                    (Aim::Point | Aim::Building | Aim::Tree, _) => Target::Pos(ground()?),
+                    _ => return Err(InputError::InvalidTarget),
                 };
-                Action::Cast(slot, aim)
+                Action::Cast(binding.slot, aim)
             }
         };
         Ok(Some(order(stamp, action, pending.shift)))
@@ -252,4 +227,21 @@ impl InputRouter {
 fn order(stamp: Presented, action: Action, shift: bool) -> Input {
     let input = Input::Play(stamp, action);
     if shift { input.with_shift() } else { input }
+}
+
+impl AbilityKeybind {
+    fn resolve(self, actor: &bota_proto::UnitView) -> Result<AbilitySlot, InputError> {
+        match self {
+            Self::Slot(index) => Ok(AbilitySlot(index)),
+            Self::Ultimate => actor
+                .abilities
+                .iter()
+                .position(|a| {
+                    a.visible && bota_core::ability_def(a.id).is_some_and(|def| def.ultimate)
+                })
+                .and_then(|i| u8::try_from(i).ok())
+                .map(AbilitySlot)
+                .ok_or(InputError::InvalidSlot),
+        }
+    }
 }

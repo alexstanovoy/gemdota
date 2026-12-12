@@ -214,3 +214,52 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
         Expected::owner("cancellation consumes the pending intent", true),
     );
 }
+
+#[test]
+fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is_missing() {
+    use bota_proto::{AbilityId, Fixed, HeroId, SlotId, Team, Vec2};
+    use gemdota2_engine::api::{Duration, InputError, KeyRoute, World};
+    use gemdota2_testkit::Server;
+    use std::sync::Arc;
+    let server = Server::demo();
+    let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let mut view = player.frame().snapshot().clone();
+    let mut world = World::new(player.app().rate().unwrap(), Team::Radiant, 1);
+    let at = player.now();
+    world
+        .ingest(at, Arc::new(view.clone()), &[], |_| {})
+        .unwrap();
+    let frame = world.sample(at).unwrap();
+    let mut router = router();
+    let result = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .unwrap();
+    expect(
+        matches!(result, KeyRoute::Aim(_)),
+        Expected::contract("arm the first displayed W", true),
+    );
+    let actor = frame.hero(SlotId(0)).unwrap().observation().id;
+    view.tick += 1;
+    let slot = &mut view
+        .units
+        .iter_mut()
+        .find(|u| u.id == actor)
+        .unwrap()
+        .abilities[1];
+    slot.id = AbilityId::POISON_ATTACK;
+    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    let frame = world
+        .sample(at.after(Duration::from_nanos(300_000_000)).unwrap())
+        .unwrap();
+    let camera = super::input::overhead(Vec2::from_ints(7104, 10560));
+    let ray = frame
+        .picker(&camera, [960, 540], Fixed::from_int(512))
+        .unwrap();
+    expect(
+        router.release(&ray).err(),
+        Expected::contract(
+            "ID mismatch precedes aim shape checks",
+            Some(InputError::ChangedBinding),
+        ),
+    );
+}

@@ -1,4 +1,6 @@
-use bota_proto::{AbilitySlot, EntityId, Order, Target, Vec2};
+use bota_proto::{
+    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, Order, SlotId, Target, UnitView, Vec2,
+};
 
 /// A displayed revision, never reconstructed from the latest receipt.
 /// The hit test and the command must refer to this same frame.
@@ -9,6 +11,37 @@ pub struct Presented {
     pub(crate) epoch: u64,
     pub(crate) sequence: u64,
     pub(crate) tick: u32,
+}
+
+/// The full displayed identity. A repeated ability ID cannot erase a layout
+/// change and a missing revision bump cannot hide a change in behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub seat: SlotId,
+    pub actor: EntityId,
+    pub slot: AbilitySlot,
+    pub aim: Aim,
+    pub alternate: Option<AlternateAction>,
+    ability: AbilityId,
+    layout: u32,
+}
+
+impl Binding {
+    pub fn at(actor: &UnitView, seat: SlotId, slot: AbilitySlot) -> Option<Self> {
+        let ability = actor
+            .abilities
+            .get(usize::from(slot.0))
+            .filter(|a| a.visible)?;
+        Some(Self {
+            seat,
+            actor: actor.id,
+            slot,
+            aim: ability.aim,
+            alternate: ability.alternate_action,
+            ability: ability.id,
+            layout: actor.ability_layout_epoch,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,45 +4,23 @@ use crate::api::{
     Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
     WorldFrame,
 };
+use crate::input::Binding;
 use alloc::{collections::BTreeMap, vec::Vec};
 use bota_proto::{
-    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, EntityId, Fixed, Heard, ItemView,
-    PlayerView, Speaker, Target, Team, UnitView,
+    AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, ItemView, PlayerView, Speaker,
+    Target, Team, UnitView,
 };
 use gemdota2_ui::{
     ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
     hud,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Binding {
-    seat: bota_proto::SlotId,
-    actor: EntityId,
-    layout: u32,
-    ability: AbilityId,
-    slot: AbilitySlot,
-    aim: Aim,
-}
-
 pub struct AbilityPress {
-    stamp: Presented,
-    binding: Binding,
+    pub(crate) stamp: Presented,
+    pub(crate) binding: Binding,
 }
 
 impl AbilityPress {
-    pub(crate) fn parts(
-        self,
-    ) -> (
-        Presented,
-        bota_proto::SlotId,
-        EntityId,
-        u32,
-        AbilitySlot,
-        Aim,
-    ) {
-        let b = self.binding;
-        (self.stamp, b.seat, b.actor, b.layout, b.slot, b.aim)
-    }
     pub fn aim(&self) -> Aim {
         self.binding.aim
     }
@@ -241,14 +219,8 @@ impl MatchHud {
         self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
-            let binding = visible.map(|(unit, slot, ability)| Binding {
-                seat,
-                actor: unit.id,
-                layout: unit.ability_layout_epoch,
-                ability: ability.id,
-                slot: AbilitySlot(slot as u8),
-                aim: ability.aim,
-            });
+            let binding = visible
+                .and_then(|(unit, slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)));
             if changed_feed || button.binding != binding {
                 button.revision = button
                     .revision

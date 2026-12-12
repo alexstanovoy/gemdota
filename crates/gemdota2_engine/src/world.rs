@@ -477,7 +477,7 @@ impl World {
         }
 
         let ability = match action {
-            Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(usize::from(s.0)),
+            Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(s),
             _ => None,
         };
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
@@ -485,11 +485,8 @@ impl World {
             return Err(InputError::ChangedBinding);
         }
         if let Some(index) = ability {
-            // A -> B -> A can happen between two delivered views.
-            let binding = |view: &WorldView| {
-                let unit = view.unit(hero)?;
-                Some((unit.ability_layout_epoch, unit.abilities.get(index)?.id))
-            };
+            let binding =
+                |view: &WorldView| crate::input::Binding::at(view.unit(hero)?, slot, index);
             let displayed = binding(observed).ok_or(InputError::InvalidSlot)?;
             if binding(latest) != Some(displayed) {
                 return Err(InputError::ChangedBinding);

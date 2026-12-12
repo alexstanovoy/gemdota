@@ -18,6 +18,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - `alt_ability_toggles_autocast` passed against a live Viper seat. Alt+Q sent the exact toggle order and changed the projected state. A second case rejected an aim on a rebound slot, then proved cancellation consumes an attack intent.
 
+- An armed spell with a changed ID and unchanged revision returned the wrong refusal in a synthetic cut. A shared HUD, keyboard and issue-time binding now checks actor, slot, visibility, ID, aim, alternate action and layout revision. The failing case passed.
+
 ## Earlier verification
 
 | Scope | Result |
