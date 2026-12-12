@@ -148,7 +148,7 @@ pub(super) fn initializer(
                 None
             },
         }),
-        S::CreateWithinBox(value) => Some(Initializer::CreateWithinBox {
+        S::CreateWithinBox(value) if value.even.is_none() => Some(Initializer::CreateWithinBox {
             cp: cp(value.control_point),
             min: vector(&value.min)?,
             max: vector(&value.max)?,
@@ -159,9 +159,12 @@ pub(super) fn initializer(
             velocity_scale,
             increment,
             random,
-            ..
+            random_seed,
+            sub_frame,
         } if velocity_scale.is_finite() && increment.is_finite() => {
             Some(Initializer::CreateFromParent {
+                random_seed: *random_seed,
+                sub_frame: *sub_frame,
                 velocity_scale: *velocity_scale,
                 increment: *increment,
                 random: *random,
@@ -181,6 +184,13 @@ pub(super) fn initializer(
             })
         }
         S::RingWave(value) => ring_wave(value),
+        S::InheritVelocity {
+            control_point,
+            scale,
+        } => Some(Initializer::InheritVelocity {
+            cp: cp(*control_point),
+            scale: *scale,
+        }),
         S::VelocityRandom {
             local_min,
             local_max,
@@ -478,48 +488,36 @@ fn ring_wave(value: &source::Ring) -> Option<Initializer> {
     })
 }
 
-fn sphere(value: &source::Sphere) -> Option<Initializer> {
-    if value.speed_exponent != 1.0 || value.output != source::Field::POSITION {
+fn sphere(s: &source::Sphere) -> Option<Initializer> {
+    if s.output != source::Field::POSITION
+        || s.velocity != source::Field::POSITION_PREVIOUS
+        || s.speed_exponent < 0.
+    {
         return None;
     }
-    let cp = transform(value.transform)?;
-    let bias = vector(&value.distance_bias)?;
-    let absolute = value.distance_bias_absolute;
-    let literals = [
-        &value.radius_min,
-        &value.radius_max,
-        &value.speed_min,
-        &value.speed_max,
-    ]
-    .map(scalar);
-    let plain = bias == Vec3::ONE && absolute == [false; 3];
-    if let (
-        true,
-        [
-            Some(radius_min),
-            Some(radius_max),
-            Some(speed_min),
-            Some(speed_max),
-        ],
-    ) = (plain, literals)
-    {
-        return Some(Initializer::CreateWithinSphere {
-            cp,
-            radius: [radius_min, radius_max],
-            speed: [speed_min, speed_max],
-        });
-    }
-    let inputs = |bounds: [&source::FloatInput; 2]| {
-        let [low, high] = bounds.map(scalar_input);
-        Some([low?, high?])
+    let (point, orientation) = match s.transform {
+        source::Transform::Identity => (None, false),
+        source::Transform::ControlPoint {
+            control_point,
+            orientation,
+            range_max: None,
+        } => (Some(cp(control_point)), orientation),
+        _ => return None,
     };
-    Some(Initializer::CreateWithinSphereOf {
-        cp,
-        radius: inputs([&value.radius_min, &value.radius_max])?,
-        speed: inputs([&value.speed_min, &value.speed_max])?,
-        bias,
-        absolute,
-    })
+    Some(Initializer::Sphere(Box::new(crate::Sphere {
+        point,
+        orientation,
+        local: s.local,
+        exponent: s.speed_exponent,
+        radius: [scalar_input(&s.radius_min)?, scalar_input(&s.radius_max)?],
+        speed: [scalar_input(&s.speed_min)?, scalar_input(&s.speed_max)?],
+        velocity: [
+            vector_input(&s.local_speed_min)?,
+            vector_input(&s.local_speed_max)?,
+        ],
+        bias: vector_input(&s.distance_bias)?,
+        absolute: s.distance_bias_absolute,
+    })))
 }
 
 /// The attribute of a particle that a field names, for copying between two particles.
@@ -544,19 +542,6 @@ fn inherits_in_order(increment: f32, random: bool) -> bool {
 fn inherited_scale(field: ParticleField, scale: f32) -> Option<f32> {
     (scale.is_finite() && (scale == 1.0 || matches!(field, ParticleField::Scalar(_))))
         .then_some(scale)
-}
-
-pub(super) fn sphere_local_speed(value: &source::Sphere) -> Option<Initializer> {
-    let min = vector(&value.local_speed_min)?;
-    let max = vector(&value.local_speed_max)?;
-    if min == Vec3::ZERO && max == Vec3::ZERO {
-        return None;
-    }
-    Some(Initializer::InitialVelocity {
-        min,
-        max,
-        local_to: Some(transform(value.transform)?),
-    })
 }
 
 /// Whether a fade's duration range is one a particle can live out: shares stay within the
@@ -654,31 +639,23 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             time,
             start_scale,
             end_scale,
+            ease,
             bias,
-            ..
-        } if bias.is_finite() => {
-            let scale = [scalar(start_scale)?, scalar(end_scale)?];
-            if (*bias - 0.5).abs() > 1e-4 {
-                Operator::InterpolateRadiusBiased {
-                    time: TimeRange::Lifetime(*time),
-                    scale,
-                    bias: *bias,
-                }
-            } else {
-                Operator::InterpolateRadius {
-                    time: TimeRange::Lifetime(*time),
-                    scale,
-                }
-            }
-        }
+        } if bias.is_finite() => Operator::InterpolateRadius {
+            time: TimeRange::Lifetime(*time),
+            scale: [scalar_input(start_scale)?, scalar_input(end_scale)?],
+            ease: *ease,
+            bias: *bias,
+        },
         S::ColorInterpolate {
             fade,
             time,
             field: source::Field::COLOR,
-            ..
+            ease,
         } => Operator::ColorFade {
             time: TimeRange::Lifetime(*time),
             color: Vec3::from_array(*fade),
+            ease: *ease,
         },
         S::SetFloat {
             field,
@@ -731,6 +708,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             }
         }
         S::RampScalarLinearSimple { rate, time, field } => Operator::RampScalar {
+            spline: None,
             field: ramp_field(*field, status_effect_only)?,
             rate: [angle_rate(*field, *rate, status_effect_only); 2],
             start: [time[0]; 2],
@@ -738,13 +716,33 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             proportional: true,
         },
         S::RampScalarSplineSimple {
-            rate, time, field, ..
+            rate,
+            time,
+            field,
+            ease_out,
         } => Operator::RampScalar {
+            spline: Some((0.5, *ease_out)),
             field: ramp_field(*field, status_effect_only)?,
             rate: [angle_rate(*field, *rate, status_effect_only); 2],
             start: [time[0]; 2],
             end: [time[1]; 2],
             proportional: true,
+        },
+        S::RampScalarSpline {
+            rate,
+            start,
+            end,
+            proportional,
+            field,
+            bias,
+            ease_out,
+        } => Operator::RampScalar {
+            field: ramp_field(*field, status_effect_only)?,
+            rate: rate.map(|v| angle_rate(*field, v, status_effect_only)),
+            start: *start,
+            end: *end,
+            proportional: *proportional,
+            spline: Some((*bias, *ease_out)),
         },
         S::RampScalarLinear {
             rate,
@@ -753,6 +751,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             proportional,
             field,
         } => Operator::RampScalar {
+            spline: None,
             field: ramp_field(*field, status_effect_only)?,
             rate: rate.map(|rate| angle_rate(*field, rate, status_effect_only)),
             start: *start,
@@ -895,6 +894,7 @@ pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
 fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
     // A fading lock that also turns the particles is a gap.
     if lock.output != source::Field::POSITION
+        || lock.output_previous != source::Field::POSITION_PREVIOUS
         || !(lock.range >= 0.0 && lock.range.is_finite())
         || (lock.range > 0.0 && lock.lock_rotation)
         || !lock.jump_threshold.is_finite()
@@ -912,6 +912,7 @@ fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
         cp: transform(lock.transform)?,
         scale: vector(&lock.scale)?,
         rotate: lock.lock_rotation,
+        previous_scale: lock.previous_scale,
         window: [lock.start, lock.end],
         jump: lock.jump_threshold.max(0.0),
         range: lock.range,
@@ -971,12 +972,21 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         },
         S::Spin {
             rate_degrees,
-            stop_time: 0.0,
-            ..
+            min_rate_degrees,
+            stop_time,
+        }
+        | S::SpinYaw {
+            rate_degrees,
+            min_rate_degrees,
+            stop_time,
         } => Operator::Spin {
             rate: (*rate_degrees as f32).to_radians(),
+            minimum: (*min_rate_degrees as f32).to_radians(),
+            stop: *stop_time,
+            yaw: matches!(input, S::SpinYaw { .. }),
         },
-        S::Decay { .. } => Operator::Decay,
+        S::Decay { rope: false } => Operator::Decay,
+        S::Decay { rope: true } => Operator::RopeDecay,
         S::MovementPlaceOnGround(p)
             if p.references == [None, None]
                 && p.lerp_control_point.is_none()
@@ -1184,21 +1194,18 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
             end: value.end,
             moves_previous: value.offset_position,
         })),
-        S::OscillateScalar(value)
-            if value.start[0] == value.start[1] && value.end[0] == value.end[1] =>
-        {
+        S::OscillateScalar(value) if fade_time_unmodified(&value.fade_time) => {
             Operator::OscillateScalar {
                 field: scalar_field(value.field)?,
-                amplitude: value
+                rate: value
                     .rate
-                    .map(|rate| angle_rate(value.field, rate * value.multiplier, false)),
+                    .map(|v| angle_rate(value.field, v, status_effect_only)),
                 frequency: value.frequency,
                 phase: value.phase,
-                time: if value.proportional_window {
-                    TimeRange::Lifetime([value.start[0], value.end[0]])
-                } else {
-                    TimeRange::Seconds([value.start[0], value.end[0]])
-                },
+                multiplier: value.multiplier,
+                start: value.start,
+                end: value.end,
+                normalized: value.proportional_window,
                 proportional: value.proportional,
             }
         }

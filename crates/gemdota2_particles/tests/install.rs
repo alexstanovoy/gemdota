@@ -562,3 +562,26 @@ fn lightning_maps_the_previous_particle_distance_into_alternate_alpha() {
         field:ScalarField::AlphaAlternate,previous:true,input:[110.,111.],output:[1.,0.],
     }))));
 }
+
+#[test]
+fn supernova_egg_preserves_all_stages_and_inherited_orientation() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("phoenix_supernova_egg"), archive).unwrap();
+    assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
+    let mut points = ControlPoints::default();
+    let target = CpIndex::new(1).unwrap();
+    let turn = Quat::from_xyzw(0., 0., 1., 0.);
+    points.set_transform(target, Vec3::new(3., 5., 9.), turn);
+    let mut sim = spawn("phoenix_supernova_egg", &points);
+    assert_eq!(sim.root().counts().emitted, 1);
+    let inherited = sim.root().children().iter().find(|c| c.active()).unwrap();
+    assert_eq!(inherited.control_points()[target].forward, -Vec3::X);
+    points.set_transform(target, Vec3::new(103., 15., 19.), Quat::IDENTITY);
+    sim.advance(GameTime::from_micros(50_000), &points).unwrap();
+    let inherited = sim.root().children().iter().find(|c| c.active()).unwrap();
+    assert_eq!(
+        inherited.control_points()[target].pos,
+        Vec3::new(103., 15., 19.)
+    );
+    assert_eq!(inherited.control_points()[target].forward, Vec3::X);
+}

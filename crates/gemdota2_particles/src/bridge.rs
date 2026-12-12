@@ -313,12 +313,6 @@ impl<R: Resources> Compiler<'_, R> {
                 continue;
             };
             initializers.push(stage);
-            if let source::Initializer::CreateWithinSphere(value) = &init.class
-                && let Some(speed) = attributes::sphere_local_speed(value)
-                && let Some(stage) = schedule(ordinal, &init.timing, speed.reads(), false, speed)
-            {
-                initializers.push(stage);
-            }
         }
         let operators = lower_list(&system.operators, &mut missing, |ordinal, class, _| {
             if let Some(op) = decoded.operators.get(&ordinal) {

@@ -185,6 +185,13 @@ pub enum ScalarMapping {
     Curve(Arc<Curve>),
     Min(f32),
     Max(f32),
+    Mod(f32),
+    Round(i8),
+    Notched {
+        range: [f32; 2],
+        inside: f32,
+        outside: f32,
+    },
 }
 
 impl ScalarMapping {
@@ -209,6 +216,23 @@ impl ScalarMapping {
             Self::Curve(curve) => curve.sample(value),
             Self::Min(limit) => value.min(*limit),
             Self::Max(limit) => value.max(*limit),
+            Self::Mod(divisor) => value % divisor,
+            Self::Round(mode) => match mode {
+                -1 => value.floor(),
+                1 => value.ceil(),
+                _ => value.round(),
+            },
+            Self::Notched {
+                range: [start, end],
+                inside,
+                outside,
+            } => {
+                if (*start..=*end).contains(&value) {
+                    *inside
+                } else {
+                    *outside
+                }
+            }
         }
     }
 }

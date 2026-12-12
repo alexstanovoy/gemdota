@@ -527,21 +527,47 @@ impl ControlPoints {
         (normalize_orientation(turn), self.previous[index])
     }
 
-    /// Where the points stand now.
-    pub(crate) fn positions(&self) -> [Vec3; MAX_CONTROL_POINTS] {
-        std::array::from_fn(|index| self.points[index].pos)
+    pub(crate) fn frame_end(&self) -> [(Vec3, Quat); MAX_CONTROL_POINTS] {
+        std::array::from_fn(|i| (self.points[i].pos, self.points[i].orientation))
     }
 
-    /// Puts each point `share` of the way from where it stood at the last step to `current`.
-    pub(crate) fn place_between_steps(&mut self, current: &[Vec3; MAX_CONTROL_POINTS], share: f32) {
+    /// Evaluate the position and rotation at each actual birth. Keep the endpoints
+    /// immutable through all births of this emitter, including a zero-length burst.
+    pub(crate) fn place_between_steps(
+        &mut self,
+        end: &[(Vec3, Quat); MAX_CONTROL_POINTS],
+        share: f32,
+    ) {
         for cp in self.written.indices() {
-            let index = cp.get();
-            let point = &mut self.points[index];
-            point.pos = if share >= 1.0 {
-                current[index]
+            let i = cp.get();
+            let (position, rotation) = end[i];
+            let point = &mut self.points[i];
+            point.pos = if share >= 1. {
+                position
             } else {
-                self.previous[index].lerp(current[index], share)
+                self.previous[i].lerp(position, share)
             };
+            if self.previous_orientation[i] != rotation {
+                let turn = if share >= 1. {
+                    rotation
+                } else {
+                    self.previous_orientation[i].slerp(rotation, share)
+                };
+                point.set_orientation(turn);
+            }
+        }
+    }
+
+    pub(crate) fn start_child(&mut self, share: f32) {
+        for cp in self.written.indices() {
+            let i = cp.get();
+            if self.own.contains_all(CpMask::of(cp)) || share >= 1. {
+                self.remember(i);
+            } else if share > 0. {
+                self.previous[i] = self.previous[i].lerp(self.points[i].pos, share);
+                self.previous_orientation[i] =
+                    self.previous_orientation[i].slerp(self.points[i].orientation, share);
+            }
         }
     }
 

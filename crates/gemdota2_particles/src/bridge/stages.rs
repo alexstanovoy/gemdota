@@ -12,8 +12,7 @@ pub(crate) fn scalar(input: &source::FloatInput) -> Option<f32> {
     }
 }
 
-/// A float input the runtime reads for each particle. A bias on a draw or on a remap is left out:
-/// its curve is not read yet, and a plain one would be a different distribution.
+/// A float input evaluated in the particle or collection context.
 pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
     use source::FloatInput as I;
     let (source, mapping) = match input {
@@ -117,6 +116,17 @@ fn scalar_mapping(mapping: &source::Mapping) -> Option<ScalarMapping> {
             [curve.domain_min[1], curve.domain_max[1]],
             curve.looped,
         )?)),
+        M::Notched {
+            range,
+            inside,
+            outside,
+        } => ScalarMapping::Notched {
+            range: *range,
+            inside: *inside,
+            outside: *outside,
+        },
+        M::Round(mode) => ScalarMapping::Round(*mode),
+        M::Mod(value) if *value != 0. => ScalarMapping::Mod(*value),
         M::Min(limit) if limit.is_finite() => ScalarMapping::Min(*limit),
         M::Max(limit) if limit.is_finite() => ScalarMapping::Max(*limit),
         _ => return None,
@@ -295,6 +305,23 @@ pub(super) fn pre_emission(input: &source::PreEmission, phase: EndCapPhase) -> O
         });
     }
     match input {
+        source::PreEmission::SetControlPointFieldToScalarExpression(e) => {
+            Some(PreEmission::Expression {
+                cp: cp(e.control_point),
+                axis: e.component.filter(|axis| *axis < 3)?,
+                operation: e.expression,
+                values: [scalar_input(&e.input1)?, scalar_input(&e.input2)?],
+                interpolation: scalar_input(&e.interpolation)?,
+                mapping: e
+                    .output_remap
+                    .as_ref()
+                    .map_or(Some(ScalarMapping::Direct), scalar_mapping)?,
+            })
+        }
+        source::PreEmission::RemapControlPoint(r) => Some(PreEmission::Remap(*r.clone())),
+        source::PreEmission::DistanceBetweenCpsToCp(d) if d.component < 3 => {
+            Some(PreEmission::Distance(*d.clone()))
+        }
         source::PreEmission::SetControlPointToCenter {
             control_point,
             offset,
@@ -394,8 +421,11 @@ pub(super) fn pre_emission(input: &source::PreEmission, phase: EndCapPhase) -> O
             output,
             flat,
             point_away,
-            ..
+            interpolation,
+            avoid_singularity,
         } => Some(PreEmission::SetCpOrientationToPointAtCp {
+            interpolation: scalar_input(interpolation)?,
+            avoid_singularity: *avoid_singularity,
             input: cp(*input),
             output: cp(*output),
             flat: *flat,

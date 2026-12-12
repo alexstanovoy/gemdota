@@ -52,3 +52,7 @@ from `Resources::system` after loading its optional `.system.snapshot`. It prese
 literal child groups, previous-particle distance parameters and authored CP rotation.
 The world ping group and lightning remap pass independent build 6997 checks. A typed
 heatel system alone can be converted with `.into()`, with lost parameters reported as gaps.
+
+The full Supernova egg tree compiles with its sheet data, and the inherited pose follows CP1.
+Five analytic cases verify continuous births across a cut, the area of a repeating fade,
+the 5,000-particle limit and explicit overflow count, end-cap-only emission and easing.

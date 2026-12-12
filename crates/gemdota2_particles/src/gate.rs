@@ -81,7 +81,7 @@ impl Gate {
     #[must_use]
     pub fn strength(self, age: f32) -> f32 {
         let age = if self.period > 0.0 {
-            age.rem_euclid(self.period)
+            (age / self.period).rem_euclid(1.)
         } else {
             age
         };
@@ -123,8 +123,9 @@ impl Gate {
         }
         let period = f64::from(self.period);
         if period > 0.0 {
-            return (time / period).floor() * self.cycle_area(period)
-                + self.cycle_area(time % period);
+            return period
+                * ((time / period).floor() * self.cycle_area(1.)
+                    + self.cycle_area((time % period) / period));
         }
         self.cycle_area(time)
     }

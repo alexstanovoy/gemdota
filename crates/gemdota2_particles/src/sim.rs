@@ -211,12 +211,16 @@ impl CpuParticleSim {
             Action::Freeze(frozen) => self.frozen = frozen,
             Action::Release => {
                 self.root.held = false;
-                self.root.finish();
+                if self.root.phase == Phase::Stopped {
+                    self.root.stop(Phase::Draining, None);
+                } else {
+                    self.root.finish(None);
+                }
             }
             Action::Destroy => self.root.destroy(),
-            Action::EndCap => self.root.stop(Phase::EndCap),
-            Action::Drain => self.root.stop(Phase::Draining),
-            Action::StopEmission => self.root.stop(Phase::Stopped),
+            Action::EndCap => self.root.stop(Phase::EndCap, None),
+            Action::Drain => self.root.stop(Phase::Draining, None),
+            Action::StopEmission => self.root.stop(Phase::Stopped, None),
         }
     }
 
@@ -314,7 +318,7 @@ impl SystemInstance {
         }
     }
 
-    fn stop(&mut self, phase: Phase) {
+    fn stop(&mut self, phase: Phase, parent: Option<&ParticlePool>) {
         if !self.active() || self.phase == phase {
             return;
         }
@@ -330,23 +334,31 @@ impl SystemInstance {
         self.phase = phase;
         for (child, spec) in self.children.iter_mut().zip(&self.definition.children) {
             if child.active() {
-                child.stop(phase);
+                child.stop(phase, Some(&self.pool));
             } else if child.phase == Phase::Pending && (!spec.end_cap || phase == Phase::Draining) {
                 child.phase = Phase::Dead;
             }
         }
         if phase == Phase::EndCap {
+            self.emit([0., 0.], true, parent);
             self.step_children(0);
         }
-        self.finish();
+        self.finish(parent);
     }
 
-    fn finish(&mut self) {
+    fn pending_emission(&self, cap: bool) -> bool {
+        self.emitters
+            .iter()
+            .zip(&self.definition.emitters)
+            .any(|(state, stage)| !state.finished && (stage.phase == EndCapPhase::InEndCap) == cap)
+    }
+
+    fn finish(&mut self, parent: Option<&ParticlePool>) {
         if self.held || !self.pool.is_empty() || self.children.iter().any(|c| c.active()) {
             return;
         }
         if self.phase == Phase::Running {
-            if self.emitters.iter().any(|e| !e.finished)
+            if self.pending_emission(false)
                 || self
                     .children
                     .iter()
@@ -355,9 +367,11 @@ impl SystemInstance {
             {
                 return;
             }
-            self.stop(Phase::EndCap);
+            self.stop(Phase::EndCap, parent);
         } else if self.phase == Phase::Draining
-            || (self.phase == Phase::EndCap && self.children.iter().all(|c| c.phase == Phase::Dead))
+            || (self.phase == Phase::EndCap
+                && !self.pending_emission(true)
+                && self.children.iter().all(|c| c.phase == Phase::Dead))
         {
             self.phase = Phase::Dead;
         }
@@ -367,7 +381,9 @@ impl SystemInstance {
         let first = self.phase == Phase::Pending;
         if first {
             self.phase = Phase::Running;
-            self.points.remember_positions();
+            if parent.is_none() {
+                self.points.remember_positions();
+            }
         }
         let start = self.elapsed;
         self.elapsed += step;
@@ -377,21 +393,33 @@ impl SystemInstance {
         {
             self.points.set_snapshot(*cp, snapshot.clone());
         }
-        self.pre_emission(first);
+        self.pre_emission(first, seconds(step) as f32, parent);
         if !self.active() {
             return;
         }
         self.pool.begin_step(seconds(step) as f32);
         if self.phase == Phase::Running {
             self.emit([seconds(start), seconds(self.elapsed)], first, parent);
+        } else if self.phase == Phase::EndCap
+            && let Some(origin) = self.end_time
+            && origin < self.elapsed
+        {
+            self.emit(
+                [
+                    seconds(start.saturating_sub(origin)),
+                    seconds(self.elapsed - origin),
+                ],
+                false,
+                parent,
+            );
         }
         self.update(first, parent);
         self.step_children(step);
         self.points.remember_positions();
-        self.finish();
+        self.finish(parent);
     }
 
-    fn pre_emission(&mut self, first: bool) {
+    fn pre_emission(&mut self, first: bool, interval: f32, parent: Option<&ParticlePool>) {
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
         let mut stop = None;
@@ -409,6 +437,7 @@ impl SystemInstance {
                 continue;
             }
             let mut context = PreContext {
+                interval,
                 pool: &self.pool,
                 strength,
                 system_age: age,
@@ -434,12 +463,13 @@ impl SystemInstance {
                 self.counts.culled += self.pool.len() as u64;
                 self.pool.truncate(0);
             }
-            self.stop(if cap { Phase::EndCap } else { Phase::Draining });
+            self.stop(if cap { Phase::EndCap } else { Phase::Draining }, parent);
         }
     }
 
     fn emit(&mut self, times: [f64; 2], first: bool, parent: Option<&ParticlePool>) {
-        if first && self.definition.initial_particles > 0 {
+        let cap = self.phase == Phase::EndCap;
+        if first && !cap && self.definition.initial_particles > 0 {
             self.births(
                 Batch::burst(self.definition.initial_particles as u64, 0.),
                 times,
@@ -448,7 +478,10 @@ impl SystemInstance {
         }
         for i in 0..self.emitters.len() {
             let stage = &self.definition.emitters[i];
-            if !stage.phase.runs(false) || (stage.once && !first) {
+            if (stage.phase == EndCapPhase::InEndCap) != cap || self.emitters[i].finished {
+                continue;
+            }
+            if stage.once && !first {
                 self.emitters[i].finished = true;
                 continue;
             }
@@ -457,7 +490,11 @@ impl SystemInstance {
                 self.fed = false;
                 continue;
             }
-            let at = ScalarContext::of_system(&self.points, times[1] as f32, 0.);
+            let at = ScalarContext::of_system(
+                &self.points,
+                seconds(self.elapsed) as f32,
+                self.end_age().unwrap_or(0.),
+            );
             let batch = self.emitters[i].sample(stage, times, &at, self.pool.len(), self.seed);
             self.counts.invocations += 1;
             if batch.count > 0 {
@@ -473,7 +510,7 @@ impl SystemInstance {
         if births == 0 {
             return;
         }
-        let positions = self.points.positions();
+        let positions = self.points.frame_end();
         for offset in 0..births {
             let birth = batch.birth(offset);
             if end > start {
@@ -494,13 +531,18 @@ impl SystemInstance {
             if let Some(parent) = parent.filter(|p| !p.is_empty()) {
                 particle.parent_index = Some(parent.id[(id % parent.len() as u64) as usize]);
             }
+            let subframe = if end > start {
+                ((birth - start) / (end - start)) as f32
+            } else {
+                1.
+            };
             particle.birth_place = Place {
                 slot: first as u32 + offset as u32,
                 count: first as u32 + births as u32,
                 last_is_one: self.definition.defaults.last_slot_is_one,
             };
             for stage in &self.definition.initializers {
-                if !stage.enabled(start == 0., birth as f32, false) {
+                if !stage.enabled(end == 0., birth as f32, self.phase == Phase::EndCap) {
                     continue;
                 }
                 if !stage.gate.is_fed(&self.points) {
@@ -520,6 +562,7 @@ impl SystemInstance {
                     birth as f32,
                     offset as usize,
                     self.seed,
+                    subframe,
                 );
                 if strength < 1. {
                     particle.color_rgb = color.lerp(particle.color_rgb, strength);
@@ -775,6 +818,13 @@ impl SystemInstance {
                 }
             }
             if child.phase != Phase::Dead {
+                if first {
+                    child.points.start_child(if step == 0 {
+                        1.
+                    } else {
+                        1. - interval as f32 / step as f32
+                    });
+                }
                 child.step(interval, Some(&self.pool));
             }
         }
