@@ -19,8 +19,9 @@
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
+| Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
 
-Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are integrated asset resolution, scene consumption and FX bindings. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
@@ -29,6 +30,7 @@ Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator ne
 | Assets | `b0f6dcc` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` | EffectStream mints public effect IDs only at known game instants. Three counted argument-count exemptions in ops.rs pending the lane cleanup. |
+| Render | `0599b4e` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
 
 No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 

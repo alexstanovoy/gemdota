@@ -9,10 +9,11 @@ publish.workspace = true
 workspace = true
 
 [features]
-snapshot = ["gemdota2_engine/snapshot"]
-deterministic-render = ["gemdota2_engine/deterministic-render"]
+snapshot = ["gemdota2_engine/snapshot", "gemdota2_render/snapshot"]
+deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render/deterministic-render"]
 
 [dependencies]
+gemdota2_render.workspace = true
 gemdota2_feed.workspace = true
 gemdota2_engine.workspace = true
 

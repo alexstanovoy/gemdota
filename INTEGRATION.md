@@ -27,3 +27,5 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 `AbilityBar` receives scoped ability button handles resolved at mount. Bind it to a displayed frame and seat. A press carries that observation until the engine rechecks the current hero, slot revision, target visibility and shared admission. The binding never sets geometry or colors.
 
 Mount the validated pack through `AssetEvent::Mount`. The application owns a fresh asset epoch. Workers use that epoch for `Pack::request` and send a stamped ready, fetch-failed or rejected event. The engine ignores and counts stale completions. Native cache access requires the `cache` feature.
+
+`gemdota2_render::Projection` maps ordered visible body parts to model slots. Supply the presented bracket, a model-specific elevation, scale, bounds and palette. The projection sends an ordered batch to `Renderer::apply` and returns the Q0.16 sample. An upload refusal leaves the previous mapping intact. Recreate the projection with the renderer on a new baseline.

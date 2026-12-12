@@ -49,6 +49,6 @@ fn main() -> io::Result<()> {
 
 #[cfg(gemdota_product)]
 const _: () = assert!(
-    gemdota2_engine::api::PRODUCT_SAFE,
+    gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE,
     "DotaOSS product cannot contain test features"
 );

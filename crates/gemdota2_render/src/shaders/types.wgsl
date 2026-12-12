@@ -1,0 +1,114 @@
+struct GpuFrame {
+    camera: mat4x4f,
+    light_camera: mat4x4f,
+    eye: vec4i,
+    light: vec4f,
+    sun_exposure: vec4f,
+    ambient_fog: vec4f,
+    fog_bounds: vec4f,
+    planes: array<vec4i, 12>,
+    fraction: u32,
+    encode_srgb: u32,
+    viewport: vec2f,
+}
+
+struct GpuSlot {
+    start_pos: vec4i,
+    end_pos: vec4i,
+    rotation_from: vec4f,
+    rotation_to: vec4f,
+    scale: vec2f,
+    palette: u32,
+    live: u32,
+    tint: vec4f,
+}
+
+struct GpuBone {
+    x: vec4i,
+    y: vec4i,
+    z: vec4i,
+}
+
+struct GpuMaterial {
+    tint: vec4f,
+    secondary_cutoff: vec4f,
+    specular_exponent: vec4f,
+    rim: vec4f,
+    emission: vec4f,
+    floors: vec4f,
+    factors: vec4f,
+    uv_main: vec4f,
+    uv_masks: vec4f,
+    uv_warps: vec4f,
+    lookups: vec4u,
+    layers: vec4u,
+    flags: vec4u,
+}
+
+struct GpuVertex {
+    position: vec4i,
+    normal: vec4f,
+    tangent: vec4f,
+    blend: vec4f,
+    joints: vec4u,
+    weights: vec4u,
+    uv: vec2f,
+    padding: vec2u,
+}
+
+struct GpuQuad {
+    top: vec4i,
+    bottom: vec4i,
+    clip: vec4i,
+    uv: vec4f,
+    tint: vec4f,
+    flags: vec4u,
+}
+
+struct GpuBucket {
+    first: u32,
+    count: u32,
+    output: u32,
+    material: u32,
+    near_squared: u32,
+    far_squared: u32,
+    plane_base: u32,
+}
+
+struct GpuDraw {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+// Scale an unsigned distance by an inclusive Q0.16 fraction. The low half
+// reaches at most 65535 * 65536. The result never exceeds distance.
+fn fraction_of(distance: vec3u, alpha: vec3u) -> vec3u {
+    let shift = vec3u(16u);
+    return (distance >> shift) * alpha + (((distance & vec3u(65535u)) * alpha) >> shift);
+}
+
+fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
+    // The engine uses an arithmetic right shift even on a negative
+    // difference. Reverse the bracket for descending axes to floor exactly.
+    let a = slot.start_pos.xyz;
+    let b = slot.end_pos.xyz;
+    let lo = bitcast<vec3u>(min(a, b));
+    let hi = bitcast<vec3u>(max(a, b));
+    let t = select(vec3u(65536u - alpha), vec3u(alpha), a <= b);
+    return bitcast<vec3i>(lo + fraction_of(hi - lo, t));
+}
+
+fn facing(slot: GpuSlot, alpha: u32) -> i32 {
+    let a = slot.end_pos.w & 65535;
+    let b = slot.end_pos.w >> 16u;
+    let delta = ((b - a + 32768) & 65535) - 32768;
+    return (a + ((delta * i32(alpha)) >> 16u)) & 65535;
+}
+
+fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
+    if encode_srgb == 0u { return linear; }
+    return select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, 12.92 * linear, linear <= vec3f(0.0031308));
+}

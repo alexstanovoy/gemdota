@@ -9,6 +9,15 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+gemdota2_render = { path = "crates/gemdota2_render", default-features = false }
+futures-channel = { version = "0.3.34", default-features = false }
+wgpu = { version = "30.0.1", default-features = false }
+pollster = { version = "0.4", default-features = false }
+png = { version = "0.18", default-features = false }
+wasm-bindgen-futures = { version = "0.4.80", default-features = false }
+web-sys = { version = "0.3.107", default-features = false }
+console_error_panic_hook = { version = "0.1.7", default-features = false }
+naga = { version = "30.0.1", default-features = false }
 gemdota2_particles = { path = "crates/gemdota2_particles", default-features = false }
 bytemuck = { version = "1.25.2", default-features = false }
 serde = { version = "1.0.229", default-features = false }
@@ -31,7 +40,7 @@ thiserror = { version = "2", default-features = false }
 unicode-bidi = { version = "0.3.18", default-features = false }
 unicode-linebreak = { version = "0.1.5", default-features = false }
 unicode-segmentation = { version = "1.14", default-features = false }
-wasm-bindgen = { version = "0.2.129", default-features = false, features = ["std"] }
+wasm-bindgen = { version = "0.2.130", default-features = false, features = ["std"] }
 gemdota2_audio = { path = "crates/gemdota2_audio", default-features = false }
 libm = { version = "0.2", default-features = false }
 heatel = { path = "../wip/gemdota2-core/heatel", default-features = false }

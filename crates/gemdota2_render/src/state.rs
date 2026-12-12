@@ -1,0 +1,392 @@
+use crate::{
+    Batch, Bone, Delta, Epoch, Error, Instance, InstanceId,
+    cull::with_w,
+    geometry::{Geometry, Pool},
+    gpu::*,
+    texture::Patch,
+};
+
+#[derive(Default, Clone, Copy)]
+struct Life {
+    generation: Option<u32>,
+    live: bool,
+}
+
+/// Keep generation validation transactional even across despawn + same-slot
+/// reuse in one batch. Nothing reaches the queue until the whole batch passes.
+pub(crate) struct State {
+    epoch: Epoch,
+    sequence: u64,
+    pools: Vec<Pool>,
+    life: Vec<Life>,
+    pending: Vec<Option<Life>>,
+    touched: Vec<usize>,
+    pub slots: Vec<GpuSlot>,
+    pub bones: Vec<GpuBone>,
+    dirty_slots: Vec<bool>,
+    dirty_palettes: Vec<bool>,
+    pub dirty: bool,
+    pub fog: wgpu::Texture,
+    pub paint: Option<crate::overlay::Paint>,
+    queued_bytes: u64,
+}
+
+impl State {
+    pub fn new(
+        epoch: Epoch,
+        sequence: u64,
+        geometry: &mut Geometry,
+        fog: wgpu::Texture,
+        paint: Option<crate::overlay::Paint>,
+    ) -> Self {
+        let size = geometry.slots as usize;
+        Self {
+            epoch,
+            sequence,
+            pools: std::mem::take(&mut geometry.pools),
+            life: vec![Life::default(); size],
+            pending: vec![None; size],
+            touched: Vec::with_capacity(size),
+            slots: vec![GpuSlot::default(); size],
+            bones: vec![GpuBone::default(); geometry.bones as usize],
+            dirty_slots: vec![false; size],
+            dirty_palettes: vec![false; size],
+            dirty: false,
+            fog,
+            paint,
+            queued_bytes: 0,
+        }
+    }
+
+    pub fn apply(&mut self, queue: &wgpu::Queue, batch: Batch<'_>) -> Result<(), Error> {
+        if batch.epoch != self.epoch {
+            return Err(Error::Epoch {
+                expected: self.epoch,
+                actual: batch.epoch,
+            });
+        }
+        if batch.sequence != self.sequence {
+            return Err(Error::Sequence {
+                expected: self.sequence,
+                actual: batch.sequence,
+            });
+        }
+        let next = self
+            .sequence
+            .checked_add(1)
+            .ok_or(Error::Limit("epoch sequence"))?;
+        let mut quads = self.paint.as_ref().map_or(0, |p| p.len);
+        let result = batch
+            .changes
+            .iter()
+            .try_for_each(|change| self.validate(*change, &mut quads));
+        for index in self.touched.drain(..) {
+            let life = self.pending[index].take().expect("touched slot");
+            if result.is_ok() {
+                self.life[index] = life;
+            }
+        }
+        result?;
+        for &change in batch.changes {
+            self.update(queue, change);
+        }
+        self.sequence = next;
+        Ok(())
+    }
+
+    fn validate(&mut self, change: Delta<'_>, quads: &mut u32) -> Result<(), Error> {
+        let id = match change {
+            Delta::Quads { first, items } => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                *quads = paint.validate(first.0, items, *quads)?;
+                return Ok(());
+            }
+            Delta::TruncateQuads(len) => {
+                if self.paint.is_none() || len > *quads {
+                    return Err(Error::Invalid("quad count"));
+                }
+                *quads = len;
+                return Ok(());
+            }
+            Delta::Atlas {
+                layer,
+                origin,
+                size,
+                bytes,
+            } => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                return Patch {
+                    texture: &paint.atlas,
+                    layer,
+                    origin,
+                    size,
+                    bytes,
+                }
+                .validate("atlas rectangle");
+            }
+            Delta::Fog {
+                origin,
+                size,
+                visibility,
+            } => {
+                return Patch {
+                    texture: &self.fog,
+                    layer: 0,
+                    origin,
+                    size,
+                    bytes: visibility,
+                }
+                .validate("fog rectangle");
+            }
+            Delta::Spawn(id, instance, _) | Delta::Keyframe(id, instance) => {
+                instance.validate()?;
+                id
+            }
+            Delta::Palette(id, _) | Delta::Despawn(id) => id,
+        };
+        let pool = self
+            .pools
+            .get(id.model.0 as usize)
+            .filter(|pool| id.slot < pool.count)
+            .ok_or(Error::Instance(id))?;
+        let index = (pool.first + id.slot) as usize;
+        if self.pending[index].is_none() {
+            self.touched.push(index);
+        }
+        let life = self.pending[index].get_or_insert(self.life[index]);
+        if matches!(change, Delta::Spawn(..)) {
+            if life.live
+                || life
+                    .generation
+                    .is_some_and(|previous| previous >= id.generation)
+            {
+                return Err(Error::Instance(id));
+            }
+            *life = Life {
+                generation: Some(id.generation),
+                live: true,
+            };
+        } else if !life.live || life.generation != Some(id.generation) {
+            return Err(Error::Instance(id));
+        }
+        match change {
+            Delta::Despawn(_) => life.live = false,
+            Delta::Spawn(_, _, palette) | Delta::Palette(_, palette) => {
+                validate_palette(pool, palette)?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, queue: &wgpu::Queue, change: Delta<'_>) {
+        match change {
+            Delta::Quads { .. } | Delta::TruncateQuads(_) => {
+                self.queued_bytes += self
+                    .paint
+                    .as_mut()
+                    .expect("validated overlay")
+                    .update(queue, change);
+            }
+            Delta::Spawn(id, instance, palette) => {
+                self.set_slot(id, instance);
+                self.set_palette(id, palette);
+            }
+            Delta::Keyframe(id, instance) => self.set_slot(id, instance),
+            Delta::Palette(id, palette) => self.set_palette(id, palette),
+            Delta::Despawn(id) => {
+                let index = (self.pools[id.model.0 as usize].first + id.slot) as usize;
+                self.slots[index] = GpuSlot::default();
+                self.dirty_slots[index] = true;
+                self.dirty = true;
+            }
+            Delta::Atlas {
+                layer,
+                origin,
+                size,
+                bytes,
+            } => {
+                let texture = &self.paint.as_ref().expect("validated overlay").atlas;
+                self.queued_bytes += Patch {
+                    texture,
+                    layer,
+                    origin,
+                    size,
+                    bytes,
+                }
+                .upload(queue);
+            }
+            Delta::Fog {
+                origin,
+                size,
+                visibility,
+            } => {
+                self.queued_bytes += Patch {
+                    texture: &self.fog,
+                    layer: 0,
+                    origin,
+                    size,
+                    bytes: visibility,
+                }
+                .upload(queue);
+            }
+        }
+    }
+
+    fn set_slot(&mut self, id: InstanceId, instance: Instance) {
+        let pool = self.pools[id.model.0 as usize];
+        let index = (pool.first + id.slot) as usize;
+        let slot = instance.record(pool.palette + pool.bones * id.slot);
+        if self.slots[index] != slot {
+            self.slots[index] = slot;
+            self.dirty_slots[index] = true;
+            self.dirty = true;
+        }
+    }
+
+    fn set_palette(&mut self, id: InstanceId, palette: &[Bone]) {
+        let pool = self.pools[id.model.0 as usize];
+        let start = (pool.palette + pool.bones * id.slot) as usize;
+        let mut changed = false;
+        for (row, &Bone([x, y, z])) in self.bones[start..].iter_mut().zip(palette) {
+            let new = GpuBone { x, y, z };
+            changed |= *row != new;
+            *row = new;
+        }
+        if changed {
+            self.dirty_palettes[(pool.first + id.slot) as usize] = true;
+            self.dirty = true;
+        }
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn request(&self, id: InstanceId) -> Result<[u32; 4], Error> {
+        let pool = self
+            .pools
+            .get(id.model.0 as usize)
+            .filter(|pool| id.slot < pool.count)
+            .ok_or(Error::Instance(id))?;
+        let index = pool.first + id.slot;
+        let life = self.life[index as usize];
+        if !life.live || life.generation != Some(id.generation) {
+            return Err(Error::Instance(id));
+        }
+        Ok([index, pool.vertices[0], pool.vertices[1], 0])
+    }
+
+    pub fn flush(
+        &mut self,
+        queue: &wgpu::Queue,
+        slots: &wgpu::Buffer,
+        bones: &wgpu::Buffer,
+    ) -> u64 {
+        let mut bytes = std::mem::take(&mut self.queued_bytes);
+        if !std::mem::take(&mut self.dirty) {
+            return bytes;
+        }
+        bytes += flush(queue, slots, &self.slots, &mut self.dirty_slots, 0, 1);
+        for pool in &self.pools {
+            let range = pool.first as usize..(pool.first + pool.count) as usize;
+            bytes += flush(
+                queue,
+                bones,
+                &self.bones,
+                &mut self.dirty_palettes[range],
+                pool.palette as usize,
+                pool.bones as usize,
+            );
+        }
+        bytes
+    }
+}
+
+fn flush<T: bytemuck::Pod>(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    data: &[T],
+    dirty: &mut [bool],
+    base: usize,
+    stride: usize,
+) -> u64 {
+    let mut bytes = 0;
+    let mut index = 0;
+    while index < dirty.len() {
+        if !dirty[index] {
+            index += 1;
+            continue;
+        }
+        let begin = base + stride * index;
+        while index < dirty.len() && dirty[index] {
+            dirty[index] = false;
+            index += 1;
+        }
+        let slice = bytemuck::cast_slice(&data[begin..base + stride * index]);
+        queue.write_buffer(buffer, (begin * size_of::<T>()) as u64, slice);
+        bytes += slice.len() as u64;
+    }
+    bytes
+}
+
+fn validate_palette(pool: &Pool, palette: &[Bone]) -> Result<(), Error> {
+    if palette.len() != pool.bones as usize {
+        return Err(Error::Invalid("palette length"));
+    }
+    // Bound each row against the whole model's skinned AABB. Three floored
+    // products and eight floored weight terms may cost up to eleven raw units.
+    for row in palette.iter().flat_map(|b| &b.0) {
+        let mut bound = u64::from(row[3].unsigned_abs()) + 11;
+        for (coefficient, extent) in row.iter().zip(pool.extent) {
+            bound += (u64::from(coefficient.unsigned_abs()) * u64::from(extent)) >> 16;
+        }
+        if bound > i32::MAX as u64 {
+            return Err(Error::Invalid("skin matrix range"));
+        }
+    }
+    Ok(())
+}
+
+impl Instance {
+    fn validate(self) -> Result<(), Error> {
+        for transform in [self.from, self.to] {
+            let norm = transform.rotation.map(|x| x * x).into_iter().sum::<f32>();
+            if !norm.is_finite()
+                || norm <= f32::MIN_POSITIVE
+                || !transform.scale.is_finite()
+                || transform.scale <= 0.
+            {
+                return Err(Error::Invalid("instance transform"));
+            }
+        }
+        if self.tint.iter().any(|n| !n.is_finite()) {
+            return Err(Error::Invalid("instance tint"));
+        }
+        Ok(())
+    }
+
+    fn record(self, palette: u32) -> GpuSlot {
+        let rotation_from = self.from.rotation;
+        let mut rotation_to = self.to.rotation;
+        if rotation_from
+            .iter()
+            .zip(rotation_to)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            < 0.
+        {
+            rotation_to = rotation_to.map(|x| -x);
+        }
+        GpuSlot {
+            start_pos: with_w(self.from.origin, i32::from(self.radius)),
+            end_pos: with_w(
+                self.to.origin,
+                i32::from(self.from.facing) | (i32::from(self.to.facing) << 16),
+            ),
+            rotation_from,
+            rotation_to,
+            scale: [self.from.scale, self.to.scale],
+            palette,
+            live: 1,
+            tint: self.tint,
+        }
+    }
+}
