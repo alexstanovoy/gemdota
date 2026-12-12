@@ -22,4 +22,4 @@ Load language tables with `Locale::extend` and share via `set_locale`. Bind scop
 
 `present(UiTime::from_micros(t))` samples transitions then commits pending bindings at t. Time cannot regress. `flush()` commits at the current instant. `has_motion()` signals pending motion. Size/position, opacity and planar transform transitions use absolute timestamps. The layout tests cover an interrupted slide, uneven samples, hits during motion and a delayed width change.
 
-Next are pointer and focus interaction. No performance measurements yet.
+`pointer(at, source, event)` resolves one primary mouse/touch pointer, focus, hover and capture. Native controls bind `ActionId::new(key,revision)`. `is_current` checks the presented binding. Check the authoritative revision again before issuing any game command. The layout tests cover lost touch, stationary hover and slot rebinding. No performance measurements yet.

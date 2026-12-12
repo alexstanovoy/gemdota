@@ -210,3 +210,73 @@ fn delayed_size_transition_reflows_its_sibling_but_reuses_its_measurement() {
     ui.present(at(1_100_000)).unwrap();
     assert_eq!(rect(&ui, "B").origin[0], U::px(120));
 }
+
+#[test]
+fn stationary_pointer_follows_the_visible_target_and_rebinding_cancels_press() {
+    use gemdota2_ui::{ActionId, Pointer, PointerEvent, UiTime};
+    let mut ui = scene(
+        node("Root", vec![node("A", vec![]), node("B", vec![])]),
+        "#Root{width:200px;height:60px;} #Root > Panel{width:50px;height:50px;}
+        #B{transition:transform 100ms linear;} #B.Moved{transform:translateX(100px);}
+        #A:hover{background-color:#abcdef;} #A:active{wash-color:red;}
+        #Root:descendantfocus{background-color:blue;} #A:disabled{opacity:0.25;}",
+    );
+    let a = ui.resolve(ui.root(), "A").unwrap();
+    let b = ui.resolve(ui.root(), "B").unwrap();
+    let point = [U::px(25); 2];
+    let at = UiTime::from_micros;
+    ui.pointer(at(0), Pointer::Mouse, PointerEvent::Move(point))
+        .unwrap();
+    assert_eq!(ui.hovered(), Some(b));
+    ui.set_class(b, &ui.class("Moved").unwrap(), true).unwrap();
+    ui.present(at(100)).unwrap();
+    ui.present(at(50_100)).unwrap();
+    assert_eq!(ui.hovered(), Some(a));
+    assert_eq!(
+        ui.panel(a).unwrap().style.background,
+        Some([171, 205, 239, 255])
+    );
+    let old = ActionId::new(9, 1);
+    ui.bind_action(a, Some(old)).unwrap();
+    ui.pointer(at(51_000), Pointer::Mouse, PointerEvent::Down(point))
+        .unwrap();
+    assert_eq!(ui.captured(), Some(a));
+    assert_eq!(ui.panel(a).unwrap().style.wash, Some([255, 0, 0, 255]));
+    assert_eq!(ui.panels()[0].style.background, Some([0, 0, 255, 255]));
+    ui.bind_action(a, Some(ActionId::new(12, 2))).unwrap();
+    ui.bind_action(a, Some(ActionId::new(9, 3))).unwrap();
+    let up = ui
+        .pointer(at(53_000), Pointer::Mouse, PointerEvent::Up(point))
+        .unwrap();
+    assert_eq!(up.activate, None);
+    assert_eq!(ui.captured(), None);
+    ui.set_enabled(a, false).unwrap();
+    ui.flush();
+    assert_eq!(ui.focused(), None);
+    assert!(!ui.panel(a).unwrap().geometry.hittable);
+    assert_eq!(ui.panel(a).unwrap().style.opacity.raw(), 16384);
+}
+
+#[test]
+fn lost_touch_clears_active_state_and_only_a_fresh_click_can_invoke_the_parent() {
+    use gemdota2_ui::{ActionId, Pointer, PointerEvent, UiTime};
+    let mut ui = scene(
+        node("Host", vec![node("Image", vec![])]),
+        "Panel {width:80px;height:80px;}",
+    );
+    let action = ActionId::new(7, 42);
+    ui.bind_action(ui.root(), Some(action)).unwrap();
+    let point = [U::px(1); 2];
+    let mut send = |event| ui.pointer(UiTime::ZERO, Pointer::Touch(5), event).unwrap();
+    send(PointerEvent::Down(point));
+    assert_eq!(send(PointerEvent::Lost).activate, None);
+    assert_eq!(send(PointerEvent::Up(point)).activate, None);
+    send(PointerEvent::Down(point));
+    let target = send(PointerEvent::Up(point)).activate.unwrap();
+    assert_eq!(target.panel, ui.root());
+    assert_eq!(target.action, Some(action));
+    assert!(ui.is_current(target));
+    assert!(ui.hovered().is_none());
+    ui.bind_action(ui.root(), None).unwrap();
+    assert!(!ui.is_current(target));
+}

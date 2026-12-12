@@ -4,7 +4,9 @@
 mod cascade;
 mod dialog;
 mod geometry;
+mod input;
 mod layout;
+pub use input::{ActionId, Pointer, PointerEvent, PointerResult, Target};
 mod motion;
 pub use motion::UiTime;
 mod style;
@@ -111,6 +113,7 @@ pub struct Panel {
     pub name: Option<String>,
     pub classes: Vec<String>,
     pub state: State,
+    pub action: Option<ActionId>,
     pub style: Style,
     pub text: Option<String>,
     pub label: Option<Label>,
@@ -161,6 +164,8 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    input: input::Input,
+    pending: Vec<PanelId>,
     time: UiTime,
     active: Vec<usize>,
     initialized: bool,
@@ -201,6 +206,8 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            input: input::Input::default(),
+            pending: Vec::new(),
             time: UiTime::ZERO,
             active: Vec::new(),
             initialized: false,
@@ -259,6 +266,7 @@ impl Ui {
             parent,
             ordinal,
             state,
+            action: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind,
             name: xml.id,
@@ -363,21 +371,36 @@ impl Ui {
         if at < self.time {
             return Err(Error::TimeRegression);
         }
-        Ok(self.update(at))
+        Ok(self.update(at, None).work)
     }
 
     /// Commit at the most recently presented instant.
     pub fn flush(&mut self) -> Work {
-        self.update(self.time)
+        self.update(self.time, None).work
     }
 
-    fn update(&mut self, at: UiTime) -> Work {
+    fn update(&mut self, at: UiTime, event: Option<(Pointer, PointerEvent)>) -> PointerResult {
         self.changed.clear();
+        self.changed.append(&mut self.pending);
         let mut work = Work::default();
         if at != self.time {
             self.time = at;
             self.sample_tracks(&mut work);
         }
+        self.resolve_dirty(&mut work);
+        let mut activate = None;
+        if event.is_some() || !self.changed.is_empty() {
+            activate = self.route(event);
+            if !self.dirty.is_empty() {
+                self.resolve_dirty(&mut work);
+            }
+        }
+        self.changed.sort_unstable();
+        self.changed.dedup();
+        work.changed = self.changed.len();
+        PointerResult { activate, work }
+    }
+    fn resolve_dirty(&mut self, work: &mut Work) {
         self.dirty.sort_unstable();
         let mut end = 0;
         for n in 0..self.dirty.len() {
@@ -426,11 +449,7 @@ impl Ui {
             self.active.retain(|&i| !self.nodes[i].tracks.is_empty());
         }
         self.dirty.clear();
-        self.update_labels(&mut work);
-        self.layout(&mut work);
-        self.changed.sort_unstable();
-        self.changed.dedup();
-        work.changed = self.changed.len();
-        work
+        self.update_labels(work);
+        self.layout(work);
     }
 }
