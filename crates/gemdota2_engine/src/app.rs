@@ -53,6 +53,7 @@ pub enum Update {
     Lobby,
     Heard(Heard),
     Start {
+        match_id: u64,
         rate: TickRate,
         team: Team,
         pregame: u32,
@@ -157,6 +158,12 @@ impl<S: SessionPort> ClientApp<S> {
     pub fn chat(&self) -> &VecDeque<Heard> {
         &self.chat
     }
+    pub fn next_scene<'a>(
+        &self,
+        reader: &'a mut crate::api::SceneReader,
+    ) -> Option<crate::api::SceneBatch<'a>> {
+        reader.next(self.world.as_ref()?)
+    }
     pub fn selected(&self) -> Option<EntityId> {
         self.selected
     }
@@ -223,11 +230,12 @@ impl<S: SessionPort> ClientApp<S> {
                 self.chat.push_back(heard);
             }
             Update::Start {
+                match_id,
                 rate,
                 team,
                 pregame,
             } => {
-                self.world = Some(World::new(rate, team, pregame));
+                self.world = Some(World::live(match_id, rate, team, pregame));
                 self.phase = Phase::Starting;
             }
             Update::Complete { view, events } => {

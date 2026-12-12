@@ -1,5 +1,6 @@
 //! A live history for one point of view. The session admits records and the
 //! engine keeps their presentation horizon, including the older discrete state.
+mod scene;
 use crate::api::{Instant, Live, Tick, TickRate, TimingError};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -7,6 +8,8 @@ use alloc::{
 };
 use bota_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
+use scene::Scope;
+pub use scene::{SceneBatch, SceneReader};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorldError {
@@ -75,25 +78,31 @@ struct Record {
 }
 
 pub struct World {
-    viewer: Team,
+    scope: Scope,
     rate: TickRate,
     pregame: u32,
     playout: Live,
-    epoch: u64,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
 }
 
 impl World {
     pub fn new(rate: TickRate, viewer: Team, pregame: u32) -> Self {
+        Self::live(0, rate, viewer, pregame)
+    }
+
+    pub(crate) fn live(match_id: u64, rate: TickRate, viewer: Team, pregame: u32) -> Self {
         // Three seconds of catch-up, maximum delay and one second of late input.
         let history = usize::from(rate.hz()) * 5 + 2;
         Self {
-            viewer,
+            scope: Scope {
+                viewer,
+                match_id,
+                epoch: 0,
+            },
             rate,
             pregame,
             playout: Live::new(rate),
-            epoch: 0,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
         }
@@ -104,7 +113,7 @@ impl World {
     }
 
     fn reset(&mut self) -> Result<(), WorldError> {
-        self.epoch = self.epoch.checked_add(1).ok_or(WorldError::Limit)?;
+        self.scope.epoch = self.scope.epoch.checked_add(1).ok_or(WorldError::Limit)?;
         self.records.clear();
         self.visible_since.clear();
         Ok(())
@@ -118,7 +127,7 @@ impl World {
 
     fn validate(&self, view: &WorldView, events: &[EventKind]) -> Result<(), WorldError> {
         use bota_proto::limits;
-        if view.viewer != Some(self.viewer) {
+        if view.viewer != Some(self.scope.viewer) {
             return Err(WorldError::WrongViewer);
         }
         if view.skipped_ticks.len() > limits::MAX_SKIPPED_TICKS
@@ -217,12 +226,13 @@ impl World {
         let micros =
             (game_ticks * 1_000_000_000 + phase).div_euclid(i64::from(self.rate.hz()) * 1000);
         let header = FrameHeader {
-            epoch: self.epoch,
+            epoch: self.scope.epoch,
             sequence: earlier.sequence,
             tick: view.tick,
             fraction,
         };
         Ok(WorldFrame {
+            scope: self.scope,
             header,
             game_time: GameTime(micros),
             earlier: view,
@@ -234,6 +244,7 @@ impl World {
 
 /// This borrow never exposes a complete historical view to the renderer.
 pub struct WorldFrame<'a> {
+    scope: Scope,
     header: FrameHeader,
     game_time: GameTime,
     earlier: &'a WorldView,
@@ -274,14 +285,8 @@ impl<'a> WorldFrame<'a> {
             .filter(|r| !r.jumps.contains(&unit.id))
             .and_then(|r| r.view.unit(unit.id))
             .unwrap_or(unit);
-        let start = Transform {
-            xy: [unit.pos.x.raw, unit.pos.y.raw],
-            facing: unit.facing.brads,
-        };
-        let finish = Transform {
-            xy: [end.pos.x.raw, end.pos.y.raw],
-            facing: end.facing.brads,
-        };
+        let start = scene::transform(unit);
+        let finish = scene::transform(end);
         Some(UnitSample {
             unit,
             start,
@@ -300,10 +305,7 @@ pub struct UnitSample<'a> {
 
 impl<'a> UnitSample<'a> {
     pub fn key(&self) -> InstanceKey {
-        InstanceKey {
-            slot: self.unit.id.idx,
-            generation: self.unit.id.generation,
-        }
+        scene::key(self.unit.id)
     }
     pub fn observation(&self) -> &'a UnitView {
         self.unit
@@ -322,6 +324,8 @@ use bota_proto::SlotId;
 impl WorldFrame<'_> {
     pub fn presented(&self) -> Presented {
         Presented {
+            match_id: self.scope.match_id,
+            viewer: self.scope.viewer,
             epoch: self.header.epoch,
             sequence: self.header.sequence,
             tick: self.header.tick,
@@ -347,7 +351,9 @@ impl World {
             .checked_sub(first.sequence)
             .and_then(|n| usize::try_from(n).ok())
             .ok_or(InputError::StaleFrame)?;
-        if stamp.epoch != self.epoch
+        if stamp.match_id != self.scope.match_id
+            || stamp.viewer != self.scope.viewer
+            || stamp.epoch != self.scope.epoch
             || self
                 .records
                 .get(index)

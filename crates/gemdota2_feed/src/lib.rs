@@ -65,6 +65,7 @@ impl SessionPort for Session {
             Some((
                 TickRate::announced(info).map_err(Fault::Timing)?,
                 info.rules.pregame_ticks,
+                info.match_id,
             ))
         } else {
             None
@@ -90,8 +91,9 @@ impl SessionPort for Session {
                 _ => Update::Other,
             },
             Ingested::Started { team, .. } => {
-                let (rate, pregame) = start.ok_or(Fault::ExpectedWelcome)?;
+                let (rate, pregame, match_id) = start.ok_or(Fault::ExpectedWelcome)?;
                 Update::Start {
+                    match_id,
                     rate,
                     pregame,
                     team,

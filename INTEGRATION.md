@@ -19,3 +19,5 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 - `gemdota2_gpu_types` carries semantic instance keys and integer transforms, with no device dependency. Shader layout conversions stay on the render side. `deterministic-render` is for verification only.
 - Identity is scoped by feed epoch. Each complete batch has one sequence. A missing batch requires a baseline before reuse. A tick plus ordinal identifies a standalone event, never an ongoing action. Do not substitute a vector index for a lifetime.
 - The lane's `LANE.md` records exact constructors, tests, missing facts and measurements. Only committed branch tips enter main. Local workspace tables, lockfiles and dependency paths are reconciled here.
+
+`ClientApp::next_scene(&mut SceneReader)` drains visibility changes, observed template IDs, integer transforms and discontinuity flags. Use the batch before the next read. A baseline replaces the old history. Call `invalidate()` on downstream loss. `ClientApp::sample(at)` picks the permitted delayed cut. An instance's two transforms are equal across a hold or jump. Never display the receipt frontier directly.

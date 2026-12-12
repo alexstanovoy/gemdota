@@ -10,8 +10,9 @@
 | One event-driven ClientApp and a pinned Seat adapter. Lobby, filtered chat, complete ticks, command admission, observed order tick and bounded outbox | Two `scenarios::feed` tests and core Clippy passed. The pin warns about an unused replay writer method with the writer disabled. |
 | In-process two-player lockstep server over framed loopback. The last join starts selection. Server picks precede MatchStart on this pin. | `join_chat_start_select_and_play_a_live_solo_match` passed in 0.17 s. Checks lobby, chat echo, hero, selection, movement, attack-move, learn, cast event and leave. |
 | Second two-seat scenario at the demo map starts | `displayed_enemy_receives_a_targeted_melee_strike` passed in 0.06 s. Exact spawn positions, attack target, one launch and one damage event. Hero Demo requires cheats enabled. No cheat orders. |
+| SceneReader publishes ordered instance lifetimes and transform changes per cut | Two `scenarios::scene` tests passed. Independent CPU reconstruction, delayed consumers, lost history and fresh baselines. |
 
-Next up are the scene and audio boundaries. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are the audio boundary and platform adapters. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 No lane commits merged yet. No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 

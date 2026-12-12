@@ -38,3 +38,22 @@ impl Transform {
         }
     }
 }
+
+/// Registry identity from the authorized observation. No runtime path lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TemplateId(pub u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub key: InstanceKey,
+    pub template: Option<TemplateId>,
+    pub transform: Transform,
+    pub discontinuity: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneChange {
+    Spawn(Instance),
+    Update(Instance),
+    Revoke(InstanceKey),
+}

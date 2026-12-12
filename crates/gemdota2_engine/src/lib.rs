@@ -24,10 +24,13 @@ pub mod api {
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::world::{
-        Fact, GameTime, TickContext, UnitSample, World, WorldError, WorldFrame,
+        Fact, GameTime, SceneBatch, SceneReader, TickContext, UnitSample, World, WorldError,
+        WorldFrame,
     };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
     pub use super::clock::{Clock, ClockError, ClockPort, Duration, Instant};
-    pub use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
+    pub use gemdota2_gpu_types::{
+        FrameHeader, Instance, InstanceKey, SceneChange, TemplateId, Transform,
+    };
 }

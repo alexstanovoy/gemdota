@@ -4,6 +4,8 @@ use bota_proto::{AbilitySlot, EntityId, Order, Target, Vec2};
 /// The hit test and the command must refer to this same frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Presented {
+    pub(crate) match_id: u64,
+    pub(crate) viewer: bota_proto::Team,
     pub(crate) epoch: u64,
     pub(crate) sequence: u64,
     pub(crate) tick: u32,

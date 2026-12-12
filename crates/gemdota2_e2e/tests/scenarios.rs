@@ -5,5 +5,6 @@ mod scenarios {
     mod local_lobby;
     mod playout;
     mod queue;
+    mod scene;
     mod world;
 }
