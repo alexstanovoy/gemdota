@@ -407,6 +407,32 @@ fn cost_of_projected_fight_and_full_vmix_at_240_hz() {
             times[times.len() * 99 / 100],
         )
     }
+    {
+        let src = heatel::DirSource::new(std::env::var_os("DOTA_DIR").unwrap());
+        let pak = heatel::Vpk::open(&src, "pak01_dir.vpk").unwrap();
+        let mut candidates: Vec<_> = pak
+            .entries()
+            .map(|e| (e.size(), e.path()))
+            .filter(|(_, path)| path.starts_with("sounds/vo/axe/") && path.ends_with(".vsnd_c"))
+            .collect();
+        candidates.sort();
+        let mut times = [0; 32];
+        let mut total = 0;
+        for (i, time) in times.iter_mut().enumerate() {
+            let path = &candidates[(2 * i + 1) * candidates.len() / 64].1;
+            let data = pak.read_file(&src, path).unwrap();
+            let before = Instant::now();
+            let clip = Clip::decode(black_box(&data)).unwrap();
+            *time = before.elapsed().as_nanos();
+            total += clip.samples().len();
+        }
+        assert_eq!(total, 3_151_449);
+        eprintln!(
+            "native decode 32 lines, {total} scalar samples, total_us={}, mean/median/p99 ns={:?}",
+            times.iter().sum::<u128>() / 1000,
+            stats(&mut times)
+        );
+    }
     let base = memory("VmRSS:");
     let (bank, media) = stock();
     let event = bank.event(ROOTS[2]).unwrap();

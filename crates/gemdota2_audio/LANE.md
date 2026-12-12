@@ -219,3 +219,17 @@ two Duel layers and Rupture's target without its caster. The default mount
 compiled 1,809 reachable soundevents and 1,749 clip references before model
 and UI resources. The cook covers 585 cast keys, 15 phase-start keys, 98
 item activation keys and distinct result, effect, pulse and channel rows.
+
+### Live registry coverage
+
+Generate the per-ID table with `cargo run --release --example fact_coverage -- PATH_TO_IDS_TXT`.
+Each row shows declared behavior, active versus silent programs, required
+origins and unresolved evidence. On the simulator registry used here, roles
+resolved for 127/127 heroes, 292/323 unit keys, 61/61 neutrals, 560/926
+ability IDs, 104/365 items and 27/1,076 effects. These are direct table
+bindings. Many definitions are passive, recipes, or served through a different
+edge. A missing role is not proof of silence. Of entries declaring a targeted,
+no-target, point, vector or toggle behavior without PASSIVE, 161 abilities
+and 32 items still lack a direct binding. No name-based substitute is used.
+An attack launch has a playable table event on 125 heroes, a pre-attack on
+98, a projectile impact on 65 and a death on 42, before sequence markers.

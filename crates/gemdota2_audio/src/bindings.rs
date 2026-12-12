@@ -11,6 +11,10 @@ pub enum Trigger {
     AbilityNoKill,
     CastStart,
     PointStrike,
+    Strike,
+    ItemConsumed,
+    TreeCut,
+    TreeGrew,
     Victory,
     Destroyed,
     Rebirth,
@@ -132,6 +136,7 @@ pub struct Missing {
 #[derive(Default)]
 pub struct Bindings {
     inventory: Inventory,
+    behavior: BTreeMap<String, String>,
     definitions: BTreeMap<Definition, BTreeSet<String>>,
     files: BTreeSet<String>,
     voices: BTreeMap<String, String>,
@@ -250,6 +255,10 @@ impl Bindings {
                 }
                 for (ability, data) in unit.children_of("AbilityDefinitions") {
                     result.remember(Definition::Ability, ability);
+                    result.behavior.insert(
+                        ability.clone(),
+                        data.trimmed("AbilityBehavior").unwrap_or("").into(),
+                    );
                     if let Some(sound) = data.nonempty("AbilitySound") {
                         result.inventory.authored_abilities += 1;
                         result.add(Trigger::AbilityCast, ability, sound, Evidence::Script);
@@ -263,6 +272,10 @@ impl Bindings {
         ] {
             for (key, data) in index(&scripts(read, path)?, "DOTAAbilities") {
                 result.remember(kind, &key);
+                result
+                    .behavior
+                    .entry(key.clone())
+                    .or_insert_with(|| data.trimmed("AbilityBehavior").unwrap_or("").to_owned());
                 let activation = if kind == Definition::Item {
                     Trigger::ItemUsed
                 } else {
@@ -323,7 +336,7 @@ impl Bindings {
             .lines()
             .filter(|s| !s.starts_with('#'))
         {
-            let [edge, key, event, _]: [&str; 4] = row
+            let [edge, key, event, witness]: [&str; 4] = row
                 .split('\t')
                 .collect::<Vec<_>>()
                 .try_into()
@@ -331,6 +344,13 @@ impl Bindings {
             use Trigger::*;
             let trigger = match edge {
                 "item" => ItemUsed,
+                "consume" => ItemConsumed,
+                "tree_cut" => TreeCut,
+                "tree_grow" => TreeGrew,
+                "proc" => ItemProc,
+                "cast" => AbilityCast,
+                "phase" => CastStart,
+                "strike" => Strike,
                 "outcome" => ItemOutcome,
                 "channel" => ChannelStart,
                 "kill" => AbilityKill,
@@ -369,8 +389,10 @@ impl Bindings {
                 _ => return Err(format!("unknown captured trigger {edge}")),
             };
             // A measured conditional edge owns this event instead of the generic cast.
-            if matches!(trigger, AbilityKill | Contact | Return | Release)
-                && let Some(cast) = self.rows.get_mut(&AbilityCast).and_then(|m| m.get_mut(key))
+            if matches!(
+                trigger,
+                AbilityKill | Contact | Return | Release | CastStart | Strike
+            ) && let Some(cast) = self.rows.get_mut(&AbilityCast).and_then(|m| m.get_mut(key))
             {
                 cast.retain(|r| !r.event.eq_ignore_ascii_case(event));
             }
@@ -393,8 +415,39 @@ impl Bindings {
                     Evidence::Observed
                 },
             );
+            if let Some((_, site)) = witness.split_once(' ') {
+                let site = match site {
+                    "caster" => Origin::Caster,
+                    "target" => Origin::Target,
+                    "world" => Origin::Point,
+                    _ => continue,
+                };
+                self.source(trigger, key, event, site, Evidence::Observed);
+            }
         }
         Ok(())
+    }
+
+    fn source(
+        &mut self,
+        trigger: Trigger,
+        key: &str,
+        event: &str,
+        origin: Origin,
+        evidence: Evidence,
+    ) {
+        if let Some(binding) = self
+            .rows
+            .get_mut(&trigger)
+            .and_then(|t| t.get_mut(key))
+            .and_then(|rows| {
+                rows.iter_mut()
+                    .find(|b| b.event.eq_ignore_ascii_case(event))
+            })
+        {
+            binding.origin = origin;
+            binding.evidence = evidence;
+        }
     }
 
     fn replays(&mut self) -> Result<(), String> {
@@ -428,18 +481,7 @@ impl Bindings {
                 rows.retain(|b| !b.event.eq_ignore_ascii_case(event));
             }
             self.add(trigger, key, event, Evidence::Replay);
-            if let Some(binding) = self
-                .rows
-                .get_mut(&trigger)
-                .and_then(|t| t.get_mut(key))
-                .and_then(|rows| {
-                    rows.iter_mut()
-                        .find(|b| b.event.eq_ignore_ascii_case(event))
-                })
-            {
-                binding.origin = origin;
-                binding.evidence = Evidence::Replay;
-            }
+            self.source(trigger, key, event, origin, Evidence::Replay);
         }
         Ok(())
     }
@@ -497,6 +539,11 @@ impl Bindings {
                 !rows.is_empty()
             });
         }
+    }
+    /// Preserve the declared behavior for audits. No trigger is inferred
+    /// from these flags, including for hidden and passive abilities.
+    pub fn behavior(&self, key: &str) -> Option<&str> {
+        self.behavior.get(key).map(String::as_str)
     }
     pub fn inventory(&self) -> Inventory {
         self.inventory

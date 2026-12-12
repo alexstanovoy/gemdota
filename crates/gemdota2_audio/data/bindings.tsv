@@ -195,3 +195,28 @@ channel	twin_gate_portal_warp	TwinGate.Channel	6997 channel onset
 channel_from	item_tpscroll	Portal.Loop_Disappear	6997 teleport channel
 channel_to	item_tpscroll	Portal.Loop_Appear	6997 teleport channel
 rune	illusion	Rune.Illusion	game_sounds
+# A shared sound may also be started by other actions. Verified direct examples by match and tick.
+item	item_magic_wand	DOTA_Item.MagicWand.Activate	9106851343:8704 caster
+item	item_refresher	DOTA_Item.Refresher.Activate	9106635325:92644 caster
+item	item_silver_edge	DOTA_Item.InvisibilitySword.Activate	9106673868:54336 caster
+item	item_wind_waker	DOTA_Item.Cyclone.Activate	9106635325:92206 caster
+channel	item_starforge	DOTA_Item.MeteorHammer.Channel	9106083813:30672 caster
+item	item_tango_single	DOTA_Item.Tango.Activate	9106851343:22556 caster
+consume	item_tango	DOTA_Item.Tango.Activate	9106851343:8408 caster
+consume	item_bottle	Bottle.Drink	6997 bottle use
+proc	item_aeon_disk	DOTA_Item.ComboBreaker	6997 combo breaker buff
+cast	dazzle_nothl_projection_end	Hero_Dazzle.NothlProjection.SoulReturn	9106851343:31532 caster
+cast	doom_bringer_doom	Hero_DoomBringer.Doom	9106444506:25810 target
+cast	enraged_wildkin_hurricane	n_creep_Wildkin.Tornado	9106444506:27326 target
+cast	forest_troll_high_priest_heal	n_creep_ForestTrollHighPriest.Heal	9106457968:18646 target
+cast	grimstroke_dark_portrait	Hero_Grimstroke.DarkPortrait.Target	9109757642:61902 target
+cast	pangolier_gyroshell_stop	Hero_Pangolier.Gyroshell.Stop	9106123566:23552 caster
+cast	techies_land_mines	Hero_Techies.RemoteMine.Plant	9106061642:20276 world
+cast	templar_assassin_trap	Hero_TemplarAssassin.Trap.Trigger	9105888027:21784 caster
+cast	wisp_tether_break	Hero_Wisp.Tether.Stop	9107999222:37688 caster
+phase	lion_finger_of_death	Hero_Lion.FingerOfDeath.Precast	9106066264:27620 caster
+phase	queenofpain_sonic_wave	Hero_QueenOfPain.SonicWave.Precast	9105888027:23178 caster
+strike	juggernaut_omni_slash	Hero_Juggernaut.OmniSlash	9106646764:23420 caster
+strike	clinkz_burning_barrage	Hero_Clinkz.Barrage.Attack	9106673868:41712 caster
+tree_cut		Tree.CutDown	6997 tree cut
+tree_grow		Tree.GrowBack	6997 tree regrowth
