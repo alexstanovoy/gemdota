@@ -11,6 +11,8 @@ struct GpuFrame {
     encode_srgb: u32,
     viewport: vec2f,
     time: vec4f,
+    sky:vec4f,
+    ambient_direction:vec4f,
     shade:vec4f,
     ground:vec4f,
     specular:vec4f,

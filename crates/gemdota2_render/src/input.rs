@@ -409,6 +409,8 @@ pub struct Style {
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Environment {
+    pub sky_tint: [f32; 3],
+    pub ambient_direction: [f32; 3],
     pub shade: [f32; 3],
     pub ground: [f32; 3],
     pub specular: [f32; 3],

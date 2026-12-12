@@ -17,7 +17,7 @@ fn read(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
 }
 
-fn cuts(world: &DotaEnvironment) -> Vec<Cut> {
+fn cuts(world: &DotaEnvironment, exposure: f32) -> Vec<Cut> {
     let mut cuts = Vec::new();
     let root = PathBuf::from(env::var_os("GEMDOTA_GOLDENS").unwrap());
     for entry in fs::read_dir(root).unwrap() {
@@ -48,7 +48,7 @@ fn cuts(world: &DotaEnvironment) -> Vec<Cut> {
             assert_eq!(metadata["scenario"], scene["id"]);
             assert_eq!(metadata["physical_size"], meta["size"]);
             let size = serde_json::from_value(metadata["physical_size"].clone()).unwrap();
-            let view = camera_from_frame(&metadata, world);
+            let view = camera_from_frame(&metadata, world, exposure);
             cuts.push(Cut {
                 id: id.clone(),
                 frame: frame.to_owned(),
@@ -74,8 +74,8 @@ pub fn run(out: &Path) {
         .overlay("maps/dota.vpk")
         .unwrap();
     let world = install.world("maps/dota/world.vwrld_c").unwrap();
-    let lighting = environment(&root);
-    let shots = cuts(&lighting);
+    let (lighting, exposure) = environment(&root);
+    let shots = cuts(&lighting, exposure);
     let mut groups: Vec<Vec<&Cut>> = Vec::new();
     for shot in &shots {
         if let Some(group) = groups.iter_mut().find(|g| {
