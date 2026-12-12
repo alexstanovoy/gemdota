@@ -155,3 +155,37 @@ impl SelectionScreen {
         Ok(Some(response))
     }
 }
+
+impl LobbyView<'_> {
+    /// An address-based server assigns fixed seats. Metadata comes from the
+    /// host, and bota starts its own clock when all seats are filled.
+    pub fn local_room(
+        self,
+        title: gemdota2_ui::PlayerText,
+        host: gemdota2_ui::PlayerText,
+    ) -> Result<menu::Lobby, Error> {
+        let mut room = menu::Lobby {
+            title,
+            host,
+            seats: Default::default(),
+            can_start: false,
+            can_edit: false,
+        };
+        let (left, right) = room.seats.split_at_mut(bota_proto::limits::MAX_SEATS / 2);
+        let mut radiant = left.iter_mut();
+        let mut dire = right.iter_mut();
+        for seat in self.seats {
+            let row = match seat.team {
+                bota_proto::Team::Radiant => radiant.next(),
+                bota_proto::Team::Dire => dire.next(),
+                _ => return Err(Error::InvalidBinding("unassigned lobby team")),
+            }
+            .ok_or(Error::Limit("lobby team rows"))?;
+            row.local = self.slot == Some(seat.slot);
+            if seat.role.is_some() {
+                row.player = Some(gemdota2_ui::PlayerText::new(&seat.name)?);
+            }
+        }
+        Ok(room)
+    }
+}

@@ -18,6 +18,7 @@
 | Negative checks | Four isolated source and graph controls passed. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
+| Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
 | Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. No browser HTTP measurement yet. |
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
