@@ -931,3 +931,89 @@ fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
     assert!(invoked > 0);
     eprintln!("matched {invoked} device operations");
 }
+
+#[test]
+fn next_complete_trees_cover_volume_placement_yaw_and_particle_death_bursts() {
+    let archive = install();
+    for name in [
+        "alchemist_acid_spray_debuff_c_org",
+        "antimage_manavoid",
+        "brewmaster_cinder_brew_self_attack_splash",
+    ] {
+        let effect = bridge::compile(&archive.hero(name), archive).unwrap();
+        assert!(
+            effect.coverage.program_complete(),
+            "{name}: {:?}",
+            effect.coverage
+        );
+    }
+}
+
+#[test]
+fn splash_has_two_births_per_retired_parent_in_stable_order() {
+    use gemdota2_particles::bridge::{Decoded, Resources};
+    use heatel::particle::{Child, Emitter, EndCap, FloatInput, Function, Operator, Timing};
+    struct Pair;
+    impl Resources for Pair {
+        fn system(&self, path: &str) -> Result<Decoded, String> {
+            let archive = install();
+            if path != "root.vpcf" {
+                return archive.system(path);
+            }
+            let mut source = archive
+                .read(&archive.hero("legion_commander_duel_victory_burst"))
+                .unwrap();
+            let always = Timing {
+                end_cap: EndCap::Always,
+                strength: FloatInput::Literal(1.),
+                fade_in: [0.; 2],
+                fade_out: [0.; 2],
+                oscillate: 0.,
+                run_once: false,
+            };
+            source.emitters = vec![Function {
+                class: Emitter::Instantaneous {
+                    count: FloatInput::Literal(2.),
+                    start_time: FloatInput::Literal(0.),
+                    max_per_frame: -1,
+                },
+                timing: always.clone(),
+            }];
+            source.initializers.clear();
+            source.operators = vec![Function {
+                class: Operator::Decay { rope: false },
+                timing: always,
+            }];
+            source.constants.lifetime = 0.125;
+            source.children = vec![Child {
+                path: archive.hero("brewmaster_cinder_brew_self_attack_splash"),
+                delay: 0.,
+                end_cap: false,
+            }];
+            Ok(source.into())
+        }
+        fn resolve(&self, kind: bridge::AssetKind, path: &str) -> Option<bridge::AssetId> {
+            install().resolve(kind, path)
+        }
+    }
+    let tree = bridge::compile("root.vpcf", &Pair).unwrap();
+    let mut points = ControlPoints::default();
+    for index in 0..=7 {
+        points.set_transform(CpIndex::new(index).unwrap(), Vec3::X, Quat::IDENTITY);
+    }
+    let start = Start {
+        at: GameTime::from_micros(0),
+        id: EffectId::new(7).unwrap(),
+        variation: 0,
+        held: false,
+    };
+    let mut sim = CpuParticleSim::new(tree.definition, start, &points);
+    assert_eq!(sim.root().children()[0].counts().emitted, 0);
+    sim.advance(GameTime::from_micros(125_000), &points)
+        .unwrap();
+    let child = &sim.root().children()[0];
+    // Two parents request two each. This asset's capacity is two.
+    assert_eq!(child.counts().emitted, 2);
+    assert_eq!(child.counts().dropped, 2);
+    assert_eq!(child.particles().parent_index(), &[Some(0), Some(0)]);
+}

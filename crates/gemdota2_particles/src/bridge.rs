@@ -285,8 +285,16 @@ impl<R: Resources> Compiler<'_, R> {
                 ))
             },
         );
-        let emitters = lower_list(&system.emitters, &mut missing, |_, class, _| {
-            let emitter = Emitter::compile(class)?;
+        let emitters = lower_list(&system.emitters, &mut missing, |index, class, _| {
+            let emitter = if let Some(&(count, start)) = decoded.parent_bursts.get(&index) {
+                Emitter {
+                    start: ScalarInput::literal(start),
+                    duration: ScalarInput::literal(0.),
+                    mode: crate::emit::Mode::ParentDeath { count },
+                }
+            } else {
+                Emitter::compile(class)?
+            };
             Some((emitter.reads(), emitter.continuous(), emitter))
         });
         let mut status = None;

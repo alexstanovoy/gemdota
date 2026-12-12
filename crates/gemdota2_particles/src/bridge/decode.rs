@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub struct Decoded {
     pub system: source::System,
     pub(super) pre: BTreeMap<usize, PreEmission>,
+    pub(super) parent_bursts: BTreeMap<usize, (u32, f32)>,
     pub(super) initializers: BTreeMap<usize, Initializer>,
     pub(super) forces: BTreeMap<usize, Force>,
     pub(super) operators: BTreeMap<usize, Operator>,
@@ -24,6 +25,7 @@ impl From<source::System> for Decoded {
         Self {
             system,
             pre: BTreeMap::new(),
+            parent_bursts: BTreeMap::new(),
             initializers: BTreeMap::new(),
             forces: BTreeMap::new(),
             operators: BTreeMap::new(),
@@ -70,6 +72,25 @@ impl Decoded {
                 && let Some(op) = rotation(item)
             {
                 decoded.pre.insert(ordinal, op);
+            }
+        }
+        for (ordinal, (stage, item)) in decoded
+            .system
+            .emitters
+            .iter()
+            .zip(raw("m_Emitters"))
+            .enumerate()
+        {
+            if let source::Emitter::Unsupported(name) = &stage.class
+                && name == "C_OP_InstantaneousEmitter"
+                && number(item, "m_flInitFromKilledParentParticles") == Some(1.)
+                && item.get("m_nMaxEmittedPerFrame").is_none()
+                && let Some(count) = literal_input(item, "m_nParticlesToEmit", 100.)
+                && (0.0..=u32::MAX as f32).contains(&count)
+                && count.fract() == 0.
+                && let Some(start) = literal_input(item, "m_flStartTime", 0.)
+            {
+                decoded.parent_bursts.insert(ordinal, (count as u32, start));
             }
         }
         for (ordinal, (stage, item)) in decoded
@@ -158,6 +179,22 @@ fn normalize_groups(document: &mut Document, key: &str) -> Result<()> {
 fn number(item: &Value, key: &str) -> Option<f32> {
     let n = item.get(key)?.as_f64()? as f32;
     n.is_finite().then_some(n)
+}
+
+fn literal_input(item: &Value, key: &str, default: f32) -> Option<f32> {
+    let Some(value) = item.get(key) else {
+        return Some(default);
+    };
+    if value.as_object().is_none() {
+        return number(item, key);
+    }
+    if value
+        .get("m_nType")
+        .is_some_and(|t| t.as_str() != Some("PF_TYPE_LITERAL"))
+    {
+        return None;
+    }
+    literal(value, "m_flLiteralValue", 0.)
 }
 
 fn literal(item: &Value, key: &str, absent: f32) -> Option<f32> {
