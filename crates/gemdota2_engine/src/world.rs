@@ -91,7 +91,14 @@ impl<'a> Fact<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanState {
+    pub charges: u8,
+    pub available: bool,
+}
+
 struct Record {
+    scan: Option<ScanState>,
     playout: crate::api::PlayoutMap,
     sequence: u64,
     view: Arc<WorldView>,
@@ -184,6 +191,17 @@ impl World {
         at: Instant,
         view: Arc<WorldView>,
         events: &[EventKind],
+        on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), WorldError> {
+        self.ingest_seat(at, view, events, None, on_tick)
+    }
+
+    pub(crate) fn ingest_seat(
+        &mut self,
+        at: Instant,
+        view: Arc<WorldView>,
+        events: &[EventKind],
+        scan: Option<ScanState>,
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), WorldError> {
         self.validate(&view, events)?;
@@ -227,6 +245,7 @@ impl World {
             self.records.pop_front();
         }
         self.records.push_back(Record {
+            scan,
             playout: self.playout.mapping().map_err(WorldError::Timing)?,
             sequence,
             view,
@@ -275,6 +294,7 @@ impl World {
             fraction,
         };
         Ok(WorldFrame {
+            scan: earlier.scan,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -289,6 +309,7 @@ impl World {
 
 /// This borrow never exposes a complete historical view to the renderer.
 pub struct WorldFrame<'a> {
+    scan: Option<ScanState>,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -305,6 +326,16 @@ impl<'a> WorldFrame<'a> {
     }
     pub(crate) fn players(&self) -> &[bota_proto::PlayerView] {
         &self.earlier.players
+    }
+    pub fn scan(&self) -> Option<ScanState> {
+        self.scan
+    }
+    pub fn glyph(&self) -> Option<bota_proto::GlyphView> {
+        self.earlier
+            .glyphs
+            .iter()
+            .find(|g| g.team == self.scope.viewer)
+            .copied()
     }
     pub fn night(&self) -> bool {
         match self.earlier.time_of_day_override {
@@ -471,6 +502,20 @@ impl World {
         let index = self.displayed(stamp)?;
         let observed = &self.records[index].view;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
+        if matches!(action, Action::Glyph | Action::Scan(_)) {
+            if [observed, latest]
+                .iter()
+                .any(|v| v.player(slot).is_none_or(|p| p.team != self.scope.viewer))
+            {
+                return Err(InputError::ChangedBinding);
+            }
+            return Ok(RoutedOrder {
+                unit: None,
+                seen: stamp.tick,
+                queued: false,
+                order: action.order(),
+            });
+        }
         if action == Action::Buyback {
             let quote = |view: &WorldView| crate::input::BuybackQuote::read(view.player(slot)?);
             let shown = quote(observed).ok_or(InputError::ChangedBinding)?;

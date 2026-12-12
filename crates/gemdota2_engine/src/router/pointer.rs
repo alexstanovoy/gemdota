@@ -103,6 +103,7 @@ impl InputRouter {
             Gesture::Up => match self.captured.take() {
                 Some((_, Hover::Panel(_))) => {
                     button.map_or(KeyRoute::Ignored, |button| match button {
+                        crate::api::HudPress::Scan(stamp, seat) => self.scan(stamp, seat),
                         crate::api::HudPress::Command(command) => {
                             self.cancel();
                             KeyRoute::Issue(command)

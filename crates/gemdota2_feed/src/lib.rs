@@ -176,7 +176,18 @@ impl SessionPort for Session {
                     .session()
                     .and_then(|s| s.current_arc())
                     .ok_or(Fault::IncompleteTick)?;
+                let scan = view
+                    .viewer
+                    .and_then(|team| seat.session()?.scan(team))
+                    .map(|side| gemdota2_engine::api::ScanState {
+                        charges: side.ledger.charges,
+                        available: matches!(
+                            bota_client_core::order_legality::scan_legality(Some(&side)),
+                            Verdict::Legal
+                        ),
+                    });
                 Update::Complete {
+                    scan,
                     view: Arc::clone(view),
                     events,
                 }
@@ -198,6 +209,19 @@ impl SessionPort for Session {
         if let Verdict::Illegal(reason) = context.check(order.unit(), order.order(), order.queued())
         {
             return Err(Fault::Illegal(reason));
+        }
+        // Generic snapshot admission cannot see the scan ledger. The
+        // authoritative session has already folded the event-only suffix.
+        if matches!(order.order(), bota_proto::Order::Scan { .. }) {
+            let side = session
+                .current()
+                .and_then(|v| v.viewer)
+                .and_then(|team| session.scan(team));
+            if let Verdict::Illegal(reason) =
+                bota_client_core::order_legality::scan_legality(side.as_ref())
+            {
+                return Err(Fault::Illegal(reason));
+            }
         }
         let mut request = match order.unit() {
             Some(unit) => IssuedOrder::courier(unit, order.order()),

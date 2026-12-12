@@ -24,6 +24,7 @@ pub enum KeyRoute {
 
 #[derive(Clone, Copy)]
 enum Intent {
+    Scan,
     Move,
     Attack,
     Spell(Binding),
@@ -32,7 +33,7 @@ enum Intent {
 struct Pending {
     first: Presented,
     seat: SlotId,
-    actor: EntityId,
+    actor: Option<EntityId>,
     intent: Intent,
     shift: bool,
 }
@@ -84,6 +85,14 @@ impl InputRouter {
                     Audience::All
                 }));
             }
+            Hotkey::Glyph => {
+                self.cancel();
+                return Ok(KeyRoute::Issue(Input::Play(
+                    frame.presented(),
+                    Action::Glyph,
+                )));
+            }
+            Hotkey::Scan => return Ok(self.scan(frame.presented(), seat)),
             Hotkey::Courier(command) => {
                 self.cancel();
                 return Ok(KeyRoute::Issue(Input::Courier(frame.presented(), command)));
@@ -152,7 +161,7 @@ impl InputRouter {
         self.pending = Some(Pending {
             first: stamp,
             seat,
-            actor: actor.id,
+            actor: Some(actor.id),
             intent,
             shift,
         });
@@ -167,6 +176,17 @@ impl InputRouter {
         }
     }
 
+    fn scan(&mut self, first: Presented, seat: SlotId) -> KeyRoute {
+        self.cancel();
+        self.pending = Some(Pending {
+            first,
+            seat,
+            actor: None,
+            intent: Intent::Scan,
+            shift: false,
+        });
+        KeyRoute::Aim(Aim::Point)
+    }
     pub fn ability(&mut self, button: AbilityPress, shift: bool) -> KeyRoute {
         self.arm(button, shift, false)
     }
@@ -187,7 +207,7 @@ impl InputRouter {
         self.pending = Some(Pending {
             first: stamp,
             seat: binding.seat,
-            actor: binding.actor,
+            actor: Some(binding.actor),
             intent: Intent::Spell(binding),
             shift,
         });
@@ -213,16 +233,20 @@ impl InputRouter {
         {
             return Err(InputError::StaleFrame);
         }
+        let ground = || ray.ground().map_err(|_| InputError::InvalidTarget);
+        if matches!(pending.intent, Intent::Scan) {
+            return Ok(Some(Input::Play(stamp, Action::Scan(ground()?))));
+        }
         let actor = frame
             .hero(pending.seat)
             .ok_or(InputError::NoHero)?
             .observation();
-        if actor.id != pending.actor {
+        if Some(actor.id) != pending.actor {
             return Err(InputError::ChangedBinding);
         }
-        let ground = || ray.ground().map_err(|_| InputError::InvalidTarget);
         let target = ray.hit().map(|h| Target::Unit(h.id()));
         let action = match pending.intent {
+            Intent::Scan => unreachable!("team scan does not require a body"),
             Intent::Move => Action::Move(ground()?),
             Intent::Attack => Action::Attack(match target {
                 Some(unit) => unit,

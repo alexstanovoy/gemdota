@@ -51,6 +51,8 @@ pub enum Action {
     Follow(EntityId),
     Stop,
     Buyback,
+    Glyph,
+    Scan(Vec2),
     #[cfg(feature = "snapshot")]
     Setup(bota_proto::Cheat),
     Hold,
@@ -63,6 +65,8 @@ pub enum Action {
 impl Action {
     pub fn order(self) -> Order {
         match self {
+            Self::Glyph => Order::Glyph,
+            Self::Scan(at) => Order::Scan { at },
             Self::Buyback => Order::Buyback,
             #[cfg(feature = "snapshot")]
             Self::Setup(cheat) => Order::Cheat { cheat },

@@ -17,6 +17,7 @@ use gemdota2_ui::{
 };
 
 pub enum HudPress {
+    Scan(Presented, bota_proto::SlotId),
     Ability(AbilityPress),
     Command(Input),
 }
@@ -180,14 +181,16 @@ impl MatchHud {
                 .cloned(),
         );
         self.messages.reverse();
-        let (courier, death) = if app.phase() == Phase::Playing {
+        let (courier, death, glyph, scan) = if app.phase() == Phase::Playing {
             (
                 self.controls.courier(frame, player)?,
                 self.controls.death(frame, player)?,
+                self.controls.glyph(frame)?,
+                self.controls.scan(frame, player)?,
             )
         } else {
             self.controls.clear();
-            (None, None)
+            (None, None, None, None)
         };
         let facts = hud::HudFacts {
             chat: hud::ChatView {
@@ -198,6 +201,8 @@ impl MatchHud {
             controls: hud::HudControls {
                 courier,
                 death,
+                glyph,
+                scan,
                 end: winner.map(|winner| hud::GameEnd {
                     winner,
                     continue_action: None,
@@ -296,8 +301,7 @@ impl MatchHud {
         let Some(button) = self.buttons.get(action.key() as usize) else {
             return Ok(self
                 .shown
-                .and_then(|(stamp, _)| self.controls.resolve(action, stamp))
-                .map(HudPress::Command));
+                .and_then(|(stamp, _)| self.controls.resolve(action, stamp)));
         };
         if button.panel != target.panel || action.revision() != button.revision {
             return Ok(None);

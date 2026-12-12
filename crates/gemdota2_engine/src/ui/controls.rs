@@ -5,6 +5,8 @@ use gemdota2_ui::{ActionId, Error, hud};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
+    Glyph,
+    Scan(bota_proto::SlotId),
     Select(EntityId),
     Buyback(crate::input::BuybackQuote),
     Courier(EntityId, u32, CourierCommand, AbilitySlot, AbilityId),
@@ -18,7 +20,7 @@ struct Control {
 
 #[derive(Default)]
 pub(super) struct Controls {
-    controls: [Control; 5],
+    controls: [Control; 7],
 }
 
 impl Controls {
@@ -34,16 +36,18 @@ impl Controls {
         }
         Ok(ActionId::new(u32::MAX - index as u32, entry.revision))
     }
-    pub fn resolve(&self, id: ActionId, stamp: Presented) -> Option<Input> {
+    pub fn resolve(&self, id: ActionId, stamp: Presented) -> Option<super::HudPress> {
         let entry = self.controls.get((u32::MAX - id.key()) as usize)?;
         if id.revision() != entry.revision {
             return None;
         }
-        Some(match entry.command? {
+        Some(super::HudPress::Command(match entry.command? {
+            Command::Glyph => Input::Play(stamp, crate::api::Action::Glyph),
+            Command::Scan(seat) => return Some(super::HudPress::Scan(stamp, seat)),
             Command::Buyback(_) => Input::Play(stamp, crate::api::Action::Buyback),
             Command::Select(unit) => Input::Select(stamp, unit),
             Command::Courier(_, _, command, ..) => Input::Courier(stamp, command),
-        })
+        }))
     }
 
     pub fn clear(&mut self) {
@@ -80,6 +84,41 @@ impl Controls {
         Ok(Some(hud::CourierAbility {
             action,
             cooldown_seconds,
+        }))
+    }
+
+    pub fn glyph(&mut self, frame: &WorldFrame<'_>) -> Result<Option<hud::TeamAbility>, Error> {
+        let glyph = frame.glyph();
+        let action = if glyph.is_some_and(|v| v.ready_after == Some(0)) {
+            Some(self.bind(5, Command::Glyph)?)
+        } else {
+            self.controls[5].command = None;
+            None
+        };
+        Ok(glyph.map(|v| hud::TeamAbility {
+            action,
+            charges: v.charges.map(u16::from),
+            active: v.active_for > 0,
+            recharging: None,
+        }))
+    }
+
+    pub fn scan(
+        &mut self,
+        frame: &WorldFrame<'_>,
+        player: &PlayerView,
+    ) -> Result<Option<hud::TeamAbility>, Error> {
+        let scan = frame.scan();
+        let action = if scan.is_some_and(|v| v.available) {
+            Some(self.bind(6, Command::Scan(player.slot))?)
+        } else {
+            self.controls[6].command = None;
+            None
+        };
+        Ok(scan.map(|v| hud::TeamAbility {
+            action,
+            charges: Some(u16::from(v.charges)),
+            ..Default::default()
         }))
     }
 

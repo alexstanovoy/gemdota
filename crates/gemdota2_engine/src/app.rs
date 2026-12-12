@@ -100,6 +100,7 @@ pub enum Update {
         pregame: u32,
     },
     Complete {
+        scan: Option<crate::api::ScanState>,
         view: Arc<WorldView>,
         events: Vec<EventKind>,
     },
@@ -332,10 +333,10 @@ impl<S: SessionPort> ClientApp<S> {
                 self.world = Some(World::live(match_id, rate, team, pregame));
                 self.phase = Phase::Starting;
             }
-            Update::Complete { view, events } => {
+            Update::Complete { view, events, scan } => {
                 let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
                 world
-                    .ingest(at, view, &events, on_tick)
+                    .ingest_seat(at, view, &events, scan, on_tick)
                     .map_err(AppError::World)?;
                 self.selected = self.selected.filter(|id| world.still_visible(*id));
                 self.phase = Phase::Playing;

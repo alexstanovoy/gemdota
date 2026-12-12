@@ -51,3 +51,5 @@ For live particle compute, require six storage bindings per shader stage. Keep t
 `InputRouter::pointer` takes one physical cursor through the displayed picker. Bind the HUD to that same cut first. A mismatch in frame fraction, viewport or seat must be resolved before input. Return one hover owner. Call `pointer_lost` on loss of focus or capture. The active chat owns its hit region. Inactive history remains visible without intercepting the world.
 
 Match HUD activations are typed as ability presses or direct commands. The courier adapter binds the disclosed role on the owned body and rechecks the same role, slot, layout, generation and viewer at issue. Bindings never search by fallback ability IDs.
+
+Keep the scan ledger on the completed record and read Glyph from that same record. Check current Scan authority through the session, including any radar count limit. Neither team action needs a visible hero. Buyback also acts on the seat and is bound to the displayed fall and gold cost.

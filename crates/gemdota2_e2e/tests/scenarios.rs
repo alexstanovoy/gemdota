@@ -24,6 +24,7 @@ mod scenarios {
     mod pointer;
     mod queue;
     mod scene;
+    mod team;
     mod ui;
     mod world;
 }

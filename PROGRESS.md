@@ -28,6 +28,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - The stock death panel now sends a body-free buyback and revokes it after return. The real demo test verified the four-second label, displayed cost, same hero after buyback, ledger tick 6 and event tick 7. An empty group panel had intercepted the click. Changed prices and different falls reject old commands. Test setup damage and gold use the verification-only feature.
 
+- `restored_team_controls` passed through the real demo server. Both stock buttons and installed J/P shortcuts use displayed Glyph and Scan state. The session’s current scan ledger refused a second spend while the screen still showed one charge.
+
 ## Earlier verification
 
 | Scope | Result |
