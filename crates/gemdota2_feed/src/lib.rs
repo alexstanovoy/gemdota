@@ -150,3 +150,6 @@ impl SessionPort for Session {
         self.seat.as_mut()?.session_mut()?.end_turn()
     }
 }
+
+mod wire;
+pub use wire::{Wire, WireError};

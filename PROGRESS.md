@@ -12,14 +12,15 @@
 | Second two-seat scenario at the demo map starts | `displayed_enemy_receives_a_targeted_melee_strike` passed in 0.06 s. Exact spawn positions, attack target, one launch and one damage event. Hero Demo requires cheats enabled. No cheat orders. |
 | SceneReader publishes ordered instance lifetimes and transform changes per cut | Two `scenarios::scene` tests passed. Independent CPU reconstruction, delayed consumers, lost history and fresh baselines. |
 | Engine to mixer using the audio lane | `a_projected_marker` with deterministic-render passed in 0.12 s. Installed attack soundevent with three simultaneous layers and a 50 ms child. Absolute samples at 1× and 8× without frames. No gameplay trigger claimed. |
+| Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
 
-Next up are platform adapters and scene consumers. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
 | Audio | `e76958d` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 
- No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
+No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 
 **Owner decision** During a stall, target the last displayed binding and reject changed or revoked targets on issue. Recommended until measured against the reference client.
 

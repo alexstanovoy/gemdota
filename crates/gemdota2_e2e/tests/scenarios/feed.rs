@@ -123,3 +123,53 @@ fn invalid_opening_never_publishes_a_match() {
         Expected::contract("isolated broken feed", Phase::Disconnected),
     );
 }
+
+#[test]
+fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
+    use gemdota2_feed::{Wire, WireError};
+    let mut wire = Wire::new(Manual::default());
+    wire.input(Input::Connect("pilot".into())).unwrap();
+    let mut reader = bota_proto::FrameReader::new();
+    reader.push(&wire.next_frame().unwrap().unwrap());
+    reader.push(&wire.next_frame().unwrap().unwrap());
+    expect(
+        matches!(
+            reader.next_message::<ClientMsg>().unwrap(),
+            Some(ClientMsg::Hello {
+                role: Role::Player,
+                ..
+            })
+        ),
+        Expected::contract("actor greeting", true),
+    );
+    expect(
+        matches!(
+            reader.next_message::<ClientMsg>().unwrap(),
+            Some(ClientMsg::Catalogue(_))
+        ),
+        Expected::contract("catalogue offer", true),
+    );
+    expect(
+        wire.next_frame().unwrap(),
+        Expected::contract("outbox drained", None),
+    );
+    let mut frame = bota_proto::encode_frame_to_vec(&ServerMsg::Welcome {
+        player_id: PlayerId(1),
+        slot: Some(SlotId(0)),
+        tick_rate: 20,
+        mode: TickMode::Lockstep,
+    })
+    .unwrap();
+    frame.push(0);
+    expect(
+        wire.frame(&frame).unwrap_err(),
+        Expected::contract("one frame per callback", WireError::Length),
+    );
+    frame.pop();
+    wire.clock_mut().nanos = 1;
+    wire.frame(&frame).unwrap();
+    expect(
+        wire.app().phase(),
+        Expected::owner("connection reaches lobby", Phase::Lobby),
+    );
+}

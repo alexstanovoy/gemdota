@@ -13,4 +13,11 @@ snapshot = ["gemdota2_engine/snapshot"]
 deterministic-render = ["gemdota2_engine/deterministic-render"]
 
 [dependencies]
+gemdota2_feed.workspace = true
 gemdota2_engine.workspace = true
+
+[lib]
+crate-type = ["cdylib","rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
