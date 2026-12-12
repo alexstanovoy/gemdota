@@ -58,6 +58,9 @@ pub fn expect<T: Debug + PartialEq>(actual: T, expected: Expected<T>) {
     );
 }
 
+mod network;
+pub use network::ScriptedNetwork;
+
 mod server;
 pub use server::{Client, Server};
 

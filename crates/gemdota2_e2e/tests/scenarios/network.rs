@@ -1,0 +1,140 @@
+use bota_proto::{HeroId, ServerMsg, Vec2};
+use gemdota2_engine::api::{
+    Action, Duration, Input, InstanceKey, Phase, SceneChange, SceneReader, Transform,
+};
+use gemdota2_feed::Wire;
+use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
+use std::collections::BTreeMap;
+
+#[test]
+fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once() {
+    let server = Server::demo();
+    let mut left = server.connect("left");
+    left.record_network();
+    left.until("first seat", |app| app.phase() == Phase::Lobby);
+    let mut right = server.connect("right");
+    for (client, hero) in [(&mut left, HeroId::AXE), (&mut right, HeroId::PUDGE)] {
+        client.until("selection", |app| app.phase() == Phase::Selecting);
+        client.act(Input::LockIn(hero));
+    }
+    for client in [&mut left, &mut right] {
+        client.until("opening cut", |app| app.phase() == Phase::Playing);
+    }
+    let opening = left.now();
+    let stamp = right.frame().presented();
+    right.act(Input::Play(
+        stamp,
+        Action::Move(Vec2::from_ints(7400, 10700)),
+    ));
+    for _ in 0..6 {
+        Client::step(&mut left, &mut right);
+    }
+    let trace = left.take_network();
+    let stall = Duration::from_nanos(1_000_000_000);
+    let mut release = None;
+    let packets = trace.deliveries(|sent| {
+        if sent > opening && release.is_none() {
+            release = Some(sent.after(stall).unwrap());
+            stall
+        } else {
+            Duration::from_nanos(0)
+        }
+    });
+
+    let mut wire = Wire::new(Manual::default());
+    wire.input(Input::Connect("left".into())).unwrap();
+    let mut snapshots = Vec::new();
+    let mut callbacks = Vec::new();
+    let mut arrivals = Vec::new();
+    for (at, frame) in packets {
+        if let ServerMsg::Snapshot { view } = bota_proto::decode_payload(&frame[4..]).unwrap() {
+            snapshots.push(view);
+        }
+        wire.clock_mut().nanos = at.nanos();
+        wire.frame_with(frame, |context| {
+            callbacks.push(context.tick().index());
+            arrivals.push(at);
+        })
+        .unwrap();
+    }
+    expect(
+        callbacks,
+        Expected::contract(
+            "no coalescing of engine event handlers",
+            vec![1, 2, 3, 4, 5, 6, 7],
+        ),
+    );
+    expect(
+        &arrivals[1..],
+        Expected::contract(
+            "one blocked packet delays every successor",
+            &[release.unwrap(); 6][..],
+        ),
+    );
+    let at = wire.last_dispatch().unwrap();
+    let frame = wire.app().sample(at).unwrap();
+    expect(
+        (
+            wire.app().latest_tick().unwrap().index(),
+            frame.header().tick,
+            frame.header().fraction,
+        ),
+        Expected::contract(
+            "receipts reach 7, playout had reached the tick 1 + 1 cap",
+            (7, 2, 0),
+        ),
+    );
+    let mut reader = SceneReader::default();
+    let mut positions = BTreeMap::new();
+    expect(
+        snapshots.len(),
+        Expected::contract("one view per lockstep turn", 7),
+    );
+    for view in snapshots {
+        let batch = wire.app().next_scene(&mut reader).unwrap();
+        expect(
+            (batch.cut().tick, batch.cut().sequence, batch.baseline()),
+            Expected::contract(
+                "unbroken ordered cuts after a short stall",
+                (view.tick, u64::from(view.tick - 1), view.tick == 1),
+            ),
+        );
+        for change in batch.changes() {
+            match change {
+                SceneChange::Spawn(body) | SceneChange::Update(body) => {
+                    positions.insert(body.key, body.transform);
+                }
+                SceneChange::Revoke(key) => {
+                    positions.remove(key);
+                }
+            }
+        }
+        let expected = view
+            .units
+            .iter()
+            .map(|unit| {
+                (
+                    InstanceKey {
+                        slot: unit.id.idx,
+                        generation: unit.id.generation,
+                    },
+                    Transform {
+                        xy: [unit.pos.x.raw, unit.pos.y.raw],
+                        facing: unit.facing.brads,
+                    },
+                )
+            })
+            .collect();
+        expect(
+            &positions,
+            Expected::contract(
+                "all public poses from the server before the session fold",
+                &expected,
+            ),
+        );
+    }
+    expect(
+        wire.app().next_scene(&mut reader).is_none(),
+        Expected::contract("no duplicate cut", true),
+    );
+}

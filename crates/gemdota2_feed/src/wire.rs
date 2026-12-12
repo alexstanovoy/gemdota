@@ -5,7 +5,8 @@ use bota_proto::{
     ClientMsg, CodecError, MAX_PAYLOAD_LEN, ServerMsg, decode_payload, encode_frame_to_vec,
 };
 use gemdota2_engine::api::{
-    AppError, ClientApp, Clock, ClockError, ClockPort, Duration, Input, Instant, QueueError, Source,
+    AppError, ClientApp, Clock, ClockError, ClockPort, Duration, Input, Instant, QueueError,
+    Source, TickContext,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,17 +65,35 @@ impl<P: ClockPort> Wire<P> {
     }
 
     pub fn receive(&mut self, message: ServerMsg) -> Result<(), WireError> {
+        self.receive_with(message, |_| {})
+    }
+
+    /// Publish every completed tick and skipped edge to event consumers,
+    /// including when a single callback catches up multiple old records.
+    pub fn receive_with(
+        &mut self,
+        message: ServerMsg,
+        on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), WireError> {
         let at = self.stamp(Source::Server)?;
         self.app.server(at, message).map_err(WireError::Queue)?;
-        self.app.advance_to(at, |_| {}).map_err(WireError::App)
+        self.app.advance_to(at, on_tick).map_err(WireError::App)
     }
 
     pub fn frame(&mut self, frame: &[u8]) -> Result<(), WireError> {
+        self.frame_with(frame, |_| {})
+    }
+
+    pub fn frame_with(
+        &mut self,
+        frame: &[u8],
+        on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), WireError> {
         let (size, payload) = frame.split_first_chunk::<4>().ok_or(WireError::Length)?;
         if payload.len() > MAX_PAYLOAD_LEN || u32::from_le_bytes(*size) as usize != payload.len() {
             return Err(WireError::Length);
         }
-        self.receive(decode_payload(payload).map_err(WireError::Codec)?)
+        self.receive_with(decode_payload(payload).map_err(WireError::Codec)?, on_tick)
     }
 
     pub fn send_all<E>(

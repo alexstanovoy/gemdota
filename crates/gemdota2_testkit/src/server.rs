@@ -1,6 +1,6 @@
 //! Real in-process bota listener. Only the wire crosses the test boundary.
 //! TCP arrival time never drives either the simulation or the presentation clock.
-use crate::Manual;
+use crate::{Manual, ScriptedNetwork};
 use bota_proto::{EventKind, FrameReader, RulePreset, ServerMsg, TickMode, encode_frame_to_vec};
 use bota_server::{
     chat::ChatOpts,
@@ -97,6 +97,7 @@ impl Server {
             clock: Clock::new(Manual::default()),
             app: ClientApp::new(Session::default()),
             events: Vec::new(),
+            network: None,
         };
         client.act(Input::Connect(name.into()));
         client
@@ -163,9 +164,19 @@ pub struct Client {
     clock: Clock<Manual>,
     app: ClientApp<Session>,
     events: Vec<EventKind>,
+    network: Option<ScriptedNetwork>,
 }
 
 impl Client {
+    pub fn record_network(&mut self) {
+        assert!(self.network.is_none(), "recording already active");
+        self.network = Some(ScriptedNetwork::default());
+    }
+
+    pub fn take_network(&mut self) -> ScriptedNetwork {
+        self.network.take().expect("recording was not active")
+    }
+
     pub fn app(&self) -> &ClientApp<Session> {
         &self.app
     }
@@ -285,6 +296,9 @@ impl Client {
                 _ => self.clock.port_mut().nanos + 1,
             };
             let now = self.now();
+            if let Some(trace) = &mut self.network {
+                trace.record(now, &message);
+            }
             self.app.server(now, message).unwrap();
             self.pump(now, &mut observe);
         }

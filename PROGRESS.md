@@ -14,6 +14,7 @@
 | Engine to mixer using the audio lane | `a_projected_marker` with deterministic-render passed in 0.12 s. Installed attack soundevent with three simultaneous layers and a 50 ms child. Absolute samples at 1× and 8× without frames. No gameplay trigger claimed. |
 | Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
 | Coarse host clocks | `coarse_clock_callbacks` reproduced a dropped reply. The wire now preserves causal order on equal readings and rejects actual clock regression. |
+| Scripted network | `one_stalled_frame` passed in 0.07 s. A one-second stall delayed six ticks, each handler ran once. The reader reproduced every public pose from the independent pre-Seat records. Receipt reached tick 7 while presentation held at tick 2. |
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |

@@ -10,6 +10,7 @@ mod scenarios {
     mod feed;
     mod input;
     mod local_lobby;
+    mod network;
     mod playout;
     mod queue;
     mod scene;
