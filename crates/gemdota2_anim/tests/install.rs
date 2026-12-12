@@ -1292,3 +1292,71 @@ fn vertex_maps_restrict_collider_targets_in_model_node_space() {
     assert_eq!(cloth.vertex_map_count(), 3);
     assert_eq!(cloth.box_count(), 1);
 }
+
+#[test]
+fn named_cloth_marker_uses_its_own_envelope_and_the_matching_phys_vertex_map() {
+    let graph = load(install(), "dawnbreaker");
+    let (clip_id, clip) = graph
+        .clips()
+        .find(|(_, clip)| clip.name == "battlemaiden_loadout_idle")
+        .unwrap();
+    let marker = clip
+        .markers
+        .iter()
+        .find(|m| m.cloth_cue().is_some())
+        .unwrap();
+    let cue = marker.cloth_cue().unwrap();
+    assert_eq!(cue.name(), Some("loadout_cloth_front_wind"));
+    // Authored peak, tail and end in seconds, quantized to microseconds.
+    assert_eq!(cue.weight(Span(0)), Weight::ZERO);
+    assert_eq!(cue.weight(Span(33333)), Weight::ONE);
+    assert_eq!(cue.weight(Span(2333333)), Weight::ONE);
+    assert_eq!(cue.weight(Span(2500000)), Weight::ZERO);
+    let cloth = graph.cloth().unwrap();
+    let effect = cloth
+        .effects()
+        .iter()
+        .find(|e| Some(e.name.as_str()) == cue.name())
+        .unwrap();
+    assert!(matches!(effect.action, ClothAction::Wind { .. }));
+    assert_eq!(effect.vertex_map, Some(2035036269));
+    assert_eq!(cloth.vertex_map(effect.vertex_map.unwrap()), Some(0));
+    let (seq, _) = graph
+        .sequences()
+        .find(|(_, s)| s.grid.cells().contains(&Source::Clip(clip_id)))
+        .unwrap();
+    let mut animator = Animator::new(&graph);
+    animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                selection: Selection::Named(seq),
+                phase: Phase::Ambient,
+                key: KEY,
+                timing: Timing {
+                    at: GameTime(0),
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                },
+            },
+        )
+        .unwrap();
+    let mut sim = ClothSim::new(&graph).unwrap();
+    let mut bones = BoneMatrices::new(&graph);
+    for offset in [0, 33_333, 83_333] {
+        let t = GameTime(i64::from(marker.at.0) + offset);
+        let state = animator.state(t).unwrap();
+        let mut seen = false;
+        state.cloth_cues(|c, w| {
+            if c.name() == cue.name() && w == Weight::ONE {
+                seen = true
+            }
+        });
+        assert_eq!(seen, offset != 0);
+        bones.solve(&graph, graph.bind_pose()).unwrap();
+        assert_eq!(
+            sim.step_animated(t, glam::Mat4::IDENTITY, &mut bones, state),
+            Ok(0)
+        );
+    }
+}

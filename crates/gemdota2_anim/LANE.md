@@ -66,3 +66,5 @@ GPU probe on RTX 5090, 240 independently submitted frames after 24 warmups. Scri
 Model-space masked rotation blending now runs on the GPU using joint ancestors in parent order. The Vulkan readback matches every joint across nine instants of both an upper-body mask and a nested 3×3 directional grid.
 
 PHYS now projects authored triangle and quad rest distances (including diagonals), transfers swing and twist along node chains, and filters sphere, capsule and oriented-box collisions through tree masks and vertex maps. Two new tests cover six surface/twist rigs and two mapped rigs. This is a presentation approximation pending capture comparison.
+
+`AnimState::cloth_cues` samples current markers by clip age. `ClothSim::step_animated` applies direct stiffening, ground offsets and named PHYS wind/stiffness with per-node maps and overlay weights. It reports unresolved requests. The install test checks the selected wind effect's token and exact peak, tail and end. Wind is directional only. Turbulence and vortices remain unverified.

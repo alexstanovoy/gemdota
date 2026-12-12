@@ -303,3 +303,46 @@ impl Animator<'_> {
             .filter_map(|e| Some([e.time.0, u32::from(e.suppress_constant?)]))
     }
 }
+
+impl super::AnimState<'_> {
+    /// Active requests for PHYS. A hierarchy request may also be bound on a wearable.
+    pub fn cloth_cues(self, mut emit: impl FnMut(crate::ClothCue<'_>, Weight)) {
+        for track in &self.animator.tracks {
+            let Some(segment) = track.current() else {
+                continue;
+            };
+            let Some(sample) = self.current(segment.handle.slot()) else {
+                continue;
+            };
+            let Some(age) = segment.timing.age_at(self.at) else {
+                continue;
+            };
+            let mut time = age.micros();
+            if segment.looping && segment.duration.0 > 0 {
+                time %= u64::from(segment.duration.0)
+            }
+            for entry in &track.schedule.entries {
+                if u64::from(entry.time.0) > time {
+                    break;
+                }
+                if entry.edge != Edge::Start {
+                    continue;
+                }
+                let marker = &self
+                    .graph()
+                    .clip(entry.clip)
+                    .expect("validated clip")
+                    .markers[entry.marker];
+                let Some(cue) = marker.cloth_cue() else {
+                    continue;
+                };
+                let elapsed =
+                    Span((time - u64::from(entry.time.0)).min(u64::from(u32::MAX)) as u32);
+                let weight = cue.weight(elapsed).product(sample.weight);
+                if weight > Weight::ZERO {
+                    emit(cue, weight)
+                }
+            }
+        }
+    }
+}

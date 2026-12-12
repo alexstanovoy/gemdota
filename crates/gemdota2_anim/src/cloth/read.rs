@@ -99,6 +99,8 @@ impl Reader<'_> {
     fn nodes(&self, rig: &ModelRig, pinned: usize, driven: usize) -> Result<Vec<Node>> {
         let names = self.list("m_CtrlName")?;
         let masks = self.list("m_TreeCollisionMasks")?;
+        let names_by_id = self.list("m_VertexSetNames")?;
+        let ids = self.list("m_DynNodeVertexSet")?;
         let poses = self.list("m_InitPose")?;
         let masses = self.list("m_NodeInvMasses")?;
         let integrators = self.list("m_NodeIntegrator")?;
@@ -133,7 +135,15 @@ impl Reader<'_> {
                 .map(integer)
                 .transpose()?
                 .unwrap_or(65535);
+            let set = i
+                .checked_sub(pinned)
+                .and_then(|j| ids.get(j))
+                .and_then(Value::as_usize)
+                .and_then(|id| names_by_id.get(id))
+                .and_then(Value::as_i64)
+                .map(|token| token as u32);
             nodes.push(Node {
+                set,
                 collision_mask: u16::try_from(mask).map_err(|_| "invalid collision mask")?,
                 bone,
                 rest,
@@ -343,6 +353,7 @@ impl Reader<'_> {
             colliders: self.colliders(maps.len())?,
             boxes: self.boxes(maps.len())?,
             maps,
+            effects: self.effects()?,
             bases,
             reverse,
             fits: self.fits(weights.len())?,
@@ -378,5 +389,40 @@ impl Cloth {
             return Err("cloth node budget exceeded".into());
         }
         Reader { model, count }.compile(rig).map(Some)
+    }
+}
+
+impl Reader<'_> {
+    fn effects(&self) -> Result<Vec<ClothEffect>> {
+        let mut effects = Vec::new();
+        for row in self.list("m_Effects")? {
+            let name = field(row, "sName")?
+                .as_str()
+                .ok_or("invalid cloth effect name")?;
+            let p = field(row, "m_Params")?;
+            let vertex_map = p.get("VertexMap").and_then(Value::as_i64).map(|v| v as u32);
+            let action = match integer(field(row, "nType")?)? {
+                1 => ClothAction::Wind {
+                    strength: vector(array(p, "Strength")?)?,
+                    transfer: scalar(p, "AirToCloth")?,
+                    local: scalar(p, "LocalSpace")? != 0.0,
+                },
+                3 => ClothAction::Stiffen {
+                    strength: scalar(p, "Stiffness")?,
+                    overlay: p
+                        .get("BoneOverlay")
+                        .map(number)
+                        .transpose()?
+                        .unwrap_or_default(),
+                },
+                _ => continue,
+            };
+            effects.push(ClothEffect {
+                name: name.to_owned(),
+                vertex_map,
+                action,
+            });
+        }
+        Ok(effects)
     }
 }
