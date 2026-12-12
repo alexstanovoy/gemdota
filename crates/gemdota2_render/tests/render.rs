@@ -55,7 +55,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None}];
     let models = [Model {capacity:130,bones:1,parts:&parts}];
-    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[mat],models:&models,fog_size:[1,1]};
+    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[mat],models:&models,overlay:None,fog_size:[1,1]};
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let capture = |renderer: &mut Renderer, view| {
         let stats = renderer.draw(view,&target).unwrap();
@@ -95,4 +95,48 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let mut direct = Renderer::new(&device,&queue,Config { batching: Batching::Direct, ..config },&scene).unwrap();
     apply(&mut direct,0,&updates).unwrap();
     assert_eq!(capture(&mut direct,camera()).1,lit);
+}
+
+#[test]
+fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([8,4],Batching::Indirect);
+    let output = gpu::output(&device,config);
+    let target = output.create_view(&Default::default());
+    let page = Page {size:[1,1],display:[1,1],layers:2,mips:1,
+        format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255,255,255,255,0,0,255,255]};
+    let overlay = Overlay {atlas:PageId(0),capacity:3};
+    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let quad = Quad {
+        corners: [[0,0],[512,0],[512,256],[0,256]],
+        clip:[0,0,512,256], uv:[0.,0.,1.,1.], tint:[1.,0.,0.,1.], layer:0, mask:false,
+    };
+    let blue = Quad {clip:[128,64,384,192], layer:1,tint:[1.;4],..quad};
+    let green = Quad {clip:[320,0,448,256], mask:true, tint:[0.,1.,0.,1.],..quad};
+    let capture = |renderer:&mut Renderer| {
+        let stats = renderer.draw(camera(),&target).unwrap();
+        let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        (stats,image.color)
+    };
+    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex(0),items:&[quad,blue,green]}]).unwrap();
+    let (first,image) = capture(&mut renderer);
+    assert_eq!(first.draws,2);
+    let red=[255,0,0,255];
+    let expected = (0..32).flat_map(|i| match (i%8,i/8) {
+        (5..=6,_) => [0,255,0,255],
+        (2..=4,1..=2) => [0,0,255,255],
+        _ => red,
+    }).collect::<Vec<_>>();
+    assert_eq!(image,expected);
+    assert_eq!(apply(&mut renderer,1,&[Delta::TruncateQuads(1), Delta::Quads {first:QuadIndex(2),items:&[green]}]),Err(Error::Invalid("quad range")));
+    let (idle,unchanged) = capture(&mut renderer);
+    assert_eq!(idle.uploaded_bytes,0);
+    assert_eq!(unchanged,expected);
+    apply(&mut renderer,1,&[Delta::TruncateQuads(2), Delta::Quads {first:QuadIndex(1),items:&[quad]}]).unwrap();
+    let (changed,last) = capture(&mut renderer);
+    assert_eq!(changed.uploaded_bytes,96);
+    assert_eq!(last,red.repeat(32));
+    apply(&mut renderer,2,&[Delta::TruncateQuads(0)]).unwrap();
+    assert_eq!(capture(&mut renderer).1,vec![0;128]);
 }

@@ -4,6 +4,7 @@
 mod cull;
 mod geometry;
 mod gpu { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
+mod overlay;
 mod pipeline;
 mod renderer;
 mod state;

@@ -10,7 +10,7 @@ fn main() {
     let shared = fs::read_to_string("src/shaders/types.wgsl").unwrap();
     let mut code = String::new();
     records(&mut code, &parse(&shared));
-    for name in ["Cull", "Surface", "Post", "Probe"] {
+    for name in ["Cull", "Surface", "Post", "Overlay", "Probe"] {
         if name == "Probe" && !cfg!(feature = "snapshot") { continue; }
         let file = name.to_lowercase();
         let mut source = shared.clone();

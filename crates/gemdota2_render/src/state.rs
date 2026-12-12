@@ -22,11 +22,12 @@ pub(crate) struct State {
     dirty_palettes: Vec<bool>,
     pub dirty: bool,
     pub fog: wgpu::Texture,
-    fog_bytes: u64,
+    pub paint: Option<crate::overlay::Paint>,
+    queued_bytes: u64,
 }
 
 impl State {
-    pub fn new(epoch: Epoch, geometry: &mut Geometry, fog: wgpu::Texture) -> Self {
+    pub fn new(epoch: Epoch, geometry: &mut Geometry, fog: wgpu::Texture, paint: Option<crate::overlay::Paint>) -> Self {
         let size = geometry.slots as usize;
         Self {
             epoch, sequence: 0,
@@ -36,7 +37,7 @@ impl State {
             slots: vec![GpuSlot::default();size],
             bones: vec![GpuBone::default();geometry.bones as usize],
             dirty_slots: vec![false;size], dirty_palettes: vec![false;size],
-            dirty: false, fog, fog_bytes: 0,
+            dirty: false, fog, paint, queued_bytes: 0,
         }
     }
 
@@ -48,7 +49,8 @@ impl State {
             return Err(Error::Sequence { expected: self.sequence, actual: batch.sequence });
         }
         let next = self.sequence.checked_add(1).ok_or(Error::Limit("epoch sequence"))?;
-        let result = batch.changes.iter().try_for_each(|change| self.validate(*change));
+        let mut quads = self.paint.as_ref().map_or(0, |p| p.len);
+        let result = batch.changes.iter().try_for_each(|change| self.validate(*change, &mut quads));
         for index in self.touched.drain(..) {
             let life = self.pending[index].take().expect("touched slot");
             if result.is_ok() { self.life[index] = life; }
@@ -61,8 +63,18 @@ impl State {
         Ok(())
     }
 
-    fn validate(&mut self, change: Delta<'_>) -> Result<(), Error> {
+    fn validate(&mut self, change: Delta<'_>, quads: &mut u32) -> Result<(), Error> {
         let id = match change {
+            Delta::Quads { first, items } => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                *quads = paint.validate(first.0,items,*quads)?;
+                return Ok(());
+            }
+            Delta::TruncateQuads(len) => {
+                if self.paint.is_none() || len > *quads { return Err(Error::Invalid("quad count")); }
+                *quads = len;
+                return Ok(());
+            }
             Delta::Fog { origin: [x,y], size: [w,h], visibility } => {
                 if w == 0 || h == 0 || x.checked_add(w).is_none_or(|n| n > self.fog.width())
                     || y.checked_add(h).is_none_or(|n| n > self.fog.height())
@@ -98,6 +110,9 @@ impl State {
 
     fn update(&mut self, queue: &wgpu::Queue, change: Delta<'_>) {
         match change {
+            Delta::Quads {..} | Delta::TruncateQuads(_) => {
+                self.queued_bytes += self.paint.as_mut().expect("validated overlay").update(queue, change);
+            }
             Delta::Spawn(id, instance, palette) => {
                 self.set_slot(id, instance);
                 self.set_palette(id, palette);
@@ -117,7 +132,7 @@ impl State {
                 }, visibility, wgpu::TexelCopyBufferLayout {
                     offset: 0, bytes_per_row: Some(size[0]), rows_per_image: None,
                 }, extent(size, 1));
-                self.fog_bytes += visibility.len() as u64;
+                self.queued_bytes += visibility.len() as u64;
             }
         }
     }
@@ -159,7 +174,7 @@ impl State {
     }
 
     pub fn flush(&mut self, queue: &wgpu::Queue, slots: &wgpu::Buffer, bones: &wgpu::Buffer) -> u64 {
-        let mut bytes = std::mem::take(&mut self.fog_bytes);
+        let mut bytes = std::mem::take(&mut self.queued_bytes);
         if !std::mem::take(&mut self.dirty) { return bytes; }
         bytes += flush(queue, slots, &self.slots, &mut self.dirty_slots, 0, 1);
         for pool in &self.pools {

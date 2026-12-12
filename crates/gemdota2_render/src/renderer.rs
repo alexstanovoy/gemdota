@@ -1,5 +1,5 @@
 use crate::{Batch, Batching, Config, Error, FrameStats, Scene, Timing, View, cull,
-    geometry::Geometry, gpu::*, pipeline::{self, Bindings, Composite, SurfacePass, Targets},
+    overlay::Paint, geometry::Geometry, gpu::*, pipeline::{self, Bindings, Composite, SurfacePass, Targets},
     state::State, texture, timer::Timer};
 use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt};
 
@@ -112,6 +112,7 @@ impl Renderer {
         for (i,page) in scene.pages.iter().enumerate() {
             page.validate(crate::PageId(i as u32), device)?;
         }
+        if let Some(overlay) = scene.overlay { overlay.validate(scene.pages,&limits)?; }
         let mut g = Geometry::new(scene, &limits)?;
         let resident = payload(config, scene, &g);
         if resident > config.max_bytes { return Err(Error::Limit("GPU payload")); }
@@ -127,7 +128,11 @@ impl Renderer {
         let surface = SurfacePass::new(device, inputs, scene.materials, &g.buckets, fixed);
         let composite = Composite::new(device, &buffers.frame, &targets, config);
         let visibility = Visibility::new(device, config.batching, &buffers, &g);
-        let state = State::new(scene.epoch, &mut g, fog);
+        let paint = scene.overlay.map(|overlay| {
+            let index = overlay.atlas.0 as usize;
+            Paint::new(device,config,&buffers.frame,overlay,scene.pages[index],&pages[index])
+        });
+        let state = State::new(scene.epoch, &mut g, fog, paint);
         Ok(Self {
             device: device.clone(), queue: queue.clone(), config,
             state, buffers, targets, surface, composite, visibility,
@@ -193,11 +198,11 @@ impl Renderer {
         }
         let shadows = self.geometry(&mut encoder, true);
         let main = self.geometry(&mut encoder, false);
-        self.composite(&mut encoder, output);
+        let final_draws = self.composite(&mut encoder, output);
         let slot = self.timer.as_mut().and_then(|timer| timer.resolve(&mut encoder, self.frame, compute));
         self.queue.submit([encoder.finish()]);
         if let (Some(timer), Some(index)) = (&self.timer, slot) { timer.submitted(index); }
-        Ok(FrameStats { frame: self.frame, uploaded_bytes, draws: shadows + main + 1, compute_dispatches: u32::from(compute) })
+        Ok(FrameStats { frame: self.frame, uploaded_bytes, draws: shadows + main + final_draws, compute_dispatches: u32::from(compute) })
     }
 
     fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool) -> u32 {
@@ -248,7 +253,7 @@ impl Renderer {
         calls
     }
 
-    fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) {
+    fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) -> u32 {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("composite"), color_attachments: &[Some(color_attachment(output))],
             timestamp_writes: self.timer.as_ref().map(|t| t.render(3)), ..Default::default()
@@ -256,6 +261,11 @@ impl Renderer {
         pass.set_pipeline(&self.composite.pipeline);
         pass.set_bind_group(0, &self.composite.bind, &[]);
         pass.draw(0..3, 0..1);
+        let Some(paint) = self.state.paint.as_ref().filter(|p| p.len != 0) else { return 1 };
+        pass.set_pipeline(&paint.pipeline);
+        pass.set_bind_group(0, &paint.bind, &[]);
+        pass.draw(0..6,0..paint.len);
+        2
     }
 }
 
@@ -271,6 +281,7 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
     let fixed = area(config.size) * 12 + area([config.shadow_size; 2]) * 4 + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
+        + scene.overlay.map_or(0, |o| o.bytes())
         + table(g.slots, size_of::<GpuSlot>()) + table(g.bones, size_of::<GpuBone>())
         + table(g.vertices.len() as u32, size_of::<GpuVertex>()) + table(g.indices.len() as u32, 4)
         + table(g.materials.len() as u32, size_of::<GpuMaterial>()) + table(g.visible, 8)

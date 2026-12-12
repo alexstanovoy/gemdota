@@ -56,6 +56,15 @@ struct GpuVertex {
     padding: vec2u,
 }
 
+struct GpuQuad {
+    top: vec4i,
+    bottom: vec4i,
+    clip: vec4i,
+    uv: vec4f,
+    tint: vec4f,
+    flags: vec4u,
+}
+
 struct GpuBucket {
     first: u32,
     count: u32,
@@ -87,4 +96,9 @@ fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
     let up = slot.start_pos.xyz <= slot.end_pos.xyz;
     let delta = fraction_of(select(a - b, b - a, up), alpha);
     return bitcast<vec3i>(select(a - delta, a + delta, up));
+}
+
+fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
+    if encode_srgb == 0u { return linear; }
+    return select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, 12.92 * linear, linear <= vec3f(0.0031308));
 }

@@ -9,7 +9,5 @@
 @fragment fn composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = textureLoad(hdr, vec2i(position.xy), 0);
     let linear = max(pixel.rgb * frame.sun_exposure.w, vec3f(0.0));
-    if frame.encode_srgb == 0u { return vec4f(linear, pixel.a); }
-    let encoded = select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, 12.92 * linear, linear <= vec3f(0.0031308));
-    return vec4f(encoded, pixel.a);
+    return vec4f(display(linear, frame.encode_srgb), pixel.a);
 }

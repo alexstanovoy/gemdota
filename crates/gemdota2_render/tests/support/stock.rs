@@ -185,7 +185,7 @@ impl Stock {
         let models = self.bodies.iter().enumerate().map(|(i,b)| Model {
             capacity:copies,bones:b.poses[0].len() as u32,parts:&parts[i],
         }).collect::<Vec<_>>();
-        build(&Scene { epoch:EPOCH, pages:&pages, materials:&self.materials, models:&models, fog_size:[2,2] })
+        build(&Scene { epoch:EPOCH, pages:&pages, materials:&self.materials, models:&models, overlay:None,fog_size:[2,2] })
     }
 
     pub fn changes(&self, copies:u32, step:usize) -> Vec<Delta<'_>> {

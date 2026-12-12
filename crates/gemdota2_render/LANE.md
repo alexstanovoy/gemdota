@@ -76,3 +76,11 @@ Weights now match the assets lane's two 4-influence sets (sum 32768).
 Page bytes are mip-major, including all layers. Pass both physical storage
 and display extents. The material path now consumes Fresnel and diffuse lookup
 pages and blend floors. Rerun the private capture during acceptance.
+
+`Scene.overlay` reserves a homogeneous array atlas and quad capacity.
+Use `Delta::Quads` in paint order to append or overwrite changed ranges and
+`TruncateQuads` to shorten the list. Supply transformed corners and clip edges
+in 1/64 physical pixels from the same UI sample as hit testing. The final pass
+blends the UI after world exposure. The retained overlay Vulkan probe passes
+full-image order and clipping, rollback, 96 bytes for one changed quad, zero
+idle bytes and empty paint. One atlas array and rectangular clips so far.

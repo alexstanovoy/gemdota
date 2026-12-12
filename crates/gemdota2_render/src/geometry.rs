@@ -55,7 +55,7 @@ impl Geometry {
                 g.draws.push(g.draws[i]);
             }
         }
-        if g.buckets.len() + 1 > MAX_DRAWS {
+        if g.buckets.len() + 1 + usize::from(scene.overlay.is_some()) > MAX_DRAWS {
             return Err(Error::Limit("draws including shadow and composite"));
         }
         g.shadows = g.buckets.len() - parts;

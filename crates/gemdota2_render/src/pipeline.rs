@@ -96,7 +96,7 @@ impl SurfacePass {
     }
 }
 
-fn sampler(device: &Device, repeat: bool, shadow: bool) -> wgpu::Sampler {
+pub(crate) fn sampler(device: &Device, repeat: bool, shadow: bool) -> wgpu::Sampler {
     let mode = if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
     device.create_sampler(&wgpu::SamplerDescriptor {
         address_mode_u: mode, address_mode_v: mode, mag_filter: wgpu::FilterMode::Linear,

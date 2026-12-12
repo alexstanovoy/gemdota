@@ -14,6 +14,7 @@ id!(ModelId, u32);
 id!(MaterialId, u32);
 id!(PageId, u32);
 id!(Epoch, u64);
+id!(QuadIndex, u32);
 id!(GameMicros, i64);
 
 /// Presentation fraction in the current pair of published observations.
@@ -81,12 +82,34 @@ impl Bone {
     ]);
 }
 
+/// The UI supplies paint order and already sampled transforms. Corners run
+/// clockwise from top left in 1/64 physical pixels. Clip is [left,top,right,bottom).
+#[derive(Clone, Copy, Debug)]
+pub struct Quad {
+    pub corners: [[i32; 2]; 4],
+    pub clip: [i32; 4],
+    pub uv: [f32; 4],
+    pub layer: u32,
+    pub tint: [f32; 4],
+    /// Treat red as glyph coverage in a mask atlas.
+    pub mask: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Overlay {
+    pub atlas: PageId,
+    pub capacity: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum Delta<'a> {
     Spawn(InstanceId, Instance, &'a [Bone]),
     Keyframe(InstanceId, Instance),
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
+    /// Overwrite or append a contiguous range in paint order. Holes are invalid.
+    Quads { first: QuadIndex, items: &'a [Quad] },
+    TruncateQuads(u32),
     /// A rectangle of the already projected sight mask, row-major R8.
     Fog { origin: [u32; 2], size: [u32; 2], visibility: &'a [u8] },
 }
@@ -223,6 +246,7 @@ pub struct Scene<'a> {
     pub models: &'a [Model<'a>],
     /// R8, initially dark. The first row is at the minimum world Y.
     pub fog_size: [u32; 2],
+    pub overlay: Option<Overlay>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
