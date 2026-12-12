@@ -1453,3 +1453,42 @@ fn replay_cloth(graph: &SequenceGraph) {
         assert_eq!(bones.palette(), again.palette());
     }
 }
+
+#[test]
+fn suspended_cloth_excludes_the_hold_even_when_no_frame_was_drawn_during_it() {
+    use glam::{Mat4, Vec3};
+    let graph = load(install(), "pudge");
+    let mut actor = Animator::new(&graph);
+    let mut cloth = ClothSim::new(&graph).unwrap();
+    let step = |sim: &mut ClothSim<'_>, actor: &Animator<'_>, at: i64, x: f32| {
+        let mut bones = BoneMatrices::new(&graph);
+        bones.solve(&graph, graph.bind_pose()).unwrap();
+        let frame = actor.state(GameTime(at)).unwrap();
+        assert_eq!(
+            sim.step_animated(
+                GameTime(at),
+                Mat4::from_translation(Vec3::X * x),
+                &mut bones,
+                frame
+            ),
+            Ok(0)
+        );
+        bones
+    };
+    step(&mut cloth, &actor, -16_667, 0.);
+    let before = step(&mut cloth, &actor, 0, 1.);
+    let mut skipped = cloth.clone();
+    let expected = step(&mut cloth.clone(), &actor, 16_667, 2.);
+    actor.suspend(GameTime(0)).unwrap();
+    assert_eq!(
+        before.palette(),
+        step(&mut cloth, &actor, 1_000_000, 1.).palette()
+    );
+    actor.resume(GameTime(4_000_000)).unwrap();
+    for sim in [&mut cloth, &mut skipped] {
+        assert_eq!(
+            step(sim, &actor, 4_016_667, 2.).palette(),
+            expected.palette()
+        );
+    }
+}

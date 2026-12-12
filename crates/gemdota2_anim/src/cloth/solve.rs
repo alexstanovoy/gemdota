@@ -73,6 +73,9 @@ impl<'a> ClothSim<'a> {
         state: crate::AnimState<'_>,
     ) -> Result<usize, &'static str> {
         self.controls.fill(effect::Control::default());
+        let at = state
+            .physics_anchor(at)
+            .ok_or("cloth and animation timestamps differ")?;
         let mut missing = 0;
         let own = std::ptr::eq(self.graph, state.graph());
         state.cloth_cues(|cue, weight| {

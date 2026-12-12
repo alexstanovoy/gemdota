@@ -254,6 +254,9 @@ pub struct Animator<'a> {
     generation: u64,
     latest: GameTime,
     suspended: Option<GameTime>,
+    // Whole suspension intervals shared by presentation integrators. Rendering
+    // does not advance this offset, even when no samples occur during a hold.
+    held_micros: u64,
 }
 
 impl<'a> Animator<'a> {
@@ -271,6 +274,7 @@ impl<'a> Animator<'a> {
             generation: 0,
             latest: GameTime(i64::MIN),
             suspended: None,
+            held_micros: 0,
         }
     }
 
@@ -288,6 +292,7 @@ impl<'a> Animator<'a> {
         if let Some(frozen) = self.suspended.take() {
             // Both anchors precede frozen, so their shifted values cannot exceed at.
             let shift = at.0.abs_diff(frozen.0);
+            self.held_micros += shift;
             for segment in self.tracks.iter_mut().flat_map(|t| &mut t.segments) {
                 segment.timing.at.0 = segment.timing.at.0.saturating_add_unsigned(shift);
                 segment.fade.start.0 = segment.fade.start.0.saturating_add_unsigned(shift);
@@ -309,6 +314,7 @@ impl<'a> Animator<'a> {
         }
         self.drivers.reset();
         self.suspended = None;
+        self.held_micros = 0;
         self.latest = at;
         Ok(())
     }
@@ -521,6 +527,7 @@ impl<'a> Animator<'a> {
         (at >= self.latest).then_some(AnimState {
             animator: self,
             at: self.suspended.unwrap_or(at),
+            requested: at,
         })
     }
 }
@@ -529,9 +536,15 @@ impl<'a> Animator<'a> {
 pub struct AnimState<'a> {
     animator: &'a Animator<'a>,
     at: GameTime,
+    requested: GameTime,
 }
 
 impl<'a> AnimState<'a> {
+    pub(crate) fn physics_anchor(self, requested: GameTime) -> Option<GameTime> {
+        (requested == self.requested)
+            .then(|| GameTime(self.at.0.saturating_sub_unsigned(self.animator.held_micros)))
+    }
+
     pub fn graph(self) -> &'a SequenceGraph {
         self.animator.graph
     }
