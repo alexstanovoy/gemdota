@@ -17,6 +17,7 @@ PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes", "web-
 PROBE_CLOCKS = {
     "crates/gemdota2_web/audio/probe/worker.js": 6,
     "crates/gemdota2_assets/tools/worker.js": 6,
+    "crates/gemdota2_render/examples/web_match.html": 2,
 }
 ESCAPES = ROOT / "tools/gates/escapes.json"
 
@@ -45,7 +46,7 @@ def forbid(path, text, rule, pattern):
 def check_non_rust(path, text):
     if path.endswith(".wgsl"):
         forbid(path, text, "G18 unordered shader work", r"\batomic[A-Z]\w*|\bsubgroup\w+")
-    elif path.endswith(".js"):
+    elif path.endswith((".js", ".html")):
         if path in PROBE_CLOCKS:
             clock = r"\bperformance\.now\s*\(\s*\)"
             if len(re.findall(clock, text)) != PROBE_CLOCKS[path]:
@@ -70,7 +71,7 @@ def sources():
     for filename in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
         if re.search(r"\.(?:vpk|dem(?:\.zst)?|brp|v[a-z0-9]+_c|gempack)$", filename, re.I):
             raise SystemExit(f"local content cannot be shipped: {filename}")
-        if filename.endswith((".wgsl", ".js")):
+        if filename.endswith((".wgsl", ".js", ".html")):
             check_non_rust(filename, (ROOT / filename).read_text())
 
     actual = collections.Counter()

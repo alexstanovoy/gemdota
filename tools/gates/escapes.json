@@ -2,6 +2,7 @@
   {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native monotonic clock port"},
   {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native process origin"},
   {"file":"crates/gemdota2_anim/examples/measure.rs","id":"expect:clippy::disallowed_methods","reason":"native animation timing probe only"},
+  {"file":"crates/gemdota2_render/examples/match_scene.rs","id":"expect:clippy::disallowed_methods","reason":"combined scene timing harness"},
   {"file":"crates/gemdota2_render/examples/frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless render timing harness"},
   {"file":"crates/gemdota2_audio/tests/engine.rs","id":"expect:clippy::disallowed_methods","reason":"host timing of the scenario only, outside audio logic"},
   {"file":"crates/gemdota2_particles/examples/census/frame_cost.rs","id":"expect:clippy::disallowed_methods","reason":"headless particle timing harness"}

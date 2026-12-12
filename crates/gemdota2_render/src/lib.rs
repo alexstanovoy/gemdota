@@ -3,11 +3,19 @@
 
 #[cfg(all(
     gemdota_product,
-    any(feature = "snapshot", feature = "deterministic-render")
+    any(
+        feature = "snapshot",
+        feature = "fixture",
+        feature = "deterministic-render"
+    )
 ))]
 compile_error!("product builds cannot enable renderer verification features");
 
-pub const PRODUCT_SAFE: bool = !cfg!(any(feature = "snapshot", feature = "deterministic-render"));
+pub const PRODUCT_SAFE: bool = !cfg!(any(
+    feature = "snapshot",
+    feature = "fixture",
+    feature = "deterministic-render"
+));
 mod projection;
 pub use projection::{Body, Projection};
 mod upload;

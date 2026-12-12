@@ -30,6 +30,7 @@ class Gates(unittest.TestCase):
         for name, source in [("test.wgsl", "atomicAdd(&count, 1u);"),
                              ("test.wgsl", "subgroupBroadcast(v, 0u)"),
                              ("test.js", "setInterval(draw, 4)"),
+                             ("test.html", "<script>performance.now()</script>"),
                              ("test.js", "const t = performance.now()")]:
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 gates.check_non_rust(name, source)

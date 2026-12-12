@@ -41,7 +41,8 @@ impl View {
             .map(|f| f * f)
             .sum::<f32>()
             .sqrt();
-        if !norm.is_finite()
+        if self.sample.0 > 65536
+            || !norm.is_finite()
             || norm == 0.
             || self
                 .view_projection

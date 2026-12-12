@@ -367,7 +367,12 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let animated = if let Some(animation) = &mut self.animation {
-            animation.sample(&self.queue, &mut encoder, time)?
+            animation.sample(
+                &self.queue,
+                &mut encoder,
+                time,
+                self.timer.as_ref().map(|t| t.compute(0)),
+            )?
         } else {
             false
         };
@@ -407,7 +412,7 @@ impl Renderer {
                 Visibility::Indirect(pipeline, group) => {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("visibility"),
-                        timestamp_writes: self.timer.as_ref().map(Timer::compute),
+                        timestamp_writes: self.timer.as_ref().map(|t| t.compute(1)),
                     });
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &*group, &[]);
@@ -416,10 +421,13 @@ impl Renderer {
                 }
             }
         }
-        let motion = self
-            .particles
-            .as_mut()
-            .is_some_and(|p| p.dispatch(&mut encoder, changed));
+        let motion = self.particles.as_mut().is_some_and(|p| {
+            p.dispatch(
+                &mut encoder,
+                changed,
+                self.timer.as_ref().map(|t| t.compute(2)),
+            )
+        });
         let shadows = self.geometry(&mut encoder, true, false, 0..self.shadows);
         let split = self.water.unwrap_or(self.buckets.len());
         let mut main = self.geometry(&mut encoder, false, false, self.shadows..split);
@@ -437,10 +445,13 @@ impl Renderer {
             main += self.geometry(&mut encoder, false, true, water..self.buckets.len());
         }
         let final_draws = self.composite(&mut encoder, output);
-        let slot = self
-            .timer
-            .as_mut()
-            .and_then(|timer| timer.resolve(&mut encoder, self.frame, compute));
+        let slot = self.timer.as_mut().and_then(|timer| {
+            timer.resolve(
+                &mut encoder,
+                self.frame,
+                [animated, compute, motion, self.water.is_some()],
+            )
+        });
         self.queue.submit([encoder.finish()]);
         if let (Some(timer), Some(index)) = (&self.timer, slot) {
             timer.submitted(index);
@@ -492,11 +503,15 @@ impl Renderer {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self
-                .timer
-                .as_ref()
-                .filter(|_| !resume)
-                .map(|t| t.render(if shadow { 1 } else { 2 })),
+            timestamp_writes: self.timer.as_ref().map(|t| {
+                t.render(if shadow {
+                    3
+                } else if resume {
+                    5
+                } else {
+                    4
+                })
+            }),
             ..Default::default()
         });
         pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
@@ -553,7 +568,7 @@ impl Renderer {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("composite"),
             color_attachments: &[Some(color_attachment(output))],
-            timestamp_writes: self.timer.as_ref().map(|t| t.render(3)),
+            timestamp_writes: self.timer.as_ref().map(|t| t.render(6)),
             ..Default::default()
         });
         pass.set_pipeline(&self.composite.pipeline);

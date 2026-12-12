@@ -147,6 +147,7 @@ impl Animation {
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         time: GameMicros,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<bool, Error> {
         if time < self.first {
             return Err(Error::Time);
@@ -160,7 +161,7 @@ impl Animation {
         queue.write_buffer(&self.sample, 0, bytemuck::bytes_of(&stamp));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("animation"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);

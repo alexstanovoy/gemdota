@@ -12,9 +12,11 @@ workspace = true
 default = []
 deterministic-render = ["gemdota2_anim/deterministic-render"]
 snapshot = ["dep:futures-channel"]
+fixture = ["dep:serde", "wgpu/serde"]
 
 [dependencies]
 gemdota2_gpu_types.workspace = true
+serde = { workspace = true, features = ["derive", "std"], optional = true }
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true
 gemdota2_particles.workspace = true
@@ -28,7 +30,7 @@ wgpu = { workspace = true, features = ["vulkan", "dx12", "metal"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 gemdota2_assets = { workspace = true, features = ["cook"] }
-heatel.workspace = true
+serde_json = { workspace = true, features = ["std"] }
 heatel_dota.workspace = true
 glam = { workspace = true, features = ["std"] }
 pollster.workspace = true
@@ -47,6 +49,20 @@ console_error_panic_hook.workspace = true
 name = "web_probe"
 crate-type = ["cdylib"]
 required-features = ["snapshot"]
+
+[[example]]
+name = "match_scene"
+required-features = ["fixture"]
+
+[[example]]
+name = "web_match"
+crate-type = ["cdylib"]
+required-features = ["fixture"]
+
+[dev-dependencies]
+heatel.workspace = true
+postcard = { workspace = true, features = ["alloc"] }
+serde_bytes = { workspace = true, features = ["std"] }
 
 [build-dependencies]
 naga = { workspace = true, features = ["wgsl-in"] }

@@ -16,7 +16,7 @@
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Seven source and graph controls passed individually. Six Rust clock exceptions. Two stand-alone JS probes have six clock reads each. Rustc rejected both forbidden product features through the shared guard. |
+| Negative checks | Seven source and graph controls passed individually. Seven Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
@@ -43,9 +43,9 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` | Signed game time, distinct occurrence keys and explicit base precedence tested. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` → `dc1688a` → `65df64d` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Hitbox, collision and stop tests plus five new sprite, roll, opacity and visibility cases passed. |
-| Render | `0599b4e` → `e32c642` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
+| Render | `0599b4e` → `e32c642` → `9d74289` | Transactional model slot mapping, epoch and bracket transfer. Both timing examples have counted clock exemptions. Product excludes the combined fixture. |
 
-The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
+The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). The combined fixture at `9d74289` missed both visual checks (river 13.434 / 0.6312, mid 16.969 / 0.4884 mean CIEDE2000 / SSIM). Chromium initially rejected an animation shader. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 
 **Owner decision** During a stall, target the last displayed binding and reject changed or revoked targets on issue. Recommended until measured against the reference client.
 

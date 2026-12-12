@@ -4,6 +4,7 @@ use crate::Error;
 
 macro_rules! id {
     ($name:ident, $base:ty) => {
+        #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $name(pub(crate) $base);
 
@@ -29,6 +30,7 @@ id!(GameMicros, i64);
 
 /// Presentation fraction in the current pair of published observations.
 /// Endpoints are exact. A discontinuity uses the new observation twice.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sample(pub(crate) u32);
 
@@ -65,6 +67,7 @@ pub struct InstanceId {
 }
 
 /// Z-up. Signed Q16.16 world units and unit quaternion [x, y, z, w].
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     pub origin: [i32; 3],
@@ -83,6 +86,7 @@ impl Transform {
     };
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
     pub from: Transform,
@@ -171,12 +175,14 @@ pub struct Page<'a> {
     pub data: &'a [u8],
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Image {
     pub page: PageId,
     pub layer: u32,
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NormalPacking {
     Rgb = 1,
@@ -185,6 +191,7 @@ pub enum NormalPacking {
     HemiOct,
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Surface {
     Unlit,
@@ -195,6 +202,7 @@ pub enum Surface {
     Water,
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Blend {
     Opaque,
@@ -204,6 +212,7 @@ pub enum Blend {
 
 /// Cooked linear parameters. None means the VMAT has no such input. A missing
 /// required texture must stay out of the scene until its page is available.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
     pub terrain: Option<[crate::material::Layer; 4]>,
@@ -262,6 +271,7 @@ impl Material {
 }
 
 /// Model space. Up to eight weights sum to 32768 or all vanish for an unskinned vertex.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [i32; 3],
@@ -316,6 +326,7 @@ pub enum Batching {
 }
 
 /// Both matrices are column-major, right-handed world to WebGPU clip (depth 0..1).
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct View {
     pub sample: Sample,
@@ -357,6 +368,7 @@ pub struct FrameStats {
 
 /// Appearance is a resolved, permission-filtered input. It cannot make
 /// undisclosed units visible. The engine resolves stacked effects in order.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Finish {
     #[default]
@@ -367,6 +379,7 @@ pub enum Finish {
     Frozen,
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Style {
     pub finish: Finish,

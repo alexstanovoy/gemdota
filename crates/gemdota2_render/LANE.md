@@ -138,3 +138,22 @@ colour pages with authored per-layer UV scale, rotation, paint and modulation.
 Water reads a preserved opaque colour and depth image before transparency.
 A focused Vulkan test cooked and bound Axe, dire lava and river water via
 the new assets graph and repeated exact image and depth after time changed.
+
+## Combined fixture
+
+`match_scene cook` built a private render fixture for the river and mid
+cameras. All 17,017 world placements resolved, with 52 materials over
+146,778 visible map triangles in the union of both cuts. The populated
+cut adds ten default hero bodies, 12 melee and 12 ranged creeps and 750
+particles across 23 sprite groups. 139 draws, 303,207 main-pass triangles.
+Four VPCF roots at 375 ms supplied 1,130 live particles. The other 11
+renderer groups, equipment, map emitters, grass and visibility history
+are excluded. All-lit fog is an explicit input for this diagnostic.
+Time-varying actors and injected CPs exercise the renderer independently
+of replay decisions. Geometry and texture payloads remain local.
+
+First deterministic capture repeated exactly. The stock distance check
+uses the two 6997 camera records at 1920×1080 and the reference project's
+CIEDE2000 and SSIM. River frame mean 13.434 / 0.6312. Mid mean 16.969 /
+0.4884. Both fail the scenario targets. No admission. Chromium's first
+attempt rejected an ambiguous expression in the upstream animation WGSL.

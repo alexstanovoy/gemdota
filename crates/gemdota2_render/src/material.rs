@@ -9,6 +9,7 @@ use gemdota2_assets::{
 };
 use wgpu::TextureFormat as F;
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Layer {
     pub color: Image,
@@ -18,6 +19,7 @@ pub struct Layer {
     pub ycocg: bool,
 }
 
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Water {
     pub normal_scale: f32,

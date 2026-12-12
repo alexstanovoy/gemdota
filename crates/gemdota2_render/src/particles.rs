@@ -26,6 +26,7 @@ const _: () = {
 
 /// A contiguous span in renderer declaration order. UVs are physical page
 /// coordinates for the selected sheet frame. Spans must cover the input once.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct SpriteDraw {
     pub page: PageId,
@@ -252,13 +253,18 @@ impl Renderer {
 }
 
 impl Particles {
-    pub fn dispatch(&mut self, encoder: &mut wgpu::CommandEncoder, changed: bool) -> bool {
+    pub fn dispatch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        changed: bool,
+        timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) -> bool {
         if !self.dirty && !changed {
             return false;
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("particle motion"),
-            timestamp_writes: None,
+            timestamp_writes,
         });
         pass.set_pipeline(&self.motion);
         pass.set_bind_group(0, &self.motion_bind, &[]);
