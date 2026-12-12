@@ -90,3 +90,45 @@ pub(crate) fn texture(device: &wgpu::Device, name: &str, size: [u32; 2], format:
         usage, view_formats: &[],
     })
 }
+
+pub(crate) struct Patch<'a> {
+    pub texture: &'a wgpu::Texture,
+    pub layer: u32,
+    pub origin: [u32; 2],
+    pub size: [u32; 2],
+    pub bytes: &'a [u8],
+}
+
+impl Patch<'_> {
+    fn row(&self) -> u32 {
+        let format = self.texture.format();
+        self.size[0] / format.block_dimensions().0 * format.block_copy_size(None).expect("validated format")
+    }
+
+    pub fn validate(&self, field:&'static str) -> Result<(), Error> {
+        let [x,y] = self.origin;
+        let [width,height] = self.size;
+        let (bw,bh) = self.texture.format().block_dimensions();
+        if width == 0 || height == 0 || self.texture.mip_level_count() != 1
+            || self.layer >= self.texture.depth_or_array_layers()
+            || x.checked_add(width).is_none_or(|n| n > self.texture.width())
+            || y.checked_add(height).is_none_or(|n| n > self.texture.height())
+            || !x.is_multiple_of(bw) || !y.is_multiple_of(bh)
+            || !width.is_multiple_of(bw) || !height.is_multiple_of(bh)
+            || u64::from(self.row()) * u64::from(height / bh) != self.bytes.len() as u64 {
+            return Err(Error::Invalid(field));
+        }
+        Ok(())
+    }
+
+    pub fn upload(self, queue:&wgpu::Queue) -> u64 {
+        let [x,y] = self.origin;
+        queue.write_texture(wgpu::TexelCopyTextureInfo {
+            texture:self.texture, mip_level:0, origin:wgpu::Origin3d {x,y,z:self.layer},
+            aspect:wgpu::TextureAspect::All,
+        },self.bytes,wgpu::TexelCopyBufferLayout {
+            offset:0,bytes_per_row:Some(self.row()),rows_per_image:None,
+        },extent(self.size,1));
+        self.bytes.len() as u64
+    }
+}

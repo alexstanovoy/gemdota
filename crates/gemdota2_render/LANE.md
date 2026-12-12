@@ -157,3 +157,7 @@ The engine adapter owns semantic key to model-slot mapping. Slot generations
 can start at zero and must increase on each reuse. A readback probe passed
 with sequence 722, generation 0, both signed coordinate extremes and a half turn.
 Admission also checks core binding, dispatch, layer, mip and payload limits.
+
+`Delta::Atlas` replaces a whole-block rectangle of one single-mip overlay
+layer. The R8 glyph test changed two texels with four uploaded bytes and
+proved that an invalid later patch rolls back the entire batch.

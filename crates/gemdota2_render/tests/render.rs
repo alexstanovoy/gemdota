@@ -314,3 +314,30 @@ fn descending_positions_round_down_in_the_published_bracket() {
     assert_eq!(samples.origin,[-1,-1,0]);
     assert_eq!(samples.facing,49152);
 }
+
+#[test]
+fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([4,2],Batching::Direct);
+    let output = gpu::output(&device,config);
+    let target = output.create_view(&Default::default());
+    let page = Page {size:[4,2],display:[4,2],layers:2,mips:1,format:wgpu::TextureFormat::R8Unorm,data:&[0;16]};
+    let overlay = Overlay {atlas:PageId::new(0),capacity:1};
+    let scene = Scene {epoch:Epoch::new(10),first_sequence:0,pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let quad = Quad {corners:[[0,0],[256,0],[256,128],[0,128]],clip:[0,0,256,128],
+        uv:[0.,0.,1.,1.],layer:1,tint:[1.;4],mask:true};
+    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex::new(0),items:&[quad]}]).unwrap();
+    renderer.draw(camera(),&target).unwrap();
+    let patch = |layer| Delta::Atlas {layer,origin:[1,0],size:[2,2],bytes:&[255,0,0,255]};
+    assert_eq!(apply(&mut renderer,1,&[patch(1),patch(2)]),Err(Error::Invalid("atlas rectangle")));
+    assert_eq!(renderer.draw(camera(),&target).unwrap().uploaded_bytes,0);
+    let empty = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(empty.color, [0;32]);
+    apply(&mut renderer,1,&[patch(1)]).unwrap();
+    let stats = renderer.draw(camera(),&target).unwrap();
+    assert_eq!(stats.uploaded_bytes,4);
+    let mask = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let expected:Vec<u8> = [0,255,0,0,0,0,255,0].into_iter().flat_map(|v|[v;4]).collect();
+    assert_eq!(mask.color,expected);
+}

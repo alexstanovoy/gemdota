@@ -6,7 +6,7 @@ pub(crate) struct Paint {
     pub bind: wgpu::BindGroup,
     buffer: Buffer,
     capacity: u32,
-    layers: u32,
+    pub atlas: wgpu::Texture,
     pub len: u32,
     scale: [f32;2],
     scratch: Vec<GpuQuad>,
@@ -50,7 +50,7 @@ impl Paint {
             multiview_mask: None, cache: None,
         });
         Self {
-            pipeline, bind, buffer, capacity: overlay.capacity, layers: page.layers, len: 0,
+            pipeline, bind, buffer, capacity: overlay.capacity, atlas: atlas.texture().clone(), len: 0,
             scale: std::array::from_fn(|i|page.display[i] as f32 / page.size[i] as f32),
             scratch: Vec::with_capacity(overlay.capacity as usize),
         }
@@ -61,7 +61,7 @@ impl Paint {
             return Err(Error::Invalid("quad range"));
         }
         for q in items {
-            if q.layer >= self.layers || q.uv.iter().chain(&q.tint).any(|n| !n.is_finite()) {
+            if q.layer >= self.atlas.depth_or_array_layers() || q.uv.iter().chain(&q.tint).any(|n| !n.is_finite()) {
                 return Err(Error::Invalid("atlas layer or quad parameters"));
             }
         }

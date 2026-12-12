@@ -1,5 +1,5 @@
 use crate::{Batch, Bone, Delta, Epoch, Error, Instance, InstanceId, cull::with_w,
-    geometry::{Geometry, Pool}, gpu::*, texture::extent};
+    geometry::{Geometry, Pool}, gpu::*, texture::Patch};
 
 #[derive(Default, Clone, Copy)]
 struct Life {
@@ -75,13 +75,12 @@ impl State {
                 *quads = len;
                 return Ok(());
             }
-            Delta::Fog { origin: [x,y], size: [w,h], visibility } => {
-                if w == 0 || h == 0 || x.checked_add(w).is_none_or(|n| n > self.fog.width())
-                    || y.checked_add(h).is_none_or(|n| n > self.fog.height())
-                    || u64::from(w) * u64::from(h) != visibility.len() as u64 {
-                    return Err(Error::Invalid("fog rectangle"));
-                }
-                return Ok(());
+            Delta::Atlas {layer,origin,size,bytes} => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                return Patch { texture:&paint.atlas, layer, origin, size, bytes }.validate("atlas rectangle");
+            }
+            Delta::Fog {origin,size,visibility} => {
+                return Patch { texture:&self.fog, layer:0, origin, size, bytes:visibility }.validate("fog rectangle");
             }
             Delta::Spawn(id, instance, _) | Delta::Keyframe(id, instance) => {
                 instance.validate()?;
@@ -125,14 +124,12 @@ impl State {
                 self.dirty_slots[index] = true;
                 self.dirty = true;
             }
-            Delta::Fog { origin: [x,y], size, visibility } => {
-                queue.write_texture(wgpu::TexelCopyTextureInfo {
-                    texture: &self.fog, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                }, visibility, wgpu::TexelCopyBufferLayout {
-                    offset: 0, bytes_per_row: Some(size[0]), rows_per_image: None,
-                }, extent(size, 1));
-                self.queued_bytes += visibility.len() as u64;
+            Delta::Atlas {layer,origin,size,bytes} => {
+                let texture = &self.paint.as_ref().expect("validated overlay").atlas;
+                self.queued_bytes += Patch { texture, layer, origin, size, bytes }.upload(queue);
+            }
+            Delta::Fog {origin,size,visibility} => {
+                self.queued_bytes += Patch { texture:&self.fog, layer:0, origin, size, bytes:visibility }.upload(queue);
             }
         }
     }

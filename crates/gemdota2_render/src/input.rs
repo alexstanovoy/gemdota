@@ -128,6 +128,9 @@ pub enum Delta<'a> {
     /// Overwrite or append a contiguous range in paint order. Holes are invalid.
     Quads { first: QuadIndex, items: &'a [Quad] },
     TruncateQuads(u32),
+    /// Replace a rectangle of a single-mip atlas in its native format. For
+    /// compressed pages supply complete blocks and block-aligned coordinates.
+    Atlas {layer:u32, origin:[u32;2], size:[u32;2], bytes:&'a [u8]},
     /// A rectangle of the already projected sight mask, row-major R8.
     Fog { origin: [u32; 2], size: [u32; 2], visibility: &'a [u8] },
 }
