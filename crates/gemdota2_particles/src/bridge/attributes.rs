@@ -291,27 +291,54 @@ pub(super) fn initializer(
                 rigid: value.rigid,
             })
         }
-        S::CreateOnModel(value)
-            if (value.use_mesh || value.use_bones)
-                && value.bone_velocity == 0.0
-                && value.hitbox_from_control_point.is_none()
-                && (!value.local || transform(value.transform) == Some(cp(value.model))) =>
-        {
-            Some(Initializer::CreateOnModel {
+        S::CreateOnModel(value) if value.bone_velocity == 0. && value.force_in_model == 0 => {
+            let surface = if value.use_mesh {
+                crate::ModelSurface::Mesh
+            } else if value.use_bones {
+                crate::ModelSurface::Bones
+            } else {
+                crate::ModelSurface::Hitboxes(value.set.as_str().into())
+            };
+            let selection = if let Some(point) = value.hitbox_from_control_point {
+                ScalarInput {
+                    source: ScalarSource::ControlPointComponent {
+                        cp: cp(point),
+                        component: 0,
+                    },
+                    mapping: ScalarMapping::Direct,
+                }
+            } else {
+                scalar_input(&value.desired_hitbox)?
+            };
+            Some(Initializer::OnModel(Box::new(crate::ModelPlacement {
                 cp: cp(value.model),
-                scale: vector(&value.scale)?,
-                direction_bias: vector(&value.direction_bias)?,
-                local: value.local,
-                use_bones: value.use_bones,
-                desired_hitbox: scalar(&value.desired_hitbox)?.round() as i32,
-                shell_size: scalar(&value.shell_size)?.clamp(0.0, 1.0),
-            })
+                surface,
+                selection,
+                scale: vector_input(&value.scale)?,
+                bias: vector_input(&value.direction_bias)?,
+                local: if value.local {
+                    Some(transform(value.transform)?)
+                } else {
+                    None
+                },
+                shell: scalar_input(&value.shell_size)?,
+                place: true,
+            })))
         }
-        S::SetHitboxToModel(value) => Some(Initializer::SetHitboxToModel {
+        S::SetHitboxToModel(value) => Some(Initializer::OnModel(Box::new(crate::ModelPlacement {
             cp: cp(value.control_point),
-            desired_hitbox: value.desired,
-            offset: Vec3::from_array(value.direction_bias),
-        }),
+            surface: if value.use_bones {
+                crate::ModelSurface::Bones
+            } else {
+                crate::ModelSurface::Hitboxes(value.set.as_str().into())
+            },
+            selection: ScalarInput::literal(value.desired as f32),
+            scale: vector_input(&value.scale)?,
+            bias: crate::VectorInput::Literal(value.direction_bias.into()),
+            local: None,
+            shell: scalar_input(&value.shell_size)?,
+            place: false,
+        }))),
         S::NormalAlignToCp {
             transform: frame,
             axis,

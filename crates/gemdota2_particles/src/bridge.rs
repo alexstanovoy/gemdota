@@ -24,6 +24,11 @@ pub trait Resources {
     fn sequence_frames(&self, _texture: &str) -> Option<Vec<u32>> {
         None
     }
+    /// ASEQ sequence numbers, in the requested candidate order, or None
+    /// when the model or any of its named sequences could not be resolved.
+    fn model_sequences(&self, _model: &str, _names: &[String]) -> Option<Vec<u32>> {
+        None
+    }
     fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId>;
 }
 
@@ -293,6 +298,9 @@ impl<R: Resources> Compiler<'_, R> {
                         specular_exponent: value.specular_exponent,
                     })
                 }
+                source::Initializer::RandomNamedModelSequence(named) => {
+                    self.named_sequence(system, named)
+                }
                 source::Initializer::SequenceLifetime { framerate } if *framerate > 0. => {
                     self.sequence_lifetime(system, *framerate)
                 }
@@ -383,6 +391,64 @@ impl<R: Resources> Compiler<'_, R> {
             status,
             snapshot,
             runnable,
+        })
+    }
+
+    fn named_sequence(
+        &mut self,
+        system: &source::System,
+        named: &source::NamedModelSequence,
+    ) -> Option<Initializer> {
+        use crate::SequenceOrder;
+        if !matches!(
+            named.field,
+            source::Field::SEQUENCE_NUMBER | source::Field::SECOND_SEQUENCE_NUMBER
+        ) || named.names.is_empty()
+        {
+            return None;
+        }
+        let path = if named.model_from_renderer {
+            let mut candidates = system.renderers.iter().filter_map(|r| match &r.class {
+                source::Renderer::Models(m) => Some(m),
+                _ => None,
+            });
+            let renderer = candidates.next()?;
+            if candidates.next().is_some()
+                || renderer.models.len() != 1
+                || renderer.model_input.is_some()
+            {
+                return None;
+            }
+            &renderer.models.first()?.0
+        } else {
+            named.model.as_ref()?
+        };
+        let order = if named.shuffle {
+            if named.names.len() > SequenceOrder::SHUFFLED_LIMIT as usize {
+                return None;
+            }
+            SequenceOrder::Shuffled
+        } else if named.linear {
+            SequenceOrder::Linear
+        } else {
+            SequenceOrder::Random
+        };
+        let Some(indices) = self
+            .resources
+            .model_sequences(path, &named.names)
+            .filter(|i| i.len() == named.names.len())
+        else {
+            *self
+                .coverage
+                .unresolved
+                .entry(format!("{path} sequences"))
+                .or_default() += 1;
+            return None;
+        };
+        Some(Initializer::NamedSequence {
+            indices: indices.into(),
+            secondary: named.field == source::Field::SECOND_SEQUENCE_NUMBER,
+            order,
         })
     }
 

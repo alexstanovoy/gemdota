@@ -61,3 +61,8 @@ Emission merges by birth time then file ordinal. Local variation keys use the ex
 occurrence, child ordinal, emitter ordinal, emitter-local requested birth and stage index.
 Two more analytic checks passed for independent interleaved draws and 137 births over
 241 uneven intervals. Neither frame index nor storage slot participates in the key.
+
+`Resources::model_sequences` resolves candidate names against actual model ASEQ order.
+The full Duel ring compiles, including the banner's secondary sequence. Model placement
+binds to host hitboxes, bones or mesh samples. Missing input and an exact joint-space
+placement passed (`duel_ring_resolves absent_model_drops`).

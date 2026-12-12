@@ -851,6 +851,11 @@ pub enum Initializer {
         invert: [bool; 3],
         local_to: Option<CpIndex>,
     },
+    NamedSequence {
+        secondary: bool,
+        indices: Arc<[u32]>,
+        order: SequenceOrder,
+    },
     /// Inclusive sequence indices.
     RandomSequence {
         range: [u32; 2],
@@ -873,22 +878,8 @@ pub enum Initializer {
         cp: CpIndex,
         axis: u8,
     },
-    /// Places a particle on the model/hitboxes/bones bound to `cp` (`C_INIT_CreateOnModel`).
-    CreateOnModel {
-        cp: CpIndex,
-        scale: Vec3,
-        direction_bias: Vec3,
-        local: bool,
-        use_bones: bool,
-        desired_hitbox: i32,
-        shell_size: f32,
-    },
-    /// Binds a particle's hitbox/snapshot target on `cp` without moving its initial position.
-    SetHitboxToModel {
-        cp: CpIndex,
-        desired_hitbox: i32,
-        offset: Vec3,
-    },
+    /// Position or bind a particle using the actual geometry on the point.
+    OnModel(Box<ModelPlacement>),
     /// Binds a position and normal. Samples cycle in birth order, or are drawn at random, or
     /// counted from the last; `local` is the control point whose space the points are in.
     InitFromCpSnapshot {
@@ -953,8 +944,6 @@ impl Initializer {
             | Self::CreateWithinBox { cp, .. }
             | Self::CreateInEpitrochoid { cp, .. }
             | Self::InitSkinnedPositionFromCpSnapshot { cp, .. }
-            | Self::CreateOnModel { cp, .. }
-            | Self::SetHitboxToModel { cp, .. }
             | Self::NormalAlignToCp { cp, .. }
             | Self::NormalOffsetVec { cp, .. }
             | Self::Orient2dRelToCp { cp, .. }
@@ -972,6 +961,7 @@ impl Initializer {
                 .reads()
                 .union(count.reads())
                 .union(max_distance.reads()),
+            Self::OnModel(m) => m.reads(),
             Self::Sphere(s) => s.reads(),
             Self::RingWave {
                 cp,
@@ -1007,6 +997,7 @@ impl Initializer {
             | Self::SecondSequence(_)
             | Self::RandomColor { .. }
             | Self::Noise { .. }
+            | Self::NamedSequence { .. }
             | Self::RandomSequence { .. }
             | Self::SequenceLifeTime { .. }
             | Self::StatusEffect { .. } => CpMask::EMPTY,
@@ -1373,34 +1364,13 @@ impl Initializer {
                 };
                 particle.normal = normalize(dir);
             }
-            Self::CreateOnModel {
-                cp,
-                scale,
-                direction_bias,
-                local,
-                use_bones,
-                desired_hitbox,
-                shell_size,
-            } => {
-                init_create_on_model(
-                    particle,
-                    points,
-                    rng,
-                    cp,
-                    scale,
-                    direction_bias,
-                    local,
-                    use_bones,
-                    desired_hitbox,
-                    shell_size,
-                );
-            }
-            Self::SetHitboxToModel {
-                cp,
-                desired_hitbox,
-                offset,
-            } => {
-                init_set_hitbox(particle, points, rng, cp, desired_hitbox, offset);
+            Self::OnModel(ref placement) => {
+                if placement
+                    .apply(particle, points, rng, creation_time)
+                    .is_none()
+                {
+                    particle.missing_input = true;
+                }
             }
             Self::InitFromCpSnapshot {
                 cp,
@@ -1541,8 +1511,20 @@ impl Initializer {
                 }
             }
             Self::SecondSequence(range) => particle.second_sequence = rng.sequence(range),
+            Self::NamedSequence {
+                ref indices,
+                order,
+                secondary,
+            } => {
+                let choice = order.pick([0, indices.len() as u32 - 1], particle.id, seed, rng);
+                if secondary {
+                    particle.second_sequence = indices[choice as usize];
+                } else {
+                    particle.sequence = indices[choice as usize];
+                }
+            }
             Self::RandomSequence { range, order } => {
-                particle.sequence = order.pick(range, particle.id, rng);
+                particle.sequence = order.pick(range, particle.id, seed, rng);
             }
             Self::SequenceLifeTime { ref durations } => {
                 if let Some(&duration) = durations.get(particle.sequence as usize) {
@@ -1784,119 +1766,109 @@ fn bind_snapshot(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn init_create_on_model(
-    particle: &mut Particle,
-    points: &ControlPoints,
-    rng: &mut SplitMix64,
-    cp: CpIndex,
-    scale: Vec3,
-    direction_bias: Vec3,
-    local: bool,
-    use_bones: bool,
-    desired_hitbox: i32,
-    shell_size: f32,
-) {
-    let bias = if local {
-        points[cp].transform_direction(direction_bias)
-    } else {
-        direction_bias
-    };
-    if use_bones
-        && let Some(bones) = points.bone_transforms(cp)
-        && !bones.is_empty()
-    {
-        let idx = if desired_hitbox >= 0 {
-            (desired_hitbox as usize) % bones.len()
-        } else {
-            (rng.unit() * bones.len() as f32).min((bones.len() - 1) as f32) as usize
-        } as u16;
-        if let Some((pos, norm, _)) = points.sample_bone(cp, idx, Vec3::ZERO, Vec3::Z) {
-            particle.pos = pos + bias;
-            particle.normal = norm;
-            particle.bone_cp = Some(cp);
-            particle.bone_index = Some(idx);
-            if let Some((_, local_p, local_n)) =
-                points.bind_to_nearest_bone(cp, particle.pos, particle.normal)
-            {
-                particle.bone_local_pos = local_p;
-                particle.bone_local_normal = local_n;
-            }
-            return;
-        }
-    }
-    if !use_bones
-        && let Some(snapshot) = &points[cp].snapshot
-        && !snapshot.points().is_empty()
-    {
-        let count = snapshot.points().len();
-        let idx = if desired_hitbox >= 0 {
-            (desired_hitbox as usize) % count
-        } else {
-            (rng.unit() * count as f32).min((count - 1) as f32) as usize
-        };
-        if let Some((mut pos, norm)) = points.sample(cp, idx, Skin::Weighted) {
-            if let Some(center) = points.snapshot_center(cp) {
-                let mut rel = (pos - center) * scale;
-                if shell_size > 0.0 && shell_size < 1.0 {
-                    let radial = 1.0 - rng.unit() * shell_size;
-                    rel *= radial;
-                }
-                pos = center + rel;
-            }
-            pos += bias;
-            particle.pos = pos;
-            particle.normal = norm;
-            particle.snapshot_index = Some(idx);
-            particle.snapshot_cp = Some(cp);
-            particle.normal_offset = 0.0;
-            if let Some((bone_idx, local_p, local_n)) = points.bind_to_nearest_bone(cp, pos, norm) {
-                particle.bone_cp = Some(cp);
-                particle.bone_index = Some(bone_idx);
-                particle.bone_local_pos = local_p;
-                particle.bone_local_normal = local_n;
-            }
-            return;
-        }
-    }
-    particle.missing_input = true;
+#[derive(serde::Serialize, Clone, Debug)]
+pub enum ModelSurface {
+    Mesh,
+    Bones,
+    Hitboxes(Arc<str>),
 }
 
-fn init_set_hitbox(
-    particle: &mut Particle,
-    points: &ControlPoints,
-    rng: &mut SplitMix64,
-    cp: CpIndex,
-    desired_hitbox: i32,
-    offset: Vec3,
-) {
-    if let Some(snapshot) = &points[cp].snapshot
-        && !snapshot.points().is_empty()
-    {
-        let count = snapshot.points().len();
-        let idx = if desired_hitbox >= 0 {
-            (desired_hitbox as usize) % count
-        } else {
-            (rng.unit() * count as f32).min((count - 1) as f32) as usize
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ModelPlacement {
+    pub cp: CpIndex,
+    pub surface: ModelSurface,
+    pub selection: ScalarInput,
+    pub scale: VectorInput,
+    pub bias: VectorInput,
+    pub local: Option<CpIndex>,
+    pub shell: ScalarInput,
+    pub place: bool,
+}
+
+impl ModelPlacement {
+    fn reads(&self) -> CpMask {
+        let base = CpMask::of(self.cp)
+            .union(self.selection.reads())
+            .union(self.scale.reads())
+            .union(self.bias.reads())
+            .union(self.shell.reads());
+        self.local.map_or(base, |cp| base.with(cp))
+    }
+
+    fn apply(
+        &self,
+        particle: &mut Particle,
+        points: &ControlPoints,
+        rng: &mut SplitMix64,
+        time: f32,
+    ) -> Option<()> {
+        let cp = self.cp;
+        let at = birth_context(points, particle, time);
+        let scale = self.scale.eval(&at, rng);
+        let bias = self.bias.eval(&at, rng);
+        let bias = self
+            .local
+            .map_or(bias, |frame| points[frame].transform_direction(bias));
+        let shell = self.shell.eval(&at, rng).clamp(0., 1.);
+        let desired = self.selection.eval(&at, rng) as i32;
+        let mut pick = |len: usize| -> Option<usize> {
+            let n = u32::try_from(len).ok()?.checked_sub(1)?;
+            if desired < 0 {
+                Some(rng.sequence([0, n]) as usize)
+            } else {
+                (desired as u32 <= n).then_some(desired as usize)
+            }
         };
-        particle.snapshot_index = Some(idx);
-        particle.snapshot_cp = Some(cp);
-        particle.bone_cp = Some(cp);
-        particle.bone_local_pos = offset;
-    } else if let Some(bones) = points.bone_transforms(cp)
-        && !bones.is_empty()
-    {
-        let idx = if desired_hitbox >= 0 {
-            (desired_hitbox as usize) % bones.len()
-        } else {
-            (rng.unit() * bones.len() as f32).min((bones.len() - 1) as f32) as usize
-        } as u16;
-        particle.bone_cp = Some(cp);
-        particle.bone_index = Some(idx);
-        particle.bone_local_pos = offset;
-        particle.bone_local_normal = Vec3::Z;
-    } else {
-        particle.missing_input = true;
+        let surface = &points[cp];
+        let (position, normal) = match &self.surface {
+            ModelSurface::Mesh => {
+                let index = pick(surface.snapshot.as_ref()?.points().len())?;
+                let (mut p, n) = points.sample(cp, index, Skin::Weighted)?;
+                if scale != Vec3::ONE {
+                    let center = points.snapshot_center(cp)?;
+                    p = center + (p - center) * scale;
+                }
+                particle.snapshot_index = Some(index);
+                particle.snapshot_cp = Some(cp);
+                (p + bias, n)
+            }
+            mode => {
+                let (bone, local) = match mode {
+                    ModelSurface::Bones => (
+                        u16::try_from(pick(points.bone_transforms(cp)?.len())?).ok()?,
+                        Vec3::ZERO,
+                    ),
+                    ModelSurface::Hitboxes(name) => {
+                        let set = surface.hitboxes.as_ref().filter(|s| s.name == *name)?;
+                        let bounds = set.boxes[pick(set.boxes.len())?];
+                        let mut unit = sample_box(rng, -Vec3::ONE, Vec3::ONE);
+                        if shell > 0. && shell < 1. {
+                            let span = unit.abs().max_element();
+                            if span > 0. {
+                                unit *= (1. - rng.unit() * shell) / span;
+                            }
+                        }
+                        (
+                            bounds.bone,
+                            (bounds.min + bounds.max + (bounds.max - bounds.min) * unit * scale)
+                                * 0.5,
+                        )
+                    }
+                    ModelSurface::Mesh => unreachable!(),
+                };
+                let (p, n, turn) = points.sample_bone(cp, bone, local, Vec3::Z)?;
+                particle.bone_index = Some(bone);
+                particle.bone_cp = Some(cp);
+                particle.bone_local_pos = local + rotate(turn.conjugate(), bias);
+                particle.bone_local_normal = Vec3::Z;
+                (p + bias, n)
+            }
+        };
+        if self.place {
+            particle.pos = position;
+            particle.normal = normal;
+        }
+        Some(())
     }
 }
 
@@ -1914,7 +1886,7 @@ pub enum SequenceOrder {
 impl SequenceOrder {
     pub const SHUFFLED_LIMIT: u32 = 64;
 
-    fn pick(self, [low, high]: [u32; 2], number: u64, rng: &mut SplitMix64) -> u32 {
+    fn pick(self, [low, high]: [u32; 2], number: u64, seed: u64, rng: &mut SplitMix64) -> u32 {
         let count = u64::from(high - low) + 1;
         match self {
             Self::Random => rng.sequence([low, high]),
@@ -1922,7 +1894,7 @@ impl SequenceOrder {
             Self::Shuffled => {
                 // The same shuffle for every particle of a round, each round a new one.
                 let round = number / count;
-                let mut shuffle = SplitMix64::new(round ^ (count << 32));
+                let mut shuffle = particle_random(seed ^ (count << 32), round, 0);
                 let mut order: [u8; Self::SHUFFLED_LIMIT as usize] =
                     std::array::from_fn(|i| i as u8);
                 let order = &mut order[..count as usize];

@@ -585,3 +585,27 @@ fn supernova_egg_preserves_all_stages_and_inherited_orientation() {
     );
     assert_eq!(inherited.control_points()[target].forward, Vec3::X);
 }
+
+#[test]
+fn duel_ring_resolves_model_sequences_from_the_authored_model() {
+    use gemdota2_particles::Initializer;
+    fn named(def: &bridge::SystemDefinition) -> Option<&[u32]> {
+        def.initializers
+            .iter()
+            .find_map(|s| match &s.function {
+                Initializer::NamedSequence {
+                    indices,
+                    secondary: true,
+                    ..
+                } => Some(indices.as_ref()),
+                _ => None,
+            })
+            .or_else(|| def.children.iter().find_map(|c| named(&c.definition)))
+    }
+    let archive = install();
+    let tree = bridge::compile(&archive.hero("legion_duel_ring"), archive).unwrap();
+    assert!(tree.coverage.program_complete(), "{:?}", tree.coverage);
+    let sequences = named(&tree.definition).unwrap();
+    assert_eq!(sequences.len(), 2);
+    assert_ne!(sequences[0], sequences[1]);
+}

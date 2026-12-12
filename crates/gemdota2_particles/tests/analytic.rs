@@ -237,3 +237,68 @@ fn integer_rate_keeps_exact_crossings_after_many_unequal_intervals() {
         assert_eq!(sim.root().counts().emitted, (137 * us / 1_000_000) as u64);
     }
 }
+
+#[test]
+fn absent_model_drops_birth_and_a_bound_hitbox_uses_its_bone_pose() {
+    use gemdota2_particles::{BonePose, ControlPoint, Hitbox, Hitboxes};
+    use source::{OnModel, VectorInput};
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    let model = source::ControlPoint::new(1).unwrap();
+    let cp = CpIndex::new(1).unwrap();
+    f.0.initializers
+        .push(stage(source::Initializer::CreateOnModel(Box::new(
+            OnModel {
+                model,
+                transform: source::Transform::Identity,
+                force_in_model: 0,
+                desired_hitbox: Literal(0.),
+                hitbox_from_control_point: None,
+                scale: VectorInput::Literal([1.; 3]),
+                bone_velocity: 0.,
+                max_bone_velocity: 0.,
+                direction_bias: VectorInput::Literal([0.; 3]),
+                set: "exact".into(),
+                local: false,
+                use_bones: false,
+                shell_size: Literal(1.),
+                use_mesh: false,
+            },
+        ))));
+    let mut points = ControlPoints::default();
+    points.set_transform(cp, Vec3::ONE, Quat::IDENTITY);
+    let missing = f.start(&points);
+    assert_eq!(missing.metrics().live, 0);
+    assert_eq!(missing.metrics().counts.skipped, 1);
+    let bounds = Hitboxes::new(
+        "exact",
+        vec![Hitbox {
+            bone: 0,
+            min: Vec3::X,
+            max: Vec3::X,
+        }],
+    )
+    .unwrap();
+    points.set(
+        cp,
+        ControlPoint {
+            pos: Vec3::ONE,
+            hitboxes: Some(bounds),
+            ..ControlPoint::default()
+        },
+    );
+    // A model key without its pose still must not substitute a body.
+    assert_eq!(f.start(&points).metrics().live, 0);
+    points.set_bone_transforms(
+        cp,
+        vec![BonePose {
+            translation: Vec3::Y * 3.,
+            orientation: Quat::IDENTITY,
+        }]
+        .into(),
+    );
+    assert_eq!(
+        f.start(&points).root().particles().pos(),
+        &[Vec3::new(2., 4., 1.)]
+    );
+}
