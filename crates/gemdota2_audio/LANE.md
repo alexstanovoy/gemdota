@@ -78,3 +78,6 @@ Standalone during lane work. Integrator removes the local workspace table and sw
 - Load `Phonemes::read` from the heroes' phoneme table. `Face::sample` emits
   fixed-point expression, viseme and normalized morph contributions for the
   model's flex pass. Tests use all 31 keys and 48 rows and a 44.1 kHz line.
+- `decode_failed` releases unresolved requests. Playback rejects stale epochs or
+  sequence reversal and zeroes the entire failed pull. Stop commands keep capacity
+  for all 64 voices under normal command pressure. Both recovery checks passed.

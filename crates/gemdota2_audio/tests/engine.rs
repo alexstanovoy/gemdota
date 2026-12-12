@@ -606,3 +606,40 @@ fn pause_selects_the_authored_mix_and_restores_the_previous_bus_configuration() 
         ]
     );
 }
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn failed_decode_and_command_pressure_preserve_stop_capacity_and_account_for_the_gap() {
+    let (bank, media) = stock();
+    let mut e = engine(&bank);
+    let hook = bank.event(ROOTS[1]).unwrap();
+    e.submit(cue(hook, 1, 0, Source::Listener)).unwrap();
+    e.advance(Sample(1), &Media::new(0)).unwrap();
+    let clip = bank.files(hook).next().unwrap();
+    e.decode_failed(Epoch::default(), clip).unwrap();
+    assert_eq!(e.pending_count(), 0);
+    assert_eq!(
+        e.receipts().last().unwrap().decision,
+        Decision::DecodeFailed(clip)
+    );
+    let cast = cue(bank.event(ROOTS[2]).unwrap(), 2, 1, Source::Listener);
+    e.submit(cast).unwrap();
+    e.advance(Sample(2), &media).unwrap();
+    let mut full = false;
+    for n in 0..4096 {
+        if e.set_rate(Rate::from_millionths(1_000_000 + n)) == Err(Error::CommandOverflow) {
+            full = true;
+            break;
+        }
+    }
+    assert!(full);
+    e.cancel(cast.request.key, End::Cancelled).unwrap();
+    assert!(matches!(
+        e.commands().last().unwrap().action,
+        Action::Stop {
+            reason: End::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(e.voice_count(), 0);
+}

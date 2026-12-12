@@ -39,6 +39,12 @@ pub enum Error {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Decision {
     Waiting(ClipId),
+    DecodeFailed(ClipId),
+    Ended {
+        id: VoiceId,
+        reason: End,
+        first_silent: Sample,
+    },
     Expired,
     Silent,
     Unsupported(Text),
@@ -46,7 +52,10 @@ pub enum Decision {
     Repeat,
     Stolen,
     Refused,
-    Start { id: VoiceId, skipped: u64 },
+    Start {
+        id: VoiceId,
+        skipped: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,6 +75,7 @@ pub struct Counts {
     pub late: u64,
     pub waiting: u64,
     pub expired: u64,
+    pub decode_failures: u64,
     pub refused: u64,
     pub unsupported: u64,
     pub lost_receipts: u64,
@@ -220,7 +230,13 @@ impl AudioEngine {
     }
 
     fn emit(&mut self, key: Key, logical: Time, action: Action) -> Result<(), Error> {
-        if self.commands.len() >= MAX_COMMANDS {
+        // An overloaded producer can still revoke every active permission.
+        let reserved = if matches!(action, Action::Stop { .. } | Action::Reset(_)) {
+            0
+        } else {
+            MAX_VOICES
+        };
+        if self.commands.len() >= MAX_COMMANDS - reserved {
             return Err(Error::CommandOverflow);
         }
         let header = Header {
@@ -237,6 +253,7 @@ impl AudioEngine {
     fn report(&mut self, job: &Job, decision: Decision) {
         match decision {
             Decision::Waiting(_) => self.counts.waiting += 1,
+            Decision::DecodeFailed(_) => self.counts.decode_failures += 1,
             Decision::Expired => self.counts.expired += 1,
             Decision::Unsupported(_) => self.counts.unsupported += 1,
             Decision::Stolen => self.counts.stolen += 1,
@@ -260,6 +277,24 @@ impl AudioEngine {
             key: job.request.key,
             decision,
         });
+    }
+
+    /// Complete a failed worker request without stalling its speaker or evicting
+    /// an unrelated active voice. A later occurrence may request the clip again.
+    pub fn decode_failed(&mut self, epoch: Epoch, clip: ClipId) -> Result<(), Error> {
+        if epoch != self.epoch {
+            return Err(Error::StaleEpoch);
+        }
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].waiting == Some(clip) {
+                let pending = self.pending.remove(i);
+                self.report(&pending.job, Decision::DecodeFailed(clip));
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Drop all state from the previous perspective. Discard the host's queued PCM too.
@@ -471,7 +506,17 @@ impl AudioEngine {
         let (id, request) = (live.id, live.job.request);
         if live.playing.is_some() {
             let logical = self.logical(request.at);
+            let job = self.active[i].job.clone();
             self.emit(request.key, logical, Action::Stop { id, reason, fade })?;
+            let first_silent = Sample(self.now.0.saturating_add(u64::from(fade)));
+            self.report(
+                &job,
+                Decision::Ended {
+                    id,
+                    reason,
+                    first_silent,
+                },
+            );
             if fade != 0 {
                 let p = self.active[i].playing.as_mut().expect("playing voice");
                 p.fading = Some(Sample(self.now.0.saturating_add(u64::from(fade))));

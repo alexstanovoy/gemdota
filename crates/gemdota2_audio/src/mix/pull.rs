@@ -28,6 +28,7 @@ pub struct Meters {
 pub struct Mixer {
     epoch: Epoch,
     next: Sample,
+    last_sequence: Option<u64>,
     rate: Rate,
     mix: MixId,
     levels: Levels,
@@ -41,6 +42,7 @@ impl Mixer {
         Self {
             epoch,
             next,
+            last_sequence: None,
             rate: Rate::NORMAL,
             mix: MixId::default(),
             levels: Levels::new(&routing),
@@ -64,7 +66,23 @@ impl Mixer {
 
     /// Pull [next, next + output.len()). Consume exactly the returned command prefix.
     /// The host discards queued PCM and installs a fresh mixer on epoch change.
+    /// On a broken stream the entire pull is silent. Restore a paired checkpoint
+    /// or install a new epoch before supplying another batch.
     pub fn pull(
+        &mut self,
+        media: &Media,
+        commands: &[Command],
+        output: &mut [[f32; 2]],
+    ) -> Result<usize, PullError> {
+        let result = self.try_pull(media, commands, output);
+        if result.is_err() {
+            output.fill([0.; 2]);
+            self.active.clear();
+            self.levels.reset();
+        }
+        result
+    }
+    fn try_pull(
         &mut self,
         media: &Media,
         commands: &[Command],
@@ -85,7 +103,11 @@ impl Mixer {
             if at >= end {
                 break;
             }
-            if at < self.next.0 {
+            if at < self.next.0
+                || self
+                    .last_sequence
+                    .is_some_and(|prior| cmd.header.sequence <= prior)
+            {
                 return Err(PullError::LateOrUnordered);
             }
             let until = offset + (at - self.next.0) as usize;
@@ -93,6 +115,7 @@ impl Mixer {
             self.next = Sample(at);
             offset = until;
             self.apply(media, cmd)?;
+            self.last_sequence = Some(cmd.header.sequence);
             count += 1;
         }
         self.render(&mut output[offset..]);
