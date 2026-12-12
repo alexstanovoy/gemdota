@@ -52,13 +52,13 @@ explicit silence, missing and ambiguous event references.
 | Hero | 127 / 127 |
 | Unit | 292 / 323 |
 | Neutral | 61 / 61 |
-| Ability | 631 / 926 |
-| Item | 123 / 365 |
+| Ability | 642 / 926 |
+| Item | 124 / 365 |
 | Effect | 27 / 1,076 |
 
 These counts include non-cast roles. Among definitions with point, unit,
-no-target, toggle or vector behavior and without PASSIVE, 105 ability IDs
-and 20 items lack a direct binding. An absent binding does not imply silence.
+no-target, toggle or vector behavior and without PASSIVE, 94 ability IDs
+and 19 items lack a direct binding. An absent binding does not imply silence.
 Among heroes, table programs resolve 125 attacks, 98 pre-attacks, 65 projectile
 impacts and 42 deaths before selected animation markers. Empty attack markers
 still require the appropriate disclosed attack variant.
@@ -188,6 +188,11 @@ reverb, Steam Audio HRTF, pitch shifting and procedural VSND graphs remain gaps.
 ranks previously unbound inputs by occurrences. Candidate counts are
 coincidences, never runtime predicates. `data/edges_6997.tsv` contains reviewed
 rows. A role with different observed emitters requires the supplied location.
+The six batches added 136 roles for 101 keys, covering 82 more ability IDs
+and 20 more item IDs. Essence Distiller occurs in both spaces. All 129 distinct
+events resolve as installed programs. Seven focused install tests passed,
+plus strict Clippy on the changed test and coverage example. Reproduce with
+`cargo test --release --features deterministic-render --test high_use -- --ignored --test-threads=1`.
 
 1. Placement, stance and high-use activations. Ward Dispenser had 1,562 uses
    but only 351 observer and 589 sentry starts with matching casters. Bind
@@ -199,10 +204,9 @@ rows. A role with different observed emitters requires the supplied location.
    caster and 37 world starts. Supply each actual origin. Both placement and high-use install checks passed.
 
 Additional gaps require the deployed subtype, the stance entered by a switch,
-the causal action
-and inflictor of a tree change with authorized cut/plant position, and the
-actual recipient/point of a mixed unit or ground cast. Ward mode switches
-and transfers must not start a placement sound. The 5,242 Power Treads uses,
+the causal action and inflictor of a tree change with authorized cut/plant
+position, and the actual recipient/point of a mixed unit or ground cast.
+Ward mode switches and transfers must not start a placement sound. The 5,242 Power Treads uses,
 4,798 courier transfer orders, 4,683 Invoker orb casts, 3,412 Morphling
 attribute changes and 1,838 Madstone uses show no unambiguous server sound
 in this audit. Verify local UI/audio with controlled captures before binding.
@@ -252,3 +256,31 @@ attack class at impact. Use `AbilityProc` for the credited strike and `Healed`
 for each attributed heal. Supply the actual horn team and world location,
 and distinct roll-up and release action keys. Deduplicate any parallel
 modifier notification of the same occurrence.
+
+5. Installed loops added 2 ability IDs and 1 item ID. The traces show the
+   gameplay lifetimes only. `Evidence::Installed` and the `fact:` prefix
+   distinguish these from observed sound starts. Stock decode and strict
+   Clippy passed. Duplicate submissions produced one start at sample 0 and
+   losing disclosure produced an immediate stop at sample 200 for each.
+   The ranker now reads the actual positive `e_channel` record and counts a
+   candidate role at most once per fact. A Lion trace excerpt checked both.
+
+Additional gaps require `EffectStart` for Rot on the caster only, and for each
+Radiance debuff on its target. Supply a distinct lifetime key per instance,
+source inflictor and active/suspended state. The 14,401 Rot and 8,791 Radiance
+damage records never restart the loops. Mana Drain needs one `ChannelStart`
+with the authorized emitter. Cancel each key on actual end or loss of grant.
+The precise client emitter and audience still need a controlled capture.
+
+6. Four neutral abilities and five manual release or toggle IDs. Dark Troll
+   ensnare was cast at tick 27278 and applied at 27282 in 9107079036. Raise
+   Dead had three caster starts at tick 11732 in 9105888027. Use one key per
+   actual summon. Supply Harpy’s first target and Thunderhide’s slam pulse.
+
+Additional gaps require the successful summon list, actual net application
+time, first chain contact, slam emitter, resolved Largo toggle direction
+and committed release or stop with parent action ID, caster and permitted
+projectile point. Onslaught, Sharpshooter, Dive, Sun Ray and Largo already
+have equivalent modifier routes. Share one key and deadline when both facts
+describe the same occurrence. The focused test checks exact layer count and
+origins. Never infer a release from a missing modifier or a phase end.

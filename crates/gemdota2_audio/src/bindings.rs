@@ -14,6 +14,9 @@ pub enum Trigger {
     TreePlanted,
     Spawned,
     ZoneStart,
+    /// One active effect instance, keyed by its inflictor. Cancel the same
+    /// occurrence at removal, suspension or disclosure loss.
+    EffectStart,
     Detonated,
     AbilityCast,
     AbilityKill,
@@ -93,6 +96,8 @@ impl Trigger {
 pub enum Evidence {
     Script,
     SoundSet,
+    /// Installed sound and witnessed gameplay edge, no replay sound packet.
+    Installed,
     Marker,
     Observed,
     Replay,
@@ -472,7 +477,7 @@ impl Bindings {
             .lines()
             .filter(|s| !s.starts_with('#'))
         {
-            let [edge, key, event, source, _]: [&str; 5] = row
+            let [edge, key, event, source, witness]: [&str; 5] = row
                 .split('\t')
                 .collect::<Vec<_>>()
                 .try_into()
@@ -489,6 +494,7 @@ impl Bindings {
                 "return" => Trigger::Return,
                 "release" => Trigger::Release,
                 "zone" => Trigger::ZoneStart,
+                "effect" => Trigger::EffectStart,
                 "detonate" => Trigger::Detonated,
                 "ally" => Trigger::ItemAlly,
                 "enemy" => Trigger::ItemEnemy,
@@ -518,8 +524,13 @@ impl Bindings {
                 "supplied" => Origin::Supplied,
                 _ => return Err(format!("invalid edge source {source}")),
             };
-            self.add(trigger, key, event, Evidence::Observed);
-            self.source(trigger, key, event, origin, Evidence::Observed);
+            let evidence = if witness.starts_with("fact:") {
+                Evidence::Installed
+            } else {
+                Evidence::Observed
+            };
+            self.add(trigger, key, event, evidence);
+            self.source(trigger, key, event, origin, evidence);
         }
         Ok(())
     }

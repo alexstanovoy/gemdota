@@ -21,7 +21,8 @@ def leads(live, dumps):
     def close_tick():
         for kind,key,caster,target in facts:
             totals[kind,key]+=1
-            for event,emitter in set(starts):
+            seen = set()
+            for event,emitter in starts:
                 if emitter==b"world":
                     role=b"world"
                 elif emitter and emitter==caster:
@@ -31,6 +32,9 @@ def leads(live, dumps):
                 else:
                     role=b"unmatched"
                 pair=kind,key,event,role
+                if pair in seen:
+                    continue
+                seen.add(pair)
                 counts[pair]+=1
                 games[pair].add(match)
                 witnesses.setdefault(pair,match.encode()+b":"+tick)
@@ -61,7 +65,8 @@ def leads(live, dumps):
                     key=fields[3].removeprefix(b"infl=")
                     if key in keys:
                         facts.append((fields[0].lower(),key,actor(fields[1][4:]),actor(fields[2][4:])))
-                elif b"phase=true" in data or tag==b"e_channel" and b"channel=true" in data:
+                # The decoder emits e_channel only for a positive channel edge.
+                elif b"phase=true" in data or tag==b"e_channel":
                     stem=data.split(b"\t",1)[0].partition(b"CDOTA_Ability_")[2].lower()
                     key=phases.get(stem.replace(b"_",b""))
                     if key:
