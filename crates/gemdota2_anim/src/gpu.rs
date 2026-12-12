@@ -261,3 +261,23 @@ impl<'a> Batch<'a> {
         Ok([at.0 as u32, (at.0 >> 32) as u32, self.count, VERSION])
     }
 }
+
+/// One workgroup per actor. Uses only WebGPU core integer operations.
+/// The test configuration normalizes rotations by exact integer square root.
+macro_rules! shader {
+    ($exact:literal) => {
+        concat!(
+            "const EXACT:bool=",
+            $exact,
+            ";\n",
+            include_str!("gpu/wide.wgsl"),
+            include_str!("gpu/timing.wgsl"),
+            include_str!("gpu/pose.wgsl"),
+            include_str!("gpu/palette.wgsl")
+        )
+    };
+}
+#[cfg(feature = "deterministic-render")]
+pub const SHADER: &str = shader!("true");
+#[cfg(not(feature = "deterministic-render"))]
+pub const SHADER: &str = shader!("false");

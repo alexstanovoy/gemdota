@@ -54,3 +54,5 @@ Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim
 ## GPU work in progress
 
 `gpu::Batch` packs immutable rig and clip words, event-rate segment instructions and per-instance palette offsets. `gpu::Palette` produces the renderer's three signed Q16.16 rows per bone from the analytic pose. Two packing tests passed. Compute execution and timing follow. Face sampling is moving to the audio lane's stream.
+
+The deterministic-render Vulkan readback test now passes on the RTX 5090 for all 158 bones across ten times, including rate 4/3, long reveal, turn grid, masked gesture, crossfade and suspension. The shader uses four bindings (uniform, immutable words, actor words, writable bone rows) with one 64-thread workgroup per actor. Native dev-only dependencies are wgpu 30 Vulkan/WGSL, bytemuck and pollster.
