@@ -6,6 +6,7 @@ use gemdota2_ui::{ActionId, Error, hud};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     Select(EntityId),
+    Buyback(crate::input::BuybackQuote),
     Courier(EntityId, u32, CourierCommand, AbilitySlot, AbilityId),
 }
 
@@ -17,7 +18,7 @@ struct Control {
 
 #[derive(Default)]
 pub(super) struct Controls {
-    controls: [Control; 4],
+    controls: [Control; 5],
 }
 
 impl Controls {
@@ -39,6 +40,7 @@ impl Controls {
             return None;
         }
         Some(match entry.command? {
+            Command::Buyback(_) => Input::Play(stamp, crate::api::Action::Buyback),
             Command::Select(unit) => Input::Select(stamp, unit),
             Command::Courier(_, _, command, ..) => Input::Courier(stamp, command),
         })
@@ -81,6 +83,49 @@ impl Controls {
         }))
     }
 
+    pub fn death(
+        &mut self,
+        frame: &WorldFrame<'_>,
+        player: &PlayerView,
+    ) -> Result<Option<hud::Death>, Error> {
+        if player.respawn_left == 0 {
+            self.controls[4].command = None;
+            return Ok(None);
+        }
+        let tick = frame.header().tick;
+        let seconds = |ticks: u32| {
+            ticks
+                .div_ceil(u32::from(frame.rate().hz()))
+                .try_into()
+                .map_err(|_| Error::Limit("death timer"))
+        };
+        let mut buyback = None;
+        if let Some(quote) = crate::input::BuybackQuote::read(player) {
+            let affordable = player.gold.is_some_and(|gold| {
+                bota_core::buyback_refusal(true, gold, quote.cost, tick, quote.ready_at, false)
+                    .is_ok()
+            });
+            let action = affordable
+                .then(|| self.bind(4, Command::Buyback(quote)))
+                .transpose()?;
+            buyback = Some(hud::Buyback {
+                cost: quote
+                    .cost
+                    .try_into()
+                    .map_err(|_| Error::InvalidBinding("negative buyback cost"))?,
+                cooldown_seconds: seconds(quote.ready_at.saturating_sub(tick))?,
+                action,
+            });
+        }
+        if buyback.is_none_or(|b| b.action.is_none()) {
+            self.controls[4].command = None;
+        }
+        Ok(Some(hud::Death {
+            respawn_seconds: seconds(player.respawn_left)?,
+            buyback,
+        }))
+    }
+
     pub fn courier(
         &mut self,
         frame: &WorldFrame<'_>,
@@ -88,7 +133,9 @@ impl Controls {
     ) -> Result<Option<hud::Courier>, Error> {
         let hz = u32::from(frame.rate().hz());
         let Some(body) = frame.courier(player.slot) else {
-            self.clear();
+            for slot in &mut self.controls[..4] {
+                slot.command = None;
+            }
             let Some(left) = player.courier_respawn_left else {
                 return Ok(None);
             };

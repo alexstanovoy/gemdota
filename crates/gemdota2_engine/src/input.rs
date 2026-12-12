@@ -50,6 +50,9 @@ pub enum Action {
     Move(Vec2),
     Follow(EntityId),
     Stop,
+    Buyback,
+    #[cfg(feature = "snapshot")]
+    Setup(bota_proto::Cheat),
     Hold,
     ToggleAuto(AbilitySlot),
     Attack(Target),
@@ -60,6 +63,9 @@ pub enum Action {
 impl Action {
     pub fn order(self) -> Order {
         match self {
+            Self::Buyback => Order::Buyback,
+            #[cfg(feature = "snapshot")]
+            Self::Setup(cheat) => Order::Cheat { cheat },
             Self::Move(pos) => Order::Move {
                 target: Target::Pos(pos),
             },
@@ -126,5 +132,30 @@ impl RoutedOrder {
     }
     pub fn order(&self) -> Order {
         self.order
+    }
+}
+
+/// Spending is scoped to this fall and the price the player actually saw.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BuybackQuote {
+    hero: EntityId,
+    fell_at: u32,
+    pub cost: i32,
+    pub ready_at: u32,
+}
+
+impl BuybackQuote {
+    pub fn read(player: &bota_proto::PlayerView) -> Option<Self> {
+        let kit = player.kit.as_ref()?;
+        let terms = player.buyback?;
+        if player.respawn_left == 0 || kit.reincarnating {
+            return None;
+        }
+        Some(Self {
+            hero: player.unit?,
+            fell_at: kit.recap.as_ref()?.fell_at,
+            cost: terms.cost,
+            ready_at: terms.ready_at,
+        })
     }
 }

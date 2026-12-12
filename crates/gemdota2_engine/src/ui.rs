@@ -180,11 +180,14 @@ impl MatchHud {
                 .cloned(),
         );
         self.messages.reverse();
-        let courier = if app.phase() == Phase::Playing {
-            self.controls.courier(frame, player)?
+        let (courier, death) = if app.phase() == Phase::Playing {
+            (
+                self.controls.courier(frame, player)?,
+                self.controls.death(frame, player)?,
+            )
         } else {
             self.controls.clear();
-            None
+            (None, None)
         };
         let facts = hud::HudFacts {
             chat: hud::ChatView {
@@ -194,6 +197,7 @@ impl MatchHud {
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
                 courier,
+                death,
                 end: winner.map(|winner| hud::GameEnd {
                     winner,
                     continue_action: None,

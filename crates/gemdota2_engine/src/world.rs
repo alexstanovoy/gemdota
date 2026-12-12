@@ -470,6 +470,20 @@ impl World {
     ) -> Result<RoutedOrder, InputError> {
         let index = self.displayed(stamp)?;
         let observed = &self.records[index].view;
+        let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
+        if action == Action::Buyback {
+            let quote = |view: &WorldView| crate::input::BuybackQuote::read(view.player(slot)?);
+            let shown = quote(observed).ok_or(InputError::ChangedBinding)?;
+            if quote(latest) != Some(shown) {
+                return Err(InputError::ChangedBinding);
+            }
+            return Ok(RoutedOrder {
+                unit: None,
+                seen: stamp.tick,
+                queued: false,
+                order: action.order(),
+            });
+        }
         let hero = observed
             .player(slot)
             .and_then(|p| p.unit)
@@ -483,7 +497,6 @@ impl World {
             Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(s),
             _ => None,
         };
-        let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
         if latest.player(slot).and_then(|p| p.unit) != Some(hero) {
             return Err(InputError::ChangedBinding);
         }

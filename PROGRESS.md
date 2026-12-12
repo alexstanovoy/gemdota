@@ -26,6 +26,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Stock delivery button plus F2 and F3 passed on the live map. The HUD binds courier item count, respawn, delivery, burst and shield from the delayed cut. Stale bindings revoke on slot, role, owner or layout changes.
 
+- The stock death panel now sends a body-free buyback and revokes it after return. The real demo test verified the four-second label, displayed cost, same hero after buyback, ledger tick 6 and event tick 7. An empty group panel had intercepted the click. Changed prices and different falls reject old commands. Test setup damage and gold use the verification-only feature.
+
 ## Earlier verification
 
 | Scope | Result |

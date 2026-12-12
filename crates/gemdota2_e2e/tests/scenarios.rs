@@ -4,6 +4,7 @@ mod scenarios {
     mod appearance;
     mod assets;
     mod audio;
+    mod buyback;
     mod clock;
     mod courier;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

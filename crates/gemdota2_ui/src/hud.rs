@@ -143,6 +143,9 @@ impl Hud {
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
+        // This binding presents a single inspected unit. The native group
+        // surface has no selected rows and must not intercept commands.
+        ui.pointer_active(ui.named("multiunit")?, false)?;
         let tooltips = tooltip::Tooltips::new(&mut ui)?;
         let chat = chat::Chat::new(&mut ui, chat_capacity)?;
         let buttons = controls::Controls::new(&ui)?;
