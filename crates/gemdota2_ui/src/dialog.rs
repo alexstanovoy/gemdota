@@ -1,0 +1,332 @@
+//! Layout-owned text patterns. Slot values are inserted once and are never
+//! parsed as markup or as additional placeholders.
+use std::{collections::BTreeMap, fmt::Write, marker::PhantomData, sync::Arc};
+
+use heatel::keyvalues::{decode_text, ordered_localization_table};
+
+use crate::{Case, Error, PanelId, Ui, Work};
+
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+#[derive(Default)]
+pub struct Locale {
+    language: String,
+    entries: BTreeMap<String, String>,
+}
+
+impl Locale {
+    /// BCP 47 language for shaping. Load fallback tables first.
+    pub fn new(language: &str) -> Self {
+        Self {
+            language: language.to_owned(),
+            entries: BTreeMap::new(),
+        }
+    }
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+    pub fn extend(&mut self, table: &[u8]) -> Result<(), Error> {
+        self.entries
+            .extend(ordered_localization_table(&decode_text(table)?));
+        Ok(())
+    }
+
+    fn get(&self, key: &LocKey) -> Option<&str> {
+        self.entries.get(key.0.as_ref()).map(String::as_str)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocKey(Arc<str>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayerText(Arc<str>);
+
+impl PlayerText {
+    pub fn new(text: &str) -> Result<Self, Error> {
+        if text.len() > MAX_TEXT_BYTES {
+            return Err(Error::Limit("user text"));
+        }
+        Ok(Self(text.into()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UiText {
+    Token(LocKey),
+    Player(PlayerText),
+    Number(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Integer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Field {
+    kind: Kind,
+    name: Arc<str>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DialogVar<T> {
+    scope: PanelId,
+    field: Field,
+    value: PhantomData<T>,
+}
+
+enum Part {
+    Literal(String),
+    Variable(Field),
+}
+
+#[derive(Default)]
+pub(crate) struct Binding {
+    token: Option<LocKey>,
+    parts: Vec<Part>,
+    values: Vec<(Field, UiText)>,
+}
+
+impl Binding {
+    fn uses(&self, field: &Field) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p,Part::Variable(v) if v==field))
+    }
+
+    fn pattern(&mut self, source: &str, html: bool) {
+        self.parts.clear();
+        let mut rest = source;
+        while let Some((before, start)) = rest.split_once('{') {
+            let Some((slot, after)) = start.split_once('}') else {
+                break;
+            };
+            self.literal(before, html);
+            let kind = match slot.split_once(':').map(|(kind, _)| kind) {
+                Some("s") => Some(Kind::Text),
+                Some("d" | "i") => Some(Kind::Integer),
+                _ => None,
+            };
+            if let Some(kind) = kind
+                && let Some((_, name)) = slot.rsplit_once(':')
+            {
+                self.parts.push(Part::Variable(Field {
+                    kind,
+                    name: name.into(),
+                }));
+            } else {
+                self.parts.push(Part::Literal(format!("{{{slot}}}")));
+            }
+            rest = after;
+        }
+        self.literal(rest, html);
+    }
+
+    fn literal(&mut self, source: &str, html: bool) {
+        if source.is_empty() {
+            return;
+        }
+        let mut rest = source;
+        let mut out = String::new();
+        if html {
+            while let Some((before, start)) = rest.split_once('<') {
+                let Some((tag, after)) = start.split_once('>') else {
+                    break;
+                };
+                out.push_str(before);
+                if tag.trim_end_matches([' ', '/']).eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                }
+                rest = after;
+            }
+        }
+        out.push_str(rest);
+        self.parts.push(Part::Literal(out));
+    }
+}
+
+impl Ui {
+    pub fn set_locale(&mut self, locale: Arc<Locale>) {
+        if Arc::ptr_eq(&self.locale, &locale) {
+            return;
+        }
+        self.locale = locale;
+        for i in 0..self.rows.len() {
+            if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
+                self.prepare_label(i);
+            }
+        }
+    }
+
+    pub fn token(&self, name: &str) -> Result<LocKey, Error> {
+        let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
+        if self.locale.entries.contains_key(&name) {
+            Ok(LocKey(name.into()))
+        } else {
+            Err(Error::UnknownToken(name))
+        }
+    }
+
+    /// Bind a localization token to a native label. None restores the authored pattern.
+    pub fn set_token(&mut self, id: PanelId, key: Option<LocKey>) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if let Some(token) = &key
+            && self.locale.get(token).is_none()
+        {
+            return Err(Error::UnknownToken(token.0.to_string()));
+        }
+        if self.nodes[i].binding.token != key {
+            self.nodes[i].binding.token = key;
+            self.prepare_label(i);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_label(&mut self, i: usize) {
+        let row = &self.rows[i];
+        let binding = &mut self.nodes[i].binding;
+        let pattern = if let Some(token) = &binding.token {
+            self.locale.get(token)
+        } else if let Some(text) = row.attr("text") {
+            if let Some(key) = text.strip_prefix('#') {
+                self.locale
+                    .entries
+                    .get(&key.to_ascii_lowercase())
+                    .map(String::as_str)
+            } else {
+                Some(text)
+            }
+        } else {
+            None
+        };
+        let html = matches!(row.attr("html"), Some("true" | "1"));
+        binding.pattern(
+            pattern
+                .filter(|s| s.len() <= MAX_TEXT_BYTES)
+                .unwrap_or_default(),
+            html,
+        );
+        self.dirty_text.push(i);
+    }
+
+    pub fn text_var(&self, scope: PanelId, name: &str) -> Result<DialogVar<UiText>, Error> {
+        self.variable(scope, name, Kind::Text)
+    }
+
+    pub fn integer_var(&self, scope: PanelId, name: &str) -> Result<DialogVar<i32>, Error> {
+        self.variable(scope, name, Kind::Integer)
+    }
+
+    fn variable<T>(&self, scope: PanelId, name: &str, kind: Kind) -> Result<DialogVar<T>, Error> {
+        let i = self.check(scope)?;
+        let field = Field {
+            kind,
+            name: name.into(),
+        };
+        if !self.nodes[i..self.nodes[i].end]
+            .iter()
+            .any(|n| n.binding.uses(&field))
+        {
+            return Err(Error::MissingVariable(name.into()));
+        }
+        Ok(DialogVar {
+            scope,
+            field,
+            value: PhantomData,
+        })
+    }
+
+    pub fn set_text(&mut self, var: &DialogVar<UiText>, value: UiText) -> Result<(), Error> {
+        if let UiText::Token(token) = &value
+            && self.locale.get(token).is_none()
+        {
+            return Err(Error::UnknownToken(token.0.to_string()));
+        }
+        self.set_var(var, value)
+    }
+
+    pub fn set_integer(&mut self, var: &DialogVar<i32>, value: i32) -> Result<(), Error> {
+        self.set_var(var, UiText::Number(value))
+    }
+
+    fn set_var<T>(&mut self, var: &DialogVar<T>, value: UiText) -> Result<(), Error> {
+        let i = self.check(var.scope)?;
+        let values = &mut self.nodes[i].binding.values;
+        if let Some((_, old)) = values.iter_mut().find(|(f, _)| f == &var.field) {
+            if *old == value {
+                return Ok(());
+            }
+            *old = value;
+        } else {
+            values.push((var.field.clone(), value));
+        }
+        for j in i..self.nodes[i].end {
+            if self.nodes[j].binding.uses(&var.field) {
+                self.dirty_text.push(j);
+            }
+        }
+        Ok(())
+    }
+
+    fn value(&self, mut i: usize, field: &Field) -> Option<&UiText> {
+        loop {
+            if let Some((_, value)) = self.nodes[i]
+                .binding
+                .values
+                .iter()
+                .find(|(f, _)| f == field)
+            {
+                return Some(value);
+            }
+            i = self.rows[i].parent?.index();
+        }
+    }
+
+    fn format_label(&self, i: usize) -> Option<String> {
+        let parts = &self.nodes[i].binding.parts;
+        if parts.is_empty() {
+            return None;
+        }
+        let mut result = String::new();
+        for part in parts {
+            let s = match part {
+                Part::Literal(s) => s.as_str(),
+                Part::Variable(field) => match self.value(i, field)? {
+                    UiText::Token(token) => self.locale.get(token)?,
+                    UiText::Player(user) => user.0.as_ref(),
+                    UiText::Number(n) => {
+                        write!(result, "{n}").ok()?;
+                        ""
+                    }
+                },
+            };
+            if result.len() + s.len() > MAX_TEXT_BYTES {
+                return None;
+            }
+            result.push_str(s);
+        }
+        Some(match self.rows[i].style.text.case {
+            Case::Upper => result.to_uppercase(),
+            Case::Lower => result.to_lowercase(),
+            Case::None => result,
+        })
+    }
+
+    pub(crate) fn update_labels(&mut self, work: &mut Work) {
+        self.dirty_text.sort_unstable();
+        self.dirty_text.dedup();
+        for n in 0..self.dirty_text.len() {
+            let i = self.dirty_text[n];
+            let text = self.format_label(i);
+            work.formatted += 1;
+            if self.rows[i].text != text {
+                self.rows[i].text = text;
+                self.invalidate(i, true);
+                self.changed.push(self.rows[i].id);
+            }
+        }
+        self.dirty_text.clear();
+    }
+}

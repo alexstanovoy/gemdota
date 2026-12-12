@@ -123,3 +123,48 @@ fn four_ability_buttons_match_the_build_6997_hud_panel_dump() {
         );
     }
 }
+
+#[test]
+fn changing_the_selected_ability_changes_only_its_localized_dialog_fields() {
+    use gemdota2_ui::{Locale, UiText, Work};
+    use std::sync::Arc;
+    let mut english = Locale::new("en");
+    let mut ui = stock_with("ability_details", |_, source, vpk| {
+        for stem in ["dota", "abilities"] {
+            english
+                .extend(
+                    &vpk.read_file(source, &format!("resource/localization/{stem}_english.txt"))
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+    });
+    ui.set_locale(Arc::new(english));
+    let root = ui.root();
+    let name = ui.resolve(root, "AbilityName").unwrap();
+    let level = ui.resolve(root, "AbilityLevel").unwrap();
+    let title = ui.text_var(root, "name").unwrap();
+    let rank = ui.text_var(root, "level").unwrap();
+    assert!(ui.integer_var(root, "name").is_err());
+    ui.set_text(&rank, UiText::Number(0)).unwrap();
+    // abilities_english.txt, the XML name/level patterns in dota_english.txt
+    // and text-transform from ability_details.vcss. The last pair also appears
+    // in the 6997 tooltip dump.
+    for (ability, expected) in [
+        ("pudge_meat_hook", "MEAT HOOK"),
+        ("faceless_void_chronosphere", "CHRONOSPHERE"),
+        ("phoenix_supernova", "SUPERNOVA"),
+        ("legion_commander_duel", "DUEL"),
+        ("axe_berserkers_call", "BERSERKER'S CALL"),
+    ] {
+        let key = ui
+            .token(&format!("#DOTA_Tooltip_ability_{ability}"))
+            .unwrap();
+        ui.set_text(&title, UiText::Token(key.clone())).unwrap();
+        assert_eq!(ui.flush().styled, 0);
+        assert_eq!(ui.panel(name).unwrap().text.as_deref(), Some(expected));
+        assert_eq!(ui.panel(level).unwrap().text.as_deref(), Some("Level 0"));
+        ui.set_text(&title, UiText::Token(key)).unwrap();
+        assert_eq!(ui.flush(), Work::default());
+    }
+}

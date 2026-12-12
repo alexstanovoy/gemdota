@@ -14,4 +14,6 @@ Mount a decoded `heatel::panorama::Layout` with `Ui::new` and a reader of compil
 - `--test layout` covers fit, fill, wrap, clipping, scrolling, hit order, dirty sibling reflow and 300 idle frames.
 - `--test install four_ability_buttons` uses four installed button templates under the installed ability list. Its list, four slot, well and image rectangles match the build 6997 HUD dump in list-local coordinates.
 
-Next are localized and shaped text, motion and interaction. No performance measurements yet.
+Load language tables with `Locale::extend` and share via `set_locale`. Bind scoped `text_var` or `integer_var` handles. Missing tokens/values produce no text. Substitutions are literal. The install scenario switches between five ability names through the stock patterns and checks the captured Axe name and level.
+
+Next are glyph shaping, motion and interaction. No performance measurements yet.

@@ -2,11 +2,13 @@
 //! Layout, text, paint order and hit geometry live here, independently of rendering.
 
 mod cascade;
+mod dialog;
 mod geometry;
 mod layout;
 mod style;
 
-use std::num::NonZeroU32;
+pub use dialog::{DialogVar, LocKey, Locale, PlayerText, UiText};
+use std::{num::NonZeroU32, sync::Arc};
 
 use cascade::{Block, Cascade};
 use heatel::panorama::{self, Layout, MAX_LAYOUT_DEPTH, MAX_PANELS, Stylesheet};
@@ -39,6 +41,10 @@ pub enum Error {
     AmbiguousPanel(String),
     #[error("unknown class {0:?} in this layout and its stylesheets")]
     UnknownClass(String),
+    #[error("missing localization token {0:?}")]
+    UnknownToken(String),
+    #[error("dialog variable {0:?} absent or declared with a different type")]
+    MissingVariable(String),
 }
 
 /// A nonzero document lifetime chosen by the engine. Mint a fresh value on remount.
@@ -96,6 +102,7 @@ pub struct Panel {
     pub classes: Vec<String>,
     pub state: State,
     pub style: Style,
+    pub text: Option<String>,
     pub geometry: Geometry,
     tag: String,
     attributes: Vec<panorama::Attribute>,
@@ -119,11 +126,13 @@ struct Node {
     hit: bool,
     hit_children: bool,
     cache: Cache,
+    binding: dialog::Binding,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     pub styled: usize,
+    pub formatted: usize,
     pub measured: usize,
     pub arranged: usize,
     pub changed: usize,
@@ -137,6 +146,8 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    locale: Arc<Locale>,
+    dirty_text: Vec<usize>,
     viewport: Viewport,
     changed: Vec<PanelId>,
     order: Vec<PanelId>,
@@ -171,6 +182,8 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            locale: Arc::default(),
+            dirty_text: Vec::new(),
             viewport,
             changed: Vec::new(),
             order: Vec::new(),
@@ -208,6 +221,7 @@ impl Ui {
             hit: flag("hittest", true),
             hit_children: flag("hittestchildren", true),
             cache: Cache::default(),
+            binding: dialog::Binding::default(),
         });
         let state = State {
             disabled: !flag("enabled", true),
@@ -225,8 +239,12 @@ impl Ui {
             classes: xml.classes,
             attributes: xml.attributes,
             style: Style::default(),
+            text: None,
             geometry: Geometry::default(),
         });
+        if self.rows[slot].attr("text").is_some() {
+            self.prepare_label(slot);
+        }
         for (ordinal, child) in xml.children.into_iter().enumerate() {
             self.nodes[slot].children.push(self.rows.len());
             self.mount(child, Some(id), ordinal as u32, depth + 1)?;
@@ -334,6 +352,9 @@ impl Ui {
                     style.layout.visibility = Visibility::Collapse;
                 }
                 let old = &self.rows[i].style;
+                if old.text.case != style.text.case {
+                    self.dirty_text.push(i);
+                }
                 self.order_dirty |= old.z_index != style.z_index;
                 let layout_changed = old.layout != style.layout
                     || old.text != style.text
@@ -348,6 +369,7 @@ impl Ui {
             }
         }
         self.dirty.clear();
+        self.update_labels(&mut work);
         self.layout(&mut work);
         self.changed.sort_unstable();
         self.changed.dedup();

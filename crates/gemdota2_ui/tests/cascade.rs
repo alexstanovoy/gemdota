@@ -54,3 +54,57 @@ fn child_match_can_skip_a_nearer_descendant_and_inline_wins_source_ties() {
     ui.flush();
     assert_eq!(ui.panel(name).unwrap().style.text.color, [0, 0, 0, 255]);
 }
+
+#[test]
+fn dialog_scope_shadows_parent_and_user_text_is_never_interpreted() {
+    use gemdota2_ui::{PlayerText, UiText, Viewport};
+    let label = Panel {
+        kind: "Label".into(),
+        attributes: vec![
+            Attribute {
+                name: "text".into(),
+                value: "{s:user} ({d:points})".into(),
+            },
+            Attribute {
+                name: "html".into(),
+                value: "true".into(),
+            },
+        ],
+        ..Panel::default()
+    };
+    let root = Panel {
+        kind: "Panel".into(),
+        children: vec![label.clone(), label],
+        ..Panel::default()
+    };
+    let xml = Layout {
+        root: Some(root),
+        ..Layout::default()
+    };
+    let mut ui = Ui::new(
+        DocumentId::new(4).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        xml,
+        |_| None,
+    )
+    .unwrap();
+    let scoreboard = ui.integer_var(ui.root(), "points").unwrap();
+    let second = ui.integer_var(ui.panels()[2].id, "points").unwrap();
+    let user = ui.text_var(ui.root(), "user").unwrap();
+    ui.set_text(
+        &user,
+        UiText::Player(PlayerText::new("<b>{d:points}</b>").unwrap()),
+    )
+    .unwrap();
+    ui.set_integer(&second, 7).unwrap();
+    ui.set_integer(&scoreboard, -1).unwrap();
+    ui.flush();
+    assert_eq!(
+        ui.panels()[1].text.as_deref(),
+        Some("<b>{d:points}</b> (-1)")
+    );
+    assert_eq!(
+        ui.panels()[2].text.as_deref(),
+        Some("<b>{d:points}</b> (7)")
+    );
+}
