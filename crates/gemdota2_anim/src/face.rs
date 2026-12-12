@@ -1,16 +1,38 @@
-//! Sample the same audible source cursor for a world mesh and its portrait.
-//! Import-time floats become signed Q16.16 values and integral microseconds.
-mod track;
+//! Route the ordered audio flex stream to a model's MRPH controllers and targets.
+//! Audio owns speech timing and the mapping from phonemes to controls.
 use crate::PoseValue;
 use heatel::{
     Resource,
-    face::{Flex, MorphSet, Op, PhonemeTable},
+    face::{Flex as Rules, MorphSet, Op},
     sound::token,
 };
 use std::collections::BTreeMap;
-pub use track::{Expression, VoiceSample, VoiceTrack};
+
+/// Model-neutral adapter for the audio lane's Flex. Tokens use Source string hashing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Flex {
+    pub controller: u32,
+    pub channel: Channel,
+    pub value_millionths: i64,
+    pub weight_millionths: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    /// Absolute controller value, blended over the preceding expression.
+    Expression,
+    /// Additive controller change in model units.
+    Viseme,
+    /// Additive contribution normalized to the controller's own range.
+    Morph,
+}
 
 const ONE: i32 = 1 << 16;
+fn convert(millionths: i64) -> Value {
+    let value = i128::from(millionths) * 65536;
+    ((value + value.signum() * 500_000) / 1_000_000)
+        .clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as Value
+}
 type Value = i32;
 
 fn fixed(v: f32) -> Result<Value, String> {
@@ -53,13 +75,13 @@ pub struct FaceRig {
     indices: BTreeMap<u32, usize>,
     descriptions: Vec<String>,
     rules: Vec<Rule>,
-    settings: BTreeMap<u32, Vec<(usize, Value)>>,
+
     depth: usize,
 }
 
 impl FaceRig {
     /// First embedded MRPH. For a model with separate face parts use compile per mesh.
-    pub fn read(resource: &Resource, table: &PhonemeTable) -> Result<Option<Self>, String> {
+    pub fn read(resource: &Resource) -> Result<Option<Self>, String> {
         let Some(doc) = resource
             .kv3(b"MRPH")
             .transpose()
@@ -68,16 +90,11 @@ impl FaceRig {
             return Ok(None);
         };
         let set = MorphSet::read(&doc.root, "").map_err(|e| e.to_string())?;
-        Self::compile(&set.flex, table).map(Some)
+        Self::compile(&set.flex).map(Some)
     }
 
-    pub fn compile(flex: &Flex, table: &PhonemeTable) -> Result<Self, String> {
-        if flex.controllers.len() > 256
-            || flex.descs.len() > 512
-            || flex.rules.len() > 512
-            || table.keys.len() > 256
-            || table.phonemes.len() > 1024
-        {
+    pub fn compile(flex: &Rules) -> Result<Self, String> {
+        if flex.controllers.len() > 256 || flex.descs.len() > 512 || flex.rules.len() > 512 {
             return Err("facial table exceeds import limit".into());
         }
         let mut controllers = Vec::new();
@@ -91,26 +108,6 @@ impl FaceRig {
                 high: fixed(c.max)?,
             });
         }
-        let keys: Vec<_> = table
-            .keys
-            .iter()
-            .map(|s| indices.get(&token(s)).copied())
-            .collect();
-        let mut settings = BTreeMap::new();
-        for row in &table.phonemes {
-            if row.settings.len() != keys.len() {
-                return Err("phoneme row width differs from keys".into());
-            }
-            let mut values = Vec::new();
-            for (&key, &value) in keys.iter().zip(&row.settings) {
-                if let Some(i) = key
-                    && value != 0.0
-                {
-                    values.push((i, fixed(value)?))
-                }
-            }
-            settings.insert(row.code, values);
-        }
         let mut depth = 0;
         let rules = flex
             .rules
@@ -122,7 +119,7 @@ impl FaceRig {
             indices,
             descriptions: flex.descs.clone(),
             rules,
-            settings,
+
             depth,
         })
     }
@@ -136,7 +133,7 @@ impl Rule {
     fn compile(
         target: usize,
         source: &[Op],
-        flex: &Flex,
+        flex: &Rules,
         depth: &mut usize,
     ) -> Result<Self, String> {
         use Instruction as I;
@@ -242,8 +239,7 @@ impl<'a> FacePose<'a> {
     pub fn sample(
         &mut self,
         base: Option<&[PoseValue]>,
-        idle: Option<(&Expression, u64)>,
-        voice: Option<VoiceSample<'_>>,
+        stream: impl FnOnce(&mut dyn FnMut(Flex)),
     ) -> Result<(), &'static str> {
         if let Some(base) = base {
             if base.len() != self.values.len() {
@@ -253,12 +249,22 @@ impl<'a> FacePose<'a> {
         } else {
             self.values.fill(PoseValue(0))
         }
-        if let Some((expression, at)) = idle {
-            expression.apply(self, at)
-        }
-        if let Some(sample) = voice {
-            sample.apply(self)
-        }
+        stream(&mut |input| {
+            let Some(&i) = self.rig.indices.get(&input.controller) else {
+                return;
+            };
+            let value = convert(input.value_millionths);
+            let weight = convert(input.weight_millionths);
+            let ctrl = &self.rig.controllers[i];
+            let old = self.values[i].0;
+            self.values[i].0 = match input.channel {
+                Channel::Expression => blend(old, value, weight.clamp(0, ONE)),
+                Channel::Viseme => old.saturating_add(mul(value, weight)),
+                Channel::Morph => {
+                    old.saturating_add(mul(blend(ctrl.low, ctrl.high, value.clamp(0, ONE)), weight))
+                }
+            };
+        });
         for (value, ctrl) in self.values.iter_mut().zip(&self.rig.controllers) {
             value.0 = value.0.clamp(ctrl.low, ctrl.high)
         }

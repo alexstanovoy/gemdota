@@ -1,24 +1,20 @@
-//! Source values read independently from build 6997 MRPH, VSND and phonemes.txt.
+//! The audio boundary emits ordered controller tokens and signed millionths.
 mod support;
-use gemdota2_anim::PoseValue;
-use gemdota2_anim::face::{FacePose, FaceRig, VoiceSample, VoiceTrack};
-use heatel::{
-    Budget, Resource,
-    face::{PhonemeTable, Scene},
-    sound::Lipsync,
+use gemdota2_anim::{
+    PoseValue,
+    face::{Channel, FacePose, FaceRig, Flex},
 };
+use heatel::{Resource, face::PhonemeTable, sound::token};
 use support::{Install, hero};
 
 fn fixture() -> (&'static Install, &'static FaceRig) {
     static FIXTURE: std::sync::OnceLock<(Install, FaceRig)> = std::sync::OnceLock::new();
     let (install, rig) = FIXTURE.get_or_init(|| {
         let install = Install::open();
-        let table = PhonemeTable::parse(&install.bytes("expressions/heroes/phonemes.txt")).unwrap();
-        assert_eq!((table.keys.len(), table.phonemes.len()), (31, 48));
         let script = install.hero("axe");
         let name = hero(&script, "axe").get("Model").unwrap().as_str().unwrap();
         let bytes = install.bytes(&format!("{name}_c"));
-        let rig = FaceRig::read(&Resource::parse(&bytes).unwrap(), &table)
+        let rig = FaceRig::read(&Resource::parse(&bytes).unwrap())
             .unwrap()
             .unwrap();
         (install, rig)
@@ -26,130 +22,80 @@ fn fixture() -> (&'static Install, &'static FaceRig) {
     (install, rig)
 }
 
-fn line(install: &Install, name: &str) -> Lipsync {
-    Lipsync::parse(
-        &install.bytes(&format!("sounds/vo/axe/{name}.vsnd_c")),
-        &mut Budget::new(1 << 22),
-    )
-    .unwrap()
+fn flex(name: &str, channel: Channel, value: i64, weight: i64) -> Flex {
+    Flex {
+        channel,
+        controller: token(name),
+        value_millionths: value,
+        weight_millionths: weight,
+    }
 }
 
 #[test]
-fn audible_spawn_uses_ipa_settings_and_morph_keys_then_releases_on_voice_loss() {
+fn spawn_ae_controller_drives_the_installed_jaw_rule_and_phoneme_bmp_attenuates_it() {
     let (install, rig) = fixture();
-    let raw = line(install, "axe_spawn_01");
-    let track = VoiceTrack::compile(Some(&raw), None).unwrap();
+    let table = PhonemeTable::parse(&install.bytes("expressions/heroes/phonemes.txt")).unwrap();
+    let ae = table.phonemes.iter().find(|p| p.code == 230).unwrap();
+    assert_eq!(
+        ae.settings[table.keys.iter().position(|k| k == "jawOpen").unwrap()],
+        0.45
+    );
     let mut face = FacePose::new(rig);
     assert_eq!((face.controllers().len(), face.weights().len()), (30, 45));
-    // The line starts with ae [96,432) ms, then c [432,560), s [560,752).
-    for (time, code, jaw) in [
-        (0, None, 0),
-        (16000, None, 0),
-        (56000, None, 14745),
-        (96000, Some(230), 29491),
-        (392000, Some(230), 19988),
-        (432000, Some(107), 10486),
-        (560000, Some(115), 0),
-        (752000, None, 0),
-        (96000, Some(230), 29491),
-    ] {
-        let audible = VoiceSample {
-            track: &track,
-            micros: time,
-            scene_micros: time,
-        };
-        face.sample(None, None, Some(audible)).unwrap();
-        assert_eq!(track.phoneme(time), code);
-        assert_eq!(face.controller("jawOpen"), Some(PoseValue(jaw)));
-        assert_eq!(face.weights()[36], PoseValue(jaw));
+    assert_eq!(rig.descriptions()[36], "jawOpen");
+    // Build 6997 MRPH rule 36 = max(0, jawOpen * (1 - phonemeFV - phonemeBMP)).
+    for (bmp, expected) in [(0, 29491), (500000, 14746), (1_000_000, 0), (0, 29491)] {
+        face.sample(None, |emit| {
+            emit(flex("jawOpen", Channel::Viseme, 450_000, 1_000_000));
+            emit(flex("phonemeBMP", Channel::Viseme, 1_000_000, bmp));
+        })
+        .unwrap();
+        assert_eq!(face.controller("jawOpen"), Some(PoseValue(29491)));
+        assert_eq!(face.weights()[36], PoseValue(expected));
     }
-    face.sample(
-        None,
-        None,
-        Some(VoiceSample {
-            track: &track,
-            micros: 100000,
-            scene_micros: 100000,
-        }),
-    )
+}
+
+#[test]
+fn expression_order_precedes_additive_controls_and_signed_morph_ranges() {
+    let (_, rig) = fixture();
+    let mut face = FacePose::new(rig);
+    face.sample(None, |emit| {
+        emit(flex("jawOpen", Channel::Expression, 500_000, 1_000_000));
+        emit(flex("jawOpen", Channel::Expression, 250_000, 500_000));
+        emit(flex("jawOpen", Channel::Viseme, 500_000, 250_000));
+        emit(flex(
+            "eyeClosedAndLidRaiser",
+            Channel::Morph,
+            250_000,
+            500_000,
+        ));
+        emit(flex("outerBrowRaiser", Channel::Morph, 133279, 1_000_000));
+        emit(flex("unbound", Channel::Viseme, 1_000_000, 1_000_000));
+    })
     .unwrap();
-    // At 100 ms the baked outerBrowRaiser and browLowerer are 0.133279 and 0.234473.
+    assert_eq!(face.weights()[36], PoseValue(32768));
     assert_eq!(face.weights()[1], PoseValue(8735));
-    assert_eq!(face.controller("browLowerer"), Some(PoseValue(15366)));
-    assert_eq!(face.controller("dimpler"), Some(PoseValue(41288)));
-    face.sample(None, None, None).unwrap();
+    assert_eq!(
+        face.controller("eyeClosedAndLidRaiser"),
+        Some(PoseValue(-16384))
+    );
+    face.sample(None, |_| {}).unwrap();
     assert!(face.weights().iter().all(|v| v.0 == 0));
 }
 
 #[test]
-fn phoneme_only_track_and_vcd_expression_have_separate_cursors() {
-    let (install, rig) = fixture();
-    let raw = line(install, "auto_axe_spawn_01");
-    assert!(raw.morph.is_none());
-    let scene = Scene::parse(
-        &install.bytes("scenes/axe/axe_axe_ability_berserk_02.vcd_c"),
-        &mut Budget::new(1 << 22),
-    )
-    .unwrap();
-    let track = VoiceTrack::compile(Some(&raw), Some(&scene)).unwrap();
-    let mut face = FacePose::new(rig);
-    face.sample(
-        None,
-        None,
-        Some(VoiceSample {
-            track: &track,
-            micros: 0,
-            scene_micros: 100000,
-        }),
-    )
-    .unwrap();
-    assert_eq!(face.controller("jawOpen"), Some(PoseValue(29491)));
-    assert_eq!(face.controller("browLowerer"), Some(PoseValue(28213)));
-    let pose = face.weights().to_vec();
-    face.sample(
-        None,
-        None,
-        Some(VoiceSample {
-            track: &track,
-            micros: 464000,
-            scene_micros: 3_000_000,
-        }),
-    )
-    .unwrap();
-    assert_eq!(face.controller("browLowerer"), Some(PoseValue(0)));
-    face.sample(
-        None,
-        None,
-        Some(VoiceSample {
-            track: &track,
-            micros: 0,
-            scene_micros: 100000,
-        }),
-    )
-    .unwrap();
-    assert_eq!(face.weights(), pose);
-}
-
-#[test]
-fn absent_lips_never_restore_the_previous_speaker() {
-    let (install, rig) = fixture();
-    let raw = line(install, "auto_axe_rival_13");
-    assert!(raw.is_empty());
-    let track = VoiceTrack::compile(Some(&raw), None).unwrap();
+fn silent_or_stolen_voice_only_leaves_the_local_animation() {
+    let (_, rig) = fixture();
     let mut face = FacePose::new(rig);
     let mut base = vec![PoseValue(0); 30];
     base[28] = PoseValue(8192);
-    face.sample(
-        Some(&base),
-        None,
-        Some(VoiceSample {
-            track: &track,
-            micros: 42,
-            scene_micros: 42,
-        }),
-    )
+    face.sample(Some(&base), |emit| {
+        emit(flex("jawOpen", Channel::Viseme, 1_000_000, 1_000_000))
+    })
     .unwrap();
+    assert_eq!(face.weights()[36], PoseValue(65536));
+    face.sample(Some(&base), |_| {}).unwrap();
     assert_eq!(face.weights()[36], PoseValue(8192));
-    face.sample(None, None, None).unwrap();
+    face.sample(None, |_| {}).unwrap();
     assert_eq!(face.weights()[36], PoseValue(0));
 }

@@ -48,9 +48,8 @@ Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim
 
 ## Voice and face
 
-- Import `FaceRig::read` with a model resource and the installed phoneme table. `FaceRig::compile` takes the Flex from an individual mesh. Compile each selected VSND Lipsync and optional Scene into a `VoiceTrack` once.
-- The audible checkpoint's `micros` and `scene_micros` feed `VoiceSample` directly. Pass None on loss of the voice. `FacePose::sample` layers optional local controllers, idle and VCD expressions, weighted phonemes and named audio curves, then runs the flex rules. Use the same Q16.16 weights in MRPH description order for portrait and world before skinning.
-- Three new release scenarios pass on installed speech. They cover onset, transition, release, VCD timing, seek, hidden voice and absent data. The 80 ms forward filter follows build 6997. Overlapping curve and phoneme values add before clamping. Only controller tokens present on the rig are applied. The unidentified channel on the tested voice has no binding. These mixing choices need transcript confirmation.
+- Audio owns the full voice cursor, VSND, VCD and phoneme lookup. For each displayed speaker pass its ordered stream to `FacePose::sample(base, |emit| ...)`. Map each audio Flex to `face::Flex` with the identical channel, controller token, value and weight in millionths. Supply an empty stream on silence or lost voice.
+- `FaceRig::read` loads a model's MRPH. `FaceRig::compile` accepts each mesh's Flex. Use `FacePose::weights` in MRPH order for the world and portrait before skinning. Three tests verify the installed jaw rule, expression order, signed ranges and release.
 
 ## GPU work in progress
 
