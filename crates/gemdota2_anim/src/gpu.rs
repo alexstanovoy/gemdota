@@ -1,5 +1,7 @@
 //! Versioned word layout for the WebGPU animation pass. The host owns the
 //! device, queue, binding sizes, palette pool and disclosure epoch.
+mod morph;
+pub use morph::{Contribution, MORPH_SHADER, MorphDelta, MorphPage};
 mod palette;
 use crate::{Animator, BoneTrack, Clip, ClipId, Key, SequenceGraph};
 pub use palette::{Bone, Palette};

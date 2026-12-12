@@ -141,3 +141,81 @@ fn packed_temporal_palette_matches_analytic_pose_for_every_bone() {
     }
     assert_eq!(gpu.times_ns().len(), times.len());
 }
+
+#[test]
+#[ignore = "headless Vulkan and the build 6997 install"]
+fn uploaded_morphs_follow_the_axe_flex_stream_on_original_vertex_indices() {
+    use face::{Channel, FacePose, FaceRig, Flex};
+    use heatel::{Model, Resource, sound::token, texture::Texture};
+    let install = Install::open();
+    let script = install.hero("axe");
+    let name = hero(&script, "axe").get("Model").unwrap().as_str().unwrap();
+    let bytes = install.bytes(&format!("{name}_c"));
+    let model = Model::read(&Resource::parse(&bytes).unwrap()).unwrap();
+    let mesh = model.meshes.iter().find(|m| m.morph.is_some()).unwrap();
+    let set = mesh.morph.as_ref().unwrap();
+    let atlas = install.bytes(&format!("{}_c", set.atlas));
+    let texture = Texture::parse(&atlas).unwrap();
+    let vertices = mesh.vertices.iter().map(|v| v.len()).sum::<usize>();
+    let targets = set
+        .targets(
+            &texture.to_rgba8().unwrap(),
+            (texture.width() as usize, texture.height() as usize),
+            vertices,
+        )
+        .unwrap();
+    let rig = FaceRig::compile(&set.flex).unwrap();
+    let mut face = FacePose::new(&rig);
+    face.sample(None, |emit| {
+        emit(Flex {
+            controller: token("jawOpen"),
+            channel: Channel::Viseme,
+            value_millionths: 450000,
+            weight_millionths: 1000000,
+        })
+    })
+    .unwrap();
+    // Test fixture adapter only. The assets lane supplies these sparse Source-space rows.
+    let mut rows = Vec::new();
+    for target in &targets {
+        for (vertex, (&[y, z, x], &[ny, nz, nx])) in
+            target.positions.iter().zip(&target.normals).enumerate()
+        {
+            if [x, y, z] != [0.; 3] || [nx, ny, nz] != [0.; 3] {
+                rows.push(gpu::Contribution {
+                    vertex: vertex as u32,
+                    flex: target.desc as u16,
+                    position: [x, y, z].map(|p| (f64::from(p) * 65536.0 / 0.0254).round() as i32),
+                    normal: [nx, ny, nz],
+                });
+            }
+        }
+    }
+    let page = gpu::MorphPage::new(vertices as u32, rig.descriptions().len() as u32, rows).unwrap();
+    let mut weights = vec![0; 2 * page.flexes() as usize];
+    page.write_weights(&face, &mut weights[..page.flexes() as usize])
+        .unwrap();
+    let (params, groups) = page.dispatch(2).unwrap();
+    let device = compute::Compute::new(
+        gpu::MORPH_SHADER,
+        "morph",
+        page.assets(),
+        &weights,
+        (vertices * 2 * 32) as u64,
+        1,
+    );
+    device.run(params, groups, 0);
+    let result = device.output::<gpu::MorphDelta>();
+    let mut moved = 0;
+    for (v, delta) in result[..vertices].iter().enumerate() {
+        assert_eq!(*delta, page.delta(v as u32, face.weights()).unwrap());
+        moved += usize::from(delta[0] != [0; 4]);
+    }
+    assert!(moved > 0);
+    assert!(result[vertices..].iter().all(|d| *d == [[0; 4]; 2]));
+    eprintln!(
+        "moved {moved}/{vertices} vertices, {} bytes, {} ns",
+        page.assets().len() * 4,
+        device.times_ns()[0]
+    );
+}
