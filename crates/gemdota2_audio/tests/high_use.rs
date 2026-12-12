@@ -132,3 +132,170 @@ fn high_use_item_and_channel_observations_bind_their_disclosed_origin() {
             .is_none()
     );
 }
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn a_target_hit_can_play_without_the_caster_but_each_pulse_has_one_owner() {
+    let (map, cook) = table();
+    let bank = std::sync::Arc::new(
+        Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap(),
+    );
+    let clips = map.roots().collect::<Vec<_>>();
+    let hooks = map.bind(&bank).unwrap();
+    let mut media = Media::new(1 << 20);
+    for (role, key, event) in [
+        (Trigger::Damaged, "item_bfury", "DOTA_Item.BattleFury"),
+        (
+            Trigger::Damaged,
+            "miniboss_reflect",
+            "Miniboss.Tormenter.Target",
+        ),
+        (
+            Trigger::Damaged,
+            "sven_great_cleave",
+            "Hero_Sven.GreatCleave",
+        ),
+        (
+            Trigger::Damaged,
+            "bristleback_quill_spray",
+            "Hero_Bristleback.QuillSpray.Target",
+        ),
+        (
+            Trigger::Damaged,
+            "juggernaut_blade_fury",
+            "Hero_Juggernaut.BladeFury.Impact",
+        ),
+        (Trigger::Damaged, "pudge_dismember", "Hero_Pudge.Dismember"),
+        (
+            Trigger::ChainJump,
+            "item_maelstrom",
+            "Item.Maelstrom.Chain_Lightning.Jump",
+        ),
+        (
+            Trigger::ItemProc,
+            "item_gunpowder_gauntlets",
+            "item_gunpowder_gauntlet",
+        ),
+    ] {
+        assert!(clips.contains(&event), "{key}");
+        let binding = &map.bindings(role, key)[0];
+        assert_eq!((&*binding.event, binding.origin), (event, Origin::Target));
+        for id in bank.files(bank.event(event).unwrap()) {
+            if media.get(id).is_none() {
+                media
+                    .insert(id, Clip::pcm(SAMPLE_RATE, 1, vec![0.125; 16]).unwrap())
+                    .unwrap();
+            }
+        }
+    }
+    for key in [
+        "primal_beast_trample",
+        "pangolier_shield_crash",
+        "roshan_slam",
+    ] {
+        assert!(hooks.lookup(Trigger::Pulse, key).is_some());
+        assert_eq!(hooks.lookup(Trigger::Damaged, key), None);
+    }
+    assert_eq!(hooks.lookup(Trigger::Damaged, "item_maelstrom"), None);
+    assert_eq!(
+        hooks.lookup(Trigger::Damaged, "item_gunpowder_gauntlets"),
+        None
+    );
+    let mut e = AudioEngine::new(
+        bank.clone(),
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 2,
+            perspective: 1,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let hit = hooks.lookup(Trigger::Damaged, "item_bfury").unwrap();
+    let request = Request {
+        epoch: Epoch::default(),
+        key: Key::default(),
+        at: Time::Ui(Sample(0)),
+        source: None,
+        audience: Audience::Public,
+    };
+    let target = Source::WorldPoint(Point([650000, 0, 0]));
+    hooks
+        .fire_at(
+            &mut e,
+            hit,
+            request,
+            Origins {
+                caster: Some(Source::Listener),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(e.pending_count(), 0);
+    hooks
+        .fire_at(
+            &mut e,
+            hit,
+            request,
+            Origins {
+                target: Some(target),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    e.advance(Sample(1), &media).unwrap();
+    let Action::Start(start) = e.commands()[0].action else {
+        panic!("missing first authorized hit")
+    };
+    assert_eq!(
+        (start.source, bank.name(start.event)),
+        (target, "DOTA_Item.BattleFury")
+    );
+}
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_defaults() {
+    let (map, cook) = table();
+    let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
+    let hooks = map.bind(&bank).unwrap();
+    for line in include_str!("../data/edges_6997.tsv")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+    {
+        let fields: Vec<_> = line.split('\t').collect();
+        let event = bank
+            .event(fields[2])
+            .unwrap_or_else(|| panic!("missing stock program {}", fields[2]));
+        assert!(!bank.silent(event), "{line}");
+        assert!(bank.files(event).next().is_some(), "{line}");
+    }
+    assert_eq!(
+        map.events(Trigger::CastStart, "beastmaster_hawk_dive")
+            .next(),
+        Some("Hero_Beastmaster.Hawk.Reveal")
+    );
+    assert!(
+        hooks
+            .lookup(Trigger::AbilityCast, "beastmaster_hawk_dive")
+            .is_none()
+    );
+    assert_eq!(
+        map.events(Trigger::PointStrike, "nevermore_shadowraze3")
+            .next(),
+        Some("Hero_Nevermore.Shadowraze")
+    );
+    let key = "item_berserkers_sabatons";
+    assert!(hooks.lookup(Trigger::ItemUsed, key).is_none());
+    assert_eq!(
+        map.events(hooks.result("on").unwrap(), key)
+            .collect::<Vec<_>>(),
+        ["DOTA_Item.PhaseBoots.Activate", "DOTA_Item.Armlet.Activate"]
+    );
+    assert_eq!(
+        map.events(hooks.result("off").unwrap(), key)
+            .collect::<Vec<_>>(),
+        ["DOTA_Item.Armlet.DeActivate"]
+    );
+}
