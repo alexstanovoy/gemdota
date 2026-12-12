@@ -307,3 +307,8 @@ impl Drop for DeviceReader {
         self.ring.active.store(false, Release);
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "browser-device"))]
+mod browser;
+#[cfg(all(target_arch = "wasm32", feature = "browser-device"))]
+pub use browser::BrowserDevice;

@@ -6,6 +6,7 @@ edition = "2024"
 [workspace]
 
 [features]
+browser-device = ["dep:wasm-bindgen", "dep:js-sys"]
 native-device = ["dep:cpal"]
 deterministic-render = ["dep:libm"]
 
@@ -23,3 +24,12 @@ all = "deny"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = { version = "0.17.3", optional = true, default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3.107", optional = true, default-features = false }
+wasm-bindgen = { version = "0.2.130", optional = true, default-features = false, features = ["std"] }
+
+[[example]]
+name = "browser_probe"
+crate-type = ["cdylib"]
+required-features = ["browser-device"]

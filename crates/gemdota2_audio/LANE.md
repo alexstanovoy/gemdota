@@ -152,3 +152,30 @@ Controlled prefetch happens on the producer in `produce_streaming` or
 Real music matched full decode bit for bit at four source offsets including
 seek, wrap and tail. The 8× battle track test pulled 8,192 frames without a
 missing page or device starvation.
+
+### Browser
+
+Enable `browser-device` on the web host only. Serve `web/device.js` and
+`web/worklet.js` side by side over HTTPS or localhost. On the page call
+`audioDevice(worker, onStatus)`. On the dedicated producer worker call
+`serveAudio((rate, generation) => producer)`. A producer advances the committed
+commands with `produce_streaming`, then uses `supervisor.browser(rate)`'s
+`render(Float32Array)` to fill each requested block. See `examples/browser_probe.rs`.
+Call `reanchor` on perspective or seek and supply the correct checkpoint in
+the worker's new connection. The adapter also rebinds after focus/route changes.
+The worklet uses four transferred 512-frame buffers (16 KiB). It accepts actual
+quantum lengths and reports queue depth, starvation and output timestamps.
+
+Headless Chromium over loopback with gesture-required autoplay passed startup,
+forced failure, trusted retry, rebind and two 49,152-frame worker runs. The last
+128-frame quantum reported 0 starved samples, 2,048 frames queued. A 92 s
+music stream retained 2,963,459 encoded bytes and 262,144 PCM bytes. Per run
+the producer spent 38.3 / 34.8 ms on streaming and VMIX, including first fill.
+Wasm decoded 32 stock Axe voice clips (3,151,449 scalar samples) in 52.3 ms.
+The headless device timestamp is diagnostic only.
+
+Build `probe_media` as a native release example, then `browser_probe` as a
+wasm32-unknown-unknown release example with `browser-device,deterministic-render`.
+Run `python3 -B web/probe/check.py` with Chromium and matching wasm-bindgen.
+Set `AUDIO_TARGET` to the workspace target directory when integrated.
+The probe creates transient original media only in a temporary local folder.
