@@ -6,6 +6,7 @@ edition = "2024"
 [workspace]
 
 [features]
+native-device = ["dep:cpal"]
 deterministic-render = ["dep:libm"]
 
 [dependencies]
@@ -19,3 +20,6 @@ warnings = "deny"
 
 [lints.clippy]
 all = "deny"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal = { version = "0.17.3", optional = true, default-features = false }

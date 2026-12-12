@@ -42,3 +42,6 @@ mod bindings;
 pub use bindings::{
     Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Trigger,
 };
+
+pub mod device;
+pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};

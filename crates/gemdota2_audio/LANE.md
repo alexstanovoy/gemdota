@@ -128,3 +128,16 @@ the move/attack cooldown boundary have exact install checks.
 AbilityCast already states effect commitment. UI, markers, music, talker selection
 and audible variation remain client work. A missing sound name is an asset or
 capture gap and never calls for a wire sound ID.
+
+## Output supervision
+
+`DeviceSupervisor::new(mixer, capacity)` owns the final mix. On a producer
+thread call `produce(media, commands, committed_until)` and drain `consumed`.
+One call renders up to 512 stereo frames. A single `DeviceReader` reads
+preallocated atomic slots, converts sample rate and channels, advances through
+starvation and counts it. Replacing an output revokes every old callback.
+`reanchor` takes a restored mixer for a seek, focus change or new epoch.
+Feature `native-device` enables CPAL 0.17.3 on native targets only. Call
+`native` or `native_on`, prime the queue and `play`. On route loss call
+`recover` outside the callback, prime and play the new generation. Four
+focused tests passed including 44.1/96 kHz, mono, starvation and ring wrap.
