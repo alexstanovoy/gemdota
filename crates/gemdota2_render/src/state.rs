@@ -3,7 +3,7 @@ use crate::{Batch, Bone, Delta, Epoch, Error, Instance, InstanceId, cull::with_w
 
 #[derive(Default, Clone, Copy)]
 struct Life {
-    generation: u32,
+    generation: Option<u32>,
     live: bool,
 }
 
@@ -27,10 +27,10 @@ pub(crate) struct State {
 }
 
 impl State {
-    pub fn new(epoch: Epoch, geometry: &mut Geometry, fog: wgpu::Texture, paint: Option<crate::overlay::Paint>) -> Self {
+    pub fn new(epoch: Epoch, sequence:u64, geometry: &mut Geometry, fog: wgpu::Texture, paint: Option<crate::overlay::Paint>) -> Self {
         let size = geometry.slots as usize;
         Self {
-            epoch, sequence: 0,
+            epoch, sequence,
             pools: std::mem::take(&mut geometry.pools),
             life: vec![Life::default();size], pending: vec![None;size],
             touched: Vec::with_capacity(size),
@@ -95,9 +95,9 @@ impl State {
         if self.pending[index].is_none() { self.touched.push(index); }
         let life = self.pending[index].get_or_insert(self.life[index]);
         if matches!(change, Delta::Spawn(..)) {
-            if life.live || life.generation >= id.generation.get() { return Err(Error::Instance(id)); }
-            *life = Life { generation: id.generation.get(), live: true };
-        } else if !life.live || life.generation != id.generation.get() {
+            if life.live || life.generation.is_some_and(|previous| previous >= id.generation) { return Err(Error::Instance(id)); }
+            *life = Life { generation: Some(id.generation), live: true };
+        } else if !life.live || life.generation != Some(id.generation) {
             return Err(Error::Instance(id));
         }
         match change {
@@ -169,7 +169,7 @@ impl State {
             .ok_or(Error::Instance(id))?;
         let index = pool.first + id.slot;
         let life = self.life[index as usize];
-        if !life.live || life.generation != id.generation.get() { return Err(Error::Instance(id)); }
+        if !life.live || life.generation != Some(id.generation) { return Err(Error::Instance(id)); }
         Ok([index,pool.vertices[0],pool.vertices[1],0])
     }
 
@@ -238,7 +238,7 @@ impl Instance {
         }
         GpuSlot {
             start_pos: with_w(self.from.origin, i32::from(self.radius)),
-            end_pos: with_w(self.to.origin, 0),
+            end_pos: with_w(self.to.origin, i32::from(self.from.facing) | (i32::from(self.to.facing) << 16)),
             rotation_from, rotation_to,
             scale: [self.from.scale, self.to.scale],
             palette, live: 1, tint: self.tint,

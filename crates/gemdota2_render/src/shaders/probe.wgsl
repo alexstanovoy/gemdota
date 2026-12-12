@@ -10,7 +10,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= request.z { return; }
     let slot = slots[request.x];
     let v = vertices[request.y + id.x];
-    if id.x == 0u { points[0] = vec4i(origin(slot, frame.fraction), 0); }
+    if id.x == 0u { points[0] = vec4i(origin(slot, frame.fraction), facing(slot, frame.fraction)); }
     var p = v.position.xyz;
     if any(v.weights != vec4u(0)) {
         p = deform(p, v.joints, v.weights, slot.palette, true).exact;

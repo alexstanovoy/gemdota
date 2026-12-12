@@ -6,12 +6,12 @@ use glam::{Mat4, Quat, Vec3};
 use heatel::{Resource, anim, texture::PixelFormat};
 use heatel_dota::material::DotaMaterialExt;
 use install::Install;
-use std::num::NonZeroU32;
+
 
 pub const NAMES: [&str; 5] = ["pudge", "axe", "faceless_void", "legion_commander", "phoenix"];
 const STEP: i32 = 160;
 const UNIT: i32 = 65536;
-const EPOCH: Epoch = Epoch(1);
+const EPOCH: Epoch = Epoch::new(1);
 
 pub struct Stock {
     pub bodies: Vec<Body>,
@@ -138,7 +138,7 @@ impl Stock {
                 let path = &material.textures.iter().find(|(key,_)| key == name).unwrap().1;
                 let texture = install.texture(path);
                 let meta = texture.meta();
-                let page = PageId(out.textures.len() as u32);
+                let page = PageId::new(out.textures.len() as u32);
                 use wgpu::TextureFormat as F;
                 let format = match (texture.pixel_format(),name) {
                     (PixelFormat::Rgba8,_) => F::Rgba8Unorm,
@@ -180,12 +180,12 @@ impl Stock {
             data:&tex.data, format:tex.format,size:tex.size,display:tex.size,mips:tex.mips,layers:1,
         }).collect::<Vec<_>>();
         let parts = self.bodies.iter().enumerate().map(|(i,b)| [Part {
-            vertices:&b.vertices,indices:&b.indices,material:MaterialId(i as u32),near:0,far:None,
+            vertices:&b.vertices,indices:&b.indices,material:MaterialId::new(i as u32),near:0,far:None,
         }]).collect::<Vec<_>>();
         let models = self.bodies.iter().enumerate().map(|(i,b)| Model {
             capacity:copies,bones:b.poses[0].len() as u32,parts:&parts[i],
         }).collect::<Vec<_>>();
-        build(&Scene { epoch:EPOCH, pages:&pages, materials:&self.materials, models:&models, overlay:None,fog_size:[2,2] })
+        build(&Scene { first_sequence:0,epoch:EPOCH, pages:&pages, materials:&self.materials, models:&models, overlay:None,fog_size:[2,2] })
     }
 
     pub fn changes(&self, copies:u32, step:usize) -> Vec<Delta<'_>> {
@@ -194,13 +194,13 @@ impl Stock {
         for (i,body) in self.bodies.iter().enumerate() {
             let pose = &body.poses[step % body.poses.len()];
             for slot in 0..copies {
-                let id = InstanceId { model:ModelId(i as u32),slot,generation:NonZeroU32::MIN };
+                let id = InstanceId { model:ModelId::new(i as u32),slot,generation:1 };
                 if step != 0 { changes.push(Delta::Palette(id,pose)); continue; }
                 let (columns,rows) = grid(copies);
                 let index = slot as i32 * NAMES.len() as i32 + i as i32;
                 let x = STEP * (2*(index%columns) - columns + 1) / 2;
                 let y = STEP * (2*(index/columns) - rows + 1) / 2;
-                let transform = |offset| Transform {origin:[(x+offset)*UNIT,y*UNIT,0],
+                let transform = |offset| Transform {origin:[(x+offset)*UNIT,y*UNIT,0],facing:0,
                     rotation:Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2).to_array(),scale:1.};
                 changes.push(Delta::Spawn(id,Instance {
                     from:transform(-16),to:transform(16),radius:STEP as u16,tint:[1.;4],

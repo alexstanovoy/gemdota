@@ -93,31 +93,64 @@ impl Visibility {
     }
 }
 
+impl Config {
+    fn validate(self, device:&Device, scene:&Scene<'_>) -> Result<wgpu::Limits, Error> {
+        let mut limits = device.limits();
+        if !texture::dimensions(self.size, &limits)
+            || !texture::dimensions([self.shadow_size; 2], &limits)
+            || !texture::dimensions(scene.fog_size, &limits) {
+            return Err(Error::Invalid("target, shadow or fog size"));
+        }
+        use wgpu::TextureFormat as F;
+        if !matches!(self.format, F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Rgba16Float) {
+            return Err(Error::Invalid("output format"));
+        }
+        for (i,page) in scene.pages.iter().enumerate() {
+            page.validate(crate::PageId::new(i as u32), device)?;
+        }
+        if let Some(overlay) = scene.overlay { overlay.validate(scene.pages,&limits)?; }
+        if limits.max_bind_groups < 3 || limits.max_bindings_per_bind_group < 6
+            || limits.max_vertex_buffers < 2 || limits.max_vertex_attributes < 8
+            || (limits.max_vertex_buffer_array_stride as usize) < size_of::<GpuVertex>()
+            || limits.max_sampled_textures_per_shader_stage < 8 || limits.max_samplers_per_shader_stage < 3
+            || limits.max_storage_buffers_per_shader_stage < 2
+            || limits.max_uniform_buffer_binding_size < size_of::<GpuFrame>() as u64
+            || limits.max_storage_buffer_binding_size < size_of::<GpuMaterial>() as u64
+            || limits.max_buffer_size < size_of::<GpuFrame>() as u64 {
+            return Err(Error::Limit("WebGPU surface pipeline limits"));
+        }
+        if self.batching == Batching::Indirect && (limits.max_compute_workgroup_size_x < 64
+            || limits.max_compute_invocations_per_workgroup < 64
+            || limits.max_compute_workgroup_storage_size < 260
+            || limits.max_storage_buffers_per_shader_stage < 4) {
+            return Err(Error::Limit("indirect compaction workgroup or storage bindings"));
+        }
+        if payload(self,scene,&Geometry::default()) > self.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        // Bound the host staging buffers before assembling shared input slices.
+        limits.max_buffer_size = limits.max_buffer_size.min(self.max_bytes);
+        Ok(limits)
+    }
+}
+
 impl Renderer {
     pub fn new(device: &Device, queue: &Queue, config: Config, scene: &Scene<'_>) -> Result<Self, Error> {
         Self::create(device, queue, config, scene, cfg!(feature = "deterministic-render"))
     }
 
     pub(crate) fn create(device: &Device, queue: &Queue, config: Config, scene: &Scene<'_>, fixed: bool) -> Result<Self, Error> {
-        let limits = device.limits();
-        if !texture::dimensions(config.size, &limits)
-            || !texture::dimensions([config.shadow_size; 2], &limits)
-            || !texture::dimensions(scene.fog_size, &limits) {
-            return Err(Error::Invalid("target, shadow or fog size"));
-        }
-        use wgpu::TextureFormat as F;
-        if !matches!(config.format, F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Rgba16Float) {
-            return Err(Error::Invalid("output format"));
-        }
-        for (i,page) in scene.pages.iter().enumerate() {
-            page.validate(crate::PageId(i as u32), device)?;
-        }
-        if let Some(overlay) = scene.overlay { overlay.validate(scene.pages,&limits)?; }
+        let limits = config.validate(device, scene)?;
         let mut g = Geometry::new(scene, &limits)?;
+        if config.batching == Batching::Indirect
+            && (g.buckets.len() > limits.max_compute_workgroups_per_dimension as usize
+                || size_of_val(g.buckets.as_slice()) as u64 > limits.max_storage_buffer_binding_size) {
+            return Err(Error::Limit("indirect bucket table"));
+        }
         let resident = payload(config, scene, &g);
         if resident > config.max_bytes { return Err(Error::Limit("GPU payload")); }
         let pages: Vec<_> = scene.pages.iter().map(|p| p.upload(device, queue)).collect();
-        let fog = texture::texture(device, "projected sight", scene.fog_size, F::R8Unorm, Usage::TEXTURE_BINDING | Usage::COPY_DST);
+        let fog = texture::texture(device, "projected sight", scene.fog_size, wgpu::TextureFormat::R8Unorm, Usage::TEXTURE_BINDING | Usage::COPY_DST);
         let buffers = Buffers::new(device, &g);
         let targets = Targets::new(device, config);
         let inputs = Bindings {
@@ -132,7 +165,7 @@ impl Renderer {
             let index = overlay.atlas.0 as usize;
             Paint::new(device,config,&buffers.frame,overlay,scene.pages[index],&pages[index])
         });
-        let state = State::new(scene.epoch, &mut g, fog, paint);
+        let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
         Ok(Self {
             device: device.clone(), queue: queue.clone(), config,
             state, buffers, targets, surface, composite, visibility,

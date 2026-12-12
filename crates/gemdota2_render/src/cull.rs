@@ -60,7 +60,7 @@ pub(crate) fn origin(slot: &GpuSlot, fraction: u32) -> [i32; 3] {
     std::array::from_fn(|i| {
         let start = i64::from(slot.start_pos[i]);
         let delta = i64::from(slot.end_pos[i]) - start;
-        (start + delta * i64::from(fraction) / 65536) as i32
+        (start + ((delta * i64::from(fraction)) >> 16)) as i32
     })
 }
 

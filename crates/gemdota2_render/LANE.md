@@ -147,3 +147,13 @@ The mixed-material test caught a pass ordering error when an opaque bucket
 followed a transparent one. All opaque draws now precede alpha/additive draws.
 Transparent ties keep caller order by model, part and slot. No distance sort
 is inferred. The test checks order, depth and removal of the top layer.
+
+The renderer accepts the shared cut directly. Start each `Scene` at
+`first_sequence = header.sequence` and apply that batch first. Use
+`Epoch::new(header.epoch)`, `Sample::from_q16(header.fraction)` and
+`Transform { origin: [x,y,z], facing, ..Transform::IDENTITY }`. Brads follow
+the negative half-turn tie. Interpolation floors negative motion exactly.
+The engine adapter owns semantic key to model-slot mapping. Slot generations
+can start at zero and must increase on each reuse. A readback probe passed
+with sequence 722, generation 0, both signed coordinate extremes and a half turn.
+Admission also checks core binding, dispatch, layer, mip and payload limits.

@@ -85,17 +85,27 @@ struct GpuDraw {
 
 // Scale an unsigned distance by an inclusive Q0.16 fraction. The low half
 // reaches at most 65535 * 65536. The result never exceeds distance.
-fn fraction_of(distance: vec3u, alpha: u32) -> vec3u {
+fn fraction_of(distance: vec3u, alpha: vec3u) -> vec3u {
     let shift = vec3u(16u);
     return (distance >> shift) * alpha + (((distance & vec3u(65535u)) * alpha) >> shift);
 }
 
 fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
-    let a = bitcast<vec3u>(slot.start_pos.xyz);
-    let b = bitcast<vec3u>(slot.end_pos.xyz);
-    let up = slot.start_pos.xyz <= slot.end_pos.xyz;
-    let delta = fraction_of(select(a - b, b - a, up), alpha);
-    return bitcast<vec3i>(select(a - delta, a + delta, up));
+    // The engine uses an arithmetic right shift even on a negative
+    // difference. Reverse the bracket for descending axes to floor exactly.
+    let a = slot.start_pos.xyz;
+    let b = slot.end_pos.xyz;
+    let lo = bitcast<vec3u>(min(a, b));
+    let hi = bitcast<vec3u>(max(a, b));
+    let t = select(vec3u(65536u - alpha), vec3u(alpha), a <= b);
+    return bitcast<vec3i>(lo + fraction_of(hi - lo, t));
+}
+
+fn facing(slot: GpuSlot, alpha: u32) -> i32 {
+    let a = slot.end_pos.w & 65535;
+    let b = slot.end_pos.w >> 16u;
+    let delta = ((b - a + 32768) & 65535) - 32768;
+    return (a + ((delta * i32(alpha)) >> 16u)) & 65535;
 }
 
 fn display(linear: vec3f, encode_srgb: u32) -> vec3f {

@@ -1,12 +1,19 @@
 //! Scene records, independent of any particular engine or cook format.
 
 use crate::Error;
-use std::num::NonZeroU32;
+
 
 macro_rules! id {
     ($name:ident, $base:ty) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub struct $name(pub $base);
+        pub struct $name(pub(crate) $base);
+
+        impl $name {
+            #[must_use]
+            pub const fn new(value: $base) -> Self { Self(value) }
+            #[must_use]
+            pub const fn get(self) -> $base { self.0 }
+        }
     };
 }
 
@@ -26,13 +33,21 @@ impl Sample {
     pub const START: Self = Self(0);
     pub const END: Self = Self(65536);
 
+    /// Use the engine's half-open frame fraction directly, without a time conversion.
+    #[must_use]
+    pub const fn from_q16(fraction: u16) -> Self { Self(fraction as u32) }
+
     pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, Error> {
         if from >= to {
             return Err(Error::Time);
         }
         let elapsed = time.0.clamp(from.0, to.0).abs_diff(from.0);
         let duration = to.0.abs_diff(from.0);
-        Ok(Self(((u128::from(elapsed) << 16) / u128::from(duration)) as u32))
+        let fraction = match elapsed.checked_mul(65536) {
+            Some(n) => (n / duration) as u32,
+            None => ((u128::from(elapsed) << 16) / u128::from(duration)) as u32,
+        };
+        Ok(Self(fraction))
     }
 }
 
@@ -41,13 +56,15 @@ impl Sample {
 pub struct InstanceId {
     pub model: ModelId,
     pub slot: u32,
-    pub generation: NonZeroU32,
+    pub generation: u32,
 }
 
 /// Z-up. Signed Q16.16 world units and unit quaternion [x, y, z, w].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     pub origin: [i32; 3],
+    /// World yaw in binary angles, composed after the model rotation.
+    pub facing: u16,
     pub rotation: [f32; 4],
     pub scale: f32,
 }
@@ -55,6 +72,7 @@ pub struct Transform {
 impl Transform {
     pub const IDENTITY: Self = Self {
         origin: [0; 3],
+        facing: 0,
         rotation: [0., 0., 0., 1.],
         scale: 1.,
     };
@@ -114,7 +132,7 @@ pub enum Delta<'a> {
     Fog { origin: [u32; 2], size: [u32; 2], visibility: &'a [u8] },
 }
 
-/// Apply atomically. Sequence starts at zero. Recover a gap with a fresh baseline.
+/// Apply atomically, in order. Recover a gap with a fresh baseline.
 #[derive(Clone, Copy, Debug)]
 pub struct Batch<'a> {
     pub epoch: Epoch,
@@ -241,6 +259,8 @@ pub struct Model<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct Scene<'a> {
     pub epoch: Epoch,
+    /// Sequence of the first complete cut, including a baseline after loss.
+    pub first_sequence: u64,
     pub pages: &'a [Page<'a>],
     pub materials: &'a [Material],
     pub models: &'a [Model<'a>],

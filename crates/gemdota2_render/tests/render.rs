@@ -4,7 +4,7 @@
 mod gpu;
 
 use gemdota2_render::*;
-use std::num::NonZeroU32;
+
 
 const UNIT: i32 = 65536;
 const IDENTITY: [[f32;4];4] = [
@@ -28,7 +28,7 @@ fn vertex([x,y]: [i32;2]) -> Vertex {
 }
 
 fn id(slot: u32, generation: u32) -> InstanceId {
-    InstanceId { model: ModelId(0),slot,generation: NonZeroU32::new(generation).unwrap() }
+    InstanceId { model: ModelId::new(0),slot,generation }
 }
 
 fn instance(x: i32) -> Instance {
@@ -41,7 +41,7 @@ fn fog(value: &'static [u8]) -> Delta<'static> {
 }
 
 fn apply(renderer: &mut Renderer, sequence: u64, changes: &[Delta<'_>]) -> Result<(),Error> {
-    renderer.apply(Batch {epoch:Epoch(10),sequence,changes})
+    renderer.apply(Batch {epoch:Epoch::new(10),sequence,changes})
 }
 
 #[test]
@@ -51,11 +51,11 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
     let page = Page { size: [1,1],display:[1,1], layers: 2, mips: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb, data: &[0,255,0,255,255,0,0,255] };
-    let mat = Material { casts_shadow: true, ..Material::unlit(Image {page: PageId(0), layer:1}) };
+    let mat = Material { casts_shadow: true, ..Material::unlit(Image {page: PageId::new(0), layer:1}) };
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
-    let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None}];
+    let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None}];
     let models = [Model {capacity:130,bones:1,parts:&parts}];
-    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[mat],models:&models,overlay:None,fog_size:[1,1]};
+    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&models,overlay:None,fog_size:[1,1]};
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let capture = |renderer: &mut Renderer, view| {
         let stats = renderer.draw(view,&target).unwrap();
@@ -105,8 +105,8 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     let target = output.create_view(&Default::default());
     let page = Page {size:[1,1],display:[1,1],layers:2,mips:1,
         format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255,255,255,255,0,0,255,255]};
-    let overlay = Overlay {atlas:PageId(0),capacity:3};
-    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
+    let overlay = Overlay {atlas:PageId::new(0),capacity:3};
+    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let quad = Quad {
         corners: [[0,0],[512,0],[512,256],[0,256]],
@@ -119,7 +119,7 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
         let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
         (stats,image.color)
     };
-    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex(0),items:&[quad,blue,green]}]).unwrap();
+    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex::new(0),items:&[quad,blue,green]}]).unwrap();
     let (first,image) = capture(&mut renderer);
     assert_eq!(first.draws,2);
     let red=[255,0,0,255];
@@ -129,11 +129,11 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
         _ => red,
     }).collect::<Vec<_>>();
     assert_eq!(image,expected);
-    assert_eq!(apply(&mut renderer,1,&[Delta::TruncateQuads(1), Delta::Quads {first:QuadIndex(2),items:&[green]}]),Err(Error::Invalid("quad range")));
+    assert_eq!(apply(&mut renderer,1,&[Delta::TruncateQuads(1), Delta::Quads {first:QuadIndex::new(2),items:&[green]}]),Err(Error::Invalid("quad range")));
     let (idle,unchanged) = capture(&mut renderer);
     assert_eq!(idle.uploaded_bytes,0);
     assert_eq!(unchanged,expected);
-    apply(&mut renderer,1,&[Delta::TruncateQuads(2), Delta::Quads {first:QuadIndex(1),items:&[quad]}]).unwrap();
+    apply(&mut renderer,1,&[Delta::TruncateQuads(2), Delta::Quads {first:QuadIndex::new(1),items:&[quad]}]).unwrap();
     let (changed,last) = capture(&mut renderer);
     assert_eq!(changed.uploaded_bytes,96);
     assert_eq!(last,red.repeat(32));
@@ -168,20 +168,20 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     }).unwrap();
     let uv = [((at as u32%width) as f32+0.5)/width as f32,((at as u32/width) as f32+0.5)/height as f32];
     let page = Page {size:[width,height],display:[width,height],layers:1,mips:1,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:level.data()};
-    let texture = Image {page: PageId(0), layer:0};
+    let texture = Image {page: PageId::new(0), layer:0};
     let materials = [Material::unlit(texture),Material { cutoff, ..Material::unlit(texture) }];
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(|p|Vertex {uv,..vertex(p)});
-    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None};
+    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None};
     let back = [part];
-    let front = [Part {material:MaterialId(1),..part}];
+    let front = [Part {material:MaterialId::new(1),..part}];
     let models = [Model { capacity:1,bones:1,parts:&back },Model {capacity:1,bones:1,parts:&front}];
-    let scene = Scene { epoch:Epoch(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None };
+    let scene = Scene { first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None };
     let (device,queue) = pollster::block_on(gpu::device());
     let config = gpu::config([3,3],Batching::Indirect);
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());
-    let front_id = InstanceId {model:ModelId(1),..id(0,1)};
+    let front_id = InstanceId {model:ModelId::new(1),..id(0,1)};
     let pose = |alpha| Instance { tint:[0.,0.,0.,alpha],..instance(0) };
     let mut bone = Bone::IDENTITY;
     bone.0[2][3] = -UNIT/4;
@@ -205,19 +205,19 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
     let output = gpu::output(&device,config);
     let target = output.create_view(&Default::default());
     let page = Page { size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4] };
-    let mat = Material { casts_shadow:true,..Material::unlit(Image {page:PageId(0),layer:0}) };
+    let mat = Material { casts_shadow:true,..Material::unlit(Image {page:PageId::new(0),layer:0}) };
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
-    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:Some(2)};
+    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:Some(2)};
     let parts = [part,Part {near:2,far:None,..part}];
     let models = [Model {capacity:3,bones:1,parts:&parts}];
-    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[mat],models:&models,fog_size:[1,1],overlay:None};
+    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&models,fog_size:[1,1],overlay:None};
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
     let edge = |x|Transform {origin:[x,0,0],..Transform::IDENTITY};
     let moving = Instance { from:edge(i32::MIN), to:edge(i32::MAX), ..instance(0) };
     apply(&mut renderer,0,&[Delta::Spawn(id(0,1),moving,&[Bone::IDENTITY]),
         Delta::Spawn(id(1,1),instance(8),&[Bone::IDENTITY]),Delta::Spawn(id(2,1),instance(0),&[Bone::IDENTITY])]).unwrap();
     let mut view = camera();
-    view.sample = Sample::at(GameMicros(0),GameMicros(-1),GameMicros(1)).unwrap();
+    view.sample = Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap();
     view.light_projection[3][0] = -8.;
     renderer.draw(view,&target).unwrap();
     let data = pollster::block_on(renderer.snapshot(&output)).unwrap();
@@ -240,16 +240,16 @@ fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
     let target = output.create_view(&Default::default());
     let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,
         format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4]};
-    let base = Material::unlit(Image {page:PageId(0),layer:0});
+    let base = Material::unlit(Image {page:PageId::new(0),layer:0});
     let materials = [Material {blend:Blend::Alpha,..base},base,Material {blend:Blend::Alpha,..base}];
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let parts = [0,1,2].map(|i| [Part {
-        vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(i),near:0,far:None,
+        vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(i),near:0,far:None,
     }]);
     let models = parts.each_ref().map(|parts| Model { capacity:1,bones:1,parts });
-    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None};
+    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None};
     let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let actor = |model| InstanceId { model:ModelId(model),..id(0,1) };
+    let actor = |model| InstanceId { model:ModelId::new(model),..id(0,1) };
     let pose = |tint| Instance {tint,..instance(0)};
     let mut bone = Bone::IDENTITY;
     bone.0[2][3] = -UNIT/4;
@@ -265,4 +265,52 @@ fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
     renderer.draw(camera(),&target).unwrap();
     let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(image.color,[0,255,0,255].repeat(9));
+}
+
+#[test]
+fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
+    use wgpu::Features as F;
+    assert_eq!(Tier::choose(F::empty()),Err(Error::Compression));
+    assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2),Ok(Tier::Etc2));
+    assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2 | F::TEXTURE_COMPRESSION_ASTC),Ok(Tier::Astc));
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([4,4],Batching::Direct);
+    let epoch = Epoch::new(10);
+    let empty = Scene {first_sequence:0,epoch, pages:&[],materials:&[],models:&[],fog_size:[1,1],overlay:None};
+    let page = Page {size:[4,4],display:[4,4],layers:1,mips:2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:&[0;8]};
+    let load = |scene:&Scene<'_>|Renderer::new(&device,&queue,config,scene).err();
+    assert_eq!(load(&Scene {pages:&[page],..empty}),Some(Error::Page(PageId::new(0),"wrong byte length for mip chain")));
+    let material = Material::unlit(Image {page:PageId::new(0),layer:0});
+    assert_eq!(load(&Scene {materials:&[material],..empty}),Some(Error::Page(PageId::new(0),"missing page")));
+    assert_eq!(Renderer::new(&device,&queue, Config {max_bytes:1,..config}, &empty).err(), Some(Error::Limit("GPU payload")));
+    let mut renderer = Renderer::new(&device,&queue,config,&empty).unwrap();
+    let other = Epoch::new(11);
+    assert_eq!(renderer.apply(Batch {epoch:other,sequence:0,changes:&[]}),Err(Error::Epoch {expected:epoch,actual:other}));
+    assert_eq!(apply(&mut renderer,0,&[fog(&[])]),Err(Error::Invalid("fog rectangle")));
+    assert_eq!(apply(&mut renderer,1,&[]),Err(Error::Sequence {expected:0,actual:1}));
+    apply(&mut renderer,0,&[]).unwrap();
+}
+
+#[test]
+fn descending_positions_round_down_in_the_published_bracket() {
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([1,1],Batching::Indirect);
+    let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4]};
+    let mat = Material::unlit(Image {page:PageId::new(0),layer:0});
+    let vertices = [[-1,-1],[1,-1],[1,1]].map(vertex);
+    let part = Part {vertices:&vertices,indices:&[0,1,2],material:MaterialId::new(0),near:0,far:None};
+    let model = Model {capacity:1,bones:1,parts:&[part]};
+    let scene = Scene {first_sequence:722,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&[model],fog_size:[1,1],overlay:None};
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let start = Transform { origin:[i32::MAX,i32::MIN,1], ..Transform::IDENTITY };
+    let end = Transform { origin:[i32::MIN,i32::MAX,0], facing:32768, ..Transform::IDENTITY };
+    let actor = Instance {from:start,to:end,..instance(0)};
+    apply(&mut renderer,722,&[Delta::Spawn(id(0,0),actor,&[Bone::IDENTITY])]).unwrap();
+    let mut view = camera();
+    view.sample = Sample::from_q16(32768);
+    let output = gpu::output(&device,config);
+    renderer.draw(view,&output.create_view(&Default::default())).unwrap();
+    let samples = pollster::block_on(renderer.samples(id(0,0))).unwrap();
+    assert_eq!(samples.origin,[-1,-1,0]);
+    assert_eq!(samples.facing,49152);
 }

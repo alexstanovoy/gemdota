@@ -60,7 +60,7 @@ fn measure(stock:&stock::Stock, device:&wgpu::Device, queue:&wgpu::Queue, copies
         if i.is_multiple_of(STEP) {
             stock::publish(&mut renderer,(i/STEP) as u64,&keys[i/STEP]);
         }
-        let micros = |n:usize| GameMicros((n*1_000_000/240) as i64);
+        let micros = |n:usize| GameMicros::new((n*1_000_000/240) as i64);
         let sample = Sample::at(micros(i),micros(0),micros(WARM+FRAMES)).unwrap();
         let stats = renderer.draw(stock::view(copies,sample),&target).unwrap();
         let submitted = start.elapsed();

@@ -119,6 +119,7 @@ fn words<T: bytemuck::Pod>(bytes: &[u8]) -> Vec<T> {
 /// Exact samples from the same fixed-point functions as the vertex shader.
 pub struct Samples {
     pub origin: [i32; 3],
+    pub facing: u16,
     pub skinned: Vec<[i32; 3]>,
 }
 
@@ -166,7 +167,8 @@ impl Renderer {
         }
         encoder.copy_buffer_to_buffer(&points,0,&staging,0,bytes);
         let raw = self.map(encoder,staging).await?;
-        let mut points = raw.chunks_exact(16).map(|row| bytemuck::pod_read_unaligned(&row[..12]));
-        Ok(Samples { origin: points.next().expect("one origin"), skinned: points.collect() })
+        let [x,y,z,yaw]: [i32;4] = bytemuck::pod_read_unaligned(&raw[..16]);
+        let skinned = raw[16..].chunks_exact(16).map(|row| bytemuck::pod_read_unaligned(&row[..12])).collect();
+        Ok(Samples { origin:[x,y,z], facing:yaw as u16, skinned })
     }
 }

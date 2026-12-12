@@ -45,7 +45,13 @@ fn rotate(q: vec4f, p: vec3f) -> vec3f {
 fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
     let slot = slots[v.instance.x];
     let t = f32(frame.fraction) / 65536.0;
-    let rotation = normalize(mix(slot.rotation_from, slot.rotation_to, t));
+    var rotation = normalize(mix(slot.rotation_from, slot.rotation_to, t));
+    let yaw = facing(slot, frame.fraction);
+    if yaw != 0 {
+        let half_angle = f32(yaw) * (3.141592653589793 / 65536.0);
+        let twist = rotation * cos(half_angle);
+        rotation = twist + vec4f(-rotation.y, rotation.x, rotation.w, -rotation.z) * sin(half_angle);
+    }
     let position = vec3f(v.position.xyz) / 65536.0;
     var local = position;
     var normal = v.normal.xyz;

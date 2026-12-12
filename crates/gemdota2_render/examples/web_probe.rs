@@ -44,7 +44,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<String,J
     let output = frame.texture.create_view(&wgpu::TextureViewDescriptor { format:Some(format),..Default::default() });
     let view = View {
         view_projection: IDENTITY, light_projection: IDENTITY,
-        sample:Sample::at(GameMicros(0),GameMicros(-1),GameMicros(1)).unwrap(),
+        sample:Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap(),
         eye:[0,0,UNIT], light_direction:[0.,0.,1.], sun:[1.;3], ambient:[0.;3],
         fog_bounds:[-1.,-1.,2.,2.],fog_light:0.,exposure:1.,
     };
@@ -73,19 +73,19 @@ fn setup(device:&wgpu::Device,queue:&wgpu::Queue,config:Config) -> Result<Render
         joints:[0;8],weights:[4096;8],blend:[1.,0.,0.,0.],
     });
     let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255,0,0,255]};
-    let material = Material { casts_shadow:true, ..Material::unlit(Image { page:PageId(0),layer:0 }) };
-    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None};
+    let material = Material { casts_shadow:true, ..Material::unlit(Image { page:PageId::new(0),layer:0 }) };
+    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None};
     let model = Model {capacity:65,bones:1,parts:&[part]};
     let mut renderer = Renderer::new(device,queue,config,&Scene {
-        epoch:Epoch(1),pages:&[page],materials:&[material],models:&[model],fog_size:[2,1],overlay:None,
+        first_sequence:0,epoch:Epoch::new(1),pages:&[page],materials:&[material],models:&[model],fog_size:[2,1],overlay:None,
     })?;
     let transform = |x| Transform {origin:[x,0,0],..Transform::IDENTITY};
     let instance = Instance {from:transform(-UNIT),to:transform(UNIT),radius:2,tint:[1.;4]};
     let away = Instance {from:transform(10*UNIT),to:transform(10*UNIT),..instance};
-    let id = |slot| InstanceId {slot,model:ModelId(0),generation:std::num::NonZeroU32::MIN};
+    let id = |slot| InstanceId {slot,model:ModelId::new(0),generation:1};
     let mut bone = Bone::IDENTITY;
     bone.0[2][3] = -UNIT/4;
-    renderer.apply(Batch { epoch:Epoch(1),sequence:0,changes:&[
+    renderer.apply(Batch { epoch:Epoch::new(1),sequence:0,changes:&[
         Delta::Spawn(id(0),away,&[bone]), Delta::Spawn(id(64),instance,&[bone]),
         Delta::Fog { origin:[0,0],size:[2,1],visibility:&[0,255] },
     ]})?;

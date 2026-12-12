@@ -18,7 +18,7 @@ fn capture(stock:&Stock, device:&wgpu::Device, queue:&wgpu::Queue, mode:Batching
     publish(&mut renderer,0,&stock.changes(1,0));
     if reuse { renderer.draw(view(1,Sample::END),&target).unwrap(); }
     publish(&mut renderer,1,&stock.changes(1,1));
-    let sample = Sample::at(GameMicros(0),GameMicros(-1),GameMicros(1)).unwrap();
+    let sample = Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap();
     let frame = view(1,sample);
     let stats = renderer.draw(frame,&target).unwrap();
     assert_eq!(stats.draws,11);
@@ -91,10 +91,10 @@ fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
     publish(&mut renderer,0,&stock.changes(1,0));
     publish(&mut renderer,1,&stock.changes(1,1));
     let output = gpu::output(&device,config);
-    let t = Sample::at(GameMicros(-1),GameMicros(-2),GameMicros(1)).unwrap();
+    let t = Sample::at(GameMicros::new(-1),GameMicros::new(-2),GameMicros::new(1)).unwrap();
     renderer.draw(view(1,t), &output.create_view(&Default::default())).unwrap();
     for (i,body) in stock.bodies.iter().enumerate() {
-        let id = InstanceId {model:ModelId(i as u32),slot:0,generation:std::num::NonZeroU32::MIN};
+        let id = InstanceId {model:ModelId::new(i as u32),slot:0,generation:1};
         let gpu = pollster::block_on(renderer.samples(id)).unwrap();
         assert_eq!(gpu.origin, [((i as i32 - 2) * 160 - 16) * 65536 + 32 * 21845,0,0]);
         assert_eq!(gpu.skinned.len(),body.vertices.len());
