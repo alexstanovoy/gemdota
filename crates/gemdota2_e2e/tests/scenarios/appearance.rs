@@ -124,6 +124,71 @@ fn picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground() {
     );
 }
 
+type Key = gemdota2_assets::AssetKey<gemdota2_assets::Appearance>;
+
+pub(super) struct ActorPack {
+    index: Arc<Pack>,
+    shards: Vec<Vec<u8>>,
+    keys: Vec<(bota_proto::UnitTemplateId, Key, gemdota2_assets::TemplateId)>,
+}
+
+impl ActorPack {
+    pub(super) fn cook(actors: impl IntoIterator<Item = bota_proto::UnitTemplateId>) -> Self {
+        let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+        let catalog = Catalog::read(&install).unwrap();
+        let cosmetics = Cosmetics::read(&install).unwrap();
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let mut links = Vec::new();
+        for actor in actors {
+            if links.iter().any(|&(id, _, _)| id == actor) {
+                continue;
+            }
+            let template = catalog.named(actor.key().unwrap()).unwrap();
+            let appearance = cosmetics
+                .assemble(&install, template, &[], &mut plan)
+                .unwrap();
+            links.push((actor, plan.appearance(appearance).unwrap(), template.id));
+        }
+        // Memory-only fixture. No synthetic identity reaches the shared cache.
+        let cooked = plan.cook(&install, [0; 32]).unwrap();
+        let index = Arc::new(Pack::open(&cooked.bytes.index, cooked.identity).unwrap());
+        let keys = links
+            .into_iter()
+            .map(|(id, link, template)| (id, index.key(link).unwrap(), template))
+            .collect();
+        Self {
+            index,
+            shards: cooked.bytes.shards,
+            keys,
+        }
+    }
+
+    fn publish(&self, epoch: gemdota2_assets::Epoch, mut send: impl FnMut(AssetEvent)) {
+        let mut loaded = std::collections::BTreeSet::new();
+        for &(template, key, _) in &self.keys {
+            for request in self.index.closure(key, epoch).unwrap() {
+                let n = request.ordinal();
+                if loaded.insert(n) {
+                    send(AssetEvent::Ready(
+                        self.index.decode(request, &self.shards[n]).unwrap(),
+                    ));
+                }
+            }
+            send(AssetEvent::Bind {
+                epoch,
+                template,
+                key,
+            });
+        }
+    }
+
+    pub(super) fn deliver(self, player: &mut gemdota2_testkit::Client) {
+        player.asset(AssetEvent::Mount(self.index.clone()));
+        let epoch = player.app().assets().unwrap().epoch();
+        self.publish(epoch, |event| player.asset(event));
+    }
+}
+
 pub(super) fn mount(
     actor: bota_proto::UnitTemplateId,
 ) -> (
@@ -132,44 +197,18 @@ pub(super) fn mount(
     gemdota2_engine::api::Instant,
     gemdota2_assets::TemplateId,
 ) {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
-    let catalog = Catalog::read(&install).unwrap();
-    let template = catalog.named(actor.key().unwrap()).unwrap();
-    let mut plan = Plan::new(Tier::Bc, 0);
-    let appearance = Cosmetics::read(&install)
-        .unwrap()
-        .assemble(&install, template, &[], &mut plan)
-        .unwrap();
-    let link = plan.appearance(appearance).unwrap();
-    // Memory-only fixture. No synthetic identity reaches the shared cache.
-    let cooked = plan.cook(&install, [0; 32]).unwrap();
-    let pack = Arc::new(Pack::open(&cooked.bytes.index, cooked.identity).unwrap());
-    let key = pack.key(link).unwrap();
+    let fixture = ActorPack::cook([actor]);
+    let (_, key, template) = fixture.keys[0];
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.assets_event(at, AssetEvent::Mount(pack.clone()))
+    app.assets_event(at, AssetEvent::Mount(fixture.index.clone()))
         .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     let epoch = app.assets().unwrap().epoch();
     let available = at.after(Duration::from_nanos(1)).unwrap();
-    for request in pack.closure(key, epoch).unwrap() {
-        let completion = pack
-            .decode(request, &cooked.bytes.shards[request.ordinal()])
-            .unwrap();
-        app.assets_event(available, AssetEvent::Ready(completion))
-            .unwrap();
-    }
-    app.assets_event(
-        available,
-        AssetEvent::Bind {
-            epoch,
-            template: actor,
-            key,
-        },
-    )
-    .unwrap();
+    fixture.publish(epoch, |event| app.assets_event(available, event).unwrap());
     app.advance_to(available, |_| {}).unwrap();
-    (app, key, available, template.id)
+    (app, key, available, template)
 }
 
 #[test]
@@ -265,4 +304,87 @@ fn invalid_viewport_cannot_create_an_overflowing_ray() {
         invalid.err(),
         Expected::contract("must fit the physical viewport", Some(PickError::Camera)),
     );
+}
+
+#[test]
+fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() {
+    use bota_proto::{ClientMsg, Fixed, Order, Target, Vec2};
+    use gemdota2_engine::api::AllyClick;
+    let server = Server::demo();
+    let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let opening = player.frame();
+    let roster = [SlotId(0), SlotId(1)]
+        .map(|seat| opening.hero(seat).unwrap().observation().template.unwrap());
+    let pack = ActorPack::cook(roster);
+    pack.deliver(&mut player);
+    let now = player.now();
+    let app = player.app();
+    let frame = app.sample(now).unwrap();
+    let unit = |seat| frame.hero(SlotId(seat)).unwrap().observation().id;
+    let mut clicks = Vec::new();
+    for (seat, at) in [
+        (0, Vec2::from_ints(7104, 10560)),
+        (1, Vec2::from_ints(7168, 10624)),
+    ] {
+        let camera = super::input::overhead(at);
+        let mut pick = frame
+            .picker(&camera, [960, 540], Fixed::from_int(512))
+            .unwrap();
+        for sample in [
+            frame.hero(SlotId(0)).unwrap(),
+            frame.hero(SlotId(1)).unwrap(),
+        ] {
+            let body = app.appearance(&sample).unwrap();
+            let graph = gemdota2_anim::SequenceGraph::read(
+                &heatel::Resource::parse(&body.source.bytes).unwrap(),
+            )
+            .unwrap();
+            let mut mesh = body
+                .pick_mesh(
+                    &graph,
+                    body.model.levels().next().unwrap(),
+                    body.model.default_mask,
+                    "default",
+                )
+                .unwrap();
+            pick.consider(
+                sample.observation().id,
+                &mut mesh,
+                graph.bind_pose(),
+                Fixed::ZERO,
+                0,
+            )
+            .unwrap();
+        }
+        expect(
+            pick.hit().map(|p| p.id()),
+            Expected::contract("body under the centre ray on demo starts", Some(unit(seat))),
+        );
+        clicks.push(pick.context(SlotId(0), AllyClick::Follow).unwrap());
+    }
+    let enemy = unit(1);
+    let expected = [
+        Order::Move {
+            target: Target::Pos(Vec2::from_ints(7104, 10560)),
+        },
+        Order::Attack {
+            target: Target::Unit(enemy),
+        },
+    ];
+    for (i, (input, order)) in clicks.into_iter().zip(expected).enumerate() {
+        let sent = player.act(input);
+        expect(
+            sent[0].message(),
+            Expected::owner(
+                "move beneath your own hero and attack the opponent",
+                &ClientMsg::Order {
+                    unit: None,
+                    seq: i as u32 + 1,
+                    seen: Some(1),
+                    queue: false,
+                    order,
+                },
+            ),
+        );
+    }
 }

@@ -196,6 +196,18 @@ impl Client {
         self.app.sample(now).expect("presented world")
     }
 
+    /// A worker completion is a separate host callback, even when no
+    /// simulator step or presentation occurred between the two events.
+    pub fn asset(&mut self, event: gemdota2_engine::api::AssetEvent) {
+        let at = self
+            .now()
+            .after(gemdota2_engine::api::Duration::from_nanos(1))
+            .unwrap();
+        self.clock.port_mut().nanos = at.nanos();
+        self.app.assets_event(at, event).unwrap();
+        self.pump(at, &mut |_| {});
+    }
+
     pub fn act(&mut self, input: Input) -> Vec<Transmission> {
         self.try_act(input).expect("admitted input")
     }
