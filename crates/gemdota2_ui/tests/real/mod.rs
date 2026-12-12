@@ -75,6 +75,16 @@ pub fn install() -> &'static Install {
 }
 
 impl Install {
+    pub fn languages(&self) -> Vec<String> {
+        let mut languages = self
+            .dota
+            .entries()
+            .filter(|e| e.dir() == "resource/localization" && e.ext() == "txt")
+            .filter_map(|e| e.name().strip_prefix("dota_").map(str::to_owned))
+            .collect::<Vec<_>>();
+        languages.sort();
+        languages
+    }
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         if self.dota.get(path).is_some() {
             self.dota.read_file(&self.game, path).ok()

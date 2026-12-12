@@ -6,6 +6,7 @@ use harfrust::{Direction, FontRef, Language, ShapeOptions, ShaperData, UnicodeBu
 use read_fonts::TableProvider;
 use unicode_bidi::ParagraphBidiInfo;
 use unicode_linebreak::linebreaks;
+use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Work};
@@ -24,7 +25,26 @@ struct Face {
     height: i32,
 }
 
+// Format controls participate in bidi and shaping without requiring a
+// nominal glyph. Keep them in the input until the shaper has used them.
+fn format_control(c: char) -> bool {
+    use unicode_bidi::BidiClass::*;
+    c.is_control()
+        || matches!(
+            unicode_bidi::bidi_class(c),
+            BN | LRE | LRO | RLE | RLO | PDF | LRI | RLI | FSI | PDI
+        )
+}
+
 impl Face {
+    fn supports(&self, cluster: &str) -> bool {
+        self.font().cmap().is_ok_and(|map| {
+            cluster.chars().all(|c| {
+                format_control(c) || map.map_codepoint(c).is_some_and(|gid| gid.to_u32() != 0)
+            })
+        })
+    }
+
     fn font(&self) -> FontRef<'_> {
         FontRef::new(&self.bytes).expect("validated immutable font")
     }
@@ -145,37 +165,40 @@ impl Shaper<'_> {
         self.order
             .iter()
             .copied()
-            .find(|&id| {
-                let face = &self.fonts.0[usize::from(id.0)];
-                face.font().cmap().is_ok_and(|map| {
-                    cluster
-                        .chars()
-                        .all(|c| map.map_codepoint(c).is_some_and(|gid| gid.to_u32() != 0))
-                })
-            })
+            .find(|&id| self.fonts.0[usize::from(id.0)].supports(cluster))
             .unwrap_or(self.order[0])
     }
 
     fn shape_range(&mut self, text: &str, start: usize, rtl: bool, glyphs: &mut Vec<Glyph>) {
-        let mut spans: Vec<(FontId, Range<usize>)> = Vec::new();
+        let mut spans: Vec<(FontId, Script, Range<usize>)> = Vec::new();
         for (offset, grapheme) in text.grapheme_indices(true) {
             let font = self.face_for(grapheme);
+            let script = grapheme
+                .chars()
+                .map(|c| c.script())
+                .find(|s| !matches!(s, Script::Common | Script::Inherited))
+                .unwrap_or(Script::Common);
             let end = offset + grapheme.len();
-            if let Some((id, range)) = spans.last_mut()
+            if let Some((id, writing, range)) = spans.last_mut()
                 && *id == font
+                && (*writing == script || script == Script::Common || *writing == Script::Common)
             {
+                if *writing == Script::Common {
+                    *writing = script;
+                }
                 range.end = end;
             } else {
-                spans.push((font, offset..end));
+                spans.push((font, script, offset..end));
             }
         }
         if rtl {
             spans.reverse();
         }
-        for (id, span) in spans {
+        for (id, _, span) in spans {
             let face = &self.fonts.0[usize::from(id.0)];
             let shaper = face.data.shaper(&face.font()).build();
             let mut buf = std::mem::take(&mut self.buffer);
+            buf.set_flags(harfrust::BufferFlags::REMOVE_DEFAULT_IGNORABLES);
             buf.push_str(&text[span.clone()]);
             buf.set_direction(if rtl {
                 Direction::RightToLeft
@@ -443,15 +466,7 @@ impl Fonts {
         self.0.is_empty()
     }
     pub fn covers(&self, text: &str) -> bool {
-        text.graphemes(true).all(|cluster| {
-            self.0.iter().any(|face| {
-                face.font().cmap().is_ok_and(|map| {
-                    cluster.chars().all(|ch| {
-                        ch.is_control()
-                            || map.map_codepoint(ch).is_some_and(|gid| gid.to_u32() != 0)
-                    })
-                })
-            })
-        })
+        text.graphemes(true)
+            .all(|cluster| self.0.iter().any(|face| face.supports(cluster)))
     }
 }

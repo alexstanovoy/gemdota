@@ -639,3 +639,82 @@ fn settings_discover_installed_types_limits_choices_and_keys() {
         U::px(1320)
     );
 }
+
+#[test]
+fn every_installed_language_resolves_screen_tokens_and_shapes_localized_hero_names() {
+    use gemdota2_ui::{
+        Locale, UiText,
+        menu::{Dashboard, HeroPick, Settings},
+    };
+    use std::{collections::BTreeSet, sync::Arc};
+    let data = install();
+    let mut referenced = BTreeSet::new();
+    let mut collect = |ui: &gemdota2_ui::Ui| {
+        for p in ui.panels() {
+            for key in ["text", "placeholder", "section", "subsection"] {
+                if let Some(raw) = p.attr(key).filter(|s| s.starts_with('#') && s.len() > 1) {
+                    referenced.insert(raw.to_owned());
+                }
+            }
+        }
+    };
+    collect(&Hud::mount(mount(11), 6).unwrap().ui);
+    collect(&Dashboard::mount(mount(12), 1).unwrap().ui);
+    collect(&HeroPick::mount(mount(13), &[]).unwrap().ui);
+    collect(&Settings::mount(mount(14), |_| true).unwrap().ui);
+    let missing = referenced
+        .iter()
+        .filter(|s| data.locale.token(s).is_err())
+        .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "missing English references {missing:?}");
+    let mut ui = mount(15).open("DOTAAbilityDetails").unwrap();
+    let title = ui.resolve(ui.root(), "AbilityName").unwrap();
+    let name = ui.text_var(ui.root(), "name").unwrap();
+    let languages = data.languages();
+    assert_eq!(languages.len(), 28);
+    let mut chars = BTreeSet::new();
+    let mut unresolved = Vec::new();
+    for lang in &languages {
+        let mut locale = Locale::with_fallback(lang, data.locale.clone());
+        for table in ["dota", "abilities"] {
+            let file = format!("resource/localization/{table}_{lang}.txt");
+            locale.extend(&data.read(&file).unwrap()).unwrap();
+        }
+        for raw in &referenced {
+            let token = locale.token(raw).unwrap();
+            chars.extend(locale.get(&token).unwrap().chars());
+        }
+        let axe = locale.token("npc_dota_hero_axe").unwrap();
+        if lang == "japanese" {
+            assert_eq!(locale.get(&axe), Some("アックス"));
+        }
+        if lang == "russian" {
+            assert_eq!(locale.get(&axe), Some("Axe"));
+        }
+        ui.set_locale(Arc::new(locale));
+        ui.set_text(&name, UiText::Token(axe)).unwrap();
+        ui.flush();
+        let label = ui.panel(title).unwrap();
+        assert!(
+            label
+                .text
+                .as_deref()
+                .is_some_and(|s| !s.is_empty() && !s.contains("#|")),
+            "{lang}"
+        );
+        assert_eq!(label.label.as_ref().unwrap().missing, 0, "{lang}");
+    }
+    for ch in &chars {
+        if !data.fonts.covers(&ch.to_string()) {
+            unresolved.push(*ch);
+        }
+    }
+    eprintln!(
+        "{} keys, {} languages, {} characters, {} faces",
+        referenced.len(),
+        languages.len(),
+        chars.len(),
+        data.fonts.len()
+    );
+    assert!(unresolved.is_empty(), "uncovered characters {unresolved:?}");
+}

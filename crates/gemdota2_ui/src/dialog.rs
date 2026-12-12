@@ -12,6 +12,7 @@ const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub struct Locale {
     language: String,
     entries: BTreeMap<String, String>,
+    fallback: Option<Arc<Self>>,
 }
 
 impl Locale {
@@ -20,12 +21,32 @@ impl Locale {
         Self {
             language: language.to_owned(),
             entries: ordered_localization_table(include_str!("menu/english.txt")),
+            fallback: None,
         }
+    }
+    pub fn with_fallback(language: &str, fallback: Arc<Self>) -> Self {
+        Self {
+            language: language.into(),
+            entries: BTreeMap::new(),
+            fallback: Some(fallback),
+        }
+    }
+    fn lookup(&self, key: &str) -> Option<&str> {
+        let mut source = Some(self);
+        while let Some(locale) = source {
+            if let Some(text) = locale.entries.get(key) {
+                return Some(text);
+            }
+            source = locale.fallback.as_deref();
+        }
+        None
     }
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
         let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
-        if self.entries.contains_key(&name) {
+        if self.lookup(&name).is_some() {
             Ok(LocKey(name.into()))
+        } else if self.lookup(&format!("{name}:n")).is_some() {
+            Ok(LocKey(format!("{name}:n").into()))
         } else {
             Err(Error::UnknownToken(name))
         }
@@ -35,13 +56,20 @@ impl Locale {
         &self.language
     }
     pub fn extend(&mut self, table: &[u8]) -> Result<(), Error> {
-        self.entries
-            .extend(ordered_localization_table(&decode_text(table)?));
+        for (key, mut value) in ordered_localization_table(&decode_text(table)?) {
+            // Grammatical gender metadata precedes localized entity names.
+            if let Some((gender, _)) = value.strip_prefix("#|").and_then(|s| s.split_once("|#"))
+                && gender.bytes().all(|c| c.is_ascii_alphabetic())
+            {
+                value.drain(..4 + gender.len());
+            }
+            self.entries.insert(key, value);
+        }
         Ok(())
     }
 
     pub fn get(&self, key: &LocKey) -> Option<&str> {
-        self.entries.get(key.0.as_ref()).map(String::as_str)
+        self.lookup(key.0.as_ref())
     }
 }
 
@@ -234,9 +262,9 @@ impl Ui {
         } else if let Some(text) = row.attr("text") {
             if let Some(key) = text.strip_prefix('#') {
                 self.locale
-                    .entries
-                    .get(&key.to_ascii_lowercase())
-                    .map(String::as_str)
+                    .token(key)
+                    .ok()
+                    .and_then(|t| self.locale.get(&t))
             } else {
                 Some(text)
             }

@@ -85,6 +85,9 @@ impl<'a> Stock<'a> {
         }
     }
 
+    pub fn locale(&self) -> &Locale {
+        &self.locale
+    }
     pub fn layout(&mut self, tag: &str) -> Result<Layout, Error> {
         let path = self.index.path(tag)?;
         let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
