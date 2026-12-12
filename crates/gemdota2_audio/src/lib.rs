@@ -27,7 +27,10 @@ mod space;
 pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
 
 mod engine;
-pub use engine::{Ambience, AudioEngine, Counts, Decision, Error, Face, Receipt, Scape};
+pub use engine::{
+    Ambience, Announcement, AudioEngine, Building, Counts, Credit, Decision, Error, Face,
+    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side,
+};
 
 mod dialogue;
 pub use dialogue::{Book, Choice, Query, Reply, Speaker};

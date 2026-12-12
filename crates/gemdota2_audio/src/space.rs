@@ -13,6 +13,8 @@ pub enum Audience {
     Withheld,
     Player(u16),
     Team(u16),
+    /// Only when the projected speech rule explicitly addresses opponents.
+    EnemiesOf(u16),
     Spectators,
     Public,
 }
@@ -22,6 +24,7 @@ impl Audience {
             (Self::Public, _) | (Self::Spectators, Perspective::Spectator) => true,
             (Self::Player(player), Perspective::Player { seat, .. }) => player == seat,
             (Self::Team(side), Perspective::Player { team, .. }) => side == team,
+            (Self::EnemiesOf(side), Perspective::Player { team, .. }) => side != team,
             _ => false,
         }
     }
@@ -130,7 +133,9 @@ impl View {
         }
     }
     pub(crate) fn visible(&self, speaker: Subject) -> bool {
-        self.emitters.keys().any(|key| key.subject == speaker)
+        self.emitters
+            .iter()
+            .any(|(key, emitter)| key.subject == speaker && !emitter.fogged)
     }
 }
 

@@ -1,0 +1,303 @@
+//! Fold only public credit records, never score changes, adjacent deaths or
+//! inferred attackers. A joined feed has no streak history until re-anchored.
+use super::*;
+use crate::{Audience, BookId, Choice, Query, Speaker};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Side {
+    Radiant,
+    Dire,
+}
+impl Side {
+    fn team(self) -> &'static str {
+        match self {
+            Self::Radiant => "radiant",
+            Self::Dire => "dire",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Radiant => "good",
+            Self::Dire => "bad",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Participant {
+    pub seat: u16,
+    pub team: Side,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credit {
+    Individual(Participant),
+    Shared(Side),
+    Uncredited,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillCredit {
+    /// Public monotone event ordinal, including multiple deaths in the same tick.
+    pub ordinal: u64,
+    pub victim: Participant,
+    pub credit: Credit,
+    pub first_blood: Option<bool>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KillSummary {
+    pub victim: Participant,
+    pub first_blood: Option<bool>,
+    pub streak: Option<u32>,
+    pub victim_streak: Option<u32>,
+    pub team_streak: Option<u32>,
+    pub multiple: Option<u32>,
+}
+#[derive(Clone, Copy, Default)]
+struct Counters {
+    streak: Option<u32>,
+    multiple: Option<u32>,
+    last: Option<GameTime>,
+}
+#[derive(Clone, Default)]
+pub(super) struct KillHistory {
+    complete: bool,
+    latest: Option<(u64, GameTime)>,
+    players: BTreeMap<u16, Counters>,
+    teams: BTreeMap<Side, Option<u32>>,
+}
+impl KillHistory {
+    fn fold(&mut self, at: GameTime, event: KillCredit) -> Result<Option<KillSummary>, Error> {
+        if let Some((ordinal, time)) = self.latest {
+            if event.ordinal <= ordinal {
+                return Ok(None);
+            }
+            if at < time {
+                return Err(Error::TimeReversed);
+            }
+        }
+        let zero = self.complete.then_some(0);
+        let default = Counters {
+            streak: zero,
+            multiple: zero,
+            last: None,
+        };
+        self.latest = Some((event.ordinal, at));
+        let victim = self.players.entry(event.victim.seat).or_insert(default);
+        let victim_streak = victim.streak;
+        *victim = Counters {
+            streak: Some(0),
+            multiple: Some(0),
+            last: None,
+        };
+        let mut result = KillSummary {
+            victim: event.victim,
+            first_blood: event.first_blood,
+            streak: None,
+            victim_streak,
+            team_streak: None,
+            multiple: None,
+        };
+        let team = match event.credit {
+            Credit::Uncredited => return Ok(Some(result)),
+            Credit::Shared(team) => team,
+            Credit::Individual(killer) => {
+                let player = self.players.entry(killer.seat).or_insert(default);
+                player.streak = player.streak.map(|n| n.saturating_add(1));
+                // Build 6997 dota_kill_streak_expire_time, in unpaused game time.
+                if player
+                    .last
+                    .is_some_and(|t| at.0 - t.0 >= GameTime::micros(6_000_000).0)
+                {
+                    player.multiple = Some(0);
+                }
+                player.multiple = player.multiple.map(|n| n.saturating_add(1));
+                player.last = Some(at);
+                result.streak = player.streak;
+                result.multiple = player.multiple;
+                killer.team
+            }
+        };
+        let previous = self.teams.entry(team).or_insert(zero);
+        *previous = previous.map(|n| n.saturating_add(1));
+        result.team_streak = *previous;
+        self.teams.insert(
+            match team {
+                Side::Dire => Side::Radiant,
+                Side::Radiant => Side::Dire,
+            },
+            Some(0),
+        );
+        Ok(Some(result))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Building {
+    Tower,
+    Barracks,
+    Shrine,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Top,
+    Mid,
+    Bottom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Announcement {
+    Pregame,
+    Countdown(u16),
+    GameStart,
+    Kill(KillSummary),
+    Structure {
+        team: Side,
+        building: Building,
+        lane: Option<Lane>,
+        denied: Option<bool>,
+        destroyed: bool,
+    },
+    MegaCreeps(Side),
+    CourierLost(Side),
+    RoshanKilled(Side),
+    Winner(Side),
+}
+impl Announcement {
+    fn facts(self, viewer: Option<Side>) -> Vec<(&'static str, String)> {
+        let mut out = vec![
+            (
+                "player_team",
+                viewer.map_or("spectator", Side::team).to_owned(),
+            ),
+            ("spectator", u8::from(viewer.is_none()).to_string()),
+        ];
+        let event = match self {
+            Self::Pregame => "pre_game".into(),
+            Self::GameStart => "game_start".into(),
+            Self::Countdown(seconds) => {
+                out.push(("game_start_time", seconds.to_string()));
+                return out;
+            }
+            Self::Winner(team) => {
+                out.push(("winning_team", team.label().into()));
+                return out;
+            }
+            Self::Kill(summary) => {
+                out.push(("victim_team", summary.victim.team.team().into()));
+                for (key, value) in [
+                    ("firstblood", summary.first_blood.map(u32::from)),
+                    ("streak", summary.streak),
+                    ("multiplekillcount", summary.multiple),
+                    ("victim_kill_streak", summary.victim_streak),
+                    ("team_kill_streak", summary.team_streak),
+                ] {
+                    if let Some(value) = value {
+                        out.push((key, value.to_string()));
+                    }
+                }
+                "hero_kill".into()
+            }
+            Self::CourierLost(team) => format!("courier_lost_{}", team.label()),
+            Self::RoshanKilled(team) => format!("roshan_killed_{}", team.label()),
+            Self::MegaCreeps(team) => match viewer {
+                None => format!("{}_mega_creeps", team.label()),
+                Some(side) if side == team => "enemy_mega_creeps".into(),
+                Some(_) => "mega_creeps".into(),
+            },
+            Self::Structure {
+                team,
+                building,
+                lane,
+                denied,
+                destroyed,
+            } => {
+                if let Some(lane) = lane {
+                    out.push((
+                        "lane",
+                        match lane {
+                            Lane::Top => "top",
+                            Lane::Mid => "mid",
+                            Lane::Bottom => "bot",
+                        }
+                        .into(),
+                    ));
+                }
+                if let Some(deny) = denied {
+                    out.push(("deny", u8::from(deny).to_string()));
+                }
+                let prefix = match viewer {
+                    None => format!("{}_", team.label()),
+                    Some(v) if v == team => String::new(),
+                    Some(_) => "enemy_".into(),
+                };
+                let noun = match building {
+                    Building::Tower => "tower",
+                    Building::Barracks => "barracks",
+                    Building::Shrine => "shrine",
+                };
+                let action = if destroyed { "killed" } else { "under_attack" };
+                format!("{prefix}{noun}_{action}")
+            }
+        };
+        out.push(("announce_event", event));
+        out
+    }
+}
+impl AudioEngine {
+    /// Call only for a feed containing the complete ordered history since match start.
+    pub fn begin_kill_history(&mut self) {
+        self.kills = KillHistory {
+            complete: true,
+            ..Default::default()
+        };
+    }
+    /// Supply one credit record per publicly announced real hero death.
+    pub fn record_kill(
+        &mut self,
+        request: Request,
+        credit: KillCredit,
+    ) -> Result<Option<KillSummary>, Error> {
+        if self.authorize(request)? != Some(Source::Listener)
+            || request.audience != Audience::Public
+        {
+            return Ok(None);
+        }
+        let Time::Game(at) = request.at else {
+            return Err(Error::WrongBoundary);
+        };
+        self.kills.fold(at, credit)
+    }
+    pub fn announce(
+        &mut self,
+        request: Request,
+        book: BookId,
+        viewer: Option<Side>,
+        announcement: Announcement,
+    ) -> Result<Option<Choice>, Error> {
+        if self.authorize(request)? != Some(Source::Listener) {
+            return Ok(None);
+        }
+        if viewer.is_some() != matches!(self.perspective, Perspective::Player { .. }) {
+            return Ok(None);
+        }
+        let mut values = announcement.facts(viewer);
+        let source = self
+            .dialogue
+            .books
+            .get(book.index())
+            .ok_or(Error::UnknownAsset)?;
+        if let Some(class) = &source.classname {
+            values.push(("classname", class.clone()));
+        }
+        let facts: Vec<_> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.respond(
+            request,
+            Query {
+                book,
+                speaker: Speaker::Announcer,
+                concept: "TLK_DOTA_CUSTOM",
+                facts: &facts,
+                muted: false,
+                interrupt: false,
+            },
+        )
+    }
+}

@@ -102,3 +102,29 @@ Initial install scan passed 127 enabled heroes, 1,310 distinct hero ability
 definitions, 675 shared ability rows, 566 item rows and 356 units. 543 hero
 definitions and 2 items specify AbilitySound. Coverage by role and missing
 simulator edges are tracked below. Device and announcer integration continue.
+
+### Disclosed voice facts and gaps
+
+`Audience::Team` and `EnemiesOf` are explicit recipient grants. Use
+`respond_ranked` with a source-priority byte, or `respond` for equal priority.
+Ties preserve order, higher priority can interrupt, withheld speakers never
+participate. `record_kill` folds ordered public hero-death credit at signed game
+time. Only call `begin_kill_history` for a complete feed. `announce` uses the
+selected book's own classname and VRR criteria. The shared group plus 42 spree
+groups, six-second multi-kill window, reconnect, competing lines, fog loss and
+the move/attack cooldown boundary have exact install checks.
+
+| Role awaiting simulator input | Minimum disclosed fact, with event-time audience |
+|---|---|
+| Start, release, cancel, channel and shared cooldown | Stable action ID, inflictor through recovery, actual phase edges and reason, effective rate/hold, disclosed origin, aim and target |
+| Flight, impact and release | Flight ID, parent action if known, every contact with point, victim and hit or miss, latch, turn and release separately from projectile end |
+| Effect loops, forms, zones and linked outcomes | Per-occurrence application, activation, refresh, stack, pulse and removal with precise end reason, relation participants, winner, reward or survival, public age at first disclosure |
+| Attack and movement | Swing ID, windup and cancel, release to strike/flight link, actual contact including zero damage, disclosed attack class, movement and surface marker anchors |
+| Death, award and streak | Real death vs temporary removal, death disposition/transform and cause, individually credited and victim seats or explicit shared credit, public first-blood award. Gross awards already exist |
+| Building warning, courier, boss and smoke | Threat start/end, building deny flag, courier team and smoke termination cause. No previous-body or hidden-boss queries |
+| Upgrade and inventory feedback | Applied skill point/slot, confirmed ordinary pickup, drop or transfer with recipient, resolved item activation, proc or target outcome and location. Distinguish purchase from a cheat grant |
+| Missing view, fog and reconnect | Event-time position precision independent of source visibility, per-field audience, signed unpaused game time on skipped ticks and continuity baseline. A rendered fog mask never grants audio |
+
+AbilityCast already states effect commitment. UI, markers, music, talker selection
+and audible variation remain client work. A missing sound name is an asset or
+capture gap and never calls for a wire sound ID.

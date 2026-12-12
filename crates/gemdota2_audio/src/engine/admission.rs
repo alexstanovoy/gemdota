@@ -72,7 +72,7 @@ impl AudioEngine {
         Ok(())
     }
 
-    fn expire(&mut self) -> Result<(), Error> {
+    pub(super) fn expire(&mut self) -> Result<(), Error> {
         self.repeats
             .retain(|r| self.clock.sample(r.expires).is_none_or(|at| at > self.now));
         let mut i = 0;

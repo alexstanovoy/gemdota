@@ -144,6 +144,7 @@ pub struct Speech {
     pub book: BookId,
     pub rule: RuleId,
     pub response: u16,
+    pub priority: u8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

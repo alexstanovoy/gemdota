@@ -14,6 +14,10 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 mod admission;
+mod announcer;
+pub use announcer::{
+    Announcement, Building, Credit, KillCredit, KillSummary, Lane, Participant, Side,
+};
 mod ambient;
 pub use ambient::{Ambience, Scape};
 mod speech;
@@ -163,6 +167,7 @@ pub struct AudioEngine {
     receipts: Vec<Receipt>,
     counts: Counts,
     dialogue: crate::dialogue::Memory,
+    kills: announcer::KillHistory,
 }
 
 impl AudioEngine {
@@ -199,6 +204,7 @@ impl AudioEngine {
             receipts: Vec::new(),
             counts: Counts::default(),
             dialogue: Default::default(),
+            kills: Default::default(),
         }
     }
     pub fn sample(&self) -> Sample {
