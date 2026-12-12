@@ -157,6 +157,34 @@ impl Ui {
             self.nodes[slot].children.push(self.rows.len());
             self.mount(document, child, Some(id), n as u32, depth + 1)?;
         }
+        if xml.kind == "ProgressBar" {
+            for suffix in ["Left", "Right"] {
+                let class = format!("ProgressBar{suffix}");
+                if self.nodes[slot]
+                    .children
+                    .iter()
+                    .any(|&c| self.rows[c].classes.contains(&class))
+                {
+                    continue;
+                }
+                let piece = Xml {
+                    kind: "Panel".into(),
+                    id: self.rows[slot]
+                        .name
+                        .as_ref()
+                        .map(|name| format!("{name}_{suffix}")),
+                    classes: vec![class],
+                    attributes: vec![heatel::panorama::Attribute {
+                        name: "hittest".into(),
+                        value: "false".into(),
+                    }],
+                    ..Default::default()
+                };
+                let n = self.nodes[slot].children.len();
+                self.nodes[slot].children.push(self.rows.len());
+                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+            }
+        }
         self.nodes[slot].end = self.rows.len();
         Ok(())
     }

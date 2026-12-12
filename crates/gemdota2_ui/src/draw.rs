@@ -164,7 +164,8 @@ impl DrawList {
 
     pub fn refresh(&mut self, ui: &Ui) {
         self.updates.clear();
-        if self.document != ui.id
+        if self.ranges.len() != ui.rows.len()
+            || self.document != ui.id
             || self.viewport != ui.viewport
             || self.order_revision != ui.order_revision
             || !Arc::ptr_eq(&self.fonts, &ui.fonts)

@@ -544,6 +544,31 @@ impl Ui {
                 self.collapse(j);
                 continue;
             }
+            if self.rows[i].kind == "ProgressBar" {
+                let value = self.rows[i].value;
+                let split = value.unwrap_or_default().apply(room[0]);
+                let right = self.rows[j].classes.iter().any(|s| s == "ProgressBarRight");
+                if right || self.rows[j].classes.iter().any(|s| s == "ProgressBarLeft") {
+                    let mut origin = base.origin;
+                    if right {
+                        origin[0] += split;
+                    }
+                    let width = if value.is_none() {
+                        U::ZERO
+                    } else if right {
+                        room[0] - split
+                    } else {
+                        split
+                    };
+                    let cache = &mut self.nodes[j].cache;
+                    if cache.size != [width, room[1]] {
+                        cache.size = [width, room[1]];
+                        cache.arranged = None;
+                    }
+                    self.arrange(j, Placement { origin, ..base }, work);
+                    continue;
+                }
+            }
             let cache = &self.nodes[j].cache;
             let mut offset = self.offset(j, room);
             if flow != Flow::None && !l.ignore_flow {

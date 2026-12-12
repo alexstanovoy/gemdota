@@ -69,3 +69,5 @@ The shaper preserves advances from each font. `Glyph::ink` and `Label::ink` give
 Set `HudFacts.tooltip` to a displayed Target, preferred edge and typed ability, item, buff, gold, glyph or scan body. Dismiss by clearing it. Binding revisions suppress a stale tooltip. The installed tooltip test checks the captured Axe texts, arrow dimensions and horizontal placement. Variable-rich descriptions still require corresponding projected values.
 
 See [FACTS.md](FACTS.md) for the pinned simulator fields, missing projected facts and client-owned choices.
+
+ProgressBar instances use their stock left and right child panels. The integrated draw test checks the 412×26 captured health fill, equal halves on update, map-layer order, a balanced command stream and a fresh CPU mirror after removal.

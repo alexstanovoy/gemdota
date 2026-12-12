@@ -1257,3 +1257,102 @@ fn framed_ability_tooltip_uses_the_captured_anchor_and_dismisses_on_a_slot_rebin
         .unwrap();
     assert!(!hud.ui.panel(id).unwrap().geometry.visible);
 }
+
+#[test]
+fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
+    use gemdota2_ui::{
+        Image, ImageSource, TextureId,
+        draw::{Op, Source},
+        hud::{Marker, Minimap},
+    };
+    use std::sync::Arc;
+    let mut hud = Hud::mount(mount(55), 4).unwrap();
+    let image = |n, w| Image::loaded(TextureId::new(n).unwrap(), [w, w]).unwrap();
+    let map = Minimap {
+        terrain: image(11, 512),
+        sight: Some(image(12, 64)),
+        markers: vec![Marker {
+            image: image(13, 16),
+            center: [Ratio::fraction(1, 2).unwrap(); 2],
+            action: None,
+        }],
+    };
+    let slots = vec![AbilitySlot::default(); 4];
+    let mut facts = HudFacts {
+        abilities: &slots,
+
+        map: Some(Arc::new(map)),
+        hero: Some(axe()),
+        gold: 1080,
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let ui = &hud.ui;
+    let mut list = ui.draw_list();
+    let progress = ui.resolve(ui.root(), "HealthProgress").unwrap();
+    let filled = ui.resolve(progress, "HealthProgress_Left").unwrap();
+    let empty = ui.resolve(progress, "HealthProgress_Right").unwrap();
+    // Build 6997, full 840/840 health, then a half-full bar by ratio.
+    assert_eq!(
+        ui.panel(filled).unwrap().geometry.rect.size,
+        [412, 26].map(U::px)
+    );
+    assert_eq!(
+        ui.panel(empty).unwrap().geometry.rect.size,
+        [0, 26].map(U::px)
+    );
+    let mut depth = 0;
+    let mut n = 0;
+    for op in list.ops() {
+        match *op {
+            Op::PushClip(_) => depth += 1,
+            Op::PopClip => {
+                assert!(depth > 0);
+                depth -= 1;
+            }
+            Op::Quad(index) => {
+                assert_eq!(index, n);
+                n += 1;
+            }
+            Op::Text(index) => {
+                let run = &list.text()[index as usize];
+                assert_eq!(run.quads.start, n);
+                n = run.quads.end;
+            }
+        }
+    }
+    assert_eq!(depth, 0);
+    assert_eq!(n as usize, list.quads().len());
+    let textures = list
+        .quads()
+        .iter()
+        .filter(|q| q.panel == hud.minimap())
+        .filter_map(|q| match &q.source {
+            Source::Image(ImageSource::Texture(id)) => Some(id.get()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(textures, [11, 12, 13]);
+    let found = list
+        .quads()
+        .iter()
+        .any(|q| q.panel == filled && matches!(q.source, Source::Gradient(_)));
+    assert!(found);
+    facts.hero.as_mut().unwrap().health.current = 420;
+    facts.map = None;
+    hud.bind(UiTime::from_micros(35_000), &facts).unwrap();
+    assert_eq!(
+        hud.ui.panel(filled).unwrap().geometry.rect.size,
+        [206, 26].map(U::px)
+    );
+    assert_eq!(
+        hud.ui.panel(empty).unwrap().geometry.rect.size,
+        [206, 26].map(U::px)
+    );
+    list.refresh(&hud.ui);
+    let baseline = hud.ui.draw_list();
+    assert_eq!(list.quads(), baseline.quads());
+    assert_eq!(list.ops(), baseline.ops());
+    assert_eq!(list.clips(), baseline.clips());
+    assert_eq!(list.text(), baseline.text());
+}
