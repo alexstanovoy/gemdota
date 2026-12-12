@@ -539,13 +539,27 @@ pub(super) fn force_of(force: &source::Force) -> Option<Force> {
             falloff,
             min_distance,
             component_scale,
-        } => Force::Attract {
-            cp: transform(*frame)?,
-            amount: scalar(amount)?,
-            falloff: *falloff,
-            min_distance: scalar(min_distance)?,
-            scale: Vec3::from_array(*component_scale),
-        },
+        } => {
+            let cp = transform(*frame)?;
+            let scale = Vec3::from_array(*component_scale);
+            let falloff = *falloff;
+            if let (Some(amount), Some(min_distance)) = (scalar(amount), scalar(min_distance)) {
+                Force::Attract {
+                    cp,
+                    amount,
+                    min_distance,
+                    scale,
+                    falloff,
+                }
+            } else {
+                Force::DrivenAttract {
+                    cp,
+                    inputs: Box::new([scalar_input(amount)?, scalar_input(min_distance)?]),
+                    scale,
+                    falloff,
+                }
+            }
+        }
         _ => return None,
     })
 }

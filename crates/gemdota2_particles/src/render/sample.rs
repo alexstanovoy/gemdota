@@ -54,6 +54,7 @@ enum Geometry {
     },
     Status,
     ScreenRotation,
+    Shake(super::ScreenShake),
 }
 
 #[derive(Debug)]
@@ -69,7 +70,11 @@ struct Model {
 }
 
 impl Inputs {
-    pub(super) fn compile(class: &R, needs: &mut CpMask) -> Option<Self> {
+    pub(super) fn compile(
+        class: &R,
+        shake: Option<super::ScreenShake>,
+        needs: &mut CpMask,
+    ) -> Option<Self> {
         let mask = std::cell::Cell::new(*needs);
         let scalar = |raw: &source::FloatInput| {
             let input = scalar_input(raw)?;
@@ -151,6 +156,7 @@ impl Inputs {
             },
             R::StatusEffect(_) => Geometry::Status,
             R::ScreenVelocityRotate { .. } => Geometry::ScreenRotation,
+            R::Unsupported(_) => Geometry::Shake(shake?),
             _ => return None,
         };
         *needs = mask.get();
@@ -184,6 +190,9 @@ pub struct Paint {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Primitive {
+    /// Camera input, carrying the original emitter position, particle radius
+    /// and envelope in Sample. No material, texture or geometry is required.
+    ScreenShake(super::ScreenShake),
     Sprite {
         size: [f32; 2],
         fade: [f32; 2],
@@ -260,6 +269,7 @@ impl Batch<'_> {
             None
         };
         let primitive = match (&inputs.geometry, &self.renderer.class) {
+            (Geometry::Shake(scales), _) => Primitive::ScreenShake(*scales),
             (Geometry::Sprite { limits }, _) => {
                 let [min, max, start, end] =
                     limits.each_ref().map(|value| value.eval(&at, &mut rng));

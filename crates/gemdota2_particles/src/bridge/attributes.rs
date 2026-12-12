@@ -478,7 +478,6 @@ pub(super) fn initializer(
         },
         S::PositionPlaceOnGround(p)
             if p.field == source::Field::POSITION
-                && p.preserve_offset.is_none()
                 && (!p.set_normal || p.normal == source::Field::NORMAL) =>
         {
             Some(Initializer::Ground(Box::new(crate::geometry::Ground {
@@ -492,6 +491,10 @@ pub(super) fn initializer(
                 scale_by_radius: false,
                 previous_only: p.previous_only,
                 lerp: 0.,
+                references: [None; 2],
+                tolerance: 0.,
+                lerp_cp: None,
+                preserve_offset: p.preserve_offset.map(cp),
             })))
         }
         S::CreateSequentialPath(value) => Some(Initializer::CreateSequentialPath {
@@ -572,6 +575,7 @@ fn sphere(s: &source::Sphere) -> Option<Initializer> {
 /// The attribute of a particle that a field names, for copying between two particles.
 fn particle_field(field: source::Field) -> Option<ParticleField> {
     Some(match field {
+        source::Field::CREATION_TIME => ParticleField::CreationTime,
         source::Field::POSITION => ParticleField::Position,
         source::Field::POSITION_PREVIOUS => ParticleField::PreviousPosition,
         source::Field::COLOR => ParticleField::Color,
@@ -1048,24 +1052,22 @@ fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option
         },
         S::Decay { rope: false } => Operator::Decay,
         S::Decay { rope: true } => Operator::RopeDecay,
-        S::MovementPlaceOnGround(p)
-            if p.references == [None, None]
-                && p.lerp_control_point.is_none()
-                && p.preserve_offset.is_none() =>
-        {
-            Operator::Ground(Box::new(crate::geometry::Ground {
-                offset: scalar_input(&p.offset)?,
-                direction: vector_input(&p.direction)?,
-                distance: ScalarInput::literal(p.max_trace_length),
-                trace_offset: p.trace_offset,
-                miss: p.miss,
-                set_normal: p.set_normal,
-                radius_offset: 0.,
-                scale_by_radius: p.scale_offset,
-                previous_only: false,
-                lerp: p.lerp_rate,
-            }))
-        }
+        S::MovementPlaceOnGround(p) => Operator::Ground(Box::new(crate::geometry::Ground {
+            offset: scalar_input(&p.offset)?,
+            direction: vector_input(&p.direction)?,
+            distance: ScalarInput::literal(p.max_trace_length),
+            trace_offset: p.trace_offset,
+            miss: p.miss,
+            set_normal: p.set_normal,
+            radius_offset: 0.,
+            scale_by_radius: p.scale_offset,
+            previous_only: false,
+            lerp: p.lerp_rate,
+            references: p.references.map(|c| c.map(cp)),
+            tolerance: p.tolerance,
+            lerp_cp: p.lerp_control_point.map(cp),
+            preserve_offset: p.preserve_offset.map(cp),
+        })),
         S::LockToSavedSequentialPath { pairs, path } => Operator::LockPath {
             pairs: *pairs,
             path: path.into(),

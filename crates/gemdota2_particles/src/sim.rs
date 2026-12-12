@@ -655,6 +655,7 @@ impl SystemInstance {
             } else if let Some(parent) = parent.filter(|p| !p.is_empty()) {
                 particle.parent_index = Some(parent.id[(id % parent.len() as u64) as usize]);
             }
+            particle.step_time = (end - birth).max(0.) as f32;
             particle.draw_key = draw_key;
             particle.birth_place = Place {
                 slot: first as u32 + slot as u32,
@@ -687,7 +688,7 @@ impl SystemInstance {
                 self.counts.invocations += 1;
             }
             particle.birth = self.end_time.map_or(0., seconds) + birth;
-            particle.record_birth((end - birth).max(0.) as f32);
+            particle.record_birth(particle.step_time);
             self.pool.push(particle);
             self.counts.emitted += 1;
         }

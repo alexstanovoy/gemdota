@@ -11,10 +11,20 @@ use crate::{
 use heatel::particle as source;
 use std::collections::BTreeMap;
 
+/// Authored scales for camera motion. The host applies falloff and combines
+/// simultaneous influences after choosing the authorized camera.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct ScreenShake {
+    pub frequency: f32,
+    pub amplitude: f32,
+    pub radius: f32,
+}
+
 #[derive(serde::Serialize, Debug)]
 pub struct Renderer {
     /// Authored orientation, blend, shading, animation and geometry parameters.
     pub class: source::Renderer,
+    pub screen_shake: Option<ScreenShake>,
     /// Resource slots in authored order, one for every referenced path.
     pub assets: Vec<(AssetKind, AssetId)>,
     pub(crate) needs: CpMask,
@@ -43,6 +53,7 @@ impl Renderer {
 
     pub(crate) fn compile(
         class: &source::Renderer,
+        screen_shake: Option<ScreenShake>,
         resources: &impl Resources,
         missing: &mut BTreeMap<String, usize>,
     ) -> Option<Self> {
@@ -104,6 +115,7 @@ impl Renderer {
                 None
             }
             R::DeferredLight(_) | R::ScreenVelocityRotate { .. } => None,
+            R::Unsupported(_) if screen_shake.is_some() => None,
             _ => return None,
         };
         if let Some(look) = look {
@@ -119,10 +131,11 @@ impl Renderer {
                 bind(Texture, &layer.texture);
             }
         }
-        let inputs = Box::new(sample::Inputs::compile(class, &mut needs)?);
+        let inputs = Box::new(sample::Inputs::compile(class, screen_shake, &mut needs)?);
         resolved.then(|| Self {
             inputs,
             class: class.clone(),
+            screen_shake,
             assets,
             needs,
             model,

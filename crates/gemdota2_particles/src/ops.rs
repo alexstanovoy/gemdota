@@ -1926,7 +1926,9 @@ fn bind_snapshot(
         particle.snapshot_index = Some(index);
         particle.snapshot_cp = Some(cp);
         particle.normal_offset = 0.0;
-        if let Some(pt) = snapshot.points().get(index) {
+        if snapshot.bone_names().is_none()
+            && let Some(pt) = snapshot.points().get(index)
+        {
             let best_bone = pt
                 .bone_indices
                 .into_iter()
@@ -1936,6 +1938,8 @@ fn bind_snapshot(
             particle.bone_cp = Some(cp);
             particle.bone_index = Some(best_bone);
         }
+    } else {
+        particle.missing_input = true;
     }
 }
 
@@ -2211,6 +2215,7 @@ impl ScratchField {
 
 #[derive(serde::Serialize, Clone, Copy, Debug)]
 pub enum ParticleField {
+    CreationTime,
     Scalar(ScalarField),
     Position,
     PreviousPosition,
@@ -2221,7 +2226,7 @@ pub enum ParticleField {
 }
 
 /// An acceleration of a particle in units per second squared.
-#[derive(serde::Serialize, Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum Force {
     Constant(Vec3),
     Twist {
@@ -2242,6 +2247,12 @@ pub enum Force {
         amount: f32,
         falloff: f32,
         min_distance: f32,
+        scale: Vec3,
+    },
+    DrivenAttract {
+        cp: CpIndex,
+        inputs: Box<[ScalarInput; 2]>,
+        falloff: f32,
         scale: Vec3,
     },
     Turbulence {
@@ -2267,6 +2278,7 @@ impl Force {
     pub(crate) fn reads(&self) -> CpMask {
         match self {
             Self::Attract { cp, .. } => CpMask::of(*cp),
+            Self::DrivenAttract { cp, inputs, .. } => reads_of(inputs.as_ref()).with(*cp),
             Self::Twist { cp, local, .. } => {
                 local.map_or(CpMask::of(*cp), |axis| CpMask::of(*cp).with(axis))
             }
@@ -2275,13 +2287,31 @@ impl Force {
     }
 
     pub(crate) fn at(
-        self,
+        &self,
         particle: &ParticleStep<'_>,
         context: &OperatorContext<'_>,
         ordinal: usize,
     ) -> Vec3 {
         let (pool, index) = (&*particle.pool, particle.index);
-        match self {
+        match *self {
+            Self::DrivenAttract {
+                cp,
+                ref inputs,
+                falloff,
+                scale,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, pool.draw_key[index], ordinal);
+                let [amount, min_distance] = inputs.each_ref().map(|v| v.eval(&at, &mut rng));
+                Self::Attract {
+                    cp,
+                    amount,
+                    min_distance,
+                    falloff,
+                    scale,
+                }
+                .at(particle, context, ordinal)
+            }
             Self::Constant(force) => force,
             Self::Varying { window, start, end } => {
                 lerp_vec(start, end, fraction(context.system_age, window))
@@ -2947,12 +2977,25 @@ impl<'a> ParticleStep<'a> {
         let at = self.scalar_context(context);
         let mut random = particle_random(context.seed, self.pool.draw_key[index], ordinal);
         let pool = &mut self.pool;
-        match ground.project(&at, &mut random) {
+        let mut scratch = None;
+        let cache = if ground.references != [None; 2] || ground.preserve_offset.is_some() {
+            pool.ground_sample(ordinal, index)
+        } else {
+            &mut scratch
+        };
+        let first = cache.is_none();
+        match ground.sample(&at, &mut random, cache) {
             Projection::Missing => pool.missing_input[index] = true,
             Projection::Kill => pool.dead[index] = true,
             Projection::Keep => {}
             Projection::Place(position, normal) => {
-                let share = if ground.lerp > 0. {
+                let share = if let Some(cp) = ground.lerp_cp
+                    && !first
+                    && ground.tolerance > 0.
+                    && !at.points.is_cut(cp)
+                {
+                    (at.points.displacement(cp).length() / ground.tolerance).min(1.)
+                } else if ground.lerp > 0. {
                     (pool.step_time[index] / ground.lerp).clamp(0., 1.)
                 } else {
                     1.
@@ -4188,6 +4231,8 @@ fn skin_particle(particle: &mut ParticleStep<'_>, points: &ControlPoints, cp: Cp
     if let Some((position, normal)) = points.sample(cp, sample, skin) {
         pool.pos[index] = position + normal * pool.normal_offset[index];
         pool.normal[index] = normal;
+    } else {
+        pool.missing_input[index] = true;
     }
 }
 
@@ -4357,6 +4402,11 @@ fn inherit_at_birth(
         return;
     };
     match field {
+        ParticleField::CreationTime => {
+            // The parent was sampled at the end of this step. record_birth
+            // adds the remaining subframe to the child's initial age.
+            particle.age = sample.age - particle.step_time;
+        }
         ParticleField::Position => particle.pos = sample.position,
         ParticleField::PreviousPosition => particle.prev_pos = sample.previous,
         ParticleField::Velocity => particle.vel = sample.velocity,
@@ -4384,6 +4434,13 @@ fn inherit(
         return;
     };
     match field {
+        ParticleField::CreationTime => {
+            // Parent and delayed child can have different local time origins.
+            // Preserve the same age in the child's clock domain.
+            let age = parent.age[source];
+            pool.birth[index] += f64::from(pool.age[index]) - f64::from(age);
+            pool.age[index] = age;
+        }
         ParticleField::Position => pool.pos[index] = parent.pos[source],
         ParticleField::PreviousPosition => pool.prev_pos[index] = parent.prev_pos[source],
         ParticleField::Velocity => pool.vel[index] = parent.vel[source],

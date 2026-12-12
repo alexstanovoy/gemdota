@@ -18,6 +18,7 @@ pub struct Decoded {
     pub(super) initializers: BTreeMap<usize, Initializer>,
     pub(super) forces: BTreeMap<usize, Force>,
     pub(super) operators: BTreeMap<usize, Operator>,
+    pub(super) shakes: BTreeMap<usize, crate::ScreenShake>,
 }
 
 impl From<source::System> for Decoded {
@@ -29,6 +30,7 @@ impl From<source::System> for Decoded {
             initializers: BTreeMap::new(),
             forces: BTreeMap::new(),
             operators: BTreeMap::new(),
+            shakes: BTreeMap::new(),
         }
     }
 }
@@ -130,6 +132,29 @@ impl Decoded {
                 && let Some(op) = operator(name, item)
             {
                 decoded.operators.insert(ordinal, op);
+            }
+        }
+        for (ordinal, (stage, item)) in decoded
+            .system
+            .renderers
+            .iter()
+            .zip(raw("m_Renderers"))
+            .enumerate()
+        {
+            if let source::Renderer::Unsupported(name) = &stage.class
+                && name == "C_OP_RenderScreenShake"
+                && let Some(frequency) = literal(item, "m_flFrequencyScale", 1.)
+                && let Some(amplitude) = literal(item, "m_flAmplitudeScale", 1.)
+                && let Some(radius) = literal(item, "m_flRadiusScale", 1.)
+            {
+                decoded.shakes.insert(
+                    ordinal,
+                    crate::ScreenShake {
+                        frequency,
+                        amplitude,
+                        radius,
+                    },
+                );
             }
         }
         Ok(decoded)

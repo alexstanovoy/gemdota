@@ -139,7 +139,7 @@ fn census(all: bool, impact: bool, prior: Option<&str>) {
     }
     assert_eq!(heroes.roots, 21_570, "expected the build 6997 hero corpus");
     assert!(
-        heroes.program >= 17_195,
+        heroes.program >= 17_493,
         "complete hero tree count fell to {}",
         heroes.program
     );

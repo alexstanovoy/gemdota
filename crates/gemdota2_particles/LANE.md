@@ -140,3 +140,11 @@ have device programs, the remaining two are empty containers. 62,529 rows in
 36 nodes also provide motion to host consumers. All 180,616,320 bytes match
 on 600 frames. CPU sim+draw p99 0.917 ms, hybrid host p99 1.215 ms, GPU p99
 0.443 ms. The benchmark asserts the exact row count and zero CPU-only rows.
+
+Coverage now 17,493/21,570 (+298, no path lost). Added VSNAP name binding,
+camera shake, CP-triggered ground traces, inherited creation time and attraction
+providers. The two analytic coverage checks and five installed roots passed.
+Resolve `CpSnapshot::bone_names()` once with `bind_bones`, supply that snapshot
+and the matching CP skin palette. Missing required influences block skinning.
+`Primitive::ScreenShake` carries the camera scales and a regular Sample envelope.
+The renderer handles falloff and camera application.

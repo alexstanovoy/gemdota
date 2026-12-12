@@ -210,6 +210,9 @@ impl Default for SnapshotPoint {
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct CpSnapshot {
     points: Box<[SnapshotPoint]>,
+    // A VSNAP indexes its own string table, never a model's pose array.
+    names: Option<Box<[String]>>,
+    requires_bones: bool,
 }
 
 impl CpSnapshot {
@@ -229,7 +232,58 @@ impl CpSnapshot {
         }
         Some(Self {
             points: points.into_boxed_slice(),
+            names: None,
+            requires_bones: false,
         })
+    }
+
+    /// Named VSNAP influences before binding. Only positive weights use a name.
+    pub fn bone_names(&self) -> Option<&[String]> {
+        self.names.as_deref()
+    }
+
+    /// Bind once per snapshot and model. The result can be shared by all
+    /// occurrences using that skeleton. No partial or root substitution.
+    pub fn bind_bones(&self, mut resolve: impl FnMut(&str) -> Option<u16>) -> Option<Self> {
+        let mut bound = self.clone();
+        let Some(names) = bound.names.take() else {
+            return Some(bound);
+        };
+        let mut indices = vec![None; names.len()];
+        for p in &mut bound.points {
+            for (index, w) in p.bone_indices.iter_mut().zip(p.bone_weights) {
+                if w <= 0. {
+                    continue;
+                }
+                let i = usize::from(*index);
+                let cached = indices.get_mut(i)?;
+                if cached.is_none() {
+                    *cached = resolve(names.get(i)?).filter(|b| usize::from(*b) < MAX_BONES);
+                }
+                *index = (*cached)?;
+            }
+        }
+        Some(bound)
+    }
+
+    fn sample(&self, index: usize, bones: &[BonePose], mode: Skin) -> Option<(Vec3, Vec3)> {
+        let p = self.points.get(index)?;
+        if self.requires_bones
+            && !matches!(mode, Skin::Static)
+            && (self.names.is_some()
+                || p.bone_indices
+                    .into_iter()
+                    .zip(p.bone_weights)
+                    .any(|(i, w)| {
+                        w > 0.
+                            && bones.get(usize::from(i)).is_none_or(|b| {
+                                !b.translation.is_finite() || !b.orientation.is_finite()
+                            })
+                    }))
+        {
+            return None;
+        }
+        Some(sample_local(p, bones, mode))
     }
 
     pub fn points(&self) -> &[SnapshotPoint] {
@@ -242,22 +296,36 @@ impl TryFrom<&heatel::particle::Snapshot> for CpSnapshot {
 
     fn try_from(source: &heatel::particle::Snapshot) -> Result<Self, Self::Error> {
         use heatel::particle::{Snapshot, StreamValues};
-        // The points of an attributed snapshot are its position and normal streams. Skin
-        // bindings name bones of a model, so they are not read without one.
+        let mut skin = None;
+        let mut bone = None;
+        let mut names = None;
         let (positions, normals) = match source {
             Snapshot::Points { positions, normals } => (positions, normals),
             Snapshot::Streams {
                 positions,
                 normals,
                 attributes,
-                ..
-            } if !attributes.iter().any(|stream| {
-                matches!(
-                    stream.values,
-                    StreamValues::Skinning(_) | StreamValues::Bone(_)
-                )
-            }) =>
-            {
+                strings,
+            } => {
+                for stream in attributes {
+                    match &stream.values {
+                        StreamValues::Skinning(v)
+                            if skin.is_none() && v.len() == positions.len() =>
+                        {
+                            skin = Some(v)
+                        }
+                        StreamValues::Bone(v) if bone.is_none() && v.len() == positions.len() => {
+                            bone = Some(v)
+                        }
+                        StreamValues::Skinning(_) | StreamValues::Bone(_) => {
+                            return Err("ambiguous snapshot influence stream");
+                        }
+                        _ => {}
+                    }
+                }
+                if skin.is_some() || bone.is_some() {
+                    names = Some(strings.as_slice());
+                }
                 (positions, normals)
             }
             _ => return Err("unsupported snapshot channels"),
@@ -281,7 +349,29 @@ impl TryFrom<&heatel::particle::Snapshot> for CpSnapshot {
                 bone_weights: [1.0, 0.0, 0.0, 0.0],
             })
             .collect();
-        Self::new(points).ok_or("invalid snapshot channel values")
+        let mut snapshot = Self::new(points).ok_or("invalid snapshot channel values")?;
+        if let Some(names) = names {
+            for (i, p) in snapshot.points.iter_mut().enumerate() {
+                if let Some(skin) = skin {
+                    p.bone_indices = skin[i].bones;
+                    p.bone_weights = skin[i].weights;
+                } else if let Some(bones) = bone {
+                    p.bone_indices[0] =
+                        u16::try_from(bones[i]).map_err(|_| "invalid snapshot bone")?;
+                }
+                for (index, w) in p.bone_indices.into_iter().zip(p.bone_weights) {
+                    if !w.is_finite()
+                        || w < 0.
+                        || (w > 0. && names.get(usize::from(index)).is_none_or(String::is_empty))
+                    {
+                        return Err("invalid snapshot influence");
+                    }
+                }
+            }
+            snapshot.names = Some(names.into());
+            snapshot.requires_bones = true;
+        }
+        Ok(snapshot)
     }
 }
 
@@ -647,9 +737,10 @@ impl ControlPoints {
     }
 
     pub(crate) fn sample(&self, cp: CpIndex, index: usize, mode: Skin) -> Option<(Vec3, Vec3)> {
-        let point = self[cp].snapshot.as_ref()?.points.get(index)?;
+        let snapshot = self[cp].snapshot.as_ref()?;
         let bones = self.bones[cp.get()].as_deref().unwrap_or_default();
-        let (position, normal) = sample_local(point, &bones[..bones.len().min(MAX_BONES)], mode);
+        let (position, normal) =
+            snapshot.sample(index, &bones[..bones.len().min(MAX_BONES)], mode)?;
         let (root_pos, root_rot) = self.model_frame(cp);
         Some((
             root_pos + rotate(root_rot, position),
@@ -664,12 +755,13 @@ impl ControlPoints {
         index: usize,
         mode: Skin,
     ) -> Option<(Vec3, Vec3)> {
-        let point = self[cp].snapshot.as_ref()?.points.get(index)?;
+        let snapshot = self[cp].snapshot.as_ref()?;
         let bones = self.previous_bones[cp.get()]
             .as_deref()
             .or_else(|| self.bones[cp.get()].as_deref())
             .unwrap_or_default();
-        let (position, normal) = sample_local(point, &bones[..bones.len().min(MAX_BONES)], mode);
+        let (position, normal) =
+            snapshot.sample(index, &bones[..bones.len().min(MAX_BONES)], mode)?;
         let (prev_pos, prev_orient) = self.previous_model_frame(cp);
         let prev_orient = normalize_orientation(prev_orient);
         Some((
