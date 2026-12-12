@@ -1051,3 +1051,35 @@ fn profile_markers_are_ordered_and_a_refusal_cannot_emit_a_partial_phase() {
         [Phase::Simulate, Phase::Pack, Phase::Upload, Phase::Submit]
     ));
 }
+
+#[test]
+fn coverage_hero_roots_resolve_named_skin_shake_ground_parent_time_and_force() {
+    use gemdota2_particles::{ScreenShake, gpu::Program};
+    let archive = install();
+    for hero in [
+        "arc_warden_bracer_ambient",
+        "axe_counterhelix",
+        "ancient_apparition_ice_blast_final",
+        "abaddon_death_coil_explosion",
+        "chaos_knight_ambient_tail",
+    ] {
+        let tree = bridge::compile(&archive.hero(hero), archive).unwrap();
+        assert!(
+            tree.coverage.program_complete(),
+            "{hero} {:?}",
+            tree.coverage
+        );
+        let gpu = Program::compile(&tree.definition).unwrap();
+        assert_eq!(gpu.systems.len(), tree.coverage.systems);
+        if hero == "axe_counterhelix" {
+            assert_eq!(
+                tree.definition.renderers[1].function.screen_shake,
+                Some(ScreenShake {
+                    frequency: 12.,
+                    amplitude: 5.,
+                    radius: 1.
+                })
+            );
+        }
+    }
+}

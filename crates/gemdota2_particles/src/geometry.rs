@@ -405,6 +405,20 @@ pub struct Ground {
     pub scale_by_radius: bool,
     pub previous_only: bool,
     pub lerp: f32,
+    pub references: [Option<CpIndex>; 2],
+    pub tolerance: f32,
+    pub lerp_cp: Option<CpIndex>,
+    pub preserve_offset: Option<CpIndex>,
+}
+
+/// Per ground operator and birth. Preserve only the disclosed trace, never
+/// the lateral position of a moving particle.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroundSample {
+    anchors: [Vec3; 2],
+    direction: Vec3,
+    trace: Trace,
+    height: f32,
 }
 
 pub(crate) enum Projection {
@@ -416,16 +430,31 @@ pub(crate) enum Projection {
 
 impl Ground {
     pub(crate) fn reads(&self) -> CpMask {
-        self.offset
+        let mask = self
+            .offset
             .reads()
             .union(self.direction.reads())
-            .union(self.distance.reads())
+            .union(self.distance.reads());
+        self.references
+            .into_iter()
+            .chain([self.lerp_cp, self.preserve_offset])
+            .flatten()
+            .fold(mask, CpMask::with)
     }
 
     pub(crate) fn project(
         &self,
         at: &crate::scalar::ScalarContext<'_>,
         rng: &mut SplitMix64,
+    ) -> Projection {
+        self.sample(at, rng, &mut None)
+    }
+
+    pub(crate) fn sample(
+        &self,
+        at: &crate::scalar::ScalarContext<'_>,
+        rng: &mut SplitMix64,
+        cache: &mut Option<GroundSample>,
     ) -> Projection {
         use source::TraceMiss;
         let Some(terrain) = at.points.terrain() else {
@@ -436,7 +465,53 @@ impl Ground {
         };
         let start = at.vectors.position - direction * self.trace_offset;
         let end = start + direction * self.distance.eval(at, rng).max(0.);
-        let (point, normal) = match terrain.trace(start, end) {
+        let anchors = self
+            .references
+            .map(|cp| cp.map_or(Vec3::ZERO, |c| at.points[c].pos));
+        let height = cache.map_or_else(
+            || {
+                self.preserve_offset
+                    .map_or(0., |cp| at.vectors.position.z - at.points[cp].pos.z)
+            },
+            |prev| prev.height,
+        );
+        let previous = cache.filter(|prev| {
+            self.tolerance > 0.
+                && self.references != [None; 2]
+                && prev.direction == direction
+                && self
+                    .references
+                    .iter()
+                    .flatten()
+                    .all(|c| !at.points.is_cut(*c))
+                && prev
+                    .anchors
+                    .iter()
+                    .zip(anchors)
+                    .all(|(a, b)| a.distance_squared(b) < self.tolerance * self.tolerance)
+        });
+        let trace = if let Some(sample) = previous {
+            if let Trace::Hit { position, normal } = sample.trace {
+                Trace::Hit {
+                    position: start + direction * (position - start).dot(direction),
+                    normal,
+                }
+            } else {
+                sample.trace
+            }
+        } else {
+            let trace = terrain.trace(start, end);
+            if !matches!(trace, Trace::Unavailable) {
+                *cache = Some(GroundSample {
+                    anchors,
+                    direction,
+                    trace,
+                    height,
+                });
+            }
+            trace
+        };
+        let (point, normal) = match trace {
             Trace::Unavailable => return Projection::Missing,
             Trace::Miss => match self.miss {
                 TraceMiss::Kill => return Projection::Kill,
@@ -450,7 +525,7 @@ impl Ground {
         };
         let radius = at.current.radius;
         let scale = if self.scale_by_radius { radius } else { 1. };
-        let offset = self.offset.eval(at, rng) * scale + self.radius_offset * radius;
+        let offset = self.offset.eval(at, rng) * scale + self.radius_offset * radius + height;
         let axis = if self.set_normal { normal } else { -direction };
         Projection::Place(point + axis * offset, self.set_normal.then_some(normal))
     }

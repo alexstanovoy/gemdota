@@ -359,7 +359,7 @@ impl<R: Resources> Compiler<'_, R> {
             let force = decoded
                 .forces
                 .get(&ordinal)
-                .copied()
+                .cloned()
                 .or_else(|| stages::force_of(class))?;
             Some((force.reads(), true, force))
         });
@@ -370,9 +370,13 @@ impl<R: Resources> Compiler<'_, R> {
         let renderers = lower_list(
             &system.renderers,
             &mut self.coverage.renderer_gaps,
-            |_, class, _| {
-                let renderer =
-                    Renderer::compile(class, self.resources, &mut self.coverage.unresolved)?;
+            |i, class, _| {
+                let renderer = Renderer::compile(
+                    class,
+                    decoded.shakes.get(&i).copied(),
+                    self.resources,
+                    &mut self.coverage.unresolved,
+                )?;
                 Some((renderer.needs, true, renderer))
             },
         );

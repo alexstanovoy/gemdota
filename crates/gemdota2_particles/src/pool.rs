@@ -49,6 +49,7 @@ impl Default for ParticleDefaults {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Departure {
+    pub age: f32,
     pub id: ParticleId,
     pub position: Vec3,
     pub previous: Vec3,
@@ -73,6 +74,7 @@ macro_rules! columns {
             limit: usize,
             next_id: ParticleId,
             pub(crate) departed: Vec<Departure>,
+            ground:Vec<(usize,Vec<Option<crate::geometry::GroundSample>>)>,
             pub(crate) exhausted: bool,
             $(pub(crate) $public: Vec<$public_type>,)+
             $(pub(crate) $internal: Vec<$internal_type>,)+
@@ -81,6 +83,7 @@ macro_rules! columns {
         impl Clone for ParticlePool {
             fn clone(&self)->Self {
                 let mut copy=Self::new(self.limit);
+                copy.ground.clone_from(&self.ground);
                 copy.next_id=self.next_id;
                 copy.exhausted=self.exhausted;
                 copy.departed=Vec::with_capacity(self.departed.capacity());
@@ -97,7 +100,7 @@ macro_rules! columns {
                 let limit = capacity;
                 Self {
                     limit,
-                    next_id: 0,departed:Vec::new(),exhausted:false,
+                    next_id: 0,ground:Vec::new(),departed:Vec::new(),exhausted:false,
                     $($public: Vec::with_capacity(limit),)+
                     $($internal: Vec::with_capacity(limit),)+
                 }
@@ -107,6 +110,8 @@ macro_rules! columns {
             $(pub fn $public(&self) -> &[$public_type] { &self.$public })+
 
             pub fn storage_bytes(&self) -> usize {
+                self.ground.capacity()*size_of::<(usize,Vec<Option<crate::geometry::GroundSample>>)>()+
+                self.ground.iter().map(|(_,v)|v.capacity()*size_of::<Option<crate::geometry::GroundSample>>()).sum::<usize>()+
                 self.departed.capacity()*size_of::<Departure>() $(+ self.$public.capacity() * size_of::<$public_type>())+
                   $(+ self.$internal.capacity() * size_of::<$internal_type>())+
             }
@@ -115,6 +120,7 @@ macro_rules! columns {
 
             pub(crate) fn push(&mut self, particle: Particle) {
                 assert!(self.len() < self.limit, "particle pool reservation is full");
+                for (_,v) in &mut self.ground {v.push(None);}
                 $(self.$public.push(particle.$public);)+
                 $(self.$internal.push(particle.$internal);)+
             }
@@ -135,6 +141,7 @@ macro_rules! columns {
                     // Copy each contiguous survivor run once per column.
                     let start=index;
                     while index<self.len() && !self.dead[index] {index+=1;}
+                    for (_,v) in &mut self.ground{v.copy_within(start..index,live);}
                     $(self.$public.copy_within(start..index,live);)+
                     $(self.$internal.copy_within(start..index,live);)+
                     live+=index-start;
@@ -145,6 +152,7 @@ macro_rules! columns {
             }
 
             pub(crate) fn truncate(&mut self, len: usize) {
+                for (_,v) in &mut self.ground{v.truncate(len);}
                 $(self.$public.truncate(len);)+
                 $(self.$internal.truncate(len);)+
             }
@@ -258,8 +266,27 @@ impl Particle {
 }
 
 impl ParticlePool {
+    pub(crate) fn ground_sample(
+        &mut self,
+        ordinal: usize,
+        index: usize,
+    ) -> &mut Option<crate::geometry::GroundSample> {
+        let slot = self
+            .ground
+            .iter()
+            .position(|(n, _)| *n == ordinal)
+            .unwrap_or_else(|| {
+                let mut v = Vec::with_capacity(self.limit);
+                v.resize(self.len(), None);
+                self.ground.push((ordinal, v));
+                self.ground.len() - 1
+            });
+        &mut self.ground[slot].1[index]
+    }
+
     pub(crate) fn parent_sample(&self, i: usize) -> Departure {
         Departure {
+            age: self.age[i],
             id: self.id[i],
             position: self.pos[i],
             previous: self.prev_pos[i],

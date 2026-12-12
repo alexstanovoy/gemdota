@@ -598,3 +598,94 @@ fn a_driven_roll_maps_in_degrees_before_converting_to_radians() {
         &[std::f32::consts::FRAC_PI_2]
     );
 }
+
+#[test]
+fn coverage_snapshot_resolves_positive_influences_by_name() {
+    use gemdota2_particles::CpSnapshot;
+    use source::{Skinning, Snapshot, SnapshotStream, StreamValues};
+    let data = Snapshot::Streams {
+        positions: vec![[2., 4., 6.]],
+        normals: None,
+        strings: vec!["arm".into(), "head".into()],
+        attributes: vec![SnapshotStream {
+            name: "skinning".into(),
+            values: StreamValues::Skinning(vec![Skinning {
+                bones: [1, 0, 65535, 65535],
+                weights: [0.25, 0.75, 0., 0.],
+            }]),
+        }],
+    };
+    let snapshot = CpSnapshot::try_from(&data).unwrap();
+    assert!(snapshot.bind_bones(|s| (s == "arm").then_some(4)).is_none());
+    let bound = snapshot
+        .bind_bones(|s| match s {
+            "head" => Some(9),
+            "arm" => Some(4),
+            _ => None,
+        })
+        .unwrap();
+    assert!(bound.bone_names().is_none());
+    assert_eq!(bound.points()[0].bone_indices, [9, 4, 65535, 65535]);
+    assert_eq!(bound.points()[0].bone_weights, [0.25, 0.75, 0., 0.]);
+    assert_eq!(snapshot.points()[0].bone_indices, [1, 0, 65535, 65535]);
+}
+
+#[test]
+fn coverage_ground_retraces_after_reference_travel_and_cut() {
+    use gemdota2_particles::geometry::{Terrain, Trace};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    #[derive(Debug, Default)]
+    struct Steps(AtomicUsize);
+    impl Terrain for Steps {
+        fn trace(&self, start: Vec3, _: Vec3) -> Trace {
+            let n = self.0.fetch_add(1, Ordering::Relaxed);
+            Trace::Hit {
+                position: Vec3::new(start.x, start.y, n as f32 * 8.),
+                normal: Vec3::Z,
+            }
+        }
+    }
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    let reference = source::ControlPoint::new(1).unwrap();
+    f.0.operators
+        .push(stage(source::Operator::MovementPlaceOnGround(Box::new(
+            source::GroundMovement {
+                offset: Literal(2.),
+                max_trace_length: 128.,
+                tolerance: 4.,
+                direction: source::VectorInput::Literal([0., 0., -1.]),
+                trace_offset: 32.,
+                lerp_rate: 0.,
+                references: [Some(reference), None],
+                lerp_control_point: Some(reference),
+                miss: source::TraceMiss::Nothing,
+                set_normal: true,
+                scale_offset: false,
+                preserve_offset: None,
+            },
+        ))));
+    let terrain = Arc::new(Steps::default());
+    let mut points = ControlPoints::default();
+    points.set_terrain(terrain.clone());
+    let cp = CpIndex::new(1).unwrap();
+    points.set_transform(cp, Vec3::ZERO, Quat::IDENTITY);
+    let mut effect = f.start(&points);
+    assert_eq!(effect.root().particles().pos(), &[Vec3::Z * 2.]);
+    for (us, x, cut, z, calls) in [
+        (1000, 2., false, 2., 1),
+        (2000, 4., false, 6., 2),
+        (3000, 4., true, 18., 3),
+    ] {
+        points.set_transform(cp, Vec3::X * x, Quat::IDENTITY);
+        if cut {
+            points.mark_cut(cp);
+        }
+        effect.advance(GameTime::from_micros(us), &points).unwrap();
+        assert_eq!(effect.root().particles().pos(), &[Vec3::Z * z]);
+        assert_eq!(terrain.0.load(Ordering::Relaxed), calls);
+    }
+}
