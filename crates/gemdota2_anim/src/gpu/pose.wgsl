@@ -12,13 +12,16 @@ fn dot64(a:vec4i,b:vec4i)->vec2u{
 
 fn normalize_part(v:i32,len:u32)->i32{
     let mag = u32(abs(v));
-    let q = i32(division(vec2u(mag<<30u,mag>>2u),len).x);
+    let n=vec2u(mag<<30u,mag>>2u);
+    var q:i32;
+    if EXACT{q=i32(division(n,len).x);}else{q=i32(refine(n,len,false));}
     return select(q,-q,v<0);
 }
 
 fn unit(q:vec4i)->vec4i{
-    if !EXACT { return vec4i(normalize(vec4f(q))*1073741824.0); }
-    let len = isqrt64(dot64(q,q));
+    let n=dot64(q,q);
+    var len:u32;
+    if EXACT {len=isqrt64(n);}else{len=refine(n,1u,true);}
     if len==0u { return vec4i(0,0,0,1073741824); }
     return vec4i(normalize_part(q.x,len),normalize_part(q.y,len),
                  normalize_part(q.z,len),normalize_part(q.w,len));

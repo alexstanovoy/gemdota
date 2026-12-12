@@ -28,7 +28,7 @@ Drop the nested workspace. Inherit workspace lints and dependencies for heatel a
 - Meat Hook names a cast activity missing from the base graph. Its authored override is selectable separately. Verify the actual client hook and physical gesture precedence before binding either. The simulator must supply disclosed occurrences, phase progress, effective motion and suspension.
 - Verify the signed turn normalization, linear transitions over the shorter fade, alternating triangular diagonals, model-space rotation blends and overlapping marker choices against paused client observations.
 - Cloth supports direct nodes, parent anchors, rods, capsules, spheres, ground, stray limits, bases, reverse offsets and polar fits. Remaining work includes twist and surface constraints, collider filtering, cloth effects and comparison with captured motion.
-- CPU library only. Live server adaptation, client transcript comparison and GPU parity remain integration work.
+- Live server adaptation, client transcript comparison and the render lane’s in-frame dispatch remain integration work.
 
 ## Native release measurement
 
@@ -51,16 +51,16 @@ Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim
 - Audio owns the full voice cursor, VSND, VCD and phoneme lookup. For each displayed speaker pass its ordered stream to `FacePose::sample(base, |emit| ...)`. Map each audio Flex to `face::Flex` with the identical channel, controller token, value and weight in millionths. Supply an empty stream on silence or lost voice.
 - `FaceRig::read` loads a model's MRPH. `FaceRig::compile` accepts each mesh's Flex. Use `FacePose::weights` in MRPH order for the world and portrait before skinning. Three tests verify the installed jaw rule, expression order, signed ranges and release.
 
-## GPU work in progress
+## GPU integration
 
-`gpu::Batch` packs immutable rig and clip words, event-rate segment instructions and per-instance palette offsets. `gpu::Palette` produces the renderer's three signed Q16.16 rows per bone from the analytic pose. Two packing tests passed. Compute execution and timing follow. Face sampling is moving to the audio lane's stream.
+`gpu::Batch` packs immutable rig and clip words, event-rate segment instructions and per-instance palette offsets. `gpu::Palette` produces the renderer's three signed Q16.16 rows per bone from the analytic pose. Two packing tests passed.
 
-The deterministic-render Vulkan readback test now passes on the RTX 5090 for all 158 bones across ten times, including rate 4/3, long reveal, turn grid, masked gesture, crossfade and suspension. The shader uses four bindings (uniform, immutable words, actor words, writable bone rows) with one 64-thread workgroup per actor. Native dev-only dependencies are wgpu 30 Vulkan/WGSL, bytemuck and pollster.
+The deterministic-render Vulkan readback test now passes on the RTX 5090 for all 158 bones across ten times, including rate 4/3, long reveal, turn grid, masked gesture, crossfade and suspension. The shader uses four bindings (uniform, immutable words, actor words, writable bone rows) with one 256-thread workgroup per actor. Native dev-only dependencies are wgpu 30 Vulkan/WGSL, bytemuck and pollster.
 
 Older PHYS uses `Cloth::first_position_driven() -> Option<usize>`. With no suffix boundary, inverse masses and goal locks select dynamic nodes over the entire non-static range. The unit test enumerates 194 distinct model paths, loads all 18 lacking this field and solves two cloth anchors on each. The neutral beast and flying courier keep their exact installed node and rod counts.
 
 `gpu::MorphPage` accepts the assets lane's sparse Source-space contributions (flex ID, original vertex index, Q16.16 position and normal in float). Write controller-rule outputs with `write_weights` in actor order. `MORPH_SHADER` entry `morph` emits two padded Q16.16 rows per vertex (position and normal deltas). Apply before the vertex's original joint palette in shadow and color passes. Vulkan test compared every vertex of an installed mesh (597 of 3,067 moved for the jaw), plus a silent second actor.
 
-GPU probe on RTX 5090, 240 independently submitted frames after 24 warmups. Scripted 5v5 cast/attack slice plus 105 melee and 105 ranged creeps, 9,590 bones. Deterministic GPU pass 187.040 µs median, 233.984 µs p99 and 235.584 µs maximum. All 67,130 matrices compared at seven instants matched exactly. GPU bytes include 1,428,072 for resident selected clips and rigs, 52,560 event-rate state, 460,320 palette and 16 per frame for time. No upload, CPU work, readback, cloth, facial morphs or drawing in these timestamps.
+GPU probe on RTX 5090, 240 independently submitted frames after 24 warmups. Scripted 5v5 cast/attack slice plus 105 melee and 105 ranged creeps, 9,590 bones. At `243e78f`, deterministic-render took 88.480 µs median, 108.768 µs p99 and 1,052.576 µs maximum. All 67,130 matrices compared at seven instants matched exactly. Raw float normalization drifted by up to 805 Q16.16 units. The default path now verifies and corrects its estimate with wide integer products. It measured 67.648 µs median, 82.432 µs p99, 928.416 µs maximum and zero mismatches on the same workload. GPU bytes include 1,428,072 for resident selected clips and rigs, 52,560 event-rate state, 460,320 palette and 16 per frame for time. No upload, CPU work, readback, cloth, facial morphs or drawing in these timestamps.
 
-Model-space masked rotation blending now runs on the GPU using joint ancestors in parent order. The Vulkan readback matches every joint across nine instants of both an upper-body mask and a nested 3×3 directional grid. The workgroup is now 256 lanes to permit cross-bone blends.
+Model-space masked rotation blending now runs on the GPU using joint ancestors in parent order. The Vulkan readback matches every joint across nine instants of both an upper-body mask and a nested 3×3 directional grid.

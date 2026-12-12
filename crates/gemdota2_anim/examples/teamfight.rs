@@ -163,7 +163,6 @@ fn main() {
         bytes as u64,
         FRAMES + WARM,
     );
-    let mut max_delta = 0;
     let mut verified = 0;
     for frame in 0..FRAMES + WARM {
         let t = frame.saturating_sub(WARM);
@@ -178,12 +177,7 @@ fn main() {
                 let expected = cpu.solve(sampler.local()).unwrap();
                 let base = instances[i].palette.0 as usize;
                 for (joint, (a, b)) in expected.iter().zip(&output[base..]).enumerate() {
-                    if cfg!(feature = "deterministic-render") {
-                        assert_eq!(a, b, "sample {t} instance {i} joint {joint}");
-                    }
-                    for (x, y) in a.as_flattened().iter().zip(b.as_flattened()) {
-                        max_delta = max_delta.max(x.abs_diff(*y));
-                    }
+                    assert_eq!(a, b, "sample {t} instance {i} joint {joint}");
                     verified += 1;
                 }
             }
@@ -193,7 +187,7 @@ fn main() {
     let measured = &mut times[WARM as usize..];
     measured.sort_unstable();
     println!(
-        "deterministic {} frames {} median {} ns p99 {} ns max {} ns. Verified {verified} matrices, max difference {max_delta} Q16 units",
+        "deterministic {} frames {} median {} ns p99 {} ns max {} ns. Verified {verified} matrices exactly",
         cfg!(feature = "deterministic-render"),
         FRAMES,
         measured[119],

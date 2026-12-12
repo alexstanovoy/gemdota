@@ -78,3 +78,35 @@ fn scaled_time(delta: vec2u, clip: u32, game: u32) -> vec2u {
     let fraction = ratio(b.y,game);
     return vec2u((b.x << 16u) | fraction,(a.x << 16u) | (b.x >> 16u));
 }
+
+// Floating estimates bound the initial work on the product path. Correct in
+// integer space and accept only a proved floor. The integer oracle needs no
+// floating-point capability or approximation.
+fn approximate(n:vec2u)->f32 {
+    return f32(n.y)*4294967296.0 + f32(n.x);
+}
+
+fn estimate_product(q:u32,d:u32,root:bool)->vec2u {
+    return product(q,select(d,q,root));
+}
+
+fn refine(n:vec2u,d:u32,root:bool)->u32 {
+    let value=approximate(n);
+    let estimate=u32(select(value/f32(d),sqrt(value),root));
+    let p=estimate_product(estimate,d,root);
+    let over=less(n,p);
+    let error=select(sub64(n,p),sub64(p,n),over);
+    let slope=select(d,max(1u,estimate*2u),root);
+    let correction=u32(approximate(error)/f32(slope));
+    var q=select(estimate+correction,estimate-correction,over);
+    if less(n,estimate_product(q,d,root)) {
+        q--;
+    } else if !less(n,estimate_product(q+1u,d,root)){
+        q++;
+    }
+    if !less(n,estimate_product(q,d,root)) && less(n,estimate_product(q+1u,d,root)){
+        return q;
+    }
+    if root{return isqrt64(n);}
+    return division(n,d).x;
+}
