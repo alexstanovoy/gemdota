@@ -10,6 +10,7 @@ mod input;
 mod playout;
 mod queue;
 mod sound;
+mod ui;
 mod world;
 
 pub mod api {
@@ -22,6 +23,7 @@ pub mod api {
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::sound::{Marker, Soundtrack};
+    pub use super::ui::{AbilityBar, AbilityPress};
     pub use super::world::{
         Fact, GameTime, SceneBatch, SceneReader, TickContext, UnitSample, World, WorldError,
         WorldFrame,

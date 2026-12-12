@@ -9,6 +9,13 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+gemdota2_ui = { path = "crates/gemdota2_ui", default-features = false }
+harfrust = { version = "0.12", default-features = false }
+read-fonts = { version = "0.41", default-features = false }
+thiserror = { version = "2", default-features = false }
+unicode-bidi = { version = "0.3.18", default-features = false }
+unicode-linebreak = { version = "0.1.5", default-features = false }
+unicode-segmentation = { version = "1.14", default-features = false }
 wasm-bindgen = { version = "0.2.129", default-features = false, features = ["std"] }
 gemdota2_audio = { path = "crates/gemdota2_audio", default-features = false }
 libm = { version = "0.2", default-features = false }

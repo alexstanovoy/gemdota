@@ -60,3 +60,6 @@ pub fn expect<T: Debug + PartialEq>(actual: T, expected: Expected<T>) {
 
 mod server;
 pub use server::{Client, Server};
+
+mod install;
+pub use install::Install;

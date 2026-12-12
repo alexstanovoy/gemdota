@@ -15,12 +15,14 @@
 | Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Negative checks | Four isolated source and graph controls passed. Rustc rejected both forbidden product features through the shared guard. |
+| UI to server | `stock_panel_click` passed. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 
 Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
 | Audio | `e76958d` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
+| UI | `68e5e4f` | AbilityBar binds typed buttons and stamped pointer activation. Fixed shift parentheses for Clippy. |
 
 No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 

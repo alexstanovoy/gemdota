@@ -7,5 +7,6 @@ mod scenarios {
     mod playout;
     mod queue;
     mod scene;
+    mod ui;
     mod world;
 }

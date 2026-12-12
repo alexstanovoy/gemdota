@@ -1,0 +1,416 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use heatel::panorama::{
+    self, Combinator, CompoundSelector, Declaration, MAX_LAYOUT_DEPTH, MAX_RULES, PseudoClass,
+    Selector, Stylesheet,
+};
+
+use crate::{Error, Panel, Style, motion::Sequence};
+
+type Defines = BTreeMap<String, String>;
+
+struct Property {
+    name: Arc<str>,
+    value: Arc<str>,
+    important: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Block(Vec<Property>);
+
+impl Block {
+    fn compile(declarations: Vec<Declaration>, defines: &Defines) -> Result<Self, Error> {
+        let mut props = Vec::with_capacity(declarations.len());
+        for d in declarations {
+            let important = d.value.strip_suffix("!important");
+            let value = expand(important.unwrap_or(&d.value).trim(), defines)?;
+            props.push(Property {
+                name: d.property.into(),
+                value: value.into(),
+                important: important.is_some(),
+            });
+        }
+        Ok(Self(props))
+    }
+
+    fn apply(&self, style: &mut Style, important: bool) {
+        for prop in &self.0 {
+            if prop.important == important {
+                style.apply(&prop.name, &prop.value);
+            }
+        }
+    }
+}
+
+/// A bounded set of sheets inherited from enclosing VXML documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scope([u64; 4]);
+
+impl Scope {
+    pub fn include(&mut self, other: Self) {
+        for (set, more) in self.0.iter_mut().zip(other.0) {
+            *set |= more;
+        }
+    }
+    fn has(self, key: usize) -> bool {
+        self.0[key / 64] & (1 << (key % 64)) != 0
+    }
+}
+
+struct Rule {
+    sheet: usize,
+    selector: Selector,
+    specificity: (u32, u32, u32),
+    block: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct Cascade {
+    pub scopes: Vec<Scope>,
+    sequences: BTreeMap<String, Vec<(usize, Arc<Sequence>)>>,
+    pub images: BTreeMap<String, [u16; 2]>,
+    defines: Defines,
+    blocks: Vec<Block>,
+    rules: Vec<Rule>,
+    ids: BTreeMap<String, Vec<usize>>,
+    classes: BTreeMap<String, Vec<usize>>,
+    tags: BTreeMap<String, Vec<usize>>,
+    any: Vec<usize>,
+    scratch: Vec<usize>,
+}
+
+impl Cascade {
+    pub fn load(
+        document: &crate::Document,
+        mut read: impl FnMut(&str) -> Result<Stylesheet, Error>,
+    ) -> Result<Self, Error> {
+        let mut css = Self::default();
+        let mut loaded = BTreeMap::new();
+        for layout in std::iter::once(&document.layout).chain(&document.widgets) {
+            let mut scope = Scope::default();
+            for include in &layout.styles {
+                scope.include(css.import(&include.path, &mut read, &mut loaded, 0)?);
+            }
+            css.scopes.push(scope);
+        }
+        // Stable order preserves document order across selectors with equal specificity.
+        css.rules.sort_by_key(|rule| rule.specificity);
+        for (index, rule) in css.rules.iter().enumerate() {
+            for seg in &rule.selector.segments {
+                index_classes(&mut css.classes, &seg.compound);
+            }
+            let Some(last) = rule.selector.segments.last() else {
+                continue;
+            };
+            let c = &last.compound;
+            let bucket = if let Some(id) = &c.id {
+                css.ids.entry(id.clone()).or_default()
+            } else if let Some(class) = c.classes.first() {
+                css.classes.entry(class.clone()).or_default()
+            } else if let Some(tag) = &c.tag {
+                css.tags.entry(tag.to_ascii_lowercase()).or_default()
+            } else {
+                &mut css.any
+            };
+            bucket.push(index);
+        }
+        Ok(css)
+    }
+
+    fn import(
+        &mut self,
+        raw: &str,
+        read: &mut impl FnMut(&str) -> Result<Stylesheet, Error>,
+        loaded: &mut BTreeMap<String, Scope>,
+        depth: usize,
+    ) -> Result<Scope, Error> {
+        let path = style_path(raw)?;
+        if let Some(scope) = loaded.get(&path) {
+            return Ok(*scope);
+        }
+        if depth >= 32 || loaded.len() >= 256 {
+            return Err(Error::Limit("stylesheet imports"));
+        }
+        let key = loaded.len();
+        let mut scope = Scope::default();
+        scope.0[key / 64] = 1 << (key % 64);
+        loaded.insert(path.clone(), scope);
+        let sheet = read(&path)?;
+        for nested in &sheet.imports {
+            scope.include(self.import(nested, read, loaded, depth + 1)?);
+        }
+        for image in sheet.images {
+            if image.width != 0 && image.height != 0 {
+                self.images
+                    .entry(image.path)
+                    .or_insert([image.width, image.height]);
+            }
+        }
+        for def in sheet.defines {
+            self.defines.insert(def.name, def.value);
+        }
+        for animation in sheet.keyframes {
+            let mut sequence = Sequence::default();
+            for stop in animation.stops {
+                let block = Block::compile(stop.declarations, &self.defines)?;
+                let mut style = Style::default();
+                block.apply(&mut style, false);
+                block.apply(&mut style, true);
+                sequence.push(&stop.offset, &style);
+            }
+            sequence.sort();
+            self.sequences
+                .entry(animation.name)
+                .or_default()
+                .push((key, Arc::new(sequence)));
+        }
+        for rule in sheet.rules {
+            if self.rules.len() + rule.selectors.len() > MAX_RULES {
+                return Err(Error::Limit("CSS selectors"));
+            }
+            let block = self.blocks.len();
+            self.blocks
+                .push(Block::compile(rule.declarations, &self.defines)?);
+            for selector in rule.selectors {
+                let specificity = selector.specificity();
+                self.rules.push(Rule {
+                    sheet: key,
+                    selector,
+                    specificity,
+                    block,
+                });
+            }
+        }
+        loaded.insert(path, scope);
+        Ok(scope)
+    }
+
+    pub fn inline(&self, style: Option<&str>) -> Result<Block, Error> {
+        let Some(style) = style else {
+            return Ok(Block::default());
+        };
+        let sheet = panorama::parse_css(&format!("Panel {{ {style} }}"))?;
+        let Some(rule) = sheet.rules.into_iter().next() else {
+            return Ok(Block::default());
+        };
+        Block::compile(rule.declarations, &self.defines)
+    }
+
+    pub fn sequence(&self, name: &str, scope: Scope) -> Option<&Arc<Sequence>> {
+        self.sequences
+            .get(name.trim_matches(['\'', '"']))?
+            .iter()
+            .rev()
+            .find(|(sheet, _)| scope.has(*sheet))
+            .map(|(_, seq)| seq)
+    }
+
+    pub fn has_class(&self, name: &str) -> bool {
+        self.classes.contains_key(name)
+    }
+
+    pub fn compute(
+        &mut self,
+        rows: &[Panel],
+        i: usize,
+        inline: &Block,
+        previous: &mut Vec<usize>,
+        force: bool,
+    ) -> Option<Style> {
+        let node = &rows[i];
+        let mut ancestors = [0; MAX_LAYOUT_DEPTH];
+        let mut depth = 0;
+        let mut next = node.parent;
+        while let Some(parent) = next {
+            ancestors[depth] = parent.index();
+            depth += 1;
+            next = rows[parent.index()].parent;
+        }
+        let ancestors = &ancestors[..depth];
+        let scratch = &mut self.scratch;
+        scratch.clear();
+        scratch.extend_from_slice(&self.any);
+        if let Some(bucket) = node.name.as_ref().and_then(|n| self.ids.get(n)) {
+            scratch.extend_from_slice(bucket);
+        }
+        for class in &node.classes {
+            if let Some(bucket) = self.classes.get(class) {
+                scratch.extend_from_slice(bucket);
+            }
+        }
+        if let Some(bucket) = self.tags.get(&node.tag) {
+            scratch.extend_from_slice(bucket);
+        }
+        scratch.retain(|&k| {
+            node.scope.has(self.rules[k].sheet)
+                && matches(&self.rules[k].selector, rows, i, ancestors)
+        });
+        scratch.sort_unstable();
+        if !force && previous == scratch {
+            return None;
+        }
+        previous.clone_from(scratch);
+        let mut style = Style::default();
+        let mut scale = style.scale;
+        if let Some(&parent) = ancestors.first() {
+            style.text.clone_from(&rows[parent].style.text);
+            scale = rows[parent].style.scale;
+        }
+        for important in [false, true] {
+            for &k in scratch.iter() {
+                self.blocks[self.rules[k].block].apply(&mut style, important);
+            }
+            inline.apply(&mut style, important);
+        }
+        style.scale_lengths(scale);
+        Some(style)
+    }
+}
+
+fn style_path(raw: &str) -> Result<String, Error> {
+    let path = raw
+        .strip_prefix("s2r://")
+        .or_else(|| raw.strip_prefix("file://"))
+        .unwrap_or(raw);
+    if path.starts_with('/')
+        || path.contains(['\\', ':'])
+        || path.split('/').any(|s| matches!(s, ".." | "." | ""))
+    {
+        return Err(Error::InvalidPath(raw.into()));
+    }
+    let path =
+        path.replacen("{styles}/", "panorama/styles/", 1)
+            .replacen("{resources}/", "panorama/", 1);
+    Ok(if let Some(p) = path.strip_suffix(".css") {
+        format!("{p}.vcss_c")
+    } else if path.ends_with(".vcss") {
+        format!("{path}_c")
+    } else {
+        path
+    })
+}
+
+fn index_classes(index: &mut BTreeMap<String, Vec<usize>>, compound: &CompoundSelector) {
+    for name in &compound.classes {
+        index.entry(name.clone()).or_default();
+    }
+    for pseudo in &compound.pseudos {
+        if let PseudoClass::Not(inner) = pseudo {
+            index_classes(index, inner);
+        }
+    }
+}
+
+/// Bit 0 is the immediate parent. Keep all matches so an earlier child
+/// combinator can still select a more distant ancestor of the same class.
+fn matches(selector: &Selector, rows: &[Panel], i: usize, ancestors: &[usize]) -> bool {
+    let Some((mut right, left)) = selector.segments.split_last() else {
+        return false;
+    };
+    if !compound_matches(&right.compound, &rows[i]) {
+        return false;
+    }
+    let mut allowed = 1u128;
+    for seg in left.iter().rev() {
+        if right.combinator != Some(Combinator::Child) {
+            allowed |= allowed.wrapping_neg();
+        }
+        let mut matched = 0;
+        while allowed != 0 {
+            let n = allowed.trailing_zeros() as usize;
+            if n >= ancestors.len() {
+                break;
+            }
+            allowed &= allowed - 1;
+            if compound_matches(&seg.compound, &rows[ancestors[n]]) {
+                matched |= 1u128 << n;
+            }
+        }
+        if matched == 0 {
+            return false;
+        }
+        allowed = matched << 1;
+        right = seg;
+    }
+    true
+}
+
+fn compound_matches(c: &CompoundSelector, p: &Panel) -> bool {
+    let s = p.state;
+    c.id.as_ref().is_none_or(|id| p.name.as_ref() == Some(id))
+        && c.tag
+            .as_ref()
+            .is_none_or(|tag| p.kind.eq_ignore_ascii_case(tag))
+        && c.classes.iter().all(|class| p.classes.contains(class))
+        && c.pseudos.iter().all(|pseudo| match pseudo {
+            PseudoClass::Hover => s.hovered,
+            PseudoClass::Active => s.active,
+            PseudoClass::Selected => s.selected,
+            PseudoClass::Disabled => s.disabled,
+            PseudoClass::Enabled => !s.disabled,
+            PseudoClass::Focus => s.focused,
+            PseudoClass::DescendantFocus => s.descendant_focus,
+            PseudoClass::ParentDisabled => s.parent_disabled,
+            PseudoClass::Not(inner) => !compound_matches(inner, p),
+            PseudoClass::Other(key) => key == "activationdisabled" && s.disabled,
+        })
+}
+
+// @define names can occur inside function arguments, but never in quoted
+// resources, colour literals or as a substring of another identifier.
+fn expand(raw: &str, defines: &Defines) -> Result<String, Error> {
+    const MAX: usize = 64 * 1024;
+    if raw.len() > MAX {
+        return Err(Error::Limit("CSS value"));
+    }
+    let mut value = raw.to_owned();
+    for _ in 0..16 {
+        let mut out = String::with_capacity(value.len());
+        let mut tail = value.as_str();
+        let mut changed = false;
+        let mut quote = None;
+        let mut escaped = false;
+        while let Some(first) = tail.chars().next() {
+            if quote.is_none() && (first.is_ascii_alphanumeric() || matches!(first, '_' | '-')) {
+                let n = tail
+                    .bytes()
+                    .take_while(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    .count();
+                let (word, rest) = tail.split_at(n);
+                if !out.ends_with('#')
+                    && !rest.starts_with('(')
+                    && let Some(replacement) = defines.get(word)
+                {
+                    if replacement.len() > MAX - out.len() {
+                        return Err(Error::Limit("expanded CSS value"));
+                    }
+                    out.push_str(replacement);
+                    changed = true;
+                } else {
+                    out.push_str(word);
+                }
+                tail = rest;
+            } else {
+                if escaped {
+                    escaped = false;
+                } else if quote == Some(first) {
+                    quote = None;
+                } else if first == '\\' {
+                    escaped = true;
+                } else if quote.is_none() && matches!(first, '\'' | '"') {
+                    quote = Some(first);
+                }
+                out.push(first);
+                tail = &tail[first.len_utf8()..];
+            }
+            if out.len() > MAX {
+                return Err(Error::Limit("expanded CSS value"));
+            }
+        }
+        if !changed || out == value {
+            return Ok(out);
+        }
+        value = out;
+    }
+    Err(Error::Limit("cyclic CSS defines"))
+}

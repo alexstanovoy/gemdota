@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+heatel.workspace = true
 gemdota2_engine = { workspace = true, features = ["snapshot"] }
 gemdota2_feed.workspace = true
 bota_proto.workspace = true

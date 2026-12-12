@@ -23,3 +23,5 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 `ClientApp::next_scene(&mut SceneReader)` drains visibility changes, observed template IDs, integer transforms and discontinuity flags. Use the batch before the next read. A baseline replaces the old history. Call `invalidate()` on downstream loss. `ClientApp::sample(at)` picks the permitted delayed cut. An instance's two transforms are equal across a hold or jump. Never display the receipt frontier directly.
 
 `Soundtrack` routes an authorized marker at a signed tick plus Q0.16 phase through the lane's `AudioEngine`. Commit through an exclusive output sample with ready media, then feed `drain()` to the mixer's ordered pull. Validate the sound binding and listener grant before scheduling. No event name lookup belongs on the frame path.
+
+`AbilityBar` receives scoped ability button handles resolved at mount. Bind it to a displayed frame and seat. A press carries that observation until the engine rechecks the current hero, slot revision, target visibility and shared admission. The binding never sets geometry or colors.

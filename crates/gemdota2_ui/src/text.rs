@@ -1,0 +1,403 @@
+//! Shape in font units, then convert each advance and offset once. No system
+//! font enumeration, device metrics or pixel rounding enters layout.
+use std::{ops::Range, sync::Arc};
+
+use harfrust::{Direction, FontRef, Language, ShapeOptions, ShaperData, UnicodeBuffer};
+use read_fonts::TableProvider;
+use unicode_bidi::ParagraphBidiInfo;
+use unicode_linebreak::linebreaks;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Work};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FontId(u16);
+
+struct Face {
+    family: String,
+    weight: u16,
+    italic: bool,
+    bytes: Arc<[u8]>,
+    data: ShaperData,
+    em: i32,
+    ascent: i32,
+    height: i32,
+}
+
+impl Face {
+    fn font(&self) -> FontRef<'_> {
+        FontRef::new(&self.bytes).expect("validated immutable font")
+    }
+}
+
+/// Immutable once mounted. Order breaks ties and sets the fallback order.
+#[derive(Default)]
+pub struct Fonts(Vec<Face>);
+
+impl Fonts {
+    pub fn add(
+        &mut self,
+        family: &str,
+        weight: u16,
+        italic: bool,
+        bytes: Arc<[u8]>,
+    ) -> Result<FontId, Error> {
+        let id = FontId(
+            self.0
+                .len()
+                .try_into()
+                .map_err(|_| Error::Limit("font count"))?,
+        );
+        let font = FontRef::new(&bytes).map_err(|_| Error::Font("directory"))?;
+        let em = i32::from(font.head().map_err(|_| Error::Font("head"))?.units_per_em());
+        if em == 0 {
+            return Err(Error::Font("unitsPerEm"));
+        }
+        let metrics = font.hhea().map_err(|_| Error::Font("hhea"))?;
+        let ascent = i32::from(metrics.ascender().to_i16());
+        let height = ascent - i32::from(metrics.descender().to_i16())
+            + i32::from(metrics.line_gap().to_i16());
+        font.cmap().map_err(|_| Error::Font("cmap"))?;
+        let data = ShaperData::new(&font);
+        self.0.push(Face {
+            family: family.into(),
+            weight,
+            italic,
+            bytes,
+            data,
+            em,
+            ascent,
+            height,
+        });
+        Ok(id)
+    }
+
+    pub fn bytes(&self, id: FontId) -> Option<&[u8]> {
+        self.0
+            .get(usize::from(id.0))
+            .map(|face| face.bytes.as_ref())
+    }
+
+    fn priority(&self, style: &TextStyle) -> Vec<FontId> {
+        let mut order: Vec<_> = (0..self.0.len()).map(|i| FontId(i as u16)).collect();
+        order.sort_unstable_by_key(|&id| {
+            let face = &self.0[usize::from(id.0)];
+            let family = style
+                .family
+                .split(',')
+                .position(|s| {
+                    s.trim()
+                        .trim_matches(['\'', '"'])
+                        .eq_ignore_ascii_case(&face.family)
+                })
+                .unwrap_or(usize::MAX);
+            (
+                family,
+                face.italic != style.italic,
+                face.weight.abs_diff(style.weight),
+                id.0,
+            )
+        });
+        order
+    }
+}
+
+/// Baseline positions relative to the content box, in visual order. `cluster`
+/// is the UTF-8 byte index in the final transformed label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Glyph {
+    pub font: FontId,
+    pub glyph: u32,
+    pub cluster: u32,
+    pub origin: [U; 2],
+    pub advance: U,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub glyphs: Range<usize>,
+    pub width: U,
+    pub baseline: U,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Label {
+    pub glyphs: Vec<Glyph>,
+    pub lines: Vec<Line>,
+    pub size: [U; 2],
+    pub em: [U; 2],
+    pub missing: usize,
+}
+
+struct Shaper<'a> {
+    fonts: &'a Fonts,
+    order: Vec<FontId>,
+    language: Option<Language>,
+    em: [U; 2],
+    spacing: U,
+    line_height: U,
+    ascent: U,
+    buffer: UnicodeBuffer,
+}
+
+impl Shaper<'_> {
+    fn face_for(&self, cluster: &str) -> FontId {
+        self.order
+            .iter()
+            .copied()
+            .find(|&id| {
+                let face = &self.fonts.0[usize::from(id.0)];
+                face.font()
+                    .cmap()
+                    .is_ok_and(|map| cluster.chars().all(|c| map.map_codepoint(c).is_some()))
+            })
+            .unwrap_or(self.order[0])
+    }
+
+    fn shape_range(&mut self, text: &str, start: usize, rtl: bool, glyphs: &mut Vec<Glyph>) {
+        let mut spans: Vec<(FontId, Range<usize>)> = Vec::new();
+        for (offset, grapheme) in text.grapheme_indices(true) {
+            let font = self.face_for(grapheme);
+            let end = offset + grapheme.len();
+            if let Some((id, range)) = spans.last_mut()
+                && *id == font
+            {
+                range.end = end;
+            } else {
+                spans.push((font, offset..end));
+            }
+        }
+        if rtl {
+            spans.reverse();
+        }
+        for (id, span) in spans {
+            let face = &self.fonts.0[usize::from(id.0)];
+            let shaper = face.data.shaper(&face.font()).build();
+            let mut buf = std::mem::take(&mut self.buffer);
+            buf.push_str(&text[span.clone()]);
+            buf.set_direction(if rtl {
+                Direction::RightToLeft
+            } else {
+                Direction::LeftToRight
+            });
+            if let Some(lang) = &self.language {
+                buf.set_language(lang.clone());
+            }
+            buf.guess_segment_properties();
+            let shaped = shaper.shape(buf, ShapeOptions::new());
+            let x = |n| self.em[0].scaled(n, face.em);
+            let y = |n| self.em[1].scaled(n, face.em);
+            for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                let advance = x(pos.x_advance);
+                glyphs.push(Glyph {
+                    font: id,
+                    glyph: info.glyph_id,
+                    cluster: (start + span.start) as u32 + info.cluster,
+                    origin: [x(pos.x_offset), U::ZERO - y(pos.y_offset)],
+                    advance: if advance == U::ZERO {
+                        advance
+                    } else {
+                        advance + self.spacing
+                    },
+                });
+            }
+            self.buffer = shaped.clear();
+        }
+    }
+
+    fn shape_line(
+        &mut self,
+        bidi: &ParagraphBidiInfo<'_>,
+        offset: usize,
+        range: Range<usize>,
+        glyphs: &mut Vec<Glyph>,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        if !bidi.has_rtl() {
+            self.shape_range(
+                &bidi.text[range.clone()],
+                offset + range.start,
+                false,
+                glyphs,
+            );
+            return;
+        }
+        let (levels, runs) = bidi.visual_runs(range);
+        for run in runs {
+            let rtl = levels[run.start].is_rtl();
+            self.shape_range(&bidi.text[run.clone()], offset + run.start, rtl, glyphs);
+        }
+    }
+
+    fn paragraph(&mut self, text: &str, offset: usize, width: Option<U>, out: &mut Label) {
+        let bidi = ParagraphBidiInfo::new(text, None);
+        let first = out.glyphs.len();
+        self.shape_line(&bidi, offset, 0..text.len(), &mut out.glyphs);
+        let glyphs = &out.glyphs[first..];
+        let total = glyphs.iter().fold(U::ZERO, |w, g| w + g.advance);
+        let Some(width) = width.filter(|&w| w > U::ZERO && total > w) else {
+            self.finish_line(first, out);
+            return;
+        };
+        // Break in logical order. Re-shape the resulting lines for joining
+        // forms and run direction at the new line boundaries.
+        let mut advances = vec![U::ZERO; text.len()];
+        for g in glyphs {
+            advances[g.cluster as usize - offset] += g.advance;
+        }
+        out.glyphs.truncate(first);
+        let mut start = 0;
+        let mut previous = 0;
+        let mut used = U::ZERO;
+        for (end, _) in linebreaks(text) {
+            let word = text[previous..end].trim_end_matches([' ', '\t']);
+            let sum =
+                |range: Range<usize>| advances[range].iter().copied().fold(U::ZERO, |w, a| w + a);
+            if previous > start && used + sum(previous..previous + word.len()) > width {
+                let last = start + text[start..previous].trim_end_matches([' ', '\t']).len();
+                let first = out.glyphs.len();
+                self.shape_line(&bidi, offset, start..last, &mut out.glyphs);
+                self.finish_line(first, out);
+                start = previous;
+                used = U::ZERO;
+            }
+            used += sum(previous..end);
+            previous = end;
+        }
+        let first = out.glyphs.len();
+        self.shape_line(&bidi, offset, start..text.len(), &mut out.glyphs);
+        self.finish_line(first, out);
+    }
+
+    fn finish_line(&self, first: usize, out: &mut Label) {
+        let baseline = out.size[1] + self.ascent;
+        let mut width = U::ZERO;
+        for glyph in &mut out.glyphs[first..] {
+            glyph.origin[0] += width;
+            glyph.origin[1] += baseline;
+            width += glyph.advance;
+            out.missing += usize::from(glyph.glyph == 0);
+        }
+        out.lines.push(Line {
+            glyphs: first..out.glyphs.len(),
+            width,
+            baseline,
+        });
+        out.size[0] = out.size[0].max(width);
+        out.size[1] += self.line_height;
+    }
+}
+
+impl Label {
+    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool) {
+        if style.shrink && self.size[0] > room[0] && room[0] > U::ZERO {
+            let shrink = |v: U| v.scaled(room[0].raw(), self.size[0].raw());
+            self.em = self.em.map(shrink);
+            for glyph in &mut self.glyphs {
+                glyph.origin = glyph.origin.map(shrink);
+                glyph.advance = shrink(glyph.advance);
+            }
+            for line in &mut self.lines {
+                line.width = shrink(line.width);
+                line.baseline = shrink(line.baseline);
+            }
+            self.size = self.size.map(shrink);
+        }
+        let width = if fixed_width { room[0] } else { self.size[0] };
+        for line in &self.lines {
+            let free = width - line.width;
+            let offset = match style.align {
+                Align::Start => U::ZERO,
+                Align::Center => free.scaled(1, 2),
+                Align::End => free,
+            };
+            for g in &mut self.glyphs[line.glyphs.clone()] {
+                g.origin[0] += offset;
+            }
+        }
+    }
+}
+
+impl Ui {
+    pub fn fonts(&self) -> &Fonts {
+        &self.fonts
+    }
+    pub fn set_fonts(&mut self, fonts: Arc<Fonts>) {
+        if Arc::ptr_eq(&fonts, &self.fonts) {
+            return;
+        }
+        self.fonts = fonts;
+        for i in 0..self.rows.len() {
+            if self.rows[i].text.is_some() {
+                self.invalidate_label(i);
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_label(&mut self, i: usize) {
+        self.nodes[i].shape_key = None;
+        self.invalidate(i, true);
+    }
+
+    pub(crate) fn measure_label(
+        &mut self,
+        i: usize,
+        room: [U; 2],
+        fixed_width: bool,
+        work: &mut Work,
+    ) -> [U; 2] {
+        let key = (room[0], fixed_width);
+        let row = &mut self.rows[i];
+        if self.nodes[i].shape_key == Some(key) {
+            return row.label.as_ref().map_or([U::ZERO; 2], |label| label.size);
+        }
+        self.nodes[i].shape_key = Some(key);
+        let Some(text) = row
+            .text
+            .as_deref()
+            .filter(|s| !s.is_empty() && !self.fonts.0.is_empty())
+        else {
+            row.label = None;
+            return [U::ZERO; 2];
+        };
+        let style = &row.style.text;
+        let [x, y] = row.style.scale;
+        let em = [x.apply(style.size), y.apply(style.size)];
+        let order = self.fonts.priority(style);
+        let face = &self.fonts.0[usize::from(order[0].0)];
+        let line_height = style
+            .line_height
+            .scaled(y)
+            .absolute(em[1])
+            .unwrap_or_else(|| em[1].scaled(face.height, face.em))
+            .max(U::ZERO);
+        let mut shaper = Shaper {
+            fonts: &self.fonts,
+            order,
+            language: self.locale.language().parse().ok(),
+            em,
+            spacing: x.apply(style.spacing),
+            line_height,
+            ascent: em[1].scaled(face.ascent, face.em),
+            buffer: UnicodeBuffer::new(),
+        };
+        let mut out = Label {
+            em,
+            ..Label::default()
+        };
+        let mut offset = 0;
+        for line in text.split('\n') {
+            let width = (style.wrap && !style.shrink).then_some(room[0]);
+            shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
+            offset += line.len() + 1;
+        }
+        out.fit(style, room, fixed_width);
+        let size = out.size;
+        row.label = Some(out);
+        self.changed.push(row.id);
+        work.shaped += 1;
+        size
+    }
+}

@@ -4,24 +4,11 @@ use gemdota2_audio::{
 };
 use gemdota2_engine::api::{Marker, Soundtrack, Speed, TickRate};
 use gemdota2_testkit::{Expected, expect};
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 fn install_event(root: &str) -> (Arc<Catalog>, Media) {
-    let dota = PathBuf::from(
-        std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota for the soundevent fixture"),
-    );
-    let mounts = [dota.clone(), dota.join("../core")].map(|path| {
-        let source = heatel::DirSource::new(path);
-        let archive = heatel::Vpk::open(&source, "pak01_dir.vpk").unwrap();
-        (source, archive)
-    });
-    let mut read = |path: &str| {
-        let (source, archive) = mounts
-            .iter()
-            .find(|(_, archive)| archive.get(path).is_some())
-            .ok_or_else(|| format!("missing {path}"))?;
-        archive.read_file(source, path).map_err(|e| e.to_string())
-    };
+    let install = gemdota2_testkit::Install::open();
+    let mut read = |path: &str| install.read(path);
     let mut cooker = Cooker::default();
     cooker
         .load(&mut read, "soundevents/soundevents_manifest.vrman")
