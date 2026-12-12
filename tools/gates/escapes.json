@@ -1,4 +1,5 @@
 [
   {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native monotonic clock port"},
-  {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native process origin"}
+  {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native process origin"},
+  {"file":"crates/gemdota2_anim/examples/measure.rs","id":"expect:clippy::disallowed_methods","reason":"native animation timing probe only"}
 ]

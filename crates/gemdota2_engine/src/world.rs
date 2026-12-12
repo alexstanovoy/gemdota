@@ -1,5 +1,6 @@
 //! A live history for one point of view. The session admits records and the
 //! engine keeps their presentation horizon, including the older discrete state.
+mod occurrence;
 mod scene;
 use crate::api::{Instant, Live, Tick, TickRate, TimingError};
 use alloc::{
@@ -8,6 +9,7 @@ use alloc::{
 };
 use bota_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
+pub use occurrence::Occurrence;
 use scene::Scope;
 pub use scene::{SceneBatch, SceneReader};
 
@@ -29,12 +31,17 @@ impl GameTime {
 
 /// One delivery edge. An event in a skipped prefix deliberately has no view.
 pub struct TickContext<'a> {
+    scope: Scope,
+    game_tick: Option<i64>,
     tick: Tick,
     view: Option<&'a WorldView>,
     events: &'a [EventKind],
 }
 
 impl<'a> TickContext<'a> {
+    pub fn game_tick(&self) -> Option<i64> {
+        self.game_tick
+    }
     pub fn tick(&self) -> Tick {
         self.tick
     }
@@ -43,10 +50,12 @@ impl<'a> TickContext<'a> {
     }
     pub fn facts(&self) -> impl Iterator<Item = Fact<'a>> {
         let tick = self.tick;
+        let scope = self.scope;
         self.events
             .iter()
             .enumerate()
             .map(move |(ordinal, event)| Fact {
+                scope,
                 tick,
                 ordinal: ordinal as u32,
                 event,
@@ -55,6 +64,7 @@ impl<'a> TickContext<'a> {
 }
 
 pub struct Fact<'a> {
+    scope: Scope,
     tick: Tick,
     ordinal: u32,
     event: &'a EventKind,
@@ -168,12 +178,16 @@ impl World {
         }
         for skipped in &view.skipped_ticks {
             on_tick(TickContext {
+                scope: self.scope,
+                game_tick: None,
                 tick: Tick::from_record(skipped.tick),
                 view: None,
                 events: &skipped.events,
             });
         }
         on_tick(TickContext {
+            scope: self.scope,
+            game_tick: Some(i64::from(view.game_tick()) - i64::from(self.pregame)),
             tick,
             view: Some(&view),
             events,

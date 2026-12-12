@@ -17,6 +17,7 @@
 | Negative checks | Four isolated source and graph controls passed. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `stock_panel_click` passed. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
+| Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
 
 Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
@@ -25,6 +26,7 @@ Next up are scene consumers. See [integration](INTEGRATION.md) and [simulator ne
 | Audio | `e76958d` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` | AbilityBar binds typed buttons and stamped pointer activation. Fixed shift parentheses for Clippy. |
 | Assets | `b0f6dcc` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
+| Animation | `cc1c855` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 
 No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 

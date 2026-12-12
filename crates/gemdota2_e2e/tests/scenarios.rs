@@ -1,4 +1,5 @@
 mod scenarios {
+    mod animation;
     mod assets;
     mod audio;
     mod clock;

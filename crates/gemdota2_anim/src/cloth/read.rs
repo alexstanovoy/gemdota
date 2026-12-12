@@ -1,0 +1,355 @@
+use super::*;
+use heatel::{Resource, kv3::Value, model::ModelRig};
+
+type Result<T> = std::result::Result<T, String>;
+
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
+    v.get(key)
+        .ok_or_else(|| format!("missing cloth field {key}"))
+}
+fn array<'a>(v: &'a Value, key: &str) -> Result<&'a [Value]> {
+    field(v, key)?
+        .as_array()
+        .ok_or_else(|| format!("invalid cloth list {key}"))
+}
+fn number(v: &Value) -> Result<f32> {
+    v.as_f64()
+        .map(|x| x as f32)
+        .filter(|x| x.is_finite())
+        .ok_or_else(|| "invalid cloth number".into())
+}
+fn scalar(v: &Value, key: &str) -> Result<f32> {
+    number(field(v, key)?)
+}
+fn vector(values: &[Value]) -> Result<Vec3> {
+    let [x, y, z, ..] = values else {
+        return Err("short cloth vector".into());
+    };
+    Ok(Vec3::new(number(x)?, number(y)?, number(z)?))
+}
+fn rotation(values: &[Value]) -> Result<Quat> {
+    let [x, y, z, w, ..] = values else {
+        return Err("short cloth quaternion".into());
+    };
+    let q = Quat::from_xyzw(number(x)?, number(y)?, number(z)?, number(w)?);
+    if !(q.length_squared() > 0.0 && q.length_squared().is_finite()) {
+        return Err("degenerate cloth quaternion".into());
+    }
+    Ok(q.normalize())
+}
+fn transform(row: &Value) -> Result<(Vec3, Quat)> {
+    let values = row.as_array().ok_or("invalid cloth transform")?;
+    Ok((
+        vector(values)?,
+        rotation(values.get(4..).ok_or("missing cloth rotation")?)?,
+    ))
+}
+fn integer(v: &Value) -> Result<usize> {
+    v.as_u64()
+        .and_then(|x| usize::try_from(x).ok())
+        .ok_or_else(|| "invalid cloth index".into())
+}
+fn sphere(v: &Value) -> Result<(Vec3, f32)> {
+    let raw = v.as_array().ok_or("invalid cloth sphere")?;
+    let radius = number(raw.get(3).ok_or("missing sphere radius")?)?;
+    if radius < 0.0 {
+        return Err("negative cloth radius".into());
+    }
+    Ok((vector(raw)?, radius))
+}
+
+struct Reader<'a> {
+    model: &'a Value,
+    count: usize,
+}
+
+impl Reader<'_> {
+    fn list(&self, key: &str) -> Result<&[Value]> {
+        let Some(value) = self.model.get(key) else {
+            return Ok(&[]);
+        };
+        let list = value
+            .as_array()
+            .ok_or_else(|| format!("invalid cloth array {key}"))?;
+        if list.len() > 65536 {
+            return Err(format!("cloth array {key} too large"));
+        }
+        Ok(list)
+    }
+
+    fn node(&self, v: &Value) -> Result<usize> {
+        let i = integer(v)?;
+        if i >= self.count {
+            return Err(format!("cloth node {i} outside {}", self.count));
+        }
+        Ok(i)
+    }
+    fn index(&self, v: &Value, key: &str) -> Result<usize> {
+        self.node(field(v, key)?)
+    }
+    fn pair(&self, v: &Value) -> Result<[usize; 2]> {
+        let [a, b] = array(v, "nNode")? else {
+            return Err("invalid cloth node pair".into());
+        };
+        Ok([self.node(a)?, self.node(b)?])
+    }
+
+    fn nodes(&self, rig: &ModelRig, pinned: usize, driven: usize) -> Result<Vec<Node>> {
+        let names = self.list("m_CtrlName")?;
+        let poses = self.list("m_InitPose")?;
+        let masses = self.list("m_NodeInvMasses")?;
+        let integrators = self.list("m_NodeIntegrator")?;
+        let radii = self.list("m_NodeCollisionRadii")?;
+        if [names, poses, masses, integrators]
+            .iter()
+            .any(|a| a.len() != self.count)
+            || (!radii.is_empty() && radii.len() != self.count - pinned)
+        {
+            return Err("cloth node arrays do not match their declared lengths".into());
+        }
+        let mut nodes = Vec::with_capacity(self.count);
+        for i in 0..self.count {
+            let (rest, orientation) = transform(&poses[i])?;
+            let name = names[i].as_str().ok_or("invalid cloth node name")?;
+            let bone = rig
+                .bones
+                .iter()
+                .position(|b| b.name.eq_ignore_ascii_case(name))
+                .map(BoneId);
+            let ig = &integrators[i];
+            let radius = i
+                .checked_sub(pinned)
+                .and_then(|j| radii.get(j))
+                .map(number)
+                .transpose()?
+                .unwrap_or_default();
+            nodes.push(Node {
+                bone,
+                rest,
+                orientation,
+                radius,
+                dynamic: (pinned..driven).contains(&i) && number(&masses[i])? > 0.0,
+                gravity: scalar(ig, "flGravity")?,
+                damping: scalar(ig, "flPointDamping")?,
+                force: scalar(ig, "flAnimationForceAttraction")?,
+                attraction: scalar(ig, "flAnimationVertexAttraction")?,
+            });
+        }
+        for lock in self.list("m_LockToGoal")? {
+            nodes[self.node(lock)?].dynamic = false;
+        }
+        Ok(nodes)
+    }
+
+    fn offsets(&self, nodes: &mut [Node]) -> Result<Vec<Offset>> {
+        let mut out = Vec::new();
+        for key in [
+            "m_CtrlOffsets",
+            "m_CtrlOsOffsets",
+            "m_CtrlSoftOffsets",
+            "m_LockToParent",
+        ] {
+            for row in self.list(key)? {
+                let parent = self.index(row, "nCtrlParent")?;
+                let child = self.index(row, "nCtrlChild")?;
+                let offset = if key == "m_CtrlOsOffsets" {
+                    nodes[parent].orientation.inverse() * (nodes[child].rest - nodes[parent].rest)
+                } else {
+                    vector(array(row, "vOffset")?)?
+                };
+                let weight = if key == "m_CtrlSoftOffsets" {
+                    scalar(row, "flAlpha")?
+                } else {
+                    1.0
+                };
+                if key == "m_LockToParent" {
+                    nodes[child].dynamic = false
+                }
+                out.push(Offset {
+                    parent,
+                    child,
+                    offset,
+                    weight,
+                })
+            }
+        }
+        Ok(out)
+    }
+
+    fn colliders(&self) -> Result<Vec<Collider>> {
+        let mut out = Vec::new();
+        for (key, tapered) in [("m_TaperedCapsuleRigids", true), ("m_SphereRigids", false)] {
+            for row in self.list(key)? {
+                let node = self.index(row, "nNode")?;
+                let [(a, r0), (b, r1)] = if tapered {
+                    let [a, b] = array(row, "vSphere")? else {
+                        return Err("invalid tapered capsule".into());
+                    };
+                    [sphere(a)?, sphere(b)?]
+                } else {
+                    [sphere(field(row, "vSphere")?)?; 2]
+                };
+                out.push(Collider { node, a, b, r0, r1 });
+            }
+        }
+        if self.count * out.len() > 1 << 20 {
+            return Err("cloth collision budget exceeded".into());
+        }
+        Ok(out)
+    }
+
+    fn fits(&self, len: usize) -> Result<Vec<Fit>> {
+        let mut begin = 0;
+        let mut fits = Vec::new();
+        for row in self.list("m_FitMatrices")? {
+            let end = integer(field(row, "nEnd")?)?;
+            if end < begin || end > len {
+                return Err("invalid cloth fit range".into());
+            }
+            let (position, rotation) = transform(field(row, "bone")?)?;
+            fits.push(Fit {
+                node: self.index(row, "nNode")?,
+                weights: begin..end,
+                center: vector(array(row, "vCenter")?)?,
+                position,
+                rotation,
+            });
+            begin = end;
+        }
+        Ok(fits)
+    }
+
+    fn compile(&self, rig: &ModelRig) -> Result<Cloth> {
+        let pinned = integer(field(self.model, "m_nStaticNodes")?)?;
+        let driven = integer(field(self.model, "m_nFirstPositionDrivenNode")?)?;
+        if pinned > driven || driven > self.count {
+            return Err("invalid cloth node partitions".into());
+        }
+        let mut nodes = self.nodes(rig, pinned, driven)?;
+        let offsets = self.offsets(&mut nodes)?;
+        let follows = self
+            .list("m_FollowNodes")?
+            .iter()
+            .map(|row| {
+                Ok(Follow {
+                    parent: self.index(row, "nParentNode")?,
+                    child: self.index(row, "nChildNode")?,
+                    weight: scalar(row, "flWeight")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let rods = self
+            .list("m_Rods")?
+            .iter()
+            .map(|row| {
+                let [a, b] = self.pair(row)?;
+                let min = scalar(row, "flMinDist")?;
+                let max = scalar(row, "flMaxDist")?;
+                if min < 0.0 || max < min {
+                    return Err("invalid cloth rod interval".into());
+                }
+                Ok(Rod {
+                    a,
+                    b,
+                    min,
+                    max,
+                    weight: scalar(row, "flWeight0")?,
+                    relax: scalar(row, "flRelaxationFactor")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let bases = self
+            .list("m_NodeBases")?
+            .iter()
+            .map(|row| {
+                Ok(Basis {
+                    node: self.index(row, "nNode")?,
+                    x: [self.index(row, "nNodeX0")?, self.index(row, "nNodeX1")?],
+                    y: [self.index(row, "nNodeY0")?, self.index(row, "nNodeY1")?],
+                    adjust: rotation(array(row, "qAdjust")?)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let reverse = self
+            .list("m_ReverseOffsets")?
+            .iter()
+            .map(|row| {
+                Ok(Reverse {
+                    bone: self.index(row, "nBoneCtrl")?,
+                    target: self.index(row, "nTargetNode")?,
+                    offset: vector(array(row, "vOffset")?)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let weights = self
+            .list("m_FitWeights")?
+            .iter()
+            .map(|row| Ok((self.index(row, "nNode")?, scalar(row, "flWeight")?)))
+            .collect::<Result<Vec<_>>>()?;
+        let limits = self
+            .list("m_AnimStrayRadii")?
+            .iter()
+            .map(|row| {
+                let [node, goal] = self.pair(row)?;
+                Ok(Stray {
+                    node,
+                    goal,
+                    max: scalar(row, "flMaxDist")?,
+                    relax: scalar(row, "flRelaxationFactor")?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        let floor_nodes = self
+            .list("m_WorldCollisionNodes")?
+            .iter()
+            .map(|v| self.node(v))
+            .collect::<Result<_>>()?;
+        let extra = integer(field(self.model, "m_nExtraIterations")?)?;
+        if extra > 32 {
+            return Err("cloth iteration budget exceeded".into());
+        }
+        Ok(Cloth {
+            nodes,
+            pinned,
+            driven,
+            offsets,
+            follows,
+            rods,
+            colliders: self.colliders()?,
+            bases,
+            reverse,
+            fits: self.fits(weights.len())?,
+            weights,
+            limits,
+            floor_nodes,
+            floor_radius: scalar(self.model, "m_flAddWorldCollisionRadius")?,
+            iterations: 1 + extra,
+        })
+    }
+}
+
+impl Cloth {
+    pub(crate) fn read(resource: &Resource, rig: &ModelRig) -> Result<Option<Self>> {
+        let Some(doc) = resource
+            .kv3(b"PHYS")
+            .transpose()
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        let Some(model) = doc.root.get("m_pFeModel") else {
+            return Ok(None);
+        };
+        if matches!(model, Value::Null) {
+            return Ok(None);
+        }
+        let count = integer(field(model, "m_nNodeCount")?)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        if count > 4096 {
+            return Err("cloth node budget exceeded".into());
+        }
+        Reader { model, count }.compile(rig).map(Some)
+    }
+}

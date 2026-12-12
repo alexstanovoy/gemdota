@@ -391,6 +391,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gemdota2_anim"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "heatel",
+]
+
+[[package]]
 name = "gemdota2_assets"
 version = "0.1.0"
 dependencies = [
@@ -421,6 +429,7 @@ name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
  "bota_proto",
+ "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",
@@ -436,6 +445,7 @@ version = "0.1.0"
 dependencies = [
  "bota_core",
  "bota_proto",
+ "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_gpu_types",
@@ -508,6 +518,12 @@ dependencies = [
  "libc",
  "r-efi",
 ]
+
+[[package]]
+name = "glam"
+version = "0.33.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 
 [[package]]
 name = "harfrust"
