@@ -1,7 +1,7 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
 use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
-use crate::{ParticleSet, SourceSnapshot};
+use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
 use std::collections::BTreeMap;
 
 use super::{
@@ -30,6 +30,8 @@ struct Job {
 }
 
 enum Task {
+    Map(Link<SourceMap>),
+    World(Link<World>),
     Model(Link<Model>, Class),
     Original(Link<SourceModel>),
     Particle(Link<SourceParticle>),
@@ -77,6 +79,15 @@ impl Plan {
         Ok(key)
     }
 
+    pub fn world(&mut self, path: &str) -> Result<Link<World>> {
+        self.schedule(path, &[], Task::World)
+    }
+    pub(super) fn map_data(&mut self, path: &str) -> Result<Link<SourceMap>> {
+        self.exact(path, &[], Task::Map)
+    }
+    pub fn panorama_file(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
+        self.exact(path, &[], Task::Panorama)
+    }
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
         self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
     }
@@ -116,7 +127,16 @@ impl Plan {
         variant: &[u8],
         task: impl FnOnce(Link<T>) -> Task,
     ) -> Result<Link<T>> {
-        let path = compiled(path);
+        self.exact(&compiled(path), variant, task)
+    }
+
+    fn exact<T: Asset>(
+        &mut self,
+        path: &str,
+        variant: &[u8],
+        task: impl FnOnce(Link<T>) -> Task,
+    ) -> Result<Link<T>> {
+        let path = path.to_ascii_lowercase();
         validate_path(&path)?;
         let mut hash = blake3::Hasher::new_derive_key("gemdota2 logical resource v1");
         hash.update(path.as_bytes()).update(&[0]).update(variant);
@@ -151,19 +171,9 @@ impl Plan {
         for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
             writer.insert(key, &appearance)?;
         }
-        while let Some((_, job)) = self.pending.pop_last() {
+        while let Some((id, job)) = self.pending.pop_last() {
             if !install.contains(&job.path) {
-                match job.task {
-                    Task::Model(key, ..) => writer.missing(key)?,
-                    Task::Original(key) => writer.missing(key)?,
-                    Task::Particle(key) => writer.missing(key)?,
-                    Task::Tree(key, ..) => writer.missing(key)?,
-                    Task::Snapshot(key) => writer.missing(key)?,
-                    Task::Sound(key) => writer.missing(key)?,
-                    Task::Panorama(key) => writer.missing(key)?,
-                    Task::Texture(key, ..) => writer.missing(key)?,
-                    Task::Material(key, ..) => writer.missing(key)?,
-                }
+                writer.absent(id)?;
                 missing.push(job.path);
                 continue;
             }
@@ -182,6 +192,15 @@ impl Plan {
 
     fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
         match job.task {
+            Task::Map(key) => writer.insert(
+                key,
+                &SourceMap {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::World(key) => {
+                writer.insert(key, &self.place(install, &install.world(&job.path)?)?)
+            }
             Task::Tree(key, class) => writer.insert(
                 key,
                 &super::particle::read(install, self, &job.path, class)?,

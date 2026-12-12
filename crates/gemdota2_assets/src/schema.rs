@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::{
-    Appearance, Error, Material, Model, ParticleSet, Result, Texture,
+    Appearance, Error, Material, Model, ParticleSet, Result, Texture, World,
     wire::{Reader, Wire, tags, wire},
 };
 
@@ -146,7 +146,8 @@ sources!(
     SourceParticle,
     SourceSound,
     SourcePanorama,
-    SourceSnapshot
+    SourceSnapshot,
+    SourceMap
 );
 
 assets! {
@@ -160,4 +161,6 @@ assets! {
     SourceSnapshot = 8,
     ParticleSet = 9,
     Appearance = 10,
+    SourceMap = 11,
+    World = 12,
 }

@@ -202,7 +202,7 @@ pub(super) fn scale(text: &str) -> Result<Scale> {
     Ok(Scale { q16 })
 }
 
-fn brads(degrees: f32) -> Result<u16> {
+pub(super) fn brads(degrees: f32) -> Result<u16> {
     let n = wide(degrees, 32)?;
     let denominator = 360_i64 << 16;
     Ok(((n + n.signum() * (denominator / 2)) / denominator) as u16)

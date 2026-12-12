@@ -16,6 +16,9 @@ mod particle;
 mod schema;
 mod template;
 pub mod texture;
+pub mod web;
+pub mod world;
+pub use world::World;
 mod wire;
 
 pub use appearance::{Appearance, Selection};
@@ -27,8 +30,8 @@ pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, Writer};
 pub use particle::ParticleSet;
 pub use schema::{
-    Asset, Compression, Kind, Link, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot,
-    SourceSound, Tier,
+    Asset, Compression, Kind, Link, SourceMap, SourceModel, SourcePanorama, SourceParticle,
+    SourceSnapshot, SourceSound, Tier,
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;

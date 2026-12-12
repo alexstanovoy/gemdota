@@ -35,3 +35,9 @@ With DOTA_DIR set, run `cargo test --release --all-targets --all-features`. One 
 | Decode and publish | 56.0 ms CPU, 35,481,871 bytes decoded including 23,303,304 texture bytes, excluding allocator and index |
 
 Next on main, bind the schema 4 graph to the host loader, verify older cloth handling in animation and measure real GPU uploads and mobile rendering. The digest test used a small file tree. The cost probe kept the pack in memory and skipped hashing the 71 GiB installation.
+
+## Stock and web extension
+
+`Encoded::write_web` streams the same index and shards into one range-addressable file. Pin the returned `web::Manifest` with its identity and URL. `Manifest::decode` applies the transfer limit. Fetch `index().header()` then `open` with HTTP status and Content-Range. Check `range(req)` and call `decode` per requested shard. Serve identity-encoded bytes. The separate boot budget allows 1 MiB transferred, 2 MiB decoded, four ranges.
+
+`Plan::world` uses the map overlay and active descriptors to retain scene objects, aggregate fragments, entity placements, grass, per-draw materials and particle placements. Focused range and world tests passed. The default map supplied 17,017 placements, 11,925 fragments and 226 emitters. Coverage and tier measurements follow.

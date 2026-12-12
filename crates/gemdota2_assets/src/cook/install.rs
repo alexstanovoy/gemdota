@@ -54,6 +54,15 @@ impl Install {
             .chain(std::iter::once(&self.index))
     }
 
+    pub fn world(&self, path: &str) -> Result<heatel::world::WorldDescriptors> {
+        validate_path(path)?;
+        Ok(heatel::world::WorldDescriptors::read(
+            &self.source,
+            &self.packages().collect::<Vec<_>>(),
+            path,
+        )?)
+    }
+
     pub fn entities(&self, world: &str) -> Result<Vec<heatel::world::EntityLump>> {
         validate_path(world)?;
         Ok(heatel::world::active_entity_lumps(

@@ -12,6 +12,7 @@ mod particle;
 mod plan;
 mod textures;
 mod vertex;
+mod world;
 
 pub use catalog::{Catalog, UnitTemplate};
 pub use cosmetics::Cosmetics;

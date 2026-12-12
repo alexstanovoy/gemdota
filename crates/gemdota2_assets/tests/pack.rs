@@ -86,3 +86,6 @@ mod scenarios;
 
 #[path = "scenarios/cache.rs"]
 mod cache;
+
+#[path = "scenarios/web.rs"]
+mod web;
