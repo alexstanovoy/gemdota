@@ -1,4 +1,4 @@
-//! Key sampling in model coordinates. Q16.16 vectors and Q2.30 XYZW rotations.
+//! Key sampling in model coordinates. 16 fractional bits for positions and Q2.30 XYZW rotations.
 use crate::{BoneId, Clip, Cycle, PoseValue, Rate, Span, Weight, graph::micros};
 use heatel::anim::{AnimationInfo, Keys, SourceTracks};
 use std::num::NonZeroU32;
@@ -83,10 +83,11 @@ impl Rotation {
     }
 }
 
-/// Uniform scale and local translation are Q16.16, in Source inches.
+/// Uniform Q16.16 scale and signed local inches with 16 fractional bits.
+/// Build 6997 has local translation keys exceeding 47,000 inches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BonePose {
-    pub translation: [i32; 3],
+    pub translation: [i64; 3],
     pub rotation: Rotation,
     pub scale: i32,
 }
@@ -107,7 +108,7 @@ impl BonePose {
         }
         Self {
             translation: std::array::from_fn(|i| {
-                lerp(self.translation[i], other.translation[i], w)
+                lerp_position(self.translation[i], other.translation[i], w)
             }),
             rotation: self.rotation.blend(other.rotation, w),
             scale: lerp(self.scale, other.scale, w),
@@ -136,7 +137,7 @@ pub struct Key<T> {
 }
 
 pub struct BoneTrack {
-    pub position: Box<[Key<[i32; 3]>]>,
+    pub position: Box<[Key<[i64; 3]>]>,
     pub rotation: Box<[Key<Rotation>]>,
     pub scale: Box<[Key<i32>]>,
 }
@@ -178,9 +179,16 @@ fn keys<const N: usize, T>(
     Ok(out.into_boxed_slice())
 }
 
-pub(crate) fn position(x: [f32; 3]) -> Result<[i32; 3], String> {
-    let [a, b, c] = x.map(PoseValue::import);
-    Ok([a?.0, b?.0, c?.0])
+pub(crate) fn position(x: [f32; 3]) -> Result<[i64; 3], String> {
+    if x.iter().any(|v| !(-2147483648.0..2147483648.0).contains(v)) {
+        return Err("invalid local translation".into());
+    }
+    Ok(x.map(|v| (f64::from(v) * 65536.0).round() as i64))
+}
+
+fn lerp_position(a: i64, b: i64, w: Weight) -> i64 {
+    let delta = i128::from(b) - i128::from(a);
+    (i128::from(a) + ((delta * i128::from(w.bits())) >> 16)) as i64
 }
 
 fn speed(tracks: &SourceTracks, fps: f64) -> Option<Speed> {
@@ -276,7 +284,7 @@ impl BoneTrack {
     pub fn sample(&self, time: Span, base: BonePose) -> BonePose {
         BonePose {
             translation: sample(&self.position, time, base.translation, |a, b, w| {
-                std::array::from_fn(|i| lerp(a[i], b[i], w))
+                std::array::from_fn(|i| lerp_position(a[i], b[i], w))
             }),
             rotation: sample(&self.rotation, time, base.rotation, Rotation::blend),
             scale: sample(&self.scale, time, base.scale, lerp),

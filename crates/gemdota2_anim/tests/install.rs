@@ -711,3 +711,107 @@ fn cloth_history_is_repeatable_and_explicit_reset_snaps_to_the_new_anchor() {
         assert_eq!(jumped.model(), rest.model());
     }
 }
+
+#[test]
+fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
+    let install = Install::open();
+    let mut failures = Vec::new();
+    let mut models = 0;
+    let mut tables = [0; 5];
+    let mut physics = [0; 6];
+    let mut events = [0; 4];
+    let mut bindings = [0; 4];
+    for entry in install
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+    {
+        let path = entry.path();
+        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
+        let file = install.script(&path);
+        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
+            continue;
+        };
+        if unit.get("Enabled").and_then(heatel::keyvalues::Kv::as_str) != Some("1") {
+            continue;
+        }
+        let model = unit.get("Model").unwrap().as_str().unwrap();
+        let bytes = install.bytes(&format!("{model}_c"));
+        let resource = heatel::Resource::parse(&bytes).unwrap();
+        let graph = match SequenceGraph::read(&resource) {
+            Ok(graph) => graph,
+            Err(e) => {
+                failures.push(format!("{model} {e}"));
+                continue;
+            }
+        };
+        models += 1;
+        tables[0] += graph.sequence_count();
+        tables[1] += graph.clip_count();
+        tables[2] += graph.mask_count();
+        tables[3] += graph.rig().attachments.len();
+        tables[4] += usize::from(graph.parameter("turn").is_some());
+        if let Some(c) = graph.cloth() {
+            physics[0] += 1;
+            physics[1] += c.node_count();
+            physics[2] += c.rod_count();
+            physics[3] += c.basis_count();
+            physics[4] += c.fit_count();
+            physics[5] += c.driven_bones().count();
+        }
+        for (_, clip) in graph.clips() {
+            assert_eq!(clip.bones.len(), graph.bind_pose().len());
+            for marker in &clip.markers {
+                match marker.event.name.as_str() {
+                    "AE_CL_PLAYSOUND" => events[0] += 1,
+                    "AE_CL_CREATE_PARTICLE_EFFECT_CFG" => events[1] += 1,
+                    "AE_CL_CLOTH_EFFECT" => events[2] += 1,
+                    "AE_CL_SPEECH" => events[3] += 1,
+                    _ => {}
+                }
+            }
+        }
+        let mut sampler = PoseSampler::new(&graph);
+        let drivers = PoseInputs::new(&graph);
+        for (id, seq) in graph.sequences() {
+            bindings[0] += seq.layers.len();
+            bindings[1] += usize::from(seq.grid.cells().len() > 1);
+            bindings[2] += usize::from(seq.flags.worldspace);
+            bindings[3] += seq
+                .grid
+                .cells()
+                .iter()
+                .filter(|c| matches!(c, Source::Sequence(_)))
+                .count();
+            sampler.reset();
+            sampler
+                .layer(id, Cycle::fraction(1 << 31), Weight::ONE, &drivers)
+                .unwrap();
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(models, 127);
+    assert_eq!(tables, [13471, 13073, 293, 1112, 113]);
+    assert_eq!(physics, [99, 9362, 25919, 755, 603, 1553]);
+    assert_eq!(events, [6614, 2226, 675, 448]);
+    assert_eq!(bindings, [1517, 284, 15, 42]);
+}
+
+#[test]
+fn outlying_authored_positions_keep_all_sixteen_fractional_bits() {
+    let graph = load(&Install::open(), "hoodwink");
+    for (_, clip) in graph
+        .clips()
+        .filter(|(id, _)| matches!(id.index(), 42 | 127))
+    {
+        // The stored binary32 extreme is 47,177.765625 inches in both variants.
+        let max = clip.bones[40]
+            .position
+            .iter()
+            .flat_map(|key| key.value)
+            .map(|x| x.unsigned_abs())
+            .max();
+        assert_eq!(max, Some(3_091_842_048));
+    }
+    assert!(graph.clip_count() > 127);
+}

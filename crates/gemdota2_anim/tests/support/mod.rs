@@ -5,7 +5,7 @@ use heatel::{
 
 pub struct Install {
     src: DirSource,
-    pak: Vpk,
+    pub pak: Vpk,
 }
 
 impl Install {
