@@ -257,6 +257,13 @@ impl ScalarInput {
         }
     }
 
+    pub(crate) fn constant(&self) -> Option<f32> {
+        match self.source {
+            ScalarSource::Literal(v) => Some(self.mapping.map(v)),
+            _ => None,
+        }
+    }
+
     /// Whether the value is the same for every particle at every age.
     pub fn is_constant(&self) -> bool {
         matches!(self.source, ScalarSource::Literal(_))

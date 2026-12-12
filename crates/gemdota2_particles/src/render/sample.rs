@@ -226,6 +226,7 @@ impl Batch<'_> {
     fn sample(&self, i: usize, distance: f32) -> Option<Sample> {
         let pool = self.particles;
         let context = OperatorContext {
+            coefficients: Default::default(),
             points: self.system.control_points(),
             parent: None,
             seed: self.system.seed(),

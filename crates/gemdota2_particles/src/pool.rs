@@ -121,19 +121,23 @@ macro_rules! columns {
 
             pub(crate) fn retain_live(&mut self) -> usize {
                 self.departed.clear();
-                let mut live = 0;
-                for index in 0..self.len() {
+                let Some(mut live)=self.dead.iter().position(|&d|d) else {return 0};
+                let mut index=live;
+                while index<self.len() {
                     if self.dead[index] {
                         if self.departed.capacity()!=0 && !self.missing_input[index] && self.pos[index].is_finite() {
                             self.departed.push(self.parent_sample(index));
                         }
+                        index+=1;
                         continue;
                     }
-                    if live != index {
-                        $(self.$public.swap(live, index);)+
-                        $(self.$internal.swap(live, index);)+
-                    }
-                    live += 1;
+                    // Birth order makes leading runs of expired rows common.
+                    // Copy each contiguous survivor run once per column.
+                    let start=index;
+                    while index<self.len() && !self.dead[index] {index+=1;}
+                    $(self.$public.copy_within(start..index,live);)+
+                    $(self.$internal.copy_within(start..index,live);)+
+                    live+=index-start;
                 }
                 let culled = self.len() - live;
                 self.truncate(live);

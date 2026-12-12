@@ -330,11 +330,9 @@ impl Evaluator {
         if stats.rows == 0 {
             return Ok(stats);
         }
-        self.frame.work[0].total = stats.rows;
-        // Alpha before fade survives between steps but is not part of the draw ABI.
-        let capacity = (self.buffers.raw_alpha.size() / 8) as u32;
-        let offset = self.current as u32 * capacity;
-        self.frame.work[0].pad = [offset, capacity - offset];
+        // Row capacity is limited to 31 bits. The top bit selects the
+        // current half of the parallel unfaded-alpha array.
+        self.frame.work[0].total = stats.rows | ((self.current as u32) << 31);
         let count = self.frame.commands.len();
         assert!(count <= self.command_budget, "validated command budget");
         if count as u64 * size_of::<Command>() as u64 > self.buffers.commands.size() {
