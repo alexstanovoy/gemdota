@@ -61,3 +61,45 @@ fn range_load_rejects_ignored_stale_short_and_over_budget_responses() {
         AssetState::Pending
     ));
 }
+
+#[test]
+fn requesting_a_page_never_fetches_the_adjacent_audio_bank() {
+    use gemdota2_assets::SourcePanorama;
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    let panel = Link::from_digest([4; 16]);
+    let wave = Link::from_digest([7; 16]);
+    writer
+        .insert(
+            panel,
+            &SourcePanorama {
+                bytes: vec![5; 100],
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            wave,
+            &SourceSound {
+                bytes: vec![9; 1000],
+            },
+        )
+        .unwrap();
+    let mut content = Vec::new();
+    let packed = writer.finish().unwrap();
+    let manifest = packed.write_web(identity(), &mut content).unwrap();
+    let range = manifest.index();
+    let bundle = manifest
+        .open(206, &range.content_range(), &packed.index)
+        .unwrap();
+    let epoch = Epoch::new(1);
+    let pack = bundle.pack();
+    let only = pack.closure(pack.key(panel).unwrap(), epoch).unwrap();
+    assert_eq!(only.len(), 1);
+    let audio = pack.request(pack.key(wave).unwrap(), epoch).unwrap();
+    assert_ne!(only[0], audio);
+    let ready = bundle.range(only[0]).unwrap();
+    assert_eq!(
+        ready.byte_len() + range.byte_len() + bundle.range(audio).unwrap().byte_len(),
+        content.len()
+    );
+}

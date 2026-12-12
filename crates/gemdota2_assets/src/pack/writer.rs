@@ -100,6 +100,7 @@ impl Writer {
         let mut shards: Vec<Vec<u8>> = Vec::new();
         let mut count = 0;
         let mut expanded = 0;
+        let mut previous_kind = None;
         for (id, payload) in self.entries {
             let mut row = Entry {
                 id,
@@ -107,7 +108,9 @@ impl Writer {
                 location: None,
             };
             if let Some(data) = payload {
-                if count == 0
+                // Keep independent media classes out of each other's fetches.
+                if previous_kind != Some(id.kind)
+                    || count == 0
                     || count == MAX_BATCH
                     || expanded + data.raw as usize > MAX_SHARD
                     || shards
@@ -118,6 +121,7 @@ impl Writer {
                     count = 0;
                     expanded = 0;
                 }
+                previous_kind = Some(id.kind);
                 count += 1;
                 expanded += data.raw as usize;
                 row.refs = data.refs;

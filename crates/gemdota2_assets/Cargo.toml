@@ -10,6 +10,7 @@ publish = false
 [features]
 default = []
 cache = []
+web-probe = ["dep:wasm-bindgen"]
 match-data = ["cook", "dep:dotadem"]
 cook = ["dep:png", "cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
 
@@ -28,6 +29,9 @@ heatel_dota = { path = "../../../../gemdota2-core/heatel/crates/heatel_dota", de
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }
 ctt-astcenc = { version = "0.6.1", default-features = false, optional = true }
 ctt-etcpak = { version = "0.6.1", default-features = false, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"], optional = true }
 
 [build-dependencies]
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
@@ -55,3 +59,9 @@ required-features = ["cook"]
 [[example]]
 name = "match_assets"
 required-features = ["match-data"]
+
+
+[[example]]
+name = "web_load"
+crate-type = ["cdylib"]
+required-features = ["web-probe"]

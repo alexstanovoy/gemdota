@@ -187,7 +187,18 @@ impl ByteRange {
         format!("bytes {}-{}/{}", self.start, self.end(), self.total)
     }
     fn check(self, status: u16, content_range: &str, bytes: &[u8]) -> Result<()> {
-        if status != 206 || bytes.len() != self.byte_len() || content_range != self.content_range()
+        self.check_headers(status, content_range, bytes.len())
+    }
+    /// Check before reading the body. Never buffer an ignored Range response.
+    pub fn check_headers(
+        self,
+        status: u16,
+        content_range: &str,
+        content_length: usize,
+    ) -> Result<()> {
+        if status != 206
+            || content_length != self.byte_len()
+            || content_range != self.content_range()
         {
             return Err(Error::Invalid("HTTP range response"));
         }
