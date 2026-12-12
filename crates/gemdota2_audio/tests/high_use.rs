@@ -360,3 +360,109 @@ fn a_bash_and_a_pierce_need_their_own_disclosed_proc_and_class() {
     );
     assert!(hooks.lookup(Trigger::Damaged, "centaur_return").is_none());
 }
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample() {
+    let (map, cook) = table();
+    let src = Install::open();
+    let bank = std::sync::Arc::new(
+        Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap(),
+    );
+    let hooks = map.bind(&bank).unwrap();
+    let mut media = Media::new(16 << 20);
+    for (edge, name, event, origin) in [
+        (
+            Trigger::EffectStart,
+            "pudge_rot",
+            "Hero_Pudge.Rot",
+            Origin::Caster,
+        ),
+        (
+            Trigger::EffectStart,
+            "item_radiance",
+            "DOTA_Item.Radiance.Target.Loop",
+            Origin::Target,
+        ),
+        (
+            Trigger::ChannelStart,
+            "lion_mana_drain",
+            "Hero_Lion.ManaDrain",
+            Origin::Supplied,
+        ),
+    ] {
+        let [binding] = map.bindings(edge, name) else {
+            panic!("missing {name}")
+        };
+        assert_eq!(
+            (binding.event.as_str(), binding.origin, binding.evidence),
+            (event, origin, Evidence::Installed)
+        );
+        for other in [Trigger::AbilityCast, Trigger::ItemUsed, Trigger::Damaged] {
+            assert!(hooks.lookup(other, name).is_none());
+        }
+        let id = bank.event(event).unwrap();
+        for clip in bank.files(id) {
+            media
+                .insert(
+                    clip,
+                    Clip::decode(&src.read(bank.path(clip)).unwrap()).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut engine = AudioEngine::new(
+            bank.clone(),
+            Epoch::default(),
+            Perspective::Spectator,
+            Seed {
+                match_id: 7,
+                perspective: 0,
+            },
+            Sample(0),
+            GameTime::default(),
+        );
+        let key = Key {
+            occurrence: 1,
+            ..Default::default()
+        };
+        let pos = Source::WorldPoint(Point([120000, 0, 0]));
+        let mut req = Request {
+            epoch: Epoch::default(),
+            key,
+            at: Time::Game(GameTime::default()),
+            source: None,
+            audience: Audience::Public,
+        };
+        let hook = hooks.lookup(edge, name).unwrap();
+        hooks
+            .fire_at(&mut engine, hook, req, Origins::default())
+            .unwrap();
+        assert_eq!(engine.pending_count(), 0);
+        req.source = Some(pos);
+        hooks.fire(&mut engine, hook, req).unwrap();
+        hooks.fire(&mut engine, hook, req).unwrap();
+        engine.advance(Sample(200), &media).unwrap();
+        let [start] = engine.commands() else {
+            panic!("{name} {:?}", engine.commands())
+        };
+        let Action::Start(voice) = start.action else {
+            panic!("{name}")
+        };
+        assert_eq!(
+            (start.header.at, voice.event, voice.source),
+            (Sample(0), id, pos)
+        );
+        assert!(voice.looping.is_some(), "{event}");
+        engine.cancel(key, End::VisibilityLost).unwrap();
+        let end = &engine.commands()[1];
+        assert_eq!((end.header.key, end.header.at), (key, Sample(200)));
+        assert_eq!(
+            end.action,
+            Action::Stop {
+                id: voice.id,
+                reason: End::VisibilityLost,
+                fade: 0
+            }
+        );
+    }
+}

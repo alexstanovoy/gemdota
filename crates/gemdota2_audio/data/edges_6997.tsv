@@ -124,3 +124,7 @@ result:dire	item_horn_of_battle_greater	GameStart.DireAncient	world	9106646764:7
 cast	pangolier_rollup	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46910
 cast	pangolier_rollup_stop	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46926
 heal	huskar_berserkers_blood	Hero_Huskar.Cauterize.Heal	caster	9106529759:51572
+# Installed loops. fact: records an observed gameplay lifetime only, never an s_start witness.
+effect	pudge_rot	Hero_Pudge.Rot	caster	fact:9106673868:7834
+effect	item_radiance	DOTA_Item.Radiance.Target.Loop	target	fact:9106673868:36304
+channel	lion_mana_drain	Hero_Lion.ManaDrain	supplied	fact:9106066264:42146
