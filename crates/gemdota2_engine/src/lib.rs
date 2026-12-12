@@ -7,6 +7,7 @@
 compile_error!("DotaOSS product cannot contain test features");
 
 extern crate alloc;
+mod app;
 mod clock;
 mod input;
 mod playout;
@@ -14,6 +15,9 @@ mod queue;
 mod world;
 
 pub mod api {
+    pub use super::app::{
+        AppError, ClientApp, Input, LobbyView, Phase, SessionPort, Transmission, Update,
+    };
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,

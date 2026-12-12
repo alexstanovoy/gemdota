@@ -7,7 +7,6 @@ disallowed-methods = [
     "rand::thread_rng",
     "rand::rng",
     "rand::random",
-    "getrandom::getrandom",
     "getrandom::fill",
     "getrandom::u32",
     "getrandom::u64",

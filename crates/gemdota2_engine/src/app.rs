@@ -1,0 +1,327 @@
+//! One event loop for hosts and headless scenarios. The session is a port
+//! while the pinned library still links socket code into every native build.
+use crate::api::{
+    Action, InputError, Instant, Presented, Queue, QueueError, RoutedOrder, Source, Tick,
+    TickContext, TickRate, World, WorldError, WorldFrame,
+};
+use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
+use bota_proto::{
+    Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
+    PickPhase, RejectReason, Role, ServerMsg, SlotId, Team, WorldView,
+};
+
+const OUTBOX: usize = bota_proto::limits::MAX_ORDERS_PER_TICK + 2;
+const CHAT_HISTORY: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Offline,
+    Connecting,
+    Lobby,
+    Selecting,
+    Starting,
+    Playing,
+    Ended,
+    Disconnected,
+}
+
+#[derive(Debug)]
+pub enum Input {
+    Connect(String),
+    Chat { audience: Audience, text: String },
+    Pick(HeroId),
+    Ready(bool),
+    Select(Presented, EntityId),
+    Play(Presented, Action),
+    EndTurn,
+    Leave,
+}
+
+enum Work {
+    Server(Box<ServerMsg>),
+    Input(Input),
+}
+
+pub struct LobbyView<'a> {
+    pub slot: Option<SlotId>,
+    pub seats: &'a [LobbySlot],
+    pub heroes: &'a [HeroId],
+    pub pick: &'a PickPhase,
+}
+
+pub enum Update {
+    Lobby,
+    Heard(Heard),
+    Start {
+        rate: TickRate,
+        team: Team,
+        pregame: u32,
+    },
+    Complete {
+        view: Arc<WorldView>,
+        events: Vec<EventKind>,
+    },
+    Rejected {
+        seq: u32,
+        reason: RejectReason,
+    },
+    Resume,
+    End,
+    Ping,
+    Other,
+}
+
+/// Only the seat adapter implements this port. It has no clock or transport.
+pub trait SessionPort {
+    type Error;
+    fn ingest(&mut self, message: ServerMsg) -> Result<Update, Self::Error>;
+    fn lobby(&self) -> LobbyView<'_>;
+    fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error>;
+    fn end_turn(&mut self) -> Option<u32>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AppError<E> {
+    Queue(QueueError),
+    Input(InputError),
+    Session(E),
+    World(WorldError),
+    Backpressure,
+}
+
+impl<E> From<InputError> for AppError<E> {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
+}
+
+pub struct Transmission {
+    at: Instant,
+    message: ClientMsg,
+}
+
+impl Transmission {
+    pub fn at(&self) -> Instant {
+        self.at
+    }
+    pub fn message(&self) -> &ClientMsg {
+        &self.message
+    }
+}
+
+pub struct ClientApp<S> {
+    session: S,
+    queue: Queue<Work, 256>,
+    outbox: VecDeque<Transmission>,
+    phase: Phase,
+    chat: VecDeque<Heard>,
+    world: Option<World>,
+    selected: Option<EntityId>,
+    rejection: Option<(u32, RejectReason)>,
+}
+
+impl<S: SessionPort> ClientApp<S> {
+    pub fn new(session: S) -> Self {
+        Self {
+            session,
+            queue: Queue::default(),
+            outbox: VecDeque::with_capacity(OUTBOX),
+            phase: Phase::Offline,
+            chat: VecDeque::with_capacity(CHAT_HISTORY),
+            world: None,
+            selected: None,
+            rejection: None,
+        }
+    }
+
+    pub fn input(&mut self, at: Instant, input: Input) -> Result<(), QueueError> {
+        self.queue.push(at, Source::Input, Work::Input(input))
+    }
+    pub fn server(&mut self, at: Instant, msg: ServerMsg) -> Result<(), QueueError> {
+        self.queue
+            .push(at, Source::Server, Work::Server(Box::new(msg)))
+    }
+
+    pub fn wakeup(&self) -> Option<Instant> {
+        self.queue.wakeup()
+    }
+    pub fn pop_outgoing(&mut self) -> Option<Transmission> {
+        self.outbox.pop_front()
+    }
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+    pub fn lobby(&self) -> LobbyView<'_> {
+        self.session.lobby()
+    }
+    pub fn chat(&self) -> &VecDeque<Heard> {
+        &self.chat
+    }
+    pub fn selected(&self) -> Option<EntityId> {
+        self.selected
+    }
+    pub fn rejection(&self) -> Option<(u32, RejectReason)> {
+        self.rejection
+    }
+    pub fn latest_tick(&self) -> Option<Tick> {
+        self.world.as_ref()?.latest_tick()
+    }
+    pub fn rate(&self) -> Option<TickRate> {
+        self.world.as_ref().map(World::rate)
+    }
+    pub fn sample(&self, at: Instant) -> Result<WorldFrame<'_>, WorldError> {
+        self.world
+            .as_ref()
+            .ok_or(WorldError::Timing(crate::api::TimingError::NoBaseline))?
+            .sample(at)
+    }
+
+    pub fn advance_to(
+        &mut self,
+        now: Instant,
+        mut on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), AppError<S::Error>> {
+        while let Some(event) = self.queue.pop_due(now).map_err(AppError::Queue)? {
+            let at = event.at();
+            match event.into_payload() {
+                Work::Input(input) => self.route(at, input)?,
+                Work::Server(message) => {
+                    if let Err(error) = self.receive(at, *message, &mut on_tick) {
+                        self.phase = Phase::Disconnected;
+                        self.world = None;
+                        self.selected = None;
+                        self.outbox.clear();
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn receive(
+        &mut self,
+        at: Instant,
+        message: ServerMsg,
+        on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), AppError<S::Error>> {
+        if self.phase == Phase::Disconnected {
+            return Err(InputError::WrongPhase.into());
+        }
+        match self.session.ingest(message).map_err(AppError::Session)? {
+            Update::Lobby => {
+                self.phase = match self.lobby().pick {
+                    PickPhase::Waiting => Phase::Lobby,
+                    PickPhase::Tactical { .. } => Phase::Starting,
+                    _ => Phase::Selecting,
+                };
+            }
+            Update::Heard(heard) => {
+                if self.chat.len() == CHAT_HISTORY {
+                    self.chat.pop_front();
+                }
+                self.chat.push_back(heard);
+            }
+            Update::Start {
+                rate,
+                team,
+                pregame,
+            } => {
+                self.world = Some(World::new(rate, team, pregame));
+                self.phase = Phase::Starting;
+            }
+            Update::Complete { view, events } => {
+                let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
+                world
+                    .ingest(at, view, &events, on_tick)
+                    .map_err(AppError::World)?;
+                self.selected = self.selected.filter(|id| world.still_visible(*id));
+                self.phase = Phase::Playing;
+            }
+            Update::Rejected { seq, reason } => self.rejection = Some((seq, reason)),
+            Update::Resume => {
+                self.world
+                    .as_mut()
+                    .ok_or(InputError::WrongPhase)?
+                    .reconnect()
+                    .map_err(AppError::World)?;
+                self.selected = None;
+                self.outbox.clear();
+                self.phase = Phase::Starting;
+            }
+            Update::End => self.phase = Phase::Ended,
+            Update::Ping => self.enqueue(at, ClientMsg::Pong)?,
+            Update::Other => {}
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, at: Instant, message: ClientMsg) -> Result<(), AppError<S::Error>> {
+        if self.outbox.len() == OUTBOX {
+            return Err(AppError::Backpressure);
+        }
+        self.outbox.push_back(Transmission { at, message });
+        Ok(())
+    }
+
+    fn route(&mut self, at: Instant, input: Input) -> Result<(), AppError<S::Error>> {
+        let lobby = matches!(self.phase, Phase::Lobby | Phase::Selecting);
+        let playing = self.phase == Phase::Playing;
+        // Reserve a local send slot before issuing, since bota records the order immediately.
+        if self.outbox.len() == OUTBOX {
+            return Err(AppError::Backpressure);
+        }
+        let msg = match input {
+            Input::Connect(name) if self.phase == Phase::Offline => {
+                if bota_core::name_fault(&name).is_some() {
+                    return Err(InputError::InvalidText.into());
+                }
+                self.phase = Phase::Connecting;
+                self.enqueue(
+                    at,
+                    ClientMsg::hello(Role::Player, name, None, bota_core::WIRE_FINGERPRINT),
+                )?;
+                ClientMsg::Catalogue(bota_core::Catalogue::FULL.prefix())
+            }
+            Input::Chat { audience, text } if lobby || playing || self.phase == Phase::Starting => {
+                if audience == Audience::Spectators || bota_core::chat_text_fault(&text).is_some() {
+                    return Err(InputError::InvalidText.into());
+                }
+                ClientMsg::Say(Line {
+                    to: audience,
+                    body: Body::Text(text),
+                })
+            }
+            Input::Pick(hero) if lobby && self.lobby().heroes.contains(&hero) => {
+                ClientMsg::PickHero { hero }
+            }
+            Input::Ready(value) if lobby => ClientMsg::SetReady(value),
+            Input::Select(stamp, id) if playing => {
+                self.world
+                    .as_ref()
+                    .ok_or(InputError::WrongPhase)?
+                    .confirm_target(stamp, id)?;
+                self.selected = Some(id);
+                return Ok(());
+            }
+            Input::Play(stamp, action) if playing => {
+                let slot = self.lobby().slot.ok_or(InputError::WrongPhase)?;
+                let routed = self
+                    .world
+                    .as_ref()
+                    .ok_or(InputError::WrongPhase)?
+                    .route(stamp, slot, action)?;
+                self.session
+                    .issue(routed)
+                    .map_err(AppError::Session)?
+                    .message()
+            }
+            Input::EndTurn if playing => ClientMsg::Ack {
+                tick: self.session.end_turn().ok_or(InputError::WrongPhase)?,
+            },
+            Input::Leave if playing || lobby => ClientMsg::LeaveGame,
+            _ => return Err(InputError::WrongPhase.into()),
+        };
+        self.enqueue(at, msg)
+    }
+}

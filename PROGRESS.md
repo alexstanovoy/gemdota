@@ -7,6 +7,7 @@
 | Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
 | Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs. |
+| One event-driven ClientApp and a pinned Seat adapter. Lobby, filtered chat, complete ticks, command admission, observed order tick and bounded outbox | Two `scenarios::feed` tests and core Clippy passed. The pin warns about an unused replay writer method with the writer disabled. |
 
 Next up are the real server scenario and the scene/audio boundaries. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 

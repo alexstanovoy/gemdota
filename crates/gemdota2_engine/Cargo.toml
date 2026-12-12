@@ -13,5 +13,6 @@ snapshot = []
 deterministic-render = []
 
 [dependencies]
+bota_core.workspace = true
 bota_proto.workspace = true
 gemdota2_gpu_types.workspace = true

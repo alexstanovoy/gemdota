@@ -48,6 +48,7 @@ pub enum InputError {
     NoHero,
     Hidden,
     InvalidSlot,
+    InvalidText,
 }
 
 /// Only the world router can bind a player intent to an observation.

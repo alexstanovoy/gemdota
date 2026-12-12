@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dev-dependencies]
+gemdota2_feed.workspace = true
 bota_proto.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_testkit.workspace = true
