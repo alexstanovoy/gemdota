@@ -97,6 +97,8 @@ pub enum Op {
     Neg,
     Max,
     Min,
+    /// Authored five-input N-way ramp. Operand indexes the controller.
+    NWay(u16),
 }
 
 impl Wire for Op {
@@ -121,6 +123,10 @@ impl Wire for Op {
             Self::Neg => out.push(7),
             Self::Max => out.push(8),
             Self::Min => out.push(9),
+            Self::NWay(id) => {
+                out.push(10);
+                id.write(out);
+            }
         }
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
@@ -135,6 +141,7 @@ impl Wire for Op {
             7 => Self::Neg,
             8 => Self::Max,
             9 => Self::Min,
+            10 => Self::NWay(Wire::read(input)?),
             _ => return Err(Error::Invalid("flex operation")),
         })
     }
@@ -164,6 +171,9 @@ impl Face {
                     Op::Flex(i) if (i as usize) < self.names.len() => depth += 1,
                     Op::Controller(i) if (i as usize) < self.controllers.len() => depth += 1,
                     Op::Neg if depth >= 1 => (),
+                    Op::NWay(i) if depth >= 5 && (i as usize) < self.controllers.len() => {
+                        depth -= 4
+                    }
                     Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Max | Op::Min if depth >= 2 => {
                         depth -= 1
                     }

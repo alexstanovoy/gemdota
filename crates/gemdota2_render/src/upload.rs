@@ -203,7 +203,9 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
             }
         }
         output.push(Vertex {
-            position: data.positions[i],
+            position: data
+                .position_q16(i)
+                .ok_or(Error::Limit("model vertex requires world scaling"))?,
             normal: data.normals[i],
             tangent: data.tangents[i],
             uv: [uv[i][0], uv[i][1]],

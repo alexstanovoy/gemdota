@@ -115,7 +115,7 @@ fn evaluate(cooked: Cooked, path: &Path, budget: Budget) -> Result<()> {
             *tris += model.triangles(lod, model.default_mask) as u64;
             for mesh in model.visible(lod, model.default_mask) {
                 for buffer in &mesh.buffers {
-                    *geometry += std::mem::size_of_val(buffer.positions.as_slice()) as u64;
+                    *geometry += buffer.positions.byte_len() as u64;
                     *geometry += std::mem::size_of_val(buffer.normals.as_slice()) as u64;
                     *geometry += std::mem::size_of_val(buffer.tangents.as_slice()) as u64;
                     *geometry += std::mem::size_of_val(buffer.skin.as_slice()) as u64;

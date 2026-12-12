@@ -178,3 +178,43 @@ fn named_empty_choices_after_bit_63_do_not_wrap_or_truncate_the_model() {
         assert!(model.body_mask(Some(choices as u64)).is_err());
     }
 }
+
+#[test]
+fn off_map_effect_models_retain_the_full_mesh_before_world_scaling() {
+    for (path, max_z) in [
+        ("models/ui/exclamation/questionmark.vmdl", 10402016256),
+        (
+            "models/ui/exclamation/questionmark_fall2022_deny.vmdl",
+            10402016256,
+        ),
+        (
+            "models/heroes/dawnbreaker/debut/models/cards/bm_sky1.vmdl",
+            30811383808,
+        ),
+    ] {
+        let game = super::install();
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let link = plan.model(path, Class::World).unwrap();
+        let cooked = plan.cook(game, [0; 32]).unwrap();
+        let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+        let mut assets = Assets::new(&pack, Epoch::new(8));
+        let key = pack.key(link).unwrap();
+        let req = pack.request(key, assets.epoch()).unwrap();
+        assets
+            .publish(
+                pack.decode(req, &cooked.bytes.shards[req.ordinal()])
+                    .unwrap(),
+            )
+            .unwrap();
+        let AssetState::Ready(model) = assets.get(key) else {
+            panic!("effect model absent")
+        };
+        let stream = &model.meshes[0].buffers[0];
+        let (i, z) = (0..stream.positions.len())
+            .map(|i| (i, stream.positions.get(i).unwrap()[2]))
+            .max_by_key(|(_, z)| *z)
+            .unwrap();
+        assert_eq!(z, max_z, "{path}");
+        assert_eq!(stream.position_q16(i), None);
+    }
+}

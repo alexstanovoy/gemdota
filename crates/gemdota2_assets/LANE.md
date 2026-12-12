@@ -1,4 +1,4 @@
-# Assets · schema 5
+# Assets · schema 6
 
 ## Coverage on build 6997
 
@@ -24,7 +24,7 @@ Run `cargo run --release --features cook --example stock -- --check` with DOTA_D
 - Use `Catalog::read` and `add_map` for templates. Narrow map origins via `world_origin`. The host supplies the disclosed form and equipment. Pass `Cosmetics::assemble` to `plan.appearance` for one shared body, portrait, bone map and ordered visual changes. `plan.world`, `particle` and `layouts` follow authored dependencies. Particle order and repetitions remain in the VPCF.
 - On a native `Cache::open` miss, `plan.cook` then `cache.store` publish the index after shard validation. On web, `Encoded::write_web` produces a file and manifest. Pin the manifest and identity. Fetch the index, then `pack.closure(key,epoch)` ranges. Check HTTP 206 headers and length before reading bodies. Serve identity-encoded bytes.
 - Resolve `pack.key(link)` or enumerate `keys::<T>()`. A worker calls `cache.load` or `WebPack::decode`. Stamp the result on the host and call `publish` or `failed` at that event. Use a fresh epoch after cancellation. `get` borrows Ready, reports Pending or names a Missing reason. Suppress missing `surface` bindings.
-- `Model::levels` and `visible` use authored masks. Do not assume switch values are camera distances. Model vertices use Q16.16 inches, weights sum to 32768 across both sets. `Mesh::face` holds sparse deltas and flex programs. `Model::cloth` maps PHYS controllers. Pass linked `SourceModel.bytes` to animation. Older PHYS can omit the first position-driven node.
+- `Model::levels` and `visible` use authored masks. Do not assume switch values are camera distances. Model positions retain 16 fractional bits in compact or wide storage. Use `positions.get(i)` for wide coordinates and `position_q16(i)` for checked render conversion, weights sum to 32768 across both sets. `Mesh::face` holds sparse deltas and checked flex programs, including the five-input N-way ramp. `Model::cloth` maps PHYS controllers. Pass linked `SourceModel.bytes` to animation. Older PHYS can omit the first position-driven node.
 
 ## Verification and costs
 
@@ -32,3 +32,5 @@ Run `cargo run --release --features cook --example stock -- --check` with DOTA_D
 - [Full match delivery](DELIVERY.md) covers the ten-player replay, per-tier memory, LOD chains, boot budget and measured HTTP range loads. Full texture blocks were 974.50 MiB BC, 777.21 MiB ASTC and 969.68 MiB ETC2. Chromium ran on the workstation.
 - Earlier five-hero CPU probe `cargo run --release --features cook --example asset_cost -- 2 14 41 104 110` took 439 ns/frame median for resident key lookups and first-LOD triangle counts across 31 models. It excluded rendering.
 - Next verify on a physical Pixel with GPU uploads and actual presentation, and reconcile the listed unresolved inputs with domain readers. No fabricated replacements.
+
+Three formerly rejected effect models now retain wide positions. The pedestal keeps all 121 authored flex rules. The native reader tests passed. Renderer adapters need checked narrowing after applying a wide instance transform.

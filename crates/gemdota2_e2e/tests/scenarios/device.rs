@@ -190,7 +190,12 @@ fn verify_pose(sequence: Option<&str>) {
     for mesh in model.visible(lod, model.default_mask) {
         for part in &mesh.primitives {
             let data = &mesh.buffers[usize::from(part.vertices)];
-            for (index, &point) in data.positions.iter().enumerate() {
+            for index in 0..data.positions.len() {
+                let point = data
+                    .positions
+                    .get(index)
+                    .unwrap()
+                    .map(|v| i32::try_from(v).expect("compact actor point"));
                 let reference = skin(
                     point,
                     &palette,

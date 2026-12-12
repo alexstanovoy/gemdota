@@ -1,6 +1,10 @@
-//! Source-space geometry. Positions are signed Q16.16 inches. Rest and inverse
+//! Source-space geometry. Positions use 16 fractional bits in inches. Rest and inverse
 //! bind transforms stay in authored bone order, Z up, quaternion XYZW.
-use crate::{Error, Link, Material, Result, SourceModel, Tier, schema::Id, wire::wire};
+use crate::{
+    Error, Link, Material, Result, SourceModel, Tier,
+    schema::Id,
+    wire::{Reader, Wire, wire},
+};
 
 pub(crate) const MAX_GROUPS: usize = 4096;
 
@@ -149,9 +153,63 @@ pub struct Binding {
 }
 wire!(Binding { bone, inverse });
 
+/// Some authored model-local points exceed the gameplay coordinate range.
+/// Choose one width per buffer and narrow only after the instance transform.
+#[derive(Debug)]
+pub enum Positions {
+    Compact(Vec<[i32; 3]>),
+    Wide(Vec<[i64; 3]>),
+}
+
+impl Positions {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Compact(v) => v.len(),
+            Self::Wide(v) => v.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn byte_len(&self) -> usize {
+        match self {
+            Self::Compact(v) => std::mem::size_of_val(v.as_slice()),
+            Self::Wide(v) => std::mem::size_of_val(v.as_slice()),
+        }
+    }
+    pub fn get(&self, index: usize) -> Option<[i64; 3]> {
+        match self {
+            Self::Compact(v) => v.get(index).map(|v| v.map(i64::from)),
+            Self::Wide(v) => v.get(index).copied(),
+        }
+    }
+}
+
+impl Wire for Positions {
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Compact(v) => {
+                false.write(out);
+                v.write(out);
+            }
+            Self::Wide(v) => {
+                true.write(out);
+                v.write(out);
+            }
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        Ok(if bool::read(input)? {
+            Self::Wide(Wire::read(input)?)
+        } else {
+            Self::Compact(Wire::read(input)?)
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct VertexBuffer {
-    pub positions: Vec<[i32; 3]>,
+    pub positions: Positions,
     pub normals: Vec<[f32; 3]>,
     pub tangents: Vec<[f32; 4]>,
     pub attributes: Vec<Attribute>,
@@ -389,6 +447,15 @@ impl Mesh {
 }
 
 impl VertexBuffer {
+    pub fn position_q16(&self, index: usize) -> Option<[i32; 3]> {
+        let [x, y, z] = self.positions.get(index)?;
+        Some([
+            i32::try_from(x).ok()?,
+            i32::try_from(y).ok()?,
+            i32::try_from(z).ok()?,
+        ])
+    }
+
     fn validate(&self, bones: usize) -> Result<()> {
         let n = self.positions.len();
         if [

@@ -60,3 +60,46 @@ fn pudge_sparse_face_and_cloth_match_the_original_blocks_after_loading() {
         })
         .unwrap();
 }
+
+#[test]
+fn multiway_morph_rules_are_declared_by_the_pedestal_mesh() {
+    let game = super::install();
+    let path = "models/items/windrunner/windrunner_arcana/wr_arcana_pedestal.vmdl";
+    let model = gemdota2_assets::cook::model(game, path, Class::World).unwrap();
+    let face = model.meshes.iter().find_map(|m| m.face.as_ref()).unwrap();
+    assert_eq!((face.rules.len(), face.controllers.len()), (121, 2));
+    use gemdota2_assets::deform::Op;
+    assert_eq!(
+        face.rules[0].ops,
+        [
+            Op::Constant(-1.),
+            Op::Constant(-1.),
+            Op::Constant(0.),
+            Op::Constant(f32::from_bits(1007191843)),
+            Op::Constant(0.),
+            Op::NWay(1)
+        ]
+    );
+    game.resource(path, |r| {
+        let data = r.kv3(b"MRPH").unwrap()?.root;
+        let rules = data.get("m_FlexRules").unwrap().slice();
+        for (stored, source) in face.rules.iter().zip(rules) {
+            assert_eq!(
+                Some(usize::from(stored.flex)),
+                source.get("m_nFlex").and_then(Value::as_usize)
+            );
+            let ops = source.get("m_FlexOps").unwrap().slice();
+            assert_eq!(ops.len(), stored.ops.len());
+            for (input, op) in ops.iter().zip(&stored.ops) {
+                let bits = input.get("m_Data").unwrap().as_i64().unwrap();
+                match input.get("m_OpCode").unwrap().as_str().unwrap() {
+                    "FLEX_OP_CONST" => assert_eq!(*op, Op::Constant(f32::from_bits(bits as u32))),
+                    "FLEX_OP_NWAY" => assert_eq!(*op, Op::NWay(bits as u16)),
+                    other => panic!("unexpected operator {other}"),
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+}
