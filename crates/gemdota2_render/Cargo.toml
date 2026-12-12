@@ -65,4 +65,5 @@ postcard = { workspace = true, features = ["alloc"] }
 serde_bytes = { workspace = true, features = ["std"] }
 
 [build-dependencies]
-naga = { workspace = true, features = ["wgsl-in"] }
+gemdota2_anim.workspace = true
+naga = { workspace = true, features = ["wgsl-in", "wgsl-out"] }

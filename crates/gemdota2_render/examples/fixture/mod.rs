@@ -257,7 +257,7 @@ impl Fixture {
             .as_chunks::<{ size_of::<Particle>() }>()
             .0
             .iter()
-            .map(|row| bytemuck::pod_read_unaligned(row))
+            .map(|bytes| bytemuck::pod_read_unaligned(bytes))
             .collect();
         renderer
             .set_particles(EPOCH, &rows, &self.sprites)
