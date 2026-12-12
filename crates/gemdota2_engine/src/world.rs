@@ -475,7 +475,7 @@ impl World {
         }
 
         let ability = match action {
-            Action::Learn(s) | Action::Cast(s, _) => Some(usize::from(s.0)),
+            Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(usize::from(s.0)),
             _ => None,
         };
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
@@ -495,6 +495,7 @@ impl World {
         }
         Ok(RoutedOrder {
             seen: stamp.tick,
+            queued: false,
             order: action.order(),
         })
     }

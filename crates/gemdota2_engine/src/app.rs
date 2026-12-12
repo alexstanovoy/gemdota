@@ -40,8 +40,19 @@ pub enum Input {
     LockIn(HeroId),
     Select(Presented, EntityId),
     Play(Presented, Action),
+    QueueOrder(Presented, Action),
     EndTurn,
     Leave,
+}
+
+impl Input {
+    /// Only gameplay orders can be queued. The shared rules decide which.
+    pub fn with_shift(self) -> Self {
+        match self {
+            Self::Play(stamp, action) => Self::QueueOrder(stamp, action),
+            other => other,
+        }
+    }
 }
 
 enum Work {
@@ -415,13 +426,15 @@ impl<S: SessionPort> ClientApp<S> {
                 self.selected = Some(id);
                 return Ok(());
             }
-            Input::Play(stamp, action) if playing => {
+            Input::Play(stamp, action) | Input::QueueOrder(stamp, action) if playing => {
                 let slot = self.lobby().slot.ok_or(InputError::WrongPhase)?;
-                let routed = self
+                let mut routed = self
                     .world
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .route(stamp, slot, action)?;
+                routed.queued = matches!(input, Input::QueueOrder(..))
+                    && bota_core::order_queues(routed.order());
                 self.session
                     .issue(routed)
                     .map_err(AppError::Session)?

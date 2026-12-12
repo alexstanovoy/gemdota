@@ -195,12 +195,14 @@ impl SessionPort for Session {
             .and_then(Seat::session_mut)
             .ok_or(Fault::NotSeated)?;
         let context = session.order_context().ok_or(Fault::IncompleteTick)?;
-        if let Verdict::Illegal(reason) = context.check(None, order.order(), false) {
+        if let Verdict::Illegal(reason) = context.check(None, order.order(), order.queued()) {
             return Err(Fault::Illegal(reason));
         }
-        let mut sent = session
-            .issue(IssuedOrder::hero(order.order()))
-            .map_err(Fault::Session)?;
+        let mut request = IssuedOrder::hero(order.order());
+        if order.queued() {
+            request = request.queued();
+        }
+        let mut sent = session.issue(request).map_err(Fault::Session)?;
         // The pinned session stamps the latest receipt. Preserve the actual
         // observed tick on the wire until issue accepts it directly.
         sent.seen = order.seen();

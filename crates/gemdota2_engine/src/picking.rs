@@ -1,6 +1,6 @@
 //! Pick against the displayed cut. Ray work runs on input only and widens
 //! products before narrowing to map Q16.16 and Q2.30 basis vectors.
-use crate::api::{Input, Presented, ResidentAppearance, WorldFrame};
+use crate::api::{Action, Input, Presented, ResidentAppearance, WorldFrame};
 use alloc::vec::Vec;
 use bota_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
 use core::array::from_fn;
@@ -19,6 +19,7 @@ pub enum PickError {
     UnsupportedShape,
     WrongRig,
     WrongTemplate,
+    NoHero,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,7 +321,64 @@ impl<'w> WorldFrame<'w> {
     }
 }
 
+/// The ally setting belongs to the user. An explicit attack command bypasses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllyClick {
+    Follow,
+    FollowOrDeny,
+    Move,
+}
+
 impl Picker<'_, '_> {
+    /// The terrain endpoint for this exact camera and physical cursor.
+    pub fn ground(&self) -> Result<Vec2, PickError> {
+        let component = |v: i64| {
+            i32::try_from(v)
+                .map(|raw| Fixed { raw })
+                .map_err(|_| PickError::Range)
+        };
+        Ok(Vec2 {
+            x: component(self.end[0])?,
+            y: component(self.end[1])?,
+        })
+    }
+
+    pub fn attack(&self) -> Result<Input, PickError> {
+        if let Some(hit) = self.hit() {
+            return Ok(hit.attack());
+        }
+        Ok(Input::Play(
+            self.frame.presented(),
+            Action::Attack(bota_proto::Target::Pos(self.ground()?)),
+        ))
+    }
+
+    pub fn context(&self, seat: bota_proto::SlotId, allies: AllyClick) -> Result<Input, PickError> {
+        let actor = self
+            .frame
+            .hero(seat)
+            .ok_or(PickError::NoHero)?
+            .observation();
+        if let Some(hit) = self.hit()
+            && hit.id != actor.id
+        {
+            let target = self
+                .frame
+                .unit(hit.id)
+                .expect("picker retains its immutable cut");
+            if target.observation().team != actor.team || allies == AllyClick::FollowOrDeny {
+                return Ok(hit.attack());
+            }
+            if allies == AllyClick::Follow {
+                return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
+            }
+        }
+        Ok(Input::Play(
+            self.frame.presented(),
+            Action::Move(self.ground()?),
+        ))
+    }
+
     pub fn consider(
         &mut self,
         id: EntityId,

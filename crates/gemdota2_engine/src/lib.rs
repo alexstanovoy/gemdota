@@ -24,7 +24,7 @@ pub mod api {
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
-    pub use super::picking::{Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
+    pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
     };

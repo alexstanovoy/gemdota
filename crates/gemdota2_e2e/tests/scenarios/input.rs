@@ -75,3 +75,87 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
         ),
     );
 }
+
+pub(super) fn overhead(at: Vec2) -> gemdota2_engine::api::Camera {
+    use bota_proto::{Angle, Fixed};
+    use gemdota2_engine::api::{Camera, WorldPoint};
+    Camera::new(
+        WorldPoint::at(at, Fixed::from_int(512)),
+        Angle { brads: 16384 },
+        Angle { brads: 49152 },
+        [1920, 1080],
+        1024,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders() {
+    use bota_proto::{ClientMsg, Fixed, HeroId, SlotId};
+    use gemdota2_engine::api::{AllyClick, Input, PickError};
+    use gemdota2_testkit::Server;
+    let server = Server::demo();
+    let [mut player, _] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let frame = player.frame();
+    let camera = overhead(Vec2::from_ints(7104, 10560));
+    let trace = frame
+        .picker(&camera, [1120, 500], Fixed::from_int(512))
+        .unwrap();
+    let move_order = trace.context(SlotId(0), AllyClick::Follow).unwrap();
+    let attack = trace.attack().unwrap().with_shift();
+    let stamp = frame.presented();
+    let far = overhead(Vec2::from_ints(32760, 0));
+    expect(
+        frame
+            .picker(&far, [1120, 500], Fixed::from_int(512))
+            .unwrap()
+            .ground(),
+        Expected::contract("beyond signed Q16.16 must not wrap", Err(PickError::Range)),
+    );
+    let target = Target::Pos(Vec2::from_ints(7184, 10580));
+    for (seq, input, order, queue) in [
+        (1, move_order, Order::Move { target }, false),
+        (2, attack, Order::Attack { target }, true),
+        (
+            3,
+            Input::Play(stamp, Action::Learn(AbilitySlot(0))).with_shift(),
+            Order::Learn {
+                slot: AbilitySlot(0),
+            },
+            false,
+        ),
+    ] {
+        let output = player.act(input);
+        expect(
+            output[0].message(),
+            Expected::contract(
+                "512/1024 units per pixel, shared queue admission",
+                &ClientMsg::Order {
+                    seq,
+                    unit: None,
+                    order,
+                    seen: Some(1),
+                    queue,
+                },
+            ),
+        );
+    }
+}
+
+#[test]
+fn stop_and_hold_have_distinct_no_target_orders() {
+    expect(
+        [Action::Stop.order(), Action::Hold.order()],
+        Expected::contract(
+            "bota_proto movement and attack at nothing",
+            [
+                Order::Move {
+                    target: Target::None,
+                },
+                Order::Attack {
+                    target: Target::None,
+                },
+            ],
+        ),
+    );
+}

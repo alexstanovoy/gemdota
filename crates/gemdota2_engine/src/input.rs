@@ -14,6 +14,10 @@ pub struct Presented {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Move(Vec2),
+    Follow(EntityId),
+    Stop,
+    Hold,
+    ToggleAuto(AbilitySlot),
     Attack(Target),
     Learn(AbilitySlot),
     Cast(AbilitySlot, Target),
@@ -25,6 +29,16 @@ impl Action {
             Self::Move(pos) => Order::Move {
                 target: Target::Pos(pos),
             },
+            Self::Follow(unit) => Order::Move {
+                target: Target::Unit(unit),
+            },
+            Self::Stop => Order::Move {
+                target: Target::None,
+            },
+            Self::Hold => Order::Attack {
+                target: Target::None,
+            },
+            Self::ToggleAuto(slot) => Order::ToggleAuto { slot },
             Self::Attack(target) => Order::Attack { target },
             Self::Learn(slot) => Order::Learn { slot },
             Self::Cast(slot, target) => Order::Cast { slot, target },
@@ -33,6 +47,7 @@ impl Action {
 
     pub(crate) fn target(self) -> Option<EntityId> {
         match self {
+            Self::Follow(unit) => Some(unit),
             Self::Attack(target) | Self::Cast(_, target) => match target {
                 Target::Unit(unit) | Target::VectorUnit { unit, .. } => Some(unit),
                 _ => None,
@@ -58,12 +73,16 @@ pub enum InputError {
 #[derive(Debug)]
 pub struct RoutedOrder {
     pub(crate) seen: u32,
+    pub(crate) queued: bool,
     pub(crate) order: Order,
 }
 
 impl RoutedOrder {
     pub fn seen(&self) -> u32 {
         self.seen
+    }
+    pub fn queued(&self) -> bool {
+        self.queued
     }
     pub fn order(&self) -> Order {
         self.order

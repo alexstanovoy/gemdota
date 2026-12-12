@@ -2,7 +2,14 @@
 
 **First path complete in Rust.** [Run it](README.md). The native lobby probe and web socket callbacks share `ClientApp`. Neither host presents a complete playable match yet. [Contracts](INTEGRATION.md) · [Simulator handoff](BOTA-NEEDS.md).
 
-## Verification
+## Current run
+
+Final acceptance awaits the owner’s finish signal for both active lanes. Only new and broken cases run until then.
+
+- The parent-channel proof committed in `48ae1c2` and retained through `ab2c799` looks up each child's declared parent independently. Exactly one inherited channel raises plain routes from six to seven. Both the local and effective distributions passed.
+- Two new input cases passed. Quantized ground clicks, out-of-range rejection, Shift attack-move versus immediate learn, and distinct stop and hold orders. The host supplies the ally click preference explicitly.
+
+## Earlier verification
 
 | Scope | Result |
 |---|---|
