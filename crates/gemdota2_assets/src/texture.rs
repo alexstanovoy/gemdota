@@ -10,7 +10,7 @@ tags! {pub enum Class { Interface = 1, Hero = 2, World = 3 }}
 tags! {pub enum Role { Colour = 1, Normal = 2, Data = 3, Lookup = 4 }}
 tags! {pub enum Format {
     Bc1 = 1, Bc3 = 2, Bc4 = 3, Bc5 = 4, Bc6h = 5, Bc7 = 6,
-    Astc4 = 7, Astc6 = 8, Etc2Rgba = 9,
+    Astc4 = 7, Astc6 = 8, Etc2Rgba = 9, Etc2Rgb = 10,
 }}
 tags! {pub enum Packing {
     Plain = 0, YCoCg = 1, Dxt5Normal = 2, HemiOct = 3, HemiOctBlueToAlpha = 4, NormalRg = 5,
@@ -21,7 +21,7 @@ impl Format {
         if self == Self::Astc6 { 6 } else { 4 }
     }
     pub fn block_bytes(self) -> usize {
-        if matches!(self, Self::Bc1 | Self::Bc4) {
+        if matches!(self, Self::Bc1 | Self::Bc4 | Self::Etc2Rgb) {
             8
         } else {
             16
@@ -30,7 +30,7 @@ impl Format {
     pub fn tier(self) -> Tier {
         match self {
             Self::Astc4 | Self::Astc6 => Tier::Astc,
-            Self::Etc2Rgba => Tier::Etc2,
+            Self::Etc2Rgba | Self::Etc2Rgb => Tier::Etc2,
             _ => Tier::Bc,
         }
     }

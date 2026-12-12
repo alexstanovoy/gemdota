@@ -22,11 +22,18 @@ fn cpu_ns() -> Result<u64> {
 
 pub(super) fn run(inputs: &Inputs, root: &Path, dir: &Path) -> Result<()> {
     fs::create_dir_all(dir)?;
+    let requested = std::env::args().nth(3).unwrap_or_else(|| "all".to_owned());
+    if !matches!(requested.as_str(), "all" | "bc" | "etc2" | "astc") {
+        return Err("unknown tier".into());
+    }
     let mut hash = blake3::Hasher::new_derive_key("gemdota2 dota and core mounts v1");
     hash.update(&install_digest(root)?);
     hash.update(&install_digest(&root.join("../core"))?);
     let digest = *hash.finalize().as_bytes();
     for (name, tier) in [("bc", Tier::Bc), ("etc2", Tier::Etc2), ("astc", Tier::Astc)] {
+        if requested != "all" && requested != name {
+            continue;
+        }
         for (label, budget) in [("boot", Budget::FIRST_FRAME), ("match", Budget::MATCH)] {
             let output = dir.join(format!("{name}-{label}"));
             let start = cpu_ns()?;

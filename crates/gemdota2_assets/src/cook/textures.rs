@@ -87,8 +87,7 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
         let data = encoder.level(mip, original, storage, faces)?;
         texture.levels.push(data);
     }
-    texture.validate(tier)?;
-    Ok(texture)
+    encoder.finish(texture)
 }
 
 fn blocks(pixel: PixelFormat) -> Option<Format> {
@@ -184,7 +183,8 @@ fn single_image(
 ) -> Result<Texture> {
     let format = target(tier, class, None);
     let srgb = role == Role::Colour;
-    let image = Encoder::new(format, srgb)?.encode(rgba, extent, format.storage(extent))?;
+    let mut encoder = Encoder::new(format, srgb)?;
+    let image = encoder.encode(rgba, extent, format.storage(extent))?;
     let texture = Texture {
         format,
         packing: Packing::Plain,
@@ -197,13 +197,13 @@ fn single_image(
         levels: vec![image],
         sequences: meta.map(sheet).transpose()?.unwrap_or_default(),
     };
-    texture.validate(tier)?;
-    Ok(texture)
+    encoder.finish(texture)
 }
 
 struct Encoder {
     format: Format,
     astc: Option<Context>,
+    opaque: bool,
 }
 
 impl Encoder {
@@ -216,7 +216,32 @@ impl Encoder {
                 .map_err(|_| Error::Invalid("ASTC configuration"))?;
             astc = Some(Context::new(&config).map_err(|_| Error::Invalid("ASTC context"))?);
         }
-        Ok(Self { format, astc })
+        Ok(Self {
+            format,
+            astc,
+            opaque: true,
+        })
+    }
+
+    fn finish(self, mut texture: Texture) -> Result<Texture> {
+        // ETC2 RGBA8 is an EAC alpha block followed by an independent RGB
+        // block. Only drop alpha after checking every source mip, layer and face.
+        if self.format == Format::Etc2Rgba && self.opaque {
+            texture.format = Format::Etc2Rgb;
+            for mip in &mut texture.levels {
+                let (blocks, tail) = mip.as_chunks::<16>();
+                if !tail.is_empty() {
+                    return Err(Error::Invalid("ETC2 block length"));
+                }
+                let mut rgb = Vec::with_capacity(mip.len() / 2);
+                for block in blocks {
+                    rgb.extend_from_slice(&block[8..]);
+                }
+                *mip = rgb;
+            }
+        }
+        texture.validate(self.format.tier())?;
+        Ok(texture)
     }
 
     fn level(
@@ -237,6 +262,7 @@ impl Encoder {
             return Err(Error::Limit("texture mip"));
         }
         if original == Some(self.format) && size == mip.data().len() as u64 {
+            self.opaque = false; // Native ETC2 passes through without decoding.
             return Ok(mip.data().to_vec());
         }
         let mut bytes = Vec::with_capacity(size as usize);
@@ -276,6 +302,7 @@ impl Encoder {
         }
         if self.format == Format::Etc2Rgba {
             for texel in pixels.as_chunks_mut::<4>().0 {
+                self.opaque &= texel[3] == 255;
                 texel.swap(0, 2);
             }
             return Ok(ctt_etcpak::etc2_rgba::compress_blocks(
@@ -391,4 +418,44 @@ fn sheet(meta: &TextureMeta) -> Result<Vec<crate::texture::Sequence>> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_nonopaque_mip_keeps_the_alpha_plane() {
+        for alpha in [255, 254] {
+            let mut encoder = Encoder::new(Format::Etc2Rgba, false).unwrap();
+            let mut levels = Vec::new();
+            levels.push(encoder.encode(vec![255; 64], [4; 2], [4; 2]).unwrap());
+            let mut last = vec![255; 16];
+            last[15] = alpha;
+            levels.push(encoder.encode(last, [2; 2], [2; 2]).unwrap());
+            let colour = levels[0][8..].to_vec();
+            let image = encoder
+                .finish(Texture {
+                    format: Format::Etc2Rgba,
+                    packing: Packing::Plain,
+                    srgb: false,
+                    extent: [4; 2],
+                    display: [4; 2],
+                    layers: 1,
+                    cube: false,
+                    volume: false,
+                    levels,
+                    sequences: Vec::new(),
+                })
+                .unwrap();
+            if alpha == 255 {
+                assert_eq!(image.format(), Format::Etc2Rgb);
+                assert_eq!(image.levels()[0], colour);
+                assert_eq!(image.gpu_bytes(), 16);
+            } else {
+                assert_eq!(image.format(), Format::Etc2Rgba);
+                assert_eq!(image.gpu_bytes(), 32);
+            }
+        }
+    }
 }

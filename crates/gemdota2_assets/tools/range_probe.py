@@ -16,7 +16,7 @@ async function report(value) {
 }
 async function run() {
     const results=[];
-    for (const tier of ['bc','etc2','astc']) {
+    for (const tier of TIERS) {
         const worker=new Worker('worker.js');
         try {
             const result=await new Promise((resolve,reject)=>{
@@ -50,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/":
-            self.send(PAGE, "text/html")
+            self.send(PAGE.replace(b"TIERS", self.server.tiers), "text/html")
             return
         if self.path == "/worker.js":
             self.send(Path(__file__).with_name("worker.js").read_bytes(), "text/javascript")
@@ -99,9 +99,10 @@ class Handler(BaseHTTPRequestHandler):
         self.server.complete.set()
 
 
-def measure(root):
+def measure(root, tier):
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory(dir=root) as profile:
         server.root = root
+        server.tiers = json.dumps(["bc", "etc2", "astc"] if tier=="all" else [tier]).encode()
         server.origin = f"http://127.0.0.1:{server.server_port}"
         server.complete = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -131,4 +132,6 @@ def measure(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    measure(parser.parse_args().root.resolve(strict=True))
+    parser.add_argument("tier",choices=["bc","etc2","astc","all"],default="all",nargs="?")
+    args=parser.parse_args()
+    measure(args.root.resolve(strict=True),args.tier)

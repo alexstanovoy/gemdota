@@ -7,7 +7,7 @@ tools/measure.sh target/delivery
 
 The fixture reads all ordinary and sign-on packets of replay 9107999222. Only the file working set enters this probe. The client receives no demo decisions. Included inputs are the ten default loadouts, every unit model in the catalog, all active map nodes, prop and terrain dependencies, grass, map emitters, observed and precached effects, referenced sound event candidates, hero voice and game banks, stacks, and stock HUD layouts, styles and images. This covers the whole recording with a conservative HUD and unit set. It does not simulate visibility, audio playback, trigger selection or peak simultaneous GPU usage.
 
-## One full-resolution run on the development machine
+## Full-resolution measurements on the development machine
 
 A fresh wasm worker per tier fetched exact HTTP 206 ranges from a loopback server with no HTTP cache, up to two in flight. Loads include the 215-byte host pin fetch, range validation, unpacking and publication. File sizes exclude the pin. The 8-resource first-frame pack includes the stock default loading layout, styles, its own three images and regular font. Shared style imagery waits for the HUD. Admission limits are 1 MiB transferred, 2 MiB decoded and 4 ranges. All boot tiers used 3 ranges and 587,508 resident bytes on wasm.
 
@@ -15,9 +15,11 @@ A fresh wasm worker per tier fetched exact HTTP 206 ranges from a loopback serve
 |---|---:|---:|---:|---:|---:|---:|---:|
 | BC | 230,979 | 23.9 | 874.94 | 126 | 8.475 | 1,643.65 | 974.50 |
 | ASTC 4×4 / 6×6 | 252,177 | 10.5 | 824.07 | 119 | 5.429 | 1,446.36 | 777.21 |
-| ETC2 RGBA | 232,593 | 13.0 | 849.96 | 122 | 6.451 | 1,869.20 | 1,200.04 |
+| ETC2 RGB / RGBA | 232,593 | 16.8 | 833.00 | 119 | 7.105 | 1,638.84 | 969.68 |
 
-Desktop Chromium forced each tier for transfer and CPU decode. No physical phone, external network, GPU upload or presentation was measured. Wasm initialization took 9.0 / 1.6 / 2.4 ms respectively before the boot fetch. Resident bytes count decoded allocations and slot storage, including texture bytes, excluding allocator overhead, index, browser copies and GPU objects. Texture sizes are actual encoded lengths over 7,629 logical textures with all mips. Native match decode used 3.60 / 3.25 / 3.33 s of scheduled CPU respectively.
+Desktop Chromium forced each tier for transfer and CPU decode. No physical phone, external network, GPU upload or presentation was measured. Wasm initialization took 9.0 / 1.6 / 5.2 ms respectively before the boot fetch. Resident bytes count decoded allocations and slot storage, including texture bytes, excluding allocator overhead, index, browser copies and GPU objects. Texture sizes are actual encoded lengths over 7,629 logical textures with all mips. Native match decode used 3.60 / 3.25 / 3.39 s of scheduled CPU respectively.
+
+One sample per tier. The first ETC2 run (RGBA throughout) used 1,200.04 MiB of texture blocks. An ETC2-only rerun with `tools/measure.sh target/delivery-opaque etc2` saved 230.36 MiB by omitting the independent EAC alpha blocks only for fully opaque mip chains, including every face and slice. It kept the colour blocks intact. There was no measured load-time improvement. BC and ASTC measurements use the original run.
 
 | Authored LOD bit | Models carrying it | Default triangles | Decoded vertex and index arrays MiB |
 |---|---:|---:|---:|
