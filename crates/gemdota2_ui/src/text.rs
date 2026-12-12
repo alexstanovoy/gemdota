@@ -11,7 +11,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Work};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(u16);
 
 struct Face {
@@ -126,6 +126,8 @@ impl Fonts {
 /// is the UTF-8 byte index in the final transformed label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Glyph {
+    pub ink: Option<crate::Rect>,
+    pub(crate) bounds: Option<crate::raster::Bounds>,
     pub font: FontId,
     pub glyph: u32,
     pub cluster: u32,
@@ -146,6 +148,7 @@ pub struct Line {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Label {
+    pub ink: Option<crate::Rect>,
     pub glyphs: Vec<Glyph>,
     pub lines: Vec<Line>,
     pub size: [U; 2],
@@ -221,6 +224,8 @@ impl Shaper<'_> {
             let spacing = run.map_or(self.spacing, |r| r.spacing);
             if run.is_some_and(|r| r.run.image.is_some()) {
                 glyphs.push(Glyph {
+                    ink: None,
+                    bounds: None,
                     font: id,
                     glyph: 0,
                     cluster: (start + span.start) as u32,
@@ -251,6 +256,8 @@ impl Shaper<'_> {
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 let advance = x(pos.x_advance);
                 glyphs.push(Glyph {
+                    ink: None,
+                    bounds: None,
                     font: id,
                     em,
                     inline_image: false,
@@ -406,6 +413,7 @@ impl Ui {
             return;
         }
         self.fonts = fonts;
+        self.metrics.clear();
         for i in 0..self.rows.len() {
             if self.rows[i].text.is_some() {
                 self.invalidate_label(i);
@@ -481,6 +489,7 @@ impl Ui {
             offset += line.len() + 1;
         }
         out.fit(style, room, fixed_width);
+        out.measure_ink(&self.fonts, &mut self.metrics);
         let size = out.size;
         row.label = Some(out);
         self.changed.push(row.id);

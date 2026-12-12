@@ -13,6 +13,7 @@ workspace = true
 heatel.workspace = true
 harfrust = { workspace = true, features = ["std"] }
 read-fonts = { workspace = true, features = ["std"] }
+skrifa = { workspace = true, features = ["std"] }
 thiserror.workspace = true
 unicode-bidi = { workspace = true, features = ["hardcoded-data", "std"] }
 unicode-linebreak.workspace = true
