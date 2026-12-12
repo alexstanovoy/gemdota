@@ -479,3 +479,31 @@ fn local_and_shared_base_chains_resolve_each_field_and_reject_cycles() {
         "cycle has cyclic animation base class cycle"
     );
 }
+
+#[test]
+fn explicit_base_reference_precedes_class_and_uses_case_insensitive_definition_keys() {
+    let unit = heatel::keyvalues::parse_kv(
+        r#""AbilityDefinitions" {
+        "caster" { "_base" "Parent" "BaseClass" "other" }
+        "clear" { "_base" "PARENT" "AbilityCastAnimation" "ACT_INVALID" }
+    }"#,
+    )
+    .unwrap();
+    let shared = heatel::keyvalues::parse_kv(
+        r#"
+        "parent" {"_base" "root" "AbilityCastAnimation" "enabled"}
+        "root" {"AbilityChannelAnimation" "chan"}
+        "other" {"AbilityCastAnimation" "wrong"}
+    "#,
+    )
+    .unwrap();
+    let cast = AbilityAnimation::read(&shared, &unit, "CASTER")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cast.cast, Some("enabled"));
+    assert_eq!(cast.channel, Some("chan"));
+    let cleared = AbilityAnimation::read(&shared, &unit, "clear")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cleared.cast, Some("ACT_INVALID"));
+}

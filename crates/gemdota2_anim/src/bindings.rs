@@ -20,6 +20,26 @@ pub struct AbilityAnimation<'a> {
     pub(crate) points: Vec<Span>,
 }
 
+// Definition names use ASCII case folding. Field names keep their KV spelling.
+fn definition<'a>(table: &'a Kv, key: &str) -> Option<&'a Kv> {
+    table.get(key).or_else(|| {
+        table
+            .block()?
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, row)| row)
+    })
+}
+
+fn parent(row: &Kv) -> Option<&str> {
+    ["_base", "BaseClass"].into_iter().find_map(|field| {
+        row.get(field)?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })
+}
+
 impl<'a> AbilityAnimation<'a> {
     /// Resolve a key in a DOTAAbilities block and the unit's AbilityDefinitions.
     /// Local fields override shared definitions, then the declared class and ability_base.
@@ -32,8 +52,8 @@ impl<'a> AbilityAnimation<'a> {
         let mut rows: [Option<&Kv>; 32] = [None; 32];
         let mut used = 0;
         while !cursor.is_empty() {
-            let local = definitions.and_then(|d| d.get(cursor));
-            let shared = global.get(cursor);
+            let local = definitions.and_then(|d| definition(d, cursor));
+            let shared = definition(global, cursor);
             if local.is_none() && shared.is_none() {
                 break;
             }
@@ -54,9 +74,8 @@ impl<'a> AbilityAnimation<'a> {
             cursor = [local, shared]
                 .into_iter()
                 .flatten()
-                .find_map(|row| row.get("BaseClass")?.as_str())
-                .unwrap_or_default()
-                .trim();
+                .find_map(parent)
+                .unwrap_or_default();
         }
         if used == 0 {
             return Ok(None);

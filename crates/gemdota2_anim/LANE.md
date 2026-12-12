@@ -89,3 +89,4 @@ CPU probe at `659d4fa` on one Ryzen 9 9950X3D thread under shared load. Ten walk
 - Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.
 - Cast audit batch 1 separates the 76 explicit `ACT_INVALID` rows as `ActivityLink::Disabled`. A disabled request returns `ActionError::Disabled` and preserves an active pose. The 130 missing model references remain distinct. Verification queued.
 - Cast audit batch 2 follows declared local and shared BaseClass chains up to 16 levels, with per-field precedence and a final ability_base lookup. Explicit clears stop inheritance. Cycles produce errors. Verification queued.
+- Cast audit batch 3 reads nonempty `_base` before `BaseClass` with ASCII case folding on definition keys, matching the install reader's ability-definition precedence. Verification queued.
