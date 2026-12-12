@@ -1,0 +1,18 @@
+[package]
+name = "gemdota2_anim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+glam = { version = "0.33.12", default-features = false, features = ["std"] }
+heatel = { path = "../../../../gemdota2-core/heatel", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = "deny"
+
+[workspace]
