@@ -39,7 +39,7 @@ impl Format {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct Texture {
     pub(crate) format: Format,
     pub(crate) packing: Packing,
@@ -48,7 +48,9 @@ pub struct Texture {
     pub(crate) display: [u32; 2],
     pub(crate) layers: u16,
     pub(crate) cube: bool,
+    pub(crate) volume: bool,
     pub(crate) levels: Vec<Vec<u8>>,
+    pub(crate) sequences: Vec<Sequence>,
 }
 wire!(Texture {
     format,
@@ -58,7 +60,9 @@ wire!(Texture {
     display,
     layers,
     cube,
-    levels
+    volume,
+    levels,
+    sequences
 });
 
 impl Texture {
@@ -84,8 +88,23 @@ impl Texture {
     pub fn layers(&self) -> u16 {
         self.layers
     }
+    /// Volume slices are stored in depth order. For WebGPU adapters without
+    /// sliced 3D compression, upload one 2D array per mip and interpolate depth.
+    pub fn volume(&self) -> bool {
+        self.volume
+    }
+    fn level_layers(&self, level: usize) -> usize {
+        if self.volume {
+            (usize::from(self.layers) >> level).max(1)
+        } else {
+            usize::from(self.layers)
+        }
+    }
     pub fn cube(&self) -> bool {
         self.cube
+    }
+    pub fn sequences(&self) -> &[Sequence] {
+        &self.sequences
     }
     pub fn levels(&self) -> &[Vec<u8>] {
         &self.levels
@@ -111,6 +130,7 @@ impl Texture {
         }
         if self.layers == 0
             || self.layers > 2048
+            || self.volume && self.cube
             || self.cube && (!self.layers.is_multiple_of(6) || self.extent[0] != self.extent[1])
             || self.extent.iter().any(|v| !(1..=16384).contains(v))
             || self
@@ -119,16 +139,26 @@ impl Texture {
                 .zip(self.extent)
                 .any(|(d, s)| d == 0 || d > s)
             || self.levels.is_empty()
-            || self.levels.len() > self.extent[0].max(self.extent[1]).ilog2() as usize + 1
+            || self.levels.len()
+                > self.extent[0]
+                    .max(self.extent[1])
+                    .max(if self.volume {
+                        u32::from(self.layers)
+                    } else {
+                        1
+                    })
+                    .ilog2() as usize
+                    + 1
         {
             return Err(Error::Invalid("texture dimensions"));
         }
         for (level, bytes) in self.levels.iter().enumerate() {
             let (stride, rows) = self.layout(level);
-            if (stride * rows).checked_mul(self.layers as usize) != Some(bytes.len()) {
+            if (stride * rows).checked_mul(self.level_layers(level)) != Some(bytes.len()) {
                 return Err(Error::Invalid("texture mip length"));
             }
         }
+        validate_sheet(&self.sequences)?;
         Ok(Vec::new())
     }
 
@@ -184,11 +214,95 @@ impl<'a> Upload<'a> {
         if self.row == rows {
             self.row = 0;
             self.layer += 1;
-            if self.layer == self.texture.layers as usize {
+            if self.layer == self.texture.level_layers(self.level) {
                 self.layer = 0;
                 self.level += 1;
             }
         }
         Some(chunk)
     }
+}
+
+/// All sheet animations and images in file order, including repeated frames.
+#[derive(Debug, PartialEq)]
+pub struct Sequence {
+    pub id: u32,
+    pub name: String,
+    pub clamp: bool,
+    pub alpha_crop: bool,
+    pub no_colour: bool,
+    pub no_alpha: bool,
+    pub parameters: Vec<Parameter>,
+    pub total_time_q32: u64,
+    pub frames: Vec<Frame>,
+}
+wire!(Sequence {
+    id,
+    name,
+    clamp,
+    alpha_crop,
+    no_colour,
+    no_alpha,
+    parameters,
+    total_time_q32,
+    frames
+});
+
+#[derive(Debug, PartialEq)]
+pub struct Parameter {
+    pub name: String,
+    pub value: f32,
+}
+wire!(Parameter { name, value });
+
+#[derive(Debug, PartialEq)]
+pub struct Frame {
+    /// Authored display share, unsigned fixed point with 32 fractional bits.
+    pub display_q32: u64,
+    pub images: Vec<Image>,
+}
+wire!(Frame {
+    display_q32,
+    images
+});
+
+#[derive(Debug, PartialEq)]
+pub struct Image {
+    pub cropped: [f32; 4],
+    pub uncropped: [f32; 4],
+}
+wire!(Image { cropped, uncropped });
+
+fn validate_sheet(sequences: &[Sequence]) -> Result<()> {
+    if sequences.len() > 1024 {
+        return Err(Error::Limit("sprite sequences"));
+    }
+    let (mut frames, mut images, mut params) = (0, 0, 0);
+    for sequence in sequences {
+        frames += sequence.frames.len();
+        params += sequence.parameters.len();
+        if sequence
+            .parameters
+            .iter()
+            .any(|param| !param.value.is_finite())
+        {
+            return Err(Error::Invalid("sprite parameter"));
+        }
+        for frame in &sequence.frames {
+            images += frame.images.len();
+            if frame.images.iter().any(|image| {
+                image
+                    .cropped
+                    .iter()
+                    .chain(&image.uncropped)
+                    .any(|v| !v.is_finite())
+            }) {
+                return Err(Error::Invalid("sprite rectangle"));
+            }
+        }
+    }
+    if frames > 16384 || images > 65536 || params > 16384 {
+        return Err(Error::Limit("sprite sheet"));
+    }
+    Ok(())
 }

@@ -17,6 +17,7 @@ pub struct UnitTemplate {
     pub name: String,
     pub hero: Option<HeroId>,
     pub model: Option<String>,
+    pub base_class: Option<String>,
     pub scale: Scale,
     pub placement: Option<Placement>,
 }
@@ -83,6 +84,7 @@ impl Catalog {
                 id: TemplateId::named(name),
                 name: name.to_owned(),
                 hero,
+                base_class: entry.nonempty("BaseClass").map(str::to_owned),
                 model,
                 scale,
                 placement: None,
@@ -134,6 +136,7 @@ impl Catalog {
                     id: TemplateId::named(&name),
                     name,
                     hero: None,
+                    base_class: Some(placement.class.clone()),
                     model: Some(model.to_owned()),
                     scale: Scale { q16: 1 << 16 },
                     placement: Some(placement),
@@ -193,7 +196,7 @@ pub(super) fn scale(text: &str) -> Result<Scale> {
     Ok(Scale { q16 })
 }
 
-fn brads(degrees: f32) -> Result<u16> {
+pub(super) fn brads(degrees: f32) -> Result<u16> {
     let n = wide(degrees, 32)?;
     let denominator = 360_i64 << 16;
     Ok(((n + n.signum() * (denominator / 2)) / denominator) as u16)

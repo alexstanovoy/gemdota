@@ -74,8 +74,11 @@ impl Writer {
     }
 
     pub fn missing<T: Asset>(&mut self, link: Link<T>) -> Result<()> {
-        self.check(link.id())?;
-        self.entries.insert(link.id(), None);
+        self.absent(link.id())
+    }
+    pub(crate) fn absent(&mut self, id: Id) -> Result<()> {
+        self.check(id)?;
+        self.entries.insert(id, None);
         Ok(())
     }
 

@@ -1,4 +1,3 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
 use gemdota2_assets::{
     HeroId,
     cook::{Catalog, Install, model},
@@ -8,8 +7,8 @@ use std::collections::BTreeSet;
 
 #[test]
 fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
-    let templates = Catalog::read(&install).unwrap();
+    let install = super::install();
+    let templates = super::catalog();
     assert_eq!(templates.iter().filter(|v| v.hero.is_some()).count(), 127);
     for (id, scale) in [
         (2, 65536),
@@ -29,7 +28,7 @@ fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
     assert_eq!(paths.len(), 194);
     let mut failures = Vec::new();
     for path in paths {
-        match model(&install, path, Class::World) {
+        match model(install, path, Class::World) {
             Ok(_) => (),
             Err(e) => failures.push((path, e)),
         }
@@ -75,6 +74,58 @@ fn active_map_entities_join_the_same_catalog_with_original_transforms() {
                 .get("classname")
                 .and_then(heatel::kv3::Value::as_str)
                 .unwrap_or_default()
+        );
+    }
+}
+
+#[test]
+fn older_and_current_phys_partitions_survive_pack_loading() {
+    use gemdota2_assets::{AssetState, Assets, Epoch, Pack, Tier, cook::Plan};
+    let install = super::install();
+    let mut plan = Plan::new(Tier::Bc, 2);
+    let models = [
+        "models/creeps/neutral_creeps/n_creep_beast/n_creep_beast.vmdl",
+        "models/heroes/pudge/pudge.vmdl",
+    ]
+    .map(|path| {
+        let authored = install
+            .resource(path, |r| {
+                let block = r.kv3(b"PHYS").unwrap()?;
+                Ok(block
+                    .root
+                    .get("m_pFeModel")
+                    .unwrap()
+                    .get("m_nFirstPositionDrivenNode")
+                    .map(|v| v.as_usize().unwrap()))
+            })
+            .unwrap();
+        (plan.model(path, Class::World).unwrap(), authored)
+    });
+    assert!(models[0].1.is_none());
+    assert!(models[1].1.is_some());
+    let cooked = plan.cook(install, [3; 32]).unwrap();
+    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for request in pack.requests(assets.epoch()) {
+        assets
+            .publish(
+                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    for (link, authored) in models {
+        let AssetState::Ready(model) = assets.get(pack.key(link).unwrap()) else {
+            panic!("model missing")
+        };
+        assert_eq!(
+            model
+                .cloth
+                .as_ref()
+                .unwrap()
+                .first_position_driven
+                .map(usize::from),
+            authored
         );
     }
 }

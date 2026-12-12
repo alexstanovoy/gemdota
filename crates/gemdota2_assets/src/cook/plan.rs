@@ -1,6 +1,7 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
 use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
+use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
 use std::collections::BTreeMap;
 
 use super::{
@@ -29,9 +30,13 @@ struct Job {
 }
 
 enum Task {
+    Map(Link<SourceMap>),
+    World(Link<World>),
     Model(Link<Model>, Class),
     Original(Link<SourceModel>),
     Particle(Link<SourceParticle>),
+    Snapshot(Link<SourceSnapshot>),
+    Tree(Link<ParticleSet>, Class),
     Sound(Link<SourceSound>),
     Panorama(Link<SourcePanorama>),
     Texture(Link<Texture>, Class, Role),
@@ -74,6 +79,21 @@ impl Plan {
         Ok(key)
     }
 
+    pub fn world(&mut self, path: &str) -> Result<Link<World>> {
+        self.schedule(path, &[], Task::World)
+    }
+    pub(super) fn map_data(&mut self, path: &str) -> Result<Link<SourceMap>> {
+        self.exact(path, &[], Task::Map)
+    }
+    pub fn panorama_file(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
+        self.exact(path, &[], Task::Panorama)
+    }
+    pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
+        self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
+    }
+    pub fn source_snapshot(&mut self, path: &str) -> Result<Link<SourceSnapshot>> {
+        self.schedule(path, &[], Task::Snapshot)
+    }
     pub fn source_particle(&mut self, path: &str) -> Result<Link<SourceParticle>> {
         self.schedule(path, &[], Task::Particle)
     }
@@ -92,6 +112,11 @@ impl Plan {
     }
 
     pub fn texture(&mut self, path: &str, class: Class, role: Role) -> Result<Link<Texture>> {
+        if path.ends_with(".png") {
+            return self.exact(path, &[class as u8, role as u8], |key| {
+                Task::Texture(key, class, role)
+            });
+        }
         self.schedule(path, &[class as u8, role as u8], |key| {
             Task::Texture(key, class, role)
         })
@@ -107,7 +132,16 @@ impl Plan {
         variant: &[u8],
         task: impl FnOnce(Link<T>) -> Task,
     ) -> Result<Link<T>> {
-        let path = compiled(path);
+        self.exact(&compiled(path), variant, task)
+    }
+
+    fn exact<T: Asset>(
+        &mut self,
+        path: &str,
+        variant: &[u8],
+        task: impl FnOnce(Link<T>) -> Task,
+    ) -> Result<Link<T>> {
+        let path = path.to_ascii_lowercase();
         validate_path(&path)?;
         let mut hash = blake3::Hasher::new_derive_key("gemdota2 logical resource v1");
         hash.update(path.as_bytes()).update(&[0]).update(variant);
@@ -129,6 +163,7 @@ impl Plan {
             .map(|p| p.dir_path().to_owned())
             .collect::<Vec<_>>();
         archives.write(&mut bytes);
+        install.shared().is_some().write(&mut bytes);
         for id in self.pending.keys().chain(self.ready.keys()) {
             id.write(&mut bytes);
         }
@@ -142,17 +177,9 @@ impl Plan {
         for (key, appearance) in std::mem::take(&mut self.ready).into_values() {
             writer.insert(key, &appearance)?;
         }
-        while let Some((_, job)) = self.pending.pop_last() {
+        while let Some((id, job)) = self.pending.pop_last() {
             if !install.contains(&job.path) {
-                match job.task {
-                    Task::Model(key, ..) => writer.missing(key)?,
-                    Task::Original(key) => writer.missing(key)?,
-                    Task::Particle(key) => writer.missing(key)?,
-                    Task::Sound(key) => writer.missing(key)?,
-                    Task::Panorama(key) => writer.missing(key)?,
-                    Task::Texture(key, ..) => writer.missing(key)?,
-                    Task::Material(key, ..) => writer.missing(key)?,
-                }
+                writer.absent(id)?;
                 missing.push(job.path);
                 continue;
             }
@@ -169,8 +196,61 @@ impl Plan {
         })
     }
 
-    fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
+    /// Run the real importers and typed validation without retaining a full
+    /// installation in memory. Include failures from transitive dependencies.
+    pub fn audit(mut self, install: &Install) -> Audit {
+        let mut results = BTreeMap::new();
+        for (id, (_, manifest)) in std::mem::take(&mut self.ready) {
+            results.insert(id, (String::new(), manifest.inspect(self.tier)));
+        }
+        while let Some((id, job)) = self.pending.pop_last() {
+            let mut target = Inspect {
+                tier: self.tier,
+                refs: Vec::new(),
+            };
+            let result = self
+                .import(install, &job, &mut target)
+                .map(|()| target.refs);
+            results.insert(id, (job.path, result));
+        }
+        let mut audit = Audit::default();
+        for (id, (path, result)) in results {
+            let problem = match result {
+                Err(e) => Some(e.to_string()),
+                Ok(refs) => refs
+                    .into_iter()
+                    .find_map(|child| match audit.rows.get(&child) {
+                        Some((name, Some(_))) => Some(format!("dependency {name}")),
+                        Some((_, None)) => None,
+                        None => Some("undeclared dependency".to_owned()),
+                    }),
+            };
+            audit.rows.insert(id, (path, problem));
+        }
+        audit
+    }
+
+    fn import(&mut self, install: &Install, job: &Job, writer: &mut impl Sink) -> Result<()> {
         match job.task {
+            Task::Map(key) => writer.insert(
+                key,
+                &SourceMap {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::World(key) => {
+                writer.insert(key, &self.place(install, &install.world(&job.path)?)?)
+            }
+            Task::Tree(key, class) => writer.insert(
+                key,
+                &super::particle::read(install, self, &job.path, class)?,
+            ),
+            Task::Snapshot(key) => writer.insert(
+                key,
+                &SourceSnapshot {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
             Task::Sound(key) => writer.insert(
                 key,
                 &SourceSound {
@@ -212,5 +292,39 @@ impl Plan {
                 writer.insert(key, &material)
             }
         }
+    }
+}
+
+trait Sink {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()>;
+}
+impl Sink for Writer {
+    fn insert<T: Asset>(&mut self, key: Link<T>, value: &T) -> Result<()> {
+        Writer::insert(self, key, value)
+    }
+}
+struct Inspect {
+    tier: Tier,
+    refs: Vec<Id>,
+}
+impl Sink for Inspect {
+    fn insert<T: Asset>(&mut self, _: Link<T>, value: &T) -> Result<()> {
+        self.refs = value.inspect(self.tier)?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Audit {
+    rows: BTreeMap<Id, (String, Option<String>)>,
+}
+impl Audit {
+    pub fn issue<T: Asset>(&self, key: Link<T>) -> Result<Option<String>> {
+        Ok(self.rows.get(&key.id()).ok_or(Error::Dependency)?.1.clone())
+    }
+    pub fn rows(&self) -> impl Iterator<Item = (crate::Kind, &str, Option<&str>)> {
+        self.rows
+            .iter()
+            .map(|(id, (path, issue))| (id.kind, path.as_str(), issue.as_deref()))
     }
 }

@@ -196,8 +196,10 @@ impl<'a> Upload<'a> {
             let AssetState::Ready(texture) = self.assets.get(key) else {
                 return Err(Error::Invalid("unavailable texture"));
             };
-            if texture.cube() {
-                return Err(Error::Invalid("cube bound to a surface image"));
+            if texture.cube() || texture.volume() {
+                return Err(Error::Invalid(
+                    "non-planar texture bound to a surface image",
+                ));
             }
             self.charge(texture.gpu_bytes())?;
             self.layers.push(Layer {

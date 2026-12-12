@@ -9,9 +9,10 @@ publish.workspace = true
 workspace = true
 
 [features]
-cache = []
 default = []
-cook = ["cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
+cache = []
+match-data = ["cook", "dep:dotadem"]
+cook = ["dep:png", "cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
@@ -19,9 +20,11 @@ miniz_oxide = { workspace = true, features = ["with-alloc"] }
 thiserror = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dotadem = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
 texture2ddecoder = { workspace = true, optional = true }
 zune-jpeg = { workspace = true, features = ["std"], optional = true }
-heatel = { workspace = true, features = ["encode"], optional = true }
+heatel = { workspace = true, optional = true }
 heatel_dota = { workspace = true, optional = true }
 ruzstd = { workspace = true, features = ["std"], optional = true }
 ctt-astcenc = { workspace = true, optional = true }
@@ -34,3 +37,11 @@ serde_json = { workspace = true, features = ["std"] }
 [[example]]
 name = "asset_cost"
 required-features = ["cook"]
+
+[[example]]
+name = "stock"
+required-features = ["cook"]
+
+[[example]]
+name = "match_assets"
+required-features = ["match-data"]

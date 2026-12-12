@@ -9,6 +9,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+dotadem = { path = "../wip/gemdota2-core/dotadem", default-features = false }
 gemdota2_render = { path = "crates/gemdota2_render", default-features = false }
 futures-channel = { version = "0.3.34", default-features = false }
 wgpu = { version = "30.0.1", default-features = false }

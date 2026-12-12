@@ -1,6 +1,3 @@
-#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-
-use gemdota2_assets::cook::Install;
 use heatel::kv3::Value;
 
 fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
@@ -9,7 +6,7 @@ fn rows<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 
 #[test]
 fn pudge_second_lod_has_more_default_triangles() {
-    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let install = super::install();
     install
         .resource("models/heroes/pudge/pudge.vmdl", |resource| {
             let data = resource.data().unwrap()?;

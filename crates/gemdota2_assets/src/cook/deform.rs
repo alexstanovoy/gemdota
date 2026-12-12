@@ -52,7 +52,10 @@ pub(super) fn cloth(
         |key| u16::try_from(fe.number(key)?).map_err(|_| Error::Invalid("cloth node index"));
     Ok(Some(Cloth {
         static_nodes: index("m_nStaticNodes")?,
-        first_position_driven: index("m_nFirstPositionDrivenNode")?,
+        first_position_driven: fe
+            .get("m_nFirstPositionDrivenNode")
+            .map(|_| index("m_nFirstPositionDrivenNode"))
+            .transpose()?,
         bones,
     }))
 }

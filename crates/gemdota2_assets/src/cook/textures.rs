@@ -13,13 +13,16 @@ use heatel::texture::{
 /// `skip` is the requested number of top mips to drop. UI and lookups
 /// always retain their authored resolution.
 pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) -> Result<Texture> {
+    if source.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return png(source, tier, class, role);
+    }
     if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded_image(source)? {
         return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
     }
     let vtex = VTex::parse(source)?;
     let meta = vtex.meta();
-    if meta.flags.is_volume() || meta.mip_count == 0 || meta.mip_count > 15 {
-        return Err(Error::Invalid("volume texture or mip count"));
+    if meta.mip_count == 0 || meta.mip_count > 15 {
+        return Err(Error::Invalid("texture mip count"));
     }
     let first = if class == Class::Interface || role == Role::Lookup {
         0
@@ -68,7 +71,9 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
         display,
         layers: layers as u16,
         cube: faces == 6,
+        volume: meta.flags.is_volume(),
         levels: Vec::new(),
+        sequences: sheet(meta)?,
     };
     let mut encoder = Encoder::new(format, srgb)?;
     let end = if role == Role::Lookup {
@@ -131,6 +136,52 @@ fn embedded_jpeg(
         .map_err(|_| Error::Invalid("JPEG pixels"))?;
     let info = decoder.info().ok_or(Error::Invalid("JPEG dimensions"))?;
     let extent = [u32::from(info.width), u32::from(info.height)];
+    single_image(rgba, extent, Some(&meta), tier, class, role)
+}
+
+fn png(source: &[u8], tier: Tier, class: Class, role: Role) -> Result<Texture> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(source));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder
+        .read_info()
+        .map_err(|_| Error::Invalid("PNG header"))?;
+    let size = reader
+        .output_buffer_size()
+        .filter(|&n| n <= 128 << 20)
+        .ok_or(Error::Limit("PNG bytes"))?;
+    let mut pixels = vec![0; size];
+    let image = reader
+        .next_frame(&mut pixels)
+        .map_err(|_| Error::Invalid("PNG pixels"))?;
+    pixels.truncate(image.buffer_size());
+    let rgba = match image.color_type {
+        png::ColorType::Rgba => pixels,
+        png::ColorType::Rgb => pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        png::ColorType::Grayscale => pixels.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => pixels
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[v, a]| [v, v, v, a])
+            .collect(),
+        _ => return Err(Error::Invalid("PNG colour type")),
+    };
+    single_image(rgba, [image.width, image.height], None, tier, class, role)
+}
+
+fn single_image(
+    rgba: Vec<u8>,
+    extent: [u32; 2],
+    meta: Option<&TextureMeta>,
+    tier: Tier,
+    class: Class,
+    role: Role,
+) -> Result<Texture> {
     let format = target(tier, class, None);
     let srgb = role == Role::Colour;
     let image = Encoder::new(format, srgb)?.encode(rgba, extent, format.storage(extent))?;
@@ -139,10 +190,12 @@ fn embedded_jpeg(
         packing: Packing::Plain,
         srgb,
         extent,
-        display: meta.display_rect.unwrap_or(extent),
+        display: meta.and_then(|m| m.display_rect).unwrap_or(extent),
         layers: 1,
         cube: false,
+        volume: false,
         levels: vec![image],
+        sequences: meta.map(sheet).transpose()?.unwrap_or_default(),
     };
     texture.validate(tier)?;
     Ok(texture)
@@ -285,4 +338,57 @@ fn pad(pixels: Vec<u8>, [w, h]: [u32; 2], [pw, ph]: [u32; 2]) -> Result<Vec<u8>>
         }
     }
     Ok(out)
+}
+
+fn sheet(meta: &TextureMeta) -> Result<Vec<crate::texture::Sequence>> {
+    use crate::texture::{Frame, Image, Parameter, Sequence};
+    let Some(sheet) = &meta.sheet else {
+        return Ok(Vec::new());
+    };
+    let time = |value| {
+        u64::try_from(super::fields::wide(value, 32)?).map_err(|_| Error::Invalid("sprite timing"))
+    };
+    sheet
+        .sequences
+        .iter()
+        .map(|s| {
+            let frames = s
+                .frames
+                .iter()
+                .map(|f| {
+                    let images = f
+                        .images
+                        .iter()
+                        .map(|i| Image {
+                            cropped: i.cropped,
+                            uncropped: i.uncropped,
+                        })
+                        .collect();
+                    Ok(Frame {
+                        display_q32: time(f.display_time)?,
+                        images,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let parameters = s
+                .float_parameters
+                .iter()
+                .map(|(name, value)| Parameter {
+                    name: name.clone(),
+                    value: *value,
+                })
+                .collect();
+            Ok(Sequence {
+                id: s.id,
+                name: s.name.clone(),
+                clamp: s.clamp,
+                alpha_crop: s.alpha_crop,
+                no_colour: s.no_color,
+                no_alpha: s.no_alpha,
+                parameters,
+                total_time_q32: time(s.total_time)?,
+                frames,
+            })
+        })
+        .collect()
 }

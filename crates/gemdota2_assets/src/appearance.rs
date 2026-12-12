@@ -1,8 +1,8 @@
 //! One resolved appearance for a visible form and its explicitly selected
 //! cosmetics. Consumers share the same body, equipment, tags and replacements.
 use crate::{
-    Error, HeroId, Link, Material, Model, Placement, Result, Scale, SourceParticle, TemplateId,
-    Tier, schema::Id, wire::wire,
+    Error, HeroId, Link, Material, Model, ParticleSet, Placement, Result, Scale, TemplateId, Tier,
+    schema::Id, wire::wire,
 };
 
 /// Styles are keys in an ordered KV block. Some shipped keys are nonnumeric.
@@ -115,7 +115,7 @@ pub struct Visual {
     pub modifier: String,
     pub extra: Vec<Field>,
     pub model: Option<Link<Model>>,
-    pub particle: Option<Link<SourceParticle>>,
+    pub particle: Option<Link<ParticleSet>>,
 }
 wire!(Visual {
     item,

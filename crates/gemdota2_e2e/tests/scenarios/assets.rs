@@ -61,3 +61,58 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
         ),
     );
 }
+
+#[test]
+fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
+    use gemdota2_assets::web::{Budget, Manifest};
+    let identity = Identity::new([3; 32], [7; 32], Tier::Bc);
+    let link = Link::<SourceModel>::from_digest([9; 16]);
+    let mut writer = Writer::new(identity, 4096).unwrap();
+    writer
+        .insert(
+            link,
+            &SourceModel {
+                bytes: vec![5, 8, 13],
+            },
+        )
+        .unwrap();
+    let bytes = writer.finish().unwrap();
+    let mut file = Vec::new();
+    let manifest = bytes.write_web(identity, &mut file).unwrap();
+    let manifest = Manifest::decode(&manifest.encode(), identity, Budget::FIRST_FRAME).unwrap();
+    let range = manifest.index();
+    let web = manifest
+        .open(206, &range.content_range(), &file[..range.byte_len()])
+        .unwrap();
+    let mut app = ClientApp::new(Session::default());
+    let at = Clock::new(Manual::default()).now().unwrap();
+    app.assets_event(at, AssetEvent::Mount(web.shared()))
+        .unwrap();
+    app.advance_to(at, |_| {}).unwrap();
+    expect(
+        std::ptr::eq(app.pack().unwrap(), web.pack()),
+        Expected::contract("one validated graph on host and engine", true),
+    );
+    let key = web.pack().key(link).unwrap();
+    let request = web
+        .pack()
+        .request(key, app.assets().unwrap().epoch())
+        .unwrap();
+    let range = web.range(request).unwrap();
+    let payload = &file[range.offset() as usize..];
+    let completion = web
+        .decode(request, 206, &range.content_range(), payload)
+        .unwrap();
+    let ready = at.after(Duration::from_nanos(37)).unwrap();
+    app.assets_event(ready, AssetEvent::Ready(completion))
+        .unwrap();
+    expect(
+        app.assets().unwrap().census().ready,
+        Expected::contract("unpublished transfer", 0),
+    );
+    app.advance_to(ready, |_| {}).unwrap();
+    expect(
+        app.assets().unwrap().census().ready,
+        Expected::contract("one completed transfer", 1),
+    );
+}

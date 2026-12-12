@@ -17,6 +17,7 @@
 | Negative checks | Four isolated source and graph controls passed. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
+| Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. No browser HTTP measurement yet. |
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
 | Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
@@ -33,7 +34,7 @@ Next up are scene consumption and FX bindings. Verify the stock camera, terrain 
 |---|---|---|
 | Audio | `e76958d` → `bf6a648` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
-| Assets | `b0f6dcc` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
+| Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` | EffectStream mints public effect IDs only at known game instants. Three counted argument-count exemptions in ops.rs pending the lane cleanup. |
 | Render | `0599b4e` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
