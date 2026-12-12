@@ -1,0 +1,84 @@
+struct GpuFrame {
+    camera: mat4x4f,
+    light_camera: mat4x4f,
+    eye: vec4i,
+    light: vec4f,
+    sun_exposure: vec4f,
+    ambient_fog: vec4f,
+    fog_bounds: vec4f,
+    planes: array<vec4i, 12>,
+    fraction: u32,
+    encode_srgb: u32,
+    viewport: vec2f,
+}
+
+struct GpuSlot {
+    start_pos: vec4i,
+    end_pos: vec4i,
+    rotation_from: vec4f,
+    rotation_to: vec4f,
+    scale: vec2f,
+    palette: u32,
+    live: u32,
+    tint: vec4f,
+}
+
+struct GpuBone {
+    x: vec4i,
+    y: vec4i,
+    z: vec4i,
+}
+
+struct GpuMaterial {
+    tint: vec4f,
+    secondary_cutoff: vec4f,
+    specular_exponent: vec4f,
+    rim: vec4f,
+    emission: vec4f,
+    layers: vec4u,
+    flags: vec4u,
+}
+
+struct GpuVertex {
+    position: vec4i,
+    normal: vec4f,
+    tangent: vec4f,
+    uv: vec2f,
+    joints: vec2u,
+    weights: vec2u,
+    padding: vec2u,
+    blend: vec4f,
+}
+
+struct GpuBucket {
+    first: u32,
+    count: u32,
+    output: u32,
+    material: u32,
+    near_squared: u32,
+    far_squared: u32,
+    plane_base: u32,
+}
+
+struct GpuDraw {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+// Scale an unsigned distance by an inclusive Q0.16 fraction. The low half
+// reaches at most 65535 * 65536. The result never exceeds distance.
+fn fraction_of(distance: vec3u, alpha: u32) -> vec3u {
+    let shift = vec3u(16u);
+    return (distance >> shift) * alpha + (((distance & vec3u(65535u)) * alpha) >> shift);
+}
+
+fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
+    let a = bitcast<vec3u>(slot.start_pos.xyz);
+    let b = bitcast<vec3u>(slot.end_pos.xyz);
+    let up = slot.start_pos.xyz <= slot.end_pos.xyz;
+    let delta = fraction_of(select(a - b, b - a, up), alpha);
+    return bitcast<vec3i>(select(a - delta, a + delta, up));
+}

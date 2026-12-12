@@ -25,3 +25,11 @@ sequence from zero and generational slot changes. Supply complete palette rows
 (model × inverse bind), signed Q16.16 origins, a shared `Sample::at` bracket,
 column-major clip matrices and projected R8 fog rectangles. A hold or teleport
 uses the same transform twice. No timing depends on a particular tick rate.
+
+## Progress
+
+The build validates WGSL with Naga and reflects typed bind groups, POD field
+offsets and strides. The first install probe read the five declared default
+bodies (17,394 triangles and 285 bones), base colours, alpha-green normals
+and masks directly from build 6997. The test follows the script's Model key.
+The GPU pipeline and measurements are pending.
