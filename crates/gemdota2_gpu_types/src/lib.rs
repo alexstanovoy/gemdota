@@ -1,3 +1,4 @@
+#![deny(clippy::float_arithmetic)]
 //! Semantic keys on the CPU / GPU boundary. A slot can be reused only in a new lifetime.
 #![no_std]
 

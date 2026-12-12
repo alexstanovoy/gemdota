@@ -10,9 +10,10 @@ workspace = true
 
 [features]
 snapshot = []
-deterministic-render = []
+deterministic-render = ["gemdota2_audio/deterministic-render"]
 
 [dependencies]
+gemdota2_audio.workspace = true
 bota_core.workspace = true
 bota_proto.workspace = true
 gemdota2_gpu_types.workspace = true

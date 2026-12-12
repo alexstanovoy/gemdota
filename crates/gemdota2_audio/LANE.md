@@ -1,0 +1,46 @@
+# Audio
+
+Standalone during lane work. Integrator removes the local workspace table and switches
+`heatel` to the workspace dependency. No device or simulator dependency.
+
+- `Clock` maps signed gameplay ticks plus Q0.16 phase or microseconds to absolute
+  48 kHz stereo frames. Anchor once per segment. UI uses output frames during pause.
+- Rust scenarios in `tests/clock.rs` pin marker deadlines and phase across speed changes.
+- `Clip::decode` reads original VSND streams through heatel and nanomp3, keeps source
+  rate, channels, gapless trim, half-open loop bounds and embedded lipsync.
+- First release run passed both clock scenarios and PCM input checks.
+- `Command` uses epoch, absolute sample, logical game/UI time, causal sequence and
+  disclosed occurrence/role/marker/layer. `Mixer::pull` takes an ordered slice plus a
+  stereo destination, returning the consumed prefix. Keep later commands. Install a
+  new mixer and discard queued output on epoch change. Retain the selected `Media`
+  registrations through consumption. Each `Mixer` clone holds a full DSP checkpoint.
+- `Routing::read` cooks all mixes, authored priority, path/class/level matching,
+  triggers and the main VMIX graph. `deterministic-render` uses libm for dynamics.
+  Install checks need `DOTA_DIR` pointing at game/dota, sibling game/core and
+  `-- --include-ignored`. Release routing and exact impulse, seam, ramp tests passed.
+- `Cooker::load` takes a VPK read callback and a manifest or explicit override.
+  Mount dota first, then core. The build 6997 root manifest yields 8,798 event
+  names and 118 stacks across those mounts. Three unavailable imports (dark
+  carnival act 2, test, staging) are reported in `unavailable`. A missing root fails.
+  `npc` adds GameSoundsFile and VoiceFile and returns authored bindings.
+  `Catalog::compile` follows stack imports and child starts from selected roots.
+  The catalog scenario checks these links, the three Axe attack files, intentional
+  silence, and decoding a VO line with lip data.
+- At each committed sample boundary call `project` with a complete disclosed view,
+  `set_rate` / `set_mix` for changes, `submit` and `cancel`, then `advance(until, media)`
+  for a half-open interval. Drain commands and receipts independently. On overflow
+  recover from a paired engine/mixer checkpoint or reset the epoch. Treat `Source`
+  as an explicit disclosure, never substitute the listener for a redacted point.
+- Ordered operator interpreter shares imported programs across effects, speech and
+  music. Controls and selection are fixed-point. Draw v1 uses the public seed, key,
+  child path and purpose. No callback or render timing affects selection.
+- Both install scenarios in `tests/engine.rs` passed (five heroes, delayed layer,
+  hidden inputs and revocation, bit-exact 4,800 frames with seven pull sizes).
+- `Book::read` resolves VRR includes, groups, VCD speech and expression tracks. Load
+  its `scripts` and NPC voice file, include reachable `events()` as catalog roots,
+  then `register_book`. `respond` takes audience, speaker and current facts (including
+  classname). Trigger/mute policy uses build 6997 client measurements. `drain_replies`
+  returns authored followups for a fresh authorized target query. Sample `face`
+  from the audible checkpoint for portrait and world. The Axe spawn install scenario
+  passed rule, keyed draw, delay, first phoneme, PCM cursor, pause and interrupt checks.
+- Next are music, admission stress scenarios, coverage and cost.

@@ -1,0 +1,493 @@
+use super::*;
+
+impl AudioEngine {
+    /// Commit [sample(), until). Supply all changes at the current boundary first.
+    /// Missing decodes can be inserted before the next call. An overflow requires
+    /// an epoch reset, never delivery of an incomplete stream.
+    pub fn advance(&mut self, until: Sample, media: &Media) -> Result<(), Error> {
+        if until < self.now {
+            return Err(Error::TimeReversed);
+        }
+        let mut budget = MAX_COMMANDS;
+        while self.now < until {
+            self.expire()?;
+            let dirty = std::mem::take(&mut self.dirty);
+            let mut i = 0;
+            while i < self.active.len() {
+                let live = &self.active[i];
+                if (dirty
+                    || live
+                        .deadline
+                        .and_then(|t| self.clock.sample(t))
+                        .is_some_and(|d| d <= self.now))
+                    && live.playing.as_ref().is_none_or(|p| p.fading.is_none())
+                {
+                    budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
+                    self.refresh(i)?;
+                } else {
+                    i += 1;
+                    continue;
+                }
+                i += 1;
+            }
+            while let Some(i) = self.pending.iter().position(|p| {
+                p.waiting.is_none_or(|id| media.get(id).is_some())
+                    && self
+                        .clock
+                        .sample(p.job.request.at)
+                        .is_some_and(|s| s <= self.now)
+            }) {
+                budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
+                let pending = self.pending.remove(i);
+                self.start(pending, media)?;
+            }
+            let mut next = until;
+            for live in &self.active {
+                let end = live
+                    .playing
+                    .as_ref()
+                    .and_then(|p| p.end(speed(self.clock, live.job.request.at)));
+                let deadline = live.deadline.and_then(|d| self.clock.sample(d));
+                for time in end.into_iter().chain(deadline) {
+                    if time > self.now {
+                        next = next.min(time);
+                    }
+                }
+            }
+            for p in &self.pending {
+                if let Some(at) = self.clock.sample(p.job.request.at)
+                    && at > self.now
+                {
+                    next = next.min(at);
+                }
+            }
+            self.now = next;
+            self.cancelled.clear();
+        }
+        Ok(())
+    }
+
+    fn expire(&mut self) -> Result<(), Error> {
+        self.repeats
+            .retain(|r| self.clock.sample(r.expires).is_none_or(|at| at > self.now));
+        let mut i = 0;
+        while i < self.active.len() {
+            let v = &self.active[i];
+            if let Some(p) = &v.playing
+                && p.end(speed(self.clock, v.job.request.at))
+                    .is_some_and(|s| s <= self.now)
+            {
+                if p.fading.is_some() {
+                    self.active.remove(i);
+                } else {
+                    self.stop(i, End::Finished, 0)?;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &self,
+        job: &Job,
+        state: &mut State,
+        elapsed: i64,
+        stopped: bool,
+        finished: bool,
+    ) -> Result<Evaluation, Error> {
+        let emitter = self.view.resolve(job.source).ok_or(Error::StaleEpoch)?;
+        let ctx = Context {
+            emitter: &emitter,
+            listener: self.view.listener,
+            source: job.source,
+            key: job.request.key,
+            seed: self.seed,
+            path: job.path,
+            mix: self.mix,
+            history: &self.selection,
+            variables: &self.variables,
+            elapsed,
+            stopped,
+            finished,
+            args: &job.args,
+        };
+        self.catalog
+            .evaluate(job.event, ctx, state)
+            .map_err(Error::Stack)
+    }
+
+    fn refresh(&mut self, i: usize) -> Result<(), Error> {
+        let mut live = self.active.remove(i);
+        let elapsed = self.elapsed(live.job.request.at);
+        let out = self.evaluate(&live.job, &mut live.state, elapsed, false, false)?;
+        if out.exit || out.voice.is_none() && live.playing.is_some() {
+            self.active.insert(i, live);
+            self.stop(i, End::OutOfRange, 0)?;
+            return Ok(());
+        }
+        if let (Some(voice), Some(p)) = (&out.voice, &mut live.playing)
+            && p.start.gain != voice.gain
+        {
+            self.emit(
+                live.job.request.key,
+                self.logical(live.job.request.at),
+                Action::Change {
+                    id: live.id,
+                    gain: voice.gain,
+                    ramp: 0,
+                },
+            )?;
+            p.start.gain = voice.gain;
+        }
+        live.deadline = self.wake(&live.job, &out, elapsed);
+        self.effects(&live.job, live.id, out)?;
+        self.active.insert(i, live);
+        Ok(())
+    }
+    fn wake(&self, job: &Job, out: &Evaluation, elapsed: i64) -> Option<Time> {
+        let us = out.deadline?;
+        let when = job.request.at.offset(frames(us));
+        if us <= elapsed || self.clock.sample(when).is_some_and(|s| s <= self.now) {
+            None
+        } else {
+            Some(when)
+        }
+    }
+
+    fn start(&mut self, pending: Pending, media: &Media) -> Result<(), Error> {
+        let Pending {
+            mut job,
+            prepared,
+            waiting,
+        } = pending;
+        if !disclosed(&self.view, &job) {
+            return Ok(());
+        }
+        let (out, state) = if let Some(prepared) = prepared {
+            *prepared
+        } else {
+            let mut state = State::default();
+            let out = self.evaluate(&job, &mut state, 0, false, false)?;
+            if out.exit {
+                self.report(&job, Decision::Refused);
+                return Ok(());
+            }
+            let delay = out
+                .voice
+                .as_ref()
+                .map_or(0, |v| v.delay)
+                .max(self.sync_delay(out.queue.as_ref()));
+            job.request.at = job.request.at.offset(delay);
+            (out, state)
+        };
+        let scheduled = self.clock.sample(job.request.at);
+        if scheduled.is_none_or(|s| s > self.now) {
+            self.pending.push(Pending {
+                job,
+                prepared: Some(Box::new((out, state))),
+                waiting: None,
+            });
+            return Ok(());
+        }
+        if out.test_block && self.blocked(&job) {
+            self.report(&job, Decision::Repeat);
+            return Ok(());
+        }
+        let id = VoiceId(self.next_id);
+        let skipped = self.now.0.saturating_sub(scheduled.expect("due").0);
+        let playing = if let Some(voice) = &out.voice {
+            let Some(clip) = media.get(voice.clip) else {
+                let wanted = voice.clip;
+                if waiting.is_none() {
+                    self.report(&job, Decision::Waiting(wanted));
+                }
+                self.pending.push(Pending {
+                    job,
+                    prepared: Some(Box::new((out, state))),
+                    waiting: Some(wanted),
+                });
+                return Ok(());
+            };
+            let Some(playing) = self.prepare(&job, id, voice, clip, skipped) else {
+                self.report(&job, Decision::Expired);
+                return Ok(());
+            };
+            Some(playing)
+        } else {
+            None
+        };
+
+        let keep =
+            playing.is_some() || out.dependent || out.deadline.is_some() || out.queue.is_some();
+        if keep && playing.is_none() && self.active.len() - self.voice_count() >= MAX_DIRECTORS {
+            return Err(Error::WorkLimit);
+        }
+        if !self.reserve(&job, &out, playing.as_ref())? {
+            return Ok(());
+        }
+        self.next_id += 1;
+        if let Some(p) = &playing {
+            self.emit(job.request.key, job.request.at, Action::Start(p.start))?;
+            self.report(&job, Decision::Start { id, skipped });
+            self.begin_line(&job);
+        } else if out.children.is_empty() && !keep {
+            self.report(&job, Decision::Silent);
+        }
+        let deadline = self.wake(&job, &out, 0);
+        let (kind, duration, track) = (out.kind, out.duration, out.queue.clone());
+        self.effects(&job, id, out)?;
+        if keep {
+            self.active.push(Live {
+                id,
+                job,
+                state,
+                playing,
+                deadline,
+                kind,
+                duration,
+                track,
+            });
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        job: &Job,
+        id: VoiceId,
+        voice: &Voice,
+        clip: &Arc<Clip>,
+        skipped: u64,
+    ) -> Option<Playing> {
+        if voice.pitch == Rate::PAUSED {
+            return None;
+        }
+        let looping = clip
+            .loop_range()
+            .map(|r| [r.start, r.end])
+            .or_else(|| voice.looping.then_some([0, clip.frames()]));
+        let offset = i128::from(voice.start.max(0)) * i128::from(clip.rate()) / i128::from(UNIT);
+        let mut start = Start {
+            id,
+            parent: job.parent,
+            event: job.event,
+            clip: voice.clip,
+            variant: voice.variant,
+            source: job.source,
+            group: voice.group,
+            priority: self.catalog.routing().priority(voice.group),
+            cursor: Cursor::at(u32::try_from(offset).ok()?),
+            rate: clip.rate(),
+            looping,
+            pitch: voice.pitch,
+            gain: voice.gain,
+            fade_in: voice.fade_in,
+            fade_out: voice.fade_out,
+            speech: job.speech,
+            has_lips: clip.lips().is_some(),
+        };
+        start.cursor = start.advance(
+            start.cursor,
+            start.step(speed(self.clock, job.request.at)),
+            skipped,
+        );
+        if start.cursor.frame() >= clip.frames() {
+            return None;
+        }
+        Some(Playing {
+            start,
+            clip: Arc::clone(clip),
+            anchor: self.now,
+            cursor: start.cursor,
+            fading: None,
+        })
+    }
+
+    fn effects(&mut self, job: &Job, id: VoiceId, out: Evaluation) -> Result<(), Error> {
+        for tag in out.unsupported {
+            self.report(job, Decision::Unsupported(tag));
+        }
+        self.variables.extend(out.writes);
+        let variants = self.catalog.files(job.event).count();
+        for (op, index) in out.choices {
+            let history = self.selection.entry((job.event, op)).or_default();
+            if history.len() >= variants {
+                history.clear();
+            }
+            history.push(index);
+        }
+        for block in out.blocks {
+            if self.repeats.len() >= MAX_PENDING {
+                return Err(Error::WorkLimit);
+            }
+            let source = job.source;
+            let expires = job.request.at.offset(block.duration);
+            let point = vector(self.view.resolve(source).ok_or(Error::StaleEpoch)?.point);
+            self.repeats.push(Repeat {
+                block,
+                event: job.event,
+                source,
+                point,
+                expires,
+            });
+        }
+        for (path, event, args, independent) in out.children {
+            let mut request = job.request;
+            request.at = self.logical(request.at);
+            self.enqueue(Job {
+                request,
+                source: job.source,
+                event,
+                parent: Some(id),
+                path,
+                depth: job.depth + 1,
+                args,
+                speech: job.speech,
+                concept: job.concept.clone(),
+                scene_offset: job.scene_offset,
+                independent,
+            })?;
+        }
+        Ok(())
+    }
+
+    fn blocked(&self, job: &Job) -> bool {
+        let here = vector(self.view.resolve(job.source).expect("authorized").point);
+        self.repeats.iter().any(|r| {
+            let m = &r.block.matcher;
+            m.matches(self.catalog.name(job.event), self.catalog.name(r.event))
+                && (!m.entity || same_entity(job.source, r.source))
+                && (r.block.distance < 0 || length(difference(here, r.point)) <= r.block.distance)
+        })
+    }
+
+    fn sync_delay(&self, track: Option<&Queue>) -> u64 {
+        let Some(target) = track.filter(|q| !q.sync.is_empty()) else {
+            return 0;
+        };
+        for live in &self.active {
+            if let Some(current) = live.track.as_ref().filter(|t| t.name == target.sync) {
+                let elapsed = frames(self.elapsed(live.job.request.at));
+                if let Some(&point) = current.sync_points.iter().find(|&&p| p > elapsed) {
+                    return point - elapsed;
+                }
+            }
+        }
+        0
+    }
+
+    /// Preflight all limits and the incoming clip before taking any existing voice.
+    fn reserve(
+        &mut self,
+        job: &Job,
+        out: &Evaluation,
+        incoming: Option<&Playing>,
+    ) -> Result<bool, Error> {
+        let mut remove = BTreeSet::new();
+        for live in &self.active {
+            let Some(track) = &live.track else { continue };
+            if out.stops.contains(&track.name) {
+                remove.insert(live.id);
+            }
+            if let Some(q) = &out.queue
+                && !q.name.is_empty()
+                && q.name == track.name
+            {
+                if !q.override_priority
+                    && (track.priority > q.priority
+                        || (track.priority == q.priority && q.block_equal))
+                {
+                    self.report(job, Decision::Limited);
+                    return Ok(false);
+                }
+                remove.insert(live.id);
+            }
+        }
+        for limit in &out.limits {
+            let mut matches = Vec::new();
+            for live in &self.active {
+                if self.match_limit(limit, live, job) {
+                    matches.push(live.id);
+                }
+            }
+            let reserved = usize::from(
+                limit.matches(self.catalog.name(job.event), self.catalog.name(job.event)),
+            );
+            let excess = matches
+                .len()
+                .saturating_sub(limit.max.saturating_sub(reserved));
+            if excess > 0 && !limit.oldest {
+                self.report(job, Decision::Limited);
+                return Ok(false);
+            }
+            let end = matches.len();
+            remove.extend(if limit.oldest {
+                &matches[..excess]
+            } else {
+                &matches[end - excess..]
+            });
+        }
+        if let Some(new) = incoming
+            && self
+                .active
+                .iter()
+                .filter(|v| v.playing.is_some() && !remove.contains(&v.id))
+                .count()
+                >= MAX_VOICES
+        {
+            let target = self
+                .active
+                .iter()
+                .filter_map(|v| {
+                    let p = v.playing.as_ref()?;
+                    let peak = u64::from(p.start.gain.peak()) * u64::from(p.clip.peak_millionths());
+                    let audible = if p.fading.is_some() { 0 } else { peak };
+                    Some((p.start.priority, audible, p.anchor, v.job.request.key, v.id))
+                })
+                .min();
+            let Some((priority, peak, _, _, id)) = target else {
+                return Err(Error::WorkLimit);
+            };
+            let incoming_peak =
+                u64::from(new.start.gain.peak()) * u64::from(new.clip.peak_millionths());
+            if incoming_peak == 0 || (new.start.priority, incoming_peak) < (priority, peak) {
+                self.report(job, Decision::Refused);
+                return Ok(false);
+            }
+            let i = self
+                .active
+                .iter()
+                .position(|v| v.id == id)
+                .expect("eligible voice");
+            let old = self.active[i].job.clone();
+            if self.view.resolve(old.source).is_some_and(|e| e.local) {
+                self.counts.local_stolen += 1;
+            }
+            self.report(&old, Decision::Stolen);
+            self.stop(i, End::Stolen, 0)?;
+        }
+        for id in remove {
+            if let Some(i) = self.active.iter().position(|v| v.id == id) {
+                self.stop(i, End::Limit, 0)?;
+            }
+        }
+        Ok(true)
+    }
+    fn match_limit(&self, limit: &Limit, live: &Live, job: &Job) -> bool {
+        limit.matches(
+            self.catalog.name(live.job.event),
+            self.catalog.name(job.event),
+        ) && (!limit.entity || same_entity(live.job.source, job.source))
+            && limit.kind.is_none_or(|kind| kind == live.kind)
+            && live.duration >= limit.minimum
+    }
+}
+
+fn same_entity(a: Source, b: Source) -> bool {
+    match (a, b) {
+        (Source::Follow(a), Source::Follow(b)) => a.subject == b.subject,
+        _ => a == b,
+    }
+}

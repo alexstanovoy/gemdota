@@ -1,3 +1,4 @@
+#![deny(clippy::float_arithmetic)]
 #![no_std]
 
 #[cfg(all(
@@ -12,6 +13,7 @@ mod clock;
 mod input;
 mod playout;
 mod queue;
+mod sound;
 mod world;
 
 pub mod api {
@@ -23,6 +25,7 @@ pub mod api {
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
+    pub use super::sound::{Marker, Soundtrack};
     pub use super::world::{
         Fact, GameTime, SceneBatch, SceneReader, TickContext, UnitSample, World, WorldError,
         WorldFrame,

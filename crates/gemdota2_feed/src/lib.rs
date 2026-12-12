@@ -1,3 +1,4 @@
+#![deny(clippy::float_arithmetic)]
 //! Adapter for bota's current seat API. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
 use bota_client_core::{

@@ -232,7 +232,7 @@ pub enum Speed {
 }
 
 impl Speed {
-    fn quarters(self) -> u64 {
+    pub(crate) fn quarters(self) -> u64 {
         match self {
             Self::Quarter => 1,
             Self::Half => 2,

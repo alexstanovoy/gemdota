@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dev-dependencies]
+gemdota2_audio.workspace = true
+heatel.workspace = true
 gemdota2_feed.workspace = true
 bota_proto.workspace = true
 gemdota2_engine.workspace = true

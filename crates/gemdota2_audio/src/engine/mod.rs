@@ -1,0 +1,462 @@
+//! Presentation decisions run at input and authored deadlines. No callback,
+//! device progress, display frame or undisclosed actor participates.
+use crate::{
+    Action, Catalog, Clip, ClipId, Clock, Command, Control, Cue, Cursor, End, Epoch, EventId,
+    GameTime, Header, Key, MAX_VOICES, Media, MixId, Perspective, Rate, Request, SAMPLE_RATE,
+    Sample, Seed, Source, Speech, Start, Time, View, VoiceId,
+    space::{difference, length, vector},
+    stack::{
+        Block, Context, Evaluation, Fields, Limit, Queue, Selection, State, Text, Variables, Voice,
+        frames,
+    },
+    time::UNIT,
+};
+use std::{collections::BTreeSet, sync::Arc};
+
+mod admission;
+mod speech;
+pub use speech::Face;
+
+const MAX_PENDING: usize = 2048;
+const MAX_COMMANDS: usize = 4096;
+const MAX_DIRECTORS: usize = 128;
+const MAX_DEPTH: u8 = 16;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    StaleEpoch,
+    TimeReversed,
+    UnknownAsset,
+    PendingFull,
+    CommandOverflow,
+    WorkLimit,
+    Stack(&'static str),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    Waiting(ClipId),
+    Expired,
+    Silent,
+    Unsupported(Text),
+    Limited,
+    Repeat,
+    Stolen,
+    Refused,
+    Start { id: VoiceId, skipped: u64 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Receipt {
+    pub sample: Sample,
+    pub scheduled: Sample,
+    pub event: EventId,
+    pub key: Key,
+    pub decision: Decision,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Counts {
+    pub started: u64,
+    pub stolen: u64,
+    pub local_stolen: u64,
+    pub late: u64,
+    pub waiting: u64,
+    pub expired: u64,
+    pub refused: u64,
+    pub unsupported: u64,
+    pub lost_receipts: u64,
+}
+
+#[derive(Clone)]
+struct Job {
+    request: Request,
+    source: Source,
+    event: EventId,
+    parent: Option<VoiceId>,
+    path: u64,
+    depth: u8,
+    args: Fields,
+    speech: Option<Speech>,
+    concept: Option<Text>,
+    scene_offset: u64,
+    independent: bool,
+}
+#[derive(Clone)]
+struct Pending {
+    job: Job,
+    prepared: Option<Box<(Evaluation, State)>>,
+    waiting: Option<ClipId>,
+}
+#[derive(Clone)]
+struct Playing {
+    start: Start,
+    clip: Arc<Clip>,
+    anchor: Sample,
+    cursor: Cursor,
+    fading: Option<Sample>,
+}
+
+#[derive(Clone)]
+struct Live {
+    id: VoiceId,
+    job: Job,
+    state: State,
+    playing: Option<Playing>,
+    deadline: Option<Time>,
+    kind: i64,
+    duration: i64,
+    track: Option<Queue>,
+}
+
+#[derive(Clone)]
+struct Repeat {
+    block: Block,
+    event: EventId,
+    source: Source,
+    point: [i64; 3],
+    expires: Time,
+}
+
+/// Clone at a committed boundary to checkpoint voice phases and control history.
+/// Clone the mixer at the same sample to resume sample-exact output.
+#[derive(Clone)]
+pub struct AudioEngine {
+    catalog: Arc<Catalog>,
+    epoch: Epoch,
+    perspective: Perspective,
+    seed: Seed,
+    now: Sample,
+    clock: Clock,
+    mix: MixId,
+    view: View,
+    dirty: bool,
+    variables: Variables,
+    selection: Selection,
+    next_id: u64,
+    sequence: u64,
+    pending: Vec<Pending>,
+    active: Vec<Live>,
+    repeats: Vec<Repeat>,
+    cancelled: BTreeSet<Key>,
+    commands: Vec<Command>,
+    receipts: Vec<Receipt>,
+    counts: Counts,
+    dialogue: crate::dialogue::Memory,
+}
+
+impl AudioEngine {
+    pub fn new(
+        catalog: Arc<Catalog>,
+        epoch: Epoch,
+        perspective: Perspective,
+        seed: Seed,
+        at: Sample,
+        game: GameTime,
+    ) -> Self {
+        Self {
+            catalog,
+            epoch,
+            perspective,
+            seed,
+            now: at,
+            clock: Clock::new(at, game, Rate::NORMAL),
+            mix: MixId::default(),
+            view: View::default(),
+            dirty: false,
+            variables: Variables::new(),
+            selection: Selection::new(),
+            next_id: 0,
+            sequence: 0,
+            pending: Vec::new(),
+            active: Vec::with_capacity(MAX_VOICES),
+            repeats: Vec::new(),
+            cancelled: BTreeSet::new(),
+            commands: Vec::new(),
+            receipts: Vec::new(),
+            counts: Counts::default(),
+            dialogue: Default::default(),
+        }
+    }
+    pub fn sample(&self) -> Sample {
+        self.now
+    }
+    pub fn clock(&self) -> Clock {
+        self.clock
+    }
+    pub fn commands(&self) -> &[Command] {
+        &self.commands
+    }
+    pub fn drain(&mut self) -> impl Iterator<Item = Command> + '_ {
+        self.commands.drain(..)
+    }
+    pub fn receipts(&self) -> &[Receipt] {
+        &self.receipts
+    }
+    pub fn drain_receipts(&mut self) -> impl Iterator<Item = Receipt> + '_ {
+        self.receipts.drain(..)
+    }
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+    pub fn voice_count(&self) -> usize {
+        self.active.iter().filter(|v| v.playing.is_some()).count()
+    }
+    pub fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
+    fn emit(&mut self, key: Key, logical: Time, action: Action) -> Result<(), Error> {
+        if self.commands.len() >= MAX_COMMANDS {
+            return Err(Error::CommandOverflow);
+        }
+        let header = Header {
+            epoch: self.epoch,
+            at: self.now,
+            logical,
+            sequence: self.sequence,
+            key,
+        };
+        self.sequence += 1;
+        self.commands.push(Command { header, action });
+        Ok(())
+    }
+    fn report(&mut self, job: &Job, decision: Decision) {
+        match decision {
+            Decision::Waiting(_) => self.counts.waiting += 1,
+            Decision::Expired => self.counts.expired += 1,
+            Decision::Unsupported(_) => self.counts.unsupported += 1,
+            Decision::Stolen => self.counts.stolen += 1,
+            Decision::Refused | Decision::Limited | Decision::Repeat => self.counts.refused += 1,
+            Decision::Start { skipped, .. } => {
+                self.counts.started += 1;
+                self.counts.late += u64::from(skipped != 0);
+            }
+            _ => (),
+        }
+        if self.receipts.len() >= MAX_COMMANDS {
+            self.counts.lost_receipts += 1;
+            return;
+        }
+        self.receipts.push(Receipt {
+            sample: self.now,
+            scheduled: self.clock.sample(job.request.at).unwrap_or(self.now),
+            event: job.event,
+            key: job.request.key,
+            decision,
+        });
+    }
+
+    /// Drop all state from the previous perspective. Discard the host's queued PCM too.
+    pub fn reset(
+        &mut self,
+        epoch: Epoch,
+        perspective: Perspective,
+        seed: Seed,
+        at: Sample,
+        game: GameTime,
+        reason: End,
+    ) -> Result<(), Error> {
+        if epoch == self.epoch {
+            return Err(Error::StaleEpoch);
+        }
+        *self = Self::new(self.catalog.clone(), epoch, perspective, seed, at, game);
+        self.emit(Key::default(), Time::Ui(at), Action::Reset(reason))
+    }
+    pub fn project(&mut self, epoch: Epoch, view: View) -> Result<(), Error> {
+        if epoch != self.epoch {
+            return Err(Error::StaleEpoch);
+        }
+        self.dialogue
+            .replies
+            .retain(|reply| reply.from.speaker.permitted(&view));
+        self.view = view;
+        self.dirty = true;
+        self.pending.retain(|p| disclosed(&self.view, &p.job));
+        let mut i = 0;
+        while i < self.active.len() {
+            if disclosed(&self.view, &self.active[i].job) {
+                i += 1;
+            } else {
+                self.stop(i, End::VisibilityLost, 0)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn set_control(&mut self, control: Control, millionths: i64) {
+        self.variables.insert(control, millionths);
+        self.dirty = true;
+    }
+    pub fn set_mix(&mut self, id: MixId) -> Result<(), Error> {
+        if id.0 as usize >= self.catalog.routing().mix_count() {
+            return Err(Error::UnknownAsset);
+        }
+        self.emit(Key::default(), Time::Ui(self.now), Action::Mix(id))?;
+        self.mix = id;
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn set_rate(&mut self, rate: Rate) -> Result<(), Error> {
+        for live in &mut self.active {
+            let speed = speed(self.clock, live.job.request.at);
+            if let Some(p) = &mut live.playing {
+                p.cursor = p.cursor_at(self.now, speed);
+                p.anchor = self.now;
+            }
+        }
+        self.clock.set_rate(self.now, rate);
+        self.emit(Key::default(), Time::Ui(self.now), Action::Rate(rate))
+    }
+
+    /// A request is eligible only in this feed, for this listener and at the supplied
+    /// spatial precision. Reject it before creating any observable history.
+    fn authorize(&self, request: Request) -> Result<Option<Source>, Error> {
+        if request.epoch != self.epoch {
+            return Err(Error::StaleEpoch);
+        }
+        Ok(request.source.filter(|&source| {
+            request.audience.includes(self.perspective) && self.view.resolve(source).is_some()
+        }))
+    }
+    pub fn submit(&mut self, cue: Cue) -> Result<(), Error> {
+        let Some(source) = self.authorize(cue.request)? else {
+            return Ok(());
+        };
+        self.enqueue(Job {
+            request: cue.request,
+            event: cue.event,
+            source,
+            parent: None,
+            path: 0,
+            depth: 0,
+            args: Fields::new(),
+            speech: None,
+            concept: None,
+            scene_offset: 0,
+            independent: false,
+        })
+    }
+    fn enqueue(&mut self, job: Job) -> Result<(), Error> {
+        if job.event.index() >= self.catalog.event_count() {
+            return Err(Error::UnknownAsset);
+        }
+        if job.depth >= MAX_DEPTH {
+            return Err(Error::WorkLimit);
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return Err(Error::PendingFull);
+        }
+        if self.cancelled.contains(&job.request.key)
+            || self.pending.iter().any(|p| same(&p.job, &job))
+            || self.active.iter().any(|p| same(&p.job, &job))
+        {
+            return Ok(());
+        }
+        self.pending.push(Pending {
+            job,
+            prepared: None,
+            waiting: None,
+        });
+        Ok(())
+    }
+    /// Stops all layers of exactly this role and marker. An equal-sample cancel wins.
+    pub fn cancel(&mut self, key: Key, reason: End) -> Result<(), Error> {
+        if self.cancelled.len() >= MAX_PENDING {
+            return Err(Error::WorkLimit);
+        }
+        self.cancelled.insert(key);
+        self.pending.retain(|p| p.job.request.key != key);
+        let mut i = 0;
+        while i < self.active.len() {
+            let live = &self.active[i];
+            if live.job.request.key != key {
+                i += 1;
+                continue;
+            }
+            let fade = match reason {
+                End::Interrupted | End::Cancelled => {
+                    live.playing.as_ref().map_or(0, |p| p.start.fade_out)
+                }
+                _ => 0,
+            };
+            self.stop(i, reason, fade)?;
+            if fade != 0 {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self, i: usize, reason: End, fade: u32) -> Result<(), Error> {
+        let live = &self.active[i];
+        let (id, request) = (live.id, live.job.request);
+        if live.playing.is_some() {
+            let logical = self.logical(request.at);
+            self.emit(request.key, logical, Action::Stop { id, reason, fade })?;
+            if fade != 0 {
+                let p = self.active[i].playing.as_mut().expect("playing voice");
+                p.fading = Some(Sample(self.now.0.saturating_add(u64::from(fade))));
+                return Ok(());
+            }
+        }
+        let removed = self.active.remove(i);
+        if reason == End::Finished {
+            self.finish_line(&removed.job)?;
+        }
+        if let Some(parent) = self
+            .active
+            .iter_mut()
+            .find(|v| Some(v.id) == removed.job.parent)
+        {
+            parent.state.finished.insert(removed.job.path);
+            parent.deadline = Some(Time::Ui(self.now));
+        }
+        self.pending
+            .retain(|p| p.job.parent != Some(id) || p.job.independent);
+        Ok(())
+    }
+    fn logical(&self, domain: Time) -> Time {
+        match domain {
+            Time::Game(_) => Time::Game(self.clock.game_at(self.now)),
+            Time::Ui(_) => Time::Ui(self.now),
+        }
+    }
+    fn elapsed(&self, at: Time) -> i64 {
+        let micros = match at {
+            Time::Game(t) => (self.clock.game_at(self.now).0 - t.0) / i128::from(SAMPLE_RATE),
+            Time::Ui(s) => {
+                i128::from(self.now.0.saturating_sub(s.0)) * i128::from(UNIT)
+                    / i128::from(SAMPLE_RATE)
+            }
+        };
+        micros.clamp(0, i128::from(i64::MAX)) as i64
+    }
+}
+
+fn same(a: &Job, b: &Job) -> bool {
+    a.request.key == b.request.key && a.path == b.path && a.parent == b.parent
+}
+fn disclosed(view: &View, job: &Job) -> bool {
+    view.resolve(job.source).is_some() && job.speech.is_none_or(|s| s.speaker.permitted(view))
+}
+fn speed(clock: Clock, at: Time) -> Rate {
+    if matches!(at, Time::Game(_)) {
+        clock.rate
+    } else {
+        Rate::NORMAL
+    }
+}
+impl Playing {
+    fn cursor_at(&self, now: Sample, speed: Rate) -> Cursor {
+        self.start.advance(
+            self.cursor,
+            self.start.step(speed),
+            now.0.saturating_sub(self.anchor.0),
+        )
+    }
+    fn end(&self, speed: Rate) -> Option<Sample> {
+        let frames = self.start.until_end(self.cursor, speed, self.clip.frames());
+        let end = frames.map(|n| Sample(self.anchor.0.saturating_add(n)));
+        self.fading.into_iter().chain(end).min()
+    }
+}

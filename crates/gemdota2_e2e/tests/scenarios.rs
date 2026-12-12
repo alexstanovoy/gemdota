@@ -1,4 +1,5 @@
 mod scenarios {
+    mod audio;
     mod clock;
     mod feed;
     mod input;

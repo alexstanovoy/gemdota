@@ -21,3 +21,5 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 - The lane's `LANE.md` records exact constructors, tests, missing facts and measurements. Only committed branch tips enter main. Local workspace tables, lockfiles and dependency paths are reconciled here.
 
 `ClientApp::next_scene(&mut SceneReader)` drains visibility changes, observed template IDs, integer transforms and discontinuity flags. Use the batch before the next read. A baseline replaces the old history. Call `invalidate()` on downstream loss. `ClientApp::sample(at)` picks the permitted delayed cut. An instance's two transforms are equal across a hold or jump. Never display the receipt frontier directly.
+
+`Soundtrack` routes an authorized marker at a signed tick plus Q0.16 phase through the lane's `AudioEngine`. Commit through an exclusive output sample with ready media, then feed `drain()` to the mixer's ordered pull. Validate the sound binding and listener grant before scheduling. No event name lookup belongs on the frame path.
