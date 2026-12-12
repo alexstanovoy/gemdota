@@ -352,6 +352,28 @@ impl Renderer {
         time: crate::GameMicros,
         output: &TextureView,
     ) -> Result<FrameStats, Error> {
+        self.render(view, time, output, None)
+    }
+
+    /// Draw the current particle evaluator output on its own render queue.
+    /// Invoke immediately after dispatch, supplying only admitted renderer spans.
+    pub fn draw_evaluated(
+        &mut self,
+        view: View,
+        time: crate::GameMicros,
+        output: &TextureView,
+        live: crate::particles::LiveParticles<'_>,
+    ) -> Result<FrameStats, Error> {
+        self.render(view, time, output, Some(live))
+    }
+
+    fn render(
+        &mut self,
+        view: View,
+        time: crate::GameMicros,
+        output: &TextureView,
+        live: Option<crate::particles::LiveParticles<'_>>,
+    ) -> Result<FrameStats, Error> {
         let target = output.texture();
         if [target.width(), target.height()] != self.config.size
             || target.sample_count() != 1
@@ -366,6 +388,11 @@ impl Renderer {
             frame.time[0] = time.get() as f32 / 1_000_000.;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if let Some(live) = live {
+            self.copy_live(live, &mut encoder)?;
+        } else if self.particles.as_ref().is_some_and(|p| p.live) {
+            return Err(Error::Invalid("current particle spans required"));
+        }
         let animated = if let Some(animation) = &mut self.animation {
             animation.sample(
                 &self.queue,

@@ -2,6 +2,7 @@
 //! emission, authored forces and CP history. Only approved rows reach the GPU.
 use crate::{Blend, Epoch, Error, PageId, Renderer, gpu::*, pipeline, texture};
 pub use gemdota2_particles::gpu::Particle;
+use gemdota2_particles::{EffectId, gpu::compute::Evaluator};
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
 const _: () = {
@@ -27,12 +28,29 @@ const _: () = {
 /// A contiguous span in renderer declaration order. UVs are physical page
 /// coordinates for the selected sheet frame. Spans must cover the input once.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpriteDraw {
     pub page: PageId,
     pub count: u32,
     pub blend: Blend,
     pub uv: [f32; 4],
+}
+
+/// One authorized and gated renderer run. The count must agree with
+/// the evaluator's current occurrence and preorder system span.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveSprite {
+    pub effect: EffectId,
+    pub system: u32,
+    pub draw: SpriteDraw,
+}
+
+/// Borrowed through command submission, so dispatch cannot swap output
+/// buffers between validating the spans and copying their data.
+pub struct LiveParticles<'a> {
+    pub epoch: Epoch,
+    pub evaluator: &'a Evaluator,
+    pub sprites: &'a [LiveSprite],
 }
 
 pub(crate) struct Particles {
@@ -42,7 +60,8 @@ pub(crate) struct Particles {
     additive: wgpu::RenderPipeline,
     draw_bind: wgpu::BindGroup,
     groups: Vec<(SpriteDraw, wgpu::BindGroup)>,
-    input: wgpu::Buffer,
+    pub input: wgpu::Buffer,
+    pub live: bool,
     #[cfg(feature = "snapshot")]
     pub sampled: wgpu::Buffer,
     pub bytes: u64,
@@ -81,8 +100,16 @@ impl Renderer {
         groups: &[SpriteDraw],
     ) -> Result<(), Error> {
         self.state.check_epoch(epoch)?;
+        self.install_particles(Some(rows), groups)
+    }
+
+    fn install_particles(
+        &mut self,
+        rows: Option<&[Particle]>,
+        groups: &[SpriteDraw],
+    ) -> Result<(), Error> {
         let old = self.particles.as_ref().map_or(0, |p| p.bytes);
-        if rows.is_empty() && groups.is_empty() {
+        if rows.is_none_or(<[Particle]>::is_empty) && groups.is_empty() {
             self.particles = None;
             self.resident -= old;
             return Ok(());
@@ -104,10 +131,10 @@ impl Renderer {
                 .checked_add(g.count)
                 .ok_or(Error::Limit("sprite count"))
         })?;
-        if count as usize != rows.len() || count == 0 {
+        if rows.is_some_and(|r| count as usize != r.len()) || count == 0 {
             return Err(Error::Invalid("sprite ranges"));
         }
-        let input_bytes = size_of_val(rows) as u64;
+        let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
         let bytes = input_bytes + output_bytes + 16 * groups.len() as u64;
         let limits = self.device.limits();
@@ -120,13 +147,23 @@ impl Renderer {
         {
             return Err(Error::Limit("GPU particle storage"));
         }
-        validate(rows)?;
         let device = &self.device;
-        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("particle lane rows"),
-            contents: bytemuck::cast_slice(rows),
-            usage: U::STORAGE | U::COPY_DST,
-        });
+        let usage = U::STORAGE | U::COPY_DST | super::renderer::readback();
+        let input = if let Some(rows) = rows {
+            validate(rows)?;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("particle lane rows"),
+                contents: bytemuck::cast_slice(rows),
+                usage,
+            })
+        } else {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("drawable particle spans"),
+                size: input_bytes,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
         let sampled = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("interpolated particles"),
             size: output_bytes,
@@ -225,11 +262,63 @@ impl Renderer {
             additive: variant(Blend::Additive),
             count,
             bytes,
+            live: rows.is_none(),
             dirty: true,
             #[cfg(feature = "snapshot")]
             sampled,
         });
         self.resident = self.resident - old + bytes;
+        Ok(())
+    }
+
+    pub(crate) fn copy_live(
+        &mut self,
+        frame: LiveParticles<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), Error> {
+        self.state.check_epoch(frame.epoch)?;
+        if frame.sprites.len() > crate::geometry::MAX_DRAWS {
+            return Err(Error::Limit("sprite draws"));
+        }
+        let mut offsets = [0u32; crate::geometry::MAX_DRAWS];
+        for (dst, sprite) in offsets.iter_mut().zip(frame.sprites) {
+            let span = frame
+                .evaluator
+                .spans()
+                .iter()
+                .find(|span| span.effect == sprite.effect && span.system == sprite.system)
+                .filter(|span| span.drawable && span.count == sprite.draw.count && span.count > 0)
+                .ok_or(Error::Invalid("particle span unavailable or changed"))?;
+            *dst = span.first;
+        }
+        let reusable = self.particles.as_ref().is_some_and(|p| {
+            p.groups
+                .iter()
+                .map(|g| g.0)
+                .eq(frame.sprites.iter().map(|s| s.draw))
+        });
+        if !reusable {
+            let groups: Vec<_> = frame.sprites.iter().map(|s| s.draw).collect();
+            self.install_particles(None, &groups)?;
+        }
+        let Some(p) = &mut self.particles else {
+            return Ok(());
+        };
+        let stride = size_of::<Particle>() as u64;
+        let mut destination = 0;
+        for (first, sprite) in offsets.iter().zip(frame.sprites) {
+            let bytes = u64::from(sprite.draw.count) * stride;
+            encoder.copy_buffer_to_buffer(
+                frame.evaluator.output(),
+                u64::from(*first) * stride,
+                &p.input,
+                destination,
+                bytes,
+            );
+            destination += bytes;
+        }
+        p.dirty = true;
+        p.live = true;
         Ok(())
     }
 
@@ -247,6 +336,7 @@ impl Renderer {
         self.queue
             .write_buffer(&particles.input, 0, bytemuck::cast_slice(rows));
         particles.dirty = true;
+        particles.live = false;
         self.state.queued_bytes += size_of_val(rows) as u64;
         Ok(())
     }

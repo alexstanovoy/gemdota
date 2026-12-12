@@ -20,7 +20,7 @@ gemdota2_gpu_types.workspace = true
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true
-gemdota2_particles.workspace = true
+gemdota2_particles = { workspace = true, features = ["compute"] }
 futures-channel = { workspace = true, features = ["std"], optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
