@@ -142,3 +142,8 @@ LOD boundary with an off-camera caster. A decoded BC1 endpoint from the
 installed Faceless Void material matched the sampled sRGB pixel. At its VMAT
 cutoff an opaque fragment had retained partial coverage. Opaque fragments
 now write full alpha after passing cutout.
+
+The mixed-material test caught a pass ordering error when an opaque bucket
+followed a transparent one. All opaque draws now precede alpha/additive draws.
+Transparent ties keep caller order by model, part and slot. No distance sort
+is inferred. The test checks order, depth and removal of the top layer.

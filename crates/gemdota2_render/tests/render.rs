@@ -231,3 +231,38 @@ fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
     assert_eq!(pollster::block_on(renderer.samples(id(0,1))).unwrap().origin,[i32::MAX,0,0]);
     assert_eq!(pollster::block_on(renderer.snapshot(&output)).unwrap().draws[3].visible,[[2,0]]);
 }
+
+#[test]
+fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([3,3],Batching::Indirect);
+    let output = gpu::output(&device,config);
+    let target = output.create_view(&Default::default());
+    let page = Page {size:[1,1],display:[1,1],layers:1,mips:1,
+        format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4]};
+    let base = Material::unlit(Image {page:PageId(0),layer:0});
+    let materials = [Material {blend:Blend::Alpha,..base},base,Material {blend:Blend::Alpha,..base}];
+    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
+    let parts = [0,1,2].map(|i| [Part {
+        vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(i),near:0,far:None,
+    }]);
+    let models = parts.each_ref().map(|parts| Model { capacity:1,bones:1,parts });
+    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None};
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let actor = |model| InstanceId { model:ModelId(model),..id(0,1) };
+    let pose = |tint| Instance {tint,..instance(0)};
+    let mut bone = Bone::IDENTITY;
+    bone.0[2][3] = -UNIT/4;
+    apply(&mut renderer,0,&[fog(&[255]),Delta::Spawn(actor(0),pose([0.,1.,0.,1.]),&[bone]),
+        Delta::Spawn(actor(1),pose([1.,0.,0.,1.]),&[Bone::IDENTITY]),
+        Delta::Spawn(actor(2),pose([0.,0.,1.,1.]),&[bone])]).unwrap();
+    renderer.draw(camera(),&target).unwrap();
+    let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(image.draws.iter().map(|d| d.visible[0][1]).collect::<Vec<_>>(),[1,0,2]);
+    assert_eq!(image.depth,[0.5_f32.to_bits();9]);
+    assert_eq!(image.color,[0,0,255,255].repeat(9));
+    apply(&mut renderer,1,&[Delta::Despawn(actor(2))]).unwrap();
+    renderer.draw(camera(),&target).unwrap();
+    let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(image.color,[0,255,0,255].repeat(9));
+}

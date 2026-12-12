@@ -1,5 +1,8 @@
 use crate::{Blend, Error, Material, Model, Page, Scene, Surface, Vertex, cull::with_w, gpu::*};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage { Shadow, Opaque, Transparent }
+
 pub(crate) const MAX_DRAWS: usize = 250;
 
 #[derive(Clone, Copy)]
@@ -45,22 +48,28 @@ impl Geometry {
         for model in scene.models {
             g.add_model(model, scene.materials, limits, storage)?;
         }
-        // Keep transparent author order, including ties. Shadows are culled in
-        // the light frustum, so off-camera casters can still reach the surface.
-        let parts = g.buckets.len();
-        for i in 0..parts {
-            let bucket = g.buckets[i];
-            if scene.materials[bucket.material as usize].casts_shadow {
-                g.buckets.push(GpuBucket { plane_base: 6, ..bucket });
-                g.draws.push(g.draws[i]);
+        // Build a stable list per stage. A later opaque material must never
+        // overwrite earlier transparent geometry that didn't write depth.
+        let buckets = std::mem::take(&mut g.buckets);
+        let draws = std::mem::take(&mut g.draws);
+        for stage in [Stage::Shadow, Stage::Opaque, Stage::Transparent] {
+            for (&bucket, &draw) in buckets.iter().zip(&draws) {
+                let material = &scene.materials[bucket.material as usize];
+                let include = match stage {
+                    Stage::Shadow => material.casts_shadow,
+                    Stage::Opaque => material.blend == Blend::Opaque,
+                    Stage::Transparent => material.blend != Blend::Opaque,
+                };
+                if include {
+                    let plane_base = if stage == Stage::Shadow { g.shadows += 1; 6 } else { 0 };
+                    g.buckets.push(GpuBucket { plane_base, ..bucket });
+                    g.draws.push(draw);
+                }
             }
         }
         if g.buckets.len() + 1 + usize::from(scene.overlay.is_some()) > MAX_DRAWS {
             return Err(Error::Limit("draws including shadow and composite"));
         }
-        g.shadows = g.buckets.len() - parts;
-        g.buckets.rotate_left(parts);
-        g.draws.rotate_left(parts);
         for bucket in &mut g.buckets {
             bucket.output = g.visible;
             g.visible = bounded::<[u32; 2]>(u64::from(g.visible) + u64::from(bucket.count), storage, "visible instances")?;
