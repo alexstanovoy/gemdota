@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub fn collect(install: &Install, domain: &str) -> Result<Coverage> {
     let mut report = Coverage::default();
     match domain {
+        "variants" => variants(install, &mut report)?,
+        "documents" => documents(install, &mut report)?,
         "roster" => roster(install, &mut report)?,
         "map" => world(install, &mut report)?,
         "effects" => effects(install, &mut report)?,
@@ -306,6 +308,96 @@ fn sounds(install: &Install, report: &mut Coverage) -> Result<()> {
             "referenced sounds",
             &path,
             (!install.contains_resource(&path)).then(|| "absent".into()),
+        )?;
+    }
+    Ok(())
+}
+
+/// Include alternatives beyond the active map. These categories describe
+/// archive directories and never choose a unit's runtime appearance.
+fn variants(install: &Install, report: &mut Coverage) -> Result<()> {
+    let mut plan = Plan::new(Tier::Bc, 0);
+    let mut roots = Vec::new();
+    for path in names(install, &["vmdl_c"]) {
+        let class = if path.starts_with("models/creeps/lane_creeps/") {
+            "lane creeps"
+        } else if path.starts_with("models/creeps/neutral_creeps/") {
+            "neutral creeps"
+        } else if path.starts_with("models/creeps/") {
+            "other creeps"
+        } else if path.starts_with("models/props_structures/") {
+            "structures"
+        } else if path.starts_with("models/props_") {
+            "other props"
+        } else if path.starts_with("models/courier/") {
+            "couriers"
+        } else {
+            continue;
+        };
+        let link = plan.model(&path, Class::World)?;
+        roots.push((class, path, link));
+    }
+    let audit = plan.audit(install);
+    for (class, path, link) in roots {
+        report.observe(class, &path, audit.issue(link)?)?;
+    }
+    dependencies(report, &audit)
+}
+
+fn documents(install: &Install, report: &mut Coverage) -> Result<()> {
+    let mut images = BTreeSet::new();
+    for path in names(install, &["vxml_c", "vcss_c", "vtex_c"]) {
+        if path.ends_with(".vxml_c") {
+            let layout = panorama::read_layout(&install.read(&path)?);
+            if let Ok(doc) = &layout {
+                let mut panels = doc
+                    .root
+                    .iter()
+                    .chain(doc.snippets.iter().map(|s| &s.panel))
+                    .collect::<Vec<_>>();
+                while let Some(panel) = panels.pop() {
+                    if let Some(name) = panel.attr("src")
+                        && name.starts_with("s2r://")
+                    {
+                        let name = name.trim_start_matches("s2r://").trim_end_matches("_c");
+                        if name.ends_with(".vtex") || name.ends_with(".vsvg") {
+                            images.insert(name.to_owned());
+                        }
+                    }
+                    panels.extend(&panel.children);
+                }
+            }
+            report.observe("layouts", &path, layout.err().map(|e| e.to_string()))?;
+        } else if path.ends_with(".vcss_c") {
+            let css = panorama::read_style(&install.read(&path)?);
+            if let Ok(sheet) = &css {
+                images.extend(sheet.images.iter().map(|img| {
+                    img.path
+                        .trim_start_matches("s2r://")
+                        .trim_end_matches("_c")
+                        .to_owned()
+                }));
+            }
+            report.observe("stylesheets", &path, css.err().map(|e| e.to_string()))?;
+        } else if path.starts_with("panorama/") && !path.starts_with("panorama/images/") {
+            let issue = texture(
+                &install.read(&path)?,
+                Tier::Bc,
+                Class::Interface,
+                Role::Colour,
+                0,
+            )
+            .err()
+            .map(|e| e.to_string());
+            report.observe("other UI textures", &path, issue)?;
+        }
+    }
+    for name in images {
+        report.observe(
+            "document image references",
+            &name,
+            (!install.contains_resource(&name) && !install.contains(&name))
+                .then(|| "absent".into()),
         )?;
     }
     Ok(())

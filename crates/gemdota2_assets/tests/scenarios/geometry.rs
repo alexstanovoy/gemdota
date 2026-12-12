@@ -151,3 +151,30 @@ fn hitbox_corners_keep_the_authored_order_and_offer_sorted_bounds() {
         [[-30 * q, -3 * q, -2 * q], [-10 * q, 3 * q, 2 * q]]
     );
 }
+
+#[test]
+fn named_empty_choices_after_bit_63_do_not_wrap_or_truncate_the_model() {
+    let install = super::install();
+    for (name, choices) in [("main", 153), ("tree", 77), ("vines", 142)] {
+        let path = format!("models/props_structures/good_ancient_dest_{name}.vmdl");
+        let model = gemdota2_assets::cook::model(install, &path, Class::World).unwrap();
+        let authored = install
+            .resource(&path, |r| {
+                Ok(r.data()
+                    .unwrap()?
+                    .get("m_meshGroups")
+                    .unwrap()
+                    .slice()
+                    .iter()
+                    .map(|v| v.as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap();
+        assert_eq!(model.groups, authored);
+        assert_eq!(model.groups.len(), choices);
+        assert_eq!(model.body_mask(Some(63)).unwrap(), 1u64 << 63);
+        assert_eq!(model.body_mask(Some(64)).unwrap(), 0);
+        assert_eq!(model.body_mask(Some(choices as u64 - 1)).unwrap(), 0);
+        assert!(model.body_mask(Some(choices as u64)).is_err());
+    }
+}

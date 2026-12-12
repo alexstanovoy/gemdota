@@ -2,6 +2,8 @@
 //! bind transforms stay in authored bone order, Z up, quaternion XYZW.
 use crate::{Error, Link, Material, Result, SourceModel, Tier, schema::Id, wire::wire};
 
+pub(crate) const MAX_GROUPS: usize = 4096;
+
 #[derive(Debug)]
 pub struct Model {
     pub source: Link<SourceModel>,
@@ -265,9 +267,10 @@ impl Model {
                     groups.push((key, std::collections::BTreeMap::new()));
                     groups.len() - 1
                 });
-            *groups[slot].1.entry(choice).or_default() |= 1_u64
-                .checked_shl(bit as u32)
-                .ok_or(Error::Limit("mesh groups"))?;
+            // The selector radix includes empty choices beyond the last
+            // representable visibility bit. Those choices set no mask bit.
+            let flag = 1_u64.checked_shl(bit as u32).unwrap_or(0);
+            *groups[slot].1.entry(choice).or_default() |= flag;
         }
         let mut mask = self.default_mask;
         for (_, choices) in groups {
@@ -288,7 +291,7 @@ impl Model {
     }
 
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
-        if self.groups.len() > 64
+        if self.groups.len() > MAX_GROUPS
             || self.switch_distances.len() > 64
             || self.meshes.len() > 512
             || self.bones.len() > 4096
