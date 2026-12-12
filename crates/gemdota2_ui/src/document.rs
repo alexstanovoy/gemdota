@@ -92,6 +92,8 @@ impl Ui {
             hit_children: flag("hittestchildren", true),
             cache: Default::default(),
             tracks: Vec::new(),
+            animation: None,
+            shown: false,
             shape_key: None,
             binding: Default::default(),
         });

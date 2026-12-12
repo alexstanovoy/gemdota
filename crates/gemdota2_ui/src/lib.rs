@@ -154,8 +154,16 @@ struct Node {
     hit_children: bool,
     cache: Cache,
     tracks: Vec<motion::Track>,
+    animation: Option<Box<motion::Animation>>,
+    shown: bool,
     shape_key: Option<(LayoutUnit, bool)>,
     binding: dialog::Binding,
+}
+
+impl Node {
+    fn moving(&self) -> bool {
+        !self.tracks.is_empty() || self.animation.as_ref().is_some_and(|a| a.running)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -400,6 +408,12 @@ impl Ui {
                 if !self.nodes[i].visible {
                     style.layout.visibility = Visibility::Collapse;
                 }
+                let shown = style.layout.visibility == Visibility::Visible
+                    && self.rows[i]
+                        .parent
+                        .is_none_or(|p| self.nodes[p.index()].shown);
+                self.nodes[i].inherited_changed = shown != self.nodes[i].shown;
+                self.nodes[i].shown = shown;
                 self.retarget(i, &mut style);
                 let old = &self.rows[i].style;
                 if old.text.case != style.text.case {
@@ -429,7 +443,7 @@ impl Ui {
             }
         }
         if !self.dirty.is_empty() {
-            self.active.retain(|&i| !self.nodes[i].tracks.is_empty());
+            self.active.retain(|&i| self.nodes[i].moving());
         }
         self.dirty.clear();
         self.update_labels(work);

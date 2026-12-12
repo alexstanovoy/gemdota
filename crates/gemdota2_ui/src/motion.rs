@@ -1,8 +1,10 @@
 //! Transitions are anchored by the event that changed the cascade. Only live
 //! tracks are sampled. An interrupted track starts from its value at that event.
+mod keyframes;
 use crate::{
     LayoutUnit as U, Length, Ratio, Style, Transform, Ui, Work, geometry::div_round, style::decimal,
 };
+pub(crate) use keyframes::{Animation, Sequence};
 
 /// Absolute microseconds on the engine's UI timeline, including game pauses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -115,13 +117,16 @@ enum Value {
     X(Length),
     Y(Length),
     Opacity(Ratio),
+    Brightness(Ratio),
+    Saturation(Ratio),
+    Contrast(Ratio),
     Transform(Transform),
     Scale(Ratio),
     Rotate(i32),
 }
 
 impl Value {
-    fn read(style: &Style) -> [(&'static str, Self); 8] {
+    fn read(style: &Style) -> [(&'static str, Self); 11] {
         let l = style.layout;
         [
             ("width", Self::Width(l.size[0])),
@@ -129,6 +134,9 @@ impl Value {
             ("x", Self::X(l.offset[0])),
             ("y", Self::Y(l.offset[1])),
             ("opacity", Self::Opacity(style.opacity)),
+            ("brightness", Self::Brightness(style.brightness)),
+            ("saturation", Self::Saturation(style.saturation)),
+            ("contrast", Self::Contrast(style.contrast)),
             ("transform", Self::Transform(style.transform)),
             ("pre-transform-scale2d", Self::Scale(style.pre_scale)),
             ("pre-transform-rotate2d", Self::Rotate(style.pre_rotate)),
@@ -145,6 +153,9 @@ impl Value {
             (Self::Opacity(a), Self::Opacity(b)) => {
                 s.opacity = ratio(a, b).clamp(Ratio::ZERO, Ratio::ONE)
             }
+            (Self::Brightness(a), Self::Brightness(b)) => s.brightness = ratio(a, b),
+            (Self::Contrast(a), Self::Contrast(b)) => s.contrast = ratio(a, b),
+            (Self::Saturation(a), Self::Saturation(b)) => s.saturation = ratio(a, b),
             (Self::Scale(a), Self::Scale(b)) => s.pre_scale = ratio(a, b),
             (Self::Rotate(a), Self::Rotate(b)) => s.pre_rotate = lerp(a, b, t),
             (Self::Transform(a), Self::Transform(b)) => {
@@ -289,42 +300,56 @@ impl Ui {
     }
 
     pub(crate) fn retarget(&mut self, i: usize, style: &mut Style) {
-        let old = &self.rows[i].style;
-        let tracks = &mut self.nodes[i].tracks;
-        if !self.initialized
-            || (tracks.is_empty()
-                && style.property("transition").is_none()
-                && style.property("transition-duration").is_none())
-        {
+        let node = &mut self.nodes[i];
+        let was_active = node.moving();
+        if !node.shown {
+            node.animation = None;
+            node.tracks.clear();
             return;
         }
-        let was_empty = tracks.is_empty();
-        for ((name, from), (_, to)) in Value::read(old).into_iter().zip(Value::read(style)) {
-            let existing = tracks.iter().position(|tr| tr.property == name);
-            if from == to && existing.is_none() {
-                continue;
-            }
-            let spec = timing(style, name);
-            if let Some(index) = existing {
-                if tracks[index].to == to && spec.is_some() {
+        let old = &self.rows[i].style;
+        let sequence = style
+            .property("animation-name")
+            .and_then(|name| self.css.sequence(name, self.rows[i].scope));
+        let spec = sequence
+            .and_then(|seq| Animation::new(seq, self.time, style, node.animation.as_deref()));
+        node.animation = spec;
+        if let Some(anim) = &mut node.animation {
+            anim.sample(self.time, style);
+        }
+        let tracks = &mut node.tracks;
+        if self.initialized
+            && (!tracks.is_empty()
+                || style.property("transition").is_some()
+                || style.property("transition-duration").is_some())
+        {
+            for ((name, from), (_, to)) in Value::read(old).into_iter().zip(Value::read(style)) {
+                let existing = tracks.iter().position(|tr| tr.property == name);
+                if from == to && existing.is_none() {
                     continue;
                 }
-                tracks.swap_remove(index);
+                let spec = timing(style, name);
+                if let Some(index) = existing {
+                    if tracks[index].to == to && spec.is_some() {
+                        continue;
+                    }
+                    tracks.swap_remove(index);
+                }
+                if from != to
+                    && let Some(timing) = spec
+                {
+                    tracks.push(Track {
+                        property: name,
+                        from,
+                        to,
+                        trigger: self.time,
+                        timing,
+                    });
+                }
             }
-            if from != to
-                && let Some(timing) = spec
-            {
-                tracks.push(Track {
-                    property: name,
-                    from,
-                    to,
-                    trigger: self.time,
-                    timing,
-                });
-            }
+            tracks.retain(|tr| tr.apply(self.time, style));
         }
-        tracks.retain(|tr| tr.apply(self.time, style));
-        if was_empty && !tracks.is_empty() {
+        if !was_active && node.moving() {
             self.active.push(i);
         }
     }
@@ -334,14 +359,21 @@ impl Ui {
             let i = self.active[n];
             let row = &mut self.rows[i];
             let before = row.style.layout;
+            let prev = Value::read(&row.style);
+            if let Some(anim) = &mut self.nodes[i].animation {
+                anim.sample(self.time, &mut row.style);
+            }
             self.nodes[i]
                 .tracks
                 .retain(|tr| tr.apply(self.time, &mut row.style));
+            work.animated += 1;
+            if prev == Value::read(&row.style) {
+                continue;
+            }
             let measure = before != row.style.layout;
             self.changed.push(row.id);
             self.invalidate(i, measure);
-            work.animated += 1;
         }
-        self.active.retain(|&i| !self.nodes[i].tracks.is_empty());
+        self.active.retain(|&i| self.nodes[i].moving());
     }
 }

@@ -20,7 +20,7 @@ Load language tables with `Locale::extend` and share via `set_locale`. Bind scop
 
 `geometry.rect` is the layout box. Apply `geometry.transform` to points or use `geometry.bounds()` for the projected extent. Retain the clip chain (`clip_parent`) for rounded or transformed ancestor clips. The hit path inverts precisely these maps. `--test layout transformed_child` checks the nested case.
 
-`present(UiTime::from_micros(t))` samples transitions then commits pending bindings at t. Time cannot regress. `flush()` commits at the current instant. `has_motion()` signals pending motion. Size/position, opacity and planar transform transitions use absolute timestamps. The layout tests cover an interrupted slide, uneven samples, hits during motion and a delayed width change.
+`present(UiTime::from_micros(t))` samples transitions then commits pending bindings at t. Time cannot regress. `flush()` commits at the current instant. `has_motion()` signals pending motion. Size/position, opacity and planar transform transitions use absolute timestamps. Named keyframes share the sampler. The installed prompt test checks its 3% scale and brightness stop, four cycles and idle after collapse. The layout tests cover an interrupted slide, uneven samples, hits during motion and a delayed width change.
 
 `pointer(at, source, event)` resolves one primary mouse/touch pointer, focus, hover and capture. Native controls bind `ActionId::new(key,revision)`. `is_current` checks the presented binding. Check the authoritative revision again before issuing any game command. The layout tests cover lost touch, stationary hover and slot rebinding.
 

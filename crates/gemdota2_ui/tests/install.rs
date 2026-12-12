@@ -142,3 +142,33 @@ fn stock_tooltip_mounts_the_installed_ability_details_template_by_its_root_tag()
     ui.flush();
     assert!(ui.panel(name).unwrap().geometry.visible);
 }
+
+#[test]
+fn installed_keyframes_start_with_their_class_and_collapsed_descendants_do_no_idle_work() {
+    use gemdota2_ui::{Ratio, UiTime, Work};
+    // dota_hud_ability_panel.vcss_c contains a four-iteration bounce of
+    // 3 s each. At 3% the authored scale is 1.1 and brightness is 3.
+    let mut ui = ability_bar();
+    let slot = ui.resolve(ui.root(), "Ability0").unwrap();
+    let class = ui.class("activate_to_use").unwrap();
+    let at = UiTime::from_micros;
+    assert!(!ui.has_motion());
+    ui.set_class(slot, &class, true).unwrap();
+    ui.present(at(50_000)).unwrap();
+    assert!(ui.has_motion());
+    ui.present(at(140_000)).unwrap();
+    let style = &ui.panel(slot).unwrap().style;
+    assert_eq!(style.brightness.raw(), 3 * 65536);
+    assert_eq!(style.transform.scale[0].raw(), 72090);
+    ui.present(at(12_050_000)).unwrap();
+    assert_eq!(
+        ui.panel(slot).unwrap().style.transform.scale,
+        [Ratio::ONE; 2]
+    );
+    // The other looping glow is under the prompt and stops when the
+    // class is removed and the ancestor collapses.
+    ui.set_class(slot, &class, false).unwrap();
+    ui.flush();
+    assert!(!ui.has_motion());
+    assert_eq!(ui.present(at(15_000_000)).unwrap(), Work::default());
+}

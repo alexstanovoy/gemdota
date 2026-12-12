@@ -5,7 +5,7 @@ use heatel::panorama::{
     Selector, Stylesheet,
 };
 
-use crate::{Error, Panel, Style};
+use crate::{Error, Panel, Style, motion::Sequence};
 
 type Defines = BTreeMap<String, String>;
 
@@ -67,6 +67,7 @@ struct Rule {
 #[derive(Default)]
 pub(crate) struct Cascade {
     pub scopes: Vec<Scope>,
+    sequences: BTreeMap<String, Vec<(usize, Arc<Sequence>)>>,
     pub images: BTreeMap<String, [u16; 2]>,
     defines: Defines,
     blocks: Vec<Block>,
@@ -148,6 +149,21 @@ impl Cascade {
         for def in sheet.defines {
             self.defines.insert(def.name, def.value);
         }
+        for animation in sheet.keyframes {
+            let mut sequence = Sequence::default();
+            for stop in animation.stops {
+                let block = Block::compile(stop.declarations, &self.defines)?;
+                let mut style = Style::default();
+                block.apply(&mut style, false);
+                block.apply(&mut style, true);
+                sequence.push(&stop.offset, &style);
+            }
+            sequence.sort();
+            self.sequences
+                .entry(animation.name)
+                .or_default()
+                .push((key, Arc::new(sequence)));
+        }
         for rule in sheet.rules {
             if self.rules.len() + rule.selectors.len() > MAX_RULES {
                 return Err(Error::Limit("CSS selectors"));
@@ -178,6 +194,15 @@ impl Cascade {
             return Ok(Block::default());
         };
         Block::compile(rule.declarations, &self.defines)
+    }
+
+    pub fn sequence(&self, name: &str, scope: Scope) -> Option<&Arc<Sequence>> {
+        self.sequences
+            .get(name.trim_matches(['\'', '"']))?
+            .iter()
+            .rev()
+            .find(|(sheet, _)| scope.has(*sheet))
+            .map(|(_, seq)| seq)
     }
 
     pub fn has_class(&self, name: &str) -> bool {
