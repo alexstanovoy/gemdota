@@ -3,6 +3,10 @@
 #![forbid(unsafe_code)]
 pub mod appearance;
 mod assets;
+#[cfg(not(target_arch = "wasm32"))]
+mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub use cache::Cache;
 pub mod deform;
 pub use appearance::{Appearance, Selection};
 pub mod material;
