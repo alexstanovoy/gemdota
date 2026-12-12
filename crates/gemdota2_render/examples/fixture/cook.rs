@@ -202,20 +202,37 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
             .push(prop);
     }
     let mut shapes = Shapes::new();
+    let lumps=install.entities("maps/dota/world.vwrld_c").unwrap();
     let mut skipped = 0;
     for (path, group) in placements {
         let Ok(bytes) = install.read(&format!("{path}_c")) else {
             skipped += group.len();
             continue;
         };
-        let Ok(model) = heatel::Model::read(&Resource::parse(&bytes).unwrap()) else {
-            skipped += group.len();
-            continue;
+        let body = |p: &heatel::world::WorldPropPlacement| {
+            let heatel::world::PlacementSource::Entity {lump,entity}=p.source else {return None};
+            let value=lumps[lump].entities[entity].get("body")?;
+            value.as_u64().or_else(||value.as_str()?.parse().ok())
         };
+        // The authored body may turn on an otherwise empty default group.
+        // Resolve selectors through the asset cooker, retaining the most
+        // detailed geometry and the original draw order for placement indices.
+        let resource=Resource::parse(&bytes).unwrap();
+        let selected=group.iter().any(|p|body(p).is_some());
+        let selectors=selected.then(||a::cook::model(install,path,Class::World).unwrap());
+        let model=if selected {heatel::Model::read_all_bodygroups(&resource)} else {heatel::Model::read(&resource)};
+        let Ok(model)=model else {skipped+=group.len(); continue;};
         for placement in group {
+            let mask=selectors.as_ref().map(|m|m.body_mask(body(placement)).unwrap_or(m.default_mask));
+            let skin=placement.skin.as_ref().and_then(|name|{
+                model.material_groups.iter().find(|(key,_)|key==name).or_else(||model.material_groups.get(name.parse::<usize>().ok()?))
+            });
             let [x, y, z] = placement.transform;
             let xf = Mat4::from_cols_array_2d(&[x, y, z, [0., 0., 0., 1.]]).transpose();
             for (mi, mesh) in model.meshes.iter().enumerate() {
+                if let (Some(source),Some(mask))=(&selectors,mask)
+                    && let Some(part)=source.meshes.iter().find(|m|m.name==mesh.name)
+                    && part.group_mask !=0 && part.group_mask&mask==0 {continue;}
                 for (di, draw) in mesh.primitives.iter().enumerate() {
                     if placement.draw_call.is_some_and(|i| mi != 0 || di != i) {
                         continue;
@@ -233,7 +250,11 @@ fn map_geometry(install: &Install, world: &WorldDescriptors, views: &[View]) -> 
                     if let Some(color) = replacement.and_then(|r| r.linear_tint) {
                         tint[..3].copy_from_slice(&color);
                     }
-                    let material = replacement.map_or(&draw.material, |r| &r.material);
+                    let painted=skin.and_then(|(_,paths)|{
+                        let (_,defaults)=model.material_groups.first()?;
+                        paths.get(defaults.iter().position(|p|p==&draw.material)?)
+                    }).unwrap_or(&draw.material);
+                    let material = replacement.map_or(painted, |r| &r.material);
                     append(
                         shapes.entry(material.clone()).or_default(),
                         &mesh.vertices[draw.vertices],
