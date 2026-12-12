@@ -110,3 +110,69 @@ fn paused_game_freezes_particles_and_rejects_reversed_time() {
     assert_eq!(sim.metrics().live, 0);
     assert_eq!(sim.metrics().active_systems, 0);
 }
+
+fn spawn(name: &str, points: &ControlPoints) -> CpuParticleSim {
+    let effect = bridge::compile(&install().hero(name), install()).unwrap();
+    CpuParticleSim::new(
+        effect.definition,
+        Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(5).unwrap(),
+            variation: 7,
+            held: true,
+        },
+        points,
+    )
+}
+
+#[test]
+fn duel_victory_births_follow_component_x_and_the_authored_delay() {
+    let archive = install();
+    let path = archive.hero("legion_commander_duel_victory");
+    let effect = bridge::compile(&path, archive).unwrap();
+    assert!(effect.coverage.program_complete(), "{:?}", effect.coverage);
+    // Independent file inputs. Text and glow have a CP2.x count, the burst has a
+    // 0.2 second start and 200 births. No claim about what game event fills CP2.
+    for (value, expected) in [(Vec3::Y, 0), (Vec3::X, 1), (Vec3::new(3., 40., 2.), 3)] {
+        let mut points = ControlPoints::default();
+        points.set_transform(CpIndex::new(2).unwrap(), value, Quat::IDENTITY);
+        for name in [
+            "legion_commander_duel_victory_text",
+            "legion_commander_duel_victory_text_glow",
+        ] {
+            let sim = spawn(name, &points);
+            assert_eq!(sim.root().counts().emitted, expected, "{name}");
+        }
+    }
+    let points = ControlPoints::default();
+    let mut burst = spawn("legion_commander_duel_victory_burst", &points);
+    burst
+        .advance(GameTime::from_micros(199_999), &points)
+        .unwrap();
+    assert_eq!(burst.root().counts().emitted, 0);
+    burst
+        .advance(GameTime::from_micros(200_000), &points)
+        .unwrap();
+    assert_eq!(burst.root().counts().emitted, 200);
+}
+
+#[test]
+fn chronosphere_keeps_authored_constraints_and_the_delayed_burst() {
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("faceless_void_chronosphere"), archive).unwrap();
+    let gaps = &effect.coverage.unsupported;
+    assert!(!gaps.contains_key("Distance"));
+    assert!(!gaps.contains_key("Planar"));
+    assert!(!gaps.contains_key("TwistAroundAxis"));
+    assert_eq!(effect.coverage.delayed, 14);
+    assert_eq!(effect.coverage.end_caps, 1);
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::splat(300.), Quat::IDENTITY);
+    let mut sim = spawn("faceless_void_chronosphere_rim_ripple", &points);
+    sim.advance(GameTime::from_micros(149_999), &points)
+        .unwrap();
+    assert_eq!(sim.root().counts().emitted, 0);
+    sim.advance(GameTime::from_micros(150_000), &points)
+        .unwrap();
+    assert_eq!(sim.root().counts().emitted, 32);
+}

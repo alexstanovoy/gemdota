@@ -155,7 +155,7 @@ pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
     let corner = |bits: usize| -> f64 {
         let mut word = seed;
         for (axis, floor) in floors.iter().enumerate() {
-            let lattice = *floor as i64 + ((bits >> axis) & 1) as i64;
+            let lattice = (*floor as i64).wrapping_add(((bits >> axis) & 1) as i64);
             word = mix(word ^ (lattice as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         }
         (word >> 40) as f64 / 16_777_216.0

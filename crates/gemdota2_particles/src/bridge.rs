@@ -3,8 +3,7 @@
 
 use crate::{
     CpIndex, CpMask, CpOffset, CpSnapshot, CpWriter, CpWriterTarget, Emitter, EndCapPhase, Force,
-    Gate, Initializer, MAX_PARTICLES, Operator, ParticleDefaults, PreEmission, Renderer,
-    ScalarInput, Vec3,
+    Gate, Initializer, Operator, ParticleDefaults, PreEmission, Renderer, ScalarInput, Vec3,
 };
 use heatel::particle as source;
 
@@ -122,6 +121,7 @@ pub struct SystemDefinition {
     pub initializers: Vec<Stage<Initializer>>,
     pub operators: Vec<Stage<Update>>,
     pub forces: Vec<Stage<Force>>,
+    pub constraints: Vec<Stage<crate::geometry::Constraint>>,
     pub renderers: Vec<Stage<Renderer>>,
     pub snapshot: Option<(CpIndex, Arc<CpSnapshot>)>,
     pub status: Option<Box<source::StatusEffectInit>>,
@@ -309,9 +309,10 @@ impl<R: Resources> Compiler<'_, R> {
             let force = stages::force_of(class)?;
             Some((force.reads(), true, force))
         });
-        for constraint in &system.constraints {
-            record(&mut missing, &constraint.class);
-        }
+        let constraints = lower_list(&system.constraints, &mut missing, |class, _| {
+            let constraint = crate::geometry::Constraint::compile(class)?;
+            Some((constraint.reads(), false, constraint))
+        });
         let renderers = lower_list(
             &system.renderers,
             &mut self.coverage.renderer_gaps,
@@ -358,6 +359,7 @@ impl<R: Resources> Compiler<'_, R> {
             initializers,
             operators,
             forces,
+            constraints,
             renderers,
             status,
             snapshot,

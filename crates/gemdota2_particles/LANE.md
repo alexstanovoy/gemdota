@@ -20,3 +20,9 @@
 - Next are more stage semantics, GPU storage, complete-tree census and frame cost.
   No GPU evaluator, dispatcher integration or visual parity claim. Remove the local
   workspace table and point heatel at the shared dependency during integration.
+
+The census example accepts system stems for a diagnostic dump, or scans all hero roots
+without arguments. Distance/plane/path constraints, path maintenance, axis twist, signed
+angles and sprite-sheet lifetimes now use authored parameters. Two further install cases
+passed (`--test install -- duel_victory chronosphere`), including CP2.x with a Y-only
+negative control, 200 particles at 200 ms and 32 particles at 150 ms.

@@ -503,6 +503,7 @@ impl SystemInstance {
                     &mut particle_random(self.seed ^ 0x494e4954, id, stage.ordinal),
                     birth as f32,
                     offset as usize,
+                    self.seed,
                 );
                 self.counts.invocations += 1;
             }
@@ -620,6 +621,36 @@ impl SystemInstance {
                                 stage.ordinal,
                             );
                             self.counts.invocations += 1;
+                        }
+                    }
+                    if let Operator::BasicMovement { passes, .. } = operator.as_ref() {
+                        for _ in 0..*passes {
+                            let mut moved = false;
+                            for stage in &self.definition.constraints {
+                                if !stage.enabled(first, age, end.is_some()) {
+                                    continue;
+                                }
+                                if !stage.gate.is_fed(&self.points) {
+                                    self.counts.skipped += 1;
+                                    self.fed = false;
+                                    continue;
+                                }
+                                for index in 0..self.pool.len() {
+                                    if self.pool.dead[index] {
+                                        continue;
+                                    }
+                                    let mut particle = ParticleStep::new(&mut self.pool, index);
+                                    moved |= stage.function.solve(
+                                        &mut particle,
+                                        &context,
+                                        stage.ordinal,
+                                    );
+                                    self.counts.invocations += 1;
+                                }
+                            }
+                            if !moved {
+                                break;
+                            }
                         }
                     }
                 }

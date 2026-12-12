@@ -6,6 +6,7 @@ pub mod bridge;
 pub mod cp;
 pub mod emit;
 pub mod gate;
+pub mod geometry;
 mod math;
 pub mod ops;
 pub mod pool;

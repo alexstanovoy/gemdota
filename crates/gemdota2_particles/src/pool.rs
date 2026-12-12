@@ -121,7 +121,7 @@ columns!(
     id: ParticleId, pos: Vec3, prev_pos: Vec3, vel: Vec3, color_rgb: Vec3,
     alpha: f32, alpha2: f32, radius: f32, rotation: f32, rot_speed: f32, yaw: f32, pitch: f32,
     spec_exp: f32,
-    age: f32, lifetime: f32, sequence: u32, trail_length: f32, scratch: [f32; SCRATCH_FIELDS],
+    age: f32, lifetime: f32, sequence: u32, second_sequence:u32, trail_length: f32, scratch: [f32; SCRATCH_FIELDS],
     parent_index: Option<ParticleId>, snapshot_index: Option<usize>, normal: Vec3;
     missing_input: bool, dead: bool, fade:f32, step_time: f32, snapshot_cp: Option<CpIndex>, normal_offset: f32,
     bone_cp: Option<CpIndex>, bone_index: Option<u16>, bone_local_pos: Vec3, bone_local_normal: Vec3,

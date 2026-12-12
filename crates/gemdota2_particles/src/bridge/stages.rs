@@ -295,10 +295,10 @@ pub(super) fn pre_emission(input: &source::PreEmission, phase: EndCapPhase) -> O
         });
     }
     match input {
-        source::PreEmission::SetControlPointPositions(value)
-            if !value.set_once && !value.orient =>
-        {
+        source::PreEmission::SetControlPointPositions(value) => {
             Some(PreEmission::SetControlPointPositions {
+                once: value.set_once,
+                orient: value.orient.then(|| cp(value.head)),
                 relative_to: (!value.world).then(|| cp(value.head)),
                 positions: value
                     .points
@@ -460,6 +460,18 @@ pub(super) fn force_of(force: &source::Force) -> Option<Force> {
         source::Force::RandomForce { min, max } => Force::Random {
             min: Vec3::from_array(*min),
             max: Vec3::from_array(*max),
+        },
+        source::Force::TwistAroundAxis {
+            amount,
+            axis,
+            local,
+            control_point,
+            axis_control_point,
+        } => Force::Twist {
+            cp: cp(*control_point),
+            axis: (*axis).into(),
+            local: local.then(|| cp(*axis_control_point)),
+            amount: *amount,
         },
         source::Force::AttractToControlPoint {
             transform: frame,

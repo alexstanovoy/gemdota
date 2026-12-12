@@ -2,7 +2,7 @@ use heatel::{DirSource, Resource, Vpk, particle::System};
 use std::sync::OnceLock;
 
 pub struct Install {
-    source: DirSource,
+    pub source: DirSource,
     pub package: Vpk,
 }
 
@@ -20,7 +20,13 @@ pub fn install() -> &'static Install {
 impl Install {
     pub fn read(&self, name: &str) -> heatel::Result<System> {
         let bytes = self.package.read_file(&self.source, &format!("{name}_c"))?;
-        System::read(&Resource::parse(&bytes)?)
+        let mut system = System::read(&Resource::parse(&bytes)?)?;
+        if let Some(path) = &system.snapshot_file
+            && let Ok(bytes) = self.package.read_file(&self.source, &format!("{path}_c"))
+        {
+            system.snapshot = heatel::particle::Snapshot::read(&Resource::parse(&bytes)?).ok();
+        }
+        Ok(system)
     }
 
     pub fn hero(&self, name: &str) -> String {
@@ -40,6 +46,22 @@ use gemdota2_particles::bridge::{AssetId, AssetKind, Resources};
 impl Resources for Install {
     fn system(&self, path: &str) -> Result<System, String> {
         self.read(path).map_err(|error| error.to_string())
+    }
+
+    fn sequence_frames(&self, path: &str) -> Option<Vec<u32>> {
+        let bytes = self
+            .package
+            .read_file(&self.source, &format!("{path}_c"))
+            .ok()?;
+        let texture = heatel::Texture::parse(&bytes).ok()?;
+        Some(
+            texture
+                .sheet()?
+                .sequences
+                .iter()
+                .map(|s| s.frames.len() as u32)
+                .collect(),
+        )
     }
 
     fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {

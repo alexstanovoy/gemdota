@@ -1,31 +1,10 @@
 use super::stages::{cp, scalar, scalar_input, transform, vector, vector_input};
 use super::*;
 use crate::{
-    FadeDuration, Initializer, Operator, ParticleField, ScalarField, ScalarInput,
-    ScalarMapping, ScalarSource, ScratchField, SequenceOrder, SetMethod, TimeRange, VectorField,
+    FadeDuration, Initializer, Operator, ParticleField, ScalarField, ScalarInput, ScalarMapping,
+    ScalarSource, ScratchField, SequenceOrder, SetMethod, TimeRange, VectorField,
     VectorOscillation,
 };
-
-fn range(input: &source::FloatInput) -> Option<[f32; 2]> {
-    match input {
-        source::FloatInput::Literal(value) if value.is_finite() => Some([*value; 2]),
-        source::FloatInput::Random {
-            min,
-            max,
-            varying: false,
-            bias: None,
-            sign_flip,
-        } if min.is_finite() && max.is_finite() => {
-            let (lo, hi) = if min <= max {
-                (*min, *max)
-            } else {
-                (*max, *min)
-            };
-            (!sign_flip || min == &0.0).then_some(if *sign_flip { [-hi, hi] } else { [lo, hi] })
-        }
-        _ => None,
-    }
-}
 
 /// An angle authored in degrees, as the radians it is kept in: a literal or a draw from a range.
 fn angle_input(input: &source::FloatInput) -> Option<ScalarInput> {
@@ -64,37 +43,25 @@ pub(super) fn initializer(
         S::InitFloat {
             field,
             value,
-            set_method: source::SetMethod::Replace,
-            strength: source::FloatInput::Literal(1.0),
-        } if range(value)
-            .and_then(|bounds| initial_scalar(*field, bounds, status_effect_only))
-            .is_some() =>
-        {
-            initial_scalar(*field, range(value)?, status_effect_only)
+            set_method,
+            strength,
+        } => {
+            let angle = field.is_angle() && !(status_effect_only && *field == source::Field::ROLL);
+            Some(Initializer::Set {
+                field: ramp_field(*field, status_effect_only)?,
+                method: set_method_of(*set_method),
+                input: if angle {
+                    angle_input(value)?
+                } else {
+                    scalar_input(value)?
+                },
+                share: scalar(strength)?,
+            })
         }
-        // An orientation the model renderer turns by, authored in degrees and kept in radians.
-        S::InitFloat {
-            field: field @ (source::Field::YAW | source::Field::PITCH),
-            value,
-            set_method,
-            strength,
-        } => Some(Initializer::Set {
-            field: scalar_field(*field)?,
-            method: set_method_of(*set_method),
-            input: angle_input(value)?,
-            share: scalar(strength)?,
-        }),
-        S::InitFloat {
-            field,
-            value,
-            set_method,
-            strength,
-        } => Some(Initializer::Set {
-            field: set_field(*field, status_effect_only)?,
-            method: set_method_of(*set_method),
-            input: scalar_input(value)?,
-            share: scalar(strength)?,
-        }),
+        S::RandomYawFlip { percent } => Some(Initializer::YawFlip(*percent)),
+        S::RandomSecondSequence { min, max } if *min >= 0 && min <= max => {
+            Some(Initializer::SecondSequence([*min as u32, *max as u32]))
+        }
         S::DistanceToCp(distance)
             if distance.bias.is_finite()
                 && distance
@@ -236,9 +203,9 @@ pub(super) fn initializer(
             set_method,
         } if bias.is_finite() && output.iter().all(|value| value.is_finite()) => {
             Some(Initializer::ParticleNumberToScalar {
-                field: set_field(*field, status_effect_only)?,
+                field: ramp_field(*field, status_effect_only)?,
                 input: *input,
-                output: *output,
+                output: output.map(|v| angle_rate(*field, v, status_effect_only)),
                 active_range: *active_range,
                 invert: *invert,
                 wrap: *wrap,
@@ -246,25 +213,47 @@ pub(super) fn initializer(
                 method: set_method_of(*set_method),
             })
         }
-        S::CreationNoise(value) if value.output_min.is_finite() && value.output_max.is_finite() => {
-            let lo = value.output_min.min(value.output_max);
-            let hi = value.output_min.max(value.output_max);
-            initial_scalar(value.field, [lo, hi], status_effect_only)
-        }
+        S::CreationNoise(n) if n.world_time_scale == 0. => Some(Initializer::Noise {
+            field: ramp_field(n.field, status_effect_only)?,
+            output: [n.output_min, n.output_max]
+                .map(|v| angle_rate(n.field, v, status_effect_only)),
+            noise: crate::NoiseDomain {
+                offset: n.offset,
+                scale: n.scale,
+                position_scale: n.scale_location,
+                position_offset: n.offset_location.into(),
+            },
+            absolute: n.absolute,
+            invert: n.absolute_inverted,
+        }),
         S::InitialVelocityNoise {
             min,
             max,
+            scale,
+            scale_location,
+            offset,
+            offset_location,
+            absolute,
+            absolute_inverted,
             transform: frame,
-            ..
+            ignore_dt: false,
         } => {
             let local_to = match frame {
                 source::Transform::Identity => None,
                 _ => Some(transform(*frame)?),
             };
-            Some(Initializer::InitialVelocity {
+            Some(Initializer::VelocityNoise {
                 min: vector(min)?,
                 max: vector(max)?,
                 local_to,
+                noise: crate::NoiseDomain {
+                    offset: scalar(offset)?,
+                    scale: scalar(scale)?,
+                    position_scale: scalar(scale_location)?,
+                    position_offset: vector(offset_location)?,
+                },
+                absolute: *absolute,
+                invert: *absolute_inverted,
             })
         }
         S::SkinnedSnapshot {
@@ -425,47 +414,16 @@ pub(super) fn initializer(
             }
             _ => None,
         },
-        S::CreateSequentialPath(value) if !value.pairs => {
-            let count = scalar(&value.count)?
-                .round()
-                .clamp(1.0, MAX_PARTICLES as f32) as u32;
-            let max_distance = scalar(&value.max_distance)?.max(0.0);
+        S::CreateSequentialPath(value) if !value.pairs && !value.save_offset => {
             Some(Initializer::CreateSequentialPath {
-                start: cp(value.path.start),
-                end: cp(value.path.end),
-                start_offset: Vec3::from_array(value.path.start_offset),
-                end_offset: Vec3::from_array(value.path.end_offset),
-                count,
-                max_distance,
+                path: (&value.path).into(),
+                count: scalar_input(&value.count)?,
+                max_distance: scalar_input(&value.max_distance)?,
                 looped: value.looped,
             })
         }
         _ => None,
     }
-}
-
-fn initial_scalar(
-    field: source::Field,
-    mut value: [f32; 2],
-    status_effect_only: bool,
-) -> Option<Initializer> {
-    if field.is_angle() && !(status_effect_only && field == source::Field::ROLL) {
-        value = value.map(f32::to_radians);
-    }
-    Some(match field {
-        source::Field::LIFE_DURATION => Initializer::RandomLifeTime(value),
-        source::Field::RADIUS => Initializer::RandomRadius(value),
-        source::Field::ALPHA => Initializer::RandomAlpha(value),
-        source::Field::ROLL => Initializer::RandomRotation {
-            angle: value,
-            speed: [0.0; 2],
-        },
-        source::Field::ROLL_SPEED => Initializer::RandomRotation {
-            angle: [0.0; 2],
-            speed: value,
-        },
-        _ => return None,
-    })
 }
 
 fn epitrochoid(value: &source::Epitrochoid) -> Option<Initializer> {
@@ -598,7 +556,11 @@ fn fade_time_unmodified(modifiers: &source::FadeTimeModifiers) -> bool {
 pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
     use source::Operator as S;
     Some(match input {
-        S::BasicMovement { gravity, drag, .. } => {
+        S::BasicMovement {
+            gravity,
+            drag,
+            max_constraint_passes,
+        } => {
             let drag = scalar(drag)?;
             if !(0.0..=1.0).contains(&drag) {
                 return None;
@@ -606,6 +568,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             Operator::BasicMovement {
                 gravity: vector(gravity)?,
                 drag,
+                passes: *max_constraint_passes,
             }
         }
         S::AlphaDecay { min_alpha } => Operator::AlphaDecay {
@@ -870,7 +833,7 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             value: Vec3::from_array(*output),
             time: *lerp_time,
         },
-        _ => return operator_motion(input),
+        _ => return operator_motion(input, status_effect_only),
     })
 }
 
@@ -935,7 +898,7 @@ fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
     })
 }
 
-fn operator_motion(input: &source::Operator) -> Option<Operator> {
+fn operator_motion(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
     use source::Operator as S;
     Some(match input {
         S::SpinUpdate => Operator::SpinUpdate,
@@ -993,6 +956,14 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
             rate: (*rate_degrees as f32).to_radians(),
         },
         S::Decay { .. } => Operator::Decay,
+        S::MaintainSequentialPath(p) if p.tolerance == 0. => Operator::MaintainPath {
+            path: (&p.path).into(),
+            count: scalar_input(&p.count)?,
+            max_distance: scalar_input(&p.max_distance)?,
+            cohesion: scalar_input(&p.cohesion)?,
+            looped: p.looped,
+            live_count: p.use_particle_count,
+        },
         S::MovementMaintainOffset {
             offset,
             control_point,
@@ -1013,13 +984,57 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
         }
         S::Orient2dRelToCp {
             control_point,
-            field: source::Field::ROLL,
+            field,
             offset_degrees,
             spin_strength,
-        } => Operator::Orient2dRelToCp {
-            cp: cp(*control_point),
+        } if field.is_angle() => Operator::Orient2dRelToCp {
+            field: scalar_field(*field)?,
+            cp: Some(cp(*control_point)),
             offset: offset_degrees.to_radians(),
             strength: *spin_strength,
+        },
+        S::OrientTo2dDirection {
+            offset_degrees,
+            strength,
+            field,
+        } if field.is_angle() => Operator::Orient2dRelToCp {
+            cp: None,
+            field: scalar_field(*field)?,
+            offset: offset_degrees.to_radians(),
+            strength: *strength,
+        },
+        S::SetToControlPoint {
+            control_point,
+            offset,
+            local,
+        } => Operator::SetToControlPoint {
+            cp: cp(*control_point),
+            offset: (*offset).into(),
+            local: *local,
+        },
+        S::RemapDirectionToTransformToVector {
+            transform: frame,
+            field,
+            scale,
+            offset_rotation_degrees,
+            offset_axis,
+            normalize,
+        } => Operator::Direction {
+            cp: transform(*frame)?,
+            field: vector_field(*field)?,
+            scale: *scale,
+            angle: offset_rotation_degrees.to_radians(),
+            axis: (*offset_axis).into(),
+            normalize: *normalize,
+        },
+        S::RemapSpeed {
+            field,
+            input,
+            output,
+        } => Operator::RemapSpeed {
+            field: ramp_field(*field, status_effect_only)?,
+            input: *input,
+            output: output.map(|v| angle_rate(*field, v, status_effect_only)),
         },
         S::MaxVelocity { max, min } => Operator::MaxVelocity {
             min: scalar_input(min)?,
@@ -1179,8 +1194,8 @@ fn ramp_field(field: source::Field, status_effect_only: bool) -> Option<ScalarFi
     scalar_field(field)
 }
 
-fn angle_rate(field: source::Field, rate: f32, _status_effect_only: bool) -> f32 {
-    if field.is_angle() {
+fn angle_rate(field: source::Field, rate: f32, status_effect_only: bool) -> f32 {
+    if field.is_angle() && !(status_effect_only && field == source::Field::ROLL) {
         rate.to_radians()
     } else {
         rate
