@@ -23,3 +23,24 @@ fn ratchet_rejects_swapped_failures_shrunken_sets_and_lower_counts() {
         assert!(Coverage::check(&before, &later).is_err());
     }
 }
+
+#[test]
+fn newly_discovered_dependencies_must_be_explicit_and_leave_the_old_set_intact() {
+    let before = coverage(&[("x", None), ("y", Some("absent"))]);
+    let rows = || {
+        let mut data = Coverage::default();
+        for name in ["x", "y", "new"] {
+            data.observe("items", name, None).unwrap();
+        }
+        data
+    };
+    assert!(rows().check_growth(&before, &[("items", "new")]).is_ok());
+    assert!(rows().check_growth(&before, &[("items", "x")]).is_err());
+    let mut bad = rows();
+    bad.observe("items", "new", Some("unresolved".into()))
+        .unwrap();
+    assert!(bad.check_growth(&before, &[("items", "new")]).is_err());
+    let mut lost = rows();
+    lost.observe("items", "x", Some("lost".into())).unwrap();
+    assert!(lost.check_growth(&before, &[("items", "new")]).is_err());
+}
