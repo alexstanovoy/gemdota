@@ -169,7 +169,7 @@ impl Material {
             floors: [metal, glow, specular, exponent],
             factors: [warp, self.ambient_scale, 0., 0.],
             uv_main: pair(0), uv_masks: pair(2), uv_warps: pair(4),
-            lookups: [self.fresnel.map_or(u32::MAX, |i| i.layer), self.diffuse_warp.map_or(u32::MAX, |i| i.layer),u32::from(self.ycocg),0],
+            lookups: [self.fresnel.map_or(u32::MAX, |i| i.layer), self.diffuse_warp.map_or(u32::MAX, |i| i.layer),u32::from(self.ycocg),u32::from(self.blend == Blend::Opaque)],
             layers: std::array::from_fn(|k| images[k].map_or(0, |i| i.layer)),
             flags: [self.surface as u32, self.normal.map_or(0, |(_, p)| p as u32),
                 u32::from(self.masks[0].is_some()), u32::from(self.masks[1].is_some())],

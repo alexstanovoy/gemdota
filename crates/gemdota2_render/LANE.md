@@ -136,3 +136,9 @@ These measurements cannot establish end-to-end cadence on any target.
 Reproduce from this directory with DOTA_DIR set and the host build wrapper.
 Run `cargo run --release --example frame_time --features deterministic-render`
 and `cargo run --release --example frame_time`. See the example for exact inputs.
+
+New probes pass the signed Q16.16 map extremes, inclusive endpoint and exact
+LOD boundary with an off-camera caster. A decoded BC1 endpoint from the
+installed Faceless Void material matched the sampled sRGB pixel. At its VMAT
+cutoff an opaque fragment had retained partial coverage. Opaque fragments
+now write full alpha after passing cutout.

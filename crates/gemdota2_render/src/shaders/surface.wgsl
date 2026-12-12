@@ -191,5 +191,7 @@ fn shadow_visibility(world: vec3f) -> f32 {
               + s.rim + s.emission;
     }
     if base.a < m.secondary_cutoff.w { discard; }
-    return vec4f(color * mix(frame.ambient_fog.w, 1.0, visibility), base.a);
+    // Cutout rejects a sample. Every surviving opaque sample fully covers it.
+    let alpha = select(base.a, 1.0, m.lookups.w != 0u);
+    return vec4f(color * mix(frame.ambient_fog.w, 1.0, visibility), alpha);
 }

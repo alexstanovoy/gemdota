@@ -140,3 +140,94 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     apply(&mut renderer,2,&[Delta::TruncateQuads(0)]).unwrap();
     assert_eq!(capture(&mut renderer).1,vec![0;128]);
 }
+
+#[path = "support/install.rs"]
+pub mod install;
+
+#[test]
+fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it() {
+    let install = install::Install::open();
+    let model = install.model("faceless_void");
+    let vmat = install.material(&model.meshes[0].primitives[0].material);
+    let cutoff = vmat.float("g_flAlphaTestReference").unwrap();
+    assert_eq!(cutoff,0.5);
+    let color = vmat.textures.iter().find(|(name,_)|name=="g_tColor").unwrap();
+    let image = install.texture(&color.1);
+    assert_eq!(image.pixel_format(),heatel::texture::PixelFormat::Bc1);
+    let level = image.mip(0).unwrap();
+    let [width,height,_] = level.dimensions();
+    let pixels = level.decode_rgba8(0,0,Default::default()).unwrap();
+    // Select a stored endpoint. An interpolated BC palette entry has a
+    // decoder-dependent rounding rule on different graphics hardware.
+    let (at,expected) = pixels.chunks_exact(4).enumerate().find(|(i,rgba)| {
+        let x = *i as u32 % width;
+        let y = *i as u32 / width;
+        let block = ((y/4) * (width/4) + x/4) as usize * 8;
+        let selector = level.data()[block+4+(y%4) as usize] >> (2*(x%4)) & 3;
+        selector < 2 && rgba[3] == 255 && rgba[0] != rgba[1] && rgba[2] > 0
+    }).unwrap();
+    let uv = [((at as u32%width) as f32+0.5)/width as f32,((at as u32/width) as f32+0.5)/height as f32];
+    let page = Page {size:[width,height],display:[width,height],layers:1,mips:1,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:level.data()};
+    let texture = Image {page: PageId(0), layer:0};
+    let materials = [Material::unlit(texture),Material { cutoff, ..Material::unlit(texture) }];
+    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(|p|Vertex {uv,..vertex(p)});
+    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None};
+    let back = [part];
+    let front = [Part {material:MaterialId(1),..part}];
+    let models = [Model { capacity:1,bones:1,parts:&back },Model {capacity:1,bones:1,parts:&front}];
+    let scene = Scene { epoch:Epoch(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None };
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([3,3],Batching::Indirect);
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let output = gpu::output(&device,config);
+    let target = output.create_view(&Default::default());
+    let front_id = InstanceId {model:ModelId(1),..id(0,1)};
+    let pose = |alpha| Instance { tint:[0.,0.,0.,alpha],..instance(0) };
+    let mut bone = Bone::IDENTITY;
+    bone.0[2][3] = -UNIT/4;
+    apply(&mut renderer,0,&[fog(&[255]),Delta::Spawn(id(0,1),instance(0),&[Bone::IDENTITY]),
+        Delta::Spawn(front_id,pose(0.25),&[bone])]).unwrap();
+    renderer.draw(camera(),&target).unwrap();
+    let cut = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(cut.color,expected.repeat(9));
+    assert_eq!(cut.depth,[0.5f32.to_bits();9]);
+    apply(&mut renderer,1,&[Delta::Keyframe(front_id,pose(cutoff))]).unwrap();
+    renderer.draw(camera(),&target).unwrap();
+    let opaque = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(opaque.depth,[0.25f32.to_bits();9]);
+    assert_eq!(opaque.color,[0,0,0,255].repeat(9));
+}
+
+#[test]
+fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([3,3],Batching::Indirect);
+    let output = gpu::output(&device,config);
+    let target = output.create_view(&Default::default());
+    let page = Page { size:[1,1],display:[1,1],layers:1,mips:1,format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255;4] };
+    let mat = Material { casts_shadow:true,..Material::unlit(Image {page:PageId(0),layer:0}) };
+    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
+    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:Some(2)};
+    let parts = [part,Part {near:2,far:None,..part}];
+    let models = [Model {capacity:3,bones:1,parts:&parts}];
+    let scene = Scene {epoch:Epoch(10),pages:&[page],materials:&[mat],models:&models,fog_size:[1,1],overlay:None};
+    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let edge = |x|Transform {origin:[x,0,0],..Transform::IDENTITY};
+    let moving = Instance { from:edge(i32::MIN), to:edge(i32::MAX), ..instance(0) };
+    apply(&mut renderer,0,&[Delta::Spawn(id(0,1),moving,&[Bone::IDENTITY]),
+        Delta::Spawn(id(1,1),instance(8),&[Bone::IDENTITY]),Delta::Spawn(id(2,1),instance(0),&[Bone::IDENTITY])]).unwrap();
+    let mut view = camera();
+    view.sample = Sample::at(GameMicros(0),GameMicros(-1),GameMicros(1)).unwrap();
+    view.light_projection[3][0] = -8.;
+    renderer.draw(view,&target).unwrap();
+    let data = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert!(data.draws[0].visible.is_empty());
+    assert_eq!(data.draws[1].visible,[[1,0]]);
+    assert!(data.draws[2].visible.is_empty());
+    assert_eq!(data.draws[3].visible,[[0,0],[2,0]]);
+    assert_eq!(pollster::block_on(renderer.samples(id(0,1))).unwrap().origin,[-1,0,0]);
+    view.sample = Sample::END;
+    renderer.draw(view,&target).unwrap();
+    assert_eq!(pollster::block_on(renderer.samples(id(0,1))).unwrap().origin,[i32::MAX,0,0]);
+    assert_eq!(pollster::block_on(renderer.snapshot(&output)).unwrap().draws[3].visible,[[2,0]]);
+}
