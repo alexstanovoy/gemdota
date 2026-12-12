@@ -46,11 +46,11 @@ Limits per actor are 256 bones, 128 clocks, 2,048 instructions and 12 pose regis
 
 ## Verification on build 6997
 
-Initial acceptance passed 50 release tests, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
+Final acceptance passed 61 release tests, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
 
 - `cargo test --release --all-features -- --include-ignored --test-threads=2`
 - `cargo run --release --example teamfight --features deterministic-render` and the same command without the feature for default
-- `cargo run --release --example measure` for the separate native CPU workload
+- `cargo run --release --features deterministic-render --example measure` for the separate native CPU workload
 
 Sampled 13,471 sequences across all 127 enabled bodies. Verified 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments, 121 embedded facial programs and 9,362 PHYS nodes on 99 bodies. Of 1,310 merged ability rows, 1,170 omit the slot, 134 use DEFAULT, five ABSOLUTE and one ATTACK.
 
@@ -60,7 +60,7 @@ Every hero-body attachment has a single resolved bone. One ignores rotation. All
 
 Restored solver checkpoints reproduce every palette row across four movement anchors on all 99 PHYS rigs. The import checks cover 126 triangles, 120 quads, 44 twist links, 440 Kelager bends, 389 axial edges, 147 named effects and 951 cloth markers. The measured separation between interpolated opposing edge midpoints and the shared edge matched the 389 rest distances within 0.000016 inches. All 197 vortex layers and their choppiness, speed and cell limits are retained. The asset alone does not establish the field's phases or transport.
 
-`step_animated` excludes complete unit suspension intervals even if no frames were sampled during a hold. Pass the same timestamp as the animation sample. Follow-up checks through `eb3f9f7` passed. The latest suspension scenario and refreshed acceptance are queued.
+`step_animated` excludes complete unit suspension intervals even if no frames were sampled during a hold. Pass the same timestamp as the animation sample. The exact resume test passes with and without intermediate frames.
 
 The Vulkan tests compare every output joint across long seeks, masks, interruption, suspension, model-space blends and nested directional grids. The face test compares 3,067 vertices (597 moved under the jaw control) and a silent second actor.
 
@@ -73,7 +73,14 @@ RTX 5090, 240 independently submitted frames after 24 warmups. Scripted 5v5 acti
 | Default with corrected estimates | 67.648 | 82.432 | 928.416 |
 | deterministic-render | 88.480 | 108.768 | 1,052.576 |
 
-Earlier CPU probe at `ceb2d67` on one Ryzen 9 9950X3D thread under shared load. Ten walking heroes, 202 idle creeps, 8,850 bones and 826 cloth nodes. 1,024 frames after 64 warmups. Pose, skin and cloth measured 650.95 µs median and 903.60 µs p99. Process RSS increased 180.3 MiB over VPK open with all clips for 11 graphs. This preceded the additional PHYS constraints.
+CPU probe at `659d4fa` on one Ryzen 9 9950X3D thread under shared load. Ten walking heroes, 202 idle creeps, 8,850 bones and 826 cloth nodes. 1,024 frames after 64 warmups. Process RSS increased 180.5 MiB over VPK open with all clips for 11 graphs (44,168 to 229,008 KiB).
+
+| CPU work | Median µs | p99 µs |
+|---|---:|---:|
+| 212 activity selections separately | 9.88 | 13.38 |
+| Pose, markers and skin | 625.55 | 851.91 |
+| Animated cloth | 64.55 | 84.09 |
+| Combined frame | 690.38 | 932.20 |
 
 ## Next evidence
 
