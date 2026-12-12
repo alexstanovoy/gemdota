@@ -280,6 +280,37 @@ impl Pack {
         Some(self.request_at(location.shard as usize, epoch))
     }
 
+    /// Distinct shard requests for the transitive closure, in dependency order.
+    /// Run on the loader when scheduling work, never per frame.
+    pub fn closure<T: Asset>(&self, key: AssetKey<T>, epoch: Epoch) -> Result<Vec<Request>> {
+        if key.graph != self.graph {
+            return Err(Error::Stale);
+        }
+        let mut pending = std::collections::BTreeSet::from([key.slot]);
+        let mut shards = std::collections::BTreeSet::new();
+        while let Some(slot) = pending.pop_last() {
+            let entry = &self.entries[slot];
+            if let Some(location) = &entry.location {
+                shards.insert(location.shard as usize);
+            }
+            // A child's slot is always smaller. Popping the greatest slot visits it once.
+            for id in &entry.refs {
+                pending.insert(self.lookup(*id).ok_or(Error::Dependency)?);
+            }
+        }
+        Ok(shards
+            .into_iter()
+            .map(|i| self.request_at(i, epoch))
+            .collect())
+    }
+
+    pub(crate) fn texture_count(&self, range: Range<usize>) -> usize {
+        self.entries[range]
+            .iter()
+            .filter(|e| e.id.kind == crate::Kind::Texture)
+            .count()
+    }
+
     pub fn requests(&self, epoch: Epoch) -> impl ExactSizeIterator<Item = Request> + '_ {
         (0..self.shards.len()).map(move |slot| self.request_at(slot, epoch))
     }

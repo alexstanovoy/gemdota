@@ -2,9 +2,11 @@
 //! Only the native `cook` feature reads the player's mounted installation.
 #![forbid(unsafe_code)]
 mod assets;
+pub mod material;
 mod pack;
 mod schema;
 pub mod texture;
+pub use material::Material;
 mod wire;
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 pub use pack::{Encoded, Identity, Pack, Request, Writer};
@@ -40,6 +42,8 @@ pub enum Error {
     #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
     #[error("installed resource: {0}")]
     Source(#[from] heatel::Error),
+    #[error("import of {path} failed: {source}")]
+    Import { path: String, source: Box<Error> },
     #[error("invalid {0}")]
     Invalid(&'static str),
     #[error("exceeded {0} limit")]

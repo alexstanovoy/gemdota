@@ -71,6 +71,7 @@ pub struct Census {
     pub ready: usize,
     pub pending: usize,
     pub missing: usize,
+    pub missing_textures: usize,
 }
 
 enum Slot {
@@ -92,12 +93,13 @@ impl Assets {
         let mut census = Census::default();
         let slots = pack
             .slots()
-            .map(|(_, present)| {
+            .map(|(kind, present)| {
                 if present {
                     census.pending += 1;
                     Slot::Pending
                 } else {
                     census.missing += 1;
+                    census.missing_textures += usize::from(kind == crate::Kind::Texture);
                     Slot::Missing(MissingReason::Absent)
                 }
             })
@@ -142,6 +144,7 @@ impl Assets {
         }
         self.census.pending -= range.len();
         self.census.missing += range.len();
+        self.census.missing_textures += pack.texture_count(range);
         Ok(())
     }
 

@@ -1,4 +1,4 @@
-use crate::Texture;
+use crate::{Material, Texture};
 use std::marker::PhantomData;
 
 use crate::{
@@ -148,4 +148,5 @@ assets! {
     SourceSound = 3,
     SourcePanorama = 4,
     Texture = 5,
+    Material = 6,
 }

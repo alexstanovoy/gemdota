@@ -1,0 +1,51 @@
+use heatel::{
+    Budget, Resource,
+    material::{MaterialParameter as Input, Source2Material},
+};
+
+use super::Plan;
+use crate::{
+    Error, Material, Result,
+    material::{Parameter, Value},
+    texture::{Class, Role},
+};
+
+pub(super) fn read(resource: &Resource<'_>, plan: &mut Plan, class: Class) -> Result<Material> {
+    let data = Source2Material::read(resource, &mut Budget::new(16 << 20))?;
+    let mut convert = |(name, input): (&str, Input<'_>)| {
+        let value = match input {
+            Input::Int(i) => Value::Int(i),
+            Input::Float(f) => Value::Float(f),
+            Input::Vector(v) => Value::Vector(v),
+            Input::Texture(path) => Value::Texture(plan.texture(path, class, role(name))?),
+            Input::String(text) => Value::Text(text.to_owned()),
+            Input::Dynamic(bytes) => Value::Dynamic(bytes.to_vec()),
+            Input::DynamicTexture(bytes) => Value::DynamicTexture(bytes.to_vec()),
+            _ => return Err(Error::Invalid("material parameter type")),
+        };
+        Ok(Parameter {
+            name: name.to_owned(),
+            value,
+        })
+    };
+    Ok(Material {
+        shader: data.shader_name().to_owned(),
+        parameters: data.parameters().map(&mut convert).collect::<Result<_>>()?,
+        attributes: data.attributes().map(convert).collect::<Result<_>>()?,
+        render_attributes: data.render_attributes_used().map(str::to_owned).collect(),
+    })
+}
+
+// Source 2 shader semantics, including indexed terrain inputs. Non-colour
+// parameters are numeric data and must not receive an sRGB transfer.
+fn role(slot: &str) -> Role {
+    match slot.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_') {
+        "g_tColor" | "g_tDetail" | "g_tDiffuseWarp" | "g_tCubeMap" | "g_tAlbedo"
+        | "g_tSelfIllum" => Role::Colour,
+        "g_tNormal" | "g_tDetailNormal" => Role::Normal,
+        "g_tFresnelWarp" | "g_tFresnelWarpColor" | "g_tFresnelWarpRim" | "g_tSpecularWarp" => {
+            Role::Lookup
+        }
+        _ => Role::Data,
+    }
+}

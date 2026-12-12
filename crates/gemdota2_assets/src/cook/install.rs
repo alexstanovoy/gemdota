@@ -29,6 +29,10 @@ impl Install {
         Ok(Self { source, index })
     }
 
+    pub fn archive(&self) -> &str {
+        self.index.dir_path()
+    }
+
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.index.entries()
     }
@@ -61,7 +65,7 @@ pub(super) fn compiled(path: &str) -> String {
     path
 }
 
-fn validate_path(path: &str) -> Result<()> {
+pub(super) fn validate_path(path: &str) -> Result<()> {
     if path.len() > 512
         || path
             .chars()

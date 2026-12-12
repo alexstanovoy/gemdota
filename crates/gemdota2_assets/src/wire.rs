@@ -74,7 +74,7 @@ macro_rules! numbers {
         })+
     };
 }
-numbers!(u16, i16, u32, i32, u64, f32);
+numbers!(u16, i16, u32, i32, u64, i64, f32);
 
 impl Wire for u8 {
     fn write(&self, out: &mut Vec<u8>) {
