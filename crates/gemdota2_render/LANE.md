@@ -84,3 +84,24 @@ in 1/64 physical pixels from the same UI sample as hit testing. The final pass
 blends the UI after world exposure. The retained overlay Vulkan probe passes
 full-image order and clipping, rollback, 96 bytes for one changed quad, zero
 idle bytes and empty paint. One atlas array and rectangular clips so far.
+
+## Browser probe
+
+Build the shipped float path with test-only readback. Use a matching
+`wasm-bindgen` CLI and serve the output on loopback or trusted HTTPS.
+
+```sh
+cargo build --release --target wasm32-unknown-unknown --example web_probe --features snapshot
+wasm-bindgen --target web --out-dir target/web target/wasm32-unknown-unknown/release/examples/web_probe.wasm
+cp examples/web_probe.html target/web/index.html
+```
+
+Open the page for direct instancing, then `?mode=indirect`. Both passed
+512×256 WebGPU readback on Chromium 156.0.8078.129. The probe checks a
+two-workgroup-width slot pool, a hidden slot, midpoint, skin, depth and fog
+edges on the canvas. A cold first adapter enumeration returned null under
+headless Chrome. The actual device request after enumeration succeeded.
+On the private headless Weston display, ANGLE reported NVIDIA RTX 5090
+and the presented black-to-red ramp passed both endpoint probes. Headless
+Chrome without a compositor gave an invalid screenshot despite good readback.
+Pixel 10, mobile packs and on-device cadence are unverified.

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WebGPU render probe</title>
+<link rel="icon" href="data:,">
+<canvas width="512" height="256" style="max-width:100%"></canvas>
+<pre style="white-space:pre-wrap"></pre>
+<script type="module">
+import init,{probe} from './web_probe.js'
+const output=document.querySelector('pre')
+window.result=(async()=>{
+    if(!isSecureContext || !navigator.gpu) throw Error('WebGPU needs a secure context and an adapter')
+    await init()
+    const first=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+    const mode=new URL(location.href).searchParams.get('mode')
+    const result=await probe(document.querySelector('canvas'),mode==='indirect')
+    output.textContent=`PASS ${result} isolated=${crossOriginIsolated} firstAdapter=${!!first}`
+    return output.textContent
+})().catch(e=>{output.textContent='FAIL '+e; throw e})
+</script>
