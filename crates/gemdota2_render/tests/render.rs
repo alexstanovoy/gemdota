@@ -848,3 +848,52 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
         .collect();
     assert_eq!(mask.color, expected);
 }
+
+#[test]
+fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
+    use gemdota2_render::particles::{Particle,SpriteDraw};
+    use bytemuck::Zeroable;
+    let (device,queue)=device_and_queue();
+    let config=gpu::config([16,16],Batching::Indirect);
+    let output=gpu::output(&device,config);
+    let target=output.create_view(&Default::default());
+    let vertices=[[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
+    let parts=[Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None}];
+    let models=[Model {capacity:1,bones:1,parts:&parts}];
+    let epoch=Epoch::new(10);
+    let scene=Scene{epoch,first_sequence:0,pages:&[white()],materials:&[unlit(0)],models:&models,fog_size:[1,1],overlay:None};
+    let mut renderer=Renderer::new(&device,&queue,config,&scene).unwrap();
+    let mut body=instance(0);
+    body.from.scale=0.5;
+    body.to=body.from;
+    let style=Style{finish:Finish::Stone,tint:[0.,1.,0.,1.],outline:[1.,0.,0.,1.],..Style::default()};
+    apply(&mut renderer,0,&[Delta::Spawn(id(0,1),body,&[Bone::IDENTITY]),Delta::Style(id(0,1),style),fog(&[255])]).unwrap();
+    let mut view=camera();
+    view.sample=Sample::from_q16(23456);
+    renderer.draw(view,&target).unwrap();
+    let snap=pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(&snap.color[4*(8*16+3)..][..4],&[255,0,0,255]);
+    assert_eq!(&snap.color[4*(8*16+4)..][..4],&[0,255,0,255]);
+    let mut rows=[Particle::zeroed();65];
+    for (i,row) in rows.iter_mut().enumerate(){
+        row.id=[i as u32,7]; row.parent=[123,456];
+        row.position=[i as f32*0.125,0.,0.125];
+        row.previous=[-(i as f32)*0.25,0.,0.125];
+        row.alpha=1.; row.alpha2=1.;row.color=[0.,0.,1.];
+    }
+    rows[0].radius=0.25;
+    renderer.set_particles(epoch,&rows,&[SpriteDraw{page:PageId::new(0),count:65,blend:Blend::Alpha,uv:[0.,0.,1.,1.]}]).unwrap();
+    renderer.draw(view,&target).unwrap();
+    let image=pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(image.particles.len(),65);
+    for (i,(key,center)) in image.particles.iter().enumerate(){
+        assert_eq!(*key,[i as u32,7,123,456]);
+        let x=-16384*i as i64+((24576*i as i64*23456)>>16);
+        assert_eq!(*center,[x as i32,0,8192,if i==0 {16384}else{0}]);
+    }
+    assert_eq!(&image.color[4*(8*16+8)..][..4],&[0,0,255,255]);
+    renderer.set_particles(epoch,&[],&[]).unwrap();
+    apply(&mut renderer,1,&[Delta::Style(id(0,1),Style{finish:Finish::Invisible,opacity:0.,..style})]).unwrap();
+    renderer.draw(view,&target).unwrap();
+    assert_eq!(pollster::block_on(renderer.snapshot(&output)).unwrap().color,[0;1024]);
+}

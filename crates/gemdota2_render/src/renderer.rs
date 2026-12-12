@@ -21,6 +21,8 @@ pub struct Renderer {
     pub(crate) state: State,
     pub(crate) buffers: Buffers,
     pub(crate) targets: Targets,
+    pub(crate) particles:Option<crate::particles::Particles>,
+    pub(crate) pages:Vec<TextureView>,
     surface: SurfacePass,
     composite: Composite,
     visibility: Visibility,
@@ -66,7 +68,7 @@ fn upload<T: bytemuck::Pod + Default>(device: &Device, name: &str, data: &[T], u
     })
 }
 
-fn readback() -> U {
+pub(crate) fn readback() -> U {
     if cfg!(feature = "snapshot") {
         U::COPY_SRC
     } else {
@@ -288,6 +290,7 @@ impl Renderer {
             state,
             buffers,
             targets,
+            particles:None, pages,
             surface,
             composite,
             visibility,
@@ -394,6 +397,7 @@ impl Renderer {
                 }
             }
         }
+        let motion=self.particles.as_mut().is_some_and(|p|p.dispatch(&mut encoder,changed));
         let shadows = self.geometry(&mut encoder, true);
         let main = self.geometry(&mut encoder, false);
         let final_draws = self.composite(&mut encoder, output);
@@ -409,12 +413,12 @@ impl Renderer {
             frame: self.frame,
             uploaded_bytes,
             draws: shadows + main + final_draws,
-            compute_dispatches: u32::from(compute)+u32::from(animated),
+            compute_dispatches: u32::from(compute)+u32::from(animated)+u32::from(motion),
         })
     }
 
     fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool) -> u32 {
-        let targets = [Some(color_attachment(&self.targets.hdr))];
+        let targets = [Some(color_attachment(&self.targets.hdr)),Some(color_attachment(&self.targets.selection))];
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if shadow { "shadow" } else { "world" }),
             color_attachments: if shadow { &[] } else { &targets },
@@ -486,6 +490,9 @@ impl Renderer {
             }
             calls += 1;
         }
+        if !shadow && let Some(particles)=&self.particles {
+            calls+=particles.draw(&mut pass);
+        }
         calls
     }
 
@@ -524,7 +531,7 @@ fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
 fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
-    let fixed = area(config.size) * 12
+    let fixed = area(config.size) * 16
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64

@@ -27,6 +27,7 @@ pub(crate) struct Targets {
     pub depth: TextureView,
     pub hdr: TextureView,
     pub shadow: TextureView,
+    pub selection: TextureView,
 }
 
 impl Targets {
@@ -44,6 +45,7 @@ impl Targets {
         Self {
             depth: view("depth", config.size, DEPTH, depth_usage),
             hdr: view("scene color", config.size, HDR, sampled),
+            selection:view("selected silhouette",config.size,wgpu::TextureFormat::Rgba8Unorm,sampled),
             shadow: view("shadow", [config.shadow_size; 2], DEPTH, sampled),
         }
     }
@@ -166,7 +168,12 @@ pub(crate) fn sampler(device: &Device, repeat: bool, shadow: bool) -> wgpu::Samp
     })
 }
 
-fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTargetState {
+pub(crate) fn mask(write:bool)->wgpu::ColorTargetState{
+    wgpu::ColorTargetState{format:wgpu::TextureFormat::Rgba8Unorm, blend:None,
+        write_mask:if write {wgpu::ColorWrites::ALL} else {wgpu::ColorWrites::empty()}}
+}
+
+pub(crate) fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTargetState {
     let blend = match blend {
         Blend::Opaque => None,
         Blend::Alpha => Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -218,7 +225,8 @@ fn surface(
             attributes: &wgpu::vertex_attr_array![7 => Uint32x2],
         }),
     ];
-    let targets = [Some(color(HDR, material.blend))];
+    let blend=if material.blend==Blend::Opaque {Blend::Alpha} else {material.blend};
+    let targets = [Some(color(HDR,blend)), Some(mask(true))];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow { "caster" } else { "world" }),
         layout: Some(layout),
@@ -286,6 +294,7 @@ impl Composite {
         let bind = Post0 {
             frame,
             hdr: &targets.hdr,
+            selection: &targets.selection,
         }
         .bind(device, &group);
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

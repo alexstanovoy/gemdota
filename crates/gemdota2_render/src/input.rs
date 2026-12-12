@@ -126,6 +126,7 @@ pub enum Delta<'a> {
     Keyframe(InstanceId, Instance),
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
+    Style(InstanceId, Style),
     /// Overwrite or append a contiguous range in paint order. Holes are invalid.
     Quads {
         first: QuadIndex,
@@ -345,4 +346,30 @@ pub struct FrameStats {
     /// Actual draw API calls, including shadow, empty indirect buckets and composite.
     pub draws: u32,
     pub compute_dispatches: u32,
+}
+
+/// Appearance is a resolved, permission-filtered input. It cannot make
+/// undisclosed units visible. The engine resolves stacked effects in order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Finish {
+    #[default]
+    Base,
+    Invisible,
+    Ethereal,
+    Stone,
+    Frozen,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Style {
+    pub finish: Finish,
+    /// Linear RGB and effect weight.
+    pub tint: [f32;4],
+    /// Coverage at full weight for translucent effects.
+    pub opacity: f32,
+    /// Authored grazing highlight strength and exponent.
+    pub rim: f32,
+    pub exponent: f32,
+    /// Linear outline colour and strength. Zero alpha clears selection.
+    pub outline: [f32;4],
 }

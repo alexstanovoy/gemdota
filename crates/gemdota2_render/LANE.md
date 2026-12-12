@@ -123,3 +123,12 @@ program. `draw_at(view, game_micros, output)` computes directly into the bone
 table consumed by both passes. A revoke or manual change to an owned palette
 retires that program. The caller republishes the remaining owners. An installed
 Axe attack passed exact palette and vertex checks at 0, 241357 and 499999 µs.
+
+`set_particles` consumes the particle lane's 128-byte `gpu::Particle` rows
+and resolved, ordered sprite ranges. `update_particles` reuses the allocation.
+The lane owns emission, force integration and sheet selection. The GPU owns
+bracket motion and projected, depth-tested billboard draws. A 65-row test
+checks both halves of each ID, interpolated Q16.16 positions, radius, coverage,
+and ordering. `Delta::Style` takes resolved tint, opacity, rim and finish
+plus the viewer's outline. A separate silhouette attachment uses surface
+coverage and depth. Stone, clear and invisible pixels passed the first probe.

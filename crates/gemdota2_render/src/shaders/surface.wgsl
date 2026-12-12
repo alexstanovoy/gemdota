@@ -36,6 +36,7 @@ struct Interpolants {
     @location(4) tint: vec4f,
     @location(5) blend: vec4f,
     @location(6) @interpolate(flat) material: u32,
+    @location(7) @interpolate(flat) owner: u32,
 }
 
 fn rotate(q: vec4f, p: vec3f) -> vec3f {
@@ -65,7 +66,7 @@ fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
     let scale = mix(slot.scale.x, slot.scale.y, t);
     let world = rotate(rotation, local * scale) + vec3f(origin(slot, frame.fraction)) / 65536.0;
     return Interpolants(projection * vec4f(world, 1.0), world, rotate(rotation, normal),
-        vec4f(rotate(rotation, tangent), v.tangent.w), v.uv, slot.tint, v.blend, v.instance.y);
+        vec4f(rotate(rotation, tangent), v.tangent.w), v.uv, slot.tint, v.blend, v.instance.y, v.instance.x);
 }
 
 @vertex fn world_vertex(v: Vertex) -> Interpolants { return vertex(v, frame.camera); }
@@ -102,7 +103,8 @@ fn coverage(i: Interpolants, m: GpuMaterial) -> vec4f {
 
 @fragment fn shadow_fragment(i: Interpolants) {
     let m = materials[i.material];
-    if coverage(i, m).a < m.secondary_cutoff.w { discard; }
+    let slot=slots[i.owner];
+    if coverage(i, m).a < m.secondary_cutoff.w || (slot.response.x == 1.0 && slot.status.a == 1.0) { discard; }
 }
 
 fn decode_normal(value: vec4f, packing: u32) -> vec3f {
@@ -180,7 +182,33 @@ fn shadow_visibility(world: vec3f) -> f32 {
     return select(1.0, textureSampleCompare(shadow, compare, uv, p.z), inside);
 }
 
-@fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+struct Pixel {
+    @location(0) color:vec4f,
+    @location(1) selection:vec4f,
+}
+
+fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
+    let mode=u32(slot.response.x);
+    if mode==0u || slot.status.w==0.0 {return color;}
+    let gray=dot(color.rgb, vec3f(0.2126,0.7152,0.0722));
+    let rim=pow(1.0-saturate(dot(n,eye)),max(1.0,slot.response.w))*slot.response.z;
+    let tint=slot.status.rgb;
+    var rgb=color.rgb;
+    var opacity=1.0;
+    switch mode {
+        case 1u: {rgb=gray*tint+rim*tint; opacity=slot.response.y;}
+        case 2u: {rgb=(color.rgb+rim)*tint; opacity=slot.response.y;}
+        case 3u: {rgb=gray*tint;}
+        case 4u: {
+            let spec=pow(saturate(dot(n,normalize(light+eye))),max(1.0,slot.response.w));
+            rgb=(color.rgb+rim)*tint+vec3f(spec*slot.response.z);
+        }
+        default: {}
+    }
+    return mix(color,vec4f(rgb,color.a*opacity),slot.status.a);
+}
+
+@fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
     let m = materials[i.material];
     let base = coverage(i, m);
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
@@ -199,5 +227,8 @@ fn shadow_visibility(world: vec3f) -> f32 {
     if base.a < m.secondary_cutoff.w { discard; }
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
     let alpha = select(base.a, 1.0, m.lookups.w != 0u);
-    return vec4f(color * mix(frame.ambient_fog.w, 1.0, visibility), alpha);
+    let owner=slots[i.owner];
+    let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
+    if pixel.a <= 0.0 {discard;}
+    return Pixel(vec4f(pixel.rgb*mix(frame.ambient_fog.w, 1.0, visibility),pixel.a), owner.outline);
 }
