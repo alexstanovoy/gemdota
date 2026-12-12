@@ -135,8 +135,15 @@ impl Status {
         let Some(hero) = hero else { return Ok(()) };
         ui.toggle(self.health, "ShowMana", hero.mana.maximum > 0)?;
         ui.toggle(self.health, "Dead", hero.dead)?;
-        ui.number(ui.named("LevelLabel")?, "level", i32::from(hero.level))?;
-        ui.set_progress(ui.named("CircularXPProgress")?, hero.experience)?;
+        ui.number(
+            ui.resolve(ui.named("xp")?, "LevelLabel")?,
+            "level",
+            i32::from(hero.level),
+        )?;
+        ui.set_progress(
+            ui.resolve(ui.named("xp")?, "CircularXPProgress")?,
+            hero.experience,
+        )?;
         for (key, bar, resource) in [
             ("health", "HealthProgress", hero.health),
             ("mana", "ManaProgress", hero.mana),

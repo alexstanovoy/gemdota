@@ -95,3 +95,57 @@ fn cff_and_truetype_curves_keep_the_counter_and_repeat_exactly() {
         assert_eq!(ui.fonts().rasterize(key).unwrap(), mask);
     }
 }
+
+#[test]
+fn every_stock_uifont_member_is_bounded_and_a_failed_import_is_atomic() {
+    use gemdota2_ui::{Error, UiFontPackage};
+    let dir =
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap()).join("panorama/fonts");
+    let mut count = 0;
+    for (name, expected) in [
+        ("broadcast", 1),
+        ("dota_trajan", 1),
+        ("nexon", 1),
+        ("pw_body", 1),
+        ("pw_title", 1),
+        ("thai", 4),
+    ] {
+        let bytes = std::fs::read(dir.join(format!("{name}.uifont"))).unwrap();
+        let package = UiFontPackage::parse(&bytes).unwrap();
+        assert_eq!(package.members().len(), expected);
+        count += expected;
+        assert!(matches!(
+            UiFontPackage::parse(&bytes[..bytes.len() - 1]),
+            Err(Error::Font("truncated uifont field"))
+        ));
+        if expected > 1 {
+            // Exercise the asset-provider boundary with an installed OpenType face.
+            // The test does not claim to open the encrypted Thai bodies.
+            let font = std::fs::read(dir.join("radiance-regular.otf")).unwrap();
+            let mut message = vec![10, 1, b'R', 18];
+            let mut len = font.len();
+            while len >= 128 {
+                message.push((len as u8) | 128);
+                len >>= 7;
+            }
+            message.push(len as u8);
+            message.extend_from_slice(&font);
+            let mut fonts = Fonts::default();
+            let mut first = true;
+            let result = package.register(&mut fonts, |_| {
+                if std::mem::take(&mut first) {
+                    Ok(message.clone())
+                } else {
+                    Err(Error::Font("unavailable member"))
+                }
+            });
+            assert!(matches!(result, Err(Error::Font("unavailable member"))));
+            assert!(fonts.is_empty());
+            let imported = package
+                .register(&mut fonts, |_| Ok(message.clone()))
+                .unwrap();
+            assert_eq!(fonts.bytes(imported[3].id), Some(font.as_slice()));
+        }
+    }
+    assert_eq!(count, 9);
+}

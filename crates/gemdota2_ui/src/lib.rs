@@ -23,8 +23,10 @@ pub use stock::{LayoutIndex, Stock};
 mod style;
 mod text;
 mod transform;
+mod uifont;
 pub use text::{FontId, Fonts, Glyph, Label, Line};
 pub use transform::{Affine, Transform};
+pub use uifont::{PackageFace, UiFontPackage};
 
 pub use dialog::{DialogVar, LocKey, Locale, PlayerText, TextRun, UiText};
 use std::{num::NonZeroU32, sync::Arc};

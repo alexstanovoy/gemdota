@@ -20,6 +20,7 @@
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
 | Negative checks | Eight source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
+| Scores and victory | `live_scoreboard_binds` passed in 0.43 s. Both players and heroes, only local gold, no work on rebinding, cleared rows on close and a server-confirmed Radiant victory. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
@@ -42,7 +43,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | Lane | Merged through | Main adaptation |
 |---|---|---|
 | Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` → `2e8dd0f` | Soundtrack and sample stream. Four install checks passed for disclosed outcomes, origins, pulses and phases. Additional outcomes need simulator support. |
-| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` | Stock HUD with typed actions and signed clock. Both settled layout and both installed font raster tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
+| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` → `41ebb9a` | Stock HUD with typed actions and signed clock. Both settled layout and both installed font raster tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. New delivery tier and body selector checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` | Signed game time, distinct occurrence keys and explicit base precedence tested. 127-hero routing and all gesture slots verified, including one inherited channel and three inherited slots. |
 | Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Hitbox, collision and stop tests plus five new sprite, roll, opacity and visibility cases passed. |

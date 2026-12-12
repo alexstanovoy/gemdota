@@ -541,3 +541,16 @@ impl Fonts {
             .all(|cluster| self.0.iter().any(|face| face.supports(cluster)))
     }
 }
+
+impl FontId {
+    pub(crate) fn offset(self, base: usize) -> Result<Self, Error> {
+        u16::try_from(base + usize::from(self.0))
+            .map(Self)
+            .map_err(|_| Error::Limit("font count"))
+    }
+}
+impl Fonts {
+    pub(crate) fn append(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+}

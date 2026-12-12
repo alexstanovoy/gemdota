@@ -24,7 +24,7 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         Client::step(&mut player, &mut other);
     }
     let now = player.now();
-    let frame = player.frame();
+    let frame = player.app().sample(now).unwrap();
     let seen = frame.header().tick;
     let mut bar = bar(frame
         .hero(SlotId(0))
@@ -34,9 +34,9 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         .iter()
         .filter(|ability| ability.visible)
         .count());
-    bar.bind(now, &frame, SlotId(0)).unwrap();
+    bar.bind(now, player.app()).unwrap();
     expect(
-        bar.bind(now, &frame, SlotId(0)).unwrap(),
+        bar.bind(now, player.app()).unwrap(),
         Expected::owner("no dirty work with identical bindings", Work::default()),
     );
     let label = |name: &str| {
@@ -245,4 +245,95 @@ fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
             Expected::contract("only the assigned row is local", local),
         );
     }
+}
+
+#[test]
+fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_panel() {
+    let server = Server::solo();
+    let [mut local, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let now = local.now();
+    let view = local.app().sample(now).unwrap();
+    let slots = view
+        .hero(SlotId(0))
+        .unwrap()
+        .observation()
+        .abilities
+        .iter()
+        .filter(|a| a.visible)
+        .count();
+    let mut hud = bar(slots);
+    hud.show_scores(true);
+    hud.bind(now, local.app()).unwrap();
+    expect(
+        hud.bind(now, local.app()).unwrap(),
+        Expected::contract("retained roster at the same cut", Work::default()),
+    );
+    let ui = hud.ui();
+    let scores = ui.resolve(ui.root(), "scoreboard").unwrap();
+    let texts = |name| {
+        let row = ui.resolve(scores, name).unwrap();
+        ui.descendants(row)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.text.as_deref())
+            .collect::<Vec<_>>()
+    };
+    let radiant = texts("RadiantScore0");
+    let dire = texts("DireScore0");
+    let gold = view
+        .snapshot()
+        .player(SlotId(0))
+        .unwrap()
+        .gold
+        .unwrap()
+        .to_string();
+    expect(
+        (
+            radiant.contains(&"left"),
+            radiant.contains(&"AXE"),
+            radiant.contains(&gold.as_str()),
+        ),
+        Expected::contract(
+            "matching local lobby name, installed token and seat gold",
+            (true, true, true),
+        ),
+    );
+    expect(
+        (
+            dire.contains(&"right"),
+            dire.contains(&"PUDGE"),
+            dire.contains(&gold.as_str()),
+        ),
+        Expected::contract(
+            "opponent name and hero without private gold",
+            (true, true, false),
+        ),
+    );
+    hud.show_scores(false);
+    other.act(Input::Leave);
+    local.act(Input::EndTurn);
+    local.until("win", |app| matches!(app.phase(), Phase::Ended(_)));
+    hud.bind(local.now(), local.app()).unwrap();
+    let ui = hud.ui();
+    let panel = ui.resolve(ui.root(), "VictoryLabel").unwrap();
+    expect(
+        ui.panel(panel)
+            .unwrap()
+            .text
+            .as_ref()
+            .unwrap()
+            .to_lowercase(),
+        Expected::contract(
+            "opposing seat left Solo Mid, stock victory token",
+            "radiant victory".to_owned(),
+        ),
+    );
+    expect(
+        ui.descendants(scores)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.text.as_deref())
+            .any(|s| s == "left" || s == "right"),
+        Expected::contract("closing the roster removes player labels", false),
+    );
 }

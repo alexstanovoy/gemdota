@@ -1,12 +1,18 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
-use crate::api::{Action, Input, Instant, Presented, TickRate, WorldFrame};
-use alloc::vec::Vec;
-use bota_proto::{
-    AbilityId, AbilitySlot, Aim, DamageKind, EntityId, Fixed, ItemView, PlayerView, SlotId, Target,
-    Team, UnitView,
+use crate::api::{
+    Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
+    WorldFrame,
 };
-use gemdota2_ui::{ActionId, Error, PanelId, Pointer, PointerEvent, Ratio, Ui, UiTime, Work, hud};
+use alloc::{collections::BTreeMap, vec::Vec};
+use bota_proto::{
+    AbilityId, AbilitySlot, Aim, DamageKind, EntityId, Fixed, ItemView, PlayerView, Target, Team,
+    UnitView,
+};
+use gemdota2_ui::{
+    ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
+    hud,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Binding {
@@ -42,6 +48,8 @@ pub struct MatchHud {
     buttons: Vec<Button>,
     abilities: Vec<hud::AbilitySlot>,
     shown: Option<Presented>,
+    scores: Option<hud::Scoreboard>,
+    hero_names: BTreeMap<u16, LocKey>,
     flipped: bool,
 }
 
@@ -64,6 +72,8 @@ impl MatchHud {
             abilities: Vec::with_capacity(buttons.len()),
             buttons,
             shown: None,
+            scores: None,
+            hero_names: BTreeMap::new(),
             flipped: false,
         }
     }
@@ -75,12 +85,21 @@ impl MatchHud {
         self.flipped = right;
     }
 
-    pub fn bind(
-        &mut self,
-        at: Instant,
-        frame: &WorldFrame<'_>,
-        seat: SlotId,
-    ) -> Result<Work, Error> {
+    pub fn show_scores(&mut self, visible: bool) {
+        if visible {
+            self.scores.get_or_insert_default();
+        } else {
+            self.scores = None;
+        }
+    }
+
+    /// Take the roster, result and displayed seat from the same session.
+    pub fn bind<S: SessionPort>(&mut self, at: Instant, app: &ClientApp<S>) -> Result<Work, Error> {
+        let frame = &app
+            .sample(at)
+            .map_err(|_| Error::InvalidBinding("no displayed match"))?;
+        let lobby = app.lobby();
+        let seat = lobby.slot.ok_or(Error::InvalidBinding("no local seat"))?;
         let now = ui_time(at);
         if now < self.hud.ui.time() {
             return Err(Error::TimeRegression);
@@ -95,7 +114,31 @@ impl MatchHud {
             .ok_or(Error::InvalidBinding("withheld local gold"))?;
         let unit = frame.hero(seat).map(|hero| hero.observation());
         self.slots(frame, unit)?;
+        if let Some(board) = &mut self.scores {
+            score_rows(
+                board,
+                &self.hud.ui,
+                &mut self.hero_names,
+                frame,
+                lobby,
+                player,
+            )?;
+        }
+        let winner = match app.phase() {
+            Phase::Ended(Outcome::Finished(Team::Radiant)) => Some(hud::Winner::Radiant),
+            Phase::Ended(Outcome::Finished(Team::Dire)) => Some(hud::Winner::Dire),
+            _ => None,
+        };
         let facts = hud::HudFacts {
+            scoreboard: self.scores.as_ref(),
+            controls: hud::HudControls {
+                end: winner.map(|winner| hud::GameEnd {
+                    winner,
+                    continue_action: None,
+                    signout_delayed: false,
+                }),
+                ..Default::default()
+            },
             gold,
             flipped: self.flipped,
             abilities: &self.abilities,
@@ -313,4 +356,52 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         }
     }
     Ok(top)
+}
+
+fn score_rows(
+    board: &mut hud::Scoreboard,
+    ui: &Ui,
+    names: &mut BTreeMap<u16, LocKey>,
+    frame: &WorldFrame<'_>,
+    lobby: LobbyView<'_>,
+    local: &PlayerView,
+) -> Result<(), Error> {
+    for (side, rows) in [
+        (Team::Radiant, &mut board.radiant),
+        (Team::Dire, &mut board.dire),
+    ] {
+        let mut players = frame.players().iter().filter(|p| p.team == side);
+        for slot in rows {
+            let Some(player) = players.next() else {
+                *slot = None;
+                continue;
+            };
+            let name = lobby
+                .seats
+                .iter()
+                .find(|s| s.slot == player.slot)
+                .map_or("", |s| s.name.as_str());
+            let row = slot.get_or_insert_default();
+            if row.name.as_str() != name {
+                row.name = PlayerText::new(name)?;
+            }
+            let token = match names.entry(player.hero.0) {
+                alloc::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                alloc::collections::btree_map::Entry::Vacant(entry) => {
+                    let def = bota_core::hero_def(player.hero)
+                        .ok_or(Error::InvalidBinding("unknown hero"))?;
+                    entry.insert(ui.token(def.key)?)
+                }
+            };
+            row.hero_name = Some(token.clone());
+            row.local = player.slot == local.slot;
+            row.enemy = player.team != local.team;
+            row.level = Some(u16::from(player.level));
+            row.kills = player.kills;
+            row.deaths = player.deaths;
+            row.assists = player.assists;
+            row.gold = player.gold.map(|v| v.max(0) as u32);
+        }
+    }
+    Ok(())
 }

@@ -1,7 +1,13 @@
 //! Stock HUD view models. Values describe one displayed observation, including
 //! visibility and action bindings. No gameplay event is inferred from a delta.
+mod controls;
+pub use controls::{
+    Buyback, Courier, CourierAbility, Death, GameEnd, HudControls, TeamAbility, Winner,
+};
 mod feed;
+mod scoreboard;
 mod shop;
+pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
 pub use feed::{Kill, Participant, Side};
 pub use shop::{Offer, Product, ShopTab, ShopView};
@@ -34,6 +40,8 @@ id!(HeroId);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudFacts<'a> {
+    pub controls: HudControls,
+    pub scoreboard: Option<&'a Scoreboard>,
     pub shop: ShopView<'a>,
     /// Visible events, oldest first.
     pub kills: &'a [Kill],
@@ -50,6 +58,8 @@ pub struct Hud {
     slots: Slots,
     feed: feed::Feed,
     shop: shop::Shop,
+    scores: scoreboard::Scores,
+    buttons: controls::Controls,
     status: status::Status,
     minimap: PanelId,
     minimap_frame: PanelId,
@@ -74,13 +84,24 @@ impl Hud {
         let tree = root(&mut hud)?;
         tree.classes
             .extend(["Reborn", "IsInGame", "ShowLowerHUD", "ShowMinimap"].map(String::from));
-        tree.children
-            .retain(|child| child.id.as_deref() == Some("HUDElements"));
+        tree.children.retain(|child| {
+            matches!(
+                child.id.as_deref(),
+                Some("HUDElements" | "GameEndContainer")
+            )
+        });
         let elements = element(tree, "HUDElements")?;
         elements.children.retain(|child| {
             matches!(
                 child.id.as_deref(),
-                Some("topbar" | "combat_events" | "shop" | "minimap_container" | "lower_hud")
+                Some(
+                    "scoreboard"
+                        | "topbar"
+                        | "combat_events"
+                        | "shop"
+                        | "minimap_container"
+                        | "lower_hud"
+                )
             )
         });
         let lower = element(elements, "lower_hud")?;
@@ -96,7 +117,11 @@ impl Hud {
         doc.register(stock.layout("DOTAQuickBuy")?)?;
         shop::compose(&mut stock, &mut doc, catalog)?;
         feed::compose(&mut stock, &mut doc)?;
+        controls::compose(&mut stock, &mut doc)?;
+        scoreboard::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
+        let buttons = controls::Controls::new(&ui)?;
+        let scores = scoreboard::Scores::new(&ui)?;
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
@@ -109,6 +134,8 @@ impl Hud {
             slots,
             feed,
             shop,
+            scores,
+            buttons,
             status,
             minimap,
             minimap_frame,
@@ -143,6 +170,9 @@ impl Hud {
         }
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
+        self.buttons.bind(&mut self.ui, facts.controls)?;
+        self.scores
+            .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.status
