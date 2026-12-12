@@ -68,6 +68,7 @@ fn setup() -> (AudioEngine, Media, BookId, Follow) {
     view.emitters.insert(
         who,
         Emitter {
+            local: true,
             class: "npc_dota_hero_axe".into(),
             ..Default::default()
         },
@@ -362,4 +363,44 @@ fn a_stop_marker_can_only_end_its_own_projected_source() {
             ..
         }
     ));
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn an_unready_interrupt_cannot_steal_an_audible_line_or_bypass_order_privacy() {
+    let (mut e, media, book, who) = setup();
+    let private = line(book, who, "TLK_DOTA_MOVE");
+    let public = request(0, 1);
+    assert_eq!(e.respond(public, private).unwrap(), None);
+    let mut accepted = public;
+    accepted.audience = Audience::Player(1);
+    let first = e.respond(accepted, private).unwrap().unwrap();
+    e.advance(Sample(first.delay + 1), &media).unwrap();
+    let playing = e.face(who.subject).unwrap().voice;
+    let mut replacement = request(0, 2);
+    replacement.at = Time::Game(e.clock().game_at(e.sample()));
+    let high = line(book, who, "TLK_DOTA_ATTACK");
+    let picked = e
+        .respond_ranked(
+            Request {
+                audience: Audience::Player(1),
+                ..replacement
+            },
+            high,
+            5,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(picked.delay, 0);
+    assert_eq!(e.voice_count(), 1);
+    e.advance(Sample(first.delay + 2), &Media::new(0)).unwrap();
+    assert_eq!(e.face(who.subject).unwrap().voice, playing);
+    e.advance(Sample(first.delay + 3), &media).unwrap();
+    assert_ne!(e.face(who.subject).unwrap().voice, playing);
+    assert!(
+        e.commands()
+            .iter()
+            .any(|cmd| cmd.header.at == Sample(first.delay + 2)
+                && matches!(cmd.action,Action::Stop{id,reason:End::Interrupted,..} if id==playing))
+    );
 }

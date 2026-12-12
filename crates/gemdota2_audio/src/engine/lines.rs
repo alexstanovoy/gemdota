@@ -1,7 +1,7 @@
 //! Translate disclosed gameplay and local interaction facts into VRR concepts.
 //! The request retains its event-time audience. A concept cannot grant visibility.
 use super::*;
-use crate::{Audience, BookId, Choice, Query, Speaker, Subject};
+use crate::{BookId, Choice, Query, Speaker, Subject};
 use heatel::anim::{AnimEvent, EventData};
 
 #[derive(Clone, Copy, Debug)]
@@ -57,13 +57,6 @@ impl AudioEngine {
         else {
             return Ok(None);
         };
-        if matches!(
-            event,
-            MoveOrder | AttackOrder | CastOrder { .. } | Purchase(_)
-        ) && (!actor.local || !matches!(request.audience, Audience::Player(_)))
-        {
-            return Ok(None);
-        }
         let class = actor.class.clone();
         let mut criteria = Vec::new();
         let level;
