@@ -136,7 +136,7 @@ impl Cursor {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Speech {
-    pub speaker: Subject,
+    pub speaker: crate::Speaker,
     pub book: BookId,
     pub rule: RuleId,
     pub response: u16,

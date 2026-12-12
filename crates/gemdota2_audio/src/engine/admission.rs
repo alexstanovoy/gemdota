@@ -231,6 +231,7 @@ impl AudioEngine {
         if let Some(p) = &playing {
             self.emit(job.request.key, job.request.at, Action::Start(p.start))?;
             self.report(&job, Decision::Start { id, skipped });
+            self.begin_line(&job);
         } else if out.children.is_empty() && !keep {
             self.report(&job, Decision::Silent);
         }
@@ -344,6 +345,8 @@ impl AudioEngine {
                 depth: job.depth + 1,
                 args,
                 speech: job.speech,
+                concept: job.concept.clone(),
+                scene_offset: job.scene_offset,
                 independent,
             })?;
         }

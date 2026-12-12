@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 mod admission;
+mod speech;
+pub use speech::Face;
 
 const MAX_PENDING: usize = 2048;
 const MAX_COMMANDS: usize = 4096;
@@ -76,6 +78,8 @@ struct Job {
     depth: u8,
     args: Fields,
     speech: Option<Speech>,
+    concept: Option<Text>,
+    scene_offset: u64,
     independent: bool,
 }
 #[derive(Clone)]
@@ -138,6 +142,7 @@ pub struct AudioEngine {
     commands: Vec<Command>,
     receipts: Vec<Receipt>,
     counts: Counts,
+    dialogue: crate::dialogue::Memory,
 }
 
 impl AudioEngine {
@@ -170,6 +175,7 @@ impl AudioEngine {
             commands: Vec::new(),
             receipts: Vec::new(),
             counts: Counts::default(),
+            dialogue: Default::default(),
         }
     }
     pub fn sample(&self) -> Sample {
@@ -261,6 +267,9 @@ impl AudioEngine {
         if epoch != self.epoch {
             return Err(Error::StaleEpoch);
         }
+        self.dialogue
+            .replies
+            .retain(|reply| reply.from.speaker.permitted(&view));
         self.view = view;
         self.dirty = true;
         self.pending.retain(|p| disclosed(&self.view, &p.job));
@@ -322,6 +331,8 @@ impl AudioEngine {
             depth: 0,
             args: Fields::new(),
             speech: None,
+            concept: None,
+            scene_offset: 0,
             independent: false,
         })
     }
@@ -389,6 +400,9 @@ impl AudioEngine {
             }
         }
         let removed = self.active.remove(i);
+        if reason == End::Finished {
+            self.finish_line(&removed.job)?;
+        }
         if let Some(parent) = self
             .active
             .iter_mut()
@@ -423,7 +437,7 @@ fn same(a: &Job, b: &Job) -> bool {
     a.request.key == b.request.key && a.path == b.path && a.parent == b.parent
 }
 fn disclosed(view: &View, job: &Job) -> bool {
-    view.resolve(job.source).is_some() && job.speech.is_none_or(|s| view.visible(s.speaker))
+    view.resolve(job.source).is_some() && job.speech.is_none_or(|s| s.speaker.permitted(view))
 }
 fn speed(clock: Clock, at: Time) -> Rate {
     if matches!(at, Time::Game(_)) {

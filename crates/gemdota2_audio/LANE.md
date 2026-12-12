@@ -36,4 +36,11 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   child path and purpose. No callback or render timing affects selection.
 - Both install scenarios in `tests/engine.rs` passed (five heroes, delayed layer,
   hidden inputs and revocation, bit-exact 4,800 frames with seven pull sizes).
-- Next are response rules, music and admission stress scenarios, coverage and cost.
+- `Book::read` resolves VRR includes, groups, VCD speech and expression tracks. Load
+  its `scripts` and NPC voice file, include reachable `events()` as catalog roots,
+  then `register_book`. `respond` takes audience, speaker and current facts (including
+  classname). Trigger/mute policy uses build 6997 client measurements. `drain_replies`
+  returns authored followups for a fresh authorized target query. Sample `face`
+  from the audible checkpoint for portrait and world. The Axe spawn install scenario
+  passed rule, keyed draw, delay, first phoneme, PCM cursor, pause and interrupt checks.
+- Next are music, admission stress scenarios, coverage and cost.
