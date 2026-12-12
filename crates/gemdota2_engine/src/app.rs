@@ -47,6 +47,7 @@ enum Work {
 pub struct LobbyView<'a> {
     pub same_heroes: bool,
     pub slot: Option<SlotId>,
+    pub connection: Option<bota_proto::PlayerId>,
     pub seats: &'a [LobbySlot],
     pub heroes: &'a [HeroId],
     pub pick: &'a PickPhase,
@@ -82,6 +83,10 @@ pub enum Update {
     Complete {
         view: Arc<WorldView>,
         events: Vec<EventKind>,
+    },
+    Receipt {
+        seq: u32,
+        earliest: Tick,
     },
     Rejected {
         seq: u32,
@@ -142,6 +147,7 @@ pub struct ClientApp<S> {
     world: Option<World>,
     selected: Option<EntityId>,
     rejection: Option<(u32, RejectReason)>,
+    receipt: Option<(u32, Tick)>,
 }
 
 impl<S: SessionPort> ClientApp<S> {
@@ -156,6 +162,7 @@ impl<S: SessionPort> ClientApp<S> {
             world: None,
             selected: None,
             rejection: None,
+            receipt: None,
         }
     }
 
@@ -214,6 +221,17 @@ impl<S: SessionPort> ClientApp<S> {
     }
     pub fn selected(&self) -> Option<EntityId> {
         self.selected
+    }
+    pub fn receipt(&self) -> Option<(u32, Tick)> {
+        self.receipt
+    }
+    /// Last disclosed removal from our connection's delay line. A settled
+    /// command may still be refused, queued or superseded by the simulation.
+    pub fn settlement(&self) -> Option<bota_proto::OrderSettlement> {
+        let lobby = self.lobby();
+        self.world
+            .as_ref()?
+            .settlement(lobby.slot?, lobby.connection)
     }
     pub fn rejection(&self) -> Option<(u32, RejectReason)> {
         self.rejection
@@ -295,8 +313,11 @@ impl<S: SessionPort> ClientApp<S> {
                 self.selected = self.selected.filter(|id| world.still_visible(*id));
                 self.phase = Phase::Playing;
             }
+            Update::Receipt { seq, earliest } => self.receipt = Some((seq, earliest)),
             Update::Rejected { seq, reason } => self.rejection = Some((seq, reason)),
             Update::Resume => {
+                self.rejection = None;
+                self.receipt = None;
                 self.world
                     .as_mut()
                     .ok_or(InputError::WrongPhase)?

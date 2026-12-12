@@ -105,6 +105,7 @@ impl SessionPort for Session {
     fn lobby(&self) -> LobbyView<'_> {
         LobbyView {
             same_heroes: self.lobby.same_heroes,
+            connection: self.seat.as_ref().and_then(Seat::seated).map(|s| s.player),
             slot: self.lobby.slot,
             seats: &self.lobby.slots,
             heroes: &self.lobby.heroes,
@@ -144,6 +145,12 @@ impl SessionPort for Session {
                 ServerMsg::Welcome { .. } | ServerMsg::LobbyState { .. } => {
                     self.lobby.observe(&msg);
                     Update::Lobby
+                }
+                ServerMsg::OrderReceived { seq, tick, .. } if seat.session().is_some() => {
+                    Update::Receipt {
+                        seq,
+                        earliest: gemdota2_engine::api::Tick::from_record(tick),
+                    }
                 }
                 ServerMsg::Heard(heard) => Update::Heard(heard),
                 ServerMsg::Ping => Update::Ping,

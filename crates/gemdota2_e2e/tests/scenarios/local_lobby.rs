@@ -294,3 +294,53 @@ fn an_input_between_snapshot_and_events_uses_the_last_complete_record() {
         ),
     );
 }
+
+#[test]
+fn refusal_receipt_and_settlement_are_three_distinct_boundaries() {
+    use bota_proto::RejectReason;
+    use gemdota2_engine::api::{AppError, Tick};
+    use gemdota2_feed::Fault;
+    let server = Server::demo();
+    let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let stamp = player.frame().presented();
+    let refused = player.try_act(Input::Play(stamp, Action::Cast(FIRST, Target::None)));
+    expect(
+        refused.err(),
+        Expected::contract(
+            "unlearned active slot",
+            Some(AppError::Session(Fault::Illegal(RejectReason::NotLearned))),
+        ),
+    );
+    expect(
+        player.app().receipt(),
+        Expected::contract("no server receipt for a local refusal", None),
+    );
+    play(
+        &mut player,
+        1,
+        Action::Learn(FIRST),
+        Order::Learn { slot: FIRST },
+    );
+    player.until("server receipt", |app| app.receipt().is_some());
+    expect(
+        player.app().receipt(),
+        Expected::contract(
+            "receipt before lockstep advances",
+            Some((1, Tick::from_record(2))),
+        ),
+    );
+    expect(
+        player.app().settlement(),
+        Expected::contract("receipt alone cannot prove a settlement", None),
+    );
+    Client::step(&mut player, &mut other);
+    let settlement = player.app().settlement().unwrap();
+    expect(
+        (settlement.sequence, settlement.seen, settlement.tick),
+        Expected::contract("tick of first effects or refusal", (1, Some(1), 2)),
+    );
+    expect(
+        player.app().rejection(),
+        Expected::contract("no server rejection of the admitted learn command", None),
+    );
+}

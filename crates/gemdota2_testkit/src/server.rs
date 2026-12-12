@@ -186,9 +186,19 @@ impl Client {
     }
 
     pub fn act(&mut self, input: Input) -> Vec<Transmission> {
+        self.try_act(input).expect("admitted input")
+    }
+
+    pub fn try_act(
+        &mut self,
+        input: Input,
+    ) -> Result<Vec<Transmission>, gemdota2_engine::api::AppError<gemdota2_feed::Fault>> {
         let now = self.now();
-        self.app.input(now, input).unwrap();
-        self.pump(now, &mut |_| {})
+        self.app
+            .input(now, input)
+            .map_err(gemdota2_engine::api::AppError::Queue)?;
+        self.app.advance_to(now, |_| {})?;
+        Ok(self.send())
     }
 
     fn pump(
@@ -203,6 +213,10 @@ impl Client {
                     .extend(context.facts().map(|fact| fact.event().clone()))
             })
             .expect("advance client");
+        self.send()
+    }
+
+    fn send(&mut self) -> Vec<Transmission> {
         let mut sent = Vec::new();
         while let Some(out) = self.app.pop_outgoing() {
             self.wire

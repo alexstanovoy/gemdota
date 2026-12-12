@@ -397,6 +397,20 @@ impl WorldFrame<'_> {
 }
 
 impl World {
+    pub(crate) fn settlement(
+        &self,
+        slot: SlotId,
+        connection: Option<bota_proto::PlayerId>,
+    ) -> Option<bota_proto::OrderSettlement> {
+        self.records
+            .back()?
+            .view
+            .order_delays
+            .iter()
+            .find(|d| d.slot == slot)?
+            .settled
+            .filter(|s| s.connection == connection)
+    }
     pub fn latest_tick(&self) -> Option<Tick> {
         self.records
             .back()
