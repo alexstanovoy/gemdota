@@ -31,3 +31,5 @@ These are routing outcomes, not 1,310 playable casts. The catalog includes passi
 The 76 explicit invalid values suppress an animation. The 130 other failed lookups already have nonempty local `AbilityCastAnimation` values. An inherited activity cannot replace an explicit value just because a particular body lacks the sequence. Keep an unresolved reference distinct from suppression, empty and absent. Do not pair an override with a cast by suffix.
 
 Ask for an effective gameplay form, stance, upgrade or inflictor only where it changes the visible action and cannot be read directly. Choosing an alternate activity on the same body requires an authored client mapping or an independent observation. A missing clip by itself adds no simulator requirement.
+
+The raw table above counts local fields. Fifteen of the 474 omissions declare an explicit `_base` reference. Their parent scripts supply ten suppressions, three plain activities and two tagged activities. The effective totals are 459 absent, 86 suppressed, 130 unresolved against the base body, ten tagged and 625 plain. No `ability_base` cast animation exists in this install.
