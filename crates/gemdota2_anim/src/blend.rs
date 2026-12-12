@@ -89,6 +89,9 @@ impl Parameter {
 pub struct PoseInputs(Box<[PoseValue]>);
 
 impl PoseInputs {
+    pub fn reset(&mut self) {
+        self.0.fill(PoseValue(0));
+    }
     pub(crate) fn fits(&self, graph: &SequenceGraph) -> bool {
         self.0.len() == graph.parameters().len()
     }

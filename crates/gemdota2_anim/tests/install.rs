@@ -815,3 +815,59 @@ fn outlying_authored_positions_keep_all_sixteen_fractional_bits() {
     }
     assert!(graph.clip_count() > 127);
 }
+
+#[test]
+fn disclosed_suspension_freezes_the_complete_pose_and_reschedules_the_remaining_marker() {
+    let graph = load(&Install::open(), "axe");
+    let mut animator = Animator::new(&graph);
+    let walk = graph.activity("ACT_DOTA_RUN").unwrap();
+    animator.start(Slot::Base, intent(walk, 0, 1)).unwrap();
+    let overlay = Slot::overlay(0).unwrap();
+    animator
+        .start(
+            overlay,
+            intent(graph.activity("ACT_DOTA_OVERRIDE_ABILITY_1").unwrap(), 0, 2),
+        )
+        .unwrap();
+    let before = animator.next_marker().unwrap();
+    assert_eq!(before.at, GameTime(66_667));
+    animator.suspend(GameTime(50_000)).unwrap();
+    let frozen = animator.state(GameTime(50_000)).unwrap();
+    assert_eq!(frozen.current(overlay).unwrap().weight.bits(), 32768);
+    assert_eq!(
+        frozen.current(overlay),
+        animator
+            .state(GameTime(4_050_000))
+            .unwrap()
+            .current(overlay)
+    );
+    assert!(animator.next_marker().is_none());
+    assert!(animator.fire(before).is_none());
+    animator.resume(GameTime(4_050_000)).unwrap();
+    let next = animator.next_marker().unwrap();
+    assert_eq!(next.at, GameTime(4_066_667));
+    assert_eq!(animator.fire(next).unwrap().event.frame, 2);
+}
+
+#[test]
+fn lost_disclosure_drops_old_slots_drivers_and_pending_markers() {
+    let graph = load(&Install::open(), "pudge");
+    let mut animator = Animator::new(&graph);
+    let walk = graph.activity("ACT_DOTA_RUN").unwrap();
+    let mut pose = PoseInputs::new(&graph);
+    pose.set(graph.parameter("turn").unwrap(), PoseValue(-32768))
+        .unwrap();
+    animator.set_drivers(GameTime(0), &pose).unwrap();
+    let old = animator.start(Slot::Base, intent(walk, 0, 1)).unwrap();
+    let pending = animator.next_marker().unwrap();
+    animator.withdraw(GameTime(1)).unwrap();
+    assert_eq!(animator.drivers(), &PoseInputs::new(&graph));
+    assert!(animator.next_marker().is_none());
+    assert!(Slot::all().all(|slot| animator.segments(slot).is_empty()));
+    animator.start(Slot::Base, intent(walk, 1, 2)).unwrap();
+    assert!(animator.fire(pending).is_none());
+    assert_eq!(
+        animator.stop(old, GameTime(2), Stop::Snap),
+        Err(AnimError::StaleHandle)
+    );
+}

@@ -116,6 +116,8 @@ pub enum AnimError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handle {
+    instance: crate::InstanceId,
+    occurrence: crate::OccurrenceId,
     slot: Slot,
     generation: u64,
 }
@@ -233,6 +235,7 @@ pub struct Animator<'a> {
     tracks: [Track; TRACKS],
     generation: u64,
     latest: GameTime,
+    suspended: Option<GameTime>,
 }
 
 impl<'a> Animator<'a> {
@@ -243,7 +246,51 @@ impl<'a> Animator<'a> {
             tracks: std::array::from_fn(|_| Track::default()),
             generation: 0,
             latest: GameTime(i64::MIN),
+            suspended: None,
         }
+    }
+
+    /// The simulator supplies effective suspension, including any overlap or immunity.
+    /// Keep every fade, nested layer and not-yet-crossed marker on the same anchor.
+    pub fn suspend(&mut self, at: GameTime) -> Result<(), AnimError> {
+        self.check_time(at)?;
+        self.suspended.get_or_insert(at);
+        self.latest = at;
+        Ok(())
+    }
+
+    pub fn resume(&mut self, at: GameTime) -> Result<(), AnimError> {
+        self.check_time(at)?;
+        if let Some(frozen) = self.suspended.take() {
+            // Both anchors precede frozen, so their shifted values cannot exceed at.
+            let shift = at.0.abs_diff(frozen.0);
+            for segment in self.tracks.iter_mut().flat_map(|t| &mut t.segments) {
+                segment.timing.at.0 = segment.timing.at.0.saturating_add_unsigned(shift);
+                segment.fade.start.0 = segment.fade.start.0.saturating_add_unsigned(shift);
+            }
+        }
+        self.latest = at;
+        Ok(())
+    }
+
+    /// Discard all presentation state on loss of disclosure. Retain generation
+    /// monotonicity so a previous occupant's deadline cannot affect the new one.
+    pub fn withdraw(&mut self, at: GameTime) -> Result<(), AnimError> {
+        if at < self.latest {
+            return Err(AnimError::OutOfOrder);
+        }
+        for track in &mut self.tracks {
+            track.segments.clear();
+            track.schedule.clear();
+        }
+        self.drivers.reset();
+        self.suspended = None;
+        self.latest = at;
+        Ok(())
+    }
+
+    pub fn suspended_at(&self) -> Option<GameTime> {
+        self.suspended
     }
 
     pub fn drivers(&self) -> &PoseInputs {
@@ -260,6 +307,7 @@ impl<'a> Animator<'a> {
             if self.next_marker().is_some_and(|d| d.at == at) {
                 return Err(AnimError::MarkerDue);
             }
+            let at = self.suspended.unwrap_or(at);
             let mut updates = [None; TRACKS];
             for (track, update) in self.tracks.iter().zip(&mut updates) {
                 let Some(current) = track.current() else {
@@ -327,8 +375,8 @@ impl<'a> Animator<'a> {
     /// Start an explicitly reported occurrence. Repeated observations of the
     /// same action should update its handle, never reroll its variant.
     pub fn start(&mut self, slot: Slot, intent: AnimIntent<'_>) -> Result<Handle, AnimError> {
-        let at = intent.timing.at;
-        self.check_time(at)?;
+        self.check_time(intent.timing.at)?;
+        let at = self.suspended.unwrap_or(intent.timing.at);
         let id = match intent.selection {
             Selection::Activity(activity, active) => self
                 .graph
@@ -342,6 +390,8 @@ impl<'a> Animator<'a> {
             .duration(id, &self.drivers)
             .ok_or(AnimError::WrongGraph)?;
         let handle = Handle {
+            instance: intent.key.instance,
+            occurrence: intent.key.occurrence,
             slot,
             generation: self
                 .generation
@@ -375,7 +425,10 @@ impl<'a> Animator<'a> {
             sequence: id,
             duration,
             looping: seq.flags.looping,
-            timing: intent.timing,
+            timing: Timing {
+                at,
+                ..intent.timing
+            },
             fade: Fade {
                 start: at,
                 duration: fade,
@@ -392,7 +445,7 @@ impl<'a> Animator<'a> {
         );
         track.segments.push(segment);
         self.generation = handle.generation;
-        self.latest = at;
+        self.latest = intent.timing.at;
         Ok(handle)
     }
 
@@ -411,29 +464,37 @@ impl<'a> Animator<'a> {
         phase: Phase,
         timing: Timing,
     ) -> Result<(), AnimError> {
+        let anchor = self.suspended.unwrap_or(timing.at);
         let track = self.active(handle, timing.at)?;
         let current = track.segments.last_mut().ok_or(AnimError::StaleHandle)?;
-        current.timing = timing;
+        current.timing = Timing {
+            at: anchor,
+            ..timing
+        };
         current.phase = phase;
         self.latest = timing.at;
         Ok(())
     }
 
     pub fn stop(&mut self, handle: Handle, at: GameTime, stop: Stop) -> Result<(), AnimError> {
+        let anchor = self.suspended.unwrap_or(at);
         let track = self.active(handle, at)?;
         let duration = match stop {
             Stop::Snap => Span(0),
             Stop::Authored => track.current().ok_or(AnimError::StaleHandle)?.fade_out,
             Stop::Fade(span) => span,
         };
-        track.fade_out(at, duration);
+        track.fade_out(anchor, duration);
         self.latest = at;
         Ok(())
     }
 
     /// Use a snapshot of this animator when seeking before its latest input.
     pub fn state(&self, at: GameTime) -> Option<AnimState<'_>> {
-        (at >= self.latest).then_some(AnimState { animator: self, at })
+        (at >= self.latest).then_some(AnimState {
+            animator: self,
+            at: self.suspended.unwrap_or(at),
+        })
     }
 }
 

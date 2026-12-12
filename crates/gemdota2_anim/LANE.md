@@ -14,5 +14,6 @@ Standalone until integration. Replace the temporary heatel path with the workspa
 - Queue `next_marker()` and call `fire(token)` before forwarding its borrowed payload. Drain markers before a later fact. At equality cancel first, then fire active markers before changing pose drivers. Base wins ties, then overlay order, then authored traversal. A start at nonzero age skips history.
 - `ClothSim::new` borrows the compiled PHYS rig. Step on explicit game-time anchors with a visual copy of the analytic matrices. Clone at seek cuts, reset on loss of disclosure or teleport. The solver uses dynamic nodes, parent anchors, rods, capsules, spheres, ground, stray limits, bases, reverse offsets and polar fits. It does not implement every PHYS constraint or cloth effect.
 - Build 6997 coverage test loads 127 enabled bodies, samples all 13,471 sequences and checks 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments and 9,362 PHYS nodes on 99 bodies.
-- Twenty-three focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
+- Use `suspend` and `resume` for effective unit suspension, `withdraw` on loss of visibility. The host decides when those facts apply.
+- Twenty-five focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
 - Next work covers measured frame cost. No frame or memory result yet.

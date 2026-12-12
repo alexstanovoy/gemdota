@@ -38,6 +38,12 @@ pub(super) struct Schedule {
 }
 
 impl Schedule {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.pass = 0;
+        self.next = 0;
+    }
+
     pub(super) fn rebuild(
         &mut self,
         graph: &SequenceGraph,
@@ -45,9 +51,7 @@ impl Schedule {
         segment: &Segment,
         include_equal: bool,
     ) {
-        self.entries.clear();
-        self.pass = 0;
-        self.next = 0;
+        self.clear();
         let span = segment.duration.0;
         self.collect(
             graph,
@@ -179,10 +183,18 @@ impl<'a> Animator<'a> {
     /// Before a fact at t, dispatch deadlines strictly before t. Apply cancellations
     /// first at equality. The base wins ties, then lower overlay indices.
     pub fn next_marker(&self) -> Option<Deadline> {
-        self.tracks
+        let mut next = self
+            .tracks
             .iter()
             .filter_map(Track::next_marker)
-            .min_by_key(|d| d.at)
+            .min_by_key(|d| d.at)?;
+        if let Some(at) = self.suspended {
+            if next.at > at {
+                return None;
+            }
+            next.at = self.latest;
+        }
+        Some(next)
     }
 
     /// Advances exactly one deadline. A stale or out-of-order token is inert.
