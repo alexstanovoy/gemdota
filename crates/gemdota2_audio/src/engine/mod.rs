@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 mod admission;
+mod ambient;
+pub use ambient::{Ambience, Scape};
 mod speech;
 pub use speech::Face;
 
@@ -26,6 +28,7 @@ const MAX_DEPTH: u8 = 16;
 pub enum Error {
     StaleEpoch,
     TimeReversed,
+    WrongBoundary,
     UnknownAsset,
     PendingFull,
     CommandOverflow,
@@ -36,6 +39,12 @@ pub enum Error {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Decision {
     Waiting(ClipId),
+    DecodeFailed(ClipId),
+    Ended {
+        id: VoiceId,
+        reason: End,
+        first_silent: Sample,
+    },
     Expired,
     Silent,
     Unsupported(Text),
@@ -43,7 +52,10 @@ pub enum Decision {
     Repeat,
     Stolen,
     Refused,
-    Start { id: VoiceId, skipped: u64 },
+    Start {
+        id: VoiceId,
+        skipped: u64,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,6 +75,7 @@ pub struct Counts {
     pub late: u64,
     pub waiting: u64,
     pub expired: u64,
+    pub decode_failures: u64,
     pub refused: u64,
     pub unsupported: u64,
     pub lost_receipts: u64,
@@ -71,10 +84,13 @@ pub struct Counts {
 #[derive(Clone)]
 struct Job {
     request: Request,
+    due: Option<Sample>,
     source: Source,
+    group: Arc<[crate::Follow]>,
     event: EventId,
     parent: Option<VoiceId>,
     path: u64,
+    cycle: u64,
     depth: u8,
     args: Fields,
     speech: Option<Speech>,
@@ -107,6 +123,7 @@ struct Live {
     kind: i64,
     duration: i64,
     track: Option<Queue>,
+    terminal: bool,
 }
 
 #[derive(Clone)]
@@ -129,6 +146,8 @@ pub struct AudioEngine {
     now: Sample,
     clock: Clock,
     mix: MixId,
+    resume_mix: Option<MixId>,
+    endings: BTreeSet<VoiceId>,
     view: View,
     dirty: bool,
     variables: Variables,
@@ -136,6 +155,7 @@ pub struct AudioEngine {
     next_id: u64,
     sequence: u64,
     pending: Vec<Pending>,
+    placements: Vec<ambient::Placement>,
     active: Vec<Live>,
     repeats: Vec<Repeat>,
     cancelled: BTreeSet<Key>,
@@ -162,6 +182,8 @@ impl AudioEngine {
             now: at,
             clock: Clock::new(at, game, Rate::NORMAL),
             mix: MixId::default(),
+            resume_mix: None,
+            endings: BTreeSet::new(),
             view: View::default(),
             dirty: false,
             variables: Variables::new(),
@@ -169,6 +191,7 @@ impl AudioEngine {
             next_id: 0,
             sequence: 0,
             pending: Vec::new(),
+            placements: Vec::new(),
             active: Vec::with_capacity(MAX_VOICES),
             repeats: Vec::new(),
             cancelled: BTreeSet::new(),
@@ -207,7 +230,13 @@ impl AudioEngine {
     }
 
     fn emit(&mut self, key: Key, logical: Time, action: Action) -> Result<(), Error> {
-        if self.commands.len() >= MAX_COMMANDS {
+        // An overloaded producer can still revoke every active permission.
+        let reserved = if matches!(action, Action::Stop { .. } | Action::Reset(_)) {
+            0
+        } else {
+            MAX_VOICES
+        };
+        if self.commands.len() >= MAX_COMMANDS - reserved {
             return Err(Error::CommandOverflow);
         }
         let header = Header {
@@ -224,6 +253,7 @@ impl AudioEngine {
     fn report(&mut self, job: &Job, decision: Decision) {
         match decision {
             Decision::Waiting(_) => self.counts.waiting += 1,
+            Decision::DecodeFailed(_) => self.counts.decode_failures += 1,
             Decision::Expired => self.counts.expired += 1,
             Decision::Unsupported(_) => self.counts.unsupported += 1,
             Decision::Stolen => self.counts.stolen += 1,
@@ -240,11 +270,31 @@ impl AudioEngine {
         }
         self.receipts.push(Receipt {
             sample: self.now,
-            scheduled: self.clock.sample(job.request.at).unwrap_or(self.now),
+            scheduled: job
+                .due
+                .unwrap_or_else(|| self.clock.sample(job.request.at).unwrap_or(self.now)),
             event: job.event,
             key: job.request.key,
             decision,
         });
+    }
+
+    /// Complete a failed worker request without stalling its speaker or evicting
+    /// an unrelated active voice. A later occurrence may request the clip again.
+    pub fn decode_failed(&mut self, epoch: Epoch, clip: ClipId) -> Result<(), Error> {
+        if epoch != self.epoch {
+            return Err(Error::StaleEpoch);
+        }
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].waiting == Some(clip) {
+                let pending = self.pending.remove(i);
+                self.report(&pending.job, Decision::DecodeFailed(clip));
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
     }
 
     /// Drop all state from the previous perspective. Discard the host's queued PCM too.
@@ -270,6 +320,9 @@ impl AudioEngine {
         self.dialogue
             .replies
             .retain(|reply| reply.from.speaker.permitted(&view));
+        if self.view == view {
+            return Ok(());
+        }
         self.view = view;
         self.dirty = true;
         self.pending.retain(|p| disclosed(&self.view, &p.job));
@@ -283,13 +336,44 @@ impl AudioEngine {
         }
         Ok(())
     }
-    pub fn set_control(&mut self, control: Control, millionths: i64) {
+    /// Move only the camera within the current projection.
+    pub fn set_listener(&mut self, listener: crate::Listener) {
+        if self.view.listener != listener {
+            self.view.listener = listener;
+            self.dirty = true;
+        }
+    }
+    /// Apply a disclosed score, state or other stack input at the current boundary.
+    pub fn set_control(
+        &mut self,
+        request: Request,
+        control: Control,
+        millionths: i64,
+    ) -> Result<(), Error> {
+        if self.authorize(request)?.is_none() {
+            return Ok(());
+        }
+        if self.logical(request.at) != request.at {
+            return Err(Error::WrongBoundary);
+        }
+        self.emit(
+            request.key,
+            request.at,
+            Action::Control {
+                id: control.id(),
+                millionths,
+            },
+        )?;
         self.variables.insert(control, millionths);
         self.dirty = true;
+        Ok(())
     }
     pub fn set_mix(&mut self, id: MixId) -> Result<(), Error> {
         if id.0 as usize >= self.catalog.routing().mix_count() {
             return Err(Error::UnknownAsset);
+        }
+        if id == self.mix {
+            return Ok(());
         }
         self.emit(Key::default(), Time::Ui(self.now), Action::Mix(id))?;
         self.mix = id;
@@ -303,6 +387,16 @@ impl AudioEngine {
                 p.cursor = p.cursor_at(self.now, speed);
                 p.anchor = self.now;
             }
+        }
+        if rate == Rate::PAUSED && self.clock.rate != Rate::PAUSED {
+            if let Some(paused) = self.catalog.routing.mix("Paused_Mix") {
+                self.resume_mix = Some(self.mix);
+                self.set_mix(paused)?;
+            }
+        } else if rate != Rate::PAUSED
+            && let Some(previous) = self.resume_mix.take()
+        {
+            self.set_mix(previous)?;
         }
         self.clock.set_rate(self.now, rate);
         self.emit(Key::default(), Time::Ui(self.now), Action::Rate(rate))
@@ -319,15 +413,34 @@ impl AudioEngine {
         }))
     }
     pub fn submit(&mut self, cue: Cue) -> Result<(), Error> {
+        self.submit_group(cue, &[])
+    }
+    /// An indexed stack is all-or-nothing. Losing any group member revokes the
+    /// occurrence. It never reads undisclosed entity indices from an asset.
+    pub fn submit_group(&mut self, cue: Cue, members: &[crate::Follow]) -> Result<(), Error> {
         let Some(source) = self.authorize(cue.request)? else {
             return Ok(());
         };
+        if members.len() > 64 {
+            return Err(Error::WorkLimit);
+        }
+        if !members.is_empty()
+            && (source != Source::Follow(members[0])
+                || members
+                    .iter()
+                    .any(|id| !self.view.emitters.contains_key(id)))
+        {
+            return Ok(());
+        }
         self.enqueue(Job {
+            group: members.into(),
             request: cue.request,
+            due: None,
             event: cue.event,
             source,
             parent: None,
             path: 0,
+            cycle: 0,
             depth: 0,
             args: Fields::new(),
             speech: None,
@@ -365,6 +478,7 @@ impl AudioEngine {
             return Err(Error::WorkLimit);
         }
         self.cancelled.insert(key);
+        self.placements.retain(|p| p.key != key);
         self.pending.retain(|p| p.job.request.key != key);
         let mut i = 0;
         while i < self.active.len() {
@@ -392,7 +506,17 @@ impl AudioEngine {
         let (id, request) = (live.id, live.job.request);
         if live.playing.is_some() {
             let logical = self.logical(request.at);
+            let job = self.active[i].job.clone();
             self.emit(request.key, logical, Action::Stop { id, reason, fade })?;
+            let first_silent = Sample(self.now.0.saturating_add(u64::from(fade)));
+            self.report(
+                &job,
+                Decision::Ended {
+                    id,
+                    reason,
+                    first_silent,
+                },
+            );
             if fade != 0 {
                 let p = self.active[i].playing.as_mut().expect("playing voice");
                 p.fading = Some(Sample(self.now.0.saturating_add(u64::from(fade))));
@@ -413,7 +537,7 @@ impl AudioEngine {
         }
         self.pending
             .retain(|p| p.job.parent != Some(id) || p.job.independent);
-        Ok(())
+        self.terminal(removed, reason)
     }
     fn logical(&self, domain: Time) -> Time {
         match domain {
@@ -434,10 +558,12 @@ impl AudioEngine {
 }
 
 fn same(a: &Job, b: &Job) -> bool {
-    a.request.key == b.request.key && a.path == b.path && a.parent == b.parent
+    a.request.key == b.request.key && a.path == b.path && a.parent == b.parent && a.cycle == b.cycle
 }
 fn disclosed(view: &View, job: &Job) -> bool {
-    view.resolve(job.source).is_some() && job.speech.is_none_or(|s| s.speaker.permitted(view))
+    view.resolve(job.source).is_some()
+        && job.group.iter().all(|id| view.emitters.contains_key(id))
+        && job.speech.is_none_or(|s| s.speaker.permitted(view))
 }
 fn speed(clock: Clock, at: Time) -> Rate {
     if matches!(at, Time::Game(_)) {

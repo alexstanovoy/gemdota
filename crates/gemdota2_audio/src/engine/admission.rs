@@ -11,6 +11,7 @@ impl AudioEngine {
         let mut budget = MAX_COMMANDS;
         while self.now < until {
             self.expire()?;
+            self.finish_tracks()?;
             let dirty = std::mem::take(&mut self.dirty);
             let mut i = 0;
             while i < self.active.len() {
@@ -23,13 +24,16 @@ impl AudioEngine {
                     && live.playing.as_ref().is_none_or(|p| p.fading.is_none())
                 {
                     budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
+                    let previous = self.active.len();
                     self.refresh(i)?;
-                } else {
-                    i += 1;
-                    continue;
+                    if self.active.len() < previous {
+                        continue;
+                    }
                 }
                 i += 1;
             }
+            self.finish_tracks()?;
+            let mut next = self.schedule_ambient(until)?;
             while let Some(i) = self.pending.iter().position(|p| {
                 p.waiting.is_none_or(|id| media.get(id).is_some())
                     && self
@@ -40,8 +44,9 @@ impl AudioEngine {
                 budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
                 let pending = self.pending.remove(i);
                 self.start(pending, media)?;
+                self.finish_tracks()?;
             }
-            let mut next = until;
+
             for live in &self.active {
                 let end = live
                     .playing
@@ -78,7 +83,8 @@ impl AudioEngine {
                     .is_some_and(|s| s <= self.now)
             {
                 if p.fading.is_some() {
-                    self.active.remove(i);
+                    let live = self.active.remove(i);
+                    self.terminal(live, End::Cancelled)?;
                 } else {
                     self.stop(i, End::Finished, 0)?;
                 }
@@ -87,6 +93,48 @@ impl AudioEngine {
             }
         }
         Ok(())
+    }
+
+    // End commands may stop other tracks. Drain iteratively so a graph cannot
+    // recurse through the host stack. Each iteration retires at least one id.
+    fn finish_tracks(&mut self) -> Result<(), Error> {
+        while let Some(id) = self.endings.pop_first() {
+            if let Some(i) = self.active.iter().position(|v| v.id == id) {
+                self.stop(i, End::Limit, 0)?;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn terminal(&mut self, mut removed: Live, reason: End) -> Result<(), Error> {
+        if !removed.terminal
+            || reason == End::VisibilityLost
+            || !disclosed(&self.view, &removed.job)
+        {
+            return Ok(());
+        }
+        let elapsed = self.elapsed(removed.job.request.at);
+        let out = self.evaluate(&removed.job, &mut removed.state, elapsed, true, true)?;
+        self.stop_requests(&removed.job, &out);
+        self.variables.extend(out.writes);
+        Ok(())
+    }
+    fn stop_requests(&mut self, job: &Job, out: &Evaluation) {
+        if out.stops.is_empty() && out.limits.is_empty() {
+            return;
+        }
+        for live in &self.active {
+            if live
+                .track
+                .as_ref()
+                .is_some_and(|q| out.stops.contains(&q.name))
+                || out
+                    .limits
+                    .iter()
+                    .any(|limit| limit.max == 0 && self.match_limit(limit, live, job))
+            {
+                self.endings.insert(live.id);
+            }
+        }
     }
 
     fn evaluate(
@@ -100,11 +148,14 @@ impl AudioEngine {
         let emitter = self.view.resolve(job.source).ok_or(Error::StaleEpoch)?;
         let ctx = Context {
             emitter: &emitter,
+            view: &self.view,
+            members: &job.group,
             listener: self.view.listener,
             source: job.source,
             key: job.request.key,
             seed: self.seed,
             path: job.path,
+            cycle: job.cycle,
             mix: self.mix,
             history: &self.selection,
             variables: &self.variables,
@@ -119,36 +170,46 @@ impl AudioEngine {
     }
 
     fn refresh(&mut self, i: usize) -> Result<(), Error> {
-        let mut live = self.active.remove(i);
+        let mut live = self.active.swap_remove(i);
         let elapsed = self.elapsed(live.job.request.at);
         let out = self.evaluate(&live.job, &mut live.state, elapsed, false, false)?;
         if out.exit || out.voice.is_none() && live.playing.is_some() {
-            self.active.insert(i, live);
+            let last = self.active.len();
+            self.active.push(live);
+            self.active.swap(i, last);
             self.stop(i, End::OutOfRange, 0)?;
             return Ok(());
         }
-        if let (Some(voice), Some(p)) = (&out.voice, &mut live.playing)
-            && p.start.gain != voice.gain
-        {
-            self.emit(
-                live.job.request.key,
-                self.logical(live.job.request.at),
-                Action::Change {
-                    id: live.id,
-                    gain: voice.gain,
-                    ramp: 0,
-                },
-            )?;
-            p.start.gain = voice.gain;
+        if let (Some(voice), Some(p)) = (&out.voice, &mut live.playing) {
+            let (gain, ramp) = self.ramp(&live.job, &live.state, voice)?;
+            if p.start.gain != gain {
+                self.emit(
+                    live.job.request.key,
+                    self.logical(live.job.request.at),
+                    Action::Change {
+                        id: live.id,
+                        gain,
+                        ramp,
+                    },
+                )?;
+                p.start.gain = gain;
+            }
         }
         live.deadline = self.wake(&live.job, &out, elapsed);
+        self.stop_requests(&live.job, &out);
         self.effects(&live.job, live.id, out)?;
-        self.active.insert(i, live);
+        let last = self.active.len();
+        self.active.push(live);
+        self.active.swap(i, last);
         Ok(())
     }
     fn wake(&self, job: &Job, out: &Evaluation, elapsed: i64) -> Option<Time> {
         let us = out.deadline?;
-        let when = job.request.at.offset(frames(us));
+        // A comparison on elapsed time first holds at the sample on or after the threshold.
+        let when = job
+            .request
+            .at
+            .offset((us as u128 * u128::from(SAMPLE_RATE)).div_ceil(UNIT as u128) as u64);
         if us <= elapsed || self.clock.sample(when).is_some_and(|s| s <= self.now) {
             None
         } else {
@@ -166,7 +227,20 @@ impl AudioEngine {
             return Ok(());
         }
         let (out, state) = if let Some(prepared) = prepared {
-            *prepared
+            let (mut out, mut state) = *prepared;
+            // Assets may have arrived after the listener, source or bus changed.
+            // Preserve the once-only selection and repeat checks, resample live inputs.
+            if out.voice.is_some() {
+                let fresh =
+                    self.evaluate(&job, &mut state, self.elapsed(job.request.at), false, false)?;
+                if fresh.exit || fresh.voice.is_none() {
+                    self.report(&job, Decision::Expired);
+                    return Ok(());
+                }
+                out.voice = fresh.voice;
+                out.deadline = fresh.deadline;
+            }
+            (out, state)
         } else {
             let mut state = State::default();
             let out = self.evaluate(&job, &mut state, 0, false, false)?;
@@ -196,7 +270,8 @@ impl AudioEngine {
             return Ok(());
         }
         let id = VoiceId(self.next_id);
-        let skipped = self.now.0.saturating_sub(scheduled.expect("due").0);
+        let due = job.due.get_or_insert(scheduled.expect("due"));
+        let skipped = self.now.0.saturating_sub(due.0);
         let playing = if let Some(voice) = &out.voice {
             let Some(clip) = media.get(voice.clip) else {
                 let wanted = voice.clip;
@@ -210,10 +285,11 @@ impl AudioEngine {
                 });
                 return Ok(());
             };
-            let Some(playing) = self.prepare(&job, id, voice, clip, skipped) else {
+            let Some(mut playing) = self.prepare(&job, id, voice, clip, skipped) else {
                 self.report(&job, Decision::Expired);
                 return Ok(());
             };
+            (playing.start.gain, playing.start.fade_in) = self.ramp(&job, &state, voice)?;
             Some(playing)
         } else {
             None
@@ -236,6 +312,7 @@ impl AudioEngine {
             self.report(&job, Decision::Silent);
         }
         let deadline = self.wake(&job, &out, 0);
+        let terminal = out.queue.is_some() || !out.writes.is_empty() || out.dependent;
         let (kind, duration, track) = (out.kind, out.duration, out.queue.clone());
         self.effects(&job, id, out)?;
         if keep {
@@ -248,9 +325,28 @@ impl AudioEngine {
                 kind,
                 duration,
                 track,
+                terminal,
             });
         }
         Ok(())
+    }
+
+    // The envelope endpoints come from the same program. Several stacks start
+    // above zero. A preview must never commit opvar writes or child starts.
+    fn ramp(&self, job: &Job, state: &State, voice: &Voice) -> Result<(crate::Gain, u32), Error> {
+        let length = u64::from(voice.fade_in);
+        if length == 0 {
+            return Ok((voice.gain, 0));
+        }
+        let remaining = length.saturating_sub(frames(self.elapsed(job.request.at)));
+        if remaining == 0 {
+            return Ok((voice.gain, 0));
+        }
+        let end = (length * UNIT as u64).div_ceil(u64::from(SAMPLE_RATE)) as i64;
+        let target = self
+            .evaluate(job, &mut state.clone(), end, false, false)?
+            .voice;
+        Ok((target.map_or(voice.gain, |v| v.gain), remaining as u32))
     }
 
     fn prepare(
@@ -264,11 +360,25 @@ impl AudioEngine {
         if voice.pitch == Rate::PAUSED {
             return None;
         }
-        let looping = clip
+        let mut looping = clip
             .loop_range()
             .map(|r| [r.start, r.end])
             .or_else(|| voice.looping.then_some([0, clip.frames()]));
-        let offset = i128::from(voice.start.max(0)) * i128::from(clip.rate()) / i128::from(UNIT);
+        if voice.restart > 0 {
+            let to_frame = |us: i64| {
+                u32::try_from(
+                    (i128::from(us.max(0)) * i128::from(clip.rate()) + i128::from(UNIT) / 2)
+                        / i128::from(UNIT),
+                )
+                .ok()
+            };
+            let a = to_frame(voice.start)?;
+            let b = a.checked_add(to_frame(voice.restart)?)?;
+            if a >= b || b > clip.frames() {
+                return None;
+            }
+            looping = Some([a, b]);
+        }
         let mut start = Start {
             id,
             parent: job.parent,
@@ -278,21 +388,26 @@ impl AudioEngine {
             source: job.source,
             group: voice.group,
             priority: self.catalog.routing().priority(voice.group),
-            cursor: Cursor::at(u32::try_from(offset).ok()?),
+            cursor: Cursor::at(0),
             rate: clip.rate(),
             looping,
             pitch: voice.pitch,
+            onset: voice.gain,
             gain: voice.gain,
             fade_in: voice.fade_in,
             fade_out: voice.fade_out,
             speech: job.speech,
             has_lips: clip.lips().is_some(),
         };
-        start.cursor = start.advance(
-            start.cursor,
-            start.step(speed(self.clock, job.request.at)),
-            skipped,
-        );
+        if skipped > 0 {
+            let elapsed = match job.request.at {
+                Time::Ui(_) => u128::from(skipped) * UNIT as u128,
+                Time::Game(t) => (self.clock.game_at(self.now).0 - t.0).max(0) as u128,
+            };
+            let advance =
+                elapsed.saturating_mul(u128::from(start.rate) * u128::from(start.pitch.0));
+            start.cursor = start.advance(start.cursor, advance, 1);
+        }
         if start.cursor.frame() >= clip.frames() {
             return None;
         }
@@ -338,10 +453,13 @@ impl AudioEngine {
             request.at = self.logical(request.at);
             self.enqueue(Job {
                 request,
+                due: None,
+                group: job.group.clone(),
                 source: job.source,
                 event,
                 parent: Some(id),
                 path,
+                cycle: job.cycle,
                 depth: job.depth + 1,
                 args,
                 speech: job.speech,
@@ -370,8 +488,20 @@ impl AudioEngine {
         for live in &self.active {
             if let Some(current) = live.track.as_ref().filter(|t| t.name == target.sync) {
                 let elapsed = frames(self.elapsed(live.job.request.at));
-                if let Some(&point) = current.sync_points.iter().find(|&&p| p > elapsed) {
-                    return point - elapsed;
+                let earliest = elapsed.saturating_add(target.lead);
+                let duration = current.end.saturating_sub(current.lead);
+                let offset = earliest
+                    .saturating_sub(current.lead)
+                    .checked_div(duration)
+                    .unwrap_or(0)
+                    * duration;
+                if let Some(sync) = current
+                    .sync_points
+                    .iter()
+                    .map(|v| v.saturating_add(offset))
+                    .find(|&point| point >= earliest)
+                {
+                    return sync - earliest;
                 }
             }
         }
@@ -442,16 +572,20 @@ impl AudioEngine {
                 .iter()
                 .filter_map(|v| {
                     let p = v.playing.as_ref()?;
-                    let peak = u64::from(p.start.gain.peak()) * u64::from(p.clip.peak_millionths());
-                    let audible = if p.fading.is_some() { 0 } else { peak };
-                    Some((p.start.priority, audible, p.anchor, v.job.request.key, v.id))
+                    let audible = self.audibility(p);
+                    Some((
+                        p.start.priority,
+                        audible,
+                        v.job.due.unwrap_or(p.anchor),
+                        v.job.request.key,
+                        v.id,
+                    ))
                 })
                 .min();
             let Some((priority, peak, _, _, id)) = target else {
                 return Err(Error::WorkLimit);
             };
-            let incoming_peak =
-                u64::from(new.start.gain.peak()) * u64::from(new.clip.peak_millionths());
+            let incoming_peak = self.audibility(new);
             if incoming_peak == 0 || (new.start.priority, incoming_peak) < (priority, peak) {
                 self.report(job, Decision::Refused);
                 return Ok(false);
@@ -474,6 +608,17 @@ impl AudioEngine {
             }
         }
         Ok(true)
+    }
+    fn audibility(&self, voice: &Playing) -> u128 {
+        if voice.fading.is_some() {
+            return 0;
+        }
+        let level = self
+            .catalog
+            .routing
+            .gain_millionths(self.mix, voice.start.group)
+            .max(0) as u128;
+        u128::from(voice.start.gain.peak()) * u128::from(voice.clip.peak_millionths()) * level
     }
     fn match_limit(&self, limit: &Limit, live: &Live, job: &Job) -> bool {
         limit.matches(

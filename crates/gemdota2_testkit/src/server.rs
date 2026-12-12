@@ -9,7 +9,9 @@ use bota_server::{
     outside::{LimitClock, ManualClock, Outside, StopRequest},
     spectators::Spectators,
 };
-use gemdota2_engine::api::{ClientApp, Clock, Input, Instant, Tick, Transmission, WorldFrame};
+use gemdota2_engine::api::{
+    ClientApp, Clock, Input, Instant, Tick, TickContext, Transmission, WorldFrame,
+};
 use gemdota2_feed::Session;
 use std::{
     io::{self, Read, Write},
@@ -180,12 +182,17 @@ impl Client {
     pub fn act(&mut self, input: Input) -> Vec<Transmission> {
         let now = self.now();
         self.app.input(now, input).unwrap();
-        self.pump(now)
+        self.pump(now, &mut |_| {})
     }
 
-    fn pump(&mut self, now: Instant) -> Vec<Transmission> {
+    fn pump(
+        &mut self,
+        now: Instant,
+        observe: &mut impl FnMut(&TickContext<'_>),
+    ) -> Vec<Transmission> {
         self.app
             .advance_to(now, |context| {
+                observe(&context);
                 self.events
                     .extend(context.facts().map(|fact| fact.event().clone()))
             })
@@ -214,14 +221,19 @@ impl Client {
     }
 
     pub fn until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>) -> bool) {
-        self.receive_until(goal, |app, _| predicate(app));
+        self.receive_until(goal, |app, _| predicate(app), |_| {});
     }
 
     pub fn until_snapshot(&mut self) {
-        self.receive_until("snapshot before its events", |_, snapshot| snapshot);
+        self.receive_until("snapshot before its events", |_, snapshot| snapshot, |_| {});
     }
 
-    fn receive_until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>, bool) -> bool) {
+    fn receive_until(
+        &mut self,
+        goal: &str,
+        predicate: impl Fn(&ClientApp<Session>, bool) -> bool,
+        mut observe: impl FnMut(&TickContext<'_>),
+    ) {
         let mut snapshot = false;
         let mut pings = 0;
         let mut last = None;
@@ -247,7 +259,7 @@ impl Client {
             };
             let now = self.now();
             self.app.server(now, message).unwrap();
-            self.pump(now);
+            self.pump(now, &mut observe);
         }
         panic!(
             "did not reach {goal}, last {last:?}, {:?} at {:?}, refusal {:?}",
@@ -258,11 +270,17 @@ impl Client {
     }
 
     pub fn step(a: &mut Client, b: &mut Client) {
+        Self::step_observing(a, b, |_| {});
+    }
+    pub fn step_observing(a: &mut Client, b: &mut Client, observe: impl FnMut(&TickContext<'_>)) {
         let next = Tick::from_record(a.app.latest_tick().expect("opening tick").index() + 1);
         a.act(Input::EndTurn);
         b.act(Input::EndTurn);
-        for client in [a, b] {
-            client.until("next complete tick", |app| app.latest_tick() == Some(next));
-        }
+        a.receive_until(
+            "next complete tick",
+            |app, _| app.latest_tick() == Some(next),
+            observe,
+        );
+        b.until("next complete tick", |app| app.latest_tick() == Some(next));
     }
 }

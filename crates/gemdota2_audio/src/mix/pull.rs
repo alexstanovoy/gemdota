@@ -28,6 +28,7 @@ pub struct Meters {
 pub struct Mixer {
     epoch: Epoch,
     next: Sample,
+    last_sequence: Option<u64>,
     rate: Rate,
     mix: MixId,
     levels: Levels,
@@ -41,6 +42,7 @@ impl Mixer {
         Self {
             epoch,
             next,
+            last_sequence: None,
             rate: Rate::NORMAL,
             mix: MixId::default(),
             levels: Levels::new(&routing),
@@ -64,7 +66,23 @@ impl Mixer {
 
     /// Pull [next, next + output.len()). Consume exactly the returned command prefix.
     /// The host discards queued PCM and installs a fresh mixer on epoch change.
+    /// On a broken stream the entire pull is silent. Restore a paired checkpoint
+    /// or install a new epoch before supplying another batch.
     pub fn pull(
+        &mut self,
+        media: &Media,
+        commands: &[Command],
+        output: &mut [[f32; 2]],
+    ) -> Result<usize, PullError> {
+        let result = self.try_pull(media, commands, output);
+        if result.is_err() {
+            output.fill([0.; 2]);
+            self.active.clear();
+            self.levels.reset();
+        }
+        result
+    }
+    fn try_pull(
         &mut self,
         media: &Media,
         commands: &[Command],
@@ -85,7 +103,11 @@ impl Mixer {
             if at >= end {
                 break;
             }
-            if at < self.next.0 {
+            if at < self.next.0
+                || self
+                    .last_sequence
+                    .is_some_and(|prior| cmd.header.sequence <= prior)
+            {
                 return Err(PullError::LateOrUnordered);
             }
             let until = offset + (at - self.next.0) as usize;
@@ -93,6 +115,7 @@ impl Mixer {
             self.next = Sample(at);
             offset = until;
             self.apply(media, cmd)?;
+            self.last_sequence = Some(cmd.header.sequence);
             count += 1;
         }
         self.render(&mut output[offset..]);
@@ -123,7 +146,7 @@ impl Mixer {
                 let gain = if start.fade_in == 0 {
                     start.gain
                 } else {
-                    Gain::SILENT
+                    start.onset
                 };
                 self.active.push(Voice {
                     start,
@@ -133,7 +156,7 @@ impl Mixer {
                     step: start.step(speed),
                     from: gain,
                     to: start.gain,
-                    ramp: start.fade_in,
+                    ramp: u64::from(start.fade_in) * UNIT as u64,
                     elapsed: 0,
                     stopping: false,
                 });
@@ -155,6 +178,7 @@ impl Mixer {
                     v.ramp_to(gain, ramp);
                 }
             }
+            Action::Control { .. } => (), // All audible changes have been lowered to voice commands.
             Action::Rate(rate) => {
                 self.rate = rate;
                 for v in &mut self.active {
@@ -185,7 +209,7 @@ impl Mixer {
             let mut activity = [0.; 32];
             // Retain preserves insertion order, including when a voice ends mid-block.
             self.active
-                .retain_mut(|voice| voice.mix(&mut buses, &mut activity));
+                .retain_mut(|voice| voice.mix(&mut buses, &mut activity, self.rate));
             let result = self
                 .levels
                 .output(&self.routing, self.mix, &activity, &mut buses);
@@ -209,8 +233,8 @@ struct Voice {
     step: u128,
     from: Gain,
     to: Gain,
-    ramp: u32,
-    elapsed: u32,
+    ramp: u64,
+    elapsed: u64,
     stopping: bool,
 }
 impl Voice {
@@ -231,12 +255,16 @@ impl Voice {
     fn ramp_to(&mut self, gain: Gain, ramp: u32) {
         self.from = self.gain();
         self.to = gain;
-        self.ramp = ramp;
+        self.ramp = u64::from(ramp) * UNIT as u64;
         self.elapsed = 0;
     }
-    fn mix(&mut self, buses: &mut Buses, activity: &mut [f32; 32]) -> bool {
-        if self.step == 0 && !self.stopping {
-            return true;
+    fn mix(&mut self, buses: &mut Buses, activity: &mut [f32; 32], speed: Rate) -> bool {
+        if self.step == 0 {
+            if !self.stopping {
+                return true;
+            }
+            self.elapsed = self.elapsed.saturating_add(UNIT as u64);
+            return self.elapsed < self.ramp;
         }
         let index = self.start.group.0 as usize;
         let gain = self.gain();
@@ -257,7 +285,12 @@ impl Voice {
         if gain.peak() != 0 && self.clip.peak_millionths() != 0 {
             activity[index] += gain.trigger as f32 / UNIT as f32;
         }
-        self.elapsed = self.elapsed.saturating_add(1);
+        let delta = if self.game && !self.stopping {
+            u64::from(speed.0)
+        } else {
+            UNIT as u64
+        };
+        self.elapsed = self.elapsed.saturating_add(delta);
         self.cursor = self.start.advance(self.cursor, self.step, 1);
         !(self.stopping && self.elapsed >= self.ramp) && self.cursor.frame() < self.clip.frames()
     }

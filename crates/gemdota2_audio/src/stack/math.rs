@@ -148,14 +148,7 @@ pub(super) fn eval(
             let Port::List(rows) = i.field(i.text("public_field_name"))? else {
                 return None;
             };
-            let points: Vec<_> = rows
-                .iter()
-                .filter_map(|row| {
-                    let Port::List(cols) = row else { return None };
-                    Some([cols.first()?.number()?, cols.get(1)?.number()?])
-                })
-                .collect();
-            curve(value, &points)
+            spline(rows, value)?
         }
         "math_remap_float" => {
             let max = n("input_max");
@@ -252,4 +245,80 @@ pub(super) fn eval(
         _ => return None,
     };
     Some(Port::Number(answer))
+}
+
+/// A six-column Source curve specifies distance, gain, two slopes and the
+/// incoming/outgoing tangent modes. Mode 3 links a handle to the opposite one.
+fn spline(rows: &[Port], x: i64) -> Option<i64> {
+    let at = |index: usize| -> Option<[i64; 6]> {
+        let Port::List(row) = rows.get(index)? else {
+            return None;
+        };
+        if row.len() < 2 {
+            return None;
+        }
+        Some(std::array::from_fn(|n| {
+            row.get(n).and_then(Port::number).unwrap_or(0)
+        }))
+    };
+    let mut a = at(0)?;
+    if x <= a[0] {
+        return Some(a[1]);
+    }
+    for index in 1..rows.len() {
+        let b = at(index)?;
+        if x > b[0] {
+            a = b;
+            continue;
+        }
+        let width = b[0].checked_sub(a[0])?;
+        if width <= 0 {
+            return None;
+        }
+        let slope =
+            |p: [i64; 6], q: [i64; 6]| div(q[1].saturating_sub(p[1]), q[0].saturating_sub(p[0]));
+        let tangent = |n: usize, knot: [i64; 6], mut side: usize| {
+            if knot[4 + side] == 3 * UNIT {
+                side = 1 - side;
+            }
+            let before = n.checked_sub(1).and_then(at).unwrap_or(knot);
+            let after = at(n + 1).unwrap_or(knot);
+            match knot[4 + side] / UNIT {
+                0 if side == 0 => Some(slope(before, knot)),
+                0 => Some(slope(knot, after)),
+                1 => Some(slope(before, after)),
+                2 => Some(knot[2 + side]),
+                5 => Some(0),
+                _ => None,
+            }
+        };
+        let out = tangent(index - 1, a, 1)?;
+        let incoming = tangent(index, b, 0)?;
+        let t = div(x - a[0], width);
+        let u = UNIT - t;
+        let smooth = mul(mul(t, t), 3 * UNIT - 2 * t);
+        let slopes = mul(mul(t, u), mul(out, u).saturating_sub(mul(incoming, t)));
+        let y = a[1]
+            .saturating_add(mul(b[1].saturating_sub(a[1]), smooth))
+            .saturating_add(mul(width, slopes));
+        return Some(y);
+    }
+    Some(a[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cubic_curve_distinguishes_an_explicit_horizontal_tangent_from_linear() {
+        let knot = |x, y, slope, mode| {
+            Port::List([x, y, slope, slope, mode, mode].map(Port::Number).into())
+        };
+        let rows = [knot(0, 0, 0, 2 * UNIT), knot(UNIT, UNIT, 0, 2 * UNIT)];
+        assert_eq!(spline(&rows, UNIT / 4), Some(156250));
+        assert_eq!(spline(&rows, UNIT), Some(UNIT));
+        assert_eq!(spline(&rows, UNIT * 2), Some(UNIT));
+        let linear = [knot(0, 0, 0, 0), knot(UNIT, UNIT, 0, 0)];
+        assert_eq!(spline(&linear, UNIT / 4), Some(250000));
+    }
 }

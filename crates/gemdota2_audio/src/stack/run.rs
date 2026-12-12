@@ -16,6 +16,15 @@ pub struct Control {
     operator: Text,
     field: Text,
 }
+impl Control {
+    pub fn id(&self) -> crate::ControlId {
+        let mut hash = 0xcbf29ce484222325;
+        for text in [&self.stack, &self.operator, &self.field] {
+            hash = extend(extend(hash, text.as_bytes()), &[0]);
+        }
+        crate::ControlId(hash)
+    }
+}
 pub(crate) type Variables = BTreeMap<Control, i64>;
 pub(crate) type Selection = BTreeMap<(EventId, u64), Vec<u16>>;
 
@@ -47,19 +56,23 @@ impl Catalog {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
-    once: BTreeMap<u64, Fields>,
+    frames: Vec<(u64, Vec<Node>)>,
     pub(super) scalars: BTreeMap<u64, i64>,
     pub(super) last: i64,
     latched: BTreeSet<u64>,
     pub finished: BTreeSet<u64>,
+    diagnosed: BTreeSet<Text>,
 }
 pub(crate) struct Context<'a> {
     pub emitter: &'a Emitter,
+    pub view: &'a crate::View,
+    pub members: &'a [crate::Follow],
     pub listener: Listener,
     pub source: Source,
     pub key: Key,
     pub seed: Seed,
     pub path: u64,
+    pub cycle: u64,
     pub mix: MixId,
     pub history: &'a Selection,
     pub variables: &'a Variables,
@@ -77,6 +90,7 @@ pub(crate) struct Voice {
     pub group: GroupId,
     pub delay: u64,
     pub start: i64,
+    pub restart: i64,
     pub fade_in: u32,
     pub fade_out: u32,
     pub gain: Gain,
@@ -127,6 +141,8 @@ pub(crate) struct Queue {
     pub override_priority: bool,
     pub sync: Text,
     pub sync_points: Vec<u64>,
+    pub lead: u64,
+    pub end: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,16 +171,46 @@ impl Evaluation {
     }
 }
 
-type Outputs = BTreeMap<Text, Fields>;
+// A slot is re-used on every evaluation. The common one-output math case
+// needs no per-node map allocations, including on the first evaluation.
+#[derive(Clone, Debug, Default)]
+struct Node {
+    output: Port,
+    extra: Fields,
+    enabled: bool,
+    once: bool,
+}
+impl Node {
+    fn get(&self, key: &str) -> Option<&Port> {
+        if !self.enabled {
+            return None;
+        }
+        if key == "output" {
+            Some(&self.output)
+        } else {
+            self.extra.get(key)
+        }
+    }
+    fn set(&mut self, key: &str, value: Port) {
+        if key == "output" {
+            self.output = value;
+        } else if let Some(slot) = self.extra.get_mut(key) {
+            *slot = value;
+        } else {
+            self.extra.insert(key.into(), value);
+        }
+    }
+}
 pub(super) struct Inputs<'a> {
     fields: &'a Fields,
-    outputs: &'a Outputs,
+    outputs: &'a [Node],
+    program: &'a [Operator],
 }
 impl<'a> Inputs<'a> {
     fn resolve(&self, mut port: &'a Port) -> Option<&'a Port> {
         for _ in 0..16 {
             match port {
-                Port::Link(op, key) => port = self.outputs.get(op)?.get(key)?,
+                Port::Link(_, key, index) => port = self.outputs.get(*index)?.get(key)?,
                 _ => return Some(port),
             }
         }
@@ -175,7 +221,11 @@ impl<'a> Inputs<'a> {
     }
     pub(super) fn field(&self, address: &str) -> Option<&'a Port> {
         let (op, key) = address.split_once('.')?;
-        self.resolve(self.outputs.get(op)?.get(key)?)
+        self.resolve(self.node(op)?.get(key)?)
+    }
+    fn node(&self, op: &str) -> Option<&'a Node> {
+        self.outputs
+            .get(self.program.iter().position(|o| &*o.name == op)?)
     }
     pub(super) fn or(&self, k: &str, default: i64) -> i64 {
         self.get(k).and_then(Port::number).unwrap_or(default)
@@ -245,6 +295,10 @@ struct Run<'a> {
     out: Evaluation,
     group: Option<GroupId>,
     trigger: Option<i64>,
+    pan: Option<i64>,
+    send: i64,
+    graph: Option<Text>,
+    speakers: [i64; 2],
     budget: usize,
 }
 
@@ -256,9 +310,6 @@ impl Catalog {
         state: &mut State,
     ) -> Result<Evaluation, &'static str> {
         let definition = &self.events[event.index()];
-        let mut public = definition.params.clone();
-        public.extend(input.args.clone());
-        public.insert("position".into(), Port::Vector(vector(input.emitter.point)));
         let mut run = Run {
             catalog: self,
             event,
@@ -267,10 +318,13 @@ impl Catalog {
             out: Evaluation::default(),
             group: None,
             trigger: None,
+            pan: None,
+            send: UNIT,
+            graph: None,
+            speakers: [0; 2],
             budget: 4096,
         };
-        let vars = run.stack(&definition.stack, public, run.input.path, 0)?;
-        run.out.kind = vars.get("event_type").and_then(Port::number).unwrap_or(0);
+        run.stack(&definition.stack, None, run.input.path, 0)?;
         run.out.duration = self.duration_micros(event).unwrap_or(0);
         run.state.last = run.input.elapsed;
         Ok(run.out)
@@ -281,7 +335,7 @@ impl Run<'_> {
     fn stack(
         &mut self,
         stack: &str,
-        public: Fields,
+        import: Option<(&Operator, &Inputs<'_>)>,
         path: u64,
         depth: u8,
     ) -> Result<Fields, &'static str> {
@@ -289,43 +343,79 @@ impl Run<'_> {
             return Err("stack import depth");
         }
         let program = self.catalog.stacks.get(stack).ok_or("missing stack")?;
-        let mut outputs = Outputs::new();
+        let cache = &mut self.state.frames;
+        let mut nodes = if let Some(slot) = cache.iter().position(|(key, _)| *key == path) {
+            cache.swap_remove(slot).1
+        } else {
+            vec![Node::default(); program.len()]
+        };
         let mut count = 0;
         let mut pc = 0;
+        for (op, node) in program.iter().zip(&mut nodes) {
+            if &*op.class == "sos_goto" {
+                node.enabled = false;
+            }
+        }
         while let Some(op) = program.get(pc) {
             self.budget = self.budget.checked_sub(1).ok_or("operator work bound")?;
+            let index = pc;
             pc += 1;
+            if nodes[index].once {
+                continue;
+            }
             let address = extend(path, &(pc as u64).to_le_bytes());
+            let mut node = std::mem::take(&mut nodes[index]);
             let i = Inputs {
                 fields: &op.fields,
-                outputs: &outputs,
+                outputs: &nodes,
+                program,
             };
-            if let Some(saved) = self.state.once.get(&address) {
-                outputs.insert(op.name.clone(), saved.clone());
-                continue;
-            }
             if i.or("input_execute", UNIT) == 0 {
                 self.state.latched.remove(&address);
-                if &*op.class == "calc_audibility" {
-                    outputs.insert(
-                        op.name.clone(),
-                        Fields::from([("output".into(), Port::Number(UNIT))]),
-                    );
+                node.enabled = &*op.class == "calc_audibility";
+                if node.enabled {
+                    node.output = Port::Number(UNIT);
                 }
+                nodes[index] = node;
                 continue;
             }
-            let once = i.yes("execute_once");
-            let mut out = Fields::new();
+            node.once = i.yes("execute_once");
             match &*op.class {
                 "util_null" => {
-                    out = i.args(op);
+                    if !node.enabled {
+                        node.extra = i.args(op);
+                        if &*op.name == "public" && import.is_none() {
+                            node.extra
+                                .extend(self.catalog.events[self.event.index()].params.clone());
+                            node.extra.extend(self.input.args.clone());
+                        }
+                    }
                     if &*op.name == "public" {
-                        out.extend(public.clone());
+                        if let Some((parent, inputs)) = import {
+                            for (key, port) in &parent.args {
+                                if let Some(v) = inputs.resolve(port) {
+                                    node.set(key, v.clone());
+                                }
+                            }
+                        } else {
+                            node.set("position", Port::Vector(vector(self.input.emitter.point)));
+                            if node.extra.contains_key("num_entities") {
+                                node.set(
+                                    "num_entities",
+                                    Port::Number(self.input.members.len().max(1) as i64 * UNIT),
+                                );
+                            }
+                            self.out.kind = node
+                                .extra
+                                .get("event_type")
+                                .and_then(Port::number)
+                                .unwrap_or(0);
+                        }
                     }
                 }
                 "sos_import_stack" => {
-                    let args = i.args(op);
-                    out = self.stack(i.text("import_stack"), args, address, depth + 1)?;
+                    node.extra =
+                        self.stack(i.text("import_stack"), Some((op, &i)), address, depth + 1)?;
                     if self.out.exit {
                         break;
                     }
@@ -335,51 +425,63 @@ impl Run<'_> {
                         self.out.exit = true;
                         break;
                     }
-                    if count < (i.num("input_max_loop_count") / UNIT).clamp(0, 64) {
+                    if count + 1 < (i.num("input_max_loop_count") / UNIT).clamp(0, 64) {
                         pc = program
                             .iter()
                             .position(|op| &*op.name == i.text("input_goto_operator"))
                             .ok_or("unknown jump target")?;
                         count += 1;
+                        node.set("output_goto_count", Port::Number(count * UNIT));
                     }
                 }
                 "opvar_set_float" => {
                     let key = i.address();
                     let value = i.num("input");
                     if key.stack.is_empty() {
-                        outputs
-                            .entry(key.operator)
-                            .or_default()
-                            .insert(key.field, Port::Number(value));
+                        if let Some(slot) = program.iter().position(|o| o.name == key.operator) {
+                            nodes[slot].set(&key.field, Port::Number(value));
+                        }
                     } else {
                         self.out.writes.insert(key, value);
                     }
-                    continue;
                 }
-                _ => self.operator(op, &i, &mut out, address)?,
+                _ => self.operator(op, &i, &mut node, address)?,
             }
-            if once {
-                self.state.once.insert(address, out.clone());
-            }
-            outputs.insert(op.name.clone(), out);
+            node.enabled = true;
+            nodes[index] = node;
         }
-        Ok(outputs.remove("public").unwrap_or_default())
+        let exported = if import.is_some_and(|(op, _)| op.referenced) {
+            program
+                .iter()
+                .position(|op| &*op.name == "public")
+                .map(|i| nodes[i].extra.clone())
+                .unwrap_or_default()
+        } else {
+            Fields::new()
+        };
+        self.state.frames.push((path, nodes));
+        Ok(exported)
     }
 
     fn operator(
         &mut self,
         op: &Operator,
         i: &Inputs<'_>,
-        out: &mut Fields,
+        out: &mut Node,
         id: u64,
     ) -> Result<(), &'static str> {
         use Port::{Number as N, Vector};
         let ctx = &self.input;
         let emitter = ctx.emitter;
-        let draw = ctx.seed.draw(ctx.key, id, 1);
-        let mut set = |name: &str, value: Port| {
-            out.insert(name.into(), value);
+        let draw = if matches!(
+            &*op.class,
+            "opvar_get_vsnd" | "math_random_float" | "math_randomize_float"
+        ) {
+            ctx.seed.draw(ctx.key, id, ctx.cycle.wrapping_add(1))
+        } else {
+            0
         };
+        let mut set = |name: &str, value: Port| out.set(name, value);
         match &*op.class {
             "get_system_globals" => {
                 for k in [
@@ -411,6 +513,15 @@ impl Run<'_> {
                 set("output_entity_classname", Port::Text(emitter.class.clone()));
             }
             "game_entity_info" => {
+                let emitter = if ctx.members.is_empty() {
+                    emitter
+                } else {
+                    let index = (i.num("input_entity_index").max(0) / UNIT) as usize;
+                    ctx.members
+                        .get(index)
+                        .and_then(|id| ctx.view.emitters.get(id))
+                        .ok_or("undisclosed grouped source")?
+                };
                 set("output_success", N(UNIT));
                 set("output_position", Vector(vector(emitter.point)));
                 set("output_velocity", N(i64::from(emitter.speed_milli) * 1000));
@@ -418,7 +529,10 @@ impl Run<'_> {
                     "output_entity_is_actual_player_entity",
                     N(flag(emitter.local)),
                 );
-                set("output_entity_is_player", N(flag(emitter.local)));
+                set(
+                    "output_entity_is_player",
+                    N(flag(emitter.local || emitter.player)),
+                );
                 set(
                     "output_is_selected_by_local_player",
                     N(flag(emitter.selected)),
@@ -434,11 +548,16 @@ impl Run<'_> {
                     N(if ctx.stopped { 1 } else { 0 }),
                 );
             }
+            "opvar_get_float"
+                if i.text("array_selection_type") == "index"
+                    && i.text("input_field_name") == "entities" =>
+            {
+                set("output", N(i.num("input_index")));
+            }
             "opvar_get_float" => {
                 let key = i.address();
                 let value = if key.stack.is_empty() {
-                    i.outputs
-                        .get(&key.operator)
+                    i.node(&key.operator)
                         .and_then(|o| o.get(&key.field))
                         .and_then(Port::number)
                 } else {
@@ -540,6 +659,16 @@ impl Run<'_> {
                     override_priority: i.yes("priority_override"),
                     sync: i.text("input_sync_track_name").into(),
                     sync_points,
+                    lead: frames(
+                        i.field("public.start_point")
+                            .and_then(Port::number)
+                            .unwrap_or(0),
+                    ),
+                    end: frames(
+                        i.field("public.end_point")
+                            .and_then(Port::number)
+                            .unwrap_or(0),
+                    ),
                 });
             }
             "track_stop" => self.out.stops.push(i.text("input_track_name").into()),
@@ -563,7 +692,55 @@ impl Run<'_> {
                 };
                 set("output", Port::Stereo(speakers));
             }
-            "calc_audibility" => set("output", N(UNIT)),
+            "calc_audibility" => set("output", N(flag(!emitter.fogged))),
+            "accumulate_indexed_speakers" => {
+                if i.num("input_index") == 0 {
+                    self.speakers = [0; 2];
+                }
+                let gains = i.stereo("input").unwrap_or([0; 2]);
+                for (total, n) in self.speakers.iter_mut().zip(gains) {
+                    *total = total.saturating_add(n);
+                }
+                set("output", Port::Stereo(self.speakers));
+            }
+            "sos_builtins" | "sos_set_builtins" => {
+                let field = if &*op.class == "sos_builtins" {
+                    "_voicegraph"
+                } else {
+                    "input_voicegraph"
+                };
+                if let Some(Port::Text(name)) = i
+                    .get(field)
+                    .filter(|p| p.text().is_some_and(|s| !s.is_empty()))
+                {
+                    self.graph = Some(name.clone());
+                }
+            }
+            "vmix_voicegraph_input" => match i.text("input_name") {
+                "pan_amount" => self.pan = Some(i.num("input").clamp(-UNIT, UNIT)),
+                "hrtf_on" | "HRTF Mix" if !i.yes("input") || self.graph.is_none() => (),
+                name => {
+                    if self.state.diagnosed.insert(name.into()) {
+                        self.out.unsupported.push(name.into());
+                    }
+                }
+            },
+            "calc_spatialize_speakers_hrtf" => {
+                if i.num("input_hrtf_on") == UNIT && self.state.diagnosed.insert(op.class.clone()) {
+                    self.out.unsupported.push(op.class.clone());
+                }
+                // The two non-HRTF tracks pass the stereo input to the voice graph.
+                set("output", Port::Stereo([UNIT; 2]));
+            }
+            "vmix_mixgraph_send" if i.text("send_type") == "named" => {
+                self.group = Some(
+                    self.catalog
+                        .routing
+                        .group(i.text("submix_name"))
+                        .ok_or("unmapped named VMIX send")?,
+                );
+                self.send = i.num("input");
+            }
             "dota_ground_under_water" => set("output", N(flag(emitter.underwater))),
             "util_elements_float3" => {
                 for (k, n) in ["output_0", "output_1", "output_2"]
@@ -579,7 +756,7 @@ impl Run<'_> {
                 if let Some(value) = eval(kind, i, self.state, id, draw, ctx.elapsed, &mut self.out)
                 {
                     set("output", value);
-                } else {
+                } else if self.state.diagnosed.insert(op.class.clone()) {
                     self.out.unsupported.push(op.class.clone());
                 }
             }
@@ -588,13 +765,22 @@ impl Run<'_> {
     }
 
     fn voice(&self, i: &Inputs<'_>) -> Option<Voice> {
-        let &Port::Sample(clip, variant) = i.get("input_vsnd1")? else {
-            return None;
+        let (clip, variant) = match i.get("input_vsnd1")? {
+            &Port::Sample(id, n) => (id, n),
+            Port::List(_) | Port::Text(_) => (self.catalog.track(self.event)?.files.first()?.0, 0),
+            _ => return None,
         };
-        let stereo = i
-            .stereo("input_speaker_volumes")
-            .unwrap_or([UNIT; 2])
-            .map(|v| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
+        let pan = if self.graph.is_some() && i.text("input_track1") == "stereo" {
+            self.pan.unwrap_or(0)
+        } else {
+            0
+        };
+        let balance = [UNIT - pan.max(0), UNIT + pan.min(0)];
+        let gains = i.stereo("input_speaker_volumes").unwrap_or([UNIT; 2]);
+        let stereo: [i32; 2] = std::array::from_fn(|ch| {
+            crate::space::mul(crate::space::mul(gains[ch], balance[ch]), self.send)
+                .clamp(i32::MIN.into(), i32::MAX.into()) as i32
+        });
         let trigger = self
             .trigger
             .unwrap_or_else(|| i64::from(stereo[0].unsigned_abs().max(stereo[1].unsigned_abs())));
@@ -606,7 +792,12 @@ impl Run<'_> {
             pitch: Rate::from_millionths(i.or("input_pitch", UNIT).clamp(0, u32::MAX.into()) as u32),
             group: self.group.unwrap_or_default(),
             delay: frames(i.num("input_delay")),
-            start: public("public.start_point").max(i.num("input_restart_time")),
+            start: self.catalog.events[self.event.index()]
+                .params
+                .get("start_point")
+                .and_then(Port::number)
+                .unwrap_or(0),
+            restart: i.num("input_restart_time"),
             fade_in: frames(fade).min(u32::MAX.into()) as u32,
             fade_out: frames(i.num("input_fade_out")).min(u32::MAX.into()) as u32,
             gain: Gain {

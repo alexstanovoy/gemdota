@@ -49,11 +49,11 @@ pub struct Listener {
 }
 impl Listener {
     pub fn new(position: Point, right: [i32; 3]) -> Option<Self> {
-        let vector = right.map(i64::from);
+        let vector = right.map(|v| i64::from(v) * UNIT);
         let norm = length(vector);
         (norm > 0).then(|| Self {
             position,
-            right: vector.map(|v| v * UNIT / norm),
+            right: vector.map(|v| div(v, norm)),
         })
     }
     /// Preserve camera XY. Correct only height toward focus.
@@ -100,6 +100,9 @@ impl Default for Listener {
 pub struct Emitter {
     pub point: Point,
     pub local: bool,
+    pub player: bool,
+    /// Optional authored fog mix reduction, independent of visibility permission.
+    pub fogged: bool,
     pub selected: bool,
     pub speed_milli: u32,
     pub class: std::sync::Arc<str>,
@@ -107,7 +110,7 @@ pub struct Emitter {
 }
 
 /// Replace the entire set when visibility changes. A missing attachment revokes its grant.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub listener: Listener,
     pub emitters: std::collections::BTreeMap<Follow, Emitter>,

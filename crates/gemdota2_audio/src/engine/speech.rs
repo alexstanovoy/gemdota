@@ -182,9 +182,12 @@ impl AudioEngine {
             request.at = request.at.offset(choice.delay.saturating_add(*offset));
             jobs.push(Job {
                 request,
+                due: None,
+                group: Arc::default(),
                 source,
                 event,
                 path: index as u64,
+                cycle: 0,
                 parent: None,
                 depth: 0,
                 args: Fields::new(),

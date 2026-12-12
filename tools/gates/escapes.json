@@ -5,5 +5,6 @@
   {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"typed initializer inputs during particle lane integration"},
   {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"model placement inputs during particle lane integration"},
   {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"bone constraint inputs during particle lane integration"},
-  {"file":"crates/gemdota2_render/examples/frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless render timing harness"}
+  {"file":"crates/gemdota2_render/examples/frame_time.rs","id":"expect:clippy::disallowed_methods","reason":"headless render timing harness"},
+  {"file":"crates/gemdota2_audio/tests/engine.rs","id":"expect:clippy::disallowed_methods","reason":"host timing of the scenario only, outside audio logic"}
 ]

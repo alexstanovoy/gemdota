@@ -1,7 +1,8 @@
 //! Sample-stamped output is pulled without a render callback. Pass an
 //! authorized binding at the logical marker, never a device play cursor.
 use crate::api::{Speed, TickRate};
-use alloc::sync::Arc;
+use alloc::{collections::BTreeMap, sync::Arc};
+use bota_proto::{AbilityId, EntityId, EventKind};
 use core::num::NonZeroU32;
 use gemdota2_audio::{
     self as audio, AudioEngine, Catalog, Command, Cue, Epoch, Error, GameTime, Media, Perspective,
@@ -18,6 +19,8 @@ pub struct Marker {
 
 pub struct Soundtrack {
     engine: AudioEngine,
+    catalog: Arc<Catalog>,
+    on_commit: BTreeMap<AbilityId, audio::EventId>,
     epoch: Epoch,
     hz: NonZeroU32,
 }
@@ -33,14 +36,81 @@ impl Soundtrack {
     ) -> Self {
         let hz = NonZeroU32::new(u32::from(rate.hz())).expect("validated tick rate");
         let engine = AudioEngine::new(
-            catalog,
+            catalog.clone(),
             epoch,
             perspective,
             seed,
             Sample(0),
             GameTime::ticks(game_tick, 0, hz),
         );
-        Self { engine, epoch, hz }
+        Self {
+            engine,
+            epoch,
+            hz,
+            catalog,
+            on_commit: BTreeMap::new(),
+        }
+    }
+
+    /// The binding program names which abilities use their authored sound
+    /// on commitment. Existence of an event name alone does not grant a cue.
+    pub fn bind_commit(&mut self, id: AbilityId, npc: &audio::Npc) -> Result<(), Error> {
+        let key = bota_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
+        let event = npc
+            .ability_sounds
+            .get(key)
+            .and_then(|name| self.catalog.event(name))
+            .ok_or(Error::UnknownAsset)?;
+        self.on_commit.insert(id, event);
+        Ok(())
+    }
+
+    pub fn emitter(id: EntityId, attachment: u16) -> audio::Follow {
+        audio::Follow {
+            subject: audio::Subject {
+                name: u64::from(id.idx),
+                generation: id.generation,
+            },
+            attachment,
+        }
+    }
+
+    /// The listener's explicit emitter grants are checked by the audio engine
+    /// before any selection or side effect, independently of the visible unit.
+    pub fn commits(
+        &mut self,
+        context: &crate::api::TickContext<'_>,
+        audience: audio::Audience,
+        attachment: u16,
+    ) -> Result<(), Error> {
+        let Some(game_tick) = context.game_tick() else {
+            return Ok(());
+        };
+        for fact in context.facts() {
+            let EventKind::AbilityCast {
+                caster, ability, ..
+            } = fact.event()
+            else {
+                continue;
+            };
+            let Some(&event) = self.on_commit.get(ability) else {
+                continue;
+            };
+            self.schedule(
+                game_tick,
+                0,
+                Marker {
+                    event,
+                    key: audio::Key {
+                        occurrence: fact.occurrence().id(),
+                        ..audio::Key::default()
+                    },
+                    audience,
+                    source: Some(audio::Source::Follow(Self::emitter(*caster, attachment))),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     pub fn project(&mut self, view: audio::View) -> Result<(), Error> {

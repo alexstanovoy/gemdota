@@ -20,12 +20,13 @@
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
 | Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
+| Server to audio | `live_cast_commit` passed in 0.27 s. Explicit commit policy, installed AbilitySound, authorized follow, exact occurrence and sample. Trigger parity with Dota remains open. |
 
 Next up are integrated asset resolution, scene consumption and FX bindings. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
-| Audio | `e76958d` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
+| Audio | `e76958d` → `bf6a648` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` → `1e5aa49` | AbilityBar binds typed buttons and stamped pointer activation. Fixed shift parentheses for Clippy. |
 | Assets | `b0f6dcc` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |

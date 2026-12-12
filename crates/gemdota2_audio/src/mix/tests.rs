@@ -28,6 +28,7 @@ fn start() -> Start {
         looping: None,
         pitch: Rate::NORMAL,
         gain: Gain::UNITY,
+        onset: Gain::UNITY,
         fade_in: 0,
         fade_out: 0,
         speech: None,
@@ -97,4 +98,33 @@ fn a_gain_ramp_begins_on_the_addressed_sample_and_ends_at_equality() {
         &mut out,
     );
     assert_eq!(out, [1., 1., 0.75, 0.5, 0.25, 0., 0.].map(|x| [x; 2]));
+}
+
+#[test]
+fn stale_or_reordered_input_silences_the_entire_pull_even_after_a_valid_prefix() {
+    let mut media = Media::new(32);
+    media
+        .insert(ClipId(0), Clip::pcm(SAMPLE_RATE, 1, vec![1.; 8]).unwrap())
+        .unwrap();
+    let mut stale = command(4, Action::Rate(Rate::PAUSED));
+    stale.header.epoch.feed = 1;
+    let mut duplicate = command(4, Action::Rate(Rate::PAUSED));
+    duplicate.header.sequence = 0;
+    for (invalid, error) in [
+        (stale, PullError::WrongEpoch),
+        (duplicate, PullError::LateOrUnordered),
+    ] {
+        let mut mixer = Mixer::new(Arc::new(Routing::default()), Epoch::default(), Sample(0));
+        let mut output = [[1.; 2]; 8];
+        assert_eq!(
+            mixer.pull(
+                &media,
+                &[command(0, Action::Start(start())), invalid],
+                &mut output
+            ),
+            Err(error)
+        );
+        assert_eq!(output, [[0.; 2]; 8]);
+        assert_eq!(mixer.active().count(), 0);
+    }
 }
