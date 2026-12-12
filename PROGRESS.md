@@ -13,6 +13,7 @@
 | SceneReader publishes ordered instance lifetimes and transform changes per cut | Two `scenarios::scene` tests passed. Independent CPU reconstruction, delayed consumers, lost history and fresh baselines. |
 | Engine to mixer using the audio lane | `a_projected_marker` with deterministic-render passed in 0.12 s. Installed attack soundevent with three simultaneous layers and a 50 ms child. Absolute samples at 1× and 8× without frames. No gameplay trigger claimed. |
 | Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
+| Coarse host clocks | `coarse_clock_callbacks` reproduced a dropped reply. The wire now preserves causal order on equal readings and rejects actual clock regression. |
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |

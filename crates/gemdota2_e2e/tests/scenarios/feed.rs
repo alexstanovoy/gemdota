@@ -216,3 +216,72 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
         Expected::contract("drop pending traffic when the session ends", true),
     );
 }
+
+#[test]
+fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
+    use gemdota2_engine::api::ClockError;
+    use gemdota2_feed::{Wire, WireError};
+
+    let mut wire = Wire::new(Manual { nanos: 9_000 });
+    wire.input(Input::Connect("pilot".into())).unwrap();
+    wire.send_all::<()>(|_| Ok(())).unwrap();
+    wire.receive(ServerMsg::Welcome {
+        player_id: PlayerId(1),
+        slot: Some(SlotId(0)),
+        tick_rate: 20,
+        mode: TickMode::Lockstep,
+    })
+    .unwrap();
+    wire.input(Input::Chat {
+        audience: Audience::All,
+        text: "here".into(),
+    })
+    .unwrap();
+    wire.receive(ServerMsg::Ping).unwrap();
+    wire.receive(ServerMsg::Ping).unwrap();
+    expect(
+        wire.app().phase(),
+        Expected::contract(
+            "the first synchronous answer reached the lobby",
+            Phase::Lobby,
+        ),
+    );
+    let mut messages = Vec::new();
+    wire.send_all::<()>(|msg| {
+        messages.push(msg.clone());
+        Ok(())
+    })
+    .unwrap();
+    expect(
+        messages,
+        Expected::contract(
+            "every later callback on the same raw clock reading is delivered once",
+            vec![
+                ClientMsg::Say(Line {
+                    to: Audience::All,
+                    body: Body::Text("here".into()),
+                }),
+                ClientMsg::Pong,
+                ClientMsg::Pong,
+            ],
+        ),
+    );
+    expect(
+        wire.last_dispatch().unwrap().nanos(),
+        Expected::contract("two causal inversions, same-rank ping stays tied", 9_002),
+    );
+    wire.clock_mut().nanos = 8_999;
+    expect(
+        wire.receive(ServerMsg::Ping),
+        Expected::contract(
+            "reject true clock regression",
+            Err(WireError::Clock(ClockError::Regression)),
+        ),
+    );
+    wire.clock_mut().nanos = 10_000;
+    wire.receive(ServerMsg::Ping).unwrap();
+    expect(
+        wire.last_dispatch().unwrap().nanos(),
+        Expected::contract("no offset persists past the coarse clock interval", 10_000),
+    );
+}

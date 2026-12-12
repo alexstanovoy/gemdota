@@ -4,7 +4,7 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 
 | Boundary | Data and units | Responsibility |
 |---|---|---|
-| Platform → engine | Monotonic nanoseconds from one origin. Timestamp inputs, arrivals, load completions and controls. | Host measures. Engine orders by instant, rank and sequence. |
+| Platform → engine | Monotonic nanoseconds from one origin. Timestamp inputs, arrivals, load completions and controls. | Host measures. Engine orders by instant, rank and sequence. After a synchronous wire dispatch, a rank inversion on a tied clock moves forward one nanosecond. The next distinct reading has no added offset once caught up. |
 | Feed → engine | Match rate from MatchInfo, complete team snapshots with ordered events. Skips have events only. | Fold through the pinned Seat. No game event inferred from view differences. |
 | Engine → anim | Entity lifetime, authorized action occurrence, signed game time, activity and segment anchors, brad angles, fixed weights. | Lane samples authored layers, bones and sockets. No assumed tick rate. |
 | Engine → particles | System lifetime, parent, binding space, authorized CP sources and marker time. | Lane executes the authored graph. A hidden source cannot supply a position. |
