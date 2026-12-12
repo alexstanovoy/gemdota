@@ -179,3 +179,7 @@ wasm32-unknown-unknown release example with `browser-device,deterministic-render
 Run `python3 -B web/probe/check.py` with Chromium and matching wasm-bindgen.
 Set `AUDIO_TARGET` to the workspace target directory when integrated.
 The probe creates transient original media only in a temporary local folder.
+
+The Linux native route test starts a child with a process-local ALSA null
+configuration. It negotiated stereo at 48 kHz, played and recovered into a
+new generation without opening physical speakers.
