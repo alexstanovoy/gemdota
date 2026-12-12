@@ -38,7 +38,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
-| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
+| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` | Soundtrack and sample stream. Both disclosed outcome and origin tests passed. Additional outcomes need simulator support. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` | Stock HUD with typed actions and signed clock. Both settled layout and both installed font raster tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. New delivery tier and body selector checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` | Signed game time, distinct occurrence keys and explicit base precedence tested. Counted one clock exemption in the standalone CPU measurement example. |

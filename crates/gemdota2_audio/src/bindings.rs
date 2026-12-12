@@ -5,7 +5,13 @@ use heatel::keyvalues::{self, Kv};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OutcomeId(u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Trigger {
+    /// Selected by an explicit, event-time result in the projected facts.
+    Result(OutcomeId),
+    TreePlanted,
     AbilityCast,
     AbilityKill,
     AbilityNoKill,
@@ -136,6 +142,7 @@ pub struct Missing {
 #[derive(Default)]
 pub struct Bindings {
     inventory: Inventory,
+    outcomes: BTreeMap<&'static str, OutcomeId>,
     behavior: BTreeMap<String, String>,
     definitions: BTreeMap<Definition, BTreeSet<String>>,
     files: BTreeSet<String>,
@@ -298,6 +305,7 @@ impl Bindings {
         }
         result.observed()?;
         result.replays()?;
+        result.edges()?;
         Ok(result)
     }
     fn remember(&mut self, kind: Definition, name: &str) {
@@ -450,6 +458,54 @@ impl Bindings {
         }
     }
 
+    fn edges(&mut self) -> Result<(), String> {
+        for row in include_str!("../data/edges_6997.tsv")
+            .lines()
+            .filter(|s| !s.starts_with('#'))
+        {
+            let [edge, key, event, source, _]: [&str; 5] = row
+                .split('\t')
+                .collect::<Vec<_>>()
+                .try_into()
+                .map_err(|_| "invalid disclosed edge row")?;
+            let trigger = match edge {
+                "cut" => Trigger::TreeCut,
+                "plant" => Trigger::TreePlanted,
+                "channel" => Trigger::ChannelStart,
+                "use" => Trigger::ItemUsed,
+                _ => {
+                    let outcome = edge
+                        .strip_prefix("result:")
+                        .filter(|name| !name.is_empty())
+                        .ok_or_else(|| format!("unknown edge {edge}"))?;
+                    let next = u16::try_from(self.outcomes.len())
+                        .map_err(|_| "too many outcome labels")?;
+                    Trigger::Result(*self.outcomes.entry(outcome).or_insert(OutcomeId(next)))
+                }
+            };
+            let origin = match source {
+                "caster" => Origin::Caster,
+                "target" => Origin::Target,
+                "world" => Origin::Point,
+                "supplied" => Origin::Supplied,
+                _ => return Err(format!("invalid edge source {source}")),
+            };
+            self.add(trigger, key, event, Evidence::Observed);
+            self.source(trigger, key, event, origin, Evidence::Observed);
+        }
+        Ok(())
+    }
+    /// Human-readable role for the cook ledger. Qualified roles stay typed
+    /// when joined with the simulator's ID spaces.
+    pub fn describe(&self, trigger: Trigger) -> String {
+        if let Trigger::Result(id) = trigger
+            && let Some((name, _)) = self.outcomes.iter().find(|(_, value)| **value == id)
+        {
+            return format!("Result({name})");
+        }
+        format!("{trigger:?}")
+    }
+
     fn replays(&mut self) -> Result<(), String> {
         for row in include_str!("../data/replay_6997.tsv")
             .lines()
@@ -596,7 +652,10 @@ impl Bindings {
         bank: &Catalog,
         mut include: impl FnMut(Trigger, &str) -> bool,
     ) -> Result<Hooks, Error> {
-        let mut hooks = Hooks::default();
+        let mut hooks = Hooks {
+            outcomes: self.outcomes.clone(),
+            ..Hooks::default()
+        };
         for (&trigger, table) in &self.rows {
             for (name, rows) in table {
                 if !include(trigger, name) {
@@ -627,10 +686,16 @@ impl Bindings {
 pub struct HookId(usize);
 #[derive(Default)]
 pub struct Hooks {
+    outcomes: BTreeMap<&'static str, OutcomeId>,
     keys: BTreeMap<Trigger, BTreeMap<String, HookId>>,
     plans: Vec<(Trigger, Vec<(EventId, Origin)>)>,
 }
 impl Hooks {
+    /// Resolve the possible public result values once at cook time. Unknown
+    /// results and withheld values have no generic fallback.
+    pub fn result(&self, label: &str) -> Option<Trigger> {
+        self.outcomes.get(label).copied().map(Trigger::Result)
+    }
     pub fn lookup(&self, trigger: Trigger, subject: &str) -> Option<HookId> {
         self.keys.get(&trigger)?.get(subject).copied()
     }

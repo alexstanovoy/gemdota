@@ -1,0 +1,15 @@
+# Disclosed edge, subject, soundevent, role, replay evidence. Class or point alone never authorizes playback.
+# Use a result:<name> row only when that result is explicitly disclosed on the same action.
+result:item_ward_observer	item_ward_dispenser	DOTA_Item.ObserverWard.Activate	caster	9107999222:4948
+result:item_ward_sentry	item_ward_dispenser	DOTA_Item.SentryWard.Activate	caster	9107999222:17442
+result:sai	kez_switch_weapons	Hero_Kez.SwitchWeapon.Sai	caster	9106096852:23428
+result:katana	kez_switch_weapons	Hero_Kez.SwitchWeapon.Katana	caster	9106096852:23648
+cut	item_quelling_blade	Tree.CutDown	world	1439/1439
+plant	item_branches	Tree.GrowBack	world	101/101
+channel	ability_lamp_use	Lantern.Channel	caster	700/700
+use	item_mana_draught	item_mana_draught.cast	supplied	125/125
+use	item_hand_of_midas	DOTA_Item.Hand_Of_Midas	caster	108/108
+use	item_essence_distiller	item_essence_distiller.cast	supplied	89/89
+use	item_helm_of_the_dominator	DOTA_Item.HotD.Activate	target	21/21
+use	item_psychic_headband	DOTA_Item.ForceStaff.Activate	target	9105888027:40136
+use	item_disperser	Item.Disperser.Cast	caster	9/9

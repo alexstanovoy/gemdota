@@ -182,3 +182,29 @@ Remaining work includes validating the player path and speaker audiences
 against real-client transcripts, phone timing and physical device latency.
 57 of 58 operator classes have branches, with partial field support. Distant
 reverb, Steam Audio HRTF, pitch shifting and procedural VSND graphs remain gaps.
+
+### Usage-led batches
+
+`tools/rank.py LIVE_TSV DUMPS` streams the 38 hook-audit matches and
+ranks previously unbound inputs by occurrences. Candidate counts are
+coincidences, never runtime predicates. `data/edges_6997.tsv` contains reviewed
+rows. A role with different observed emitters requires the supplied location.
+
+1. Placement, stance and high-use activations. Ward Dispenser had 1,562 uses
+   but only 351 observer and 589 sentry starts with matching casters. Bind
+   `Hooks::result` to the actual deployed ward key. Kez's 364 switches gave
+   183 Sai and 181 Katana starts. No result means no cue. Tree cuts matched
+   all 1,439 Quelling uses, Watcher channel all 700 starts, planted trees
+   101/101. Use the specific tree edge **instead of** the generic tree hook.
+   Mana Draught matched 118 casters and 7 targets. Essence Distiller has 52
+   caster and 37 world starts. Supply each actual origin. The install tests
+   for these roles are grouped with the next batches to reduce build pressure.
+
+Additional gaps require the deployed subtype rather than inventory after use,
+the stance entered by a switch rather than the next snapshot, the causal action
+and inflictor of a tree change with authorized cut/plant position, and the
+actual recipient/point of a mixed unit or ground cast. Ward mode switches
+and transfers must not start a placement sound. The 5,242 Power Treads uses,
+4,798 courier transfer orders, 4,683 Invoker orb casts, 3,412 Morphling
+attribute changes and 1,838 Madstone uses show no unambiguous server sound
+in this audit. Verify local UI/audio with controlled captures before binding.
