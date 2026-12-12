@@ -143,8 +143,19 @@ impl Fixture {
         format: wgpu::TextureFormat,
         populated: bool,
     ) -> Result<Renderer, String> {
+        self.build_size(device, queue, format, populated, SIZE)
+    }
+
+    pub fn build_size(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        populated: bool,
+        size: [u32; 2],
+    ) -> Result<Renderer, String> {
         let config = Config {
-            size: SIZE,
+            size,
             format,
             shadow_size: 2048,
             batching: Batching::Indirect,

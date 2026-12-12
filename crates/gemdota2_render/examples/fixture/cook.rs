@@ -1,6 +1,8 @@
 //! Resolve actual build-6997 placements and materials for the fixed cameras.
 //! Only the VPK importer runs natively. No pack or image ships in the tree.
 use super::*;
+#[cfg(feature = "snapshot")]
+pub mod sweep;
 use gemdota2_assets::{
     self as a, Link,
     cook::{Install, Plan},
@@ -41,7 +43,12 @@ fn linear(n: f32) -> f32 {
 fn camera(index: usize, world: &WorldDescriptors) -> View {
     let metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(golden(index, "json")).unwrap()).unwrap();
-    assert_eq!(metadata["physical_size"], serde_json::json!(SIZE));
+    camera_from_frame(&metadata, world)
+}
+
+fn camera_from_frame(metadata: &serde_json::Value, world: &WorldDescriptors) -> View {
+    let [width, height]: [u32; 2] =
+        serde_json::from_value(metadata["physical_size"].clone()).unwrap();
     let camera = &metadata["camera"];
     let point = |key: &str| {
         Vec3::from_array(std::array::from_fn(|i| {
@@ -49,10 +56,25 @@ fn camera(index: usize, world: &WorldDescriptors) -> View {
         }))
     };
     let eye = point("eye");
-    let center = point("target");
+    // Camera height can be clamped or follow terrain. Some capture targets
+    // are requested points, so reconstruct the look ray from the recorded eye.
+    let scalar = |name: &str| camera[name].as_f64().unwrap() as f32;
+    let pitch = scalar("pitch").to_radians();
+    let yaw = scalar("yaw").to_radians();
+    let forward = Vec3::new(
+        yaw.cos() * pitch.cos(),
+        yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+    );
+    let center = eye + forward * scalar("distance");
     assert_eq!(camera["fov"].as_f64(), Some(75.));
     // The build 6997 camera probe measured 829.28 px focal length at 1080p.
-    let lens = directx::perspective(2. * (540_f32 / 829.28).atan(), 16. / 9., 50., 20000.);
+    let lens = directx::perspective(
+        2. * (540_f32 / 829.28).atan(),
+        width as f32 / height as f32,
+        50.,
+        20000.,
+    );
     let light = world.environment.global_light.unwrap();
     let direction = Vec3::from_array(light.sun_angles.unwrap().direction().map(|x| -x as f32));
     let shade = |value: heatel::world::Shade| {
@@ -515,6 +537,10 @@ pub fn build() -> Fixture {
         .collect::<Vec<_>>();
     let map = map_geometry(&install, &world, &views);
     let actors = bodies(&install);
+    assemble(&install, map, actors, views)
+}
+
+fn assemble(install: &Install, map: Shapes, actors: Vec<Body>, views: Vec<View>) -> Fixture {
     let mut plan = Plan::new(a::Tier::Bc, 0);
     let mut links = BTreeMap::new();
     for (shapes, class) in std::iter::once((&map, Class::World))
@@ -524,8 +550,12 @@ pub fn build() -> Fixture {
             links.insert(path.clone(), plan.material(path, class).unwrap());
         }
     }
-    let runs = effects(&install, &mut plan);
-    let cooked = plan.cook(&install, [0; 32]).unwrap();
+    let runs = if actors.is_empty() {
+        Vec::new()
+    } else {
+        effects(install, &mut plan)
+    };
+    let cooked = plan.cook(install, [0; 32]).unwrap();
     println!("absent links {:?}", cooked.missing);
     let pack = a::Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
     let mut assets = a::Assets::new(&pack, a::Epoch::new(1));
