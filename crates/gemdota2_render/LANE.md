@@ -313,3 +313,19 @@ Initial causes identified by source inspection and the install inventory
   applies the same depth rule to coincident surfaces.
 - The edge capture reaches a texture-free solid shader. Bottom lane also
   reaches crystal shader variants that the material adapter rejects.
+
+### Wide vertices
+
+Reused main's Upload bridge (9ea5a9e), including staging bounds, material
+rollback and primitive tint. The build-6997 regression checks both exclamation
+cards and bm_sky1. Their original maximum Z values are 10,402,016,256 /
+30,811,383,808 raw Q16 units. All three report the expected scaling limit.
+The geometry fixture checks coordinate range after the placement transform.
+
+The first geometry correction uses the entity's body value with the asset
+lane's body mask and resolves placement skins before material overrides.
+All 2,394 installed tree entities specify body 1. The surveyed pine and oak
+models default to mask 9 (two empty groups) and require their model group.
+The fixture now selects that group through the placement, including shadow
+geometry, without a tree-specific rendering branch. Verification follows
+with the post-change sweep.

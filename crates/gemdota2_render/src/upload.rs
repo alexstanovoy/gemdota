@@ -218,3 +218,38 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
     }
     Ok(output)
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use gemdota2_assets::{cook, texture::Class};
+
+    #[test]
+    fn off_map_card_vertices_are_rejected_before_narrowing() {
+        let install = cook::Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+        for (path, maximum) in [
+            ("models/ui/exclamation/questionmark.vmdl", 10402016256_i64),
+            (
+                "models/ui/exclamation/questionmark_fall2022_deny.vmdl",
+                10402016256,
+            ),
+            (
+                "models/heroes/dawnbreaker/debut/models/cards/bm_sky1.vmdl",
+                30811383808,
+            ),
+        ] {
+            let model = cook::model(&install, path, Class::World).unwrap();
+            let data = &model.meshes[0].buffers[0];
+            let z = (0..data.positions.len())
+                .map(|i| data.positions.get(i).unwrap()[2])
+                .max()
+                .unwrap();
+            assert_eq!(z, maximum);
+            assert_eq!(
+                vertices(data).unwrap_err(),
+                Error::Limit("model vertex requires world scaling"),
+                "{path}"
+            );
+        }
+    }
+}
