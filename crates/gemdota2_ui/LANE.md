@@ -43,3 +43,7 @@ Process RSS 10,160 KiB (6,632 anonymous), peak 47,004 KiB. The initial run befor
 - Expand widget-specific Rust bindings in the engine. Typed handles currently resolve at mount. Cook-generated symbols, dynamic child insertion and IME composition remain open.
 - Compare further tooltip and dashboard rows to client dumps. Rich inline runs, date formatting, arbitrary transform lists, perspective and some CSS paint/animation properties remain incomplete. Expanded declaration values are available via `Style::property`.
 - Verify rendering and full-scene budgets on target devices. These checks cover the CPU table and input boundary only.
+
+## Stock screens
+
+Added installed OpenType name/weight/style registration, ordered language table overlays, unsigned and filtered string fields, signed match times and regeneration. The 6997 install contains 28 dota language tables. The loader uses game/dota OpenType faces and game/core TrueType fallback. The installed-font check includes Cyrillic, Japanese, Korean, Chinese, Arabic and Thai. The separate .uifont container is still unsupported.

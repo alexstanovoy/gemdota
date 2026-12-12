@@ -56,6 +56,11 @@ pub enum UiText {
     Token(LocKey),
     Player(PlayerText),
     Number(i32),
+    Signed(i32),
+    /// Fixed-point regeneration, one decimal digit including the sign.
+    RegenTenths(i32),
+    /// Already sampled signed clock seconds, independent of tick rate.
+    Clock(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,8 +110,8 @@ impl Binding {
             };
             self.literal(before, html);
             let kind = match slot.split_once(':').map(|(kind, _)| kind) {
-                Some("s") => Some(Kind::Text),
-                Some("d" | "i") => Some(Kind::Integer),
+                Some("s" | "g") => Some(Kind::Text),
+                Some("d" | "i" | "u") => Some(Kind::Integer),
                 _ => None,
             };
             if let Some(kind) = kind
@@ -202,7 +207,7 @@ impl Ui {
         } else {
             None
         };
-        let html = matches!(row.attr("html"), Some("true" | "1"));
+        let html = binding.token.is_some() || matches!(row.attr("html"), Some("true" | "1"));
         binding.pattern(
             pattern
                 .filter(|s| s.len() <= MAX_TEXT_BYTES)
@@ -297,6 +302,36 @@ impl Ui {
                 Part::Variable(field) => match self.value(i, field)? {
                     UiText::Token(token) => self.locale.get(token)?,
                     UiText::Player(user) => user.0.as_ref(),
+                    UiText::Signed(n) => {
+                        if *n != 0 {
+                            write!(result, "{n:+}").ok()?;
+                        }
+                        ""
+                    }
+                    UiText::RegenTenths(n) => {
+                        let value = n.unsigned_abs();
+                        write!(
+                            result,
+                            "{}{}.{}",
+                            if *n < 0 { '-' } else { '+' },
+                            value / 10,
+                            value % 10
+                        )
+                        .ok()?;
+                        ""
+                    }
+                    UiText::Clock(n) => {
+                        let value = n.unsigned_abs();
+                        write!(
+                            result,
+                            "{}{}:{:02}",
+                            if *n < 0 { "-" } else { "" },
+                            value / 60,
+                            value % 60
+                        )
+                        .ok()?;
+                        ""
+                    }
                     UiText::Number(n) => {
                         write!(result, "{n}").ok()?;
                         ""
@@ -329,5 +364,48 @@ impl Ui {
             }
         }
         self.dirty_text.clear();
+    }
+}
+
+impl Locale {
+    /// Read each English table in the pack manifest and overlay any installed
+    /// translation. Resolve table order independently of archive enumeration.
+    pub fn load_tables(
+        &mut self,
+        language: &str,
+        paths: impl IntoIterator<Item = String>,
+        mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), Error> {
+        if language.is_empty()
+            || !language
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(Error::InvalidPath(language.into()));
+        }
+        let mut tables = Vec::new();
+        for path in paths {
+            if path.starts_with("resource/localization/") && path.ends_with("_english.txt") {
+                if path.contains("..") || path.contains(['\\', ':']) {
+                    return Err(Error::InvalidPath(path));
+                }
+                tables.push(path);
+            }
+        }
+        tables.sort_unstable();
+        tables.dedup();
+        for path in &tables {
+            self.extend(&read(path).ok_or_else(|| Error::MissingTable(path.clone()))?)?;
+        }
+        if language != "english" {
+            for path in tables {
+                let translation =
+                    format!("{}_{language}.txt", path.trim_end_matches("_english.txt"));
+                if let Some(table) = read(&translation) {
+                    self.extend(&table)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
