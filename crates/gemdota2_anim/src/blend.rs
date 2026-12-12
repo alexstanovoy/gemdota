@@ -319,3 +319,43 @@ impl Envelope {
         (weight, cycle)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decreasing_keys_and_wrapped_seams_keep_their_authored_order() {
+        let axis = Axis {
+            parameter: ParameterId(0),
+            keys: Box::new([PoseValue(65536), PoseValue(0)]),
+            period: Some(PoseValue(131072)),
+        };
+        let forward = axis.bracket(PoseValue(16384));
+        assert_eq!(
+            (forward.low, forward.high, forward.weight.bits()),
+            (0, 1, 49152)
+        );
+        let seam = axis.bracket(PoseValue(-32768));
+        assert_eq!((seam.low, seam.high, seam.weight.bits()), (1, 0, 32768));
+    }
+
+    #[test]
+    fn automatic_layer_remaps_only_cycle_driven_time() {
+        let envelope = Envelope([
+            PoseValue(16384),
+            PoseValue(32768),
+            PoseValue(32768),
+            PoseValue(49152),
+        ]);
+        let parent = Cycle::fraction(3 << 29);
+        let (weight, time) = envelope.sample(parent, None);
+        assert_eq!(weight.bits(), 32768);
+        assert_eq!(time.bits(), 1 << 30);
+        assert_eq!(
+            envelope.sample(parent, Some(PoseValue(32768))),
+            (Weight::ONE, parent)
+        );
+        assert_eq!(envelope.sample(Cycle::END, None).0, Weight::ZERO);
+    }
+}

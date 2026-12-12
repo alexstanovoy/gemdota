@@ -93,7 +93,10 @@ impl SequenceGraph {
     pub fn read(resource: &Resource) -> Result<Self, String> {
         let rig = ModelRig::read(resource).map_err(|e| e.to_string())?;
         let mut set = AnimationSet::read(resource).map_err(|e| e.to_string())?;
-        if rig.bones.len() > 512 || rig.bones.len() != set.bones().len() && !set.clips.is_empty() {
+        if rig.bones.len() > 512
+            || rig.bones.len() != set.bones().len()
+                && (!set.clips.is_empty() || !set.sequences.is_empty())
+        {
             return Err("invalid animation skeleton size".into());
         }
         if rig
@@ -343,7 +346,7 @@ fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Resu
         if stack.len() >= MAX_DEPTH {
             return Err("animation graph too deep".into());
         }
-        let seq = &sequences[id.0];
+        let seq = sequences.get(id.0).ok_or("missing nested sequence")?;
         cost.0 += seq.grid.cells().len() + seq.layers.len();
         cost.1 += seq.layers.len();
         if cost.0 > MAX_VISITS || cost.1 > MAX_LAYERS {
@@ -361,7 +364,11 @@ fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Resu
             match source {
                 Source::Sequence(child) => visit(sequences, clips, child, stack, cost, depth)?,
                 Source::Clip(id) => {
-                    cost.2 += clips[id.index()].events.len();
+                    cost.2 += clips
+                        .get(id.index())
+                        .ok_or("missing nested clip")?
+                        .events
+                        .len();
                     if cost.2 > 65536 {
                         return Err("expanded marker count exceeds budget".into());
                     }
@@ -384,4 +391,55 @@ fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Resu
         )?;
     }
     Ok(depth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heatel::anim::BlendDimensions;
+
+    fn link(child: usize) -> Sequence {
+        let grid = anim::BlendGrid {
+            dimensions: BlendDimensions::Single,
+            size: [1, 1],
+            pose_parameters: [None; 2],
+            pose_keys: Default::default(),
+            references: vec![None],
+            calculate_pose_parameters: false,
+            fixed_blend_weights: None,
+            cycle_pose_parameter: None,
+            cycle_pose: false,
+            realtime: false,
+        };
+        let cells = Box::new([Source::Sequence(SequenceId(child))]);
+        Sequence {
+            name: String::from("link"),
+            flags: SequenceFlags::default(),
+            fade_in: None,
+            fade_out: None,
+            mask: None,
+            grid: BlendGrid::read(&grid, cells, &[]).unwrap(),
+            layers: Box::new([]),
+            bind_pose: false,
+        }
+    }
+
+    #[test]
+    fn invalid_graphs_stop_at_import_before_recursing_through_samples() {
+        assert_eq!(
+            validate_graph(&[link(100)], &[]),
+            Err("missing nested sequence".into())
+        );
+        assert_eq!(
+            validate_graph(&[link(1), link(0)], &[]),
+            Err("cyclic animation at link".into())
+        );
+        let chain: Vec<_> = (0..=MAX_DEPTH)
+            .map(|i| link((i + 1) % (MAX_DEPTH + 1)))
+            .collect();
+        assert_eq!(
+            validate_graph(&chain, &[]),
+            Err("animation graph too deep".into())
+        );
+    }
 }

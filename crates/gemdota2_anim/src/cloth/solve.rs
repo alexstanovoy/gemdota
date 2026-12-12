@@ -60,7 +60,13 @@ impl<'a> ClothSim<'a> {
         if bones.model.len() != self.output.len() {
             return Err("cloth skeleton length differs");
         }
-        if !entity.is_finite() || entity.determinant() == 0.0 {
+        let scale = entity.x_axis.truncate().length();
+        let determinant = entity.determinant();
+        if !entity.is_finite()
+            || !determinant.is_finite()
+            || determinant == 0.0
+            || !scale.is_finite()
+        {
             return Err("invalid cloth model transform");
         }
         if let Some(last) = self.last {
@@ -84,7 +90,6 @@ impl<'a> ClothSim<'a> {
             return Ok(());
         };
         let dt = at.0.abs_diff(last.0) as f32 / 1_000_000.0;
-        let scale = entity.x_axis.truncate().length();
         self.integrate(dt, scale);
         let floor = entity.w_axis.z + self.cloth.floor_radius * scale;
         for _ in 0..self.cloth.iterations {

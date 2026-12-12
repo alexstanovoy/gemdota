@@ -201,3 +201,39 @@ impl<'a> Wearable<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use heatel::model::AttachmentInfluence;
+
+    #[test]
+    fn weighted_attachment_resolves_bone_and_model_spaces_and_rejects_unknown_bones() {
+        let influence = AttachmentInfluence {
+            bone_name: String::from("joint"),
+            bone: Some(0),
+            weight: 0.75,
+            position: [2.0, 0.0, 0.0],
+            rotation: Quat::IDENTITY.to_array(),
+            root_transform: false,
+        };
+        let mut attachment = WeightedAttachment {
+            name: String::from("socket"),
+            ignore_rotation: false,
+            influences: vec![
+                influence.clone(),
+                AttachmentInfluence {
+                    weight: 0.25,
+                    bone: None,
+                    root_transform: true,
+                    ..influence
+                },
+            ],
+        };
+        let bones = [Mat4::from_translation(Vec3::new(4.0, 0.0, 0.0))];
+        let model = attachment_model(&attachment, &bones).unwrap();
+        assert_eq!(model, Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)));
+        attachment.influences[1].root_transform = false;
+        assert_eq!(attachment_model(&attachment, &bones), None);
+    }
+}
