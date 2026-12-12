@@ -58,10 +58,16 @@ fn default_weapons_styles_and_personas_follow_the_item_registry() {
         1
     );
     let alternate = plan
-        .source_particle("particles/econ/items/axe/axe_cinder/axe_cinder_ambient_alt.vpcf")
+        .particle(
+            "particles/econ/items/axe/axe_cinder/axe_cinder_ambient_alt.vpcf",
+            Class::Hero,
+        )
         .unwrap();
     let default = plan
-        .source_particle("particles/econ/items/axe/axe_cinder/axe_cinder_ambient.vpcf")
+        .particle(
+            "particles/econ/items/axe/axe_cinder/axe_cinder_ambient.vpcf",
+            Class::Hero,
+        )
         .unwrap();
     assert!(styled.changes.iter().any(|v| v.particle == Some(alternate)));
     assert!(!styled.changes.iter().any(|v| v.particle == Some(default)));

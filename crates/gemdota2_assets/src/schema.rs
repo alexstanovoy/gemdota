@@ -1,10 +1,7 @@
-use crate::Appearance;
-use crate::Model;
-use crate::{Material, Texture};
 use std::marker::PhantomData;
 
 use crate::{
-    Error, Result,
+    Appearance, Error, Material, Model, ParticleSet, Result, Texture,
     wire::{Reader, Wire, tags, wire},
 };
 
@@ -144,7 +141,13 @@ macro_rules! sources {
         })+
     }
 }
-sources!(SourceModel, SourceParticle, SourceSound, SourcePanorama);
+sources!(
+    SourceModel,
+    SourceParticle,
+    SourceSound,
+    SourcePanorama,
+    SourceSnapshot
+);
 
 assets! {
     SourceModel = 1,
@@ -154,5 +157,7 @@ assets! {
     Texture = 5,
     Material = 6,
     Model = 7,
-    Appearance = 8,
+    SourceSnapshot = 8,
+    ParticleSet = 9,
+    Appearance = 10,
 }

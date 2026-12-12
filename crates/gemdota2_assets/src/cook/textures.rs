@@ -69,6 +69,7 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
         layers: layers as u16,
         cube: faces == 6,
         levels: Vec::new(),
+        sequences: sheet(meta)?,
     };
     let mut encoder = Encoder::new(format, srgb)?;
     let end = if role == Role::Lookup {
@@ -143,6 +144,7 @@ fn embedded_jpeg(
         layers: 1,
         cube: false,
         levels: vec![image],
+        sequences: sheet(&meta)?,
     };
     texture.validate(tier)?;
     Ok(texture)
@@ -285,4 +287,57 @@ fn pad(pixels: Vec<u8>, [w, h]: [u32; 2], [pw, ph]: [u32; 2]) -> Result<Vec<u8>>
         }
     }
     Ok(out)
+}
+
+fn sheet(meta: &TextureMeta) -> Result<Vec<crate::texture::Sequence>> {
+    use crate::texture::{Frame, Image, Parameter, Sequence};
+    let Some(sheet) = &meta.sheet else {
+        return Ok(Vec::new());
+    };
+    let time = |value| {
+        u64::try_from(super::fields::wide(value, 32)?).map_err(|_| Error::Invalid("sprite timing"))
+    };
+    sheet
+        .sequences
+        .iter()
+        .map(|s| {
+            let frames = s
+                .frames
+                .iter()
+                .map(|f| {
+                    let images = f
+                        .images
+                        .iter()
+                        .map(|i| Image {
+                            cropped: i.cropped,
+                            uncropped: i.uncropped,
+                        })
+                        .collect();
+                    Ok(Frame {
+                        display_q32: time(f.display_time)?,
+                        images,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let parameters = s
+                .float_parameters
+                .iter()
+                .map(|(name, value)| Parameter {
+                    name: name.clone(),
+                    value: *value,
+                })
+                .collect();
+            Ok(Sequence {
+                id: s.id,
+                name: s.name.clone(),
+                clamp: s.clamp,
+                alpha_crop: s.alpha_crop,
+                no_colour: s.no_color,
+                no_alpha: s.no_alpha,
+                parameters,
+                total_time_q32: time(s.total_time)?,
+                frames,
+            })
+        })
+        .collect()
 }

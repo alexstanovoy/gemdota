@@ -1,6 +1,7 @@
 //! Cook policy. Roots and discovered dependencies share one ordered work list.
 //! Importers enqueue children in lower graph strata, so each runs exactly once.
 use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
+use crate::{ParticleSet, SourceSnapshot};
 use std::collections::BTreeMap;
 
 use super::{
@@ -32,6 +33,8 @@ enum Task {
     Model(Link<Model>, Class),
     Original(Link<SourceModel>),
     Particle(Link<SourceParticle>),
+    Snapshot(Link<SourceSnapshot>),
+    Tree(Link<ParticleSet>, Class),
     Sound(Link<SourceSound>),
     Panorama(Link<SourcePanorama>),
     Texture(Link<Texture>, Class, Role),
@@ -74,6 +77,12 @@ impl Plan {
         Ok(key)
     }
 
+    pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
+        self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
+    }
+    pub fn source_snapshot(&mut self, path: &str) -> Result<Link<SourceSnapshot>> {
+        self.schedule(path, &[], Task::Snapshot)
+    }
     pub fn source_particle(&mut self, path: &str) -> Result<Link<SourceParticle>> {
         self.schedule(path, &[], Task::Particle)
     }
@@ -148,6 +157,8 @@ impl Plan {
                     Task::Model(key, ..) => writer.missing(key)?,
                     Task::Original(key) => writer.missing(key)?,
                     Task::Particle(key) => writer.missing(key)?,
+                    Task::Tree(key, ..) => writer.missing(key)?,
+                    Task::Snapshot(key) => writer.missing(key)?,
                     Task::Sound(key) => writer.missing(key)?,
                     Task::Panorama(key) => writer.missing(key)?,
                     Task::Texture(key, ..) => writer.missing(key)?,
@@ -171,6 +182,16 @@ impl Plan {
 
     fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
         match job.task {
+            Task::Tree(key, class) => writer.insert(
+                key,
+                &super::particle::read(install, self, &job.path, class)?,
+            ),
+            Task::Snapshot(key) => writer.insert(
+                key,
+                &SourceSnapshot {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
             Task::Sound(key) => writer.insert(
                 key,
                 &SourceSound {

@@ -1,19 +1,21 @@
 //! Native, offline transformations of installed data.
 mod buffers;
+mod catalog;
+mod cosmetics;
 mod deform;
-mod install;
-mod textures;
-pub use install::{Install, install_digest};
-pub use textures::texture;
-mod materials;
-mod plan;
-pub use plan::{Cooked, Plan};
 mod fields;
+mod install;
+mod materials;
 mod mesh;
 mod models;
+mod particle;
+mod plan;
+mod textures;
 mod vertex;
-pub use models::model;
-mod catalog;
+
 pub use catalog::{Catalog, UnitTemplate};
-mod cosmetics;
 pub use cosmetics::Cosmetics;
+pub use install::{Install, install_digest};
+pub use models::model;
+pub use plan::{Cooked, Plan};
+pub use textures::texture;

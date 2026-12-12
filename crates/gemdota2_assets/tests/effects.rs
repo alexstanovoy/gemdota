@@ -1,0 +1,81 @@
+#![cfg(all(feature = "cook", not(target_arch = "wasm32")))]
+use gemdota2_assets::{
+    AssetState, Assets, Epoch, Pack, Texture, Tier,
+    cook::{Install, Plan},
+    texture::Class,
+};
+use heatel::texture::TextureMeta;
+
+#[test]
+fn installed_ability_roots_include_every_referenced_definition_and_sheet() {
+    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
+    let mut plan = Plan::new(Tier::Bc, 0);
+    // Independent, unique definitions counted in the build 6997 child graphs.
+    let mut roots = Vec::new();
+    for (name, count) in [
+        ("hero_pudge/pudge_meathook", 5),
+        ("hero_faceless_void/faceless_void_chronosphere", 22),
+        ("hero_phoenix/phoenix_supernova_egg", 20),
+        ("hero_legion_commander/legion_duel_ring", 23),
+        ("hero_legion_commander/legion_commander_duel_victory", 6),
+    ] {
+        let path = format!("particles/units/heroes/{name}.vpcf");
+        roots.push((plan.particle(&path, Class::Hero).unwrap(), path, count));
+    }
+    let cooked = plan.cook(&install, [1; 32]).unwrap();
+    assert!(cooked.missing.is_empty(), "{:?}", cooked.missing);
+    let pack = Pack::open(&cooked.bytes.index, cooked.identity).unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for request in pack.requests(assets.epoch()) {
+        assets
+            .publish(
+                pack.decode(request, &cooked.bytes.shards[request.ordinal()])
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    for (link, path, count) in roots {
+        let AssetState::Ready(files) = assets.get(pack.key(link).unwrap()) else {
+            panic!("missing particle")
+        };
+        assert_eq!(files.systems.len(), count, "{path}");
+        let AssetState::Ready(source) = assets.get(pack.key(files.root).unwrap()) else {
+            panic!("missing definition")
+        };
+        assert_eq!(source.bytes, install.read(&format!("{path}_c")).unwrap());
+        for &child in &files.systems {
+            let AssetState::Ready(source) = assets.get(pack.key(child).unwrap()) else {
+                panic!("missing child")
+            };
+            heatel::particle::System::read(&heatel::Resource::parse(&source.bytes).unwrap())
+                .unwrap();
+        }
+    }
+    let original = install
+        .read("materials/particle/legion/legion_messages.vtex_c")
+        .unwrap();
+    let sheet = TextureMeta::read(&original).unwrap().sheet.unwrap();
+    let mut links = Plan::new(Tier::Bc, 0);
+    let link = links
+        .texture(
+            "materials/particle/legion/legion_messages.vtex",
+            Class::Hero,
+            gemdota2_assets::texture::Role::Colour,
+        )
+        .unwrap();
+    let AssetState::Ready(texture) = assets.get(pack.key::<Texture>(link).unwrap()) else {
+        panic!("missing sheet")
+    };
+    assert_eq!(texture.sequences().len(), sheet.sequences.len());
+    for (sequence, expected) in texture.sequences().iter().zip(sheet.sequences) {
+        assert_eq!(sequence.id, expected.id);
+        assert_eq!(sequence.frames.len(), expected.frames.len());
+        for (frame, reference) in sequence.frames.iter().zip(expected.frames) {
+            assert_eq!(frame.images.len(), reference.images.len());
+            for (image, original) in frame.images.iter().zip(reference.images) {
+                assert_eq!(image.cropped, original.cropped);
+                assert_eq!(image.uncropped, original.uncropped);
+            }
+        }
+    }
+}

@@ -5,29 +5,32 @@ pub mod appearance;
 mod assets;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
-#[cfg(not(target_arch = "wasm32"))]
-pub use cache::Cache;
+#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
+pub mod cook;
 pub mod deform;
-pub use appearance::{Appearance, Selection};
 pub mod material;
 pub mod model;
 mod pack;
+mod particle;
 mod schema;
 mod template;
-pub use template::{HeroId, Placement, Scale, TemplateId};
 pub mod texture;
+mod wire;
+
+pub use appearance::{Appearance, Selection};
+pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
+#[cfg(not(target_arch = "wasm32"))]
+pub use cache::Cache;
 pub use material::Material;
 pub use model::Model;
-mod wire;
-pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 pub use pack::{Encoded, Identity, Pack, Request, Writer};
+pub use particle::ParticleSet;
 pub use schema::{
-    Asset, Compression, Kind, Link, SourceModel, SourcePanorama, SourceParticle, SourceSound, Tier,
+    Asset, Compression, Kind, Link, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot,
+    SourceSound, Tier,
 };
+pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;
-
-#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
-pub mod cook;
 
 /// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
 pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
