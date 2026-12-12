@@ -836,16 +836,22 @@ impl SystemInstance {
                                     let mut particle = ParticleStep::new(&mut self.pool, index);
                                     #[cfg(feature = "compute")]
                                     if let Some(device) = &mut self.deferred {
-                                        if pass == 0 {
+                                        let shell = self.definition.constraints.len() == 1
+                                            && matches!(
+                                                stage.function,
+                                                crate::geometry::Constraint::Distance { .. }
+                                            );
+                                        if !shell || pass == 0 {
                                             device.constraint(
                                                 &stage.function,
                                                 &particle,
                                                 &context,
                                                 stage.ordinal,
-                                                *passes,
+                                                if shell { *passes } else { 1 },
                                             );
                                         }
                                         if !device.feedback.motion {
+                                            moved |= !shell;
                                             self.counts.invocations += 1;
                                             continue;
                                         }

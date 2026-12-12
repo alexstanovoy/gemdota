@@ -121,6 +121,14 @@ impl Feedback {
                 },
             }
         }
+        if f.motion
+            && def
+                .constraints
+                .iter()
+                .any(|s| matches!(s.function, Constraint::Plane { .. }))
+        {
+            f.radius = true;
+        }
         Some(f)
     }
 
@@ -333,17 +341,31 @@ impl Deferred {
         {
             return 0;
         }
-        // Only a single distance shell can iterate without a barrier.
-        if def.constraints.len()>1 || !def.constraints.iter().all(|s|{
-            matches!(&s.function,Constraint::Distance{offset,min,max,..} if vector_independent(offset)&&independent(min)&&independent(max))
-        }){return 0;}
+        if !def.constraints.iter().all(|s| match &s.function {
+            Constraint::Distance {
+                offset, min, max, ..
+            } => vector_independent(offset) && independent(min) && independent(max),
+            Constraint::Plane {
+                radius_scale,
+                max_distance,
+                ..
+            } => independent(radius_scale) && independent(max_distance),
+            _ => false,
+        }) {
+            return 0;
+        }
         if !f.motion
             && particles(def).any(|op| matches!(op, Op::DistanceToCp{field,..} if f.needs(*field)))
         {
             return 0;
         }
         if neighbor_stages(def) > 0
-            && (f.alpha
+            && (def.constraints.len() > 1
+                || def
+                    .constraints
+                    .iter()
+                    .any(|s| matches!(s.function, Constraint::Plane { .. }))
+                || f.alpha
                 || f.alternate
                 || !def.forces.is_empty()
                 || particles(def).any(|op| {
@@ -376,8 +398,17 @@ impl Deferred {
                 | Op::DistanceToCp { .. }
                 | Op::Ground(_)
                 | Op::RotateAroundAxis { .. } => 2,
-                Op::BasicMovement { .. } => {
-                    1 + def.constraints.len()
+                Op::BasicMovement { passes, .. } => {
+                    // A single shell loops in one invocation. Mixed constraints
+                    // must run in the declared order on every pass.
+                    let constraints = if def.constraints.len() == 1
+                        && matches!(def.constraints[0].function, Constraint::Distance { .. })
+                    {
+                        1
+                    } else {
+                        2 * usize::from(*passes) * def.constraints.len()
+                    };
+                    1 + constraints
                         + def
                             .forces
                             .iter()
@@ -530,6 +561,36 @@ impl Deferred {
         ordinal: usize,
         passes: u8,
     ) {
+        let at = p.scalar_context(ctx);
+        let mut rng = particle_random(ctx.seed ^ 0x43535452, p.pool.draw_key[p.index], ordinal);
+        if let Constraint::Plane {
+            cp,
+            point,
+            normal,
+            global_origin,
+            global_normal,
+            radius_scale,
+            max_distance,
+        } = constraint
+        {
+            let cp = &at.points[*cp];
+            let origin = if *global_origin {
+                *point
+            } else {
+                cp.transform_point(*point)
+            };
+            let axis = if *global_normal {
+                *normal
+            } else {
+                cp.transform_direction(*normal)
+            };
+            let limit = max_distance.eval(&at, &mut rng);
+            let factor = radius_scale.eval(&at, &mut rng);
+            let row = &mut self.rows[p.index];
+            row.push(15, origin.to_array());
+            row.push(41, [axis.x, axis.y, axis.z, limit, factor]);
+            return;
+        }
         let Constraint::Distance {
             center,
             local,
@@ -540,8 +601,6 @@ impl Deferred {
         else {
             unreachable!()
         };
-        let at = p.scalar_context(ctx);
-        let mut rng = particle_random(ctx.seed ^ 0x43535452, p.pool.draw_key[p.index], ordinal);
         let offset = offset.eval(&at, &mut rng);
         let c = center.map_or(offset, |id| {
             let cp = &ctx.points[id];
