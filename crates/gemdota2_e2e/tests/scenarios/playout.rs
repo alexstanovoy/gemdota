@@ -204,3 +204,21 @@ fn late_burst_holds_at_the_new_frontier_and_reconnect_clears_the_window() {
         Expected::contract("one second of fresh samples", 1_000_000 + NS / 60),
     );
 }
+
+#[test]
+fn a_five_second_delivery_batch_snaps_once_to_the_final_buffered_cut() {
+    let mut live = Live::new(rate(20));
+    live.arrive(at(0), tick(0)).unwrap();
+    let mut resets = 0;
+    for index in 1..=100 {
+        resets += usize::from(live.arrive(at(5 * NS), tick(index)).unwrap());
+    }
+    expect(
+        resets,
+        Expected::contract("one epoch change for the burst", 1),
+    );
+    expect(
+        live.sample(at(5 * NS)).unwrap().nanos_since_start(),
+        Expected::contract("5 s minus 50 ms and capped 200 ms jitter", 4_750_000_000),
+    );
+}

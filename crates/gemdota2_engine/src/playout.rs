@@ -132,6 +132,7 @@ pub struct Live {
     sorted: Vec<i128>,
     delay: i64,
     reconnecting: bool,
+    resync: Option<Instant>,
 }
 
 impl Live {
@@ -144,11 +145,13 @@ impl Live {
             sorted: Vec::with_capacity(window),
             delay: TICK + rate.scale(MS),
             reconnecting: false,
+            resync: None,
         }
     }
 
     pub fn reconnect(&mut self) {
         self.last = None;
+        self.resync = None;
         self.offsets.clear();
         self.reconnecting = true;
         self.delay = TICK + self.rate.scale(50 * MS);
@@ -194,8 +197,11 @@ impl Live {
             .transpose()?;
         let target = self.target(at, tick);
         let mut start = previous.unwrap_or(target);
-        let reset = target - start > self.rate.scale(3 * TICK);
-        if reset {
+        // Multiple records can be delivered at the same instant. Once lag
+        // requires a cut, the whole batch belongs to that one new epoch.
+        let reset = self.resync != Some(at) && target - start > self.rate.scale(3 * TICK);
+        if reset || self.resync == Some(at) {
+            self.resync = Some(at);
             start = target;
         }
         let catching_up = self
