@@ -128,6 +128,7 @@ pub(crate) fn attraction(reach: f32, falloff: f32) -> f32 {
     if cfg!(feature = "deterministic-render") {
         let weight = match falloff.abs() {
             0. => return 1.,
+            0.125 => reach.sqrt().sqrt().sqrt(),
             0.25 => reach.sqrt().sqrt(),
             0.5 => reach.sqrt(),
             1. => reach,
@@ -139,11 +140,19 @@ pub(crate) fn attraction(reach: f32, falloff: f32) -> f32 {
     power(reach, -falloff)
 }
 
+pub(crate) fn device_fraction(d: f32, [a, b]: [f32; 2]) -> f32 {
+    if cfg!(feature = "deterministic-render") && a != b {
+        ((d - a) / (b - a)).clamp(0., 1.)
+    } else {
+        fraction(d, [a, b])
+    }
+}
+
 pub(crate) fn radial_fraction(offset: Vec3, bounds: [f32; 2]) -> (f32, f32) {
     let [near, far] = bounds;
-    if cfg!(feature = "deterministic-render") && near != far {
+    if cfg!(feature = "deterministic-render") {
         let d = offset.length_squared();
-        (d, ((d - near) / (far - near)).clamp(0., 1.))
+        (d, device_fraction(d, [near, far]))
     } else {
         let d = length_squared(offset) as f32;
         (d, fraction(d, bounds))
@@ -194,6 +203,35 @@ pub(crate) fn sine_cycles(cycles: f64) -> f32 {
 
 pub(crate) fn power(base: f32, exponent: f32) -> f32 {
     base.powf(exponent)
+}
+
+/// The octant reduction bounds the polynomial argument by tan(pi/8).
+/// Use the same coefficients and operation order for shader facing angles.
+pub(crate) fn facing(y: f32, x: f32) -> f32 {
+    if !cfg!(feature = "deterministic-render") {
+        return atan2(y, x);
+    }
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+    let (u, v) = (x.abs(), y.abs());
+    let r = u.min(v) / u.max(v);
+    let reduce = r > 0.414_213_57;
+    let t = if reduce { (r - 1.) / (r + 1.) } else { r };
+    let z = -(t * t);
+    let mut acc = 1. / 19.;
+    for n in (0..9).rev() {
+        acc = 1. / (2 * n + 1) as f32 + acc * z;
+    }
+    let mut angle = t * acc;
+    if reduce {
+        angle += FRAC_PI_4;
+    }
+    if v > u {
+        angle = FRAC_PI_2 - angle;
+    }
+    if x < 0. {
+        angle = PI - angle;
+    }
+    angle.copysign(y)
 }
 
 pub(crate) fn atan2(y: f32, x: f32) -> f32 {

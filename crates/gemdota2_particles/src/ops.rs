@@ -1775,7 +1775,7 @@ fn hsv(color: Vec3) -> Vec3 {
 
 /// A control point's position mapped per axis from `input` to `output`, held between the
 /// output's corners.
-fn remap_point(position: Vec3, input: [Vec3; 2], output: [Vec3; 2]) -> Vec3 {
+pub(crate) fn remap_point(position: Vec3, input: [Vec3; 2], output: [Vec3; 2]) -> Vec3 {
     let axis = |index: usize| {
         let share = fraction(position[index], [input[0][index], input[1][index]]).clamp(0.0, 1.0);
         lerp([output[0][index], output[1][index]], share)
@@ -2320,7 +2320,8 @@ impl Force {
                 let axis = local.map_or(axis, |point| {
                     context.points[point].transform_direction(axis)
                 });
-                normalize(axis.cross(pool.pos[index] - context.points[cp].pos)) * amount
+                crate::math::radial_normal(axis.cross(pool.pos[index] - context.points[cp].pos))
+                    * amount
             }
             Self::Random { min, max } => {
                 let mut rng = particle_random(
@@ -3061,7 +3062,15 @@ impl Operator {
                     } else {
                         SetMethod::Replace
                     };
-                    particle.remap(field, distance, input, output, method, context.strength);
+                    let t = crate::math::device_fraction(distance, input);
+                    let next = method.apply(
+                        particle.attributes().get(field),
+                        particle.birth_value(field),
+                        lerp(output, t),
+                        context.strength,
+                        particle.pool.step_time[target],
+                    );
+                    particle.set_scalar(field, next);
                 }
                 last = Some(index);
             }
@@ -3160,7 +3169,14 @@ impl Operator {
                 };
                 let angle = rng.range(rates) * particle.pool.step_time[index] * context.strength;
                 let next = rotate(turn_about(axis, angle), particle.vector(field));
-                particle.set_vector(field, if unit { normalize(next) } else { next });
+                particle.set_vector(
+                    field,
+                    if unit {
+                        crate::math::radial_normal(next)
+                    } else {
+                        next
+                    },
+                );
             }
             Self::LockPath { path, pairs } => {
                 let pool = &mut particle.pool;
@@ -3329,7 +3345,10 @@ impl Operator {
                 let target = cp.map_or(pos + particle.pool.vel[index], |point| {
                     context.points[point].pos
                 });
-                if let Some(angle) = facing_control_point(pos, target) {
+                let offset_to_cp = pos - target;
+                if offset_to_cp.x != 0. || offset_to_cp.y != 0. {
+                    let angle =
+                        crate::math::facing(offset_to_cp.y, offset_to_cp.x) + std::f32::consts::PI;
                     let old = particle.attributes().get(field);
                     particle.set_scalar(field, lerp([old, angle + offset], strength.clamp(0., 1.)));
                 }
@@ -3375,18 +3394,19 @@ impl Operator {
                 let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
                 let (min, max) = (min.eval(&at, &mut rng), max.eval(&at, &mut rng));
                 let pool = &mut particle.pool;
-                let speed = length_squared(pool.vel[index]).sqrt() as f32;
+                let speed = crate::math::radial_length(pool.vel[index]);
                 if max > 0.0 && speed > max {
-                    pool.vel[index] = normalize(pool.vel[index]) * max;
+                    pool.vel[index] = crate::math::radial_normal(pool.vel[index]) * max;
                     // The game's velocity is the particle's travel in the step, which a force
                     // that has already moved it past the bound must not keep.
                     let travel = pool.pos[index] - pool.prev_pos[index];
                     let reach = max * pool.step_time[index];
                     if travel.length() > reach {
-                        pool.pos[index] = pool.prev_pos[index] + normalize(travel) * reach;
+                        pool.pos[index] =
+                            pool.prev_pos[index] + crate::math::radial_normal(travel) * reach;
                     }
                 } else if speed > 0.0 && speed < min {
-                    pool.vel[index] = normalize(pool.vel[index]) * min;
+                    pool.vel[index] = crate::math::radial_normal(pool.vel[index]) * min;
                 }
             }
             Self::VectorNoise {
@@ -3523,12 +3543,11 @@ impl Operator {
                 if range <= 0.0 {
                     return;
                 }
-                let distance =
-                    length_squared(pool.pos[index] - context.points[cp].pos).sqrt() as f32;
+                let distance = crate::math::radial_length(pool.pos[index] - context.points[cp].pos);
                 if distance > range {
                     return;
                 }
-                let keep = power(distance / range, scale);
+                let keep = crate::math::attraction(distance / range, -scale);
                 let from = pool.prev_pos[index];
                 pool.pos[index] = from + (pool.pos[index] - from) * keep;
                 pool.vel[index] *= keep;
@@ -3957,15 +3976,12 @@ impl Operator {
     }
 }
 
-/// How much of a control point's move a particle follows: all until `fade[0]` of its lifetime,
-/// none from `fade[1]`.
-/// One step of [`Operator::OscillateVector`] for the particle at hand.
-fn oscillate_vector(
+pub(crate) fn oscillation_delta(
     oscillation: &VectorOscillation,
-    particle: &mut ParticleStep<'_>,
+    particle: &ParticleStep<'_>,
     context: &OperatorContext<'_>,
     ordinal: usize,
-) {
+) -> Option<Vec3> {
     let index = particle.index;
     let (age, lifetime, dt) = (
         particle.pool.age[index],
@@ -3974,7 +3990,7 @@ fn oscillate_vector(
     );
     // A particle without a lifetime has no share of it to oscillate in.
     if lifetime <= 0.0 {
-        return;
+        return None;
     }
     let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
     let (start, end) = (rng.range(oscillation.start), rng.range(oscillation.end));
@@ -3984,7 +4000,7 @@ fn oscillate_vector(
         age
     };
     if !(start <= in_window && in_window < end) {
-        return;
+        return None;
     }
     let mut rate = Vec3::ZERO;
     let mut frequency = Vec3::ZERO;
@@ -4015,9 +4031,20 @@ fn oscillate_vector(
         let wave = sine_cycles(f64::from(phase) * 0.5);
         delta[axis] = rate[axis] * dt * context.strength * rate_scale * wave;
     }
-    if !delta.is_finite() {
+    delta.is_finite().then_some(delta)
+}
+
+/// One step of [`Operator::OscillateVector`] for the particle at hand.
+fn oscillate_vector(
+    oscillation: &VectorOscillation,
+    particle: &mut ParticleStep<'_>,
+    context: &OperatorContext<'_>,
+    ordinal: usize,
+) {
+    let Some(delta) = oscillation_delta(oscillation, particle, context, ordinal) else {
         return;
-    }
+    };
+    let index = particle.index;
     let pool = &mut particle.pool;
     match oscillation.field {
         VectorField::Position => {
@@ -4031,11 +4058,13 @@ fn oscillate_vector(
             pool.color_rgb[index] = (pool.color_rgb[index] + delta).clamp(Vec3::ZERO, Vec3::ONE);
         }
         VectorField::Normal => {
-            pool.normal[index] = normalize(pool.normal[index] + delta);
+            pool.normal[index] = crate::math::radial_normal(pool.normal[index] + delta);
         }
     }
 }
 
+/// How much of a control point's move a particle follows: all until `fade[0]` of its lifetime,
+/// none from `fade[1]`.
 pub(crate) fn lock_strength(fade: [f32; 2], age: f32, lifetime: f32) -> f32 {
     if lifetime <= 0.0 || fade[0] >= 1.0 {
         return 1.0;

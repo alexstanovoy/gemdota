@@ -778,6 +778,11 @@ impl SystemInstance {
                         strength,
                     };
                     if operator.acts_on_pool() {
+                        #[cfg(feature = "compute")]
+                        if let Some(device) = &mut self.deferred {
+                            device.neighbors(operator, &self.pool, strength);
+                            continue;
+                        }
                         operator.apply_to_pool(&mut self.pool, &context);
                         continue;
                     }

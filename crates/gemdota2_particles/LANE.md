@@ -111,3 +111,10 @@ device (61 systems, 65.8% of live rows). Exact mode uses binary32 radial math,
 rounded division and square root. The signed turbulence lattice retains all 64 seed
 bits. Radius predicates still run before host compaction. Mean preparation fell
 to 342 µs. Upload rose from 26 to 232 µs with 576,278 B/frame.
+
+Channel batch verified 139/181 systems and 1,345,829 rows (95.4%), all 600 frames
+exact. A sixth storage binding holds ping-pong unfaded alpha outside the 128-byte
+render ABI. Neighbour reads use the immutable prior row plus motion through the
+authored step. Host mirrors only scalars required for death checks. Alternating
+whole writes and 128 KiB chunks gave upload p99 309/312 µs and host p99 1.025/1.029
+ms. Retained whole writes. Most host time still goes to preparation.

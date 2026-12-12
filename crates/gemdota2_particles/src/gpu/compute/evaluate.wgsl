@@ -24,6 +24,7 @@ struct Command {
 @group(0) @binding(3) var<storage,read> commands:array<Command>;
 @group(0) @binding(4) var<storage,read_write> output:array<Particle>;
 
+@group(0) @binding(5) var<storage,read_write> raw_alpha:array<f32>;
 override exact:bool=false;
 
 // A shader compiler may contract a*b+c even when the Rust reference rounded
@@ -193,11 +194,37 @@ fn squared(a:vec3<f32>)->f32{
 fn cross3(a:vec3<f32>,b:vec3<f32>)->vec3<f32>{
     return add3(mul3(a.yzx,b.zxy),-mul3(a.zxy,b.yzx));
 }
+fn normalized(v:vec3<f32>)->vec3<f32>{
+    let d=root(squared(v));
+    if d>0. {return scale(v,divide(1.,d));}
+    return vec3(0.);
+}
+fn rotation(v:vec3<f32>,w:f32,r:vec3<f32>)->vec3<f32>{
+    let c=scale(cross3(v,r),2.);
+    return add3(add3(r,scale(c,w)),cross3(v,c));
+}
+fn facing(y:f32,x:f32)->f32{
+    if !exact {return atan2(y,x);}
+    let u=abs(x);
+    let v=abs(y);
+    let r=divide(min(u,v),max(u,v));
+    let reduce=r>0.41421357;
+    var t=r;
+    if reduce {t=divide(add(r,-1.),add(r,1.));}
+    let z=-product(t,t);
+    let c=array<f32,10>(1.,1./3.,1./5.,1./7.,1./9.,1./11.,1./13.,1./15.,1./17.,1./19.);
+    var acc=c[9];
+    for(var i=8;i>=0;i--){acc=add(c[i],product(acc,z));}
+    var angle=product(t,acc);
+    if reduce {angle=add(angle,0.7853981633974483);}
+    if v>u {angle=add(1.5707963267948966,-angle);}
+    if x<0. {angle=add(3.141592653589793,-angle);}
+    return select(angle,-angle,(bitcast<u32>(y)>>31u)==1u);
+}
 fn turned(pos:vec3<f32>,pivot:Command,v:vec3<f32>,w:f32)->vec3<f32>{
     let center=vec3(pivot.a,pivot.b,pivot.c);
     let r=add3(pos,-center);
-    let c=scale(cross3(v,r),2.);
-    let rotated=add3(add3(r,scale(c,w)),cross3(v,c));
+    let rotated=rotation(v,w,r);
     return interpolate3(pos,add3(center,rotated),pivot.d);
 }
 
@@ -285,15 +312,19 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
     var p:Particle;
     if (link.source&0x80000000u)!=0u{p=seeds[link.source&0x7fffffffu];}
     else {p=previous[link.source];}
+    var unfaded=link.alpha;
+    if (link.source&0x80000000u)==0u {unfaded=raw_alpha[work[0].pad.x+link.source];}
+    var saved_pos:vec3<f32>;
+    var saved_vel:vec3<f32>;
     var fade=1.;
     for(var n=0u;n<link.count;n++){
         let op=commands[link.first+n];
         let xyz=vec3(op.a,op.b,op.c);
-        switch op.kind {
+        switch (op.kind&255u) {
             case 0u:{
                 if op.b!=0.{p.previous=p.position;}
                 p.age=op.a;
-                p.alpha=link.alpha;
+                p.alpha=unfaded;
                 fade=1.;
             }
             case 1u:{p.velocity=add3(p.velocity,scale(xyz,op.d));}
@@ -309,13 +340,13 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
             case 5u:{
                 let t=select(op.a,smooth_weight(op.a),op.b!=0.);
                 fade=product(fade,select(t,1.-t,op.c!=0.));
-                p.alpha=product(link.alpha,fade);
+                p.alpha=product(unfaded,fade);
             }
             case 6u:{
                 let enter=interpolate(op.c,1.,smooth_weight(op.a));
                 let leave=interpolate(1.,op.d,smooth_weight(op.b));
                 fade=product(fade,product(enter,leave));
-                p.alpha=product(link.alpha,fade);
+                p.alpha=product(unfaded,fade);
             }
             case 7u:{
                 let t=smooth_weight(op.a);
@@ -331,8 +362,21 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
             }
             case 10u:{p.position=xyz;}
             case 11u:{
-                p.position=interpolate3(p.position,add3(p.position,xyz),op.d);
-                p.previous=interpolate3(p.previous,add3(p.previous,xyz),op.e);
+                var displacement=xyz;
+                if op.f!=0.{
+                    let cp=commands[link.first+n-1u];
+                    let d=root(squared(add3(add3(p.position,xyz),-vec3(cp.a,cp.b,cp.c))));
+                    let t=min(divide(d,cp.d),1.);
+                    var bias=0.;
+                    if cp.e>=1. {bias=1.;}
+                    if cp.e>0. && cp.e<1. {
+                        let k=add(divide(1.,cp.e),-2.);
+                        bias=divide(t,add(product(add(1.,-t),k),1.));
+                    }
+                    displacement=scale(xyz,add(1.,-bias));
+                }
+                p.position=interpolate3(p.position,add3(p.position,displacement),op.d);
+                p.previous=interpolate3(p.previous,add3(p.previous,displacement),op.e);
             }
             case 12u:{} // two-command vector-noise record
             case 13u:{
@@ -363,6 +407,7 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     case 5u:{current=p.alpha2;}
                     case 6u:{current=p.length;}
                     case 7u:{current=p.specular;}
+                    case 8u:{current=unfaded;}
                     default:{}
                 }
                 var value=op.c;
@@ -387,6 +432,10 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     case 5u:{p.alpha2=clamp(next,0.,1.);}
                     case 6u:{p.length=max(next,0.);}
                     case 7u:{p.specular=max(next,0.);}
+                    case 8u:{
+                        unfaded=clamp(next,0.,1.);
+                        p.alpha=product(unfaded,fade);
+                    }
                     default:{}
                 }
             }
@@ -450,11 +499,100 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                 if op.f==0. || (op.a<=d && d<=op.b) {
                     var t=f32(d>=op.b);
                     if op.a!=op.b {t=clamp(divide(add(d,-op.a),add(op.b,-op.a)),0.,1.);}
-                    p.alpha2=clamp(interpolate(p.alpha2,interpolate(op.c,op.d,t),op.e),0.,1.);
+                    let channel=u32(op.g)&15u;
+                    var current=p.alpha2;
+                    if channel==0u {current=p.radius;}
+                    if channel==8u {current=unfaded;}
+                    var value=interpolate(op.c,op.d,t);
+                    if op.g>=16. {value=product(value,current);}
+                    let next=interpolate(current,value,op.e);
+                    if channel==0u {p.radius=max(next,0.);}
+                    if channel==5u {p.alpha2=clamp(next,0.,1.);}
+                    if channel==8u {
+                        unfaded=clamp(next,0.,1.);
+                        p.alpha=product(unfaded,fade);
+                    }
                 }
+            }
+            case 25u:{
+                let axis=commands[link.first+n-1u];
+                let tangent=cross3(vec3(axis.a,axis.b,axis.c),add3(p.position,-xyz));
+                p.velocity=add3(p.velocity,scale(scale(normalized(tangent),op.d),op.e));
+            }
+            case 26u:{
+                let d=root(squared(add3(p.position,-xyz)));
+                if d<=op.d {
+                    let r=divide(d,op.d);
+                    var keep=r;
+                    if op.e==0. {keep=1.;}
+                    if op.e==0.125 {keep=root(root(root(r)));}
+                    if op.e==0.25 {keep=root(root(r));}
+                    if op.e==0.5 {keep=root(r);}
+                    if op.e==2. {keep=product(r,r);}
+                    p.velocity=scale(p.velocity,keep);
+                    p.position=add3(p.previous,scale(add3(p.position,-p.previous),keep));
+                }
+            }
+            case 27u:{
+                let speed=root(squared(p.velocity));
+                if op.b>0. && speed>op.b {
+                    p.velocity=scale(normalized(p.velocity),op.b);
+                    let travel=add3(p.position,-p.previous);
+                    let reach=product(op.b,op.c);
+                    if root(squared(travel))>reach {
+                        p.position=add3(p.previous,scale(normalized(travel),reach));
+                    }
+                }else if speed>0. && speed<op.a {
+                    p.velocity=scale(normalized(p.velocity),op.a);
+                }
+            }
+            case 28u:{
+                let delta=add3(p.position,-select(add3(p.position,p.velocity),xyz,op.f!=0.));
+                if delta.x!=0. || delta.y!=0. {
+                    let angle=add(add(facing(delta.y,delta.x),3.141592653589793),op.d);
+                    if op.g!=0. {p.yaw=interpolate(p.yaw,angle,op.e);}
+                    else {p.roll=interpolate(p.roll,angle,op.e);}
+                }
+            }
+            case 29u:{
+                if op.d==0. {p.position=add3(p.position,xyz);}
+                if op.d==1. || (op.d==0. && op.e!=0.) {p.previous=add3(p.previous,xyz);}
+                if op.d==2. {p.color=clamp(add3(p.color,xyz),vec3(0.),vec3(1.));}
+                if op.d==3. {p.normal=normalized(add3(p.normal,xyz));}
+            }
+            case 30u:{
+                var normal=rotation(xyz,op.d,p.normal);
+                if op.e!=0. {normal=normalized(normal);}
+                p.normal=scale(normal,op.f);
+            }
+            case 31u:{p.color=interpolate3(p.color,xyz,op.d);}
+            case 32u:{
+                saved_pos=p.position;
+                saved_vel=p.velocity;
+                if op.g!=0. {
+                    p.position=xyz;
+                    p.velocity=vec3(op.d,op.e,op.f);
+                }else{
+                    let other=u32(op.a)|(u32(op.b)<<16u);
+                    p.position=previous[other].position;
+                    p.velocity=previous[other].velocity;
+                }
+            }
+            case 33u:{
+                let d=root(squared(add3(p.position,-saved_pos)));
+                p.position=saved_pos;
+                p.velocity=saved_vel;
+                var t=f32(d>=op.b);
+                if op.a!=op.b {t=clamp(divide(add(d,-op.a),add(op.b,-op.a)),0.,1.);}
+                let value=interpolate(op.c,op.d,t);
+                if op.f!=0. {
+                    unfaded=clamp(interpolate(unfaded,product(value,link.alpha),op.e),0.,1.);
+                    p.alpha=product(unfaded,fade);
+                } else {p.alpha2=clamp(interpolate(p.alpha2,value,op.e),0.,1.);}
             }
             default:{}
         }
     }
+    raw_alpha[work[0].pad.y+i]=unfaded;
     output[i]=p;
 }

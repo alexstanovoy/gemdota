@@ -173,7 +173,7 @@ pub struct Evaluator {
     bind: [wgpu::BindGroup; 2],
     current: usize,
     command_budget: usize,
-    per_step: Vec<usize>,
+    per_step: Vec<(usize, usize)>,
     pending_launch: bool,
 }
 
@@ -186,7 +186,7 @@ fn capacity(def: &SystemDefinition) -> usize {
 impl Evaluator {
     pub fn new(device: &Device, queue: &Queue, launches: &[Launch<'_>]) -> Result<Self, Error> {
         let limits = device.limits();
-        if limits.max_storage_buffers_per_shader_stage < 5 {
+        if limits.max_storage_buffers_per_shader_stage < 6 {
             return Err(Error::InsufficientBindings);
         }
         let mut ids = BTreeSet::new();
@@ -214,7 +214,9 @@ impl Evaluator {
             .iter()
             .map(|l| Deferred::max_commands(&l.definition))
             .collect();
-        let reserve = per_step.iter().copied().fold(0usize, usize::saturating_add);
+        let reserve = per_step.iter().fold(0usize, |sum, (a, b)| {
+            sum.saturating_add(*a).saturating_add(*b)
+        });
         if reserve > command_budget {
             return Err(Error::Capacity);
         }
@@ -329,6 +331,10 @@ impl Evaluator {
             return Ok(stats);
         }
         self.frame.work[0].total = stats.rows;
+        // Alpha before fade survives between steps but is not part of the draw ABI.
+        let capacity = (self.buffers.raw_alpha.size() / 8) as u32;
+        let offset = self.current as u32 * capacity;
+        self.frame.work[0].pad = [offset, capacity - offset];
         let count = self.frame.commands.len();
         assert!(count <= self.command_budget, "validated command budget");
         if count as u64 * size_of::<Command>() as u64 > self.buffers.commands.size() {
@@ -380,7 +386,11 @@ impl Evaluator {
             if steps > 4096 {
                 return Err(Error::IntervalTooLong(effect.id()));
             }
-            let required = limit.saturating_mul(steps as usize + usize::from(self.pending_launch));
+            let n = steps as usize + usize::from(self.pending_launch);
+            let required = limit
+                .0
+                .saturating_add(limit.1.saturating_mul(n))
+                .saturating_mul(n);
             available = available
                 .checked_sub(required)
                 .ok_or(Error::IntervalTooLong(effect.id()))?;
@@ -408,6 +418,7 @@ struct Buffers {
     seeds: Buffer,
     work: Buffer,
     commands: Buffer,
+    raw_alpha: Buffer,
 }
 
 impl Buffers {
@@ -416,11 +427,16 @@ impl Buffers {
             particles: std::array::from_fn(|_| allocate::<Particle>(device, "particle rows", rows)),
             seeds: allocate::<Particle>(device, "particle births", rows),
             work: allocate::<Work>(device, "particle indices", rows),
+            raw_alpha: allocate::<f32>(device, "particle unfaded alpha", 2 * rows),
             commands: allocate::<Command>(device, "particle commands", commands),
         }
     }
     fn bytes(&self) -> u64 {
-        self.particles[0].size() * 2 + self.seeds.size() + self.work.size() + self.commands.size()
+        self.particles[0].size() * 2
+            + self.seeds.size()
+            + self.work.size()
+            + self.commands.size()
+            + self.raw_alpha.size()
     }
     fn bind(&self, device: &Device, pipeline: &wgpu::ComputePipeline) -> [wgpu::BindGroup; 2] {
         let layout = pipeline.get_bind_group_layout(0);
@@ -431,8 +447,9 @@ impl Buffers {
                 &self.work,
                 &self.commands,
                 &self.particles[1 - i],
+                &self.raw_alpha,
             ];
-            let entries = std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupEntry {
+            let entries = std::array::from_fn::<_, 6, _>(|binding| wgpu::BindGroupEntry {
                 binding: binding as u32,
                 resource: buffers[binding].as_entire_binding(),
             });
