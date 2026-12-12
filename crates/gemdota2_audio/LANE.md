@@ -55,13 +55,13 @@ explicit silence, missing and ambiguous event references.
 | Hero | 127 / 127 |
 | Unit | 292 / 323 |
 | Neutral | 61 / 61 |
-| Ability | 621 / 926 |
-| Item | 118 / 365 |
+| Ability | 631 / 926 |
+| Item | 123 / 365 |
 | Effect | 27 / 1,076 |
 
 These counts include non-cast roles. Among definitions with point, unit,
-no-target, toggle or vector behavior and without PASSIVE, 108 ability IDs
-and 21 items lack a direct binding. An absent binding does not imply silence.
+no-target, toggle or vector behavior and without PASSIVE, 105 ability IDs
+and 20 items lack a direct binding. An absent binding does not imply silence.
 Among heroes, table programs resolve 125 attacks, 98 pre-attacks, 65 projectile
 impacts and 42 deaths before selected animation markers. Empty attack markers
 still require the appropriate disclosed attack variant.
@@ -201,8 +201,8 @@ rows. A role with different observed emitters requires the supplied location.
    Mana Draught matched 118 casters and 7 targets. Essence Distiller has 52
    caster and 37 world starts. Supply each actual origin. Both placement and high-use install checks passed.
 
-Additional gaps require the deployed subtype rather than inventory after use,
-the stance entered by a switch rather than the next snapshot, the causal action
+Additional gaps require the deployed subtype, the stance entered by a switch,
+the causal action
 and inflictor of a tree change with authorized cut/plant position, and the
 actual recipient/point of a mixed unit or ground cast. Ward mode switches
 and transfers must not start a placement sound. The 5,242 Power Treads uses,
@@ -213,8 +213,8 @@ in this audit. Verify local UI/audio with controlled captures before binding.
 2. Hit, heal and proc roles. For `Damaged` and `Healed`, use the explicit
    inflictor and the projected source/target, once per delivered occurrence.
    The trace ranking includes 5,426 Battle Fury, 4,278 Tormenter reflect,
-   2,651 Great Cleave and 2,161 Quill damage records. These are gameplay counts,
-   not expected sound counts. A Tormenter aura tick alone does not identify
+   2,651 Great Cleave and 2,161 Quill damage records. Counts measure gameplay
+   occurrences. A Tormenter aura tick alone does not identify
    a reflection. Repeated targets never manufacture a group pulse.
 
 Additional gaps need a primary reaction ID and direct victim separate from
@@ -224,7 +224,6 @@ damage records), single resolved pulse with actual point/actor for each
 Trample step, Shield Crash landing, Pulverize slam, Frost Shield tick and
 Roshan slam, and a disclosed persistent area emitter for Acid Spray. An
 anonymous emitter never inherits the caster or victim position.
-
 
 3. Hero and neutral phases, casts, summon and zone origins, toggles and
    terminal hits. Every new event resolved to a nonempty installed program
@@ -243,3 +242,16 @@ caster vs target origin for each gaze or dispel layer. Supply toggle direction,
 resulting replicated/restored form, actual creep vs hero recipient and
 ability mode. Use the public loadout for cosmetic replacement. Never pick a
 cosmetic solely because a replay heard it.
+
+4. Attack reactions and class-specific outcomes added 10 ability IDs and
+   5 item IDs. The focused install test and strict Clippy passed. All 121
+   reviewed rows reference 114 stock events with clips. Only 251 of 3,575
+   Retaliate damage rows coincided with the target cue on a matching actor.
+   Require the disclosed hero reaction. Generic damage cannot trigger it.
+
+Additional gaps require the actual crit, bash, retaliation, pierce, armor
+reduction or slow proc with strike, inflictor, affected subject and effective
+attack class at impact. Use `AbilityProc` for the credited strike and `Healed`
+for each attributed heal. Supply the actual horn team and world location,
+and distinct roll-up and release action keys. Deduplicate any parallel
+modifier notification of the same occurrence.
