@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 mod assets;
 pub mod material;
+pub mod model;
 mod pack;
 mod schema;
 pub mod texture;
 pub use material::Material;
+pub use model::Model;
 mod wire;
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 pub use pack::{Encoded, Identity, Pack, Request, Writer};

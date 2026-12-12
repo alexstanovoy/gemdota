@@ -1,0 +1,413 @@
+//! Source-space geometry. Positions are signed Q16.16 inches. Rest and inverse
+//! bind transforms stay in authored bone order, Z up, quaternion XYZW.
+use crate::{Error, Link, Material, Result, SourceModel, Tier, schema::Id, wire::wire};
+
+#[derive(Debug)]
+pub struct Model {
+    pub source: Link<SourceModel>,
+    pub bones: Vec<Bone>,
+    pub attachments: Vec<Attachment>,
+    pub groups: Vec<String>,
+    pub default_mask: u64,
+    pub skins: Vec<Skin>,
+    /// Verbatim model data. The switch values are not known camera distances.
+    pub switch_distances: Vec<f32>,
+    pub meshes: Vec<Mesh>,
+}
+wire!(Model {
+    source,
+    bones,
+    attachments,
+    groups,
+    default_mask,
+    skins,
+    switch_distances,
+    meshes
+});
+
+#[derive(Debug)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<u16>,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: f32,
+    pub flags: u64,
+}
+wire!(Bone {
+    name,
+    parent,
+    position,
+    rotation,
+    scale,
+    flags
+});
+
+#[derive(Debug)]
+pub struct Attachment {
+    pub name: String,
+    pub ignore_rotation: bool,
+    pub influences: Vec<Influence>,
+}
+wire!(Attachment {
+    name,
+    ignore_rotation,
+    influences
+});
+
+#[derive(Debug)]
+pub struct Influence {
+    pub name: String,
+    pub bone: Option<u16>,
+    pub weight: f32,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub root_transform: bool,
+}
+wire!(Influence {
+    name,
+    bone,
+    weight,
+    position,
+    rotation,
+    root_transform
+});
+
+#[derive(Debug)]
+pub struct Skin {
+    pub name: String,
+    pub materials: Vec<Link<Material>>,
+}
+wire!(Skin { name, materials });
+
+#[derive(Debug)]
+pub struct Mesh {
+    pub name: String,
+    pub lod_mask: u64,
+    /// Zero means unconditional.
+    pub group_mask: u64,
+    pub bindings: Vec<Binding>,
+    pub buffers: Vec<VertexBuffer>,
+    pub primitives: Vec<Primitive>,
+    pub hitboxes: Vec<Hitbox>,
+}
+wire!(Mesh {
+    name,
+    lod_mask,
+    group_mask,
+    bindings,
+    buffers,
+    primitives,
+    hitboxes
+});
+
+#[derive(Debug)]
+pub struct Hitbox {
+    pub set: String,
+    pub name: String,
+    pub bone: String,
+    pub corners: [[i32; 3]; 2],
+    pub radius: i32,
+    pub shape: u32,
+    pub group: i32,
+    pub translation_only: bool,
+}
+wire!(Hitbox {
+    set,
+    name,
+    bone,
+    corners,
+    radius,
+    shape,
+    group,
+    translation_only
+});
+
+impl Hitbox {
+    /// MDAT may store either corner first on any axis. Keep endpoint order
+    /// separately because it also describes non-box shapes.
+    pub fn ordered_corners(&self) -> [[i32; 3]; 2] {
+        let [a, b] = self.corners;
+        [
+            std::array::from_fn(|i| a[i].min(b[i])),
+            std::array::from_fn(|i| a[i].max(b[i])),
+        ]
+    }
+}
+
+#[derive(Debug)]
+pub struct Binding {
+    pub bone: Option<u16>,
+    /// Row-major Source 3×4.
+    pub inverse: Option<[f32; 12]>,
+}
+wire!(Binding { bone, inverse });
+
+#[derive(Debug)]
+pub struct VertexBuffer {
+    pub positions: Vec<[i32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 4]>,
+    pub attributes: Vec<Attribute>,
+    pub skin: Vec<Weights>,
+    pub secondary: Vec<Weights>,
+}
+wire!(VertexBuffer {
+    positions,
+    normals,
+    tangents,
+    attributes,
+    skin,
+    secondary
+});
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Weights {
+    /// Model bone indices after applying the mesh remap.
+    pub joints: [u16; 4],
+    /// Sum across both sets is exactly 32768 for a skinned vertex.
+    pub weights: [u16; 4],
+}
+wire!(Weights { joints, weights });
+
+#[derive(Debug)]
+pub struct Attribute {
+    pub semantic: String,
+    pub index: u32,
+    pub values: Vec<[f32; 4]>,
+}
+wire!(Attribute {
+    semantic,
+    index,
+    values
+});
+
+#[derive(Debug)]
+pub struct Primitive {
+    pub vertices: u16,
+    pub material: Link<Material>,
+    pub indices: Vec<u32>,
+    pub tint: [f32; 4],
+}
+wire!(Primitive {
+    vertices,
+    material,
+    indices,
+    tint
+});
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lod(u8);
+
+impl Lod {
+    pub fn bit(self) -> u8 {
+        self.0
+    }
+}
+
+impl Model {
+    pub fn levels(&self) -> impl Iterator<Item = Lod> {
+        let mask = self.meshes.iter().fold(0, |mask, m| mask | m.lod_mask);
+        (0..64).filter(move |i| mask & (1u64 << i) != 0).map(Lod)
+    }
+    pub fn visible(&self, level: Lod, mask: u64) -> impl Iterator<Item = &Mesh> {
+        self.meshes.iter().filter(move |mesh| {
+            mesh.lod_mask & (1u64 << level.0) != 0
+                && (mesh.group_mask == 0 || mesh.group_mask & mask != 0)
+        })
+    }
+    pub fn triangles(&self, level: Lod, mask: u64) -> usize {
+        self.visible(level, mask)
+            .flat_map(|mesh| &mesh.primitives)
+            .map(|p| p.indices.len() / 3)
+            .sum()
+    }
+
+    pub fn material(&self, primitive: &Primitive, skin: usize) -> Option<Link<Material>> {
+        if skin == 0 {
+            return Some(primitive.material);
+        }
+        let group = self.skins.get(skin)?;
+        let slot = self
+            .skins
+            .first()?
+            .materials
+            .iter()
+            .position(|&id| id == primitive.material);
+        Some(
+            slot.and_then(|slot| group.materials.get(slot).copied())
+                .unwrap_or(primitive.material),
+        )
+    }
+
+    /// Resolve a legacy packed body index in the authored selector order.
+    pub fn body_mask(&self, body: Option<u64>) -> Result<u64> {
+        let Some(mut value) = body else {
+            return Ok(self.default_mask);
+        };
+        let mut groups: Vec<(&str, std::collections::BTreeMap<u64, u64>)> = Vec::new();
+        for (bit, name) in self.groups.iter().enumerate() {
+            let Some((key, tag)) = name.split_once("_@") else {
+                continue;
+            };
+            let choice = tag
+                .split_once("_#&")
+                .and_then(|(s, _)| s.parse::<u64>().ok())
+                .ok_or(Error::Invalid("group selector"))?;
+            let slot = groups
+                .iter()
+                .position(|(k, _)| *k == key)
+                .unwrap_or_else(|| {
+                    groups.push((key, std::collections::BTreeMap::new()));
+                    groups.len() - 1
+                });
+            *groups[slot].1.entry(choice).or_default() |= 1_u64
+                .checked_shl(bit as u32)
+                .ok_or(Error::Limit("mesh groups"))?;
+        }
+        let mut mask = self.default_mask;
+        for (_, choices) in groups {
+            let n = choices.len() as u64;
+            if choices.keys().copied().ne(0..n) {
+                return Err(Error::Invalid("non-contiguous group choices"));
+            }
+            for bits in choices.values() {
+                mask &= !bits;
+            }
+            mask |= choices[&(value % n)];
+            value /= n;
+        }
+        if value != 0 {
+            return Err(Error::Invalid("unavailable body choice"));
+        }
+        Ok(mask)
+    }
+
+    pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
+        if self.groups.len() > 64
+            || self.switch_distances.len() > 64
+            || self.meshes.len() > 512
+            || self.bones.len() > 4096
+            || self.attachments.len() > 256
+            || self.skins.len() > 256
+            || !finite(&self.switch_distances)
+        {
+            return Err(Error::Invalid("model table size or LOD switches"));
+        }
+        let bones = self.bones.len();
+        for (i, bone) in self.bones.iter().enumerate() {
+            if bone.parent.is_some_and(|p| usize::from(p) >= i)
+                || !finite(&bone.position)
+                || !finite(&bone.rotation)
+                || !bone.scale.is_finite()
+                || bone.scale <= 0.0
+            {
+                return Err(Error::Invalid("skeleton"));
+            }
+        }
+        for socket in &self.attachments {
+            if socket.influences.len() > 3
+                || socket.influences.iter().any(|v| {
+                    v.bone.is_some_and(|b| usize::from(b) >= bones)
+                        || !finite(&v.position)
+                        || !finite(&v.rotation)
+                        || !v.weight.is_finite()
+                        || v.weight < 0.0
+                })
+            {
+                return Err(Error::Invalid("attachment"));
+            }
+        }
+        let mut refs = vec![self.source.id()];
+        for group in &self.skins {
+            if group.materials.len() > 8192 {
+                return Err(Error::Limit("skin materials"));
+            }
+            refs.extend(group.materials.iter().map(|m| m.id()));
+        }
+        for mesh in &self.meshes {
+            mesh.validate(bones)?;
+            refs.extend(mesh.primitives.iter().map(|p| p.material.id()));
+        }
+        Ok(refs)
+    }
+}
+
+fn finite(v: &[f32]) -> bool {
+    v.iter().all(|x| x.is_finite())
+}
+
+impl Mesh {
+    fn validate(&self, bones: usize) -> Result<()> {
+        if self.buffers.len() > 1024
+            || self.primitives.len() > 8192
+            || self.bindings.iter().any(|v| {
+                v.bone.is_some_and(|b| usize::from(b) >= bones)
+                    || v.inverse.is_some_and(|m| !finite(&m))
+            })
+        {
+            return Err(Error::Invalid("mesh binding"));
+        }
+        for buffer in &self.buffers {
+            buffer.validate(bones)?;
+        }
+        for primitive in &self.primitives {
+            let buffer = self
+                .buffers
+                .get(primitive.vertices as usize)
+                .ok_or(Error::Invalid("vertex buffer index"))?;
+            if !primitive.indices.len().is_multiple_of(3)
+                || !finite(&primitive.tint)
+                || primitive
+                    .indices
+                    .iter()
+                    .any(|&i| i as usize >= buffer.positions.len())
+            {
+                return Err(Error::Invalid("mesh primitive"));
+            }
+        }
+        for hitbox in &self.hitboxes {
+            if hitbox.radius < 0 {
+                return Err(Error::Invalid("hitbox radius"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl VertexBuffer {
+    fn validate(&self, bones: usize) -> Result<()> {
+        let n = self.positions.len();
+        if [
+            self.normals.len(),
+            self.tangents.len(),
+            self.skin.len(),
+            self.secondary.len(),
+        ]
+        .iter()
+        .any(|&len| len != 0 && len != n)
+            || !finite(self.normals.as_flattened())
+            || !finite(self.tangents.as_flattened())
+            || !self.secondary.is_empty() && self.skin.is_empty()
+            || self
+                .attributes
+                .iter()
+                .any(|a| a.values.len() != n || !finite(a.values.as_flattened()))
+        {
+            return Err(Error::Invalid("vertex attributes"));
+        }
+        for (i, primary) in self.skin.iter().enumerate() {
+            let mut sum = 0u32;
+            for row in std::iter::once(primary).chain(self.secondary.get(i)) {
+                if row.joints.iter().any(|&b| usize::from(b) >= bones) {
+                    return Err(Error::Invalid("skin joint"));
+                }
+                sum += row.weights.iter().copied().map(u32::from).sum::<u32>();
+            }
+            if sum != 32768 {
+                return Err(Error::Invalid("skin weight sum"));
+            }
+        }
+        Ok(())
+    }
+}

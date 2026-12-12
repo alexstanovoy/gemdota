@@ -8,7 +8,8 @@ use super::{
     texture,
 };
 use crate::{
-    Asset, Encoded, Error, Identity, Link, Material, Result, Texture, Tier, Writer,
+    Asset, Encoded, Error, Identity, Link, Material, Model, Result, SourceModel, Texture, Tier,
+    Writer,
     schema::Id,
     texture::{Class, Role},
     wire::Wire,
@@ -26,6 +27,8 @@ struct Job {
 }
 
 enum Task {
+    Model(Link<Model>, Class),
+    Original(Link<SourceModel>),
     Texture(Link<Texture>, Class, Role),
     Material(Link<Material>, Class),
 }
@@ -44,6 +47,13 @@ impl Plan {
             skip: skip_top_mips,
             pending: BTreeMap::new(),
         }
+    }
+
+    pub fn model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
+        self.schedule(path, &[class as u8], |key| Task::Model(key, class))
+    }
+    pub fn source_model(&mut self, path: &str) -> Result<Link<SourceModel>> {
+        self.schedule(path, &[], Task::Original)
     }
 
     pub fn texture(&mut self, path: &str, class: Class, role: Role) -> Result<Link<Texture>> {
@@ -93,6 +103,8 @@ impl Plan {
         while let Some((_, job)) = self.pending.pop_last() {
             if !install.contains(&job.path) {
                 match job.task {
+                    Task::Model(key, ..) => writer.missing(key)?,
+                    Task::Original(key) => writer.missing(key)?,
                     Task::Texture(key, ..) => writer.missing(key)?,
                     Task::Material(key, ..) => writer.missing(key)?,
                 }
@@ -114,6 +126,19 @@ impl Plan {
 
     fn import(&mut self, install: &Install, job: &Job, writer: &mut Writer) -> Result<()> {
         match job.task {
+            Task::Original(key) => writer.insert(
+                key,
+                &SourceModel {
+                    bytes: install.read(&job.path)?,
+                },
+            ),
+            Task::Model(key, class) => {
+                let source = self.source_model(&job.path)?;
+                let model = install.resource(&job.path, |r| {
+                    super::models::read(install, r, source, class, self)
+                })?;
+                writer.insert(key, &model)
+            }
             Task::Texture(key, class, role) => {
                 let source = install.read(&job.path)?;
                 writer.insert(key, &texture(&source, self.tier, class, role, self.skip)?)
