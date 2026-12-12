@@ -298,6 +298,8 @@ fn scaled_cast_keeps_authored_rate_and_the_selected_gesture_during_recovery() {
 #[test]
 fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_route() {
     let mut attacks = 0;
+    let mut inherited = [0; 3];
+    let mut inherited_channels = 0;
     let mut cast = [0; 5];
     let mut channel = [0; 5];
     let routes = GestureSlots::new(0, 1, 2).unwrap();
@@ -340,10 +342,46 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
             .get("AbilityDefinitions")
             .and_then(Kv::block)
             .unwrap_or_default();
-        for (i, (name, _)) in rows.iter().enumerate() {
+        for (i, (name, definition)) in rows.iter().enumerate() {
             let id = AbilityKey(i as u32);
             book.bind(id, global(), unit, name).unwrap();
             let row = book.get(id).unwrap();
+            if let Some(parent) = definition.get("_base").and_then(Kv::as_str) {
+                let parent = unit.get("AbilityDefinitions").unwrap().get(parent).unwrap();
+                if definition.get("AbilityChannelAnimation").is_none()
+                    && let Some(activity) =
+                        parent.get("AbilityChannelAnimation").and_then(Kv::as_str)
+                {
+                    let channel = graph.activity(activity).unwrap();
+                    assert_eq!(row.channel, ActivityLink::Model(channel));
+                    assert!(
+                        graph
+                            .variants(channel)
+                            .unwrap()
+                            .iter()
+                            .any(|v| v.required.is_empty())
+                    );
+                    inherited_channels += 1;
+                }
+                assert!(definition.get("AbilityCastAnimation").is_none());
+                let declared = parent
+                    .get("AbilityCastAnimation")
+                    .and_then(Kv::as_str)
+                    .unwrap();
+                if declared == "ACT_INVALID" {
+                    assert_eq!(row.cast, ActivityLink::Disabled);
+                    inherited[0] += 1;
+                } else {
+                    let activity = graph.activity(declared).unwrap();
+                    assert_eq!(row.cast, ActivityLink::Model(activity));
+                    let tagged = graph
+                        .variants(activity)
+                        .unwrap()
+                        .iter()
+                        .all(|v| !v.required.is_empty());
+                    inherited[1 + usize::from(tagged)] += 1;
+                }
+            }
             for (stage, link, counts) in [
                 (CastStage::Windup(1), &row.cast, &mut cast),
                 (CastStage::Channel, &row.channel, &mut channel),
@@ -403,7 +441,24 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
     }
     // Raw KV activity names joined to all ASEQ activity rows, independent of draws.
     assert_eq!(attacks, 127);
-    assert_eq!(cast, [474, 76, 130, 8, 622]);
+    // Include the 15 explicit _base links above as well as verifying the
+    // original 1,310 local rows independently of the resolver.
+    assert_eq!(inherited, [10, 3, 2]);
+    assert_eq!(cast, [459, 86, 130, 10, 625]);
+    assert_eq!(
+        [
+            cast[0] + 15,
+            cast[1] - 10,
+            cast[2],
+            cast[3] - 2,
+            cast[4] - 3
+        ],
+        [474, 76, 130, 8, 622]
+    );
+    assert_eq!(inherited_channels, 1);
+    assert_eq!(channel, [1297, 0, 5, 1, 7]);
+    channel[0] += inherited_channels;
+    channel[4] -= inherited_channels;
     assert_eq!(channel, [1298, 0, 5, 1, 6]);
 }
 
