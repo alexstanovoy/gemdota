@@ -5,154 +5,326 @@ mod gpu;
 
 use gemdota2_render::*;
 
-
 fn device_and_queue() -> (wgpu::Device, wgpu::Queue) {
     static GPU: std::sync::OnceLock<(wgpu::Device, wgpu::Queue)> = std::sync::OnceLock::new();
-    GPU.get_or_init(|| pollster::block_on(gpu::device())).clone()
+    GPU.get_or_init(|| pollster::block_on(gpu::device()))
+        .clone()
 }
 
 const UNIT: i32 = 65536;
-const IDENTITY: [[f32;4];4] = [
-    [1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.],
+const IDENTITY: [[f32; 4]; 4] = [
+    [1., 0., 0., 0.],
+    [0., 1., 0., 0.],
+    [0., 0., 1., 0.],
+    [0., 0., 0., 1.],
 ];
 
 fn camera() -> View {
     View {
-        view_projection: IDENTITY, light_projection: IDENTITY, sample: Sample::START,
-        eye: [0,0,2*UNIT], light_direction: [0.,0.,1.], sun: [1.;3], ambient: [0.;3],
-        fog_bounds: [-1.,-1.,2.,2.], fog_light: 0., exposure: 1.,
+        view_projection: IDENTITY,
+        light_projection: IDENTITY,
+        sample: Sample::START,
+        eye: [0, 0, 2 * UNIT],
+        light_direction: [0., 0., 1.],
+        sun: [1.; 3],
+        ambient: [0.; 3],
+        fog_bounds: [-1., -1., 2., 2.],
+        fog_light: 0.,
+        exposure: 1.,
     }
 }
 
 fn white() -> Page<'static> {
-    Page { size:[1,1], display:[1,1], layers:1, mips:1,
-        format:wgpu::TextureFormat::Rgba8UnormSrgb, data:&[255;4] }
+    Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        data: &[255; 4],
+    }
 }
 
-fn unlit(layer:u32) -> Material {
-    Material::unlit(Image { page:PageId::new(0),layer })
+fn unlit(layer: u32) -> Material {
+    Material::unlit(Image {
+        page: PageId::new(0),
+        layer,
+    })
 }
 
-fn vertex([x,y]: [i32;2]) -> Vertex {
+fn vertex([x, y]: [i32; 2]) -> Vertex {
     Vertex {
-        position: [x*UNIT,y*UNIT,UNIT/2], normal: [0.,0.,1.],
-        tangent: [1.,0.,0.,1.], uv: [0.5;2], joints: [0;8], weights: [4096;8],
-        blend: [1.,0.,0.,0.],
+        position: [x * UNIT, y * UNIT, UNIT / 2],
+        normal: [0., 0., 1.],
+        tangent: [1., 0., 0., 1.],
+        uv: [0.5; 2],
+        joints: [0; 8],
+        weights: [4096; 8],
+        blend: [1., 0., 0., 0.],
     }
 }
 
 fn id(slot: u32, generation: u32) -> InstanceId {
-    InstanceId { model: ModelId::new(0),slot,generation }
+    InstanceId {
+        model: ModelId::new(0),
+        slot,
+        generation,
+    }
 }
 
 fn instance(x: i32) -> Instance {
-    let pose = Transform { origin:[x*UNIT,0,0], ..Transform::IDENTITY };
-    Instance { from: pose, to: pose, radius: 2, tint: [1.;4] }
+    let pose = Transform {
+        origin: [x * UNIT, 0, 0],
+        ..Transform::IDENTITY
+    };
+    Instance {
+        from: pose,
+        to: pose,
+        radius: 2,
+        tint: [1.; 4],
+    }
 }
 
 fn fog(value: &'static [u8]) -> Delta<'static> {
-    Delta::Fog { origin: [0,0], size: [1,1], visibility: value }
+    Delta::Fog {
+        origin: [0, 0],
+        size: [1, 1],
+        visibility: value,
+    }
 }
 
-fn apply(renderer: &mut Renderer, sequence: u64, changes: &[Delta<'_>]) -> Result<(),Error> {
-    renderer.apply(Batch {epoch:Epoch::new(10),sequence,changes})
+fn apply(renderer: &mut Renderer, sequence: u64, changes: &[Delta<'_>]) -> Result<(), Error> {
+    renderer.apply(Batch {
+        epoch: Epoch::new(10),
+        sequence,
+        changes,
+    })
 }
 
 #[test]
 fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let (device, queue) = device_and_queue();
-    let config = gpu::config([17,9], Batching::Indirect);
+    let config = gpu::config([17, 9], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let page = Page { size: [1,1],display:[1,1], layers: 2, mips: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb, data: &[0,255,0,255,255,0,0,255] };
-    let mat = Material { casts_shadow: true, ..unlit(1) };
-    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
-    let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None}];
-    let models = [Model {capacity:130,bones:1,parts:&parts}];
-    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&models,overlay:None,fog_size:[1,1]};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let page = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 2,
+        mips: 1,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        data: &[0, 255, 0, 255, 255, 0, 0, 255],
+    };
+    let mat = Material {
+        casts_shadow: true,
+        ..unlit(1)
+    };
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [Model {
+        capacity: 130,
+        bones: 1,
+        parts: &parts,
+    }];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &[mat],
+        models: &models,
+        overlay: None,
+        fog_size: [1, 1],
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let capture = |renderer: &mut Renderer, view| {
-        let stats = renderer.draw(view,&target).unwrap();
+        let stats = renderer.draw(view, &target).unwrap();
         let snapshot = pollster::block_on(renderer.snapshot(&output)).unwrap();
         (stats, snapshot)
     };
-    let (_,empty) = capture(&mut renderer,camera());
-    assert_eq!(empty.color, vec![0;17*9*4]);
-    assert_eq!(empty.depth, vec![1_f32.to_bits();17*9]);
-    let live = [id(0,1),id(63,1),id(64,1),id(129,1)];
-    let mut updates = live.map(|id| Delta::Spawn(id,instance(0),&[Bone::IDENTITY])).to_vec();
-    updates.push(Delta::Spawn(id(121,1), instance(8), &[Bone::IDENTITY]));
+    let (_, empty) = capture(&mut renderer, camera());
+    assert_eq!(empty.color, vec![0; 17 * 9 * 4]);
+    assert_eq!(empty.depth, vec![1_f32.to_bits(); 17 * 9]);
+    let live = [id(0, 1), id(63, 1), id(64, 1), id(129, 1)];
+    let mut updates = live
+        .map(|id| Delta::Spawn(id, instance(0), &[Bone::IDENTITY]))
+        .to_vec();
+    updates.push(Delta::Spawn(id(121, 1), instance(8), &[Bone::IDENTITY]));
     updates.push(fog(&[255]));
-    apply(&mut renderer,0,&updates).unwrap();
-    let (_,lit) = capture(&mut renderer,camera());
-    assert_eq!(lit.draws.len(),2);
-    assert_eq!(lit.draws[0].visible,[[0,0],[63,0],[64,0],[129,0]]);
-    assert_eq!(lit.draws[1].visible,lit.draws[0].visible);
-    assert_eq!(lit.color,[255,0,0,255].repeat(17*9));
-    assert_eq!(lit.depth,vec![0.5_f32.to_bits();17*9]);
-    let next = id(0,2);
-    let invalid = [fog(&[0]),Delta::Despawn(live[0]),Delta::Spawn(next,instance(0),&[Bone::IDENTITY]),Delta::Despawn(live[0])];
-    assert_eq!(apply(&mut renderer,1,&invalid), Err(Error::Instance(live[0])));
-    let (idle,same) = capture(&mut renderer,camera());
-    assert_eq!(same,lit);
-    assert_eq!((idle.uploaded_bytes,idle.compute_dispatches),(0,0));
+    apply(&mut renderer, 0, &updates).unwrap();
+    let (_, lit) = capture(&mut renderer, camera());
+    assert_eq!(lit.draws.len(), 2);
+    assert_eq!(lit.draws[0].visible, [[0, 0], [63, 0], [64, 0], [129, 0]]);
+    assert_eq!(lit.draws[1].visible, lit.draws[0].visible);
+    assert_eq!(lit.color, [255, 0, 0, 255].repeat(17 * 9));
+    assert_eq!(lit.depth, vec![0.5_f32.to_bits(); 17 * 9]);
+    let next = id(0, 2);
+    let invalid = [
+        fog(&[0]),
+        Delta::Despawn(live[0]),
+        Delta::Spawn(next, instance(0), &[Bone::IDENTITY]),
+        Delta::Despawn(live[0]),
+    ];
+    assert_eq!(
+        apply(&mut renderer, 1, &invalid),
+        Err(Error::Instance(live[0]))
+    );
+    let (idle, same) = capture(&mut renderer, camera());
+    assert_eq!(same, lit);
+    assert_eq!((idle.uploaded_bytes, idle.compute_dispatches), (0, 0));
     let mut bone = Bone::IDENTITY;
-    bone.0[2][3] = -UNIT/4;
-    apply(&mut renderer,1,&[Delta::Despawn(live[0]),Delta::Spawn(next,instance(0),&[bone]),fog(&[0])]).unwrap();
-    let (_,dark) = capture(&mut renderer,camera());
-    assert_eq!(dark.depth,vec![0.25_f32.to_bits();17*9]);
-    assert_eq!(dark.color,[0,0,0,255].repeat(17*9));
-    assert_eq!(apply(&mut renderer,2,&[Delta::Despawn(live[0])]),Err(Error::Instance(live[0])));
-    apply(&mut renderer,2,&[fog(&[255]),Delta::Palette(next,&[Bone::IDENTITY])]).unwrap();
-    let (_,reused) = capture(&mut renderer,camera());
-    assert_eq!(reused,lit);
-    let mut direct = Renderer::new(&device,&queue,Config { batching: Batching::Direct, ..config },&scene).unwrap();
-    apply(&mut direct,0,&updates).unwrap();
-    assert_eq!(capture(&mut direct,camera()).1,lit);
+    bone.0[2][3] = -UNIT / 4;
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(live[0]),
+            Delta::Spawn(next, instance(0), &[bone]),
+            fog(&[0]),
+        ],
+    )
+    .unwrap();
+    let (_, dark) = capture(&mut renderer, camera());
+    assert_eq!(dark.depth, vec![0.25_f32.to_bits(); 17 * 9]);
+    assert_eq!(dark.color, [0, 0, 0, 255].repeat(17 * 9));
+    assert_eq!(
+        apply(&mut renderer, 2, &[Delta::Despawn(live[0])]),
+        Err(Error::Instance(live[0]))
+    );
+    apply(
+        &mut renderer,
+        2,
+        &[fog(&[255]), Delta::Palette(next, &[Bone::IDENTITY])],
+    )
+    .unwrap();
+    let (_, reused) = capture(&mut renderer, camera());
+    assert_eq!(reused, lit);
+    let mut direct = Renderer::new(
+        &device,
+        &queue,
+        Config {
+            batching: Batching::Direct,
+            ..config
+        },
+        &scene,
+    )
+    .unwrap();
+    apply(&mut direct, 0, &updates).unwrap();
+    assert_eq!(capture(&mut direct, camera()).1, lit);
 }
 
 #[test]
 fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([8,4],Batching::Indirect);
-    let output = gpu::output(&device,config);
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 4], Batching::Indirect);
+    let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let page = Page {size:[1,1],display:[1,1],layers:2,mips:1,
-        format:wgpu::TextureFormat::Rgba8UnormSrgb,data:&[255,255,255,255,0,0,255,255]};
-    let overlay = Overlay {atlas:PageId::new(0),capacity:3};
-    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
+    let page = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 2,
+        mips: 1,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        data: &[255, 255, 255, 255, 0, 0, 255, 255],
+    };
+    let overlay = Overlay {
+        atlas: PageId::new(0),
+        capacity: 3,
+    };
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(overlay),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let quad = Quad {
-        corners: [[0,0],[512,0],[512,256],[0,256]],
-        clip:[0,0,512,256], uv:[0.,0.,1.,1.], tint:[1.,0.,0.,1.], layer:0, mask:false,
+        corners: [[0, 0], [512, 0], [512, 256], [0, 256]],
+        clip: [0, 0, 512, 256],
+        uv: [0., 0., 1., 1.],
+        tint: [1., 0., 0., 1.],
+        layer: 0,
+        mask: false,
     };
-    let blue = Quad {clip:[128,64,384,192], layer:1,tint:[1.;4],..quad};
-    let green = Quad {clip:[320,0,448,256], mask:true, tint:[0.,1.,0.,1.],..quad};
-    let capture = |renderer:&mut Renderer| {
-        let stats = renderer.draw(camera(),&target).unwrap();
+    let blue = Quad {
+        clip: [128, 64, 384, 192],
+        layer: 1,
+        tint: [1.; 4],
+        ..quad
+    };
+    let green = Quad {
+        clip: [320, 0, 448, 256],
+        mask: true,
+        tint: [0., 1., 0., 1.],
+        ..quad
+    };
+    let capture = |renderer: &mut Renderer| {
+        let stats = renderer.draw(camera(), &target).unwrap();
         let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
-        (stats,image.color)
+        (stats, image.color)
     };
-    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex::new(0),items:&[quad,blue,green]}]).unwrap();
-    let (first,image) = capture(&mut renderer);
-    assert_eq!(first.draws,2);
-    let red=[255,0,0,255];
-    let expected = (0..32).flat_map(|i| match (i%8,i/8) {
-        (5..=6,_) => [0,255,0,255],
-        (2..=4,1..=2) => [0,0,255,255],
-        _ => red,
-    }).collect::<Vec<_>>();
-    assert_eq!(image,expected);
-    assert_eq!(apply(&mut renderer,1,&[Delta::TruncateQuads(1), Delta::Quads {first:QuadIndex::new(2),items:&[green]}]),Err(Error::Invalid("quad range")));
-    let (idle,unchanged) = capture(&mut renderer);
-    assert_eq!(idle.uploaded_bytes,0);
-    assert_eq!(unchanged,expected);
-    apply(&mut renderer,1,&[Delta::TruncateQuads(2), Delta::Quads {first:QuadIndex::new(1),items:&[quad]}]).unwrap();
-    let (changed,last) = capture(&mut renderer);
-    assert_eq!(changed.uploaded_bytes,96);
-    assert_eq!(last,red.repeat(32));
-    apply(&mut renderer,2,&[Delta::TruncateQuads(0)]).unwrap();
-    assert_eq!(capture(&mut renderer).1,vec![0;128]);
+    apply(
+        &mut renderer,
+        0,
+        &[Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &[quad, blue, green],
+        }],
+    )
+    .unwrap();
+    let (first, image) = capture(&mut renderer);
+    assert_eq!(first.draws, 2);
+    let red = [255, 0, 0, 255];
+    let expected = (0..32)
+        .flat_map(|i| match (i % 8, i / 8) {
+            (5..=6, _) => [0, 255, 0, 255],
+            (2..=4, 1..=2) => [0, 0, 255, 255],
+            _ => red,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(image, expected);
+    assert_eq!(
+        apply(
+            &mut renderer,
+            1,
+            &[
+                Delta::TruncateQuads(1),
+                Delta::Quads {
+                    first: QuadIndex::new(2),
+                    items: &[green]
+                }
+            ]
+        ),
+        Err(Error::Invalid("quad range"))
+    );
+    let (idle, unchanged) = capture(&mut renderer);
+    assert_eq!(idle.uploaded_bytes, 0);
+    assert_eq!(unchanged, expected);
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::TruncateQuads(2),
+            Delta::Quads {
+                first: QuadIndex::new(1),
+                items: &[quad],
+            },
+        ],
+    )
+    .unwrap();
+    let (changed, last) = capture(&mut renderer);
+    assert_eq!(changed.uploaded_bytes, 96);
+    assert_eq!(last, red.repeat(32));
+    apply(&mut renderer, 2, &[Delta::TruncateQuads(0)]).unwrap();
+    assert_eq!(capture(&mut renderer).1, vec![0; 128]);
 }
 
 #[path = "support/install.rs"]
@@ -164,193 +336,515 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     let model = install.model("faceless_void");
     let vmat = install.material(&model.meshes[0].primitives[0].material);
     let cutoff = vmat.float("g_flAlphaTestReference").unwrap();
-    assert_eq!(cutoff,0.5);
-    let color = vmat.textures.iter().find(|(name,_)|name=="g_tColor").unwrap();
+    assert_eq!(cutoff, 0.5);
+    let color = vmat
+        .textures
+        .iter()
+        .find(|(name, _)| name == "g_tColor")
+        .unwrap();
     let image = install.texture(&color.1);
-    assert_eq!(image.pixel_format(),heatel::texture::PixelFormat::Bc1);
+    assert_eq!(image.pixel_format(), heatel::texture::PixelFormat::Bc1);
     let level = image.mip(0).unwrap();
-    let [width,height,_] = level.dimensions();
-    let pixels = level.decode_rgba8(0,0,Default::default()).unwrap();
+    let [width, height, _] = level.dimensions();
+    let pixels = level.decode_rgba8(0, 0, Default::default()).unwrap();
     // Select a stored endpoint. An interpolated BC palette entry has a
     // decoder-dependent rounding rule on different graphics hardware.
-    let (at,expected) = pixels.chunks_exact(4).enumerate().find(|(i,rgba)| {
-        let x = *i as u32 % width;
-        let y = *i as u32 / width;
-        let block = ((y/4) * (width/4) + x/4) as usize * 8;
-        let selector = level.data()[block+4+(y%4) as usize] >> (2*(x%4)) & 3;
-        selector < 2 && rgba[3] == 255 && rgba[0] != rgba[1] && rgba[2] > 0
-    }).unwrap();
-    let uv = [((at as u32%width) as f32+0.5)/width as f32,((at as u32/width) as f32+0.5)/height as f32];
-    let page = Page {size:[width,height],display:[width,height],layers:1,mips:1,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:level.data()};
-    let texture = Image {page: PageId::new(0), layer:0};
-    let materials = [Material::unlit(texture),Material { cutoff, ..Material::unlit(texture) }];
-    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(|p|Vertex {uv,..vertex(p)});
-    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:None};
+    let (at, expected) = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .find(|(i, rgba)| {
+            let x = *i as u32 % width;
+            let y = *i as u32 / width;
+            let block = ((y / 4) * (width / 4) + x / 4) as usize * 8;
+            let selector = level.data()[block + 4 + (y % 4) as usize] >> (2 * (x % 4)) & 3;
+            selector < 2 && rgba[3] == 255 && rgba[0] != rgba[1] && rgba[2] > 0
+        })
+        .unwrap();
+    let uv = [
+        ((at as u32 % width) as f32 + 0.5) / width as f32,
+        ((at as u32 / width) as f32 + 0.5) / height as f32,
+    ];
+    let page = Page {
+        size: [width, height],
+        display: [width, height],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        data: level.data(),
+    };
+    let texture = Image {
+        page: PageId::new(0),
+        layer: 0,
+    };
+    let materials = [
+        Material::unlit(texture),
+        Material {
+            cutoff,
+            ..Material::unlit(texture)
+        },
+    ];
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex { uv, ..vertex(p) });
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    };
     let back = [part];
-    let front = [Part {material:MaterialId::new(1),..part}];
-    let models = [Model { capacity:1,bones:1,parts:&back },Model {capacity:1,bones:1,parts:&front}];
-    let scene = Scene { first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None };
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([3,3],Batching::Indirect);
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let output = gpu::output(&device,config);
+    let front = [Part {
+        material: MaterialId::new(1),
+        ..part
+    }];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &back,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &front,
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([3, 3], Batching::Indirect);
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let front_id = InstanceId {model:ModelId::new(1),..id(0,1)};
-    let pose = |alpha| Instance { tint:[0.,0.,0.,alpha],..instance(0) };
+    let front_id = InstanceId {
+        model: ModelId::new(1),
+        ..id(0, 1)
+    };
+    let pose = |alpha| Instance {
+        tint: [0., 0., 0., alpha],
+        ..instance(0)
+    };
     let mut bone = Bone::IDENTITY;
-    bone.0[2][3] = -UNIT/4;
-    apply(&mut renderer,0,&[fog(&[255]),Delta::Spawn(id(0,1),instance(0),&[Bone::IDENTITY]),
-        Delta::Spawn(front_id,pose(0.25),&[bone])]).unwrap();
-    renderer.draw(camera(),&target).unwrap();
+    bone.0[2][3] = -UNIT / 4;
+    apply(
+        &mut renderer,
+        0,
+        &[
+            fog(&[255]),
+            Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(front_id, pose(0.25), &[bone]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
     let cut = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(cut.color,expected.repeat(9));
-    assert_eq!(cut.depth,[0.5f32.to_bits();9]);
-    apply(&mut renderer,1,&[Delta::Keyframe(front_id,pose(cutoff))]).unwrap();
-    renderer.draw(camera(),&target).unwrap();
+    assert_eq!(cut.color, expected.repeat(9));
+    assert_eq!(cut.depth, [0.5f32.to_bits(); 9]);
+    apply(&mut renderer, 1, &[Delta::Keyframe(front_id, pose(cutoff))]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
     let opaque = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(opaque.depth,[0.25f32.to_bits();9]);
-    assert_eq!(opaque.color,[0,0,0,255].repeat(9));
+    assert_eq!(opaque.depth, [0.25f32.to_bits(); 9]);
+    assert_eq!(opaque.color, [0, 0, 0, 255].repeat(9));
 }
 
 #[test]
 fn frustum_selection_and_lod_at_signed_extremes_do_not_lose_a_caster() {
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([3,3],Batching::Indirect);
-    let output = gpu::output(&device,config);
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([3, 3], Batching::Indirect);
+    let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
     let page = white();
-    let mat = Material { casts_shadow:true,..unlit(0) };
-    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
-    let part = Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(0),near:0,far:Some(2)};
-    let parts = [part,Part {near:2,far:None,..part}];
-    let models = [Model {capacity:3,bones:1,parts:&parts}];
-    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&models,fog_size:[1,1],overlay:None};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let edge = |x|Transform {origin:[x,0,0],..Transform::IDENTITY};
-    let moving = Instance { from:edge(i32::MIN), to:edge(i32::MAX), ..instance(0) };
-    apply(&mut renderer,0,&[Delta::Spawn(id(0,1),moving,&[Bone::IDENTITY]),
-        Delta::Spawn(id(1,1),instance(8),&[Bone::IDENTITY]),Delta::Spawn(id(2,1),instance(0),&[Bone::IDENTITY])]).unwrap();
+    let mat = Material {
+        casts_shadow: true,
+        ..unlit(0)
+    };
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: Some(2),
+    };
+    let parts = [
+        part,
+        Part {
+            near: 2,
+            far: None,
+            ..part
+        },
+    ];
+    let models = [Model {
+        capacity: 3,
+        bones: 1,
+        parts: &parts,
+    }];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &[mat],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let edge = |x| Transform {
+        origin: [x, 0, 0],
+        ..Transform::IDENTITY
+    };
+    let moving = Instance {
+        from: edge(i32::MIN),
+        to: edge(i32::MAX),
+        ..instance(0)
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(id(0, 1), moving, &[Bone::IDENTITY]),
+            Delta::Spawn(id(1, 1), instance(8), &[Bone::IDENTITY]),
+            Delta::Spawn(id(2, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
     let mut view = camera();
-    view.sample = Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap();
+    view.sample = Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap();
     view.light_projection[3][0] = -8.;
-    renderer.draw(view,&target).unwrap();
+    renderer.draw(view, &target).unwrap();
     let data = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert!(data.draws[0].visible.is_empty());
-    assert_eq!(data.draws[1].visible,[[1,0]]);
+    assert_eq!(data.draws[1].visible, [[1, 0]]);
     assert!(data.draws[2].visible.is_empty());
-    assert_eq!(data.draws[3].visible,[[0,0],[2,0]]);
-    assert_eq!(pollster::block_on(renderer.samples(id(0,1))).unwrap().origin,[-1,0,0]);
+    assert_eq!(data.draws[3].visible, [[0, 0], [2, 0]]);
+    assert_eq!(
+        pollster::block_on(renderer.samples(id(0, 1)))
+            .unwrap()
+            .origin,
+        [-1, 0, 0]
+    );
     view.sample = Sample::END;
-    renderer.draw(view,&target).unwrap();
-    assert_eq!(pollster::block_on(renderer.samples(id(0,1))).unwrap().origin,[i32::MAX,0,0]);
-    assert_eq!(pollster::block_on(renderer.snapshot(&output)).unwrap().draws[3].visible,[[2,0]]);
+    renderer.draw(view, &target).unwrap();
+    assert_eq!(
+        pollster::block_on(renderer.samples(id(0, 1)))
+            .unwrap()
+            .origin,
+        [i32::MAX, 0, 0]
+    );
+    assert_eq!(
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .draws[3]
+            .visible,
+        [[2, 0]]
+    );
 }
 
 #[test]
 fn opaque_draws_precede_translucent_draws_and_equal_depth_keeps_paint_order() {
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([3,3],Batching::Indirect);
-    let output = gpu::output(&device,config);
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([3, 3], Batching::Indirect);
+    let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
     let page = white();
     let base = unlit(0);
-    let materials = [Material {blend:Blend::Alpha,..base},base,Material {blend:Blend::Alpha,..base}];
-    let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
-    let parts = [0,1,2].map(|i| [Part {
-        vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId::new(i),near:0,far:None,
-    }]);
-    let models = parts.each_ref().map(|parts| Model { capacity:1,bones:1,parts });
-    let scene = Scene {first_sequence:0,epoch:Epoch::new(10),pages:&[page],materials:&materials,models:&models,fog_size:[1,1],overlay:None};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let actor = |model| InstanceId { model:ModelId::new(model),..id(0,1) };
-    let pose = |tint| Instance {tint,..instance(0)};
+    let materials = [
+        Material {
+            blend: Blend::Alpha,
+            ..base
+        },
+        base,
+        Material {
+            blend: Blend::Alpha,
+            ..base
+        },
+    ];
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [0, 1, 2].map(|i| {
+        [Part {
+            vertices: &vertices,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(i),
+            near: 0,
+            far: None,
+        }]
+    });
+    let models = parts.each_ref().map(|parts| Model {
+        capacity: 1,
+        bones: 1,
+        parts,
+    });
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let actor = |model| InstanceId {
+        model: ModelId::new(model),
+        ..id(0, 1)
+    };
+    let pose = |tint| Instance {
+        tint,
+        ..instance(0)
+    };
     let mut bone = Bone::IDENTITY;
-    bone.0[2][3] = -UNIT/4;
-    apply(&mut renderer,0,&[fog(&[255]),Delta::Spawn(actor(0),pose([0.,1.,0.,1.]),&[bone]),
-        Delta::Spawn(actor(1),pose([1.,0.,0.,1.]),&[Bone::IDENTITY]),
-        Delta::Spawn(actor(2),pose([0.,0.,1.,1.]),&[bone])]).unwrap();
-    renderer.draw(camera(),&target).unwrap();
+    bone.0[2][3] = -UNIT / 4;
+    apply(
+        &mut renderer,
+        0,
+        &[
+            fog(&[255]),
+            Delta::Spawn(actor(0), pose([0., 1., 0., 1.]), &[bone]),
+            Delta::Spawn(actor(1), pose([1., 0., 0., 1.]), &[Bone::IDENTITY]),
+            Delta::Spawn(actor(2), pose([0., 0., 1., 1.]), &[bone]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
     let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(image.draws.iter().map(|d| d.visible[0][1]).collect::<Vec<_>>(),[1,0,2]);
-    assert_eq!(image.depth,[0.5_f32.to_bits();9]);
-    assert_eq!(image.color,[0,0,255,255].repeat(9));
-    apply(&mut renderer,1,&[Delta::Despawn(actor(2))]).unwrap();
-    renderer.draw(camera(),&target).unwrap();
+    assert_eq!(
+        image
+            .draws
+            .iter()
+            .map(|d| d.visible[0][1])
+            .collect::<Vec<_>>(),
+        [1, 0, 2]
+    );
+    assert_eq!(image.depth, [0.5_f32.to_bits(); 9]);
+    assert_eq!(image.color, [0, 0, 255, 255].repeat(9));
+    apply(&mut renderer, 1, &[Delta::Despawn(actor(2))]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
     let image = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(image.color,[0,255,0,255].repeat(9));
+    assert_eq!(image.color, [0, 255, 0, 255].repeat(9));
 }
 
 #[test]
 fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
     use wgpu::Features as F;
-    assert_eq!(Tier::choose(F::empty()),Err(Error::Compression));
-    assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2),Ok(Tier::Etc2));
-    assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2 | F::TEXTURE_COMPRESSION_ASTC),Ok(Tier::Astc));
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([4,4],Batching::Direct);
+    assert_eq!(Tier::choose(F::empty()), Err(Error::Compression));
+    assert_eq!(Tier::choose(F::TEXTURE_COMPRESSION_ETC2), Ok(Tier::Etc2));
+    assert_eq!(
+        Tier::choose(F::TEXTURE_COMPRESSION_ETC2 | F::TEXTURE_COMPRESSION_ASTC),
+        Ok(Tier::Astc)
+    );
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 4], Batching::Direct);
     let epoch = Epoch::new(10);
-    let empty = Scene {first_sequence:0,epoch, pages:&[],materials:&[],models:&[],fog_size:[1,1],overlay:None};
-    let page = Page {size:[4,4],display:[4,4],layers:1,mips:2,format:wgpu::TextureFormat::Bc1RgbaUnormSrgb,data:&[0;8]};
-    let load = |scene:&Scene<'_>|Renderer::new(&device,&queue,config,scene).err();
-    assert_eq!(load(&Scene {pages:&[page],..empty}),Some(Error::Page(PageId::new(0),"wrong byte length for mip chain")));
+    let empty = Scene {
+        first_sequence: 0,
+        epoch,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let page = Page {
+        size: [4, 4],
+        display: [4, 4],
+        layers: 1,
+        mips: 2,
+        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        data: &[0; 8],
+    };
+    let load = |scene: &Scene<'_>| Renderer::new(&device, &queue, config, scene).err();
+    assert_eq!(
+        load(&Scene {
+            pages: &[page],
+            ..empty
+        }),
+        Some(Error::Page(
+            PageId::new(0),
+            "wrong byte length for mip chain"
+        ))
+    );
     let material = unlit(0);
-    assert_eq!(load(&Scene {materials:&[material],..empty}),Some(Error::Page(PageId::new(0),"missing page")));
-    assert_eq!(Renderer::new(&device,&queue, Config {max_bytes:1,..config}, &empty).err(), Some(Error::Limit("GPU payload")));
-    let mut renderer = Renderer::new(&device,&queue,config,&empty).unwrap();
+    assert_eq!(
+        load(&Scene {
+            materials: &[material],
+            ..empty
+        }),
+        Some(Error::Page(PageId::new(0), "missing page"))
+    );
+    assert_eq!(
+        Renderer::new(
+            &device,
+            &queue,
+            Config {
+                max_bytes: 1,
+                ..config
+            },
+            &empty
+        )
+        .err(),
+        Some(Error::Limit("GPU payload"))
+    );
+    let mut renderer = Renderer::new(&device, &queue, config, &empty).unwrap();
     let other = Epoch::new(11);
-    assert_eq!(renderer.apply(Batch {epoch:other,sequence:0,changes:&[]}),Err(Error::Epoch {expected:epoch,actual:other}));
-    assert_eq!(apply(&mut renderer,0,&[fog(&[])]),Err(Error::Invalid("fog rectangle")));
-    assert_eq!(apply(&mut renderer,1,&[]),Err(Error::Sequence {expected:0,actual:1}));
-    apply(&mut renderer,0,&[]).unwrap();
+    assert_eq!(
+        renderer.apply(Batch {
+            epoch: other,
+            sequence: 0,
+            changes: &[]
+        }),
+        Err(Error::Epoch {
+            expected: epoch,
+            actual: other
+        })
+    );
+    assert_eq!(
+        apply(&mut renderer, 0, &[fog(&[])]),
+        Err(Error::Invalid("fog rectangle"))
+    );
+    assert_eq!(
+        apply(&mut renderer, 1, &[]),
+        Err(Error::Sequence {
+            expected: 0,
+            actual: 1
+        })
+    );
+    apply(&mut renderer, 0, &[]).unwrap();
 }
 
 #[test]
 fn descending_positions_round_down_in_the_published_bracket() {
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([1,1],Batching::Indirect);
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([1, 1], Batching::Indirect);
     let page = white();
     let mat = unlit(0);
-    let vertices = [[-1,-1],[1,-1],[1,1]].map(vertex);
-    let part = Part {vertices:&vertices,indices:&[0,1,2],material:MaterialId::new(0),near:0,far:None};
-    let model = Model {capacity:1,bones:1,parts:&[part]};
-    let scene = Scene {first_sequence:722,epoch:Epoch::new(10),pages:&[page],materials:&[mat],models:&[model],fog_size:[1,1],overlay:None};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let start = Transform { origin:[i32::MAX,i32::MIN,1], ..Transform::IDENTITY };
-    let end = Transform { origin:[i32::MIN,i32::MAX,0], facing:32768, ..Transform::IDENTITY };
-    let actor = Instance {from:start,to:end,..instance(0)};
-    apply(&mut renderer,722,&[Delta::Spawn(id(0,0),actor,&[Bone::IDENTITY])]).unwrap();
+    let vertices = [[-1, -1], [1, -1], [1, 1]].map(vertex);
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    };
+    let model = Model {
+        capacity: 1,
+        bones: 1,
+        parts: &[part],
+    };
+    let scene = Scene {
+        first_sequence: 722,
+        epoch: Epoch::new(10),
+        pages: &[page],
+        materials: &[mat],
+        models: &[model],
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let start = Transform {
+        origin: [i32::MAX, i32::MIN, 1],
+        ..Transform::IDENTITY
+    };
+    let end = Transform {
+        origin: [i32::MIN, i32::MAX, 0],
+        facing: 32768,
+        ..Transform::IDENTITY
+    };
+    let actor = Instance {
+        from: start,
+        to: end,
+        ..instance(0)
+    };
+    apply(
+        &mut renderer,
+        722,
+        &[Delta::Spawn(id(0, 0), actor, &[Bone::IDENTITY])],
+    )
+    .unwrap();
     let mut view = camera();
     view.sample = Sample::from_q16(32768);
-    let output = gpu::output(&device,config);
-    renderer.draw(view,&output.create_view(&Default::default())).unwrap();
-    let samples = pollster::block_on(renderer.samples(id(0,0))).unwrap();
-    assert_eq!(samples.origin,[-1,-1,0]);
-    assert_eq!(samples.facing,49152);
+    let output = gpu::output(&device, config);
+    renderer
+        .draw(view, &output.create_view(&Default::default()))
+        .unwrap();
+    let samples = pollster::block_on(renderer.samples(id(0, 0))).unwrap();
+    assert_eq!(samples.origin, [-1, -1, 0]);
+    assert_eq!(samples.facing, 49152);
 }
 
 #[test]
 fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
-    let (device,queue) = device_and_queue();
-    let config = gpu::config([4,2],Batching::Direct);
-    let output = gpu::output(&device,config);
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 2], Batching::Direct);
+    let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let page = Page {size:[4,2],display:[4,2],layers:2,mips:1,format:wgpu::TextureFormat::R8Unorm,data:&[0;16]};
-    let overlay = Overlay {atlas:PageId::new(0),capacity:1};
-    let scene = Scene {epoch:Epoch::new(10),first_sequence:0,pages:&[page],materials:&[],models:&[],fog_size:[1,1],overlay:Some(overlay)};
-    let mut renderer = Renderer::new(&device,&queue,config,&scene).unwrap();
-    let quad = Quad {corners:[[0,0],[256,0],[256,128],[0,128]],clip:[0,0,256,128],
-        uv:[0.,0.,1.,1.],layer:1,tint:[1.;4],mask:true};
-    apply(&mut renderer,0,&[Delta::Quads {first:QuadIndex::new(0),items:&[quad]}]).unwrap();
-    renderer.draw(camera(),&target).unwrap();
-    let patch = |layer| Delta::Atlas {layer,origin:[1,0],size:[2,2],bytes:&[255,0,0,255]};
-    assert_eq!(apply(&mut renderer,1,&[patch(1),patch(2)]),Err(Error::Invalid("atlas rectangle")));
-    assert_eq!(renderer.draw(camera(),&target).unwrap().uploaded_bytes,0);
+    let page = Page {
+        size: [4, 2],
+        display: [4, 2],
+        layers: 2,
+        mips: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        data: &[0; 16],
+    };
+    let overlay = Overlay {
+        atlas: PageId::new(0),
+        capacity: 1,
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[page],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(overlay),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let quad = Quad {
+        corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
+        clip: [0, 0, 256, 128],
+        uv: [0., 0., 1., 1.],
+        layer: 1,
+        tint: [1.; 4],
+        mask: true,
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &[quad],
+        }],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let patch = |layer| Delta::Atlas {
+        layer,
+        origin: [1, 0],
+        size: [2, 2],
+        bytes: &[255, 0, 0, 255],
+    };
+    assert_eq!(
+        apply(&mut renderer, 1, &[patch(1), patch(2)]),
+        Err(Error::Invalid("atlas rectangle"))
+    );
+    assert_eq!(renderer.draw(camera(), &target).unwrap().uploaded_bytes, 0);
     let empty = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(empty.color, [0;32]);
-    apply(&mut renderer,1,&[patch(1)]).unwrap();
-    let stats = renderer.draw(camera(),&target).unwrap();
-    assert_eq!(stats.uploaded_bytes,4);
+    assert_eq!(empty.color, [0; 32]);
+    apply(&mut renderer, 1, &[patch(1)]).unwrap();
+    let stats = renderer.draw(camera(), &target).unwrap();
+    assert_eq!(stats.uploaded_bytes, 4);
     let mask = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    let expected:Vec<u8> = [0,255,0,0,0,0,255,0].into_iter().flat_map(|v|[v;4]).collect();
-    assert_eq!(mask.color,expected);
+    let expected: Vec<u8> = [0, 255, 0, 0, 0, 0, 255, 0]
+        .into_iter()
+        .flat_map(|v| [v; 4])
+        .collect();
+    assert_eq!(mask.color, expected);
 }

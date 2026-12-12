@@ -2,7 +2,6 @@
 
 use crate::Error;
 
-
 macro_rules! id {
     ($name:ident, $base:ty) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -10,9 +9,13 @@ macro_rules! id {
 
         impl $name {
             #[must_use]
-            pub const fn new(value: $base) -> Self { Self(value) }
+            pub const fn new(value: $base) -> Self {
+                Self(value)
+            }
             #[must_use]
-            pub const fn get(self) -> $base { self.0 }
+            pub const fn get(self) -> $base {
+                self.0
+            }
         }
     };
 }
@@ -35,7 +38,9 @@ impl Sample {
 
     /// Use the engine's half-open frame fraction directly, without a time conversion.
     #[must_use]
-    pub const fn from_q16(fraction: u16) -> Self { Self(fraction as u32) }
+    pub const fn from_q16(fraction: u16) -> Self {
+        Self(fraction as u32)
+    }
 
     pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, Error> {
         if from >= to {
@@ -93,11 +98,7 @@ pub struct Instance {
 pub struct Bone(pub [[i32; 4]; 3]);
 
 impl Bone {
-    pub const IDENTITY: Self = Self([
-        [65536, 0, 0, 0],
-        [0, 65536, 0, 0],
-        [0, 0, 65536, 0],
-    ]);
+    pub const IDENTITY: Self = Self([[65536, 0, 0, 0], [0, 65536, 0, 0], [0, 0, 65536, 0]]);
 }
 
 /// The UI supplies paint order and already sampled transforms. Corners run
@@ -126,13 +127,25 @@ pub enum Delta<'a> {
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
     /// Overwrite or append a contiguous range in paint order. Holes are invalid.
-    Quads { first: QuadIndex, items: &'a [Quad] },
+    Quads {
+        first: QuadIndex,
+        items: &'a [Quad],
+    },
     TruncateQuads(u32),
     /// Replace a rectangle of a single-mip atlas in its native format. For
     /// compressed pages supply complete blocks and block-aligned coordinates.
-    Atlas {layer:u32, origin:[u32;2], size:[u32;2], bytes:&'a [u8]},
+    Atlas {
+        layer: u32,
+        origin: [u32; 2],
+        size: [u32; 2],
+        bytes: &'a [u8],
+    },
     /// A rectangle of the already projected sight mask, row-major R8.
-    Fog { origin: [u32; 2], size: [u32; 2], visibility: &'a [u8] },
+    Fog {
+        origin: [u32; 2],
+        size: [u32; 2],
+        visibility: &'a [u8],
+    },
 }
 
 /// Apply atomically, in order. Recover a gap with a fresh baseline.
@@ -219,11 +232,25 @@ impl Material {
     #[must_use]
     pub fn unlit(color: Image) -> Self {
         Self {
-            surface: Surface::Unlit, color, ycocg:false, normal: None, masks: [None; 2],
-            fresnel:None,diffuse_warp:None,ambient_scale:1.,floors:[0.;5],
-            tint: [1.; 4], secondary_tint: [1.; 3], specular: [0.; 3], exponent: 1.,
-            rim: [0.; 3], emission: [0.; 3], cutoff: 0., blend: Blend::Opaque,
-            casts_shadow: false, double_sided: false,
+            surface: Surface::Unlit,
+            color,
+            ycocg: false,
+            normal: None,
+            masks: [None; 2],
+            fresnel: None,
+            diffuse_warp: None,
+            ambient_scale: 1.,
+            floors: [0.; 5],
+            tint: [1.; 4],
+            secondary_tint: [1.; 3],
+            specular: [0.; 3],
+            exponent: 1.,
+            rim: [0.; 3],
+            emission: [0.; 3],
+            cutoff: 0.,
+            blend: Blend::Opaque,
+            casts_shadow: false,
+            double_sided: false,
         }
     }
 }

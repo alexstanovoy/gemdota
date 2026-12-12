@@ -1,4 +1,4 @@
-use heatel::{keyvalues, DirSource, Model, Resource, Vpk, material::Material, texture::VTex};
+use heatel::{DirSource, Model, Resource, Vpk, keyvalues, material::Material, texture::VTex};
 
 pub struct Install {
     source: DirSource,
@@ -7,13 +7,16 @@ pub struct Install {
 
 impl Install {
     pub fn open() -> Self {
-        let source = DirSource::new(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+        let source =
+            DirSource::new(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
         let pack = Vpk::open(&source, "pak01_dir.vpk").expect("read pak01");
         Self { source, pack }
     }
 
     fn read(&self, path: &str) -> Vec<u8> {
-        self.pack.read_file(&self.source, &format!("{path}_c")).unwrap_or_else(|error| panic!("{path}: {error}"))
+        self.pack
+            .read_file(&self.source, &format!("{path}_c"))
+            .unwrap_or_else(|error| panic!("{path}: {error}"))
     }
 
     pub fn model_bytes(&self, name: &str) -> Vec<u8> {
@@ -26,7 +29,7 @@ impl Install {
         self.read(path)
     }
 
-    pub fn model(&self, name:&str) -> Model {
+    pub fn model(&self, name: &str) -> Model {
         let bytes = self.model_bytes(name);
         Model::read(&Resource::parse(&bytes).unwrap()).unwrap()
     }

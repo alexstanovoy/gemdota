@@ -5,74 +5,123 @@ mod gpu;
 #[path = "support/stock.rs"]
 pub mod stock;
 
-use gemdota2_render::{Batching, Renderer, Sample, GameMicros, snapshot::Snapshot};
+use gemdota2_render::{Batching, GameMicros, Renderer, Sample, snapshot::Snapshot};
 use stock::{Stock, publish, view};
 
-fn capture(stock:&Stock, device:&wgpu::Device, queue:&wgpu::Queue, mode:Batching, float:bool, reuse:bool) -> Snapshot {
-    let config = gpu::config([960,540],mode);
-    let mut renderer = stock.scene(1,|scene| if float {
-        Renderer::new_float(device,queue,config,scene)
-    } else { Renderer::new(device,queue,config,scene) }).unwrap();
-    let output = gpu::output(device,config);
+fn capture(
+    stock: &Stock,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    mode: Batching,
+    float: bool,
+    reuse: bool,
+) -> Snapshot {
+    let config = gpu::config([960, 540], mode);
+    let mut renderer = stock
+        .scene(1, |scene| {
+            if float {
+                Renderer::new_float(device, queue, config, scene)
+            } else {
+                Renderer::new(device, queue, config, scene)
+            }
+        })
+        .unwrap();
+    let output = gpu::output(device, config);
     let target = output.create_view(&Default::default());
-    publish(&mut renderer,0,&stock.changes(1,0));
-    if reuse { renderer.draw(view(1,Sample::END),&target).unwrap(); }
-    publish(&mut renderer,1,&stock.changes(1,1));
-    let sample = Sample::at(GameMicros::new(0),GameMicros::new(-1),GameMicros::new(1)).unwrap();
-    let frame = view(1,sample);
-    let stats = renderer.draw(frame,&target).unwrap();
-    assert_eq!(stats.draws,11);
+    publish(&mut renderer, 0, &stock.changes(1, 0));
+    if reuse {
+        renderer.draw(view(1, Sample::END), &target).unwrap();
+    }
+    publish(&mut renderer, 1, &stock.changes(1, 1));
+    let sample = Sample::at(GameMicros::new(0), GameMicros::new(-1), GameMicros::new(1)).unwrap();
+    let frame = view(1, sample);
+    let stats = renderer.draw(frame, &target).unwrap();
+    assert_eq!(stats.draws, 11);
     let snapshot = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    let counts = [2242,4788,3796,3478,3090];
-    for (i,draw) in snapshot.draws.iter().enumerate() {
-        let index = i%5;
-        assert_eq!(draw.index_count,counts[index]*3);
-        assert_eq!(draw.shadow,i<5);
-        assert_eq!(draw.first_instance,0);
-        assert_eq!(draw.visible,[[index as u32,index as u32]]);
+    let counts = [2242, 4788, 3796, 3478, 3090];
+    for (i, draw) in snapshot.draws.iter().enumerate() {
+        let index = i % 5;
+        assert_eq!(draw.index_count, counts[index] * 3);
+        assert_eq!(draw.shadow, i < 5);
+        assert_eq!(draw.first_instance, 0);
+        assert_eq!(draw.visible, [[index as u32, index as u32]]);
     }
     for column in 0..5 {
-        let start = column*192;
-        assert!(snapshot.depth.chunks_exact(960).any(|row| row[start..start+192].iter().any(|&z| z < 1_f32.to_bits())), "empty column {column}");
+        let start = column * 192;
+        assert!(
+            snapshot
+                .depth
+                .as_chunks::<960>()
+                .0
+                .iter()
+                .any(|row| row[start..start + 192].iter().any(|&z| z < 1_f32.to_bits())),
+            "empty column {column}"
+        );
     }
-    let again = renderer.draw(frame,&target).unwrap();
-    assert_eq!(again.uploaded_bytes,0);
+    let again = renderer.draw(frame, &target).unwrap();
+    assert_eq!(again.uploaded_bytes, 0);
     let repeated = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert!(repeated==snapshot,"reused image or scene differs");
+    assert!(repeated == snapshot, "reused image or scene differs");
     snapshot
 }
 
 #[test]
 fn declared_lod_zero_poses_repeat_on_fresh_device_and_match_direct_draws() {
     let stock = Stock::load();
-    let (device,queue) = pollster::block_on(gpu::device());
-    let fixed = capture(&stock,&device,&queue,Batching::Indirect,false,true);
-    let direct = capture(&stock,&device,&queue,Batching::Direct,false,false);
-    assert!(direct==fixed,"direct vs indirect");
-    let fast = capture(&stock,&device,&queue,Batching::Indirect,true,true);
-    let differences: u64 = fixed.color.iter().zip(&fast.color).map(|(x,y)| u64::from(x.abs_diff(*y))).sum();
-    eprintln!("mean absolute channel difference {}",differences as f64 / fixed.color.len() as f64);
-    assert!(differences < fixed.color.len() as u64, "mean deviation over one RGBA8 level");
-    let (other,other_queue) = pollster::block_on(gpu::device());
-    let fresh = capture(&stock,&other,&other_queue,Batching::Indirect,false,false);
-    assert!(fresh==fixed,"fresh device vs reused");
+    let (device, queue) = pollster::block_on(gpu::device());
+    let fixed = capture(&stock, &device, &queue, Batching::Indirect, false, true);
+    let direct = capture(&stock, &device, &queue, Batching::Direct, false, false);
+    assert!(direct == fixed, "direct vs indirect");
+    let fast = capture(&stock, &device, &queue, Batching::Indirect, true, true);
+    let differences: u64 = fixed
+        .color
+        .iter()
+        .zip(&fast.color)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    eprintln!(
+        "mean absolute channel difference {}",
+        differences as f64 / fixed.color.len() as f64
+    );
+    assert!(
+        differences < fixed.color.len() as u64,
+        "mean deviation over one RGBA8 level"
+    );
+    let (other, other_queue) = pollster::block_on(gpu::device());
+    let fresh = capture(
+        &stock,
+        &other,
+        &other_queue,
+        Batching::Indirect,
+        false,
+        false,
+    );
+    assert!(fresh == fixed, "fresh device vs reused");
     if let Some(path) = std::env::var_os("RENDER_CAPTURE") {
-        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(),960,540);
+        let mut encoder = png::Encoder::new(std::fs::File::create(path).unwrap(), 960, 540);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header().unwrap().write_image_data(&fixed.color).unwrap();
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&fixed.color)
+            .unwrap();
     }
 }
 
-fn reference_vertex(v: &gemdota2_render::Vertex, palette: &[gemdota2_render::Bone]) -> [i32;3] {
-    if v.weights == [0;8] { return v.position; }
+fn reference_vertex(v: &gemdota2_render::Vertex, palette: &[gemdota2_render::Bone]) -> [i32; 3] {
+    if v.weights == [0; 8] {
+        return v.position;
+    }
     std::array::from_fn(|axis| {
         let mut sum = 0i64;
         for (&joint, &weight) in v.joints.iter().zip(&v.weights) {
-            if weight == 0 { continue; }
+            if weight == 0 {
+                continue;
+            }
             let row = palette[joint as usize].0[axis];
             let mut p = i64::from(row[3]);
-            for (factor,value) in row.into_iter().zip(v.position) {
+            for (factor, value) in row.into_iter().zip(v.position) {
                 p += (i64::from(factor) * i64::from(value)) >> 16;
             }
             sum += (p * i64::from(weight)) >> 15;
@@ -83,23 +132,38 @@ fn reference_vertex(v: &gemdota2_render::Vertex, palette: &[gemdota2_render::Bon
 
 #[test]
 fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
-    use gemdota2_render::{InstanceId,ModelId};
+    use gemdota2_render::{InstanceId, ModelId};
     let stock = Stock::load();
-    let (device,queue) = pollster::block_on(gpu::device());
-    let config = gpu::config([95,53],Batching::Indirect);
-    let mut renderer = stock.scene(1,|scene| Renderer::new(&device,&queue,config,scene)).unwrap();
-    publish(&mut renderer,0,&stock.changes(1,0));
-    publish(&mut renderer,1,&stock.changes(1,1));
-    let output = gpu::output(&device,config);
-    let t = Sample::at(GameMicros::new(-1),GameMicros::new(-2),GameMicros::new(1)).unwrap();
-    renderer.draw(view(1,t), &output.create_view(&Default::default())).unwrap();
-    for (i,body) in stock.bodies.iter().enumerate() {
-        let id = InstanceId {model:ModelId::new(i as u32),slot:0,generation:1};
+    let (device, queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([95, 53], Batching::Indirect);
+    let mut renderer = stock
+        .scene(1, |scene| Renderer::new(&device, &queue, config, scene))
+        .unwrap();
+    publish(&mut renderer, 0, &stock.changes(1, 0));
+    publish(&mut renderer, 1, &stock.changes(1, 1));
+    let output = gpu::output(&device, config);
+    let t = Sample::at(GameMicros::new(-1), GameMicros::new(-2), GameMicros::new(1)).unwrap();
+    renderer
+        .draw(view(1, t), &output.create_view(&Default::default()))
+        .unwrap();
+    for (i, body) in stock.bodies.iter().enumerate() {
+        let id = InstanceId {
+            model: ModelId::new(i as u32),
+            slot: 0,
+            generation: 1,
+        };
         let gpu = pollster::block_on(renderer.samples(id)).unwrap();
-        assert_eq!(gpu.origin, [((i as i32 - 2) * 160 - 16) * 65536 + 32 * 21845,0,0]);
-        assert_eq!(gpu.skinned.len(),body.vertices.len());
-        for (j,(v,actual)) in body.vertices.iter().zip(&gpu.skinned).enumerate() {
-            assert_eq!(*actual,reference_vertex(v,&body.poses[1]),"body {i}, vertex {j}");
+        assert_eq!(
+            gpu.origin,
+            [((i as i32 - 2) * 160 - 16) * 65536 + 32 * 21845, 0, 0]
+        );
+        assert_eq!(gpu.skinned.len(), body.vertices.len());
+        for (j, (v, actual)) in body.vertices.iter().zip(&gpu.skinned).enumerate() {
+            assert_eq!(
+                *actual,
+                reference_vertex(v, &body.poses[1]),
+                "body {i}, vertex {j}"
+            );
         }
     }
 }
