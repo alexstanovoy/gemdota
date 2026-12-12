@@ -59,3 +59,12 @@ It checks all 17×9 pixels and depth bits, 130-slot compaction order, update
 rollback, fog, depth, palette replacement, reused slots, direct vs indirect,
 and zero idle uploads. `snapshot` also checks uploaded tables and arguments.
 Next are install-backed frames, browser verification and profiling.
+
+`--test stock` loads all five declared bodies, full-resolution BC mip chains
+and idle keys through native test-only heatel adapters. It asserts actual draw
+ranges, visible indices, rasterized coverage, repeated bytes after a second
+sample and equality to a fresh device and CPU-compacted draws. A separate
+float-skin comparison measures channel differences. Set `RENDER_CAPTURE` to
+a private PNG path to inspect the 960×540 diagnostic. Equipment, full animation
+graphs and world lighting are outside this fixture. The first capture showed
+bright highlights. VMAT warp inputs still need connecting.

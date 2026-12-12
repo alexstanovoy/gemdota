@@ -25,6 +25,8 @@ naga = { version = "30.0.1", default-features = false, features = ["wgsl-in"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 heatel = { path = "../../../../gemdota2-core/heatel", default-features = false }
+heatel_dota = { path = "../../../../gemdota2-core/heatel/crates/heatel_dota", default-features = false }
+glam = { version = "0.33.12", default-features = false, features = ["std"] }
 pollster = { version = "0.4", default-features = false }
 png = { version = "0.18", default-features = false }
 
