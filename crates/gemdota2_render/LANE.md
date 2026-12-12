@@ -18,3 +18,10 @@ The renderer never reconstructs play from motion.
 Compare stable GPU compaction and fixed interpolation against a CPU reference,
 exercise install data and analytic probes on Vulkan, then check WebGPU.
 Measure release and deterministic builds separately. No frame golden admitted.
+
+`Scene` borrows homogeneous texture arrays, VMAT parameters and model pools.
+One slot spans all body parts of a model. `Batch` carries an epoch, contiguous
+sequence from zero and generational slot changes. Supply complete palette rows
+(model × inverse bind), signed Q16.16 origins, a shared `Sample::at` bracket,
+column-major clip matrices and projected R8 fog rectangles. A hold or teleport
+uses the same transform twice. No timing depends on a particular tick rate.

@@ -1,0 +1,240 @@
+//! Scene records, independent of any particular engine or cook format.
+
+use crate::Error;
+use std::num::NonZeroU32;
+
+macro_rules! id {
+    ($name:ident, $base:ty) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        pub struct $name(pub $base);
+    };
+}
+
+id!(ModelId, u32);
+id!(MaterialId, u32);
+id!(PageId, u32);
+id!(Epoch, u64);
+id!(GameMicros, i64);
+
+/// Presentation fraction in the current pair of published observations.
+/// Endpoints are exact. A discontinuity uses the new observation twice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sample(pub(crate) u32);
+
+impl Sample {
+    pub const START: Self = Self(0);
+    pub const END: Self = Self(65536);
+
+    pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, Error> {
+        if from >= to {
+            return Err(Error::Time);
+        }
+        let elapsed = time.0.clamp(from.0, to.0).abs_diff(from.0);
+        let duration = to.0.abs_diff(from.0);
+        Ok(Self(((u128::from(elapsed) << 16) / u128::from(duration)) as u32))
+    }
+}
+
+/// A slot within one model pool. Generations strictly increase on reuse within an epoch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InstanceId {
+    pub model: ModelId,
+    pub slot: u32,
+    pub generation: NonZeroU32,
+}
+
+/// Z-up. Signed Q16.16 world units and unit quaternion [x, y, z, w].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform {
+    pub origin: [i32; 3],
+    pub rotation: [f32; 4],
+    pub scale: f32,
+}
+
+impl Transform {
+    pub const IDENTITY: Self = Self {
+        origin: [0; 3],
+        rotation: [0., 0., 0., 1.],
+        scale: 1.,
+    };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Instance {
+    pub from: Transform,
+    pub to: Transform,
+    /// Conservative world radius around the interpolated origin for the entire
+    /// bracket, including scale, animation and attachments. In whole units.
+    pub radius: u16,
+    pub tint: [f32; 4],
+}
+
+/// Three rows of an affine model-space skin matrix, including inverse bind, Q16.16.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Bone(pub [[i32; 4]; 3]);
+
+impl Bone {
+    pub const IDENTITY: Self = Self([
+        [65536, 0, 0, 0],
+        [0, 65536, 0, 0],
+        [0, 0, 65536, 0],
+    ]);
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Delta<'a> {
+    Spawn(InstanceId, Instance, &'a [Bone]),
+    Keyframe(InstanceId, Instance),
+    Palette(InstanceId, &'a [Bone]),
+    Despawn(InstanceId),
+    /// A rectangle of the already projected sight mask, row-major R8.
+    Fog { origin: [u32; 2], size: [u32; 2], visibility: &'a [u8] },
+}
+
+/// Apply atomically. Sequence starts at zero. Recover a gap with a fresh baseline.
+#[derive(Clone, Copy, Debug)]
+pub struct Batch<'a> {
+    pub epoch: Epoch,
+    pub sequence: u64,
+    pub changes: &'a [Delta<'a>],
+}
+
+/// All layers have identical format, mip count and dimensions. Tight rows,
+/// layer-major, largest mip first. Compression is chosen before fetching the pack.
+#[derive(Clone, Copy, Debug)]
+pub struct Page<'a> {
+    pub size: [u32; 2],
+    pub layers: u32,
+    pub mips: u32,
+    pub format: wgpu::TextureFormat,
+    pub data: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Image {
+    pub page: PageId,
+    pub layer: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NormalPacking {
+    Rgb = 1,
+    Rg,
+    AlphaGreen,
+    HemiOct,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Surface {
+    Unlit,
+    Hero,
+    GlobalLit,
+    /// Four consecutive layers of the colour page, weighted by vertex blends.
+    MultiBlend,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Blend {
+    Opaque,
+    Alpha,
+    Additive,
+}
+
+/// Cooked linear parameters. None means the VMAT has no such input. A missing
+/// required texture must stay out of the scene until its page is available.
+#[derive(Clone, Copy, Debug)]
+pub struct Material {
+    pub surface: Surface,
+    pub color: Image,
+    pub normal: Option<(Image, NormalPacking)>,
+    /// Hero masks 1/2 or prop tint/specular masks.
+    pub masks: [Option<Image>; 2],
+    pub tint: [f32; 4],
+    pub secondary_tint: [f32; 3],
+    pub specular: [f32; 3],
+    pub exponent: f32,
+    pub rim: [f32; 3],
+    pub emission: [f32; 3],
+    pub cutoff: f32,
+    pub blend: Blend,
+    pub casts_shadow: bool,
+    pub double_sided: bool,
+}
+
+impl Material {
+    #[must_use]
+    pub fn unlit(color: Image) -> Self {
+        Self {
+            surface: Surface::Unlit, color, normal: None, masks: [None; 2],
+            tint: [1.; 4], secondary_tint: [1.; 3], specular: [0.; 3], exponent: 1.,
+            rim: [0.; 3], emission: [0.; 3], cutoff: 0., blend: Blend::Opaque,
+            casts_shadow: false, double_sided: false,
+        }
+    }
+}
+
+/// Model space. Four weights sum to 32768 or all vanish for an unskinned vertex.
+#[derive(Clone, Copy, Debug)]
+pub struct Vertex {
+    pub position: [i32; 3],
+    pub normal: [f32; 3],
+    pub tangent: [f32; 4],
+    pub uv: [f32; 2],
+    pub joints: [u16; 4],
+    pub weights: [u16; 4],
+    pub blend: [f32; 4],
+}
+
+/// Indexed triangles. Parts sharing a model use the same instances and poses.
+/// Supply verified half-open LOD intervals in whole world units. None extends
+/// the interval to infinity. Use [0, infinity) for a model with a single LOD.
+#[derive(Clone, Copy, Debug)]
+pub struct Part<'a> {
+    pub vertices: &'a [Vertex],
+    pub indices: &'a [u32],
+    pub material: MaterialId,
+    pub near: u16,
+    pub far: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Model<'a> {
+    pub capacity: u32,
+    pub bones: u32,
+    pub parts: &'a [Part<'a>],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Scene<'a> {
+    pub epoch: Epoch,
+    pub pages: &'a [Page<'a>],
+    pub materials: &'a [Material],
+    pub models: &'a [Model<'a>],
+    /// R8, initially dark. The first row is at the minimum world Y.
+    pub fog_size: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Batching {
+    /// Compute writes ordered instance lists and indexed indirect arguments.
+    Indirect,
+    /// CPU culling, direct instancing. Uses the same geometry and vertex shader.
+    Direct,
+}
+
+/// Both matrices are column-major, right-handed world to WebGPU clip (depth 0..1).
+#[derive(Clone, Copy, Debug)]
+pub struct View {
+    pub sample: Sample,
+    pub view_projection: [[f32; 4]; 4],
+    pub light_projection: [[f32; 4]; 4],
+    pub eye: [i32; 3],
+    pub light_direction: [f32; 3],
+    pub sun: [f32; 3],
+    pub ambient: [f32; 3],
+    /// [min X, min Y, width, height] in world units.
+    pub fog_bounds: [f32; 4],
+    /// Multiplier of linear light in fully fogged areas.
+    pub fog_light: f32,
+    pub exposure: f32,
+}

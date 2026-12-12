@@ -1,2 +1,26 @@
 //! The presentation side of the scene boundary. A host supplies the device, target,
 //! sampled time and an ordered stream of facts already projected to one viewer.
+
+mod input;
+pub use input::*;
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("game time bracket must increase")]
+    Time,
+    #[error("wrong viewer epoch, expected {expected:?}, received {actual:?}")]
+    Epoch { expected: Epoch, actual: Epoch },
+    #[error("scene sequence gap, expected {expected}, received {actual}")]
+    Sequence { expected: u64, actual: u64 },
+    #[error("invalid or stale instance {0:?}")]
+    Instance(InstanceId),
+    #[error("invalid scene field: {0}")]
+    Invalid(&'static str),
+    #[error("render limit exceeded: {0}")]
+    Limit(&'static str),
+    #[error("invalid texture page {0:?}: {1}")]
+    Page(PageId, &'static str),
+    #[error("no supported block compression tier")]
+    Compression,
+}
