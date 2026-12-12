@@ -98,6 +98,7 @@ pub enum Update {
         seq: u32,
         reason: RejectReason,
     },
+    Paused(Tick),
     Resume,
     End(Outcome),
     Ping,
@@ -111,6 +112,7 @@ pub trait SessionPort {
     fn lobby(&self) -> LobbyView<'_>;
     fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error>;
     fn end_turn(&mut self) -> Option<u32>;
+    fn pause(&self) -> Option<bota_proto::PauseView>;
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,6 +230,10 @@ impl<S: SessionPort> ClientApp<S> {
     pub fn selected(&self) -> Option<EntityId> {
         self.selected
     }
+    pub fn pause(&self) -> Option<bota_proto::PauseView> {
+        self.session.pause()
+    }
+
     pub fn receipt(&self) -> Option<(u32, Tick)> {
         self.receipt
     }
@@ -321,6 +327,12 @@ impl<S: SessionPort> ClientApp<S> {
             }
             Update::Receipt { seq, earliest } => self.receipt = Some((seq, earliest)),
             Update::Rejected { seq, reason } => self.rejection = Some((seq, reason)),
+            Update::Paused(tick) => {
+                let world = self.world.as_mut().ok_or(InputError::WrongPhase)?;
+                if world.latest_tick() == Some(tick) {
+                    world.pause(tick).map_err(AppError::World)?;
+                }
+            }
             Update::Resume => {
                 self.rejection = None;
                 self.receipt = None;

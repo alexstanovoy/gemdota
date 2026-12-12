@@ -222,3 +222,34 @@ fn a_five_second_delivery_batch_snaps_once_to_the_final_buffered_cut() {
         Expected::contract("5 s minus 50 ms and capped 200 ms jitter", 4_750_000_000),
     );
 }
+
+#[test]
+fn a_reported_pause_is_neither_packet_loss_nor_jitter() {
+    let mut live = Live::new(rate(20));
+    for n in 0..=60 {
+        live.arrive(at(n * 50_000_000), tick(n as u32)).unwrap();
+    }
+    live.pause(tick(60)).unwrap();
+    expect(
+        live.sample(at(8 * NS)).unwrap().tick(),
+        Expected::contract(
+            "pause holds the reported record without extrapolation",
+            tick(60),
+        ),
+    );
+    expect(
+        live.arrive(at(8 * NS + 50_000_000), tick(61)).unwrap(),
+        Expected::contract("continuity survives a service pause", false),
+    );
+    live.arrive(at(8 * NS + 100_000_000), tick(62)).unwrap();
+    expect(
+        live.sample(at(8 * NS + 100_000_000))
+            .unwrap()
+            .nanos_since_start(),
+        Expected::contract("resume without counting paused wall time", 3_049_000_000),
+    );
+    expect(
+        live.delay().nanos(),
+        Expected::contract("no artificial jitter", 51_000_000),
+    );
+}

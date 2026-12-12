@@ -149,6 +149,19 @@ impl Live {
         }
     }
 
+    /// The pinned server stops transport ticks while paused. Its next
+    /// receipt has a new offset, so comparing it to pre-pause samples would
+    /// turn every long pause into a spurious network stall.
+    pub fn pause(&mut self, tick: Tick) -> Result<(), TimingError> {
+        let (last, segment) = self.last.as_mut().ok_or(TimingError::NoBaseline)?;
+        if *last != tick {
+            return Err(TimingError::OutOfOrder);
+        }
+        segment.cap = tick.units();
+        self.offsets.clear();
+        Ok(())
+    }
+
     pub fn reconnect(&mut self) {
         self.last = None;
         self.resync = None;

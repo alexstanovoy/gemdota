@@ -3,7 +3,7 @@
 | Implemented | Check |
 |---|---|
 | Rust 2024 workspace, monotonic clock ports, shared scene keys, sourced scenario expectations | Targeted Clippy and `regressing_port_never_rewinds_the_clock` passed. |
-| Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Seven `scenarios::playout` tests passed at 10–240 Hz, including one resync across 100 same-instant receipts. |
+| Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Eight `scenarios::playout` tests passed at 10–240 Hz, including a server pause and one resync across 100 same-instant receipts. |
 | Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
 | Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs, including a same-ability rebind. |

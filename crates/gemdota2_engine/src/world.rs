@@ -136,6 +136,10 @@ impl World {
         Ok(())
     }
 
+    pub(crate) fn pause(&mut self, tick: Tick) -> Result<(), WorldError> {
+        self.playout.pause(tick).map_err(WorldError::Timing)
+    }
+
     pub fn reconnect(&mut self) -> Result<(), WorldError> {
         self.reset()?;
         self.playout.reconnect();

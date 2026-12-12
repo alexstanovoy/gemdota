@@ -155,6 +155,9 @@ impl SessionPort for Session {
                     }
                 }
                 ServerMsg::Heard(heard) => Update::Heard(heard),
+                ServerMsg::PauseChanged { tick, .. } => {
+                    Update::Paused(gemdota2_engine::api::Tick::from_record(tick))
+                }
                 ServerMsg::Ping => Update::Ping,
                 _ => Update::Other,
             },
@@ -202,6 +205,10 @@ impl SessionPort for Session {
         // observed tick on the wire until issue accepts it directly.
         sent.seen = order.seen();
         Ok(sent)
+    }
+
+    fn pause(&self) -> Option<bota_proto::PauseView> {
+        self.seat.as_ref()?.session()?.pause()
     }
 
     fn end_turn(&mut self) -> Option<u32> {
