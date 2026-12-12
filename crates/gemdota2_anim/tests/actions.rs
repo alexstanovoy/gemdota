@@ -299,6 +299,7 @@ fn scaled_cast_keeps_authored_rate_and_the_selected_gesture_during_recovery() {
 fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_route() {
     let mut attacks = 0;
     let mut inherited = [0; 3];
+    let mut missing = [0; 3];
     let mut inherited_channels = 0;
     let mut cast = [0; 5];
     let mut channel = [0; 5];
@@ -348,6 +349,7 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
             let row = book.get(id).unwrap();
             if let Some(parent) = definition.get("_base").and_then(Kv::as_str) {
                 let parent = unit.get("AbilityDefinitions").unwrap().get(parent).unwrap();
+                assert!(definition.get("AbilityCastAnimation").is_none());
                 if definition.get("AbilityChannelAnimation").is_none()
                     && let Some(activity) =
                         parent.get("AbilityChannelAnimation").and_then(Kv::as_str)
@@ -363,7 +365,6 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
                     );
                     inherited_channels += 1;
                 }
-                assert!(definition.get("AbilityCastAnimation").is_none());
                 let declared = parent
                     .get("AbilityCastAnimation")
                     .and_then(Kv::as_str)
@@ -402,7 +403,34 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
                         assert!(actor.current(Slot::Base).is_none());
                         1
                     }
+                    ActivityLink::Passive(_) => {
+                        assert_eq!(stage, CastStage::Windup(1));
+                        assert_eq!(result, Err(ActionError::PassiveDeclaration));
+                        assert!(actor.current(Slot::Base).is_none());
+                        missing[0] += 1;
+                        2
+                    }
+                    ActivityLink::Attack(_) => {
+                        assert_eq!(stage, CastStage::Windup(1));
+                        assert_eq!(result, Err(ActionError::NeedsSwing));
+                        assert!(actor.current(Slot::Base).is_none());
+                        // Supply a separate actual swing. The cast request alone
+                        // must not trigger the attack or consume its occurrence.
+                        let fact = attack(Some(100 << 16), Some(150 << 16));
+                        let active = binding
+                            .start(&mut actor, fact, &[], occurrence(), request.time)
+                            .unwrap();
+                        assert_eq!(
+                            actor.current(active.handle.slot()).unwrap().phase,
+                            Phase::Attack
+                        );
+                        missing[1] += 1;
+                        2
+                    }
                     ActivityLink::Unresolved(name) => {
+                        if stage == CastStage::Windup(1) {
+                            missing[2] += 1;
+                        }
                         assert_ne!(name, "ACT_INVALID");
                         assert_eq!(result, Err(ActionError::MissingActivity));
                         2
@@ -444,6 +472,7 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
     // Include the 15 explicit _base links above as well as verifying the
     // original 1,310 local rows independently of the resolver.
     assert_eq!(inherited, [10, 3, 2]);
+    assert_eq!(missing, [52, 9, 69]);
     assert_eq!(cast, [459, 86, 130, 10, 625]);
     assert_eq!(
         [
@@ -457,9 +486,16 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
     );
     assert_eq!(inherited_channels, 1);
     assert_eq!(channel, [1297, 0, 5, 1, 7]);
-    channel[0] += inherited_channels;
-    channel[4] -= inherited_channels;
-    assert_eq!(channel, [1298, 0, 5, 1, 6]);
+    assert_eq!(
+        [
+            channel[0] + inherited_channels,
+            channel[1],
+            channel[2],
+            channel[3],
+            channel[4] - inherited_channels
+        ],
+        [1298, 0, 5, 1, 6]
+    );
 }
 
 #[test]

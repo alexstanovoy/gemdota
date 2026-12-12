@@ -1192,9 +1192,10 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
     let shared = install.script("scripts/npc/npc_abilities.txt");
     let global = shared.get("DOTAAbilities").unwrap();
     let mut slots = [0; 4];
+    let mut local_slots = [0; 4];
     for (file, key) in enabled_units(install) {
         let unit = file.get("DOTAHeroes").unwrap().get(&key).unwrap();
-        for (key, _) in unit
+        for (key, raw) in unit
             .get("AbilityDefinitions")
             .and_then(heatel::keyvalues::Kv::block)
             .unwrap_or_default()
@@ -1202,6 +1203,16 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
             let binding = AbilityAnimation::read(global, unit, key)
                 .unwrap_or_else(|e| panic!("{key}: {e}"))
                 .unwrap();
+            let raw = raw
+                .get("AbilityCastGestureSlot")
+                .and_then(heatel::keyvalues::Kv::as_str);
+            local_slots[match raw {
+                None => 0,
+                Some("DEFAULT") => 1,
+                Some("ABSOLUTE") => 2,
+                Some("ATTACK") => 3,
+                other => panic!("unexpected raw slot {other:?}"),
+            }] += 1;
             slots[match binding.gesture {
                 None => 0,
                 Some(GestureSlot::Default) => 1,
@@ -1210,7 +1221,8 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
             }] += 1;
         }
     }
-    assert_eq!(slots, [1170, 134, 5, 1]);
+    assert_eq!(local_slots, [1170, 134, 5, 1]);
+    assert_eq!(slots, [1167, 137, 5, 1]);
 }
 
 #[test]
