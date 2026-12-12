@@ -434,6 +434,7 @@ dependencies = [
  "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",
+ "gemdota2_particles",
  "gemdota2_testkit",
  "gemdota2_ui",
  "heatel",
@@ -449,6 +450,7 @@ dependencies = [
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_gpu_types",
+ "gemdota2_particles",
  "gemdota2_ui",
 ]
 
@@ -472,6 +474,16 @@ dependencies = [
  "bota_client_core",
  "gemdota2_engine",
  "gemdota2_feed",
+]
+
+[[package]]
+name = "gemdota2_particles"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "heatel",
+ "serde",
 ]
 
 [[package]]
@@ -524,6 +536,9 @@ name = "glam"
 version = "0.33.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
+dependencies = [
+ "serde_core",
+]
 
 [[package]]
 name = "harfrust"
@@ -554,6 +569,7 @@ dependencies = [
  "meshoptimizer-rs",
  "png",
  "ruzstd",
+ "serde",
  "serde_json",
  "texpresso",
  "texture2ddecoder",

@@ -1,0 +1,15 @@
+[package]
+name = "gemdota2_particles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+heatel = { workspace = true, features = ["serde"] }
+glam = { workspace = true, features = ["std", "serde"] }
+bytemuck = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "std", "rc"] }

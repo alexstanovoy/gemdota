@@ -62,3 +62,48 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
         Expected::contract("50 ticks before horn at 20Hz", GameTime(-2_500_000)),
     );
 }
+
+#[test]
+fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
+    use gemdota2_engine::api::EffectStream;
+    let unit = EntityId {
+        idx: 12,
+        generation: 0,
+    };
+    let level = EventKind::LevelUp { unit, level: 2 };
+    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 2);
+    let view = WorldView {
+        tick: 1,
+        viewer: Some(Team::Radiant),
+        skipped_ticks: vec![SkippedTick {
+            tick: 0,
+            events: vec![level.clone()],
+        }],
+        ..WorldView::default()
+    };
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut effects = EffectStream::default();
+    let mut starts = Vec::new();
+    world
+        .ingest(now, Arc::new(view), &[level], |context| {
+            for fact in context.facts() {
+                let start = effects.start(&fact, unit, 1, false).unwrap();
+                starts.push(start.map(|s| (s.id.get(), s.at.micros(), s.held)));
+            }
+        })
+        .unwrap();
+    expect(
+        starts,
+        Expected::contract(
+            "skip has no time and cannot allocate an effect",
+            vec![None, Some((1, -50_000, false))],
+        ),
+    );
+    expect(
+        world.sample(now).unwrap().game_time().particles(),
+        Expected::contract(
+            "presentation clock shares signed origin",
+            gemdota2_particles::GameTime::from_micros(-50_000),
+        ),
+    );
+}

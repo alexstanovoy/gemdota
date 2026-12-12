@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dev-dependencies]
+gemdota2_particles.workspace = true
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true
 gemdota2_ui.workspace = true

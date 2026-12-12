@@ -9,7 +9,7 @@ use alloc::{
 };
 use bota_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
-pub use occurrence::Occurrence;
+pub use occurrence::{EffectStream, Occurrence};
 use scene::Scope;
 pub use scene::{SceneBatch, SceneReader};
 
@@ -31,6 +31,7 @@ impl GameTime {
 
 /// One delivery edge. An event in a skipped prefix deliberately has no view.
 pub struct TickContext<'a> {
+    rate: TickRate,
     scope: Scope,
     game_tick: Option<i64>,
     tick: Tick,
@@ -51,10 +52,14 @@ impl<'a> TickContext<'a> {
     pub fn facts(&self) -> impl Iterator<Item = Fact<'a>> {
         let tick = self.tick;
         let scope = self.scope;
+        let at = self
+            .game_tick
+            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.hz()))));
         self.events
             .iter()
             .enumerate()
             .map(move |(ordinal, event)| Fact {
+                at,
                 scope,
                 tick,
                 ordinal: ordinal as u32,
@@ -64,6 +69,7 @@ impl<'a> TickContext<'a> {
 }
 
 pub struct Fact<'a> {
+    at: Option<GameTime>,
     scope: Scope,
     tick: Tick,
     ordinal: u32,
@@ -178,6 +184,7 @@ impl World {
         }
         for skipped in &view.skipped_ticks {
             on_tick(TickContext {
+                rate: self.rate,
                 scope: self.scope,
                 game_tick: None,
                 tick: Tick::from_record(skipped.tick),
@@ -186,6 +193,7 @@ impl World {
             });
         }
         on_tick(TickContext {
+            rate: self.rate,
             scope: self.scope,
             game_tick: Some(i64::from(view.game_tick()) - i64::from(self.pregame)),
             tick,

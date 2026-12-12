@@ -1,5 +1,8 @@
 [
   {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native monotonic clock port"},
   {"file":"crates/gemdota2_native/src/main.rs","id":"expect:clippy::disallowed_methods","reason":"native process origin"},
-  {"file":"crates/gemdota2_anim/examples/measure.rs","id":"expect:clippy::disallowed_methods","reason":"native animation timing probe only"}
+  {"file":"crates/gemdota2_anim/examples/measure.rs","id":"expect:clippy::disallowed_methods","reason":"native animation timing probe only"},
+  {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"typed initializer inputs during particle lane integration"},
+  {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"model placement inputs during particle lane integration"},
+  {"file":"crates/gemdota2_particles/src/ops.rs","id":"expect:clippy::too_many_arguments","reason":"bone constraint inputs during particle lane integration"}
 ]

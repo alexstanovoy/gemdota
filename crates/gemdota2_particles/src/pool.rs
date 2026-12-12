@@ -1,0 +1,287 @@
+//! Bounded particle storage. All public slices share a dense, stable birth order.
+
+use glam::Vec3;
+
+use crate::{
+    cp::CpIndex,
+    ops::{SCRATCH_FIELDS, ScalarField},
+    scalar::{Attributes, Place, VectorAttributes},
+};
+
+pub const MAX_PARTICLES: usize = heatel::particle::MAX_PARTICLES as usize;
+
+/// A birth index within a system. An index is never reassigned when the pool compacts.
+pub type ParticleId = u64;
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub struct ParticleDefaults {
+    pub velocity: Vec3,
+    pub color_rgb: Vec3,
+    pub alpha: f32,
+    pub radius: f32,
+    pub rotation: f32,
+    pub rot_speed: f32,
+    pub lifetime: f32,
+    pub sequence: u32,
+    pub trail_length: f32,
+    pub normal: Vec3,
+    /// A particle's number over the count reaches 1 at the last slot (behaviour version 12 and on).
+    pub last_slot_is_one: bool,
+}
+
+impl Default for ParticleDefaults {
+    fn default() -> Self {
+        Self {
+            velocity: Vec3::ZERO,
+            color_rgb: Vec3::ONE,
+            alpha: 1.0,
+            radius: 1.0,
+            rotation: 0.0,
+            rot_speed: 0.0,
+            lifetime: 1.0,
+            sequence: 0,
+            trail_length: 1.0,
+            normal: Vec3::Z,
+            last_slot_is_one: false,
+        }
+    }
+}
+
+// One column list keeps insertion, stable compaction and truncation in sync.
+macro_rules! columns {
+    ($($public:ident: $public_type:ty),+; $($internal:ident: $internal_type:ty),+ $(,)?) => {
+        #[derive(Default)]
+        pub(crate) struct Particle {
+            $(pub(crate) $public: $public_type,)+
+            $(pub(crate) $internal: $internal_type,)+
+        }
+
+        #[derive(Clone, Debug)]
+        pub struct ParticlePool {
+            limit: usize,
+            next_id: ParticleId,
+            $(pub(crate) $public: Vec<$public_type>,)+
+            $(pub(crate) $internal: Vec<$internal_type>,)+
+        }
+
+        impl ParticlePool {
+            pub(crate) fn new(capacity: usize) -> Self {
+                assert!(capacity <= MAX_PARTICLES);
+                let limit = capacity;
+                Self {
+                    limit,
+                    next_id: 0,
+                    $($public: Vec::with_capacity(limit),)+
+                    $($internal: Vec::with_capacity(limit),)+
+                }
+            }
+
+
+            $(pub fn $public(&self) -> &[$public_type] { &self.$public })+
+
+            pub fn storage_bytes(&self) -> usize {
+                0 $(+ self.$public.capacity() * size_of::<$public_type>())+
+                  $(+ self.$internal.capacity() * size_of::<$internal_type>())+
+            }
+
+            pub fn emitted(&self) -> u64 { self.next_id }
+
+            pub(crate) fn push(&mut self, particle: Particle) {
+                assert!(self.len() < self.limit, "particle pool reservation is full");
+                $(self.$public.push(particle.$public);)+
+                $(self.$internal.push(particle.$internal);)+
+            }
+
+            pub(crate) fn retain_live(&mut self) -> usize {
+                let mut live = 0;
+                for index in 0..self.len() {
+                    if self.dead[index] {
+                        continue;
+                    }
+                    if live != index {
+                        $(self.$public.swap(live, index);)+
+                        $(self.$internal.swap(live, index);)+
+                    }
+                    live += 1;
+                }
+                let culled = self.len() - live;
+                self.truncate(live);
+                culled
+            }
+
+            pub(crate) fn truncate(&mut self, len: usize) {
+                $(self.$public.truncate(len);)+
+                $(self.$internal.truncate(len);)+
+            }
+        }
+    };
+}
+
+columns!(
+    id: ParticleId, draw_key:u64, pos: Vec3, prev_pos: Vec3, vel: Vec3, color_rgb: Vec3,
+    alpha: f32, alpha2: f32, radius: f32, rotation: f32, rot_speed: f32, yaw: f32, pitch: f32,
+    spec_exp: f32,
+    age: f32, lifetime: f32, sequence: u32, second_sequence:u32, trail_length: f32, scratch: [f32; SCRATCH_FIELDS],
+    parent_index: Option<ParticleId>, snapshot_index: Option<usize>, normal: Vec3;
+    missing_input: bool, dead: bool, fade:f32, step_time: f32, snapshot_cp: Option<CpIndex>, normal_offset: f32,
+    bone_cp: Option<CpIndex>, bone_index: Option<u16>, bone_local_pos: Vec3, bone_local_normal: Vec3,
+    start_radius: f32, start_alpha: f32, start_rotation: f32, start_rot_speed: f32,
+    start_yaw: f32, start_pitch: f32, start_spec_exp: f32,
+    start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32,
+    start_alpha2: f32, previous_given: bool, start_scratch: [f32; SCRATCH_FIELDS],
+    birth_place: Place,
+);
+
+impl Particle {
+    pub(crate) fn new(defaults: ParticleDefaults, position: Vec3, id: ParticleId) -> Self {
+        Self {
+            id,
+            fade: 1.0,
+            pos: position,
+            vel: defaults.velocity,
+            color_rgb: defaults.color_rgb,
+            alpha: defaults.alpha,
+            alpha2: 1.0,
+            radius: defaults.radius,
+            rotation: defaults.rotation,
+            rot_speed: defaults.rot_speed,
+            lifetime: defaults.lifetime,
+            sequence: defaults.sequence,
+            trail_length: defaults.trail_length,
+            normal: defaults.normal,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn attributes(&self) -> Attributes {
+        Attributes {
+            alpha: self.alpha,
+            alpha_alternate: self.alpha2,
+            radius: self.radius,
+            rotation: self.rotation,
+            rot_speed: self.rot_speed,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            spec_exp: self.spec_exp,
+            lifetime: self.lifetime,
+            trail_length: self.trail_length,
+            scratch: self.scratch,
+            sequence: self.sequence as f32,
+        }
+    }
+
+    pub(crate) fn vector_attributes(&self) -> VectorAttributes {
+        VectorAttributes {
+            position: self.pos,
+            previous_position: self.prev_pos,
+            color: self.color_rgb,
+            normal: self.normal,
+            velocity: self.vel,
+        }
+    }
+
+    pub(crate) fn write_scalar(&mut self, field: ScalarField, value: f32) {
+        match field {
+            ScalarField::Alpha => self.alpha = value.clamp(0.0, 1.0),
+            ScalarField::AlphaAlternate => self.alpha2 = value.clamp(0.0, 1.0),
+            ScalarField::Radius => self.radius = value.max(0.0),
+            ScalarField::Rotation => self.rotation = value,
+            ScalarField::RotationSpeed => self.rot_speed = value,
+            ScalarField::Yaw => self.yaw = value,
+            ScalarField::Pitch => self.pitch = value,
+            ScalarField::StatusSpecExp => self.spec_exp = value.max(0.0),
+            ScalarField::Lifetime => self.lifetime = value,
+            ScalarField::TrailLength => self.trail_length = value.max(0.0),
+            ScalarField::Scratch(slot) => self.scratch[slot.index()] = value,
+            ScalarField::Sequence => self.sequence = value.max(0.0) as u32,
+        }
+    }
+
+    pub(crate) fn record_birth(&mut self, age: f32) {
+        // A previous position an initializer gave stands: the gap to the position is the
+        // particle's first step, which renders as a streak along it.
+        if !self.previous_given {
+            self.prev_pos = self.pos;
+        }
+        self.unfaded_alpha = self.alpha;
+        self.start_alpha = self.alpha;
+        self.start_alpha2 = self.alpha2;
+        self.start_radius = self.radius;
+        self.start_rotation = self.rotation;
+        self.start_rot_speed = self.rot_speed;
+        self.start_yaw = self.yaw;
+        self.start_pitch = self.pitch;
+        self.start_spec_exp = self.spec_exp;
+        self.start_lifetime = self.lifetime;
+        self.start_trail_length = self.trail_length;
+        self.start_scratch = self.scratch;
+        self.start_color = self.color_rgb;
+        self.step_time = age;
+        self.age = age;
+    }
+}
+
+impl ParticlePool {
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+
+    /// The middle of the box that holds every particle's position.
+    #[must_use]
+    pub fn bounds_center(&self) -> Option<Vec3> {
+        let (first, rest) = self.pos.split_first()?;
+        let (low, high) = rest.iter().fold((*first, *first), |(low, high), position| {
+            (low.min(*position), high.max(*position))
+        });
+        Some((low + high) * 0.5)
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.limit
+    }
+
+    pub(crate) fn allocate_id(&mut self) -> Option<ParticleId> {
+        if self.len() == self.limit {
+            return None;
+        }
+        let id = self.next_id;
+        self.next_id = id.checked_add(1)?;
+        Some(id)
+    }
+
+    pub(crate) fn begin_step(&mut self, dt: f32) {
+        self.prev_pos.copy_from_slice(&self.pos);
+        self.alpha.copy_from_slice(&self.unfaded_alpha);
+        self.fade.fill(1.0);
+        self.step_time.fill(dt);
+        for age in &mut self.age {
+            *age += dt;
+        }
+    }
+
+    pub(crate) fn is_valid(&self, index: usize) -> bool {
+        self.pos[index].is_finite()
+            && self.prev_pos[index].is_finite()
+            && self.vel[index].is_finite()
+            && self.color_rgb[index].is_finite()
+            && self.normal[index].is_finite()
+            && [
+                self.alpha[index],
+                self.alpha2[index],
+                self.unfaded_alpha[index],
+                self.radius[index],
+                self.rotation[index],
+                self.rot_speed[index],
+                self.age[index],
+                self.lifetime[index],
+                self.trail_length[index],
+            ]
+            .into_iter()
+            .chain(self.scratch[index])
+            .all(f32::is_finite)
+    }
+}

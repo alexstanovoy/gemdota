@@ -9,6 +9,9 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+gemdota2_particles = { path = "crates/gemdota2_particles", default-features = false }
+bytemuck = { version = "1.25.2", default-features = false }
+serde = { version = "1.0.229", default-features = false }
 gemdota2_anim = { path = "crates/gemdota2_anim", default-features = false }
 glam = { version = "0.33.12", default-features = false }
 gemdota2_assets = { path = "crates/gemdota2_assets", default-features = false }

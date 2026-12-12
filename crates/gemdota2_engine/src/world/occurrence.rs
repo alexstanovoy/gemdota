@@ -49,3 +49,43 @@ impl GameTime {
         anim::GameTime(self.micros())
     }
 }
+
+use super::WorldError;
+use gemdota2_particles as particles;
+
+impl GameTime {
+    pub fn particles(self) -> particles::GameTime {
+        particles::GameTime::from_micros(self.micros())
+    }
+}
+
+/// Allocated only for a disclosed root with known event time. Its children
+/// are owned by the authored program. Pool identity never influences draws.
+#[derive(Default)]
+pub struct EffectStream {
+    next: u64,
+}
+
+impl EffectStream {
+    pub fn start(
+        &mut self,
+        fact: &Fact<'_>,
+        subject: EntityId,
+        role: u32,
+        held: bool,
+    ) -> Result<Option<particles::Start>, WorldError> {
+        let Some(at) = fact.at else { return Ok(None) };
+        self.next = self.next.checked_add(1).ok_or(WorldError::Limit)?;
+        let id = particles::EffectId::new(self.next).ok_or(WorldError::Limit)?;
+        let variation = fact
+            .occurrence()
+            .animation(subject, role, 0, 0)
+            .draw(anim::Purpose(2));
+        Ok(Some(particles::Start {
+            at: at.particles(),
+            id,
+            variation,
+            held,
+        }))
+    }
+}

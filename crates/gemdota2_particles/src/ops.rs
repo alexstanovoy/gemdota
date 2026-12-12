@@ -1,0 +1,3913 @@
+//! Ordered pre-emission, initialization and update functions.
+
+use std::sync::Arc;
+
+use glam::{Quat, Vec3};
+use heatel::particle as source;
+
+use crate::{
+    cp::{ControlPoints, CpIndex, CpMask, Skin},
+    geometry::{Ground, Projection},
+    math::{
+        SplitMix64, atan2, fraction, length_squared, lerp, lerp_vec, nonnegative, normalize,
+        particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
+        value_noise,
+    },
+    pool::{Particle, ParticlePool},
+    scalar::{Attributes, Bias, Place, ScalarContext, ScalarInput, SetMethod, VectorAttributes},
+    vector::VectorInput,
+};
+
+/// A vector that a pre-emission function reads each step.
+#[derive(serde::Serialize, Clone, Debug)]
+pub enum PointVector {
+    Literal(Vec3),
+    /// One input per component, read with the system's age.
+    Components(Box<[ScalarInput; 3]>),
+    /// A new draw in the box each time it is read.
+    Random {
+        min: Vec3,
+        max: Vec3,
+    },
+    /// A control point's position times a scale.
+    ControlPoint {
+        cp: CpIndex,
+        scale: Vec3,
+    },
+    /// A control point's position less another's.
+    ControlPointDelta {
+        cp: CpIndex,
+        from: CpIndex,
+    },
+}
+
+impl PointVector {
+    fn reads(&self) -> CpMask {
+        match self {
+            Self::Literal(_) | Self::Random { .. } => CpMask::EMPTY,
+            Self::Components(inputs) => inputs
+                .iter()
+                .fold(CpMask::EMPTY, |mask, input| mask.union(input.reads())),
+            Self::ControlPoint { cp, .. } => CpMask::of(*cp),
+            Self::ControlPointDelta { cp, from } => CpMask::of(*cp).with(*from),
+        }
+    }
+
+    fn at(&self, points: &ControlPoints, cx: &mut PreContext<'_>) -> Vec3 {
+        match self {
+            Self::Literal(value) => *value,
+            Self::Components(inputs) => {
+                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                Vec3::new(
+                    inputs[0].eval(&at, cx.rng),
+                    inputs[1].eval(&at, cx.rng),
+                    inputs[2].eval(&at, cx.rng),
+                )
+            }
+            Self::Random { min, max } => sample_box(cx.rng, *min, *max),
+            Self::ControlPoint { cp, scale } => points[*cp].pos * *scale,
+            Self::ControlPointDelta { cp, from } => points[*cp].pos - points[*from].pos,
+        }
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub enum PreEmission {
+    Distance(source::DistanceBetweenCps),
+    Remap(source::ControlPointRemap),
+    Expression {
+        cp: CpIndex,
+        axis: u8,
+        operation: source::ScalarExpression,
+        values: [ScalarInput; 2],
+        interpolation: ScalarInput,
+        mapping: crate::ScalarMapping,
+    },
+    Rotate {
+        cp: CpIndex,
+        axis: Vec3,
+        rate: f32,
+    },
+    Center {
+        target: CpIndex,
+        offset: Vec3,
+        average: bool,
+    },
+    /// Positions up to four points in the same frame. `None` selects world space.
+    SetControlPointPositions {
+        relative_to: Option<CpIndex>,
+        positions: [Option<(CpIndex, Vec3)>; 4],
+        once: bool,
+        orient: Option<CpIndex>,
+    },
+    /// Turns a point to an orientation of pitch, yaw and roll (radians) from the head point's, or
+    /// from the world's when there is none. A system with `random` draws the angles once, between
+    /// the two sets.
+    SetControlPointOrientation {
+        cp: CpIndex,
+        rotation: [Vec3; 2],
+        random: bool,
+        head: Option<CpIndex>,
+        /// How far the point turns toward the result each step, 1 being all the way. Not read
+        /// by a function that runs once.
+        share: ScalarInput,
+        once: bool,
+    },
+    /// Maps the source entity's speed to one component of the target position.
+    RemapSpeedToCp {
+        source: CpIndex,
+        target: CpIndex,
+        axis: usize,
+        input: [f32; 2],
+        output: [f32; 2],
+    },
+    SetSingleControlPointPosition {
+        cp: CpIndex,
+        relative_to: Option<CpIndex>,
+        position: PointVector,
+        once: bool,
+    },
+    /// The shift in hue, saturation and value of a colour point (0..255 a channel) from the
+    /// system's own colour, written to another point as `(hue, saturation, value)` when the
+    /// enable point's X is set, and as no shift when it is not (`C_OP_HSVShiftToCP`).
+    HsvShiftToCp {
+        color: CpIndex,
+        enable: CpIndex,
+        output: CpIndex,
+        default_color: Vec3,
+    },
+    /// Stops the system once it is older than `duration`: it emits no more, and its particles go
+    /// at once when `destroy`, its end cap playing when `play_end_cap` (`C_OP_StopAfterCPDuration`).
+    /// In the end-cap phase the age is the end cap's, and stopping a stopped system leaves only
+    /// its particles to go.
+    StopAfter {
+        duration: ScalarInput,
+        destroy: bool,
+        play_end_cap: bool,
+        phase: EndCapPhase,
+    },
+    /// Copies consecutive parent control points (`first_source + k`) onto `child_cp` of the
+    /// `k`-th child belonging to `group` (`C_OP_SetParentControlPointsToChildCP`).
+    SetParentControlPointsToChildCp {
+        group: i32,
+        child_cp: CpIndex,
+        count: u8,
+        first_source: CpIndex,
+        orientation: bool,
+    },
+    /// Runs only `count` of the children of `group`, from the `first`-th of the group on, chosen
+    /// as each is born (`C_OP_SelectivelyEnableChildren`); the other children of the group are
+    /// never started. A system with one child per case reads its case from a control point.
+    SelectivelyEnableChildren {
+        group: i32,
+        first: ScalarInput,
+        count: ScalarInput,
+    },
+    /// Turns `output`'s forward vector to face `input` (or away from it when `point_away`)
+    /// (`C_OP_SetCPOrientationToPointAtCP`).
+    SetCpOrientationToPointAtCp {
+        input: CpIndex,
+        output: CpIndex,
+        flat: bool,
+        point_away: bool,
+        interpolation: ScalarInput,
+        avoid_singularity: bool,
+    },
+}
+
+/// What a pre-emission function keeps from one step to the next.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PreState {
+    ran: bool,
+    drawn: Option<Vec3>,
+}
+
+pub(crate) struct PreContext<'a> {
+    pub(crate) system_age: f32,
+    pub(crate) end_cap_age: f32,
+    pub(crate) in_end_cap: bool,
+    pub(crate) interval: f32,
+    pub(crate) pool: &'a ParticlePool,
+    pub(crate) strength: f32,
+    pub(crate) rng: &'a mut SplitMix64,
+}
+
+impl PreEmission {
+    /// The control points it reads, which must hold a value for it to run.
+    pub(crate) fn reads(&self) -> CpMask {
+        match self {
+            Self::SetControlPointPositions {
+                relative_to,
+                orient,
+                ..
+            } => relative_to
+                .map_or(CpMask::EMPTY, CpMask::of)
+                .union(orient.map_or(CpMask::EMPTY, CpMask::of)),
+            Self::SetControlPointOrientation { head, share, .. } => {
+                head.map_or(CpMask::EMPTY, CpMask::of).union(share.reads())
+            }
+            Self::Distance(d) => CpMask::of(crate::bridge::stages::cp(d.start))
+                .with(crate::bridge::stages::cp(d.end)),
+            Self::Remap(r) => CpMask::of(crate::bridge::stages::cp(r.input)),
+            Self::Expression {
+                values,
+                interpolation,
+                ..
+            } => reads_of(values).union(interpolation.reads()),
+            Self::RemapSpeedToCp { source, .. } => CpMask::of(*source),
+            Self::SetSingleControlPointPosition {
+                relative_to,
+                position,
+                ..
+            } => relative_to
+                .map_or(CpMask::EMPTY, CpMask::of)
+                .union(position.reads()),
+            // A point nobody wrote is no shift, not a gap: most heroes carry no gem colour.
+            Self::HsvShiftToCp { .. } => CpMask::EMPTY,
+            Self::StopAfter { duration, .. } => duration.reads(),
+            Self::Rotate { .. }
+            | Self::Center { .. }
+            | Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
+            Self::SelectivelyEnableChildren { first, count, .. } => {
+                first.reads().union(count.reads())
+            }
+            Self::SetCpOrientationToPointAtCp {
+                input,
+                output,
+                interpolation,
+                ..
+            } => CpMask::of(*input)
+                .with(*output)
+                .union(interpolation.reads()),
+        }
+    }
+
+    /// Whether it ran: not when a point it reads has no value yet, nor when it runs once and has.
+    pub(crate) fn apply(
+        &self,
+        points: &mut ControlPoints,
+        state: &mut PreState,
+        cx: &mut PreContext<'_>,
+    ) -> Applied {
+        if !points.written().contains_all(self.reads()) {
+            return Applied::Unwritten;
+        }
+        if self.once() && state.ran {
+            return Applied::Done;
+        }
+        state.ran = true;
+        match self {
+            Self::Distance(d) => {
+                let start = crate::bridge::stages::cp(d.start);
+                let end = crate::bridge::stages::cp(d.end);
+                let target = crate::bridge::stages::cp(d.output);
+                let t = fraction(points[start].pos.distance(points[end].pos), d.input);
+                let mut pos = points[target].pos;
+                pos[d.component as usize] = lerp(d.output_range, t);
+                points.write_position(target, pos);
+            }
+            Self::Remap(r) => {
+                let input = crate::bridge::stages::cp(r.input);
+                let output = crate::bridge::stages::cp(r.output);
+                let axis = r.input_component.index();
+                let value = if r.derivative {
+                    if cx.interval == 0. {
+                        return Applied::Done;
+                    }
+                    points.displacement(input)[axis] / cx.interval
+                } else {
+                    points[input].pos[axis]
+                };
+                let mapped = lerp(r.output_range, fraction(value, r.input_range));
+                let mut pos = points[output].pos;
+                pos[r.output_component.index()] =
+                    lerp([pos[axis], mapped], r.interpolation.clamp(0., 1.));
+                points.write_position(output, pos);
+            }
+            Self::Expression {
+                cp,
+                axis,
+                operation,
+                values,
+                interpolation,
+                mapping,
+            } => {
+                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let [a, b] = values.each_ref().map(|v| v.eval(&at, cx.rng));
+                let value = mapping.map(operation.evaluate(a, b));
+                let mut pos = points[*cp].pos;
+                let axis = *axis as usize;
+                pos[axis] = lerp(
+                    [pos[axis], value],
+                    interpolation.eval(&at, cx.rng).clamp(0., 1.),
+                );
+                points.write_position(*cp, pos);
+            }
+            Self::Rotate { cp, axis, rate } => {
+                points.write_orientation(*cp, turn_about(*axis, cx.system_age * rate))
+            }
+            Self::Center {
+                target,
+                offset,
+                average,
+            } => {
+                if !cx.pool.is_empty() {
+                    let center = if *average {
+                        cx.pool.pos.iter().copied().sum::<Vec3>() / cx.pool.len() as f32
+                    } else {
+                        cx.pool.bounds_center().expect("nonempty particle pool")
+                    };
+                    points.write_position(*target, center + *offset);
+                }
+            }
+            Self::SetControlPointPositions {
+                relative_to,
+                positions,
+                orient,
+                ..
+            } => {
+                let world = positions.map(|entry| {
+                    entry.map(|(cp, local)| {
+                        (
+                            cp,
+                            relative_to.map_or(local, |frame| points[frame].transform_point(local)),
+                        )
+                    })
+                });
+                let turn = orient.map(|point| points[point].orientation);
+                for (cp, position) in world.into_iter().flatten() {
+                    points.write_position(cp, position);
+                    if let Some(turn) = turn {
+                        points.write_orientation(cp, turn);
+                    }
+                }
+            }
+            Self::SetControlPointOrientation {
+                cp,
+                rotation: [first, second],
+                random,
+                head,
+                share,
+                once,
+            } => {
+                let angles = if *random {
+                    *state.drawn.get_or_insert_with(|| {
+                        let draw = Vec3::new(cx.rng.unit(), cx.rng.unit(), cx.rng.unit());
+                        *first + (*second - *first) * draw
+                    })
+                } else {
+                    *first
+                };
+                let turn = Quat::from_rotation_z(angles.y)
+                    * Quat::from_rotation_y(angles.x)
+                    * Quat::from_rotation_x(angles.z);
+                let target = head.map_or(turn, |head| points[head].orientation * turn);
+                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                let share = if *once {
+                    1.0
+                } else {
+                    share.eval(&at, cx.rng).clamp(0.0, 1.0)
+                };
+                let turned = if share == 1.0 {
+                    target
+                } else {
+                    points[*cp].orientation.slerp(target, share)
+                };
+                points.write_orientation(*cp, turned);
+            }
+            Self::RemapSpeedToCp {
+                source,
+                target,
+                axis,
+                input,
+                output,
+            } => {
+                let speed = length_squared(points[*source].entity_velocity).sqrt() as f32;
+                let mut position = points[*target].pos.to_array();
+                if let Some(component) = position.get_mut(*axis) {
+                    *component = lerp(*output, fraction(speed, *input));
+                    points.write_position(*target, Vec3::from_array(position));
+                }
+            }
+            Self::SetSingleControlPointPosition {
+                cp,
+                relative_to,
+                position,
+                ..
+            } => {
+                let position = position.at(points, cx);
+                let world =
+                    relative_to.map_or(position, |frame| points[frame].transform_point(position));
+                points.write_position(*cp, lerp_vec(points[*cp].pos, world, cx.strength));
+            }
+            Self::HsvShiftToCp {
+                color,
+                enable,
+                output,
+                default_color,
+            } => {
+                let written = points.written();
+                let enabled = written.contains_all(CpMask::of(*enable))
+                    && written.contains_all(CpMask::of(*color))
+                    && points[*enable].pos.x != 0.0;
+                let shift = if enabled {
+                    let shifted = hsv(points[*color].pos / 255.0);
+                    let own = hsv(*default_color);
+                    Vec3::new(shifted.x - own.x, shifted.y - own.y, shifted.z - own.z)
+                } else {
+                    Vec3::ZERO
+                };
+                points.write_position(*output, shift);
+            }
+            Self::StopAfter {
+                duration,
+                destroy,
+                play_end_cap,
+                phase,
+            } => {
+                if !phase.runs(cx.in_end_cap) {
+                    return Applied::Ran;
+                }
+                let age = match phase {
+                    EndCapPhase::InEndCap => cx.end_cap_age,
+                    EndCapPhase::Always | EndCapPhase::BeforeEndCap => cx.system_age,
+                };
+                let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                if age >= duration.eval(&at, cx.rng) {
+                    return Applied::Stop {
+                        destroy: *destroy,
+                        play_end_cap: *play_end_cap,
+                    };
+                }
+            }
+            // Applied per-child in `SystemInstance::step_children` after all pre-emission ops run.
+            Self::SetParentControlPointsToChildCp { .. } => {}
+            // Read as each child is born, in `SystemInstance::step_children`.
+            Self::SelectivelyEnableChildren { .. } => {}
+            Self::SetCpOrientationToPointAtCp {
+                input,
+                output,
+                flat,
+                point_away,
+                interpolation,
+                avoid_singularity,
+            } => {
+                let mut delta = points[*input].pos - points[*output].pos;
+                if *point_away {
+                    delta = -delta;
+                }
+                if *flat {
+                    delta.z = 0.0;
+                }
+                if let Some(dir) = delta.try_normalize() {
+                    let at = ScalarContext::of_system(points, cx.system_age, cx.end_cap_age);
+                    let t = interpolation.eval(&at, cx.rng).clamp(0., 1.);
+                    let old = points[*output].orientation;
+                    if *avoid_singularity
+                        && let Some(right) = points[*output].up.cross(dir).try_normalize()
+                    {
+                        points.write_orientation(
+                            *output,
+                            Quat::from_mat3(&glam::Mat3::from_cols(dir, right, dir.cross(right))),
+                        );
+                    } else {
+                        points.write_facing(*output, dir);
+                    }
+                    if t < 1. {
+                        points
+                            .write_orientation(*output, old.slerp(points[*output].orientation, t));
+                    }
+                }
+            }
+        }
+        Applied::Ran
+    }
+
+    fn once(&self) -> bool {
+        match self {
+            Self::SetControlPointOrientation { once, .. }
+            | Self::SetSingleControlPointPosition { once, .. } => *once,
+            Self::SetControlPointPositions { once, .. } => *once,
+            Self::Distance(d) => d.set_once,
+            Self::Remap(_) | Self::Expression { .. } => false,
+            Self::Rotate { .. }
+            | Self::Center { .. }
+            | Self::RemapSpeedToCp { .. }
+            | Self::HsvShiftToCp { .. }
+            | Self::StopAfter { .. }
+            | Self::SetParentControlPointsToChildCp { .. }
+            | Self::SelectivelyEnableChildren { .. }
+            | Self::SetCpOrientationToPointAtCp { .. } => false,
+        }
+    }
+}
+
+/// What came of applying a pre-emission function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Applied {
+    Ran,
+    /// It runs once, and has.
+    Done,
+    /// A point it reads has no value: a gap.
+    Unwritten,
+    /// The system is to stop (`C_OP_StopAfterCPDuration`).
+    Stop {
+        destroy: bool,
+        play_end_cap: bool,
+    },
+}
+
+/// In which phase of a system an operator runs (`m_nOpEndCapState`).
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndCapPhase {
+    #[default]
+    Always,
+    /// Until the system stops.
+    BeforeEndCap,
+    /// From the moment it stops.
+    InEndCap,
+}
+
+impl EndCapPhase {
+    pub(crate) fn runs(self, in_end_cap: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::BeforeEndCap => !in_end_cap,
+            Self::InEndCap => in_end_cap,
+        }
+    }
+}
+
+/// Where a system's particles put the control points they set.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpWriterTarget {
+    /// The system's own points, which its children take with theirs.
+    Own,
+    /// The points of the children whose group this is.
+    Children { group: i32 },
+}
+
+/// A function that sets control points to where the particles of a system are
+/// (`C_OP_SetChildControlPoints`, `C_OP_SetControlPointsToParticle`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct CpWriter {
+    pub target: CpWriterTarget,
+    pub first_cp: CpIndex,
+    pub count: u8,
+    /// The particle the first point takes, in birth order.
+    pub first_source: u32,
+    /// Counted from the last particle.
+    pub reverse: bool,
+    /// Each point faces where its particle is heading.
+    pub orientation: bool,
+    /// Each point takes its yaw orientation directly from the particle's `yaw` attribute.
+    pub from_yaw: bool,
+}
+
+/// A control point set off from another by how far a third has come along the way between two
+/// more (`C_OP_CPOffsetToPercentageBetweenCPs`): a missile that flies at such a point arcs over
+/// to its target, the arc flattening as it nears.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct CpOffset {
+    pub start: CpIndex,
+    pub end: CpIndex,
+    /// The point whose share of the way is measured.
+    pub input: CpIndex,
+    /// The point the output is set off from.
+    pub origin: CpIndex,
+    pub output: CpIndex,
+    /// The shares of the way that map to 0 and 1 (may run backwards).
+    pub input_range: [f32; 2],
+    /// The bias of that mapping (0.5 leaves it linear).
+    pub bias: f32,
+    /// The share is the distance from the start over the way's length, not the projection on it.
+    pub radial: bool,
+    /// The offset is in lengths of the way.
+    pub scale_offset: bool,
+    /// The offset at a mapped share of 1.
+    pub offset: Vec3,
+}
+
+impl CpOffset {
+    /// The control points it reads.
+    #[must_use]
+    pub fn reads(&self) -> CpMask {
+        CpMask::of(self.start)
+            .with(self.end)
+            .with(self.input)
+            .with(self.origin)
+    }
+
+    /// The output point's place, from the points' places now.
+    #[must_use]
+    pub fn place(&self, points: &ControlPoints) -> Vec3 {
+        let start = points[self.start].pos;
+        let way = points[self.end].pos - start;
+        let length = way.length();
+        let along = points[self.input].pos - start;
+        // A way of no length has been come along all of it.
+        let share = if length <= f32::EPSILON {
+            1.0
+        } else if self.radial {
+            along.length() / length
+        } else {
+            along.dot(way) / (length * length)
+        };
+        let [low, high] = self.input_range;
+        let mapped = if (high - low).abs() <= f32::EPSILON {
+            f32::from(share >= high)
+        } else {
+            ((share - low) / (high - low)).clamp(0.0, 1.0)
+        };
+        let scale = Bias::standard(mapped, self.bias);
+        let offset = self.offset
+            * if self.scale_offset {
+                scale * length
+            } else {
+                scale
+            };
+        points[self.origin].pos + offset
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Sphere {
+    pub point: Option<CpIndex>,
+    pub orientation: bool,
+    pub local: bool,
+    pub exponent: f32,
+    pub radius: [ScalarInput; 2],
+    pub speed: [ScalarInput; 2],
+    pub velocity: [VectorInput; 2],
+    pub bias: VectorInput,
+    pub absolute: [bool; 3],
+}
+
+impl Sphere {
+    fn reads(&self) -> CpMask {
+        self.point
+            .map_or(CpMask::EMPTY, CpMask::of)
+            .union(reads_of(&self.radius))
+            .union(reads_of(&self.speed))
+            .union(self.velocity[0].reads())
+            .union(self.velocity[1].reads())
+            .union(self.bias.reads())
+    }
+
+    fn initialize(
+        &self,
+        particle: &mut Particle,
+        points: &ControlPoints,
+        time: f32,
+        rng: &mut SplitMix64,
+    ) {
+        let at = birth_context(points, particle, time);
+        let radius = self.radius.each_ref().map(|v| v.eval(&at, rng));
+        let speed = self.speed.each_ref().map(|v| v.eval(&at, rng));
+        let bias = self.bias.eval(&at, rng);
+        let [min, max] = self.velocity.each_ref().map(|v| v.eval(&at, rng));
+        let (mut offset, _) = sample_shell(radius, rng);
+        for (i, positive) in self.absolute.iter().enumerate() {
+            if *positive {
+                offset[i] = offset[i].abs();
+            }
+        }
+        let turn = |v| {
+            self.point
+                .filter(|_| self.orientation)
+                .map_or(v, |cp| points[cp].transform_direction(v))
+        };
+        let offset = if self.local {
+            turn(offset * bias)
+        } else {
+            offset * bias
+        };
+        particle.pos = self.point.map_or(Vec3::ZERO, |cp| points[cp].pos) + offset;
+        let speed = lerp(speed, power(rng.unit(), self.exponent));
+        particle.vel += normalize(offset) * speed + turn(sample_box(rng, min, max));
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub enum Initializer {
+    ObjectRadius(CpIndex),
+    Ground(Box<Ground>),
+    /// Uniform volume within a shell, with optional outward speed in world units per second.
+    Sphere(Box<Sphere>),
+    InheritVelocity {
+        cp: CpIndex,
+        scale: f32,
+    },
+    /// The place of a parent particle, bound to it from then on: the `increment`th one after the
+    /// last such child's, or any at random, with its velocity kept by `velocity_scale`.
+    CreateFromParent {
+        velocity_scale: f32,
+        random_seed: i32,
+        sub_frame: bool,
+        increment: f32,
+        random: bool,
+    },
+    /// A field of the parent particle this one is bound to, copied as it is born.
+    InheritFromParent {
+        field: ParticleField,
+        scale: f32,
+    },
+    CreateWithinBox {
+        cp: CpIndex,
+        min: Vec3,
+        max: Vec3,
+        local: bool,
+    },
+    PositionOffset {
+        min: Vec3,
+        max: Vec3,
+        local_to: Option<CpIndex>,
+    },
+    /// A position on an epitrochoid, the curve a point of a circle rolling around another draws,
+    /// in the plane of two axes of a control point.
+    CreateInEpitrochoid {
+        cp: CpIndex,
+        components: [Option<u8>; 2],
+        /// Radians along the curve per second of creation time, or per particle if `by_count`.
+        density: f32,
+        offset: f32,
+        radius: [f32; 2],
+        by_count: bool,
+        local: bool,
+        /// Added to the position the particle has, not set from the control point's.
+        add_to_position: bool,
+    },
+    /// Positions on a ring about a control point, moving out of it. The ring lies in the point's
+    /// XY plane, turned by `angles` (pitch about Y, yaw about Z, roll about X, in radians).
+    RingWave {
+        cp: CpIndex,
+        /// Particles per turn when they are spaced evenly in birth order, `None` at random.
+        even_per_turn: Option<u32>,
+        radius: ScalarInput,
+        /// A random offset of the radius, between nothing and this.
+        thickness: ScalarInput,
+        /// The two ends of the speed out; a particle's speed is drawn between them.
+        speed: [ScalarInput; 2],
+        angles: [f32; 3],
+        /// The speed out has no part along the ring's normal.
+        level_velocity: bool,
+    },
+    /// A velocity drawn between two corners in a control point's frame, and a speed in a random
+    /// direction drawn between the two ends of `speed`.
+    VelocityRandom {
+        cp: CpIndex,
+        min: Vec3,
+        max: Vec3,
+        speed: [ScalarInput; 2],
+    },
+    /// A vector attribute from a control point's position, mapped per axis from `input` to
+    /// `output` and held between the output's corners (`C_INIT_RemapCPtoVector`), added to what
+    /// it holds when `offset`.
+    RemapPointToVector {
+        cp: CpIndex,
+        field: VectorField,
+        input: [Vec3; 2],
+        output: [Vec3; 2],
+        offset: bool,
+    },
+    /// A velocity that a control point's orientation turns, times `scale`
+    /// (`C_INIT_VelocityFromCP`).
+    VelocityFromCp {
+        /// The frame the velocity is in, the world's when none.
+        cp: Option<CpIndex>,
+        velocity: VectorInput,
+        scale: f32,
+    },
+    /// The position stretched in a control point's frame by a factor drawn between two corners,
+    /// the previous position by `previous_scale` of it (`C_INIT_PositionWarp`).
+    PositionWarp {
+        cp: CpIndex,
+        scale: [Vec3; 2],
+        previous_scale: f32,
+    },
+    /// An attribute from an input (`C_INIT_InitFloat`): `share` of the way from what it holds to
+    /// what `method` makes of the input's value.
+    Set {
+        field: ScalarField,
+        method: SetMethod,
+        input: ScalarInput,
+        share: f32,
+    },
+    /// An attribute from how far the particle is born from a control point
+    /// (`C_INIT_DistanceToCPInit`): the distance, scaled per axis, mapped from `input` onto
+    /// `output` with `bias` (0.5 linear) and written by `method`; `active_range` leaves a particle
+    /// born outside `input` as it is.
+    DistanceToCp {
+        field: ScalarField,
+        cp: CpIndex,
+        input: [ScalarInput; 2],
+        output: [ScalarInput; 2],
+        method: SetMethod,
+        active_range: bool,
+        scale: Vec3,
+        bias: f32,
+    },
+    /// A vector attribute from an input (`C_INIT_InitVec`): what `method` makes of the input's
+    /// value. A position may be given to the previous position too.
+    SetVector {
+        field: VectorField,
+        method: SetMethod,
+        input: VectorInput,
+        write_previous: bool,
+    },
+    /// An attribute from the particle's number in emission order: `input` mapped onto `output`,
+    /// a particle outside the input range skipped (`active_range`) or held at its end.
+    ParticleNumberToScalar {
+        field: ScalarField,
+        input: [i64; 2],
+        output: [f32; 2],
+        active_range: bool,
+        /// The input counts from the last of the batch's particles.
+        invert: bool,
+        /// The number counts again from the start past the input's end.
+        wrap: bool,
+        /// Bends the output, which is in 0..=1 then; 0.5 leaves it as it is.
+        bias: f32,
+        method: SetMethod,
+    },
+    YawFlip(f32),
+    SecondSequence([u32; 2]),
+    RandomColor {
+        min: Vec3,
+        max: Vec3,
+    },
+    Noise {
+        field: ScalarField,
+        output: [f32; 2],
+        noise: NoiseDomain,
+        absolute: bool,
+        invert: bool,
+    },
+    VelocityNoise {
+        min: Vec3,
+        max: Vec3,
+        noise: NoiseDomain,
+        absolute: [bool; 3],
+        invert: [bool; 3],
+        local_to: Option<CpIndex>,
+    },
+    /// Inclusive sequence indices.
+    RandomSequence {
+        range: [u32; 2],
+        order: SequenceOrder,
+    },
+    /// Sequence-indexed lifetimes in seconds. A missing sequence is an input error.
+    SequenceLifeTime {
+        durations: Arc<[f32]>,
+    },
+    /// Offsets `particle.normal` by a random 3D vector (`C_INIT_NormalOffset`).
+    NormalOffsetVec {
+        cp: CpIndex,
+        min: Vec3,
+        max: Vec3,
+        local: bool,
+        normalize: bool,
+    },
+    /// Sets `particle.normal` along an axis (`0..2` = `+X/+Y/+Z`, `3..5` = `-X/-Y/-Z`) of `cp`.
+    NormalAlignToCp {
+        cp: CpIndex,
+        axis: u8,
+    },
+    /// Places a particle on the model/hitboxes/bones bound to `cp` (`C_INIT_CreateOnModel`).
+    CreateOnModel {
+        cp: CpIndex,
+        scale: Vec3,
+        direction_bias: Vec3,
+        local: bool,
+        use_bones: bool,
+        desired_hitbox: i32,
+        shell_size: f32,
+    },
+    /// Binds a particle's hitbox/snapshot target on `cp` without moving its initial position.
+    SetHitboxToModel {
+        cp: CpIndex,
+        desired_hitbox: i32,
+        offset: Vec3,
+    },
+    /// Binds a position and normal. Samples cycle in birth order, or are drawn at random, or
+    /// counted from the last; `local` is the control point whose space the points are in.
+    InitFromCpSnapshot {
+        cp: CpIndex,
+        local: Option<CpIndex>,
+        random: bool,
+        reverse: bool,
+    },
+    InitSkinnedPositionFromCpSnapshot {
+        cp: CpIndex,
+        start: u32,
+        random: bool,
+        set_normal: bool,
+        rigid: bool,
+    },
+    /// Packs `C_INIT_StatusEffect` parameters into particle attributes matching Source 2's layout:
+    /// `pos = (specular_scale, 0, diffuse_warp_blend_to_full)` (`-1` when omitted),
+    /// `radius = rim_light_scale`, `rotation = color_warp_intensity`, `spec_exp = specular_exponent`.
+    StatusEffect {
+        specular_scale: f32,
+        diffuse_warp_blend_to_full: f32,
+        rim_light_scale: f32,
+        color_warp_intensity: f32,
+        specular_exponent: f32,
+    },
+    /// Orients an angle attribute (`ROLL` or `YAW`) to face `cp` on the ground plane.
+    Orient2dRelToCp {
+        cp: CpIndex,
+        field: ScalarField,
+        offset_rad: f32,
+    },
+    /// Initializes particle RGB color from a control point's XYZ (`C_INIT_InitVec` on `COLOR`).
+    /// Accepts both normalized `[0, 1]` and `[0, 255]` RGB encodings.
+    InitColorFromCp {
+        cp: CpIndex,
+        scale: Vec3,
+        method: SetMethod,
+    },
+    /// Places particles sequentially along the path between `start` and `end` control points
+    /// (`C_INIT_CreateSequentialPath` / `C_INIT_CreateSequentialPathV2`).
+    CreateSequentialPath {
+        path: crate::geometry::Path,
+        count: ScalarInput,
+        max_distance: ScalarInput,
+        looped: bool,
+    },
+    /// The sprite sequence of a glyph of a message spelled by the components of `cp`'s position
+    /// (`C_INIT_SequenceFromCP`): the birth's particles take the digits of the highest component
+    /// first, least significant digit first, each as `10 * component + digit`. A component below
+    /// one spells nothing; a particle past the message keeps its sequence, or is killed.
+    SequenceFromCp {
+        cp: CpIndex,
+        kill_unused: bool,
+    },
+}
+
+impl Initializer {
+    /// The control points it reads, which must hold a value for it to run.
+    pub(crate) fn reads(&self) -> CpMask {
+        match self {
+            Self::InheritVelocity { cp, .. }
+            | Self::CreateWithinBox { cp, .. }
+            | Self::CreateInEpitrochoid { cp, .. }
+            | Self::InitSkinnedPositionFromCpSnapshot { cp, .. }
+            | Self::CreateOnModel { cp, .. }
+            | Self::SetHitboxToModel { cp, .. }
+            | Self::NormalAlignToCp { cp, .. }
+            | Self::NormalOffsetVec { cp, .. }
+            | Self::Orient2dRelToCp { cp, .. }
+            | Self::InitColorFromCp { cp, .. }
+            | Self::SequenceFromCp { cp, .. } => CpMask::of(*cp),
+            Self::InitFromCpSnapshot { cp, local, .. } => {
+                local.map_or(CpMask::of(*cp), |local| CpMask::of(*cp).with(local))
+            }
+            Self::CreateSequentialPath {
+                path,
+                count,
+                max_distance,
+                ..
+            } => path
+                .reads()
+                .union(count.reads())
+                .union(max_distance.reads()),
+            Self::Sphere(s) => s.reads(),
+            Self::RingWave {
+                cp,
+                radius,
+                thickness,
+                speed,
+                ..
+            } => CpMask::of(*cp)
+                .union(radius.reads())
+                .union(thickness.reads())
+                .union(reads_of(speed)),
+            Self::VelocityRandom { cp, speed, .. } => CpMask::of(*cp).union(reads_of(speed)),
+            Self::RemapPointToVector { cp, .. } | Self::PositionWarp { cp, .. } => CpMask::of(*cp),
+            Self::VelocityFromCp { cp, velocity, .. } => {
+                cp.map_or(CpMask::EMPTY, CpMask::of).union(velocity.reads())
+            }
+            Self::PositionOffset { local_to, .. } => local_to.map_or(CpMask::EMPTY, CpMask::of),
+            Self::VelocityNoise { local_to, .. } => local_to.map_or(CpMask::EMPTY, CpMask::of),
+            Self::ObjectRadius(cp) => CpMask::of(*cp),
+            Self::Ground(ground) => ground.reads(),
+            Self::Set { input, .. } => input.reads(),
+            Self::SetVector { input, .. } => input.reads(),
+            Self::DistanceToCp {
+                cp, input, output, ..
+            } => input
+                .iter()
+                .chain(output)
+                .fold(CpMask::of(*cp), |mask, value| mask.union(value.reads())),
+            Self::CreateFromParent { .. }
+            | Self::InheritFromParent { .. }
+            | Self::ParticleNumberToScalar { .. }
+            | Self::YawFlip(_)
+            | Self::SecondSequence(_)
+            | Self::RandomColor { .. }
+            | Self::Noise { .. }
+            | Self::RandomSequence { .. }
+            | Self::SequenceLifeTime { .. }
+            | Self::StatusEffect { .. } => CpMask::EMPTY,
+        }
+    }
+
+    /// `creation_time` is the system's age when the particle is born, and `batch_index` its place
+    /// among the particles born with it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "typed initializer inputs during particle lane integration"
+    )]
+    pub(crate) fn apply(
+        &self,
+        particle: &mut Particle,
+        points: &ControlPoints,
+        parent: Option<&ParticlePool>,
+        rng: &mut SplitMix64,
+        creation_time: f32,
+        batch_index: usize,
+        seed: u64,
+        subframe: f32,
+    ) {
+        match *self {
+            Self::ObjectRadius(cp) => {
+                if let Some(radius) = points[cp]
+                    .object_radius
+                    .filter(|r| r.is_finite() && *r >= 0.)
+                {
+                    particle.radius = radius;
+                } else {
+                    particle.missing_input = true;
+                }
+            }
+            Self::Ground(ref ground) => {
+                let at = birth_context(points, particle, creation_time);
+                match ground.project(&at, rng) {
+                    Projection::Missing => particle.missing_input = true,
+                    Projection::Kill => particle.dead = true,
+                    Projection::Keep => {}
+                    Projection::Place(position, normal) => {
+                        if ground.previous_only {
+                            particle.prev_pos = position;
+                            particle.previous_given = true;
+                        } else {
+                            particle.prev_pos += position - particle.pos;
+                            particle.pos = position;
+                        }
+                        if let Some(value) = normal {
+                            particle.normal = value;
+                        }
+                    }
+                }
+            }
+            Self::CreateFromParent {
+                velocity_scale,
+                random_seed,
+                sub_frame,
+                increment,
+                random,
+            } => {
+                let Some(parent) = parent.filter(|pool| !pool.is_empty()) else {
+                    particle.missing_input = true;
+                    return;
+                };
+                let slots = parent.len();
+                let slot = if random {
+                    let draw = if random_seed == 0 {
+                        rng.next()
+                    } else {
+                        particle_random(random_seed as u64, particle.id, 0).next()
+                    };
+                    (((draw >> 32) * slots as u64) >> 32) as usize
+                } else {
+                    ((particle.id as f64 * f64::from(increment)).floor() as i64)
+                        .rem_euclid(slots as i64) as usize
+                };
+                particle.parent_index = Some(parent.id[slot]);
+                particle.pos = if sub_frame {
+                    parent.prev_pos[slot].lerp(parent.pos[slot], subframe)
+                } else {
+                    parent.pos[slot]
+                };
+                particle.vel += parent.vel[slot] * velocity_scale;
+            }
+            Self::InheritFromParent { field, scale } => {
+                if let Some(parent) = parent.filter(|pool| !pool.is_empty()) {
+                    inherit_at_birth(particle, parent, field, scale);
+                } else {
+                    particle.missing_input = true;
+                }
+            }
+            Self::CreateInEpitrochoid {
+                cp,
+                components,
+                density,
+                offset,
+                radius: [fixed, rolling],
+                by_count,
+                local,
+                add_to_position,
+            } => {
+                let along = density
+                    * if by_count {
+                        particle.id as f32
+                    } else {
+                        creation_time
+                    };
+                let sum = fixed + rolling;
+                let turns = if rolling == 0.0 { 1.0 } else { sum / rolling };
+                let plane = [
+                    sum * along.cos() - offset * (turns * along).cos(),
+                    sum * along.sin() - offset * (turns * along).sin(),
+                ];
+                let mut curve = Vec3::ZERO;
+                for (component, value) in components.into_iter().zip(plane) {
+                    if let Some(axis) = component {
+                        curve[usize::from(axis)] = value;
+                    }
+                }
+                let curve = if local {
+                    points[cp].transform_direction(curve)
+                } else {
+                    curve
+                };
+                let base = if add_to_position {
+                    particle.pos
+                } else {
+                    points[cp].pos
+                };
+                particle.pos = base + curve;
+            }
+            Self::Sphere(ref sphere) => sphere.initialize(particle, points, creation_time, rng),
+            Self::InheritVelocity { cp, scale } => {
+                particle.vel += points[cp].entity_velocity * scale
+            }
+            Self::CreateWithinBox {
+                cp,
+                min,
+                max,
+                local,
+            } => {
+                let offset = sample_box(rng, min, max);
+                particle.pos = if local {
+                    points[cp].transform_point(offset)
+                } else {
+                    points[cp].pos + offset
+                };
+            }
+            Self::PositionOffset { min, max, local_to } => {
+                let offset = sample_box(rng, min, max);
+                particle.pos +=
+                    local_to.map_or(offset, |cp| points[cp].transform_direction(offset));
+            }
+            Self::Set {
+                field,
+                method,
+                ref input,
+                share,
+            } => {
+                let current = particle.attributes();
+                let value = birth_value(input, points, particle, rng, creation_time);
+                let next = method.apply(current.get(field), current.get(field), value, share, 0.0);
+                particle.write_scalar(field, next);
+            }
+            Self::DistanceToCp {
+                field,
+                cp,
+                ref input,
+                ref output,
+                method,
+                active_range,
+                scale,
+                bias,
+            } => {
+                let [low, high] = input
+                    .each_ref()
+                    .map(|value| birth_value(value, points, particle, rng, creation_time));
+                let [from, to] = output
+                    .each_ref()
+                    .map(|value| birth_value(value, points, particle, rng, creation_time));
+                let distance = ((particle.pos - points[cp].pos) * scale).length();
+                if active_range && !(low <= distance && distance <= high) {
+                    return;
+                }
+                let share = Bias::standard(fraction(distance, [low, high]), bias);
+                let current = particle.attributes();
+                let value = lerp([from, to], share);
+                let next = method.apply(current.get(field), current.get(field), value, 1.0, 0.0);
+                particle.write_scalar(field, next);
+            }
+            Self::SetVector {
+                field,
+                method,
+                ref input,
+                write_previous,
+            } => {
+                let at = birth_context(points, particle, creation_time);
+                let value = input.eval(&at, rng);
+                let current = at.vectors.get(field);
+                let next = method.apply_vector(current, current, value, 1.0, 0.0);
+                match field {
+                    VectorField::Position => {
+                        particle.pos = next;
+                        if write_previous {
+                            particle.prev_pos = next;
+                            particle.previous_given = true;
+                        }
+                    }
+                    VectorField::PreviousPosition => {
+                        particle.prev_pos = next;
+                        particle.previous_given = true;
+                    }
+                    VectorField::Color => particle.color_rgb = next,
+                    VectorField::Normal => particle.normal = next,
+                }
+            }
+            Self::ParticleNumberToScalar {
+                field,
+                input,
+                output: [low, high],
+                active_range,
+                invert,
+                wrap,
+                bias,
+                method,
+            } => {
+                let [first, last] = if invert {
+                    let count = i64::from(particle.birth_place.count);
+                    [count - input[1] - 1, count - input[0] - 1]
+                } else {
+                    input
+                };
+                let span = last - first;
+                let mut number = particle.id as i64;
+                if wrap && span >= 0 {
+                    number = first + (number - first).rem_euclid(span + 1);
+                } else if active_range && !(first..=last).contains(&number) {
+                    return;
+                }
+                let along = if span > 0 {
+                    (number.clamp(first, last) - first) as f32 / span as f32
+                } else {
+                    1.0
+                };
+                let mut value = lerp([low, high], along);
+                if bias != 0.5 {
+                    value = Bias::standard(value.clamp(0.0, 1.0), bias);
+                }
+                let current = particle.attributes().get(field);
+                particle.write_scalar(field, method.apply(current, current, value, 1.0, 0.0));
+            }
+            Self::RingWave {
+                cp,
+                even_per_turn,
+                ref radius,
+                ref thickness,
+                ref speed,
+                angles: [pitch, yaw, roll],
+                level_velocity,
+            } => {
+                let turns = even_per_turn.map_or_else(
+                    || f64::from(rng.unit()),
+                    |per_turn| (particle.id % u64::from(per_turn)) as f64 / f64::from(per_turn),
+                );
+                let ring = Vec3::new(sine_cycles(turns + 0.25), sine_cycles(turns), 0.0);
+                let tilt = Quat::from_euler(glam::EulerRot::ZYX, yaw, pitch, roll);
+                let outward = points[cp].transform_direction(tilt * ring);
+                let mut radius = birth_value(radius, points, particle, rng, creation_time);
+                let thickness = birth_value(thickness, points, particle, rng, creation_time);
+                if thickness > 0.0 {
+                    radius += rng.unit() * thickness;
+                }
+                particle.pos = points[cp].pos + outward * nonnegative(radius);
+                let [low, high] = speed
+                    .each_ref()
+                    .map(|input| birth_value(input, points, particle, rng, creation_time));
+                let mut velocity = outward * rng.range([low.min(high), low.max(high)]);
+                if level_velocity {
+                    velocity.z = 0.0;
+                }
+                particle.vel += velocity;
+            }
+            Self::VelocityRandom {
+                cp,
+                min,
+                max,
+                ref speed,
+            } => {
+                let local = sample_box(rng, min, max);
+                particle.vel += points[cp].transform_direction(local);
+                let [low, high] = speed
+                    .each_ref()
+                    .map(|input| birth_value(input, points, particle, rng, creation_time));
+                if low != 0.0 || high != 0.0 {
+                    let (_, direction) = sample_shell([1.0, 1.0], rng);
+                    particle.vel += direction * rng.range([low.min(high), low.max(high)]);
+                }
+            }
+            Self::RemapPointToVector {
+                cp,
+                field,
+                input,
+                output,
+                offset,
+            } => {
+                let mapped = remap_point(points[cp].pos, input, output);
+                let slot = match field {
+                    VectorField::Position => &mut particle.pos,
+                    VectorField::PreviousPosition => &mut particle.prev_pos,
+                    VectorField::Color => &mut particle.color_rgb,
+                    VectorField::Normal => &mut particle.normal,
+                };
+                *slot = if offset { *slot + mapped } else { mapped };
+            }
+            Self::VelocityFromCp {
+                cp,
+                ref velocity,
+                scale,
+            } => {
+                let at = birth_context(points, particle, creation_time);
+                let velocity = velocity.eval(&at, rng);
+                let velocity = cp.map_or(velocity, |cp| points[cp].transform_direction(velocity));
+                particle.vel += velocity * scale;
+            }
+            Self::PositionWarp {
+                cp,
+                scale: [low, high],
+                previous_scale,
+            } => {
+                let factor = lerp_vec(low, high, rng.unit());
+                let frame = &points[cp];
+                let warp = |position: Vec3, factor: Vec3| {
+                    let local = frame.transform_point_inverse(position);
+                    frame.transform_point(local * factor)
+                };
+                particle.pos = warp(particle.pos, factor);
+                particle.prev_pos = warp(
+                    particle.prev_pos,
+                    Vec3::ONE + (factor - Vec3::ONE) * previous_scale,
+                );
+            }
+            Self::NormalOffsetVec {
+                cp,
+                min,
+                max,
+                local,
+                normalize: norm,
+            } => {
+                let mut offset = sample_box(rng, min, max);
+                if local {
+                    offset = points[cp].transform_direction(offset);
+                }
+                let updated = particle.normal + offset;
+                particle.normal = if norm { normalize(updated) } else { updated };
+            }
+            Self::NormalAlignToCp { cp, axis } => {
+                let frame = &points[cp];
+                let dir = match axis {
+                    0 => frame.forward,
+                    1 => frame.right,
+                    2 => frame.up,
+                    3 => -frame.forward,
+                    4 => -frame.right,
+                    5 => -frame.up,
+                    _ => frame.forward,
+                };
+                particle.normal = normalize(dir);
+            }
+            Self::CreateOnModel {
+                cp,
+                scale,
+                direction_bias,
+                local,
+                use_bones,
+                desired_hitbox,
+                shell_size,
+            } => {
+                init_create_on_model(
+                    particle,
+                    points,
+                    rng,
+                    cp,
+                    scale,
+                    direction_bias,
+                    local,
+                    use_bones,
+                    desired_hitbox,
+                    shell_size,
+                );
+            }
+            Self::SetHitboxToModel {
+                cp,
+                desired_hitbox,
+                offset,
+            } => {
+                init_set_hitbox(particle, points, rng, cp, desired_hitbox, offset);
+            }
+            Self::InitFromCpSnapshot {
+                cp,
+                local,
+                random,
+                reverse,
+            } => {
+                let pick = SnapshotPick {
+                    skin: Skin::Static,
+                    start: 0,
+                    random,
+                    reverse,
+                    set_normal: true,
+                    local,
+                };
+                bind_snapshot(particle, points, rng, cp, pick);
+            }
+            Self::InitSkinnedPositionFromCpSnapshot {
+                cp,
+                start,
+                random,
+                set_normal,
+                rigid,
+            } => {
+                let pick = SnapshotPick {
+                    skin: if rigid { Skin::Rigid } else { Skin::Weighted },
+                    start,
+                    random,
+                    reverse: false,
+                    set_normal,
+                    local: None,
+                };
+                bind_snapshot(particle, points, rng, cp, pick);
+            }
+            Self::StatusEffect {
+                specular_scale,
+                diffuse_warp_blend_to_full,
+                rim_light_scale,
+                color_warp_intensity,
+                specular_exponent,
+            } => {
+                particle.pos = Vec3::new(
+                    if specular_scale > 0.0 {
+                        specular_scale
+                    } else {
+                        -1.0
+                    },
+                    0.0,
+                    if diffuse_warp_blend_to_full > 0.0 {
+                        diffuse_warp_blend_to_full
+                    } else {
+                        -1.0
+                    },
+                );
+                particle.radius = rim_light_scale.max(0.0);
+                particle.rotation = color_warp_intensity;
+                particle.spec_exp = specular_exponent.max(0.0);
+            }
+            Self::Orient2dRelToCp {
+                cp,
+                field,
+                offset_rad,
+            } => {
+                if let Some(angle) = facing_control_point(particle.pos, points[cp].pos) {
+                    particle.write_scalar(field, angle + offset_rad);
+                }
+            }
+            Self::InitColorFromCp { cp, scale, method } => {
+                let raw = points[cp].pos * scale;
+                let max_ch = raw.x.max(raw.y).max(raw.z);
+                let normalized = if max_ch > 1.0 { raw / 255.0 } else { raw };
+                let rgb = normalized.clamp(Vec3::ZERO, Vec3::ONE);
+                particle.color_rgb = match method {
+                    SetMethod::ScaleInitial | SetMethod::ScaleCurrent => particle.color_rgb * rgb,
+                    SetMethod::AddToInitial | SetMethod::AddToCurrent => {
+                        (particle.color_rgb + rgb).clamp(Vec3::ZERO, Vec3::ONE)
+                    }
+                    SetMethod::Replace | SetMethod::RampCurrent => rgb,
+                };
+            }
+            Self::CreateSequentialPath {
+                path,
+                ref count,
+                ref max_distance,
+                looped,
+            } => {
+                let at = birth_context(points, particle, creation_time);
+                let count = count
+                    .eval(&at, rng)
+                    .round()
+                    .clamp(1., crate::MAX_PARTICLES as f32) as u32;
+                let share = crate::geometry::share(particle.id, count, looped);
+                let extent = Vec3::splat(max_distance.eval(&at, rng).max(0.));
+                particle.pos =
+                    path.evaluate(points, share, seed) + sample_box(rng, -extent, extent);
+                particle.prev_pos = particle.pos;
+            }
+            Self::SequenceFromCp { cp, kill_unused } => {
+                match message_glyph(points[cp].pos, batch_index) {
+                    Some(sequence) => particle.sequence = sequence,
+                    None => particle.dead |= kill_unused,
+                }
+            }
+            Self::Noise {
+                field,
+                output,
+                noise,
+                absolute,
+                invert,
+            } => {
+                let t = noise.sample(particle.pos, creation_time, 0, absolute, invert);
+                particle.write_scalar(field, lerp(output, t));
+            }
+            Self::VelocityNoise {
+                min,
+                max,
+                noise,
+                absolute,
+                invert,
+                local_to,
+            } => {
+                let v = Vec3::from_array(std::array::from_fn(|i| {
+                    let t = noise.sample(
+                        particle.pos,
+                        creation_time,
+                        i as u64,
+                        absolute[i],
+                        invert[i],
+                    );
+                    lerp([min[i], max[i]], t)
+                }));
+                particle.vel += local_to.map_or(v, |cp| points[cp].transform_direction(v));
+            }
+            Self::RandomColor { min, max } => particle.color_rgb = lerp_vec(min, max, rng.unit()),
+            Self::YawFlip(percent) => {
+                if rng.unit() < percent {
+                    particle.yaw += std::f32::consts::PI;
+                }
+            }
+            Self::SecondSequence(range) => particle.second_sequence = rng.sequence(range),
+            Self::RandomSequence { range, order } => {
+                particle.sequence = order.pick(range, particle.id, rng);
+            }
+            Self::SequenceLifeTime { ref durations } => {
+                if let Some(&duration) = durations.get(particle.sequence as usize) {
+                    particle.lifetime = duration;
+                } else {
+                    particle.missing_input = true;
+                }
+            }
+        }
+    }
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub struct NoiseDomain {
+    pub offset: f32,
+    pub scale: f32,
+    pub position_scale: f32,
+    pub position_offset: Vec3,
+}
+
+impl NoiseDomain {
+    fn sample(self, pos: Vec3, time: f32, axis: u64, absolute: bool, invert: bool) -> f32 {
+        let p = (pos + self.position_offset) * self.position_scale;
+        let raw = value_noise(axis, [p.x, p.y, p.z, (time + self.offset) * self.scale]);
+        let v = if absolute || invert {
+            (raw * 2. - 1.).abs()
+        } else {
+            raw
+        };
+        if invert { 1. - v } else { v }
+    }
+}
+
+/// The greatest number a component of a message spells: nine digits.
+const MAX_MESSAGE_NUMBER: f32 = 999_999_999.0;
+
+/// The sequence of the `index`th glyph of the message `spelled` by the components of a vector, or
+/// none past its end. The glyphs are the digits of the highest component that is one or more,
+/// least significant first, then those of the next one down: the digit `d` of component `c` is
+/// glyph `10 * c + d`.
+fn message_glyph(spelled: Vec3, index: usize) -> Option<u32> {
+    let mut remaining = index;
+    for component in (0..3).rev() {
+        let value = spelled[component];
+        if value.is_nan() || value < 1.0 {
+            continue;
+        }
+        let value = value.min(MAX_MESSAGE_NUMBER).floor() as u64;
+        let digits = value.ilog10() as usize + 1;
+        if remaining < digits {
+            let digit = value / 10_u64.pow(remaining as u32) % 10;
+            return Some(10 * component as u32 + digit as u32);
+        }
+        remaining -= digits;
+    }
+    None
+}
+
+/// Hue in 0..1, saturation and value of a colour of channels 0..1.
+fn hsv(color: Vec3) -> Vec3 {
+    let (high, low) = (color.max_element(), color.min_element());
+    let span = high - low;
+    let hue = if span <= 0.0 {
+        0.0
+    } else if high == color.x {
+        (((color.y - color.z) / span) % 6.0 + 6.0) % 6.0
+    } else if high == color.y {
+        (color.z - color.x) / span + 2.0
+    } else {
+        (color.x - color.y) / span + 4.0
+    } / 6.0;
+    let saturation = if high <= 0.0 { 0.0 } else { span / high };
+    Vec3::new(hue, saturation, high)
+}
+
+/// A control point's position mapped per axis from `input` to `output`, held between the
+/// output's corners.
+fn remap_point(position: Vec3, input: [Vec3; 2], output: [Vec3; 2]) -> Vec3 {
+    let axis = |index: usize| {
+        let share = fraction(position[index], [input[0][index], input[1][index]]).clamp(0.0, 1.0);
+        lerp([output[0][index], output[1][index]], share)
+    };
+    Vec3::new(axis(0), axis(1), axis(2))
+}
+
+/// The angle both `C_INIT_Orient2DRelToCP` and `C_OP_Orient2DRelToCP` aim at, before their offset:
+/// the direction on the ground plane from the particle to the control point, which is the
+/// direction from the control point to the particle turned by half a circle. A particle exactly
+/// above the control point has no direction, and Dota leaves its angle as it was.
+fn facing_control_point(position: Vec3, control_point: Vec3) -> Option<f32> {
+    let (north, east) = (position.y - control_point.y, position.x - control_point.x);
+    (north != 0.0 || east != 0.0).then(|| atan2(north, east) + std::f32::consts::PI)
+}
+
+/// The control points a list of inputs reads.
+fn reads_of(inputs: &[ScalarInput]) -> CpMask {
+    inputs
+        .iter()
+        .fold(CpMask::EMPTY, |mask, input| mask.union(input.reads()))
+}
+
+/// What an input may read about a particle as it is born.
+fn birth_context<'a>(
+    points: &'a ControlPoints,
+    particle: &Particle,
+    creation_time: f32,
+) -> ScalarContext<'a> {
+    let current = particle.attributes();
+    ScalarContext {
+        points,
+        system_age: creation_time,
+        end_cap_age: 0.0,
+        age: 0.0,
+        lifetime: particle.lifetime,
+        id: particle.id,
+        place: particle.birth_place,
+        speed: length_squared(particle.vel).sqrt() as f32,
+        current,
+        initial: current,
+        vectors: particle.vector_attributes(),
+        initial_color: particle.color_rgb,
+    }
+}
+
+/// What an input gives for a particle as it is born.
+fn birth_value(
+    input: &ScalarInput,
+    points: &ControlPoints,
+    particle: &Particle,
+    rng: &mut SplitMix64,
+    creation_time: f32,
+) -> f32 {
+    input.eval(&birth_context(points, particle, creation_time), rng)
+}
+
+fn sample_shell(radius: [f32; 2], rng: &mut SplitMix64) -> (Vec3, Vec3) {
+    let z = rng.range([-1.0, 1.0]);
+    let angle = f64::from(rng.unit());
+    let planar = (1.0 - z * z).sqrt();
+    let direction = Vec3::new(
+        planar * sine_cycles(angle + 0.25),
+        planar * sine_cycles(angle),
+        z,
+    );
+    let [a, b] = radius.map(nonnegative);
+    let outer = a.max(b);
+    let draw = rng.unit();
+    if outer == 0.0 {
+        // The push is along the offset from the centre, which is nowhere when the shell is a point
+        // (a capture of a `msg_*` glyph, born on the spot with a radius of zero, shows no sideways
+        // drift).
+        return (Vec3::ZERO, Vec3::ZERO);
+    }
+    if a == b {
+        return (direction * outer, direction);
+    }
+    let inner = f64::from(a.min(b)) / f64::from(outer);
+    let inner_cube = inner * inner * inner;
+    let volume = inner_cube + (1.0 - inner_cube) * f64::from(draw);
+    // Bound the cube-root solve so it follows the same arithmetic on every target.
+    let (mut low, mut high) = (inner, 1.0);
+    for _ in 0..28 {
+        let middle = (low + high) * 0.5;
+        if middle * middle * middle < volume {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (
+        direction * (((low + high) * 0.5) * f64::from(outer)) as f32,
+        direction,
+    )
+}
+
+/// Which point of a snapshot a particle takes, and how it is placed.
+struct SnapshotPick {
+    skin: Skin,
+    start: u32,
+    random: bool,
+    reverse: bool,
+    set_normal: bool,
+    /// The control point whose frame the snapshot's points are in, instead of the frame of the
+    /// control point that carries the snapshot.
+    local: Option<CpIndex>,
+}
+
+fn bind_snapshot(
+    particle: &mut Particle,
+    points: &ControlPoints,
+    rng: &mut SplitMix64,
+    cp: CpIndex,
+    pick: SnapshotPick,
+) {
+    let Some(snapshot) = &points[cp].snapshot else {
+        particle.missing_input = true;
+        return;
+    };
+    let count = snapshot.points().len();
+    if count == 0 {
+        particle.missing_input = true;
+        return;
+    }
+    let mut index = if pick.random {
+        (rng.unit() * count as f32).min((count - 1) as f32) as usize
+    } else {
+        ((u64::from(pick.start) + particle.id) % count as u64) as usize
+    };
+    if pick.reverse {
+        index = count - 1 - index;
+    }
+    let placed = match pick.local {
+        Some(local) => snapshot.points().get(index).map(|point| {
+            (
+                points[local].transform_point(point.position),
+                normalize(points[local].transform_direction(point.normal)),
+            )
+        }),
+        None => points.sample(cp, index, pick.skin),
+    };
+    if let Some((position, normal)) = placed {
+        particle.pos = position;
+        if pick.set_normal {
+            particle.normal = normal;
+        }
+        particle.snapshot_index = Some(index);
+        particle.snapshot_cp = Some(cp);
+        particle.normal_offset = 0.0;
+        if let Some(pt) = snapshot.points().get(index) {
+            let best_bone = pt
+                .bone_indices
+                .into_iter()
+                .zip(pt.bone_weights)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(0, |(b, _)| b);
+            particle.bone_cp = Some(cp);
+            particle.bone_index = Some(best_bone);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "model placement inputs during particle lane integration"
+)]
+fn init_create_on_model(
+    particle: &mut Particle,
+    points: &ControlPoints,
+    rng: &mut SplitMix64,
+    cp: CpIndex,
+    scale: Vec3,
+    direction_bias: Vec3,
+    local: bool,
+    use_bones: bool,
+    desired_hitbox: i32,
+    shell_size: f32,
+) {
+    let bias = if local {
+        points[cp].transform_direction(direction_bias)
+    } else {
+        direction_bias
+    };
+    if use_bones
+        && let Some(bones) = points.bone_transforms(cp)
+        && !bones.is_empty()
+    {
+        let idx = if desired_hitbox >= 0 {
+            (desired_hitbox as usize) % bones.len()
+        } else {
+            (rng.unit() * bones.len() as f32).min((bones.len() - 1) as f32) as usize
+        } as u16;
+        if let Some((pos, norm, _)) = points.sample_bone(cp, idx, Vec3::ZERO, Vec3::Z) {
+            particle.pos = pos + bias;
+            particle.normal = norm;
+            particle.bone_cp = Some(cp);
+            particle.bone_index = Some(idx);
+            if let Some((_, local_p, local_n)) =
+                points.bind_to_nearest_bone(cp, particle.pos, particle.normal)
+            {
+                particle.bone_local_pos = local_p;
+                particle.bone_local_normal = local_n;
+            }
+            return;
+        }
+    }
+    if !use_bones
+        && let Some(snapshot) = &points[cp].snapshot
+        && !snapshot.points().is_empty()
+    {
+        let count = snapshot.points().len();
+        let idx = if desired_hitbox >= 0 {
+            (desired_hitbox as usize) % count
+        } else {
+            (rng.unit() * count as f32).min((count - 1) as f32) as usize
+        };
+        if let Some((mut pos, norm)) = points.sample(cp, idx, Skin::Weighted) {
+            if let Some(center) = points.snapshot_center(cp) {
+                let mut rel = (pos - center) * scale;
+                if shell_size > 0.0 && shell_size < 1.0 {
+                    let radial = 1.0 - rng.unit() * shell_size;
+                    rel *= radial;
+                }
+                pos = center + rel;
+            }
+            pos += bias;
+            particle.pos = pos;
+            particle.normal = norm;
+            particle.snapshot_index = Some(idx);
+            particle.snapshot_cp = Some(cp);
+            particle.normal_offset = 0.0;
+            if let Some((bone_idx, local_p, local_n)) = points.bind_to_nearest_bone(cp, pos, norm) {
+                particle.bone_cp = Some(cp);
+                particle.bone_index = Some(bone_idx);
+                particle.bone_local_pos = local_p;
+                particle.bone_local_normal = local_n;
+            }
+            return;
+        }
+    }
+    particle.missing_input = true;
+}
+
+fn init_set_hitbox(
+    particle: &mut Particle,
+    points: &ControlPoints,
+    rng: &mut SplitMix64,
+    cp: CpIndex,
+    desired_hitbox: i32,
+    offset: Vec3,
+) {
+    if let Some(snapshot) = &points[cp].snapshot
+        && !snapshot.points().is_empty()
+    {
+        let count = snapshot.points().len();
+        let idx = if desired_hitbox >= 0 {
+            (desired_hitbox as usize) % count
+        } else {
+            (rng.unit() * count as f32).min((count - 1) as f32) as usize
+        };
+        particle.snapshot_index = Some(idx);
+        particle.snapshot_cp = Some(cp);
+        particle.bone_cp = Some(cp);
+        particle.bone_local_pos = offset;
+    } else if let Some(bones) = points.bone_transforms(cp)
+        && !bones.is_empty()
+    {
+        let idx = if desired_hitbox >= 0 {
+            (desired_hitbox as usize) % bones.len()
+        } else {
+            (rng.unit() * bones.len() as f32).min((bones.len() - 1) as f32) as usize
+        } as u16;
+        particle.bone_cp = Some(cp);
+        particle.bone_index = Some(idx);
+        particle.bone_local_pos = offset;
+        particle.bone_local_normal = Vec3::Z;
+    } else {
+        particle.missing_input = true;
+    }
+}
+
+/// How a sprite sheet sequence is picked among a range.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SequenceOrder {
+    Random,
+    /// Each in turn, from the lowest, by the particle's number.
+    Linear,
+    /// Each once in a shuffled order, a new shuffle after the last (a range of up to
+    /// [`SequenceOrder::SHUFFLED_LIMIT`] sequences).
+    Shuffled,
+}
+
+impl SequenceOrder {
+    pub const SHUFFLED_LIMIT: u32 = 64;
+
+    fn pick(self, [low, high]: [u32; 2], number: u64, rng: &mut SplitMix64) -> u32 {
+        let count = u64::from(high - low) + 1;
+        match self {
+            Self::Random => rng.sequence([low, high]),
+            Self::Linear => low + (number % count) as u32,
+            Self::Shuffled => {
+                // The same shuffle for every particle of a round, each round a new one.
+                let round = number / count;
+                let mut shuffle = SplitMix64::new(round ^ (count << 32));
+                let mut order: [u8; Self::SHUFFLED_LIMIT as usize] =
+                    std::array::from_fn(|i| i as u8);
+                let order = &mut order[..count as usize];
+                for end in (1..order.len()).rev() {
+                    order.swap(end, (shuffle.next() % (end as u64 + 1)) as usize);
+                }
+                low + u32::from(order[(number % count) as usize])
+            }
+        }
+    }
+}
+
+/// How long a fade lasts. Each particle draws it once, so a fade is the same on every update.
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub struct FadeDuration {
+    pub range: [f32; 2],
+    /// The random draw is raised to this power before it picks within the range.
+    pub exponent: f32,
+    /// The range is in shares of the lifetime, not seconds.
+    pub proportional: bool,
+}
+
+impl FadeDuration {
+    /// A duration every particle shares.
+    pub const fn fixed(length: f32, proportional: bool) -> Self {
+        Self {
+            range: [length; 2],
+            exponent: 1.0,
+            proportional,
+        }
+    }
+
+    fn draw(self, rng: &mut SplitMix64) -> f32 {
+        lerp(self.range, power(rng.unit(), self.exponent))
+    }
+
+    /// The particle's time in the unit the duration is in.
+    fn clock(self, particle: &ParticleStep<'_>) -> f32 {
+        if self.proportional {
+            particle.time(TimeRange::Lifetime([0.0, 1.0]))
+        } else {
+            particle.pool.age[particle.index]
+        }
+    }
+
+    /// The end of the life in the unit the duration is in.
+    fn end(self, particle: &ParticleStep<'_>) -> f32 {
+        if self.proportional {
+            1.0
+        } else {
+            particle.pool.lifetime[particle.index]
+        }
+    }
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub enum TimeRange {
+    Seconds([f32; 2]),
+    /// Express both endpoints and operator time in fractions of particle lifetime.
+    Lifetime([f32; 2]),
+}
+
+impl TimeRange {
+    pub const fn seconds(start: f32, end: f32) -> Self {
+        Self::Seconds([start, end])
+    }
+
+    pub const fn lifetime(start: f32, end: f32) -> Self {
+        Self::Lifetime([start, end])
+    }
+
+    fn age(self, age: f32, lifetime: f32) -> f32 {
+        match self {
+            Self::Seconds(_) => age,
+            Self::Lifetime(_) if lifetime > 0.0 => age / lifetime,
+            Self::Lifetime(_) => 1.0,
+        }
+    }
+
+    fn bounds(self) -> [f32; 2] {
+        match self {
+            Self::Seconds(bounds) | Self::Lifetime(bounds) => bounds,
+        }
+    }
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScalarField {
+    Alpha,
+    /// A second alpha the first is multiplied by.
+    AlphaAlternate,
+    Radius,
+    Rotation,
+    RotationSpeed,
+    /// Model yaw angle in radians (Field 12).
+    Yaw,
+    /// Model pitch angle in radians (Field 20).
+    Pitch,
+    /// Status-effect specular exponent packed into Field 13 (`CREATION_TIME`).
+    StatusSpecExp,
+    Lifetime,
+    TrailLength,
+    /// A number functions pass between each other through the particle.
+    Scratch(ScratchField),
+    /// The frame of a sprite sheet (Field 9), whole numbers.
+    Sequence,
+}
+
+/// The scalar attributes no renderer draws: the scratch floats, which functions use to pass a
+/// value to each other, and the extra data a shader reads.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScratchField {
+    Float,
+    Float1,
+    Float2,
+    ShaderData1,
+    ShaderData2,
+}
+
+/// How many [`ScratchField`]s a particle has.
+pub const SCRATCH_FIELDS: usize = 5;
+
+impl ScratchField {
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub enum ParticleField {
+    Scalar(ScalarField),
+    Position,
+    PreviousPosition,
+    Velocity,
+    Color,
+    Sequence,
+    Normal,
+}
+
+/// An acceleration of a particle in units per second squared.
+#[derive(serde::Serialize, Clone, Copy, Debug)]
+pub enum Force {
+    Constant(Vec3),
+    Twist {
+        cp: CpIndex,
+        axis: Vec3,
+        local: Option<CpIndex>,
+        amount: f32,
+    },
+    /// A new draw in the box each step.
+    Random {
+        min: Vec3,
+        max: Vec3,
+    },
+    /// A pull to a control point, `amount` at distance 1 and `distance^-falloff` of it farther
+    /// away; nearer than `min_distance` it is the force at distance 1.
+    Attract {
+        cp: CpIndex,
+        amount: f32,
+        falloff: f32,
+        min_distance: f32,
+        scale: Vec3,
+    },
+}
+
+impl Force {
+    pub(crate) fn reads(&self) -> CpMask {
+        match self {
+            Self::Attract { cp, .. } => CpMask::of(*cp),
+            Self::Twist { cp, local, .. } => {
+                local.map_or(CpMask::of(*cp), |axis| CpMask::of(*cp).with(axis))
+            }
+            _ => CpMask::EMPTY,
+        }
+    }
+
+    pub(crate) fn at(
+        self,
+        particle: &ParticleStep<'_>,
+        context: &OperatorContext<'_>,
+        ordinal: usize,
+    ) -> Vec3 {
+        let (pool, index) = (&*particle.pool, particle.index);
+        match self {
+            Self::Constant(force) => force,
+            Self::Twist {
+                cp,
+                axis,
+                local,
+                amount,
+            } => {
+                let axis = local.map_or(axis, |point| {
+                    context.points[point].transform_direction(axis)
+                });
+                normalize(axis.cross(pool.pos[index] - context.points[cp].pos)) * amount
+            }
+            Self::Random { min, max } => {
+                let mut rng = particle_random(
+                    context.seed ^ u64::from(pool.age[index].to_bits()),
+                    pool.draw_key[index],
+                    ordinal,
+                );
+                sample_box(&mut rng, min, max)
+            }
+            Self::Attract {
+                cp,
+                amount,
+                falloff,
+                min_distance,
+                scale,
+            } => {
+                let toward = context.points[cp].pos - pool.pos[index];
+                let distance = length_squared(toward).sqrt() as f32;
+                if distance <= 0.0 {
+                    return Vec3::ZERO;
+                }
+                let reach = if distance < min_distance {
+                    1.0
+                } else {
+                    distance
+                };
+                let strength = amount * power(reach, -falloff);
+                toward * (strength / distance) * scale
+            }
+        }
+    }
+}
+
+/// The vector attributes an oscillation may move.
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorField {
+    Position,
+    /// Moving it moves the step's travel: the particle has not yet moved by what it is given.
+    PreviousPosition,
+    /// An oscillation keeps a color channel within 0 and 1; the other operators hold it to the
+    /// bounds they are given.
+    Color,
+    /// Particle normal / orientation direction vector.
+    Normal,
+}
+
+/// What [`Operator::OscillateVector`] does.
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct VectorOscillation {
+    pub field: VectorField,
+    /// Each axis's rate is drawn between the corners.
+    pub rate: [Vec3; 2],
+    /// Each axis's frequency is drawn between the corners.
+    pub frequency: [Vec3; 2],
+    /// Proportional, the phase is the frequency times the share of the particle's lifetime times
+    /// `multiplier`, plus `offset`. Otherwise it is the frequency times `multiplier` times the
+    /// system's age plus `offset`.
+    pub multiplier: ScalarInput,
+    pub offset: ScalarInput,
+    pub rate_scale: ScalarInput,
+    pub proportional: bool,
+    /// The window is a share of the lifetime rather than seconds.
+    pub window_in_lifetime: bool,
+    /// Where in the window it starts and ends; each particle draws a start and an end.
+    pub start: [f32; 2],
+    pub end: [f32; 2],
+    /// A position moves its previous position along, so that the motion is not a velocity.
+    pub moves_previous: bool,
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub enum Operator {
+    PreviousDistance {
+        field: ScalarField,
+        previous: bool,
+        input: [f32; 2],
+        output: [f32; 2],
+    },
+    Ground(Box<Ground>),
+    /// Semi-implicit movement with gravity and nonnegative per-second damping.
+    BasicMovement {
+        gravity: Vec3,
+        drag: f32,
+        passes: u8,
+    },
+    /// Kills a particle whose alpha falls to the threshold (`C_OP_AlphaDecay`).
+    AlphaDecay {
+        threshold: f32,
+    },
+    /// Kills a particle whose radius falls below the threshold (`C_OP_RadiusDecay`): how a
+    /// projectile's model, shrunk by its end cap, leaves.
+    RadiusDecay {
+        threshold: f32,
+    },
+    /// The alpha rises over a duration each particle draws once (`C_OP_FadeIn`).
+    FadeIn {
+        duration: FadeDuration,
+    },
+    /// The alpha falls over the last stretch of the life, its length drawn once per particle
+    /// (`C_OP_FadeOut`).
+    FadeOut {
+        duration: FadeDuration,
+        /// Smoothstep rather than linear.
+        ease: bool,
+    },
+    /// Applies both alpha curves and kills when the fade-out window ends.
+    FadeAndKill {
+        fade_in: TimeRange,
+        fade_out: TimeRange,
+        start_alpha: f32,
+        end_alpha: f32,
+    },
+    InterpolateRadius {
+        time: TimeRange,
+        scale: [ScalarInput; 2],
+        ease: bool,
+        bias: f32,
+    },
+    ColorFade {
+        time: TimeRange,
+        color: Vec3,
+        ease: bool,
+    },
+    OscillateScalar {
+        field: ScalarField,
+        rate: [f32; 2],
+        frequency: [f32; 2],
+        phase: f32,
+        multiplier: f32,
+        start: [f32; 2],
+        end: [f32; 2],
+        normalized: bool,
+        proportional: bool,
+    },
+    /// A vector attribute moves each step by a sinusoid of a rate and a frequency each particle
+    /// draws once (`C_OP_OscillateVector`), the rate per second and scaled by the function's
+    /// strength, inside a window of its age or its share of its lifetime.
+    OscillateVector(Box<VectorOscillation>),
+    /// An attribute moves from its birth value to `target` over a window of the particle's age
+    /// (`C_OP_LerpScalar`), and stays there.
+    LerpScalar {
+        field: ScalarField,
+        target: f32,
+        time: TimeRange,
+    },
+    /// An attribute held within bounds each step (`C_OP_ClampScalar`).
+    ClampScalar {
+        field: ScalarField,
+        min: f32,
+        max: f32,
+    },
+    /// A vector attribute held within bounds per axis each step (`C_OP_ClampVector`).
+    ClampVector {
+        field: VectorField,
+        min: Vec3,
+        max: Vec3,
+    },
+    /// An attribute moves each step by a sinusoid of the system's age, as a vector attribute does
+    /// under [`Operator::OscillateVector`] (`C_OP_OscillateScalarSimple`).
+    OscillateScalarSimple {
+        field: ScalarField,
+        rate: f32,
+        frequency: f32,
+        multiplier: f32,
+        offset: f32,
+    },
+    /// An attribute from an input each step (`C_OP_SetFloat`), `share` of the way to it.
+    Set {
+        field: ScalarField,
+        method: SetMethod,
+        input: ScalarInput,
+        share: f32,
+    },
+    /// An attribute changes at a rate within a window (`C_OP_RampScalarLinear`). A particle draws
+    /// its rate and window once.
+    RampScalar {
+        spline: Option<(f32, bool)>,
+        field: ScalarField,
+        rate: [f32; 2],
+        start: [f32; 2],
+        end: [f32; 2],
+        /// The window is in shares of the lifetime, not seconds.
+        proportional: bool,
+    },
+    /// An attribute moves to a value over a time from the end cap on (`C_OP_LerpEndCapScalar`).
+    LerpToInEndCap {
+        field: ScalarField,
+        value: f32,
+        time: f32,
+    },
+    /// A vector attribute moves to a value over a time from the end cap on
+    /// (`C_OP_LerpEndCapVector`).
+    LerpToVectorInEndCap {
+        field: VectorField,
+        value: Vec3,
+        time: f32,
+    },
+    /// A vector attribute from a control point's position each step, mapped per axis from
+    /// `input` to `output` (`C_OP_RemapCPtoVector`).
+    RemapPointToVector {
+        cp: CpIndex,
+        field: VectorField,
+        input: [Vec3; 2],
+        output: [Vec3; 2],
+    },
+    /// The roll turned toward facing a control point on the ground plane, `strength` of the way
+    /// each step (`C_OP_Orient2DRelToCP`).
+    Orient2dRelToCp {
+        cp: Option<CpIndex>,
+        field: ScalarField,
+        offset: f32,
+        strength: f32,
+    },
+    SetToControlPoint {
+        cp: CpIndex,
+        offset: Vec3,
+        local: bool,
+    },
+    Direction {
+        cp: CpIndex,
+        field: VectorField,
+        scale: f32,
+        angle: f32,
+        axis: Vec3,
+        normalize: bool,
+    },
+    RemapSpeed {
+        field: ScalarField,
+        input: [f32; 2],
+        output: [f32; 2],
+    },
+    /// The speed held between two bounds (`C_OP_MaxVelocity`); a bound of 0 is none. A bound may
+    /// be a control point's component: a missile's speed is the second point's first.
+    MaxVelocity {
+        min: ScalarInput,
+        max: ScalarInput,
+    },
+    /// A vector attribute from smooth noise at the particle's place and the system's age
+    /// (`C_OP_VectorNoise`): each axis its own noise, drawn between the corners, added per second
+    /// when `additive`.
+    VectorNoise {
+        field: VectorField,
+        min: Vec3,
+        max: Vec3,
+        scale: f32,
+        time_scale: f32,
+        additive: bool,
+    },
+    MaintainPath {
+        path: crate::geometry::Path,
+        count: ScalarInput,
+        max_distance: ScalarInput,
+        cohesion: ScalarInput,
+        looped: bool,
+        live_count: bool,
+    },
+    /// The particles of the system stand in a row, centred on where they are as a whole
+    /// (`C_OP_MovementMaintainOffset`): the `i`th of `n` is `((n - 1) / 2 - i) * offset` from the
+    /// mean of the particles' positions, and from the mean of their previous ones, so the row
+    /// travels with the mean. It acts on the pool, not on one particle: see [`Self::apply_to_pool`].
+    MaintainOffset {
+        offset: Vec3,
+        /// The offset is turned with this control point.
+        cp: Option<CpIndex>,
+        /// The offset is times the particle's radius.
+        radius_scale: bool,
+    },
+    /// Kills a particle past its lifetime. Nothing else does: a particle of a system without it
+    /// lives on at any age (Dota's `NumActive` of such systems stays 1 for as long as they last).
+    Decay,
+    RopeDecay,
+    /// Moves a particle by what a control point has moved since the last step, and turns it about
+    /// the point by what it has turned when `rotate`. The lock holds until a share of the
+    /// particle's lifetime and lets go by a later one: `window` is where each of the two is drawn
+    /// for the particle, as `[low, high, exponent]` of the share (a start of 1 or more is a lock
+    /// for life). A move longer than `jump` (0 none) is followed whole, whatever the window. A
+    /// `range` fades the lock with the particle's distance from the point, by `bias`: whole at the
+    /// point, none from `range` on.
+    PositionLock {
+        cp: CpIndex,
+        scale: Vec3,
+        rotate: bool,
+        previous_scale: f32,
+        window: [[f32; 3]; 2],
+        jump: f32,
+        range: f32,
+        bias: f32,
+    },
+    /// An attribute from how far a particle is from a control point (`C_OP_DistanceToTransform`).
+    /// The distance, scaled per axis, is mapped from `input` onto `output` in squared distance,
+    /// as the game does, and written by `method`; `active_range` leaves the particles outside
+    /// `input` as they are.
+    DistanceToCp {
+        field: ScalarField,
+        cp: CpIndex,
+        input: [ScalarInput; 2],
+        output: [ScalarInput; 2],
+        method: SetMethod,
+        active_range: bool,
+        scale: VectorInput,
+    },
+    /// Turns the particles, and where they were, about an axis through a control point
+    /// (`C_OP_MovementRotateParticleAroundAxis`), `rate` degrees a second. A local axis is in the
+    /// point's frame.
+    RotateAroundAxis {
+        cp: CpIndex,
+        axis: VectorInput,
+        rate: ScalarInput,
+        local: bool,
+    },
+    /// Slows what moves within `range` of a control point. The move of the step, from the
+    /// previous position, and the velocity that carries it on shrink by `(distance / range)`
+    /// raised to `scale`, so a particle at the point stops and one at the edge is left alone.
+    DampenToCp {
+        cp: CpIndex,
+        range: f32,
+        scale: f32,
+    },
+    /// A vector attribute from an input each step (`C_OP_SetVec`): `share` of the way from what
+    /// it holds to what `method` makes of the input's value.
+    SetVector {
+        field: VectorField,
+        method: SetMethod,
+        input: VectorInput,
+        share: ScalarInput,
+    },
+    /// Turns the roll at a rate in radians per second.
+    Spin {
+        minimum: f32,
+        stop: f32,
+        yaw: bool,
+        rate: f32,
+    },
+    /// Kills every particle this long into the end cap.
+    EndCapTimedDecay {
+        decay: f32,
+    },
+    /// Lerps particle alpha from its initial value to `target` over `duration` seconds in end-cap.
+    LerpEndCapAlpha {
+        target: f32,
+        duration: f32,
+    },
+    /// Kills a particle by its distance from a point offset from a control point
+    /// (`C_OP_DistanceCull`).
+    DistanceCull {
+        cp: CpIndex,
+        offset: Vec3,
+        distance: f32,
+        cull_inside: bool,
+    },
+    /// Copies a field from the bound parent's current state if that particle is still live.
+    InheritFromParentParticlesV2 {
+        field: ParticleField,
+        scale: f32,
+    },
+    SnapshotRigidSkinToBones {
+        cp: CpIndex,
+    },
+    SnapshotSkinToBones {
+        cp: CpIndex,
+    },
+    /// Locks particles to the bone or hitbox on `cp` they were bound to (`C_OP_LockToBone`).
+    LockToBone {
+        cp: CpIndex,
+        fade: [f32; 2],
+        previous_scale: f32,
+        rigid: bool,
+        use_bones: bool,
+        rotation: u8,
+    },
+    /// Moves particles toward their bound hitbox/snapshot target on `cp` (`C_OP_MoveToHitbox`).
+    MoveToHitbox {
+        cp: CpIndex,
+        lifetime: [f32; 2],
+        previous_scale: f32,
+        constant: bool,
+        interpolation: ScalarInput,
+    },
+    /// Rotates particle normals by `cp`'s frame-to-frame orientation change (`C_OP_NormalLock`).
+    NormalLock {
+        cp: CpIndex,
+    },
+    /// Writes a scaled (or normalized) copy of the particle's velocity into `field`.
+    RemapVelocityToVector {
+        field: VectorField,
+        scale: f32,
+        normalize: bool,
+    },
+    SpinUpdate,
+}
+
+pub(crate) struct OperatorContext<'a> {
+    pub(crate) points: &'a ControlPoints,
+    pub(crate) parent: Option<&'a ParticlePool>,
+    pub(crate) seed: u64,
+    pub(crate) system_age: f32,
+    /// Seconds since the end cap began, `None` before it.
+    pub(crate) end_cap_age: Option<f32>,
+    /// How strongly the function runs now, above 0 and up to 1: a ramped timing gives less.
+    pub(crate) strength: f32,
+}
+
+pub(crate) struct ParticleStep<'a> {
+    pub(crate) pool: &'a mut ParticlePool,
+    pub(crate) index: usize,
+}
+
+impl<'a> ParticleStep<'a> {
+    pub(crate) fn new(pool: &'a mut ParticlePool, index: usize) -> Self {
+        Self { pool, index }
+    }
+
+    fn time(&self, range: TimeRange) -> f32 {
+        range.age(self.pool.age[self.index], self.pool.lifetime[self.index])
+    }
+
+    fn progress(&self, range: TimeRange) -> f32 {
+        fraction(self.time(range), range.bounds())
+    }
+
+    fn fade(&mut self, multiplier: f32) {
+        self.pool.fade[self.index] *= multiplier;
+        self.pool.alpha[self.index] =
+            self.pool.unfaded_alpha[self.index] * self.pool.fade[self.index];
+    }
+
+    fn attributes(&self) -> Attributes {
+        self.pool.attributes(self.index)
+    }
+    pub(crate) fn scalar_context<'c>(&self, context: &'c OperatorContext<'c>) -> ScalarContext<'c> {
+        self.pool.scalar_context(self.index, context)
+    }
+
+    fn set_scalar(&mut self, field: ScalarField, value: f32) {
+        let index = self.index;
+        let pool = &mut self.pool;
+        match field {
+            ScalarField::AlphaAlternate => pool.alpha2[index] = value.clamp(0.0, 1.0),
+            ScalarField::Alpha => {
+                pool.unfaded_alpha[index] = value.clamp(0.0, 1.0);
+                pool.alpha[index] = pool.unfaded_alpha[index] * pool.fade[index];
+            }
+            ScalarField::Radius => pool.radius[index] = value.max(0.0),
+            ScalarField::Rotation => pool.rotation[index] = value,
+            ScalarField::RotationSpeed => pool.rot_speed[index] = value,
+            ScalarField::Yaw => pool.yaw[index] = value,
+            ScalarField::Pitch => pool.pitch[index] = value,
+            ScalarField::StatusSpecExp => pool.spec_exp[index] = value.max(0.0),
+            ScalarField::Lifetime => pool.lifetime[index] = value,
+            ScalarField::TrailLength => pool.trail_length[index] = value.max(0.0),
+            ScalarField::Scratch(slot) => pool.scratch[index][slot.index()] = value,
+            ScalarField::Sequence => pool.sequence[index] = value.max(0.0) as u32,
+        }
+    }
+
+    fn vector(&self, field: VectorField) -> Vec3 {
+        let (pool, index) = (&*self.pool, self.index);
+        match field {
+            VectorField::Position => pool.pos[index],
+            VectorField::PreviousPosition => pool.prev_pos[index],
+            VectorField::Color => pool.color_rgb[index],
+            VectorField::Normal => pool.normal[index],
+        }
+    }
+
+    fn set_vector(&mut self, field: VectorField, value: Vec3) {
+        if !value.is_finite() {
+            return;
+        }
+        let (pool, index) = (&mut *self.pool, self.index);
+        match field {
+            VectorField::Position => pool.pos[index] = value,
+            VectorField::PreviousPosition => pool.prev_pos[index] = value,
+            VectorField::Color => pool.color_rgb[index] = value,
+            VectorField::Normal => pool.normal[index] = value,
+        }
+    }
+
+    fn birth_value(&self, field: ScalarField) -> f32 {
+        let index = self.index;
+        match field {
+            ScalarField::AlphaAlternate => self.pool.start_alpha2[index],
+            ScalarField::Alpha => self.pool.start_alpha[index],
+            ScalarField::Radius => self.pool.start_radius[index],
+            ScalarField::Rotation => self.pool.start_rotation[index],
+            ScalarField::RotationSpeed => self.pool.start_rot_speed[index],
+            ScalarField::Yaw => self.pool.start_yaw[index],
+            ScalarField::Pitch => self.pool.start_pitch[index],
+            ScalarField::StatusSpecExp => self.pool.start_spec_exp[index],
+            ScalarField::Lifetime => self.pool.start_lifetime[index],
+            ScalarField::TrailLength => self.pool.start_trail_length[index],
+            ScalarField::Scratch(slot) => self.pool.start_scratch[index][slot.index()],
+            ScalarField::Sequence => self.pool.sequence[index] as f32,
+        }
+    }
+}
+
+impl Operator {
+    /// Whether it scales what it does by the strength its timing gives it, so that a timing that
+    /// ramps may stand. The others run at full strength or not at all.
+    pub(crate) fn scales_with_strength(&self) -> bool {
+        matches!(
+            self,
+            Self::Spin { .. }
+                | Self::OscillateScalar { .. }
+                | Self::RemapPointToVector { .. }
+                | Self::RemapSpeed { .. }
+                | Self::OscillateVector(_)
+                | Self::RampScalar { .. }
+                | Self::Set { .. }
+                | Self::DistanceToCp { .. }
+                | Self::RotateAroundAxis { .. }
+        )
+    }
+
+    /// The control points it reads, which must hold a value for it to run.
+    pub(crate) fn reads(&self) -> CpMask {
+        match self {
+            Self::PositionLock { cp, .. }
+            | Self::RemapPointToVector { cp, .. }
+            | Self::SetToControlPoint { cp, .. }
+            | Self::Direction { cp, .. }
+            | Self::DampenToCp { cp, .. }
+            | Self::DistanceCull { cp, .. }
+            | Self::SnapshotRigidSkinToBones { cp }
+            | Self::SnapshotSkinToBones { cp }
+            | Self::LockToBone { cp, .. }
+            | Self::NormalLock { cp } => CpMask::of(*cp),
+            Self::MaintainPath {
+                path,
+                count,
+                max_distance,
+                cohesion,
+                ..
+            } => path
+                .reads()
+                .union(count.reads())
+                .union(max_distance.reads())
+                .union(cohesion.reads()),
+            Self::PreviousDistance { .. } | Self::RemapSpeed { .. } => CpMask::EMPTY,
+            Self::Orient2dRelToCp { cp, .. } | Self::MaintainOffset { cp, .. } => {
+                cp.map_or(CpMask::EMPTY, CpMask::of)
+            }
+            Self::MoveToHitbox {
+                cp, interpolation, ..
+            } => CpMask::of(*cp).union(interpolation.reads()),
+            Self::Ground(ground) => ground.reads(),
+            Self::Set { input, .. } => input.reads(),
+            Self::DistanceToCp {
+                cp,
+                input,
+                output,
+                scale,
+                ..
+            } => input
+                .iter()
+                .chain(output)
+                .fold(CpMask::of(*cp).union(scale.reads()), |mask, value| {
+                    mask.union(value.reads())
+                }),
+            Self::RotateAroundAxis { cp, axis, rate, .. } => {
+                CpMask::of(*cp).union(axis.reads()).union(rate.reads())
+            }
+            Self::SetVector { input, share, .. } => input.reads().union(share.reads()),
+            Self::MaxVelocity { min, max } => min.reads().union(max.reads()),
+            Self::OscillateVector(value) => value
+                .multiplier
+                .reads()
+                .union(value.offset.reads())
+                .union(value.rate_scale.reads()),
+            Self::InterpolateRadius { scale, .. } => reads_of(scale),
+            Self::BasicMovement { .. }
+            | Self::AlphaDecay { .. }
+            | Self::RadiusDecay { .. }
+            | Self::FadeIn { .. }
+            | Self::FadeOut { .. }
+            | Self::FadeAndKill { .. }
+            | Self::ColorFade { .. }
+            | Self::OscillateScalar { .. }
+            | Self::LerpScalar { .. }
+            | Self::ClampScalar { .. }
+            | Self::ClampVector { .. }
+            | Self::OscillateScalarSimple { .. }
+            | Self::RampScalar { .. }
+            | Self::LerpToInEndCap { .. }
+            | Self::LerpToVectorInEndCap { .. }
+            | Self::RopeDecay
+            | Self::Decay
+            | Self::VectorNoise { .. }
+            | Self::Spin { .. }
+            | Self::EndCapTimedDecay { .. }
+            | Self::RemapVelocityToVector { .. }
+            | Self::LerpEndCapAlpha { .. }
+            | Self::InheritFromParentParticlesV2 { .. }
+            | Self::SpinUpdate => CpMask::EMPTY,
+        }
+    }
+
+    /// Whether it acts on the whole pool at once, which [`Self::apply_to_pool`] does, rather than
+    /// on one particle at a time.
+    pub(crate) fn acts_on_pool(&self) -> bool {
+        matches!(
+            self,
+            Self::RopeDecay | Self::MaintainOffset { .. } | Self::PreviousDistance { .. }
+        )
+    }
+
+    /// One step of an operator that [acts on the pool](Self::acts_on_pool), over the particles
+    /// that are still alive.
+    pub(crate) fn apply_to_pool(&self, pool: &mut ParticlePool, context: &OperatorContext<'_>) {
+        if matches!(self, Self::RopeDecay) {
+            // Do not open a gap in a ribbon while one of its next two vertices lives.
+            for i in 0..pool.len() {
+                pool.dead[i] |=
+                    (i..(i + 3).min(pool.len())).all(|j| pool.age[j] >= pool.lifetime[j]);
+            }
+            return;
+        }
+        if let Self::PreviousDistance {
+            field,
+            previous,
+            input,
+            output,
+        } = *self
+        {
+            let mut last = None;
+            for index in 0..pool.len() {
+                if pool.dead[index] || pool.missing_input[index] {
+                    continue;
+                }
+                if let Some(prev) = last {
+                    let distance = pool.pos[index].distance(pool.pos[prev]);
+                    let target = if previous { prev } else { index };
+                    ParticleStep::new(pool, target)
+                        .set_scalar(field, lerp(output, fraction(distance, input)));
+                }
+                last = Some(index);
+            }
+            return;
+        }
+        let Self::MaintainOffset {
+            offset,
+            cp,
+            radius_scale,
+        } = *self
+        else {
+            return;
+        };
+        let (mut live, mut sum, mut previous_sum) = (0_usize, Vec3::ZERO, Vec3::ZERO);
+        for index in (0..pool.len()).filter(|&index| !pool.dead[index]) {
+            live += 1;
+            sum += pool.pos[index];
+            previous_sum += pool.prev_pos[index];
+        }
+        if live == 0 {
+            return;
+        }
+        let offset = cp.map_or(offset, |cp| context.points[cp].transform_direction(offset));
+        let (centre, previous_centre) = (sum / live as f32, previous_sum / live as f32);
+        let middle = (live - 1) as f32 / 2.0;
+        for (place, index) in (0..pool.len())
+            .filter(|&index| !pool.dead[index])
+            .enumerate()
+        {
+            let scale = if radius_scale {
+                pool.radius[index]
+            } else {
+                1.0
+            };
+            let shift = offset * ((middle - place as f32) * scale);
+            pool.pos[index] = centre + shift;
+            pool.prev_pos[index] = previous_centre + shift;
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        particle: &mut ParticleStep<'_>,
+        context: &OperatorContext<'_>,
+        ordinal: usize,
+    ) {
+        let index = particle.index;
+        match *self {
+            Self::Ground(ref ground) => {
+                let at = particle.scalar_context(context);
+                let mut random =
+                    particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let pool = &mut particle.pool;
+                match ground.project(&at, &mut random) {
+                    Projection::Missing => pool.missing_input[index] = true,
+                    Projection::Kill => pool.dead[index] = true,
+                    Projection::Keep => {}
+                    Projection::Place(position, normal) => {
+                        let share = if ground.lerp > 0. {
+                            (pool.step_time[index] / ground.lerp).clamp(0., 1.)
+                        } else {
+                            1.
+                        };
+                        let delta = (position - pool.pos[index]) * share;
+                        pool.pos[index] += delta;
+                        pool.prev_pos[index] += delta;
+                        if let Some(value) = normal {
+                            pool.normal[index] = value;
+                        }
+                    }
+                }
+            }
+            Self::MaintainPath {
+                path,
+                ref count,
+                ref max_distance,
+                ref cohesion,
+                looped,
+                live_count,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let count = if live_count {
+                    particle.pool.len() as u32
+                } else {
+                    count.eval(&at, &mut rng).round() as u32
+                };
+                let share = crate::geometry::share(index as u64, count, looped);
+                let target = path.evaluate(context.points, share, context.seed);
+                let max = max_distance.eval(&at, &mut rng).max(0.);
+                let strength = cohesion.eval(&at, &mut rng).clamp(0., 1.);
+                let offset = particle.pool.pos[index] - target;
+                particle.pool.pos[index] = target + offset.clamp_length_max(max) * (1. - strength);
+            }
+            Self::BasicMovement { gravity, drag, .. } => {
+                let pool = &mut particle.pool;
+                let dt = pool.step_time[index];
+                // Authored drag is the fraction lost per 1/30 second, independent of match rate.
+                let retained = if dt == 0.0 {
+                    1.0
+                } else {
+                    power(1.0 - drag, 30.0 * dt)
+                };
+                pool.vel[index] = (pool.vel[index] + gravity * dt) * retained;
+                pool.pos[index] += pool.vel[index] * dt;
+            }
+            Self::DistanceCull {
+                cp,
+                offset,
+                distance,
+                cull_inside,
+            } => {
+                let distance = f64::from(nonnegative(distance));
+                let offset = particle.pool.pos[index] - (context.points[cp].pos + offset);
+                let inside = length_squared(offset) <= distance * distance;
+                particle.pool.dead[index] |= inside == cull_inside;
+            }
+            Self::Decay => {
+                let pool = &mut particle.pool;
+                pool.dead[index] |= pool.age[index] >= pool.lifetime[index];
+            }
+            Self::RemapPointToVector {
+                cp,
+                field,
+                input,
+                output,
+            } => {
+                let mapped = remap_point(context.points[cp].pos, input, output);
+                particle.set_vector(
+                    field,
+                    lerp_vec(particle.vector(field), mapped, context.strength),
+                );
+            }
+            Self::Orient2dRelToCp {
+                cp,
+                offset,
+                strength,
+                field,
+            } => {
+                let pos = particle.pool.pos[index];
+                let target = cp.map_or(pos + particle.pool.vel[index], |point| {
+                    context.points[point].pos
+                });
+                if let Some(angle) = facing_control_point(pos, target) {
+                    let old = particle.attributes().get(field);
+                    particle.set_scalar(field, lerp([old, angle + offset], strength.clamp(0., 1.)));
+                }
+            }
+            Self::SetToControlPoint { cp, offset, local } => {
+                let point = &context.points[cp];
+                particle.pool.pos[index] = if local {
+                    point.transform_point(offset)
+                } else {
+                    point.pos + offset
+                };
+            }
+            Self::Direction {
+                cp,
+                field,
+                scale,
+                angle,
+                axis,
+                normalize: unit,
+            } => {
+                let mut direction = particle.pool.pos[index] - context.points[cp].pos;
+                if unit {
+                    direction = normalize(direction);
+                }
+                if angle != 0.
+                    && let Some(axis) = axis.try_normalize()
+                {
+                    direction = rotate(turn_about(axis, angle), direction);
+                }
+                particle.set_vector(field, direction * scale);
+            }
+            Self::RemapSpeed {
+                field,
+                input,
+                output,
+            } => {
+                let mapped = lerp(output, fraction(particle.pool.vel[index].length(), input));
+                let old = particle.attributes().get(field);
+                particle.set_scalar(field, lerp([old, mapped], context.strength));
+            }
+            Self::MaxVelocity { ref min, ref max } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let (min, max) = (min.eval(&at, &mut rng), max.eval(&at, &mut rng));
+                let pool = &mut particle.pool;
+                let speed = length_squared(pool.vel[index]).sqrt() as f32;
+                if max > 0.0 && speed > max {
+                    pool.vel[index] = normalize(pool.vel[index]) * max;
+                    // The game's velocity is the particle's travel in the step, which a force
+                    // that has already moved it past the bound must not keep.
+                    let travel = pool.pos[index] - pool.prev_pos[index];
+                    let reach = max * pool.step_time[index];
+                    if travel.length() > reach {
+                        pool.pos[index] = pool.prev_pos[index] + normalize(travel) * reach;
+                    }
+                } else if speed > 0.0 && speed < min {
+                    pool.vel[index] = normalize(pool.vel[index]) * min;
+                }
+            }
+            Self::VectorNoise {
+                field,
+                min,
+                max,
+                scale,
+                time_scale,
+                additive,
+            } => {
+                let pool = &particle.pool;
+                let at = pool.pos[index];
+                let time = context.system_age * time_scale;
+                let draw = |axis: u64| {
+                    value_noise(
+                        context.seed ^ axis.wrapping_mul(0x2545_f491_4f6c_dd1d),
+                        [at.x * scale, at.y * scale, at.z * scale, time],
+                    )
+                };
+                let share = Vec3::new(draw(1), draw(2), draw(3));
+                let noise = min + (max - min) * share;
+                let current = particle.vector(field);
+                let step_time = particle.pool.step_time[index];
+                particle.set_vector(
+                    field,
+                    if additive {
+                        current + noise * step_time
+                    } else {
+                        noise
+                    },
+                );
+            }
+            Self::PositionLock {
+                cp,
+                scale,
+                rotate,
+                previous_scale,
+                window,
+                jump,
+                range,
+                bias,
+            } => {
+                let pool = &mut particle.pool;
+                // A particle born in this step was placed where the point is now.
+                if pool.age[index] <= pool.step_time[index] {
+                    return;
+                }
+                let mut rng = particle_random(context.seed, pool.draw_key[index], ordinal);
+                let [start, end] = window
+                    .map(|[low, high, exponent]| lerp([low, high], power(rng.unit(), exponent)));
+                let displacement = context.points.displacement(cp);
+                let held = if jump > 0.0 && displacement.length_squared() > jump * jump {
+                    1.0
+                } else {
+                    lock_strength(
+                        [start, end.max(start)],
+                        pool.age[index],
+                        pool.lifetime[index],
+                    )
+                };
+                let mut moved = displacement * scale;
+                if range > 0.0 {
+                    let distance = (pool.pos[index] + moved).distance(context.points[cp].pos);
+                    moved *= 1.0 - Bias::standard((distance / range).min(1.0), bias);
+                }
+                let (turn, from) = context.points.turn(cp);
+                for (position, weight) in [
+                    (&mut pool.pos[index], held),
+                    (&mut pool.prev_pos[index], held * previous_scale),
+                ] {
+                    let mut follows = *position + moved;
+                    if rotate {
+                        let carried =
+                            context.points[cp].pos + crate::math::rotate(turn, *position - from);
+                        follows = *position + (carried - *position) * scale;
+                    }
+                    *position = lerp_vec(*position, follows, weight);
+                }
+            }
+            Self::DistanceToCp {
+                field,
+                cp,
+                ref input,
+                ref output,
+                method,
+                active_range,
+                ref scale,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let [low, high] = input.each_ref().map(|value| value.eval(&at, &mut rng));
+                let [from, to] = output.each_ref().map(|value| value.eval(&at, &mut rng));
+                let offset =
+                    (particle.pool.pos[index] - context.points[cp].pos) * scale.eval(&at, &mut rng);
+                let distance = length_squared(offset) as f32;
+                let [near, far] = [low * low, high * high];
+                if active_range && !(near <= distance && distance <= far) {
+                    return;
+                }
+                let value = lerp([from, to], fraction(distance, [near, far]));
+                let step_time = particle.pool.step_time[index];
+                let next = method.apply(
+                    at.current.get(field),
+                    at.initial.get(field),
+                    value,
+                    context.strength,
+                    step_time,
+                );
+                particle.set_scalar(field, next);
+            }
+            Self::RotateAroundAxis {
+                cp,
+                ref axis,
+                ref rate,
+                local,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let point = &context.points[cp];
+                let step_time = particle.pool.step_time[index];
+                let angle = rate.eval(&at, &mut rng).to_radians() * step_time;
+                let mut direction = normalize(axis.eval(&at, &mut rng));
+                if direction == Vec3::ZERO {
+                    direction = Vec3::Z;
+                }
+                if local {
+                    direction = point.transform_direction(direction);
+                }
+                let turn = turn_about(direction, angle);
+                let pool = &mut particle.pool;
+                for position in [&mut pool.pos[index], &mut pool.prev_pos[index]] {
+                    let turned = point.pos + rotate(turn, *position - point.pos);
+                    *position = lerp_vec(*position, turned, context.strength);
+                }
+            }
+            Self::DampenToCp { cp, range, scale } => {
+                let pool = &mut particle.pool;
+                if range <= 0.0 {
+                    return;
+                }
+                let distance =
+                    length_squared(pool.pos[index] - context.points[cp].pos).sqrt() as f32;
+                if distance > range {
+                    return;
+                }
+                let keep = power(distance / range, scale);
+                let from = pool.prev_pos[index];
+                pool.pos[index] = from + (pool.pos[index] - from) * keep;
+                pool.vel[index] *= keep;
+            }
+            Self::Spin {
+                rate,
+                minimum,
+                stop,
+                yaw,
+            } => {
+                let pool = &mut particle.pool;
+                let fade = if stop > 0. {
+                    1. - fraction(pool.age[index], [0., stop * pool.lifetime[index]])
+                } else {
+                    1.
+                };
+                let rate = rate.signum() * (rate.abs() * fade).max(minimum.abs());
+                let roll = if yaw {
+                    &mut pool.yaw[index]
+                } else {
+                    &mut pool.rotation[index]
+                };
+                *roll += rate * pool.step_time[index] * context.strength;
+            }
+            Self::EndCapTimedDecay { decay } => {
+                if context.end_cap_age.is_some_and(|age| age >= decay) {
+                    particle.pool.dead[index] = true;
+                }
+            }
+            Self::LerpEndCapAlpha { target, duration } => {
+                if let Some(age) = context.end_cap_age {
+                    let t = if duration > 1e-6 {
+                        (age / duration).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let start = particle.pool.start_alpha[index];
+                    particle.pool.alpha[index] = (start + (target - start) * t).clamp(0.0, 1.0);
+                }
+            }
+            Self::SnapshotRigidSkinToBones { cp } => {
+                skin_particle(particle, context.points, cp, Skin::Rigid)
+            }
+            Self::SnapshotSkinToBones { cp } => {
+                skin_particle(particle, context.points, cp, Skin::Weighted)
+            }
+            Self::LockToBone {
+                cp,
+                fade,
+                previous_scale,
+                rigid,
+                use_bones,
+                rotation,
+            } => lock_to_bone(
+                particle,
+                context.points,
+                cp,
+                fade,
+                previous_scale,
+                rigid,
+                use_bones,
+                rotation,
+            ),
+            Self::MoveToHitbox {
+                cp,
+                lifetime,
+                previous_scale,
+                constant,
+                ref interpolation,
+            } => {
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let share = interpolation
+                    .eval(&particle.scalar_context(context), &mut rng)
+                    .clamp(0.0, 1.0);
+                move_to_hitbox(
+                    particle,
+                    context.points,
+                    cp,
+                    lifetime,
+                    previous_scale,
+                    constant,
+                    share,
+                );
+            }
+            Self::NormalLock { cp } => {
+                let (turn, _) = context.points.turn(cp);
+                particle.pool.normal[index] = normalize(rotate(turn, particle.pool.normal[index]));
+            }
+            Self::RemapVelocityToVector {
+                field,
+                scale,
+                normalize: norm,
+            } => {
+                let step = particle.pool.step_time[index];
+                let vel = if step > 1e-4 {
+                    (particle.pool.pos[index] - particle.pool.prev_pos[index]) / step
+                } else {
+                    particle.pool.vel[index]
+                };
+                if vel.length_squared() > 1e-8 {
+                    let v = if norm { normalize(vel) } else { vel } * scale;
+                    particle.set_vector(field, v);
+                }
+            }
+            Self::InheritFromParentParticlesV2 { field, scale } => {
+                if let Some(parent) = context.parent {
+                    inherit(particle, parent, field, scale);
+                }
+            }
+            Self::SpinUpdate => {
+                let pool = &mut particle.pool;
+                pool.rotation[index] += pool.rot_speed[index] * pool.step_time[index];
+            }
+            Self::AlphaDecay { .. }
+            | Self::RadiusDecay { .. }
+            | Self::FadeIn { .. }
+            | Self::FadeOut { .. }
+            | Self::FadeAndKill { .. }
+            | Self::InterpolateRadius { .. }
+            | Self::ColorFade { .. }
+            | Self::SetVector { .. }
+            | Self::LerpScalar { .. }
+            | Self::ClampScalar { .. }
+            | Self::ClampVector { .. }
+            | Self::OscillateScalar { .. }
+            | Self::OscillateScalarSimple { .. }
+            | Self::OscillateVector(_)
+            | Self::Set { .. }
+            | Self::RampScalar { .. }
+            | Self::LerpToInEndCap { .. }
+            | Self::LerpToVectorInEndCap { .. } => {
+                self.apply_appearance(particle, context, ordinal)
+            }
+            // Acts on the pool, once: see `apply_to_pool`.
+            Self::RopeDecay | Self::PreviousDistance { .. } | Self::MaintainOffset { .. } => {
+                unreachable!("pool operator in particle pass")
+            }
+        }
+    }
+
+    fn apply_appearance(
+        &self,
+        particle: &mut ParticleStep<'_>,
+        context: &OperatorContext<'_>,
+        ordinal: usize,
+    ) {
+        let (index, seed) = (particle.index, context.seed);
+        match *self {
+            Self::AlphaDecay { threshold } => {
+                particle.pool.dead[index] |= particle.pool.alpha[index] <= threshold;
+            }
+            Self::RadiusDecay { threshold } => {
+                particle.pool.dead[index] |= particle.pool.radius[index] < threshold;
+            }
+            Self::FadeIn { duration } => {
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let length = duration.draw(&mut rng);
+                let clock = duration.clock(particle);
+                particle.fade(smoothstep(fraction(clock, [0.0, length])));
+            }
+            Self::FadeOut { duration, ease } => {
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let length = duration.draw(&mut rng);
+                let clock = duration.clock(particle);
+                let progress = fraction(
+                    clock,
+                    [duration.end(particle) - length, duration.end(particle)],
+                );
+                let progress = if ease { smoothstep(progress) } else { progress };
+                particle.fade(1.0 - progress)
+            }
+            Self::FadeAndKill {
+                fade_in,
+                fade_out,
+                start_alpha,
+                end_alpha,
+            } => {
+                let enter = lerp([start_alpha, 1.0], smoothstep(particle.progress(fade_in)));
+                let exit = lerp([1.0, end_alpha], smoothstep(particle.progress(fade_out)));
+                particle.fade(enter * exit);
+                // The particle lives to the end of its life, whenever its fade out is over.
+                particle.pool.dead[index] |=
+                    particle.pool.age[index] > particle.pool.lifetime[index];
+            }
+            Self::InterpolateRadius {
+                time,
+                ref scale,
+                ease,
+                bias,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let range = scale.each_ref().map(|v| v.eval(&at, &mut rng));
+                let progress = particle.progress(time);
+                let t = if ease {
+                    smoothstep(progress)
+                } else {
+                    Bias::standard(progress, bias)
+                };
+                particle.set_scalar(
+                    ScalarField::Radius,
+                    particle.pool.start_radius[index] * lerp(range, t),
+                );
+            }
+            Self::ColorFade { time, color, ease } => {
+                let t = particle.progress(time);
+                particle.pool.color_rgb[index] = lerp_vec(
+                    particle.pool.start_color[index],
+                    color,
+                    if ease { smoothstep(t) } else { t },
+                );
+            }
+            Self::SetVector {
+                field,
+                method,
+                ref input,
+                ref share,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let value = input.eval(&at, &mut rng);
+                let share = share.eval(&at, &mut rng);
+                let initial = if field == VectorField::Color {
+                    at.initial_color
+                } else {
+                    at.vectors.get(field)
+                };
+                let step_time = particle.pool.step_time[index];
+                let next =
+                    method.apply_vector(at.vectors.get(field), initial, value, share, step_time);
+                particle.set_vector(field, next);
+            }
+            Self::LerpScalar {
+                field,
+                target,
+                time,
+            } => {
+                let birth = particle.birth_value(field);
+                particle.set_scalar(field, lerp([birth, target], particle.progress(time)));
+            }
+            Self::ClampScalar { field, min, max } => {
+                let current = particle.attributes().get(field);
+                particle.set_scalar(field, current.clamp(min, max.max(min)));
+            }
+            Self::ClampVector { field, min, max } => {
+                let held = particle.vector(field).clamp(min, max.max(min));
+                particle.set_vector(field, held);
+            }
+            Self::OscillateScalarSimple {
+                field,
+                rate,
+                frequency,
+                multiplier,
+                offset,
+            } => {
+                let step_time = particle.pool.step_time[index];
+                let phase = frequency * (multiplier * context.system_age + offset);
+                let delta = rate * step_time * sine_cycles(f64::from(phase) * 0.5);
+                if delta.is_finite() {
+                    let current = particle.attributes().get(field);
+                    particle.set_scalar(field, current + delta);
+                }
+            }
+            Self::OscillateVector(ref oscillation) => {
+                oscillate_vector(oscillation, particle, context, ordinal)
+            }
+            Self::OscillateScalar {
+                field,
+                rate,
+                frequency,
+                phase,
+                multiplier,
+                start,
+                end,
+                normalized,
+                proportional,
+            } => {
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let age = particle.pool.age[index];
+                let life = particle.time(TimeRange::Lifetime([0., 1.]));
+                let time = if normalized { life } else { age };
+                if (rng.range(start)..=rng.range(end)).contains(&time) {
+                    let clock = if proportional { life } else { age };
+                    let phase = rng.range(frequency) * (clock * multiplier + phase);
+                    let rate = rng.range(rate) * sine_cycles(f64::from(phase) * 0.5);
+                    let current = particle.attributes().get(field);
+                    particle.set_scalar(
+                        field,
+                        current + rate * particle.pool.step_time[index] * context.strength,
+                    );
+                }
+            }
+            Self::Set {
+                field,
+                method,
+                ref input,
+                share,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let value = input.eval(&at, &mut rng);
+                let step_time = particle.pool.step_time[index];
+                let next = method.apply(
+                    at.current.get(field),
+                    at.initial.get(field),
+                    value,
+                    share * context.strength,
+                    step_time,
+                );
+                particle.set_scalar(field, next);
+            }
+            Self::RampScalar {
+                field,
+                spline,
+                rate,
+                start,
+                end,
+                proportional,
+            } => {
+                let mut rng = particle_random(seed, particle.pool.draw_key[index], ordinal);
+                let (rate, start, end) = (rng.range(rate), rng.range(start), rng.range(end));
+                let age = particle.pool.age[index];
+                let time = match particle.pool.lifetime[index] {
+                    lifetime if proportional && lifetime > 0.0 => age / lifetime,
+                    _ if proportional => 1.0,
+                    _ => age,
+                };
+                if (start..=end).contains(&time) {
+                    let step_time = particle.pool.step_time[index];
+                    let current = particle.attributes().get(field);
+                    let factor = spline.map_or(1., |(bias, ease_out)| {
+                        let mut t = fraction(time, [start, end]);
+                        if ease_out {
+                            t = 1. - (2. * t - 1.).abs();
+                        }
+                        smoothstep(Bias::standard(t, bias))
+                    });
+                    particle.set_scalar(
+                        field,
+                        current + rate * factor * step_time * context.strength,
+                    );
+                }
+            }
+            Self::LerpToInEndCap { field, value, time } => {
+                if let Some(age) = context.end_cap_age {
+                    let step_time = particle.pool.step_time[index];
+                    let left = time - (age - step_time);
+                    let share = if left > step_time {
+                        step_time / left
+                    } else {
+                        1.0
+                    };
+                    let current = particle.attributes().get(field);
+                    particle.set_scalar(field, lerp([current, value], share));
+                }
+            }
+            Self::LerpToVectorInEndCap { field, value, time } => {
+                if let Some(age) = context.end_cap_age {
+                    let step_time = particle.pool.step_time[index];
+                    let left = time - (age - step_time);
+                    let share = if left > step_time {
+                        step_time / left
+                    } else {
+                        1.0
+                    };
+                    let current = particle.vector(field);
+                    particle.set_vector(field, lerp_vec(current, value, share));
+                }
+            }
+            Self::Ground(_)
+            | Self::BasicMovement { .. }
+            | Self::MaintainPath { .. }
+            | Self::PreviousDistance { .. }
+            | Self::MaintainOffset { .. }
+            | Self::DistanceCull { .. }
+            | Self::RopeDecay
+            | Self::Decay
+            | Self::PositionLock { .. }
+            | Self::RemapPointToVector { .. }
+            | Self::Orient2dRelToCp { .. }
+            | Self::SetToControlPoint { .. }
+            | Self::Direction { .. }
+            | Self::RemapSpeed { .. }
+            | Self::MaxVelocity { .. }
+            | Self::VectorNoise { .. }
+            | Self::EndCapTimedDecay { .. }
+            | Self::LerpEndCapAlpha { .. }
+            | Self::SnapshotRigidSkinToBones { .. }
+            | Self::SnapshotSkinToBones { .. }
+            | Self::LockToBone { .. }
+            | Self::MoveToHitbox { .. }
+            | Self::NormalLock { .. }
+            | Self::RemapVelocityToVector { .. }
+            | Self::InheritFromParentParticlesV2 { .. }
+            | Self::DampenToCp { .. }
+            | Self::DistanceToCp { .. }
+            | Self::RotateAroundAxis { .. }
+            | Self::Spin { .. }
+            | Self::SpinUpdate => {
+                unreachable!("simulation operator dispatched as an appearance operator")
+            }
+        }
+    }
+}
+
+/// How much of a control point's move a particle follows: all until `fade[0]` of its lifetime,
+/// none from `fade[1]`.
+/// One step of [`Operator::OscillateVector`] for the particle at hand.
+fn oscillate_vector(
+    oscillation: &VectorOscillation,
+    particle: &mut ParticleStep<'_>,
+    context: &OperatorContext<'_>,
+    ordinal: usize,
+) {
+    let index = particle.index;
+    let (age, lifetime, dt) = (
+        particle.pool.age[index],
+        particle.pool.lifetime[index],
+        particle.pool.step_time[index],
+    );
+    // A particle without a lifetime has no share of it to oscillate in.
+    if lifetime <= 0.0 {
+        return;
+    }
+    let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+    let (start, end) = (rng.range(oscillation.start), rng.range(oscillation.end));
+    let in_window = if oscillation.window_in_lifetime {
+        age / lifetime
+    } else {
+        age
+    };
+    if !(start <= in_window && in_window < end) {
+        return;
+    }
+    let mut rate = Vec3::ZERO;
+    let mut frequency = Vec3::ZERO;
+    for axis in 0..3 {
+        rate[axis] = rng.range([oscillation.rate[0][axis], oscillation.rate[1][axis]]);
+        frequency[axis] = rng.range([
+            oscillation.frequency[0][axis],
+            oscillation.frequency[1][axis],
+        ]);
+    }
+    let at = particle.scalar_context(context);
+    let multiplier = oscillation.multiplier.eval(&at, &mut rng);
+    let offset = oscillation.offset.eval(&at, &mut rng);
+    let rate_scale = oscillation.rate_scale.eval(&at, &mut rng);
+    let time = if oscillation.proportional {
+        age / lifetime
+    } else {
+        context.system_age
+    };
+    let mut delta = Vec3::ZERO;
+    for axis in 0..3 {
+        // The phase is in half turns: a frequency of 1 is half a cycle per unit of time.
+        let phase = if oscillation.proportional {
+            frequency[axis] * time * multiplier + offset
+        } else {
+            frequency[axis] * (multiplier * time + offset)
+        };
+        let wave = sine_cycles(f64::from(phase) * 0.5);
+        delta[axis] = rate[axis] * dt * context.strength * rate_scale * wave;
+    }
+    if !delta.is_finite() {
+        return;
+    }
+    let pool = &mut particle.pool;
+    match oscillation.field {
+        VectorField::Position => {
+            pool.pos[index] += delta;
+            if oscillation.moves_previous {
+                pool.prev_pos[index] += delta;
+            }
+        }
+        VectorField::PreviousPosition => pool.prev_pos[index] += delta,
+        VectorField::Color => {
+            pool.color_rgb[index] = (pool.color_rgb[index] + delta).clamp(Vec3::ZERO, Vec3::ONE);
+        }
+        VectorField::Normal => {
+            pool.normal[index] = normalize(pool.normal[index] + delta);
+        }
+    }
+}
+
+fn lock_strength(fade: [f32; 2], age: f32, lifetime: f32) -> f32 {
+    if lifetime <= 0.0 || fade[0] >= 1.0 {
+        return 1.0;
+    }
+    1.0 - fraction(age / lifetime, fade)
+}
+
+fn skin_particle(particle: &mut ParticleStep<'_>, points: &ControlPoints, cp: CpIndex, skin: Skin) {
+    let pool = &mut particle.pool;
+    let index = particle.index;
+    if pool.snapshot_cp[index] != Some(cp) {
+        return;
+    }
+    let Some(sample) = pool.snapshot_index[index] else {
+        return;
+    };
+    if let Some((position, normal)) = points.sample(cp, sample, skin) {
+        pool.pos[index] = position + normal * pool.normal_offset[index];
+        pool.normal[index] = normal;
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bone constraint inputs during particle lane integration"
+)]
+fn lock_to_bone(
+    particle: &mut ParticleStep<'_>,
+    points: &ControlPoints,
+    cp: CpIndex,
+    fade: [f32; 2],
+    previous_scale: f32,
+    rigid: bool,
+    use_bones: bool,
+    rotation: u8,
+) {
+    let pool = &mut particle.pool;
+    let index = particle.index;
+    let age = pool.age[index];
+    let weight = if fade[1] > 0.0 {
+        if age <= fade[0] {
+            1.0
+        } else if age >= fade[1] {
+            return;
+        } else {
+            1.0 - (age - fade[0]) / (fade[1] - fade[0]).max(1e-6)
+        }
+    } else {
+        1.0
+    };
+    if weight <= 0.0 {
+        return;
+    }
+
+    // Lazily bind particles created without CreateOnModel (e.g. CreateWithinSphere + LockToBone)
+    // to the nearest real bone on `cp` so they follow animated joints cleanly.
+    if pool.bone_cp[index] != Some(cp)
+        && pool.snapshot_cp[index] != Some(cp)
+        && let Some((bone_idx, local_p, local_n)) =
+            points.bind_to_nearest_bone(cp, pool.pos[index], pool.normal[index])
+    {
+        pool.bone_cp[index] = Some(cp);
+        pool.bone_index[index] = Some(bone_idx);
+        pool.bone_local_pos[index] = local_p;
+        pool.bone_local_normal[index] = local_n;
+    }
+
+    // Prefer exact bone joint transform when bound to a bone (captures arbitrary CreateOnModel
+    // offsets/scales/biases accurately through the real animated bone matrix).
+    if let (Some(bound_cp), Some(bone_idx)) = (pool.bone_cp[index], pool.bone_index[index])
+        && bound_cp == cp
+        && let Some((curr_pos, curr_norm, curr_rot)) = points.sample_bone(
+            cp,
+            bone_idx,
+            pool.bone_local_pos[index],
+            pool.bone_local_normal[index],
+        )
+    {
+        let prev_sample = points.sample_bone_previous(
+            cp,
+            bone_idx,
+            pool.bone_local_pos[index],
+            pool.bone_local_normal[index],
+        );
+        let delta = if rigid {
+            (curr_pos - pool.pos[index]) * weight
+        } else if let Some((prev_pos, _, _)) = prev_sample {
+            (curr_pos - prev_pos) * weight
+        } else {
+            Vec3::ZERO
+        };
+        pool.pos[index] += delta;
+        pool.prev_pos[index] += delta * previous_scale;
+        if rotation == 2 {
+            pool.normal[index] = curr_norm;
+        } else if rotation == 1
+            && let Some((_, _, prev_rot)) = prev_sample
+        {
+            let turn = curr_rot * prev_rot.conjugate();
+            let (_, _, dz) = turn.to_euler(glam::EulerRot::XYZ);
+            pool.yaw[index] += dz * weight;
+            pool.rotation[index] += dz * weight;
+        }
+        return;
+    }
+
+    // Skinned mesh snapshot lock (when bound to a snapshot without bone_transforms).
+    if !use_bones
+        && pool.snapshot_cp[index] == Some(cp)
+        && let Some(sample) = pool.snapshot_index[index]
+        && let Some((curr_pos, curr_norm)) = points.sample(cp, sample, Skin::Weighted)
+    {
+        let target = curr_pos + curr_norm * pool.normal_offset[index];
+        let delta = if rigid {
+            (target - pool.pos[index]) * weight
+        } else if let Some((prev_pos, prev_norm)) =
+            points.sample_previous(cp, sample, Skin::Weighted)
+        {
+            (target - (prev_pos + prev_norm * pool.normal_offset[index])) * weight
+        } else {
+            Vec3::ZERO
+        };
+        pool.pos[index] += delta;
+        pool.prev_pos[index] += delta * previous_scale;
+        if rotation == 2 {
+            pool.normal[index] = curr_norm;
+        }
+        return;
+    }
+
+    pool.missing_input[index] = true;
+}
+
+fn move_to_hitbox(
+    particle: &mut ParticleStep<'_>,
+    points: &ControlPoints,
+    cp: CpIndex,
+    lifetime: [f32; 2],
+    previous_scale: f32,
+    constant: bool,
+    interpolation: f32,
+) {
+    let pool = &mut particle.pool;
+    let index = particle.index;
+    let target = if pool.snapshot_cp[index] == Some(cp)
+        && let Some(sample) = pool.snapshot_index[index]
+        && let Some((pos, _)) = points.sample(cp, sample, Skin::Weighted)
+    {
+        pos + pool.bone_local_pos[index]
+    } else if pool.bone_cp[index] == Some(cp)
+        && let Some(bone_idx) = pool.bone_index[index]
+        && let Some((pos, _, _)) =
+            points.sample_bone(cp, bone_idx, pool.bone_local_pos[index], Vec3::Z)
+    {
+        pos
+    } else {
+        pool.missing_input[index] = true;
+        return;
+    };
+    let share = if constant {
+        interpolation
+    } else if lifetime[1] > lifetime[0] {
+        fraction(pool.age[index], lifetime)
+    } else {
+        interpolation
+    };
+    let delta = (target - pool.pos[index]) * share.clamp(0.0, 1.0);
+    pool.pos[index] += delta;
+    pool.prev_pos[index] += delta * previous_scale;
+}
+
+/// The parent particle's field, copied into one that is being born.
+fn inherit_at_birth(
+    particle: &mut Particle,
+    parent: &ParticlePool,
+    field: ParticleField,
+    scale: f32,
+) {
+    let Some(source) = particle
+        .parent_index
+        .and_then(|id| parent.id.binary_search(&id).ok())
+    else {
+        return;
+    };
+    match field {
+        ParticleField::Position => particle.pos = parent.pos[source],
+        ParticleField::PreviousPosition => particle.prev_pos = parent.prev_pos[source],
+        ParticleField::Velocity => particle.vel = parent.vel[source],
+        ParticleField::Color => particle.color_rgb = parent.color_rgb[source],
+        ParticleField::Sequence => particle.sequence = parent.sequence[source],
+        ParticleField::Normal => particle.normal = parent.normal[source],
+        ParticleField::Scalar(field) => {
+            let value = match field {
+                ScalarField::AlphaAlternate => parent.alpha2[source],
+                ScalarField::Alpha => parent.alpha[source],
+                ScalarField::Radius => parent.radius[source],
+                ScalarField::Rotation => parent.rotation[source],
+                ScalarField::RotationSpeed => parent.rot_speed[source],
+                ScalarField::Yaw => parent.yaw[source],
+                ScalarField::Pitch => parent.pitch[source],
+                ScalarField::StatusSpecExp => parent.spec_exp[source],
+                ScalarField::Lifetime => parent.lifetime[source],
+                ScalarField::TrailLength => parent.trail_length[source],
+                ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
+                ScalarField::Sequence => parent.sequence[source] as f32,
+            };
+            particle.write_scalar(field, value * scale);
+        }
+    }
+}
+
+fn inherit(
+    particle: &mut ParticleStep<'_>,
+    parent: &ParticlePool,
+    field: ParticleField,
+    scale: f32,
+) {
+    let pool = &mut particle.pool;
+    let index = particle.index;
+    let Some(id) = pool.parent_index[index] else {
+        return;
+    };
+    let Ok(source) = parent.id.binary_search(&id) else {
+        return;
+    };
+    match field {
+        ParticleField::Position => pool.pos[index] = parent.pos[source],
+        ParticleField::PreviousPosition => pool.prev_pos[index] = parent.prev_pos[source],
+        ParticleField::Velocity => pool.vel[index] = parent.vel[source],
+        ParticleField::Color => pool.color_rgb[index] = parent.color_rgb[source],
+        ParticleField::Sequence => pool.sequence[index] = parent.sequence[source],
+        ParticleField::Normal => pool.normal[index] = parent.normal[source],
+        ParticleField::Scalar(field) => {
+            let value = match field {
+                ScalarField::AlphaAlternate => parent.alpha2[source],
+                ScalarField::Alpha => parent.alpha[source],
+                ScalarField::Radius => parent.radius[source],
+                ScalarField::Rotation => parent.rotation[source],
+                ScalarField::RotationSpeed => parent.rot_speed[source],
+                ScalarField::Yaw => parent.yaw[source],
+                ScalarField::Pitch => parent.pitch[source],
+                ScalarField::StatusSpecExp => parent.spec_exp[source],
+                ScalarField::Lifetime => parent.lifetime[source],
+                ScalarField::TrailLength => parent.trail_length[source],
+                ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
+                ScalarField::Sequence => parent.sequence[source] as f32,
+            };
+            particle.set_scalar(field, value * scale);
+        }
+    }
+}
+
+impl ParticlePool {
+    fn attributes(&self, index: usize) -> Attributes {
+        let pool = self;
+        Attributes {
+            alpha: pool.unfaded_alpha[index],
+            alpha_alternate: pool.alpha2[index],
+            radius: pool.radius[index],
+            rotation: pool.rotation[index],
+            rot_speed: pool.rot_speed[index],
+            yaw: pool.yaw[index],
+            pitch: pool.pitch[index],
+            spec_exp: pool.spec_exp[index],
+            lifetime: pool.lifetime[index],
+            trail_length: pool.trail_length[index],
+            scratch: pool.scratch[index],
+            sequence: pool.sequence[index] as f32,
+        }
+    }
+
+    fn initial_attributes(&self, index: usize) -> Attributes {
+        let pool = self;
+        Attributes {
+            alpha: pool.start_alpha[index],
+            alpha_alternate: pool.start_alpha2[index],
+            radius: pool.start_radius[index],
+            rotation: pool.start_rotation[index],
+            rot_speed: pool.start_rot_speed[index],
+            yaw: pool.start_yaw[index],
+            pitch: pool.start_pitch[index],
+            spec_exp: pool.start_spec_exp[index],
+            lifetime: pool.start_lifetime[index],
+            trail_length: pool.start_trail_length[index],
+            scratch: pool.start_scratch[index],
+            sequence: pool.sequence[index] as f32,
+        }
+    }
+
+    pub(crate) fn scalar_context<'c>(
+        &self,
+        index: usize,
+        context: &'c OperatorContext<'c>,
+    ) -> ScalarContext<'c> {
+        let pool = self;
+        ScalarContext {
+            points: context.points,
+            system_age: context.system_age,
+            end_cap_age: context.end_cap_age.unwrap_or(0.0),
+            age: pool.age[index],
+            lifetime: pool.lifetime[index],
+            id: pool.id[index],
+            place: Place {
+                slot: index as u32,
+                count: pool.len() as u32,
+                last_is_one: pool.birth_place[index].last_is_one,
+            },
+            speed: length_squared(pool.vel[index]).sqrt() as f32,
+            current: self.attributes(index),
+            initial: self.initial_attributes(index),
+            vectors: VectorAttributes {
+                position: pool.pos[index],
+                previous_position: pool.prev_pos[index],
+                color: pool.color_rgb[index],
+                normal: pool.normal[index],
+                velocity: pool.vel[index],
+            },
+            initial_color: pool.start_color[index],
+        }
+    }
+}
