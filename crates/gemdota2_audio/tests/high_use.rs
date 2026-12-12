@@ -253,3 +253,49 @@ fn a_target_hit_can_play_without_the_caster_but_each_pulse_has_one_owner() {
         (target, "DOTA_Item.BattleFury")
     );
 }
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_defaults() {
+    let (map, cook) = table();
+    let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
+    let hooks = map.bind(&bank).unwrap();
+    for line in include_str!("../data/edges_6997.tsv")
+        .lines()
+        .filter(|s| !s.starts_with('#'))
+    {
+        let fields: Vec<_> = line.split('\t').collect();
+        let event = bank
+            .event(fields[2])
+            .unwrap_or_else(|| panic!("missing stock program {}", fields[2]));
+        assert!(!bank.silent(event), "{line}");
+        assert!(bank.files(event).next().is_some(), "{line}");
+    }
+    assert_eq!(
+        map.events(Trigger::CastStart, "beastmaster_hawk_dive")
+            .next(),
+        Some("Hero_Beastmaster.Hawk.Reveal")
+    );
+    assert!(
+        hooks
+            .lookup(Trigger::AbilityCast, "beastmaster_hawk_dive")
+            .is_none()
+    );
+    assert_eq!(
+        map.events(Trigger::PointStrike, "nevermore_shadowraze3")
+            .next(),
+        Some("Hero_Nevermore.Shadowraze")
+    );
+    let key = "item_berserkers_sabatons";
+    assert!(hooks.lookup(Trigger::ItemUsed, key).is_none());
+    assert_eq!(
+        map.events(hooks.result("on").unwrap(), key)
+            .collect::<Vec<_>>(),
+        ["DOTA_Item.PhaseBoots.Activate", "DOTA_Item.Armlet.Activate"]
+    );
+    assert_eq!(
+        map.events(hooks.result("off").unwrap(), key)
+            .collect::<Vec<_>>(),
+        ["DOTA_Item.Armlet.DeActivate"]
+    );
+}

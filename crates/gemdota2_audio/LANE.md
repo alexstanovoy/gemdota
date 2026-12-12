@@ -55,13 +55,13 @@ explicit silence, missing and ambiguous event references.
 | Hero | 127 / 127 |
 | Unit | 292 / 323 |
 | Neutral | 61 / 61 |
-| Ability | 560 / 926 |
-| Item | 104 / 365 |
+| Ability | 621 / 926 |
+| Item | 118 / 365 |
 | Effect | 27 / 1,076 |
 
 These counts include non-cast roles. Among definitions with point, unit,
-no-target, toggle or vector behavior and without PASSIVE, 161 ability IDs
-and 32 items lack a direct binding. An absent binding does not imply silence.
+no-target, toggle or vector behavior and without PASSIVE, 108 ability IDs
+and 21 items lack a direct binding. An absent binding does not imply silence.
 Among heroes, table programs resolve 125 attacks, 98 pre-attacks, 65 projectile
 impacts and 42 deaths before selected animation markers. Empty attack markers
 still require the appropriate disclosed attack variant.
@@ -70,10 +70,9 @@ still require the appropriate disclosed attack variant.
   shared definitions, 566 items and 356 units. Only 543 hero abilities and
   two items declare AbilitySound. 34 abilities reference 20 names absent
   from all 946 resources (105,628 distinct names). Three nested manifest
-  references are unavailable (Dark Carnival act 2, test, staging). The direct
-  cook linked 594 commitment keys, 103 item-use keys, 26 named local actions,
-  6 ping kinds, all 9 rune activations, 1,829 events and 1,770 clip references.
-  The independent marker scan linked 334 distinct names. Counts by definition
+  references are unavailable (Dark Carnival act 2, test, staging). The cook
+  covers 26 named local actions, 6 ping kinds and 9 rune activations. The
+  independent marker scan linked 334 distinct names. Counts by definition
   include non-live rows and differ from the simulator registry above.
 - `data/bindings.tsv` distinguishes observed activations, conditional outcomes,
   interface bindings and ambiguous candidates. `data/replay_6997.tsv` adds
@@ -152,7 +151,7 @@ Set `AUDIO_TARGET` to the workspace target directory when integrated. The
 browser probe requires Chromium and matching wasm-bindgen. It serves temporary
 media over loopback and deletes it on exit.
 
-The single release acceptance run passed 47 checks. The cooldown fixture had
+The initial release acceptance run passed 47 checks. The cooldown fixture had
 incorrectly reset its audience to public. Preserving its player recipient made
 the focused retry pass, for 48 distinct passing checks. Formatting, strict
 Clippy and the Wasm browser-feature check passed. Offline native PCM matched
@@ -200,8 +199,7 @@ rows. A role with different observed emitters requires the supplied location.
    all 1,439 Quelling uses, Watcher channel all 700 starts, planted trees
    101/101. Use the specific tree edge **instead of** the generic tree hook.
    Mana Draught matched 118 casters and 7 targets. Essence Distiller has 52
-   caster and 37 world starts. Supply each actual origin. The install tests
-   for these roles are grouped with the next batches to reduce build pressure.
+   caster and 37 world starts. Supply each actual origin. Both placement and high-use install checks passed.
 
 Additional gaps require the deployed subtype rather than inventory after use,
 the stance entered by a switch rather than the next snapshot, the causal action
@@ -226,3 +224,22 @@ damage records), single resolved pulse with actual point/actor for each
 Trample step, Shield Crash landing, Pulverize slam, Frost Shield tick and
 Roshan slam, and a disclosed persistent area emitter for Acid Spray. An
 anonymous emitter never inherits the caster or victim position.
+
+
+3. Hero and neutral phases, casts, summon and zone origins, toggles and
+   terminal hits. Every new event resolved to a nonempty installed program
+   with clip references. Four focused install checks and strict Clippy passed.
+   Registry movement by batch was +3 / +9, +23 / +4 and +35 / +1 for abilities /
+   items respectively. These are **binding** counts. They include roles
+   awaiting the specific facts below. Ward Dispenser, Berserker’s Sabatons,
+   Kez switch and Morphling replicate have no unconditional route.
+
+Additional gaps require exact phase starts (including neutral windups),
+teleport origin and destination on the same channel key, per-cast resolved
+strike position including Shadowraze without a victim, linked summon or thinker
+position and lifetime for turret, creature, bomb, tornado and area audio,
+explicit return, discharge, detonation and shield application edges, and
+caster vs target origin for each gaze or dispel layer. Supply toggle direction,
+resulting replicated/restored form, actual creep vs hero recipient and
+ability mode. Use the public loadout for cosmetic replacement. Never pick a
+cosmetic solely because a replay heard it.
