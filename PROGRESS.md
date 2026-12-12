@@ -12,6 +12,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Cast poses now read the elapsed beat count at the displayed cut. The sound path uses the typed release iterator. The 20 and 60 Hz fractional-beat test passed, including a withheld inflictor and recovery without a release.
 
+- [Integrated L1](crates/gemdota2_e2e/tests/scenarios/journey.rs) passed in 2.33 s on Vulkan. One live demo server and player app cover lobby echo, stock inspection and lock, two installed actors, ground and unit input, damage, learning, a HUD cast, observed animation age, independent CPU vs GPU skinning, a 48 kHz command, the installed particle tree, delayed scene drain and leaving. The test selects a declared gesture and a diagnostic CP recipe. It proves the handoffs. Exact cue selection and full scene parity remain open.
+
 ## Earlier verification
 
 | Scope | Result |

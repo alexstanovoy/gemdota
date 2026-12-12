@@ -131,52 +131,14 @@ fn a_projected_marker_reaches_the_engine_audio_stream_without_a_render() {
 #[test]
 fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
     use bota_proto::{AbilityId, AbilitySlot, EventKind, HeroId, SlotId, Target};
-    use gemdota2_audio::{Emitter, View};
     use gemdota2_engine::api::{Action as Intent, Input};
-    use gemdota2_testkit::{Client, Install, Server};
-    let install = Install::open();
-    let mut cooker = Cooker::default();
-    let npc = cooker
-        .npc(
-            &mut |path| install.read(path),
-            "scripts/npc/heroes/npc_dota_hero_axe.txt",
-            "npc_dota_hero_axe",
-        )
-        .unwrap();
-    let event_name = &npc.ability_sounds["axe_berserkers_call"];
-    let (catalog, media) = install_event(event_name);
+    use gemdota2_testkit::{Client, Server};
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let rate = player.app().rate().unwrap();
-    let mut track = Soundtrack::new(
-        catalog.clone(),
-        Epoch::default(),
-        Perspective::Player { seat: 0, team: 0 },
-        Seed {
-            match_id: 1,
-            perspective: 0,
-        },
-        rate,
-        0,
-    );
-    let mut bindings = gemdota2_audio::Bindings::read(&mut |p| install.read(p)).unwrap();
-    bindings.resolve(&cooker);
-    track
-        .bind_casts(&bindings, &[AbilityId::BERSERKERS_CALL])
-        .unwrap();
     let frame = player.frame();
     let id = frame.hero(SlotId(0)).unwrap().observation().id;
-    let follow = Soundtrack::emitter(id, 0);
-    let mut grant = View::default();
-    grant.emitters.insert(
-        follow,
-        Emitter {
-            local: true,
-            player: true,
-            ..Emitter::default()
-        },
-    );
-    track.project(grant).unwrap();
+    let (mut track, catalog, media, follow, event_name) = local_call(id, rate);
     let stamp = frame.presented();
     player.act(Input::Play(stamp, Intent::Learn(AbilitySlot(0))));
     for _ in 0..4 {
@@ -431,4 +393,58 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
             )],
         ),
     );
+}
+
+pub(super) fn local_call(
+    id: bota_proto::EntityId,
+    rate: TickRate,
+) -> (
+    Soundtrack,
+    Arc<Catalog>,
+    Media,
+    gemdota2_audio::Follow,
+    String,
+) {
+    use bota_proto::AbilityId;
+    use gemdota2_audio::{Emitter, View};
+    use gemdota2_testkit::Install;
+    let install = Install::open();
+    let mut cooker = Cooker::default();
+    let npc = cooker
+        .npc(
+            &mut |path| install.read(path),
+            "scripts/npc/heroes/npc_dota_hero_axe.txt",
+            "npc_dota_hero_axe",
+        )
+        .unwrap();
+    let event_name = &npc.ability_sounds["axe_berserkers_call"];
+    let (catalog, media) = install_event(event_name);
+    let mut track = Soundtrack::new(
+        catalog.clone(),
+        Epoch::default(),
+        Perspective::Player { seat: 0, team: 0 },
+        Seed {
+            match_id: 1,
+            perspective: 0,
+        },
+        rate,
+        0,
+    );
+    let mut bindings = gemdota2_audio::Bindings::read(&mut |p| install.read(p)).unwrap();
+    bindings.resolve(&cooker);
+    track
+        .bind_casts(&bindings, &[AbilityId::BERSERKERS_CALL])
+        .unwrap();
+    let follow = Soundtrack::emitter(id, 0);
+    let mut grant = View::default();
+    grant.emitters.insert(
+        follow,
+        Emitter {
+            local: true,
+            player: true,
+            ..Emitter::default()
+        },
+    );
+    track.project(grant).unwrap();
+    (track, catalog, media, follow, event_name.clone())
 }

@@ -60,3 +60,7 @@ pub use install::Install;
 // Reuse the installed Panorama index and font fixture for every client path.
 #[path = "../../gemdota2_ui/tests/real/mod.rs"]
 pub mod panorama;
+
+// Use the lane's exact installed-resource decoder for particle scenarios.
+#[path = "../../gemdota2_particles/tests/support/mod.rs"]
+pub mod particles;

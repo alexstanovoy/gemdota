@@ -11,6 +11,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;
     mod input;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod journey;
     mod local_lobby;
     mod network;
     mod playout;

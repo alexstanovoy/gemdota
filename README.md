@@ -15,6 +15,12 @@ export CARGO_BUILD_JOBS=4 HEAVY_MEMORY_EST=5G HEAVY_VRAM_EST=0
 
 The scenario opens a private loopback listener, joins, chats, fills the last seat, locks both picks, moves, attacks a point, learns, casts and leaves. `displayed_enemy_receives_a_targeted_melee_strike` checks an attack on another player through damage. Both use manual presentation time.
 
+For the complete presentation scenario including cooked models, stock UI, audio, particles and Vulkan vertex checks, run
+```sh
+HEAVY_VRAM_EST=1G "$HEAVY" cargo test --locked --profile test-release -p gemdota2_e2e \
+    --features render --test scenarios join_chat_pick_move_attack_and_cast_through_the_live_presentation
+```
+
 | Command after sourcing the environment | Purpose |
 |---|---|
 | `tools/product native` | Guarded native release. The lobby probe takes `ADDRESS NAME`. |

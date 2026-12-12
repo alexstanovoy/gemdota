@@ -52,7 +52,6 @@ fn verify_pose(sequence: Option<&str>) {
     let unit = frame.hero(SlotId(0)).unwrap();
     let (app, _, _, _) = mount(unit.observation().template.unwrap());
     let art = app.appearance(&unit).unwrap();
-    let model = art.model;
     let graph =
         gemdota2_anim::SequenceGraph::read(&heatel::Resource::parse(&art.source.bytes).unwrap())
             .unwrap();
@@ -73,8 +72,20 @@ fn verify_pose(sequence: Option<&str>) {
             Expected::contract("nontrivial authored gesture at half cycle", true),
         );
     }
-    let mut pose = gemdota2_anim::BoneMatrices::new(&graph);
-    pose.solve(&graph, sampler.local()).unwrap();
+    verify_actor(&app, &frame, &graph, sampler.local());
+}
+
+pub(super) fn verify_actor(
+    app: &gemdota2_engine::api::ClientApp<gemdota2_feed::Session>,
+    frame: &gemdota2_engine::api::WorldFrame<'_>,
+    graph: &gemdota2_anim::SequenceGraph,
+    local: &[gemdota2_anim::BonePose],
+) {
+    let unit = frame.hero(SlotId(0)).unwrap();
+    let art = app.appearance(&unit).unwrap();
+    let model = art.model;
+    let mut pose = gemdota2_anim::BoneMatrices::new(graph);
+    pose.solve(graph, local).unwrap();
     let palette = pose
         .palette()
         .iter()

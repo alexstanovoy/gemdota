@@ -5,7 +5,7 @@ use gemdota2_ui::{DocumentId, Pointer, PointerEvent, UiTime, Viewport, Work, hud
 
 use gemdota2_testkit::panorama as real;
 
-fn bar(count: usize) -> MatchHud {
+pub(super) fn bar(count: usize) -> MatchHud {
     let stock = real::install().mount(
         DocumentId::new(1).unwrap(),
         Viewport::new(1920, 1080).unwrap(),
@@ -114,8 +114,6 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
 
 #[test]
 fn selecting_and_locking_a_stock_card_starts_the_live_match() {
-    use gemdota2_engine::api::{SelectionAction, SelectionScreen};
-    use gemdota2_ui::LayoutUnit;
     let server = Server::solo();
     let mut left = server.connect("june");
     left.until("first seat", |app| app.lobby().slot.is_some());
@@ -123,65 +121,7 @@ fn selecting_and_locking_a_stock_card_starts_the_live_match() {
     for client in [&mut left, &mut right] {
         client.until("selection", |app| app.phase() == Phase::Selecting);
     }
-    let data = real::install();
-    let stock = data.mount(
-        DocumentId::new(2).unwrap(),
-        Viewport::new(1920, 1080).unwrap(),
-        UiTime::ZERO,
-    );
-    let mut grid =
-        SelectionScreen::mount(stock, &data.locale, left.app().lobby().heroes, |_| None).unwrap();
-    let at = left.now();
-    grid.bind(at, left.app().lobby()).unwrap();
-    left.elapse(gemdota2_engine::api::Duration::from_nanos(1_000_000_000));
-    let at = left.now();
-    grid.bind(at, left.app().lobby()).unwrap();
-    let card = grid.card(HeroId::AXE).unwrap();
-    let rect = grid.ui().panel(card).unwrap().geometry.bounds();
-    expect(
-        rect.size,
-        Expected::contract("build 6997 stock card", [51, 83].map(LayoutUnit::px)),
-    );
-    let click = |grid: &mut SelectionScreen, point| {
-        grid.pointer(
-            at,
-            left.app().lobby(),
-            Pointer::Mouse,
-            PointerEvent::Down(point),
-        )
-        .unwrap();
-        grid.pointer(
-            at,
-            left.app().lobby(),
-            Pointer::Mouse,
-            PointerEvent::Up(point),
-        )
-        .unwrap()
-    };
-    let center = |rect: gemdota2_ui::Rect| {
-        std::array::from_fn(|i| rect.origin[i] + LayoutUnit::from_raw(rect.size[i].raw() / 2))
-    };
-    let inspect = click(&mut grid, center(rect));
-    expect(
-        matches!(inspect, Some(SelectionAction::Inspect(HeroId::AXE))),
-        Expected::owner("inspect without sending a pick", true),
-    );
-    let lock = grid.ui().resolve(grid.ui().root(), "LockInButton").unwrap();
-    let lock = grid.ui().panel(lock).unwrap().geometry.bounds();
-    let Some(SelectionAction::Submit(action)) = click(&mut grid, center(lock)) else {
-        panic!("expected active lock control")
-    };
-    let out = left.act(action);
-    expect(
-        out.iter().map(|p| p.message().clone()).collect::<Vec<_>>(),
-        Expected::contract(
-            "one atomic lobby choice",
-            vec![
-                ClientMsg::PickHero { hero: HeroId::AXE },
-                ClientMsg::SetReady(true),
-            ],
-        ),
-    );
+    inspect_and_lock(&mut left, HeroId::AXE);
     right.act(Input::LockIn(HeroId::PUDGE));
     left.until("first record", |app| app.phase() == Phase::Playing);
     right.until("first record", |app| app.phase() == Phase::Playing);
@@ -375,5 +315,66 @@ fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
     expect(
         hud.bind(received, local.app()).unwrap(),
         Expected::contract("no duplicate or reshaped echo", Work::default()),
+    );
+}
+
+pub(super) fn inspect_and_lock(left: &mut Client, hero: HeroId) {
+    use gemdota2_engine::api::{SelectionAction, SelectionScreen};
+    use gemdota2_ui::LayoutUnit;
+    let data = real::install();
+    let stock = data.mount(
+        DocumentId::new(2).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        UiTime::ZERO,
+    );
+    let mut grid =
+        SelectionScreen::mount(stock, &data.locale, left.app().lobby().heroes, |_| None).unwrap();
+    let at = left.now();
+    grid.bind(at, left.app().lobby()).unwrap();
+    left.elapse(gemdota2_engine::api::Duration::from_nanos(1_000_000_000));
+    let at = left.now();
+    grid.bind(at, left.app().lobby()).unwrap();
+    let card = grid.card(hero).unwrap();
+    let rect = grid.ui().panel(card).unwrap().geometry.bounds();
+    expect(
+        rect.size,
+        Expected::contract("build 6997 stock card", [51, 83].map(LayoutUnit::px)),
+    );
+    let click = |grid: &mut SelectionScreen, point| {
+        grid.pointer(
+            at,
+            left.app().lobby(),
+            Pointer::Mouse,
+            PointerEvent::Down(point),
+        )
+        .unwrap();
+        grid.pointer(
+            at,
+            left.app().lobby(),
+            Pointer::Mouse,
+            PointerEvent::Up(point),
+        )
+        .unwrap()
+    };
+    let center = |rect: gemdota2_ui::Rect| {
+        std::array::from_fn(|i| rect.origin[i] + LayoutUnit::from_raw(rect.size[i].raw() / 2))
+    };
+    let inspect = click(&mut grid, center(rect));
+    expect(
+        matches!(inspect, Some(SelectionAction::Inspect(id)) if id == hero),
+        Expected::owner("inspect without sending a pick", true),
+    );
+    let lock = grid.ui().resolve(grid.ui().root(), "LockInButton").unwrap();
+    let lock = grid.ui().panel(lock).unwrap().geometry.bounds();
+    let Some(SelectionAction::Submit(action)) = click(&mut grid, center(lock)) else {
+        panic!("expected active lock control")
+    };
+    let out = left.act(action);
+    expect(
+        out.iter().map(|p| p.message().clone()).collect::<Vec<_>>(),
+        Expected::contract(
+            "one atomic lobby choice",
+            vec![ClientMsg::PickHero { hero }, ClientMsg::SetReady(true)],
+        ),
     );
 }
