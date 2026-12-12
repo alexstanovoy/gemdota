@@ -298,7 +298,7 @@ fn water(i:Interpolants,m:GpuMaterial,v:vec3f)->vec3f {
     let f0=m.water[1].z;
     let fresnel=f0+(1.-f0)*pow(1.-saturate(dot(n,v)),5.);
     let mirror=fresnel*saturate(2.*depth)*saturate((depth-0.05)*20.);
-    let sky=frame.ambient_fog.rgb*m.water[7].rgb*select(vec3f(1.),frame.fog.rgb,shaded);
+    let sky=select(frame.ambient_fog.rgb,frame.sky.rgb,frame.shade.w>0.)*m.water[7].rgb*select(vec3f(1.),frame.fog.rgb,shaded);
     let glint=pow(saturate(dot(m.water[6].xyz,reflect(v,n))),m.water[6].w);
     return body+sky*mirror+reflection.rgb*select(vec3f(1.),frame.specular.rgb,shaded)*glint;
 }
@@ -347,12 +347,16 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         var spec_dir=frame.light.xyz;
         var spec_light=direct;
         if frame.shade.w>0. {
-            let hemisphere=mix(frame.ground.rgb,frame.ambient_fog.rgb,s.normal.z*0.5+0.5);
-            indirect=hemisphere*(1.-reach);
+            let hemisphere=mix(frame.shade.rgb,frame.ground.rgb,s.normal.z*0.5+0.5);
+            let sky=frame.ambient_fog.rgb*saturate(dot(s.normal,frame.ambient_direction.xyz));
+            indirect=(hemisphere+sky)*(1.-reach);
             spec_dir=frame.specular_direction.xyz;
             spec_light=frame.specular.rgb*shadow_factor;
         }
-        let spec = pow(saturate(dot(s.normal, normalize(spec_dir + eye))), s.exponent);
+        let half_vector=spec_dir+eye;
+        let blinn=dot(s.normal,half_vector)*inverseSqrt(max(dot(half_vector,half_vector),1e-12));
+        let phong=dot(spec_dir,reflect(-eye,s.normal));
+        let spec=pow(saturate(select(phong,blinn,m.flags.x==1u)),s.exponent);
         color = s.color * (indirect*m.factors.y+direct) + spec_light*spec*s.specular + s.rim + s.emission;
     }
     if base.a < m.secondary_cutoff.w { discard; }

@@ -16,11 +16,27 @@ use glam::{
 use heatel::{Resource, world::WorldDescriptors};
 use heatel_dota::world::DotaEnvironment;
 
-fn environment(root: &std::path::Path) -> DotaEnvironment {
+fn environment(root: &std::path::Path) -> (DotaEnvironment, f32) {
     let dir = heatel::DirSource::new(root);
     let base = heatel::Vpk::open(&dir, "pak01_dir.vpk").unwrap();
     let map = heatel::Vpk::open(&dir, "maps/dota.vpk").unwrap();
-    DotaEnvironment::read(&dir, &[&map, &base], "maps/dota/world.vwrld_c").unwrap()
+    let path = "maps/dota/world.vwrld_c";
+    let packages = [&map, &base];
+    let keys = heatel::world::EntityKeyTable::with_defaults(&["MinExposure", "MaxExposure"]);
+    let lumps = heatel::world::active_entity_lumps_with_keys(&dir, &packages, path, &keys).unwrap();
+    let mut controllers = lumps
+        .iter()
+        .flat_map(|l| &l.entities)
+        .filter(|e| e.get("classname").and_then(|c| c.as_str()) == Some("env_tonemap_controller"));
+    let controller = controllers.next().unwrap();
+    assert!(
+        controllers.next().is_none(),
+        "need active tonemap selection"
+    );
+    let exposure = |key| controller.get(key).unwrap().as_f64().unwrap() as f32;
+    let fixed = exposure("MinExposure");
+    assert_eq!(fixed, exposure("MaxExposure"), "need adaptive exposure");
+    (DotaEnvironment::read(&dir, &packages, path).unwrap(), fixed)
 }
 
 use std::{collections::BTreeMap, env, path::PathBuf};
@@ -54,13 +70,13 @@ fn linear(n: f32) -> f32 {
     }
 }
 
-fn camera(index: usize, world: &DotaEnvironment) -> View {
+fn camera(index: usize, world: &DotaEnvironment, exposure: f32) -> View {
     let metadata: serde_json::Value =
         serde_json::from_slice(&std::fs::read(golden(index, "json")).unwrap()).unwrap();
-    camera_from_frame(&metadata, world)
+    camera_from_frame(&metadata, world, exposure)
 }
 
-fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> View {
+fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment, exposure: f32) -> View {
     let [width, height]: [u32; 2] =
         serde_json::from_value(metadata["physical_size"].clone()).unwrap();
     let camera = &metadata["camera"];
@@ -111,6 +127,7 @@ fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> V
     let mut ambient = Vec3::ZERO;
     let mut direction = Vec3::ZERO;
     let mut spec_dir = Vec3::ZERO;
+    let mut sky_dir = Vec3::ZERO;
     let mut darkness = 0.;
     let mut environment = Environment {
         fog_exponent: profile.fog_exponent as f32,
@@ -129,6 +146,8 @@ fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> V
         };
         direction += ray(source.sun_angles[period], profile.sun_dir);
         spec_dir += ray(source.specular_angles[period], profile.spec_dir);
+        sky_dir += ray(source.ambient_angles[period], profile.sun_dir);
+        add(&mut environment.sky_tint, rgb(z.sky_tint));
         sun += rgb(z.sun) * z.sun_scale as f32;
         ambient += rgb(z.sky) * z.sky_scale as f32;
         add(&mut environment.shade, rgb(z.shade) * z.shade_scale as f32);
@@ -148,6 +167,7 @@ fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> V
     }
     let direction = direction.normalize();
     environment.specular_direction = spec_dir.normalize().to_array();
+    environment.ambient_direction = sky_dir.normalize().to_array();
     let [lo, hi] = world.fog_of_war.bounds.expect("authored map bounds");
     let shadow = directx::orthographic(-2400., 2400., -2400., 2400., 1., 10000.);
     View {
@@ -166,7 +186,7 @@ fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment) -> V
             (hi[1] - lo[1]) as f32,
         ],
         fog_light: darkness.recip(),
-        exposure: 1. / std::f32::consts::PI,
+        exposure,
         sample: Sample::END,
     }
 }
@@ -647,9 +667,9 @@ pub fn build() -> Fixture {
         .overlay("maps/dota.vpk")
         .unwrap();
     let world = install.world("maps/dota/world.vwrld_c").unwrap();
-    let lighting = environment(&root);
+    let (lighting, exposure) = environment(&root);
     let views = (0..CAPTURES.len())
-        .map(|i| camera(i, &lighting))
+        .map(|i| camera(i, &lighting, exposure))
         .collect::<Vec<_>>();
     let map = map_geometry(&install, &world, &views);
     let actors = bodies(&install);

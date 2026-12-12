@@ -124,12 +124,17 @@ impl Params<'_> {
     }
 }
 
+enum Input<'a> {
+    Texture(Link<Texture>, &'a Texture, Vec<u8>),
+    Solid([u8; 4]),
+}
+
 /// One material table and deduplicated mip chains per loaded asset graph.
 /// IDs are local to this table. Upload one page per compatible input.
 pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
-    pages: Vec<(Link<Texture>, &'a Texture, Vec<u8>)>,
+    pages: Vec<Input<'a>>,
     table: Vec<(Link<assets::Material>, [u32; 4], Material)>,
     pub(crate) remaining: usize,
     flow: Option<Link<Texture>>,
@@ -173,13 +178,23 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn pages(&self) -> impl Iterator<Item = Page<'_>> {
-        self.pages.iter().map(|(_, t, data)| Page {
-            size: t.storage(),
-            display: t.display(),
-            layers: u32::from(t.layers()),
-            mips: t.levels().len() as u32,
-            format: format(t),
-            data,
+        self.pages.iter().map(|input| match input {
+            Input::Solid(data) => Page {
+                size: [1; 2],
+                display: [1; 2],
+                layers: 1,
+                mips: 1,
+                format: F::Rgba8UnormSrgb,
+                data,
+            },
+            Input::Texture(_, t, data) => Page {
+                size: t.storage(),
+                display: t.display(),
+                layers: u32::from(t.layers()),
+                mips: t.levels().len() as u32,
+                format: format(t),
+                data,
+            },
         })
     }
 
@@ -188,7 +203,11 @@ impl<'a> Surfaces<'a> {
     }
 
     pub fn image(&mut self, link: Link<Texture>) -> Result<(Image, Packing), Error> {
-        let index = if let Some(i) = self.pages.iter().position(|p| p.0 == link) {
+        let index = if let Some(i) = self
+            .pages
+            .iter()
+            .position(|p| matches!(p,Input::Texture(key,_,_) if *key==link))
+        {
             i
         } else {
             let key = self
@@ -202,7 +221,8 @@ impl<'a> Surfaces<'a> {
                 return Err(Error::Invalid("expected a 2D texture"));
             }
             self.charge(t.gpu_bytes())?;
-            self.pages.push((link, t, t.levels().concat()));
+            self.pages
+                .push(Input::Texture(link, t, t.levels().concat()));
             self.pages.len() - 1
         };
         Ok((
@@ -210,7 +230,10 @@ impl<'a> Surfaces<'a> {
                 page: PageId::new(index as u32),
                 layer: 0,
             },
-            self.pages[index].1.packing(),
+            match self.pages[index] {
+                Input::Texture(_, t, _) => t.packing(),
+                Input::Solid(_) => unreachable!(),
+            },
         ))
     }
 
@@ -260,6 +283,32 @@ impl<'a> Surfaces<'a> {
             Surface::Water => "g_tFlow",
             _ => "g_tColor",
         };
+        // A texture-free solid compiles into its own constant texel. Only
+        // F_SOLID_COLOR can supply this input. Missing textures still fail.
+        let solid = if family == Surface::GlobalLit && p.enabled("F_SOLID_COLOR") {
+            let value = crate::cull::with_w(
+                p.rgb("g_vColorTint", [1.; 3])
+                    .map(|v| (v * 255.).round() as u8),
+                255,
+            );
+            let index = if let Some(i) = self
+                .pages
+                .iter()
+                .position(|p| matches!(p,Input::Solid(c) if *c==value))
+            {
+                i
+            } else {
+                self.charge(4)?;
+                self.pages.push(Input::Solid(value));
+                self.pages.len() - 1
+            };
+            Some(Image {
+                page: PageId::new(index as u32),
+                layer: 0,
+            })
+        } else {
+            None
+        };
         let flow = self.flow;
         let mut texture = |key: &str| {
             let link = if key == "g_tFlow" {
@@ -269,13 +318,21 @@ impl<'a> Surfaces<'a> {
             };
             link.map(|link| self.image(link)).transpose()
         };
-        let (color, packing) = texture(base)?.ok_or(Error::Invalid("missing VMAT base input"))?;
+        let (color, packing) = if let Some(image) = solid {
+            (image, Packing::Plain)
+        } else {
+            texture(base)?.ok_or(Error::Invalid("missing VMAT base input"))?
+        };
         let mut m = Material::unlit(color);
         m.surface = family;
         m.ycocg = packing == Packing::YCoCg;
         m.casts_shadow = !p.enabled("F_DO_NOT_CAST_SHADOWS");
         m.double_sided = p.enabled("F_RENDER_BACKFACES");
-        let tint = p.color("g_vColorTint");
+        let tint = if solid.is_some() {
+            [1.; 3]
+        } else {
+            p.color("g_vColorTint")
+        };
         m.tint = crate::cull::with_w(tint, 1.);
         m.secondary_tint = p.color("g_vColorTint2");
         if p.enabled("F_ALPHA_TEST") {
@@ -382,15 +439,15 @@ impl<'a> Surfaces<'a> {
                     noise_strength: p.scalar("g_flNoiseStrength", 2.),
                     reflectance: p.scalar("g_flReflectance", 0.33),
                     reflection: crate::cull::with_w(
-                        p.rgb("g_vReflectionColor", [1.; 3]),
+                        p.color("g_vReflectionColor"),
                         p.scalar("g_flReflectionAmount", 0.2),
                     ),
                     refraction: crate::cull::with_w(
-                        p.rgb("g_vRefractionTint", [1.; 3]),
+                        p.color("g_vRefractionTint"),
                         p.scalar("g_flRefractionAmount", 0.06),
                     ),
                     fog: crate::cull::with_w(
-                        p.rgb("g_vWaterFogColor", [0.; 3]),
+                        p.rgb("g_vWaterFogColor", [0.; 3]).map(linear),
                         p.scalar("g_flWaterDepth", 35.),
                     ),
                 });

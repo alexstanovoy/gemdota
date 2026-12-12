@@ -354,3 +354,17 @@ For side-by-side inspection save the comparator output to metrics.jsonl
 in the sweep directory and run `python3 -B examples/review.py target/after`.
 Open the resulting local review.html. It links both original sizes, with
 no writes under the stock root.
+
+### Exposure and untextured inputs
+
+The installed env_tonemap_controller fixes both exposure bounds to
+1.0. The fixture now reads it and checks the bounds match. This removes
+an additional 1/π factor used in the first two sweeps. Ambient direction
+and sky tint come from the same weighted zones. Water's three colour
+vectors use the VMAT colour transfer. The world shader uses the material's
+specular exponent on the reflected ray.
+
+The edge case is global_lit_simple with F_SOLID_COLOR and g_vColorTint,
+with no texture input. A constant texel compiles that authored colour.
+Missing g_tColor without this flag still fails. The Faceless Void texel
+test also checks exact veil and distance-fog ordering at fixed depth.

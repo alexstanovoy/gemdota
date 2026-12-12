@@ -73,6 +73,8 @@ impl View {
                 || e.shade
                     .iter()
                     .chain(&e.ground)
+                    .chain(&e.sky_tint)
+                    .chain(&e.ambient_direction)
                     .chain(&e.specular)
                     .chain(&e.specular_direction)
                     .chain(&e.distance_fog)
@@ -83,6 +85,8 @@ impl View {
             return Err(Error::Invalid("environment"));
         }
         Ok(GpuFrame {
+            sky: with_w(e.sky_tint, 0.),
+            ambient_direction: with_w(e.ambient_direction, 0.),
             shade: with_w(e.shade, f32::from(self.environment.is_some())),
             ground: with_w(e.ground, 0.),
             specular: with_w(e.specular, 0.),

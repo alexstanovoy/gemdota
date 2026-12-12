@@ -456,6 +456,30 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     let opaque = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(opaque.depth, [0.25f32.to_bits(); 9]);
     assert_eq!(opaque.color, [0, 0, 0, 255].repeat(9));
+    // The surviving foreground covers the same pixels under the
+    // projected veil. Distance fog is applied to that result last.
+    apply(&mut renderer, 2, &[fog(&[0])]).unwrap();
+    let mut view = camera();
+    let mut zone = Environment {
+        fog_start: 10.,
+        fog_end: 20.,
+        fog_exponent: 2.,
+        veil_tint: [0., 1., 0.],
+        distance_fog: [0., 0., 1.],
+        ..Environment::default()
+    };
+    view.environment = Some(zone);
+    renderer.draw(view, &target).unwrap();
+    let veiled = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(veiled.color, [0, 255, 0, 255].repeat(9));
+    assert_eq!(veiled.depth, opaque.depth);
+    zone.fog_start = 0.;
+    zone.fog_end = 1.;
+    view.environment = Some(zone);
+    renderer.draw(view, &target).unwrap();
+    let distant = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(distant.color, [0, 0, 255, 255].repeat(9));
+    assert_eq!(distant.depth, opaque.depth);
 }
 
 #[test]
