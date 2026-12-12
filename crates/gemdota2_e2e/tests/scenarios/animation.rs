@@ -170,3 +170,50 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
         ),
     );
 }
+
+#[test]
+fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commit() {
+    use bota_proto::{AbilityId, ActionPhaseView, CastView, HeroId, SlotId, UnitActionPhase};
+    use gemdota2_testkit::Server;
+
+    let server = Server::demo();
+    let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let mut source = player.frame().snapshot().clone();
+    let hero = source.player(SlotId(0)).unwrap().unit.unwrap();
+    let now = player.now();
+    for (phase, disclosed, hz, expected) in [
+        (UnitActionPhase::CastPoint, true, 20, Some(62_500)),
+        (UnitActionPhase::CastPoint, true, 60, Some(20_833)),
+        (UnitActionPhase::CastPoint, false, 20, None),
+        (UnitActionPhase::CastBackswing, true, 20, None),
+    ] {
+        let unit = source.units.iter_mut().find(|u| u.id == hero).unwrap();
+        unit.cast = Some(CastView {
+            ability: disclosed.then_some(AbilityId::BERSERKERS_CALL),
+            goes_off_in: 4,
+        });
+        unit.action_phase = Some(ActionPhaseView {
+            phase,
+            elapsed: 1250,
+        });
+        let mut world = World::new(TickRate::synthetic(hz).unwrap(), Team::Radiant, 1);
+        world
+            .ingest(now, Arc::new(source.clone()), &[], |context| {
+                expect(
+                    context.casts().count(),
+                    Expected::contract("cast point is no release", 0),
+                );
+            })
+            .unwrap();
+        let frame = world.sample(now).unwrap();
+        expect(
+            frame
+                .windup(hero)
+                .map(|w| (w.ability, w.age.micros(), w.remaining_ticks)),
+            Expected::contract(
+                "1250 public beats equal 1.25 intervals, preserving the supplied remaining count",
+                expected.map(|age| (AbilityId::BERSERKERS_CALL, age, 4)),
+            ),
+        );
+    }
+}

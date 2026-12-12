@@ -2,7 +2,7 @@
 //! authorized binding at the logical marker, never a device play cursor.
 use crate::api::{Speed, TickRate};
 use alloc::{collections::BTreeMap, sync::Arc};
-use bota_proto::{AbilityId, EntityId, EventKind};
+use bota_proto::{AbilityId, EntityId};
 use core::num::NonZeroU32;
 use gemdota2_audio::{
     self as audio, AudioEngine, Catalog, Command, Cue, Epoch, Error, GameTime, Media, Perspective,
@@ -99,24 +99,14 @@ impl Soundtrack {
             return Ok(());
         };
         let follow = |id| audio::Source::Follow(Self::emitter(id, attachment));
-        for fact in context.facts() {
-            let EventKind::AbilityCast {
-                caster,
-                ability,
-                target,
-                point,
-                ..
-            } = fact.event()
-            else {
-                continue;
-            };
-            let Some(hook) = index.hook(ability, audio::Trigger::AbilityCast) else {
+        for cast in context.casts() {
+            let Some(hook) = index.hook(&cast.ability(), audio::Trigger::AbilityCast) else {
                 continue;
             };
             let origins = audio::Origins {
-                caster: Some(follow(*caster)),
-                target: target.as_deref().copied().map(follow),
-                point: point.and_then(|p| {
+                caster: Some(follow(cast.caster())),
+                target: cast.target().map(follow),
+                point: cast.point().and_then(|p| {
                     let z = elevation(p)?;
                     Some(audio::Point(
                         [p.x, p.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
@@ -126,7 +116,7 @@ impl Soundtrack {
             let request = Request {
                 epoch: self.epoch,
                 key: audio::Key {
-                    occurrence: fact.occurrence().id(),
+                    occurrence: cast.fact().occurrence().id(),
                     ..audio::Key::default()
                 },
                 at: Time::Game(GameTime::ticks(game_tick, 0, self.hz)),

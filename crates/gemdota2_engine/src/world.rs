@@ -1,5 +1,7 @@
 //! A live history for one point of view. The session admits records and the
 //! engine keeps their presentation horizon, including the older discrete state.
+mod cast;
+pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod scene;
 use crate::api::{Instant, Live, Tick, TickRate, TimingError};

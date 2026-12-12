@@ -10,6 +10,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 - Two new input cases passed. Quantized ground clicks, out-of-range rejection, Shift attack-move versus immediate learn, and distinct stop and hold orders. The host supplies the ally click preference explicitly.
 - One live session mounted both displayed templates using the real asset queue. Shared shards decode once. The combined picking scenario passed for an own-body ground click and an enemy attack.
 
+- Cast poses now read the elapsed beat count at the displayed cut. The sound path uses the typed release iterator. The 20 and 60 Hz fractional-beat test passed, including a withheld inflictor and recovery without a release.
+
 ## Earlier verification
 
 | Scope | Result |

@@ -33,8 +33,8 @@ pub mod api {
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{AbilityPress, ChatLine, MatchHud};
     pub use super::world::{
-        EffectStream, Fact, GameTime, Occurrence, SceneBatch, SceneReader, TickContext, UnitSample,
-        World, WorldError, WorldFrame, ability_key,
+        CastCommit, EffectStream, Fact, GameTime, Occurrence, SceneBatch, SceneReader, TickContext,
+        UnitSample, Windup, World, WorldError, WorldFrame, ability_key,
     };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
