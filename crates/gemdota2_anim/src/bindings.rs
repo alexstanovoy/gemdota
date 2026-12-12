@@ -25,25 +25,51 @@ impl<'a> AbilityAnimation<'a> {
     /// Local fields override shared definitions, then the declared class and ability_base.
     /// An explicitly empty field clears an inherited one.
     pub fn read(global: &'a Kv, unit: &'a Kv, key: &str) -> Result<Option<Self>, String> {
-        let local = unit
-            .get("AbilityDefinitions")
-            .and_then(|definitions| definitions.get(key));
-        let shared = global.get(key);
-        if local.is_none() && shared.is_none() {
-            return Ok(None);
-        }
-        let class = [local, shared]
-            .into_iter()
-            .flatten()
-            .find_map(|row| row.get("BaseClass")?.as_str())
-            .and_then(|name| global.get(name.trim()));
-        let field = |name: &str| {
-            [local, shared, class, global.get("ability_base")]
+        let definitions = unit.get("AbilityDefinitions");
+        let mut cursor = key;
+        // Each level may have a local overlay and a shared definition. Keep
+        // both before consulting the next class. Bound the chain as in the KV reader.
+        let mut rows: [Option<&Kv>; 32] = [None; 32];
+        let mut used = 0;
+        while !cursor.is_empty() {
+            let local = definitions.and_then(|d| d.get(cursor));
+            let shared = global.get(cursor);
+            if local.is_none() && shared.is_none() {
+                break;
+            }
+            if used == rows.len() {
+                return Err(format!("{key} exceeds 16 animation base classes"));
+            }
+            for row in [local, shared].into_iter().flatten() {
+                if rows[..used]
+                    .iter()
+                    .flatten()
+                    .any(|&r| std::ptr::eq::<Kv>(r, row))
+                {
+                    return Err(format!("{key} has cyclic animation base class {cursor}"));
+                }
+            }
+            rows[used..used + 2].copy_from_slice(&[local, shared]);
+            used += 2;
+            cursor = [local, shared]
                 .into_iter()
                 .flatten()
+                .find_map(|row| row.get("BaseClass")?.as_str())
+                .unwrap_or_default()
+                .trim();
+        }
+        if used == 0 {
+            return Ok(None);
+        }
+        let field = |name: &str| {
+            rows[..used]
+                .iter()
+                .copied()
+                .flatten()
+                .chain(global.get("ability_base"))
                 .find_map(|row| row.get(name)?.as_str())
                 .map(str::trim)
-                .filter(|text| !text.is_empty())
+                .filter(|value| !value.is_empty())
         };
         let gesture = match field("AbilityCastGestureSlot") {
             None => None,

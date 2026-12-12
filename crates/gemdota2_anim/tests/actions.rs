@@ -445,3 +445,37 @@ fn explicit_invalid_cast_blocks_inherited_playback_without_replacing_an_existing
     );
     assert_eq!(actor.current(Slot::Base).unwrap().handle, original);
 }
+
+#[test]
+fn local_and_shared_base_chains_resolve_each_field_and_reject_cycles() {
+    let unit = heatel::keyvalues::parse_kv(
+        r#""AbilityDefinitions"{
+        "leaf"{"BaseClass" "mid" "AbilityCastPoint" "0.25"}
+        "mid"{"BaseClass" "parent" "AbilityChannelAnimation" ""}
+        "cycle"{"BaseClass" "other"}
+    }"#,
+    )
+    .unwrap();
+    let shared = heatel::keyvalues::parse_kv(
+        r#"
+        "ability_base"{"AbilityCastGestureSlot" "DEFAULT"}
+        "leaf"{"AnimationPlaybackRate" "1.25"}
+        "mid"{"AbilityCastPoint" "0.5"}
+        "parent"{"AbilityCastAnimation" "inherited" "AbilityChannelAnimation" "cleared"}
+        "other"{"BaseClass" "cycle"}
+    "#,
+    )
+    .unwrap();
+    let row = AbilityAnimation::read(&shared, &unit, "leaf")
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.cast, Some("inherited"));
+    assert_eq!(row.channel, None);
+    assert_eq!(row.gesture, Some(GestureSlot::Default));
+    assert_eq!(row.cast_point(1), Some(Span(250000)));
+    assert_eq!(row.playback, Rate::fit(Span(5), Span(4)).unwrap());
+    assert_eq!(
+        AbilityAnimation::read(&shared, &unit, "cycle").unwrap_err(),
+        "cycle has cyclic animation base class cycle"
+    );
+}
