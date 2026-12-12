@@ -135,7 +135,7 @@ fn move_and_attack_share_a_cooldown_through_the_exact_last_sample() {
     let attack = line(book, who, "TLK_DOTA_ATTACK");
     e.advance(Sample(ready - 1), &media).unwrap();
     assert_eq!(e.voice_count(), 0);
-    let mut r = request(0, 11);
+    r.key.occurrence = 11;
     r.at = Time::Game(e.clock().game_at(e.sample()));
     assert_eq!(e.respond(r, attack).unwrap(), None);
     e.advance(Sample(ready), &media).unwrap();

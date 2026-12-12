@@ -70,13 +70,17 @@ still require the appropriate disclosed attack variant.
   shared definitions, 566 items and 356 units. Only 543 hero abilities and
   two items declare AbilitySound. 34 abilities reference 20 names absent
   from all 946 resources (105,628 distinct names). Three nested manifest
-  references are unavailable (Dark Carnival act 2, test, staging).
+  references are unavailable (Dark Carnival act 2, test, staging). The direct
+  cook linked 594 commitment keys, 103 item-use keys, 26 named local actions,
+  6 ping kinds, all 9 rune activations, 1,829 events and 1,770 clip references.
+  The independent marker scan linked 334 distinct names. Counts by definition
+  include non-live rows and differ from the simulator registry above.
 - `data/bindings.tsv` distinguishes observed activations, conditional outcomes,
   interface bindings and ambiguous candidates. `data/replay_6997.tsv` adds
   456 bindings. `python3 tools/verify_witnesses.py data/replay_6997.tsv DUMPS`
   confirmed 30,530 starts across 38 public matches in both directions on
   match, tick, multiplicity and emitter class/role or world origin. This is
-  observational evidence, not a recipient grant. The audit rejected an
+  observational evidence. Only projected audiences grant playback. The audit rejected an
   aggregate-only Centaur movement match.
 - 1,884 layouts and 1,917 styles reference 173 resolved UI events. The 127
   models carry 6,614 PlaySound, 30 position, 74 stop, 188 attack, 5 backstab
@@ -147,6 +151,27 @@ python3 -B web/probe/check.py
 Set `AUDIO_TARGET` to the workspace target directory when integrated. The
 browser probe requires Chromium and matching wasm-bindgen. It serves temporary
 media over loopback and deletes it on exit.
+
+The single release acceptance run passed 47 checks. The cooldown fixture had
+incorrectly reset its audience to public. Preserving its player recipient made
+the focused retry pass, for 48 distinct passing checks. Formatting, strict
+Clippy and the Wasm browser-feature check passed. Offline native PCM matched
+bit for bit across seven pull sizes for 4,800 stereo frames. Impulse, gain,
+phase, pause, rebind, hidden actors, voice 65, overlapping ducks and exact
+speech timing have independent assertions. No stored PCM golden.
+
+Native 9950X3D, release with deterministic-render, 240 pulls of 200 stereo
+frames and listener updates every fourth pull. Installed Chronosphere voices
+and main VMIX. Times in µs, mean / p99, on a shared machine.
+
+| Voices | Start batch | Mix per pull | Projection change | Unchanged advance |
+|---|---:|---:|---:|---:|
+| 8 | 166 | 61 / 67 | 28 / 42 | 0.08 / 0.24 |
+| 64 | 664 | 186 / 218 | 230 / 265 | 0.51 / 0.88 |
+
+Native decode of 32 Axe lines took 22.9 ms total, 715 µs mean and 1,819 µs
+p99. The selected five-hero bank held 7,287,260 PCM bytes in 17 clips. Peak
+test process RSS was 65,432 KiB including VPK and cook overhead.
 
 Headless Chromium with gesture-required autoplay passed forced failure,
 trusted retry and rebind. Wasm decoded 32 Axe lines, 3,151,449 scalar samples,
