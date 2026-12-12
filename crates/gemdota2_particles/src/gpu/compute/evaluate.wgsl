@@ -656,6 +656,16 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                 if op.f!=0. {value=add(p.roll,product(value,op.e));}
                 p.roll=value;
             }
+            case 41u:{
+                let origin=commands[link.first+n-1u];
+                let delta=add3(p.position,-vec3(origin.a,origin.b,origin.c));
+                if op.d<=0. || squared(delta)<=product(op.d,op.d) {
+                    let v=mul3(delta,xyz);
+                    let d=add(product(p.radius,op.e),-add(add(v.x,v.y),v.z));
+                    let next=add3(p.position,scale(xyz,max(d,0.)));
+                    if any(next!=p.position) {p.position=next;}
+                }
+            }
             default:{}
         }
     }

@@ -134,3 +134,9 @@ Alternating direct writes and reusable staging pages measured upload plus submit
 p99 371 vs 524 µs. Kept direct writes. One 10.97 ms preparation outlier was
 largely off-thread (running maximum 0.69 ms). The 3,795 remaining CPU rows use
 both distance and plane constraints.
+
+Distance and plane ordering completed all 1,411,065 device rows. 179/181 nodes
+have device programs, the remaining two are empty containers. 62,529 rows in
+36 nodes also provide motion to host consumers. All 180,616,320 bytes match
+on 600 frames. CPU sim+draw p99 0.917 ms, hybrid host p99 1.215 ms, GPU p99
+0.443 ms. The benchmark asserts the exact row count and zero CPU-only rows.

@@ -388,6 +388,10 @@ fn main() {
         let [begin, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(bytes);
         *sample = ((end - begin) as f64 * f64::from(queue.get_timestamp_period())).round() as u64;
     }
+    assert_eq!(checked, FRAMES);
+    assert_eq!(rows, 1_411_065);
+    assert_eq!(device_rows, rows, "a live row fell back to CPU output");
+    assert_eq!(checked_bytes, rows * size_of::<gpu::Particle>() as u64);
     let metrics: Vec<_> = cpu.iter().map(CpuParticleSim::metrics).collect();
     println!("matched checkpoints={checked} bytes={checked_bytes}");
     println!(
