@@ -1,0 +1,163 @@
+use std::ops::{Add, AddAssign, Sub, SubAssign};
+
+/// Signed 1/64 of a design pixel. Arithmetic saturates at the bounds of the layout space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LayoutUnit(i32);
+
+impl LayoutUnit {
+    pub const ZERO: Self = Self(0);
+    pub const fn px(pixels: i32) -> Self {
+        Self(pixels.saturating_mul(64))
+    }
+    pub const fn raw(self) -> i32 {
+        self.0
+    }
+    pub const fn from_raw(raw: i32) -> Self {
+        Self(raw)
+    }
+    pub(crate) fn scaled(self, num: i32, den: i32) -> Self {
+        Self(div_round(
+            i64::from(self.0) * i64::from(num),
+            i64::from(den),
+        ))
+    }
+}
+
+impl Add for LayoutUnit {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0.saturating_add(rhs.0))
+    }
+}
+impl AddAssign for LayoutUnit {
+    fn add_assign(&mut self, rhs: Self) {
+        *self = *self + rhs;
+    }
+}
+impl Sub for LayoutUnit {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0.saturating_sub(rhs.0))
+    }
+}
+impl SubAssign for LayoutUnit {
+    fn sub_assign(&mut self, rhs: Self) {
+        *self = *self - rhs;
+    }
+}
+
+// Nearest representable subpixel, ties away from zero.
+pub(crate) fn div_round(n: i64, d: i64) -> i32 {
+    debug_assert!(d > 0);
+    let value = n.saturating_add(n.signum() * (d / 2)) / d;
+    value.clamp(i32::MIN.into(), i32::MAX.into()) as i32
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub origin: [LayoutUnit; 2],
+    pub size: [LayoutUnit; 2],
+}
+
+impl Rect {
+    pub fn px(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            origin: [x, y].map(LayoutUnit::px),
+            size: [width, height].map(LayoutUnit::px),
+        }
+    }
+
+    pub(crate) fn end(self, axis: usize) -> LayoutUnit {
+        self.origin[axis] + self.size[axis]
+    }
+
+    pub fn intersect(self, other: Self) -> Self {
+        let origin = std::array::from_fn(|a| self.origin[a].max(other.origin[a]));
+        let size = std::array::from_fn(|a| {
+            (self.end(a).min(other.end(a)) - origin[a]).max(LayoutUnit::ZERO)
+        });
+        Self { origin, size }
+    }
+
+    /// Half-open edges assign a shared seam to exactly one panel.
+    pub fn contains(self, point: [LayoutUnit; 2]) -> bool {
+        (0..2).all(|a| self.origin[a] <= point[a] && point[a] < self.end(a))
+    }
+}
+
+/// Signed 1/64 of a device pixel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysicalPx(i32);
+
+impl PhysicalPx {
+    pub const fn raw(self) -> i32 {
+        self.0
+    }
+}
+
+/// Safe rectangle in device pixels, after device pixel ratio (DPR) is applied by the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    origin: [i32; 2],
+    size: [i32; 2],
+}
+
+const DESIGN_HEIGHT: i32 = 1080;
+
+impl Viewport {
+    pub fn new(width: i32, height: i32) -> Option<Self> {
+        let size = [width, height];
+        size.iter()
+            .all(|&x| (1..=i32::MAX / 64).contains(&x))
+            .then_some(Self {
+                origin: [0; 2],
+                size,
+            })
+    }
+
+    pub fn inset(self, left: i32, top: i32, right: i32, bottom: i32) -> Option<Self> {
+        if [left, top, right, bottom].iter().any(|&x| x < 0) {
+            return None;
+        }
+        let mut inner = Self::new(
+            self.size[0].checked_sub(left)?.checked_sub(right)?,
+            self.size[1].checked_sub(top)?.checked_sub(bottom)?,
+        )?;
+        inner.origin = [self.origin[0] + left, self.origin[1] + top];
+        Some(inner)
+    }
+
+    pub fn bounds(self) -> Rect {
+        Rect {
+            origin: [LayoutUnit::ZERO; 2],
+            size: self
+                .size
+                .map(|v| LayoutUnit::px(v).scaled(DESIGN_HEIGHT, self.size[1])),
+        }
+    }
+
+    pub fn point(self, x: i32, y: i32) -> [LayoutUnit; 2] {
+        std::array::from_fn(|a| {
+            LayoutUnit::px([x, y][a].saturating_sub(self.origin[a]))
+                .scaled(DESIGN_HEIGHT, self.size[1])
+        })
+    }
+
+    /// [x, y, width, height]. Round the two edges so adjacent boxes stay adjacent.
+    pub fn physical(self, rect: Rect) -> [PhysicalPx; 4] {
+        let edge = |v: LayoutUnit, axis: usize| {
+            v.scaled(self.size[1], DESIGN_HEIGHT)
+                .raw()
+                .saturating_add(self.origin[axis] * 64)
+        };
+        let x = edge(rect.origin[0], 0);
+        let y = edge(rect.origin[1], 1);
+        [
+            x,
+            y,
+            edge(rect.end(0), 0).saturating_sub(x),
+            edge(rect.end(1), 1).saturating_sub(y),
+        ]
+        .map(PhysicalPx)
+    }
+}

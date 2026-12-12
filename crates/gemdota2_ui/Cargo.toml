@@ -1,0 +1,22 @@
+[package]
+name = "gemdota2_ui"
+edition = "2024"
+version = "0.1.0"
+license = "BSD-3-Clause"
+
+[dependencies]
+heatel = { path = "../../../../gemdota2-core/heatel", default-features = false }
+harfrust = { version = "0.12", default-features = false, features = ["std"] }
+read-fonts = { version = "0.41", default-features = false, features = ["std"] }
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data", "std"] }
+unicode-linebreak = { version = "0.1.5", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = "deny"
+float_arithmetic = "deny"
+
+[workspace]
