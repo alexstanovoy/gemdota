@@ -117,3 +117,29 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
         Expected::contract("at least one drawable update on device", true),
     );
 }
+
+#[test]
+fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating() {
+    use fx::gpu::compute::Error;
+    let (device, queue) = pollster::block_on(async {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+        adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 5,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+    });
+    expect(
+        Evaluator::new(&device, &queue, &[]).err(),
+        Expected::contract(
+            "the sixth storage buffer preserves pre-fade alpha across dispatches",
+            Some(Error::InsufficientBindings),
+        ),
+    );
+}

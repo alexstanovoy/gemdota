@@ -16,6 +16,7 @@ use crate::{
 pub(crate) struct Deferred {
     rows: Vec<Row>,
     radius_predicate: bool,
+    alpha_predicate: bool,
 }
 #[derive(Clone)]
 struct Row {
@@ -43,6 +44,7 @@ fn channel(field: ScalarField) -> Option<u8> {
         ScalarField::AlphaAlternate => 5,
         ScalarField::TrailLength => 6,
         ScalarField::StatusSpecExp => 7,
+        ScalarField::Alpha => 8,
         _ => return None,
     })
 }
@@ -81,24 +83,50 @@ fn supports(op: &Op) -> bool {
         | Op::Spin { .. }
         | Op::FadeAlternate { .. }
         | Op::SetToControlPoint { .. }
-        | Op::PositionLock {
-            rotate: false,
-            range: 0.,
-            ..
-        } => true,
-        Op::Direction {
+        | Op::PositionLock { rotate: false, .. }
+        | Op::Direction {
             field: VectorField::Normal,
-            angle: 0.,
             ..
         }
+        | Op::RotateVector {
+            field: VectorField::Normal,
+            ..
+        }
+        | Op::RemapPointToVector {
+            field: VectorField::Color,
+            ..
+        }
+        | Op::LerpToVectorInEndCap {
+            field: VectorField::Color,
+            ..
+        }
+        | Op::Orient2dRelToCp {
+            field: ScalarField::Rotation | ScalarField::Yaw,
+            ..
+        }
+        | Op::PreviousDistance {
+            field: ScalarField::AlphaAlternate,
+            ..
+        }
+        | Op::ScalePreviousDistance {
+            field: ScalarField::Alpha,
+            method: SetMethod::ScaleInitial,
+            ..
+        }
+        | Op::AlphaDecay { .. }
         | Op::RadiusDecay { .. } => true,
+        Op::DampenToCp { scale, .. } => matches!(scale, 0. | 0.125 | 0.25 | 0.5 | 1. | 2.),
+        Op::OscillateVector(v) => {
+            independent(&v.multiplier) && independent(&v.offset) && independent(&v.rate_scale)
+        }
+        Op::MaxVelocity { min, max } => independent(min) && independent(max),
         Op::RotateAroundAxis { axis, rate, .. } => vector_independent(axis) && independent(rate),
         Op::DistanceToCp {
             input,
             output,
             scale,
-            field: ScalarField::AlphaAlternate,
-            method: SetMethod::Replace,
+            field: ScalarField::AlphaAlternate | ScalarField::Radius | ScalarField::Alpha,
+            method: SetMethod::Replace | SetMethod::ScaleCurrent,
             ..
         } => input.iter().chain(output).all(independent) && vector_independent(scale),
         Op::LerpToInEndCap { field, .. }
@@ -113,8 +141,36 @@ fn supports(op: &Op) -> bool {
     }
 }
 
+fn neighbor_stages(def: &SystemDefinition) -> usize {
+    def.operators.iter().filter(|s|matches!(&s.function,Update::Particle(op) if matches!(**op,Op::PreviousDistance{..}|Op::ScalePreviousDistance{..}))).count()
+}
+
+fn predicates(def: &SystemDefinition) -> (bool, bool) {
+    let mut radius = false;
+    let mut alpha = false;
+    for stage in &def.operators {
+        if let Update::Particle(op) = &stage.function {
+            radius |= matches!(**op, Op::RadiusDecay { .. });
+            alpha |= matches!(**op, Op::AlphaDecay { .. });
+        }
+    }
+    (radius, alpha)
+}
+
 impl Deferred {
     fn per_row(def: &SystemDefinition) -> usize {
+        let (radius, alpha) = predicates(def);
+        if def.operators.iter().any(|s| {
+            matches!(&s.function, Update::Particle(op) if matches!(**op,
+            Op::DistanceToCp{field:ScalarField::Radius,..} if radius) || matches!(**op,
+            Op::DistanceToCp{field:ScalarField::Alpha,..} if alpha))
+        }) {
+            return 0;
+        }
+        if neighbor_stages(def)>0 && (alpha || !def.forces.is_empty() || def.operators.iter().any(|s|
+            matches!(&s.function,Update::Particle(op) if matches!(**op,
+            Op::VectorNoise{..}|Op::SetToControlPoint{..}|Op::PositionLock{..}|Op::RotateAroundAxis{..}|
+            Op::MaxVelocity{..}|Op::DampenToCp{..}|Op::OscillateVector(_))))) {return 0;}
         let supported = !def.children.iter().any(|c| reads_parent(&c.definition))
             && def.runnable
             && !def.operators.is_empty()
@@ -127,7 +183,7 @@ impl Deferred {
                 .all(|s| !matches!(s.function, PreEmission::Center { .. }))
             && def.forces.iter().all(|s| {
                 match s.function {
-                    Force::Constant(_) | Force::Random { .. } | Force::Varying { .. } | Force::Turbulence{..} => true,
+                    Force::Twist{..} | Force::Constant(_) | Force::Random { .. } | Force::Varying { .. } | Force::Turbulence{..} => true,
                     Force::Attract{falloff, ..} => matches!(falloff.abs(), 0.|0.25|0.5|1.|2.),
                     _ => false
                 }
@@ -145,7 +201,13 @@ impl Deferred {
                 unreachable!()
             };
             count += match op.as_ref() {
-                Op::VectorNoise { .. } | Op::DistanceToCp { .. } | Op::RotateAroundAxis { .. } => 2,
+                Op::PreviousDistance { .. }
+                | Op::ScalePreviousDistance { .. }
+                | Op::PositionLock { .. }
+                | Op::Direction { .. }
+                | Op::VectorNoise { .. }
+                | Op::DistanceToCp { .. }
+                | Op::RotateAroundAxis { .. } => 2,
                 Op::BasicMovement { .. } => {
                     1 + def.constraints.len()
                         + def
@@ -153,7 +215,7 @@ impl Deferred {
                             .iter()
                             .map(|s| match s.function {
                                 Force::Turbulence { .. } => 5,
-                                Force::Attract { .. } => 2,
+                                Force::Attract { .. } | Force::Twist { .. } => 2,
                                 _ => 1,
                             })
                             .sum::<usize>()
@@ -164,20 +226,33 @@ impl Deferred {
         count
     }
 
-    pub(super) fn max_commands(def: &SystemDefinition) -> usize {
-        let count = def.children.iter().fold(
-            Self::per_row(def).saturating_mul(def.max_particles),
-            |total, c| total.saturating_add(Self::max_commands(&c.definition)),
-        );
-        // One authored stop may split this node's interval in two.
+    /// Bound independent commands and neighbour motion replays separately.
+    /// An authored stop may split this node and its descendants into two intervals.
+    pub(super) fn max_commands(def: &SystemDefinition) -> (usize, usize) {
+        let count = Self::per_row(def);
+        let mut base = count.saturating_mul(def.max_particles);
+        let mut paired = if count > 0 {
+            let moves=def.operators.iter().filter(|s|matches!(&s.function,Update::Particle(op) if matches!(**op,Op::BasicMovement{..}))).count();
+            neighbor_stages(def)
+                .saturating_mul(moves)
+                .saturating_mul(1 + def.constraints.len())
+                .saturating_mul(def.max_particles)
+        } else {
+            0
+        };
+        for child in &def.children {
+            let (a, b) = Self::max_commands(&child.definition);
+            base = base.saturating_add(a);
+            paired = paired.saturating_add(b);
+        }
         if def
             .pre_emission
             .iter()
             .any(|s| matches!(s.function, PreEmission::StopAfter { .. }))
         {
-            count.saturating_mul(2)
+            (base.saturating_mul(2), paired.saturating_mul(4))
         } else {
-            count
+            (base, paired)
         }
     }
 
@@ -192,10 +267,11 @@ impl Deferred {
                     commands: Vec::with_capacity(instructions),
                 })
                 .collect();
-            let radius_predicate=def.operators.iter().any(|stage|matches!(&stage.function,Update::Particle(op) if matches!(**op,Op::RadiusDecay{..})));
+            let (radius_predicate, alpha_predicate) = predicates(def);
             instance.deferred = Some(Self {
                 rows,
                 radius_predicate,
+                alpha_predicate,
             });
         }
         for child in &mut instance.children {
@@ -228,6 +304,17 @@ impl Deferred {
     ) {
         let row = &mut self.rows[p.index];
         match *force {
+            Force::Twist {
+                cp,
+                local,
+                axis,
+                amount,
+            } => {
+                let axis = local.map_or(axis, |c| ctx.points[c].transform_direction(axis));
+                let c = ctx.points[cp].pos;
+                row.push(15, axis.to_array());
+                row.push(25, [c.x, c.y, c.z, amount, dt]);
+            }
             Force::Attract {
                 cp,
                 amount,
@@ -300,6 +387,59 @@ impl Deferred {
         self.rows[p.index].push(19, [c.x, c.y, c.z, lo, hi, passes as f32]);
     }
 
+    /// Capture the neighbour at the authored point, before any later death
+    /// or compaction. Replay only its motion since the last dispatch. This
+    /// avoids reading a concurrently written row, even across substeps.
+    pub(crate) fn neighbors(&mut self, op: &Op, pool: &ParticlePool, strength: f32) {
+        let (previous, [a, b], [c, d], alpha) = match *op {
+            Op::PreviousDistance {
+                previous,
+                input,
+                output,
+                ..
+            } => (previous, input, output, false),
+            Op::ScalePreviousDistance {
+                previous,
+                input,
+                output,
+                ..
+            } => (previous, input, output, true),
+            _ => unreachable!(),
+        };
+        let mut last = None;
+        for i in 0..pool.len() {
+            if pool.dead[i] || pool.missing_input[i] {
+                continue;
+            }
+            if let Some(j) = last {
+                let (left, right) = self.rows.split_at_mut(i);
+                let (dst, src): (&mut Row, &Row) = if previous {
+                    (&mut left[j], &right[0])
+                } else {
+                    (&mut right[0], &left[j])
+                };
+                if src.source == ABSENT {
+                    let birth = src.birth.expect("neighbor has been bound");
+                    let [x, y, z] = birth.position;
+                    let [u, v, w] = birth.velocity;
+                    dst.push(32, [x, y, z, u, v, w, 1.]);
+                } else {
+                    dst.push(32, [(src.source & 65535) as f32, (src.source >> 16) as f32]);
+                }
+                for cmd in &src.commands {
+                    if matches!(cmd.kind, 2 | 19) {
+                        dst.commands.push(Command {
+                            kind: cmd.kind | 256,
+                            ..*cmd
+                        });
+                    }
+                }
+                dst.push(33, [a, b, c, d, strength.clamp(0., 1.), f32::from(alpha)]);
+            }
+            last = Some(i);
+        }
+    }
+
     pub(crate) fn record(
         &mut self,
         op: &Op,
@@ -315,44 +455,101 @@ impl Deferred {
         let mut rng = particle_random(ctx.seed, p.pool.draw_key[i], ordinal);
         // The host must decide survival before issuing a dense draw. Mirror
         // only the channel read by the predicate, never the motion.
-        if self.radius_predicate
-            && matches!(
-                *op,
-                Op::InterpolateRadius { .. }
-                    | Op::Set {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::LerpToInEndCap {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::ClampScalar {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::RampScalar {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::OscillateScalar {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::OscillateScalarSimple {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-                    | Op::LerpScalar {
-                        field: ScalarField::Radius,
-                        ..
-                    }
-            )
-        {
+        let mirror = match *op {
+            Op::InterpolateRadius { .. } => self.radius_predicate,
+            Op::FadeIn { .. } | Op::FadeOut { .. } | Op::FadeAndKill { .. } => self.alpha_predicate,
+            Op::Set { field, .. }
+            | Op::LerpToInEndCap { field, .. }
+            | Op::ClampScalar { field, .. }
+            | Op::RampScalar { field, .. }
+            | Op::OscillateScalar { field, .. }
+            | Op::OscillateScalarSimple { field, .. }
+            | Op::LerpScalar { field, .. } => {
+                (self.radius_predicate && field == ScalarField::Radius)
+                    || (self.alpha_predicate && field == ScalarField::Alpha)
+            }
+            _ => false,
+        };
+        if mirror {
             op.apply(p, ctx, ordinal);
         }
         match *op {
-            Op::RadiusDecay { .. } => op.apply(p, ctx, ordinal),
+            Op::RadiusDecay { .. } | Op::AlphaDecay { .. } => op.apply(p, ctx, ordinal),
+            Op::DampenToCp { cp, range, scale } => {
+                let c = ctx.points[cp].pos;
+                if range > 0. {
+                    row.push(26, [c.x, c.y, c.z, range, scale]);
+                }
+            }
+            Op::MaxVelocity { ref min, ref max } => {
+                let at = p.scalar_context(ctx);
+                row.push(27, [min.eval(&at, &mut rng), max.eval(&at, &mut rng), dt]);
+            }
+            Op::Orient2dRelToCp {
+                cp,
+                offset,
+                strength,
+                field,
+            } => {
+                let c = cp.map_or(Vec3::ZERO, |id| ctx.points[id].pos);
+                row.push(
+                    28,
+                    [
+                        c.x,
+                        c.y,
+                        c.z,
+                        offset,
+                        strength.clamp(0., 1.),
+                        f32::from(cp.is_some()),
+                        f32::from(field == ScalarField::Yaw),
+                    ],
+                );
+            }
+            Op::OscillateVector(ref v) => {
+                if let Some(d) = crate::ops::oscillation_delta(v, p, ctx, ordinal) {
+                    let channel = match v.field {
+                        VectorField::Position => 0.,
+                        VectorField::PreviousPosition => 1.,
+                        VectorField::Color => 2.,
+                        VectorField::Normal => 3.,
+                    };
+                    row.push(29, [d.x, d.y, d.z, channel, f32::from(v.moves_previous)]);
+                }
+            }
+            Op::RotateVector {
+                axes,
+                rates,
+                normalize,
+                ..
+            } => {
+                if let Some(axis) =
+                    crate::math::sample_box(&mut rng, axes[0], axes[1]).try_normalize()
+                {
+                    let angle = rng.range(rates) * dt * ctx.strength;
+                    let q = crate::math::turn_about(axis, angle);
+                    row.push(30, [q.x, q.y, q.z, q.w, f32::from(normalize), 1.]);
+                }
+            }
+            Op::RemapPointToVector {
+                cp, input, output, ..
+            } => {
+                let v = crate::ops::remap_point(ctx.points[cp].pos, input, output);
+                row.push(31, [v.x, v.y, v.z, ctx.strength]);
+            }
+            Op::LerpToVectorInEndCap { time, value, .. } => {
+                if let Some(age) = ctx.end_cap_age {
+                    let left = time - (age - dt);
+                    row.push(
+                        31,
+                        [
+                            value.x,
+                            value.y,
+                            value.z,
+                            if left > dt { dt / left } else { 1. },
+                        ],
+                    );
+                }
+            }
             Op::LerpToInEndCap { field, time, value } => {
                 if let Some(age) = ctx.end_cap_age {
                     let left = time - (age - dt);
@@ -370,10 +567,20 @@ impl Deferred {
                 cp,
                 scale,
                 normalize,
+                angle,
+                axis,
                 ..
             } => {
                 let c = ctx.points[cp].pos;
-                row.push(20, [c.x, c.y, c.z, scale, f32::from(normalize)]);
+                if angle != 0.
+                    && let Some(axis) = axis.try_normalize()
+                {
+                    row.push(20, [c.x, c.y, c.z, 1., f32::from(normalize)]);
+                    let q = crate::math::turn_about(axis, angle);
+                    row.push(30, [q.x, q.y, q.z, q.w, 0., scale]);
+                } else {
+                    row.push(20, [c.x, c.y, c.z, scale, f32::from(normalize)]);
+                }
             }
             Op::RotateAroundAxis {
                 cp,
@@ -402,7 +609,8 @@ impl Deferred {
                 ref output,
                 ref scale,
                 active_range,
-                ..
+                method,
+                field,
             } => {
                 let at = p.scalar_context(ctx);
                 let [lo, hi] = input.each_ref().map(|s| s.eval(&at, &mut rng));
@@ -417,8 +625,10 @@ impl Deferred {
                         hi * hi,
                         a,
                         b,
-                        ctx.strength,
+                        ctx.strength.clamp(0., 1.),
                         f32::from(active_range),
+                        (channel(field).unwrap() + 16 * u8::from(method == SetMethod::ScaleCurrent))
+                            as f32,
                     ],
                 );
             }
@@ -659,6 +869,8 @@ impl Deferred {
                 jump,
                 window,
                 previous_scale,
+                range,
+                bias,
                 ..
             } => {
                 if age <= dt {
@@ -673,7 +885,21 @@ impl Deferred {
                     lock_strength([start, end.max(start)], age, life)
                 } * ctx.strength;
                 let shift = delta * scale;
-                row.push(11, [shift.x, shift.y, shift.z, hold, hold * previous_scale]);
+                if range > 0. {
+                    let c = ctx.points[cp].pos;
+                    row.push(15, [c.x, c.y, c.z, range, bias]);
+                }
+                row.push(
+                    11,
+                    [
+                        shift.x,
+                        shift.y,
+                        shift.z,
+                        hold,
+                        hold * previous_scale,
+                        f32::from(range > 0.),
+                    ],
+                );
             }
             _ => unreachable!("a system is admitted only if all update kernels are available"),
         }
