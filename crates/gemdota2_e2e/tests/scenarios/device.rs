@@ -28,6 +28,16 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
 
 #[test]
 fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
+    verify_pose(None);
+}
+
+#[test]
+fn every_animated_vertex_matches_independent_wide_integer_skinning() {
+    // An explicit pose fixture. No inferred gameplay transition.
+    verify_pose(Some("berserkers_call"));
+}
+
+fn verify_pose(sequence: Option<&str>) {
     let server = Server::demo();
     let [mut player, mut opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();
@@ -46,8 +56,25 @@ fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
     let graph =
         gemdota2_anim::SequenceGraph::read(&heatel::Resource::parse(&art.source.bytes).unwrap())
             .unwrap();
+    let mut sampler = gemdota2_anim::PoseSampler::new(&graph);
+    if let Some(name) = sequence {
+        use gemdota2_anim::{Cycle, PoseInputs, Weight};
+        let authored = graph.sequence_named(name).unwrap();
+        sampler
+            .layer(
+                authored,
+                Cycle::fraction(1 << 31),
+                Weight::ONE,
+                &PoseInputs::new(&graph),
+            )
+            .unwrap();
+        expect(
+            sampler.local() != graph.bind_pose(),
+            Expected::contract("nontrivial authored gesture at half cycle", true),
+        );
+    }
     let mut pose = gemdota2_anim::BoneMatrices::new(&graph);
-    pose.solve(&graph, graph.bind_pose()).unwrap();
+    pose.solve(&graph, sampler.local()).unwrap();
     let palette = pose
         .palette()
         .iter()
@@ -159,14 +186,27 @@ fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
             ([center.xy[0], center.xy[1], 0], center.facing),
         ),
     );
-    let vertices = model
-        .visible(lod, model.default_mask)
-        .flat_map(|mesh| {
-            mesh.primitives
-                .iter()
-                .map(|p| mesh.buffers[usize::from(p.vertices)].positions.len())
-        })
-        .sum::<usize>();
+    let mut vertices = 0;
+    for mesh in model.visible(lod, model.default_mask) {
+        for part in &mesh.primitives {
+            let data = &mesh.buffers[usize::from(part.vertices)];
+            for (index, &point) in data.positions.iter().enumerate() {
+                let reference = skin(
+                    point,
+                    &palette,
+                    [data.skin.get(index), data.secondary.get(index)],
+                );
+                if record.skinned.get(vertices) != Some(&reference) {
+                    panic!(
+                        "vertex {vertices} at tick {}: expected {reference:?}, received {:?}",
+                        header.tick,
+                        record.skinned.get(vertices)
+                    );
+                }
+                vertices += 1;
+            }
+        }
+    }
     expect(
         record.skinned.len(),
         Expected::contract("one result for each submitted vertex", vertices),
@@ -175,4 +215,33 @@ fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
         record.skinned.is_empty(),
         Expected::contract("installed indexed body", false),
     );
+}
+
+fn skin(
+    point: [i32; 3],
+    palette: &[gpu::Bone],
+    sets: [Option<&gemdota2_assets::model::Weights>; 2],
+) -> [i32; 3] {
+    let mut total = [0i128; 3];
+    let mut any = false;
+    for set in sets.into_iter().flatten() {
+        for (joint, weight) in set.joints.into_iter().zip(set.weights) {
+            if weight == 0 {
+                continue;
+            }
+            any = true;
+            for (sum, row) in total.iter_mut().zip(palette[usize::from(joint)].0) {
+                let mut value = i128::from(row[3]);
+                for (a, b) in row.iter().zip(point) {
+                    value += (i128::from(*a) * i128::from(b)).div_euclid(65536);
+                }
+                *sum += (value * i128::from(weight)).div_euclid(32768);
+            }
+        }
+    }
+    if any {
+        total.map(|v| i32::try_from(v).unwrap())
+    } else {
+        point
+    }
 }
