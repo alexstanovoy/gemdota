@@ -1108,7 +1108,7 @@ impl Initializer {
             } => {
                 let mut direction = particle.pos - points[cp].pos;
                 if unit {
-                    direction = normalize(direction);
+                    direction = crate::math::radial_normal(direction);
                 }
                 if angle != 0.
                     && let Some(axis) = axis.try_normalize()
@@ -2338,7 +2338,7 @@ impl Force {
                 scale,
             } => {
                 let toward = context.points[cp].pos - pool.pos[index];
-                let distance = length_squared(toward).sqrt() as f32;
+                let distance = crate::math::radial_length(toward);
                 if distance <= 0.0 {
                     return Vec3::ZERO;
                 }
@@ -2347,7 +2347,7 @@ impl Force {
                 } else {
                     distance
                 };
-                let strength = amount * power(reach, -falloff);
+                let strength = amount * crate::math::attraction(reach, falloff);
                 toward * (strength / distance) * scale
             }
         }
@@ -3352,7 +3352,7 @@ impl Operator {
             } => {
                 let mut direction = particle.pool.pos[index] - context.points[cp].pos;
                 if unit {
-                    direction = normalize(direction);
+                    direction = crate::math::radial_normal(direction);
                 }
                 if angle != 0.
                     && let Some(axis) = axis.try_normalize()
@@ -3477,12 +3477,12 @@ impl Operator {
                 let [from, to] = output.each_ref().map(|value| value.eval(&at, &mut rng));
                 let offset =
                     (particle.pool.pos[index] - context.points[cp].pos) * scale.eval(&at, &mut rng);
-                let distance = length_squared(offset) as f32;
                 let [near, far] = [low * low, high * high];
+                let (distance, t) = crate::math::radial_fraction(offset, [near, far]);
                 if active_range && !(near <= distance && distance <= far) {
                     return;
                 }
-                let value = lerp([from, to], fraction(distance, [near, far]));
+                let value = lerp([from, to], t);
                 let step_time = particle.pool.step_time[index];
                 let next = method.apply(
                     at.current.get(field),

@@ -377,7 +377,7 @@ fn shell(pos: Vec3, center: Vec3, min: f32, max: f32) -> Vec3 {
     if length == 0. {
         return pos;
     }
-    center + normalize(offset) * length.clamp(min, max)
+    center + crate::math::radial_normal(offset) * length.clamp(min, max)
 }
 
 /// Deterministic query into the same disclosed map geometry as the scene.

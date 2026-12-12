@@ -127,6 +127,126 @@ fn interpolate3(a:vec3<f32>,b:vec3<f32>,t:f32)->vec3<f32>{
 }
 fn smooth_weight(t:f32)->f32{return product(product(t,t),3.-product(2.,t));}
 
+// Integer division and digit-by-digit square root keep driver-specific
+// reciprocal and inverse-square-root estimates out of the exact path.
+fn divide(a:f32,b:f32)->f32 {
+    if !exact || a==0. || b==0. {return a/b;}
+    let x=bitcast<u32>(a);
+    let y=bitcast<u32>(b);
+    let sign=(x^y)&0x80000000u;
+    let ex=(x>>23u)&255u;
+    let ey=(y>>23u)&255u;
+    if ex==255u || ey==255u {return a/b;}
+    let mx=x&0x7fffffu;
+    let my=y&0x7fffffu;
+    let sx=select(0u,countLeadingZeros(mx)-8u,ex==0u);
+    let sy=select(0u,countLeadingZeros(my)-8u,ey==0u);
+    var num=(mx<<sx)|0x800000u;
+    let den=(my<<sy)|0x800000u;
+    var e=i32(max(ex,1u)+sy)-i32(max(ey,1u)+sx)+127;
+    if num<den {num=num<<1u;e-=1;}
+    if e>=255 {return bitcast<f32>(sign|0x7f800000u);}
+    if e < -23 {return bitcast<f32>(sign);}
+    var q=0u;
+    let digits=u32(min(24,23+e));
+    for(var k=0u;k<digits;k++){
+        q=(q<<1u)|u32(num>=den);
+        if num>=den {num-=den;}
+        num=num<<1u;
+    }
+    q+=u32(num>den || (num==den && (q&1u)==1u));
+    return bitcast<f32>(sign|((u32(max(0,e-1))<<23u)+q));
+}
+
+fn root(a:f32)->f32 {
+    if !exact || a<=0. {return sqrt(a);}
+    let x=bitcast<u32>(a);
+    let exponent=x>>23u;
+    if exponent==255u {return a;}
+    let m=x&0x7fffffu;
+    let shift=select(0u,countLeadingZeros(m)-8u,exponent==0u);
+    let mantissa=(m<<shift)|0x800000u;
+    let e=i32(max(1u,exponent))-i32(shift)-127;
+    let places=23u+u32(e&1);
+    var hi=mantissa>>(32u-places);
+    var lo=mantissa<<places;
+    var rem=0u;
+    var q=0u;
+    for(var k=0u;k<24u;k++){
+        rem=(rem<<2u)|(hi>>14u);
+        hi=((hi<<2u)|(lo>>30u))&65535u;
+        lo=lo<<2u;
+        let trial=(q<<2u)|1u;
+        q=(q<<1u)|u32(rem>=trial);
+        if rem>=trial {rem-=trial;}
+    }
+    return bitcast<f32>((u32((e>>1u)+126)<<23u)+q+u32(rem>q));
+}
+
+fn mul3(a:vec3<f32>,b:vec3<f32>)->vec3<f32>{
+    return vec3(product(a.x,b.x),product(a.y,b.y),product(a.z,b.z));
+}
+fn squared(a:vec3<f32>)->f32{
+    let v=mul3(a,a);
+    return add(add(v.x,v.y),v.z);
+}
+fn cross3(a:vec3<f32>,b:vec3<f32>)->vec3<f32>{
+    return add3(mul3(a.yzx,b.zxy),-mul3(a.zxy,b.yzx));
+}
+fn turned(pos:vec3<f32>,pivot:Command,v:vec3<f32>,w:f32)->vec3<f32>{
+    let center=vec3(pivot.a,pivot.b,pivot.c);
+    let r=add3(pos,-center);
+    let c=scale(cross3(v,r),2.);
+    let rotated=add3(add3(r,scale(c,w)),cross3(v,c));
+    return interpolate3(pos,add3(center,rotated),pivot.d);
+}
+
+// SplitMix64 on pairs of unsigned words, low word first. This is the
+// same signed-cell trilinear field as the host force, including negative cells.
+fn mul64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{
+    let l=a.x&65535u;
+    let h=a.x>>16u;
+    let p=b.x&65535u;
+    let q=b.x>>16u;
+    let cross0=(l*p>>16u)+h*p;
+    let cross1=(cross0&65535u)+l*q;
+    let upper=h*q+(cross0>>16u)+(cross1>>16u);
+    return vec2(a.x*b.x,upper+a.y*b.x+a.x*b.y);
+}
+fn scramble(a:vec2<u32>,n:u32)->vec2<u32>{
+    return a^vec2((a.x>>n)|(a.y<<(32u-n)),a.y>>n);
+}
+fn mixed(a:vec2<u32>)->vec2<u32>{
+    let b=mul64(scramble(a,30u),vec2(0x1ce4e5b9u,0xbf58476du));
+    let c=mul64(scramble(b,27u),vec2(0x133111ebu,0x94d049bbu));
+    return scramble(c,31u);
+}
+fn lattice(seed:vec2<u32>,cell:vec3<f32>)->vec3<f32>{
+    var key=seed;
+    var sample=vec3<f32>(0.);
+    for(var n=0u;n<3u;n++){
+        key=mixed(key^vec2(bitcast<u32>(i32(cell[n])),select(0u,0xffffffffu,cell[n]<0.)));
+    }
+    for(var n=0u;n<3u;n++){
+        let lo=key.x+0x7f4a7c15u;
+        key=vec2(lo,key.y+0x9e3779b9u+u32(lo<key.x));
+        sample[n]=f32(mixed(key).y>>8u)*(1./8388608.)-1.;
+    }
+    return sample;
+}
+fn turbulence(seed:vec2<u32>,p:vec3<f32>)->vec3<f32>{
+    let cell=floor(p);
+    let u=add3(p,-cell);
+    let s=vec3(smooth_weight(u.x),smooth_weight(u.y),smooth_weight(u.z));
+    var result=vec3<f32>(0.);
+    for(var i=0u;i<8u;i++){
+        let corner=vec3(f32(i&1u),f32((i>>1u)&1u),f32(i>>2u));
+        let w=add3(vec3(1.),-abs(add3(corner,-s)));
+        result=add3(result,scale(lattice(seed,cell+corner),product(product(w.x,w.y),w.z)));
+    }
+    return result;
+}
+
 fn noise_channel(h:u32,salt:u32)->u32{
     var bits=h^salt;
     bits=(bits^(bits>>16u))*0x7feb352du;
@@ -268,6 +388,69 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     case 6u:{p.length=max(next,0.);}
                     case 7u:{p.specular=max(next,0.);}
                     default:{}
+                }
+            }
+            case 15u,21u,23u:{} // coefficients for the following command
+            case 16u:{
+                let toward=add3(xyz,-p.position);
+                let d=root(squared(toward));
+                if d>0. {
+                    let reach=select(d,1.,d<op.f);
+                    var w=reach;
+                    if op.e==0. {w=1.;}
+                    if abs(op.e)==0.25 {w=root(root(reach));}
+                    if abs(op.e)==0.5 {w=root(reach);}
+                    if abs(op.e)==2. {w=product(reach,reach);}
+                    if op.e>0. {w=divide(1.,w);}
+                    let axes=commands[link.first+n-1u];
+                    let pull=scale(toward,divide(product(op.d,w),d));
+                    let force=mul3(pull,vec3(axes.a,axes.b,axes.c));
+                    p.velocity=add3(p.velocity,scale(force,op.g));
+                }
+            }
+            case 17u:{
+                let seed=vec2(u32(op.b)|(u32(op.c)<<16u),u32(op.d)|(u32(op.e)<<16u));
+                var push=vec3<f32>(0.);
+                while n+1u<link.count && commands[link.first+n+1u].kind==18u {
+                    n++;
+                    let band=commands[link.first+n];
+                    let sample=turbulence(seed,scale(p.position,band.d));
+                    push=add3(push,mul3(sample,vec3(band.a,band.b,band.c)));
+                }
+                p.velocity=add3(p.velocity,scale(push,op.a));
+            }
+            case 19u:{
+                for(var iteration=0u;iteration<u32(op.f);iteration++){
+                    let offset=add3(p.position,-xyz);
+                    let d=root(squared(offset));
+                    if d==0. || (d>=op.d && d<=op.e) {break;}
+                    let normal=scale(offset,divide(1.,d));
+                    let next=add3(xyz,scale(normal,clamp(d,op.d,op.e)));
+                    if all(next==p.position) {break;}
+                    p.position=next;
+                }
+            }
+            case 20u:{
+                var dir=add3(p.position,-xyz);
+                if op.e!=0. {
+                    let d=root(squared(dir));
+                    if d>0. {dir=scale(dir,divide(1.,d));} else {dir=vec3(0.);}
+                }
+                p.normal=scale(dir,op.d);
+            }
+            case 22u:{
+                let pivot=commands[link.first+n-1u];
+                p.position=turned(p.position,pivot,xyz,op.d);
+                p.previous=turned(p.previous,pivot,xyz,op.d);
+            }
+            case 24u:{
+                let cp=commands[link.first+n-1u];
+                let offset=add3(p.position,-vec3(cp.a,cp.b,cp.c));
+                let d=squared(mul3(offset,vec3(cp.d,cp.e,cp.f)));
+                if op.f==0. || (op.a<=d && d<=op.b) {
+                    var t=f32(d>=op.b);
+                    if op.a!=op.b {t=clamp(divide(add(d,-op.a),add(op.b,-op.a)),0.,1.);}
+                    p.alpha2=clamp(interpolate(p.alpha2,interpolate(op.c,op.d,t),op.e),0.,1.);
                 }
             }
             default:{}

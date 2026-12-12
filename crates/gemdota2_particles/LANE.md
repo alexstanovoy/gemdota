@@ -104,3 +104,10 @@ device rows. CPU sim+draw p99 1.069 ms, hybrid host p99 1.200 ms. The seven slow
 hybrid frames spent 0.2% off-thread on Linux. Preparing operators averaged 454 of
 540 µs. The prior shared-host tail did not reproduce on this pass. The top three CPU
 nodes are Chronosphere surface B (180,020), flecks (153,437), surface A (124,020).
+
+Motion batch verified on Vulkan, 600 exact frames. Attraction, shell projection,
+direction, turbulence, axis rotation and CP distance moved 632,612 rows to the
+device (61 systems, 65.8% of live rows). Exact mode uses binary32 radial math,
+rounded division and square root. The signed turbulence lattice retains all 64 seed
+bits. Radius predicates still run before host compaction. Mean preparation fell
+to 342 µs. Upload rose from 26 to 232 µs with 576,278 B/frame.
