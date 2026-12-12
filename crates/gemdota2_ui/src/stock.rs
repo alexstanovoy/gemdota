@@ -95,6 +95,11 @@ impl<'a> Stock<'a> {
         Ok(layout)
     }
 
+    pub(crate) fn from_path(&mut self, path: &str) -> Result<Layout, Error> {
+        let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
+        Ok(read_layout(&bytes)?)
+    }
+
     pub fn open(mut self, tag: &str) -> Result<Ui, Error> {
         let layout = self.layout(tag)?;
         self.mount(layout.into())

@@ -1,0 +1,49 @@
+//! Stock screen composition and Rust commands. State changes are supplied by
+//! the engine. Activations carry the revision of the displayed controls.
+mod dashboard;
+use crate::{ActionId, Error, PanelId, Target, Ui};
+pub use dashboard::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat};
+use heatel::panorama::Panel as Xml;
+
+struct Controls<A>(Vec<(PanelId, A)>);
+
+impl<A: Copy + Eq> Controls<A> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+    fn bind(&mut self, ui: &mut Ui, panel: PanelId, action: A, revision: u64) -> Result<(), Error> {
+        let index = if let Some(n) = self.0.iter().position(|(id, _)| *id == panel) {
+            self.0[n].1 = action;
+            n
+        } else {
+            self.0.push((panel, action));
+            self.0.len() - 1
+        };
+        ui.bind_action(panel, Some(ActionId::new(index as u32, revision)))
+    }
+
+    fn resolve(&self, ui: &Ui, target: Target) -> Option<A> {
+        let &(id, action) = self.0.get(target.action?.key() as usize)?;
+        (target.panel == id && ui.is_current(target)).then_some(action)
+    }
+}
+
+fn keep(node: &mut Xml, children: &[&str]) {
+    node.children.retain(|child| {
+        child
+            .id
+            .as_deref()
+            .is_some_and(|name| children.contains(&name))
+    });
+}
+fn remove(node: &mut Xml, children: &[&str]) {
+    node.children.retain(|child| {
+        !child
+            .id
+            .as_deref()
+            .is_some_and(|name| children.contains(&name))
+    });
+    for child in &mut node.children {
+        remove(child, children);
+    }
+}

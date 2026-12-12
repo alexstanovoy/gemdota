@@ -19,7 +19,7 @@ impl Locale {
     pub fn new(language: &str) -> Self {
         Self {
             language: language.to_owned(),
-            entries: BTreeMap::new(),
+            entries: ordered_localization_table(include_str!("menu/english.txt")),
         }
     }
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
@@ -69,6 +69,10 @@ pub enum UiText {
     Player(PlayerText),
     Number(i32),
     Unsigned(u32),
+    Count {
+        current: u16,
+        total: u16,
+    },
     Signed(i32),
     /// Fixed-point regeneration, one decimal digit including the sign.
     RegenTenths(i32),
@@ -359,6 +363,10 @@ impl Ui {
                             value % 60
                         )
                         .ok()?;
+                        ""
+                    }
+                    UiText::Count { current, total } => {
+                        write!(result, "{current}/{total}").ok()?;
                         ""
                     }
                     UiText::Unsigned(n) => {

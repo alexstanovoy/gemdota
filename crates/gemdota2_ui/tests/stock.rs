@@ -348,3 +348,124 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
     assert_eq!(hud.next_kill_expiry(), None);
     assert!(!hud.ui.panel(row).unwrap().geometry.visible);
 }
+
+#[test]
+fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
+    use gemdota2_ui::{
+        PlayerText, Pointer, PointerEvent,
+        menu::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat},
+    };
+    let at = UiTime::from_micros;
+    let mut screen = Dashboard::mount(mount(6), 4).unwrap();
+    let ui = &screen.ui;
+    let panel = |name| ui.panel(ui.resolve(ui.root(), name).unwrap()).unwrap();
+    // 6997 dashboard dump. Home state after the initial display.
+    for (name, rect) in [
+        ("DashboardCenter", Rect::px(0, 0, 1920, 1080)),
+        ("DashboardPages", Rect::px(0, 0, 1920, 1080)),
+        ("Play", Rect::px(0, 57, 1920, 1023)),
+        ("PlayButton", Rect::px(1532, 1010, 330, 49)),
+    ] {
+        assert_eq!(panel(name).geometry.rect, rect, "{name}");
+    }
+    assert!(
+        ui.descendants(panel("PlayButton").id)
+            .unwrap()
+            .iter()
+            .any(|p| p.text.as_deref() == Some("PLAY DOTA") && p.geometry.visible)
+    );
+    assert!(ui.resolve(ui.root(), "PracticeBotsSection").is_err());
+    let point = ui.viewport().point(1680, 1035);
+    screen
+        .ui
+        .pointer(at(1), Pointer::Mouse, PointerEvent::Down(point))
+        .unwrap();
+    let click = screen
+        .ui
+        .pointer(at(2), Pointer::Mouse, PointerEvent::Up(point))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(click), Some(MenuAction::ShowPlay));
+    screen.bind(at(3), Page::Play(Queue::Humans), 1).unwrap();
+    screen.ui.present(at(1_000_000)).unwrap();
+    assert_eq!(screen.action(click), None);
+    let options = screen
+        .ui
+        .panels()
+        .iter()
+        .filter(|p| {
+            p.attr("group") == Some("GameStyleTabGroup")
+                && p.name.as_deref() != Some("GameStyle_Lobbies")
+        })
+        .map(|p| {
+            (
+                p.text.as_ref().unwrap().to_lowercase(),
+                p.state.selected,
+                p.geometry.visible,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        options,
+        [
+            ("humans only".into(), true, true),
+            ("humans and bots".into(), false, true)
+        ]
+    );
+    let room = LobbyRow {
+        name: PlayerText::new("Weekend").unwrap(),
+        players: 2,
+        capacity: 10,
+        mode: install().locale.token("DOTA_GoodGuys").unwrap(),
+        region: install().locale.token("DOTA_BadGuys").unwrap(),
+        locked: true,
+    };
+    screen
+        .bind(at(1_100_000), Page::Browser(&[room]), 2)
+        .unwrap();
+    screen.ui.present(at(2_000_000)).unwrap();
+    let ui = &screen.ui;
+    let entry = ui.resolve(ui.root(), "LobbyRow0").unwrap();
+    assert!(
+        ui.descendants(entry)
+            .unwrap()
+            .iter()
+            .any(|p| p.text.as_deref() == Some("Weekend") && p.geometry.visible)
+    );
+    let mut lobby = Lobby {
+        title: PlayerText::new("Draft room").unwrap(),
+        host: PlayerText::new("Alex").unwrap(),
+        seats: Default::default(),
+        can_start: true,
+        can_edit: true,
+    };
+    lobby.seats[0] = Seat {
+        player: Some(lobby.host.clone()),
+        local: true,
+        ..Seat::default()
+    };
+    screen.bind(at(2_100_000), Page::Room(&lobby), 3).unwrap();
+    screen.ui.present(at(3_000_000)).unwrap();
+    let ui = &screen.ui;
+    let row = ui.resolve(ui.root(), "LobbySlot0").unwrap();
+    let name = ui
+        .panel(ui.resolve(row, "LobbyPlayerName").unwrap())
+        .unwrap();
+    assert_eq!(name.text.as_deref(), Some("Alex"));
+    assert!(name.geometry.visible);
+    assert_eq!(
+        ui.panels()
+            .iter()
+            .filter(|p| p.kind == "DOTALobbyPlayerRow")
+            .count(),
+        10
+    );
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "LobbyHost").unwrap())
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("Lobby Host: Alex")
+    );
+}
