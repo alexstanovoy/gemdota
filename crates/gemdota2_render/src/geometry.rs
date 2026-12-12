@@ -33,7 +33,7 @@ pub(crate) struct Geometry {
     pub buckets: Vec<GpuBucket>,
     pub visible: u32,
     pub shadows: usize,
-    pub water:Option<usize>,
+    pub water: Option<usize>,
 }
 
 fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u32, Error> {
@@ -60,17 +60,28 @@ impl Geometry {
         // overwrite earlier transparent geometry that didn't write depth.
         let buckets = std::mem::take(&mut g.buckets);
         let draws = std::mem::take(&mut g.draws);
-        for stage in [Stage::Shadow, Stage::Opaque, Stage::Water, Stage::Transparent] {
+        for stage in [
+            Stage::Shadow,
+            Stage::Opaque,
+            Stage::Water,
+            Stage::Transparent,
+        ] {
             for (&bucket, &draw) in buckets.iter().zip(&draws) {
                 let material = &scene.materials[bucket.material as usize];
                 let include = match stage {
                     Stage::Shadow => material.casts_shadow,
-                    Stage::Opaque => material.blend == Blend::Opaque && material.surface!=Surface::Water,
-                    Stage::Water=> material.surface==Surface::Water,
-                    Stage::Transparent => material.blend != Blend::Opaque && material.surface!=Surface::Water,
+                    Stage::Opaque => {
+                        material.blend == Blend::Opaque && material.surface != Surface::Water
+                    }
+                    Stage::Water => material.surface == Surface::Water,
+                    Stage::Transparent => {
+                        material.blend != Blend::Opaque && material.surface != Surface::Water
+                    }
                 };
                 if include {
-                    if stage==Stage::Water && g.water.is_none() {g.water=Some(g.buckets.len());}
+                    if stage == Stage::Water && g.water.is_none() {
+                        g.water = Some(g.buckets.len());
+                    }
                     let plane_base = if stage == Stage::Shadow {
                         g.shadows += 1;
                         6
@@ -213,7 +224,8 @@ impl Vertex {
             .chain(&self.tangent)
             .chain(&self.uv)
             .chain(&self.blend)
-            .chain(&self.paint).chain(&self.softness)
+            .chain(&self.paint)
+            .chain(&self.softness)
             .any(|x| !x.is_finite())
         {
             return Err(Error::Invalid("non-finite vertex"));
@@ -229,7 +241,8 @@ impl Vertex {
             tangent: self.tangent,
             uv: self.uv,
             blend: self.blend,
-            paint:self.paint,softness:self.softness,
+            paint: self.paint,
+            softness: self.softness,
             joints: bytemuck::cast(self.joints),
             weights: bytemuck::cast(self.weights),
             padding: [0; 2],
@@ -253,7 +266,8 @@ impl Material {
             let page = pages
                 .get(image.page.0 as usize)
                 .ok_or(Error::Page(image.page, "missing page"))?;
-            let layers = if i == 0 && self.surface == Surface::MultiBlend && self.terrain.is_none() {
+            let layers = if i == 0 && self.surface == Surface::MultiBlend && self.terrain.is_none()
+            {
                 4
             } else {
                 1
@@ -266,7 +280,7 @@ impl Material {
                 return Err(Error::Page(image.page, "layer range"));
             }
             scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
-            if (i != 0 && i!=5 || self.ycocg) && page.format.is_srgb() {
+            if (i != 0 && i != 5 || self.ycocg) && page.format.is_srgb() {
                 return Err(Error::Page(image.page, "sRGB data map"));
             }
         }
@@ -295,31 +309,64 @@ impl Material {
             ]
         };
         let [warp, metal, glow, specular, exponent] = self.floors;
-        let mut uv_transform=[[0.;4];4];
-        let mut terrain_tint=[[1.;4];4];
-        let mut indices=[0;4];
-        if let Some(layers)=self.terrain {
-            if self.surface!=Surface::MultiBlend || layers[0].color!=self.color {return Err(Error::Invalid("terrain family"));}
-            for (i,layer) in layers.iter().enumerate(){
-                let page=pages.get(layer.color.page.get() as usize).ok_or(Error::Invalid("terrain page"))?;
-                if layer.color.layer>=page.layers || layer.scale<=0. || !layer.scale.is_finite() || !layer.rotation_degrees.is_finite()
-                    || layer.tint.iter().any(|x|!x.is_finite()) || (page.format.is_srgb() && layer.ycocg){return Err(Error::Invalid("terrain layer"));}
-                let (s,c)=layer.rotation_degrees.to_radians().sin_cos();
-                uv_transform[i]=[c/layer.scale,s/layer.scale,page.display[0] as f32/page.size[0] as f32,page.display[1] as f32/page.size[1] as f32];
-                terrain_tint[i]=with_w(layer.tint,if layer.ycocg {1.} else {0.});
-                indices[i]=layer.color.layer;
+        let mut uv_transform = [[0.; 4]; 4];
+        let mut terrain_tint = [[1.; 4]; 4];
+        let mut indices = [0; 4];
+        if let Some(layers) = self.terrain {
+            if self.surface != Surface::MultiBlend || layers[0].color != self.color {
+                return Err(Error::Invalid("terrain family"));
+            }
+            for (i, layer) in layers.iter().enumerate() {
+                let page = pages
+                    .get(layer.color.page.get() as usize)
+                    .ok_or(Error::Invalid("terrain page"))?;
+                if layer.color.layer >= page.layers
+                    || layer.scale <= 0.
+                    || !layer.scale.is_finite()
+                    || !layer.rotation_degrees.is_finite()
+                    || layer.tint.iter().any(|x| !x.is_finite())
+                    || (page.format.is_srgb() && layer.ycocg)
+                {
+                    return Err(Error::Invalid("terrain layer"));
+                }
+                let (s, c) = layer.rotation_degrees.to_radians().sin_cos();
+                uv_transform[i] = [
+                    c / layer.scale,
+                    s / layer.scale,
+                    page.display[0] as f32 / page.size[0] as f32,
+                    page.display[1] as f32 / page.size[1] as f32,
+                ];
+                terrain_tint[i] = with_w(layer.tint, if layer.ycocg { 1. } else { 0. });
+                indices[i] = layer.color.layer;
             }
         }
-        let mut water=[[0.;4];5];
-        if self.water.is_some() != (self.surface==Surface::Water){return Err(Error::Invalid("water family"));}
-        if let Some(w)=self.water{
-            water=[[w.normal_scale,w.interval,w.scroll,w.bump],[w.noise_scale,w.noise_strength,w.reflectance,0.],w.reflection,w.refraction,w.fog];
-            if water.iter().flatten().any(|v|!v.is_finite())||w.interval<=0.||w.normal_scale<=0.||w.fog[3]<=0.||self.normal.is_none()||self.masks[0].is_none(){
+        let mut water = [[0.; 4]; 5];
+        if self.water.is_some() != (self.surface == Surface::Water) {
+            return Err(Error::Invalid("water family"));
+        }
+        if let Some(w) = self.water {
+            water = [
+                [w.normal_scale, w.interval, w.scroll, w.bump],
+                [w.noise_scale, w.noise_strength, w.reflectance, 0.],
+                w.reflection,
+                w.refraction,
+                w.fog,
+            ];
+            if water.iter().flatten().any(|v| !v.is_finite())
+                || w.interval <= 0.
+                || w.normal_scale <= 0.
+                || w.fog[3] <= 0.
+                || self.normal.is_none()
+                || self.masks[0].is_none()
+            {
                 return Err(Error::Invalid("water parameters"));
             }
         }
         Ok(GpuMaterial {
-            uv_transform,terrain_tint,indices,water,
+            uv_transform,
+            terrain_tint,
+            indices,
+            water,
             tint: self.tint,
             secondary_cutoff: with_w(self.secondary_tint, self.cutoff),
             specular_exponent: with_w(self.specular, self.exponent),

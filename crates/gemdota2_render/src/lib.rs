@@ -3,7 +3,11 @@
 
 #[cfg(all(
     gemdota_product,
-    any(feature = "snapshot", feature = "deterministic-render")
+    any(
+        feature = "snapshot",
+        feature = "fixture",
+        feature = "deterministic-render"
+    )
 ))]
 compile_error!("product builds cannot enable renderer verification features");
 

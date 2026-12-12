@@ -21,15 +21,15 @@ pub struct Renderer {
     pub(crate) state: State,
     pub(crate) buffers: Buffers,
     pub(crate) targets: Targets,
-    pub(crate) particles:Option<crate::particles::Particles>,
-    pub(crate) pages:Vec<TextureView>,
+    pub(crate) particles: Option<crate::particles::Particles>,
+    pub(crate) pages: Vec<TextureView>,
     surface: SurfacePass,
     composite: Composite,
     visibility: Visibility,
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
     shadows: usize,
-    water:Option<usize>,
+    water: Option<usize>,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident: u64,
@@ -259,7 +259,7 @@ impl Renderer {
             Usage::TEXTURE_BINDING | Usage::COPY_DST,
         );
         let buffers = Buffers::new(device, &g);
-        let targets = Targets::new(device, config,g.water.is_some());
+        let targets = Targets::new(device, config, g.water.is_some());
         let inputs = Bindings {
             frame: &buffers.frame,
             slots: &buffers.slots,
@@ -291,18 +291,19 @@ impl Renderer {
             state,
             buffers,
             targets,
-            particles:None, pages,
+            particles: None,
+            pages,
             surface,
             composite,
             visibility,
             buckets: g.buckets,
             draws: g.draws,
             shadows: g.shadows,
-            water:g.water,
+            water: g.water,
             previous: None,
             frame: 0,
             resident,
-            animation:None,
+            animation: None,
             timer: if config.timestamps {
                 Timer::new(device, queue)
             } else {
@@ -313,7 +314,11 @@ impl Renderer {
 
     pub fn apply(&mut self, batch: Batch<'_>) -> Result<(), Error> {
         self.state.apply(&self.queue, batch)?;
-        if self.animation.as_ref().is_some_and(|a| a.retires(batch.changes)) {
+        if self
+            .animation
+            .as_ref()
+            .is_some_and(|a| a.retires(batch.changes))
+        {
             self.clear_animation();
         }
         Ok(())
@@ -337,11 +342,16 @@ impl Renderer {
 
     /// Encode all passes and submit once. Skip this call entirely while idle.
     pub fn draw(&mut self, view: View, output: &TextureView) -> Result<FrameStats, Error> {
-        self.draw_at(view,crate::GameMicros::new(0),output)
+        self.draw_at(view, crate::GameMicros::new(0), output)
     }
 
     /// Use the game stamp from the same cut as the view. No frame delta.
-    pub fn draw_at(&mut self,view:View, time:crate::GameMicros, output:&TextureView)->Result<FrameStats,Error>{
+    pub fn draw_at(
+        &mut self,
+        view: View,
+        time: crate::GameMicros,
+        output: &TextureView,
+    ) -> Result<FrameStats, Error> {
         let target = output.texture();
         if [target.width(), target.height()] != self.config.size
             || target.sample_count() != 1
@@ -352,11 +362,20 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
         let mut frame = view.uniform(self.config.size, encode)?;
-        if self.water.is_some() {frame.time[0]=time.get() as f32/1_000_000.;}
+        if self.water.is_some() {
+            frame.time[0] = time.get() as f32 / 1_000_000.;
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let animated = if let Some(animation) = &mut self.animation {
-            animation.sample(&self.queue,&mut encoder,time)?
-        } else {false};
+            animation.sample(
+                &self.queue,
+                &mut encoder,
+                time,
+                self.timer.as_ref().map(|t| t.compute(0)),
+            )?
+        } else {
+            false
+        };
         self.frame = self
             .frame
             .checked_add(1)
@@ -372,7 +391,9 @@ impl Renderer {
             uploaded_bytes += size_of::<GpuFrame>() as u64;
             self.previous = Some(frame);
         }
-        if animated {uploaded_bytes+=16;}
+        if animated {
+            uploaded_bytes += 16;
+        }
         let mut compute = false;
         if recull && !self.buckets.is_empty() {
             match &mut self.visibility {
@@ -391,7 +412,7 @@ impl Renderer {
                 Visibility::Indirect(pipeline, group) => {
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("visibility"),
-                        timestamp_writes: self.timer.as_ref().map(Timer::compute),
+                        timestamp_writes: self.timer.as_ref().map(|t| t.compute(1)),
                     });
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &*group, &[]);
@@ -400,21 +421,37 @@ impl Renderer {
                 }
             }
         }
-        let motion=self.particles.as_mut().is_some_and(|p|p.dispatch(&mut encoder,changed));
-        let shadows = self.geometry(&mut encoder,true,false,0..self.shadows);
-        let split=self.water.unwrap_or(self.buckets.len());
-        let mut main=self.geometry(&mut encoder,false,false,self.shadows..split);
-        if let Some(water)=self.water{
-            for (source,destination) in [(&self.targets.hdr,&self.targets.background),(&self.targets.depth,&self.targets.floor)]{
-                encoder.copy_texture_to_texture(source.texture().as_image_copy(),destination.texture().as_image_copy(),texture::extent(self.config.size,1));
+        let motion = self.particles.as_mut().is_some_and(|p| {
+            p.dispatch(
+                &mut encoder,
+                changed,
+                self.timer.as_ref().map(|t| t.compute(2)),
+            )
+        });
+        let shadows = self.geometry(&mut encoder, true, false, 0..self.shadows);
+        let split = self.water.unwrap_or(self.buckets.len());
+        let mut main = self.geometry(&mut encoder, false, false, self.shadows..split);
+        if let Some(water) = self.water {
+            for (source, destination) in [
+                (&self.targets.hdr, &self.targets.background),
+                (&self.targets.depth, &self.targets.floor),
+            ] {
+                encoder.copy_texture_to_texture(
+                    source.texture().as_image_copy(),
+                    destination.texture().as_image_copy(),
+                    texture::extent(self.config.size, 1),
+                );
             }
-            main+=self.geometry(&mut encoder,false,true,water..self.buckets.len());
+            main += self.geometry(&mut encoder, false, true, water..self.buckets.len());
         }
         let final_draws = self.composite(&mut encoder, output);
-        let slot = self
-            .timer
-            .as_mut()
-            .and_then(|timer| timer.resolve(&mut encoder, self.frame, compute));
+        let slot = self.timer.as_mut().and_then(|timer| {
+            timer.resolve(
+                &mut encoder,
+                self.frame,
+                [animated, compute, motion, self.water.is_some()],
+            )
+        });
         self.queue.submit([encoder.finish()]);
         if let (Some(timer), Some(index)) = (&self.timer, slot) {
             timer.submitted(index);
@@ -423,13 +460,26 @@ impl Renderer {
             frame: self.frame,
             uploaded_bytes,
             draws: shadows + main + final_draws,
-            compute_dispatches: u32::from(compute)+u32::from(animated)+u32::from(motion),
+            compute_dispatches: u32::from(compute) + u32::from(animated) + u32::from(motion),
         })
     }
 
-    fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool, resume:bool, range:std::ops::Range<usize>) -> u32 {
-        let mut targets = [Some(color_attachment(&self.targets.hdr)),Some(color_attachment(&self.targets.selection))];
-        if resume {for target in targets.iter_mut().flatten() {target.ops.load=wgpu::LoadOp::Load;}}
+    fn geometry(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow: bool,
+        resume: bool,
+        range: std::ops::Range<usize>,
+    ) -> u32 {
+        let mut targets = [
+            Some(color_attachment(&self.targets.hdr)),
+            Some(color_attachment(&self.targets.selection)),
+        ];
+        if resume {
+            for target in targets.iter_mut().flatten() {
+                target.ops.load = wgpu::LoadOp::Load;
+            }
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if shadow { "shadow" } else { "world" }),
             color_attachments: if shadow { &[] } else { &targets },
@@ -440,7 +490,11 @@ impl Renderer {
                     &self.targets.depth
                 },
                 depth_ops: Some(wgpu::Operations {
-                    load: if resume {wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(1.)},
+                    load: if resume {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(1.)
+                    },
                     store: if shadow || self.water.is_some() || cfg!(feature = "snapshot") {
                         wgpu::StoreOp::Store
                     } else {
@@ -449,10 +503,15 @@ impl Renderer {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self
-                .timer
-                .as_ref()
-                .filter(|_|!resume).map(|t| t.render(if shadow { 1 } else { 2 })),
+            timestamp_writes: self.timer.as_ref().map(|t| {
+                t.render(if shadow {
+                    3
+                } else if resume {
+                    5
+                } else {
+                    4
+                })
+            }),
             ..Default::default()
         });
         pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
@@ -496,8 +555,11 @@ impl Renderer {
             }
             calls += 1;
         }
-        if !shadow && (resume || self.water.is_none()) && let Some(particles)=&self.particles {
-            calls+=particles.draw(&mut pass);
+        if !shadow
+            && (resume || self.water.is_none())
+            && let Some(particles) = &self.particles
+        {
+            calls += particles.draw(&mut pass);
         }
         calls
     }
@@ -506,7 +568,7 @@ impl Renderer {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("composite"),
             color_attachments: &[Some(color_attachment(output))],
-            timestamp_writes: self.timer.as_ref().map(|t| t.render(3)),
+            timestamp_writes: self.timer.as_ref().map(|t| t.render(6)),
             ..Default::default()
         });
         pass.set_pipeline(&self.composite.pipeline);
@@ -538,7 +600,11 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
     let fixed = area(config.size) * 16
-        + if g.water.is_some() { area(config.size)*12 } else {12}
+        + if g.water.is_some() {
+            area(config.size) * 12
+        } else {
+            12
+        }
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64

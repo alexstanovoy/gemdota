@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Match renderer measurement</title>
+<style>body{margin:0;background:#101113;color:white}canvas{width:min(100%,1920px);display:block}pre{white-space:pre-wrap}</style>
+<canvas width="1920" height="1080"></canvas>
+<pre>Opening local scene…</pre>
+<script type="module">
+import init, {open_match} from './web_match.js'
+const output=document.querySelector('pre')
+function distribution(label,values){
+    if(!values.length)return label+' unavailable'
+    const n=values.length
+    const mean=values.reduce((a,b)=>a+b,0)/n
+    values.sort((a,b)=>a-b)
+    const p=v=>values[Math.ceil(n*v)-1].toFixed(3)
+    return label+' ms, n='+n+' mean='+mean.toFixed(3)+' p50='+p(.5)+' p95='+p(.95)+' p99='+p(.99)+' max='+p(1)
+}
+window.result=(async()=>{
+    if(!isSecureContext||!navigator.gpu)throw Error('WebGPU needs a secure context')
+    const first=await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+    const adapter=first||await navigator.gpu.requestAdapter({powerPreference:'high-performance'})
+    if(!adapter?.features.has('texture-compression-bc'))throw Error('This capture needs a desktop BC adapter')
+    await init()
+    const res=await fetch('./scene.bin',{cache:'no-store'})
+    if(!res.ok || Number(res.headers.get('Content-Length'))>512*1024*1024)throw Error('fixture unavailable or too large')
+    const scene=await open_match(document.querySelector('canvas'),new Uint8Array(await res.arrayBuffer()))
+    const summary=scene.summary()
+    output.textContent=summary
+    const next=()=>new Promise(requestAnimationFrame)
+    const cpu=[],gpu=[],frames=[]
+    let last=await next()
+    for(let i=0;i<272;i++){
+        const start=performance.now()
+        const span=scene.draw(i)
+        const submitted=performance.now()
+        const now=await next()
+        if(i>=32){
+            frames.push(now-last)
+            cpu.push(submitted-start)
+            if(span>=0)gpu.push(span)
+        }
+        last=now
+    }
+    const fps=1000*frames.length/frames.reduce((a,b)=>a+b,0)
+    output.textContent=[summary,fps.toFixed(2)+' fps',distribution('rAF',frames),
+        distribution('CPU submit',cpu),distribution('GPU span',gpu)].join('\n')
+    return output.textContent
+})().catch(error=>{output.textContent='FAIL '+error;throw error})
+</script>

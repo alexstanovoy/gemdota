@@ -1,193 +1,300 @@
 //! Cold conversion of validated assets-lane VMATs. All render passes share
 //! these records. Absent dependencies and unsupported shader families fail
 //! explicitly so the loader can suppress and report the affected draw.
-use crate::{Blend,Error,Image,Material,NormalPacking,Page,PageId,Surface};
-use gemdota2_assets::{self as assets,AssetState,Link,Texture,material::Value,texture::{Format,Packing}};
+use crate::{Blend, Error, Image, Material, NormalPacking, Page, PageId, Surface};
+use gemdota2_assets::{
+    self as assets, AssetState, Link, Texture,
+    material::Value,
+    texture::{Format, Packing},
+};
 use wgpu::TextureFormat as F;
 
-#[derive(Clone,Copy,Debug)]
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug)]
 pub struct Layer {
-    pub color:Image,
-    pub scale:f32,
-    pub rotation_degrees:f32,
-    pub tint:[f32;3],
-    pub ycocg:bool,
+    pub color: Image,
+    pub scale: f32,
+    pub rotation_degrees: f32,
+    pub tint: [f32; 3],
+    pub ycocg: bool,
 }
 
-#[derive(Clone,Copy,Debug)]
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug)]
 pub struct Water {
-    pub normal_scale:f32,
-    pub interval:f32,
-    pub scroll:f32,
-    pub bump:f32,
-    pub noise_scale:f32,
-    pub noise_strength:f32,
-    pub reflectance:f32,
-    pub reflection:[f32;4],
-    pub refraction:[f32;4],
-    pub fog:[f32;4],
+    pub normal_scale: f32,
+    pub interval: f32,
+    pub scroll: f32,
+    pub bump: f32,
+    pub noise_scale: f32,
+    pub noise_strength: f32,
+    pub reflectance: f32,
+    pub reflection: [f32; 4],
+    pub refraction: [f32; 4],
+    pub fog: [f32; 4],
 }
 
-pub fn format(texture:&Texture)->F {
-    let linear=match texture.format(){
-        Format::Bc1=>F::Bc1RgbaUnorm,Format::Bc3=>F::Bc3RgbaUnorm,Format::Bc4=>F::Bc4RUnorm,
-        Format::Bc5=>F::Bc5RgUnorm,Format::Bc6h=>F::Bc6hRgbUfloat,Format::Bc7=>F::Bc7RgbaUnorm,
-        Format::Etc2Rgba=>F::Etc2Rgba8Unorm,
-        Format::Astc4|Format::Astc6=>F::Astc{
-            block:if texture.format()==Format::Astc4 {wgpu::AstcBlock::B4x4}else{wgpu::AstcBlock::B6x6},
-            channel:wgpu::AstcChannel::Unorm,
-        }
+pub fn format(texture: &Texture) -> F {
+    let linear = match texture.format() {
+        Format::Bc1 => F::Bc1RgbaUnorm,
+        Format::Bc3 => F::Bc3RgbaUnorm,
+        Format::Bc4 => F::Bc4RUnorm,
+        Format::Bc5 => F::Bc5RgUnorm,
+        Format::Bc6h => F::Bc6hRgbUfloat,
+        Format::Bc7 => F::Bc7RgbaUnorm,
+        Format::Etc2Rgba => F::Etc2Rgba8Unorm,
+        Format::Etc2Rgb => F::Etc2Rgb8Unorm,
+        Format::Astc4 | Format::Astc6 => F::Astc {
+            block: if texture.format() == Format::Astc4 {
+                wgpu::AstcBlock::B4x4
+            } else {
+                wgpu::AstcBlock::B6x6
+            },
+            channel: wgpu::AstcChannel::Unorm,
+        },
     };
-    if texture.srgb(){linear.add_srgb_suffix()}else{linear}
+    if texture.srgb() {
+        linear.add_srgb_suffix()
+    } else {
+        linear
+    }
 }
 
 struct Params<'a>(&'a assets::Material);
 
 impl Params<'_> {
-    fn scalar(&self,key:&str,default:f32)->f32{
-        self.0.parameters.iter().rev().find_map(|p|match p.value{
-            Value::Float(x) if p.name==key=>Some(x),_=>None
-        }).unwrap_or(default)
+    fn scalar(&self, key: &str, default: f32) -> f32 {
+        self.0
+            .parameters
+            .iter()
+            .rev()
+            .find_map(|p| match p.value {
+                Value::Float(x) if p.name == key => Some(x),
+                _ => None,
+            })
+            .unwrap_or(default)
     }
-    fn rgb(&self,key:&str,default:[f32;3])->[f32;3]{
-        self.0.parameters.iter().rev().find_map(|p|match p.value{
-            Value::Vector([r,g,b,_]) if p.name==key=>Some([r,g,b]),_=>None
-        }).unwrap_or(default)
+    fn rgb(&self, key: &str, default: [f32; 3]) -> [f32; 3] {
+        self.0
+            .parameters
+            .iter()
+            .rev()
+            .find_map(|p| match p.value {
+                Value::Vector([r, g, b, _]) if p.name == key => Some([r, g, b]),
+                _ => None,
+            })
+            .unwrap_or(default)
     }
-    fn enabled(&self,key:&str)->bool{self.0.flag(key)==Some(true)}
+    fn enabled(&self, key: &str) -> bool {
+        self.0.flag(key) == Some(true)
+    }
 }
 
 /// One material table and deduplicated mip chains per loaded asset graph.
 /// IDs are local to this table. Upload one page per compatible input.
 pub struct Surfaces<'a> {
-    pack:&'a assets::Pack,
-    assets:&'a assets::Assets,
-    pages:Vec<(Link<Texture>,&'a Texture,Vec<u8>)>,
-    table:Vec<(Link<assets::Material>,Material)>,
+    pack: &'a assets::Pack,
+    assets: &'a assets::Assets,
+    pages: Vec<(Link<Texture>, &'a Texture, Vec<u8>)>,
+    table: Vec<(Link<assets::Material>, Material)>,
 }
 
 impl<'a> Surfaces<'a> {
     #[must_use]
-    pub fn new(pack:&'a assets::Pack,assets:&'a assets::Assets)->Self{
-        Self{pack,assets,pages:Vec::new(),table:Vec::new()}
+    pub fn new(pack: &'a assets::Pack, assets: &'a assets::Assets) -> Self {
+        Self {
+            pack,
+            assets,
+            pages: Vec::new(),
+            table: Vec::new(),
+        }
     }
 
-    pub fn pages(&self)->impl Iterator<Item=Page<'_>>{
-        self.pages.iter().map(|(_,t,data)|Page{
-            size:t.storage(),display:t.display(),layers:u32::from(t.layers()),mips:t.levels().len() as u32,
-            format:format(t),data,
+    pub fn pages(&self) -> impl Iterator<Item = Page<'_>> {
+        self.pages.iter().map(|(_, t, data)| Page {
+            size: t.storage(),
+            display: t.display(),
+            layers: u32::from(t.layers()),
+            mips: t.levels().len() as u32,
+            format: format(t),
+            data,
         })
     }
 
-    pub fn materials(&self)->impl Iterator<Item=Material>+'_{
-        self.table.iter().map(|(_,material)|*material)
+    pub fn materials(&self) -> impl Iterator<Item = Material> + '_ {
+        self.table.iter().map(|(_, material)| *material)
     }
 
-    pub fn image(&mut self,link:Link<Texture>)->Result<(Image,Packing),Error>{
-        let index=if let Some(i)=self.pages.iter().position(|p|p.0==link){i}else{
-            let key=self.pack.key(link).ok_or(Error::Invalid("unknown texture link"))?;
-            let AssetState::Ready(t)=self.assets.get(key) else{return Err(Error::Invalid("texture unavailable"))};
-            if t.cube() || t.volume(){return Err(Error::Invalid("expected a 2D texture"));}
-            self.pages.push((link,t,t.levels().concat()));
-            self.pages.len()-1
+    pub fn image(&mut self, link: Link<Texture>) -> Result<(Image, Packing), Error> {
+        let index = if let Some(i) = self.pages.iter().position(|p| p.0 == link) {
+            i
+        } else {
+            let key = self
+                .pack
+                .key(link)
+                .ok_or(Error::Invalid("unknown texture link"))?;
+            let AssetState::Ready(t) = self.assets.get(key) else {
+                return Err(Error::Invalid("texture unavailable"));
+            };
+            if t.cube() || t.volume() {
+                return Err(Error::Invalid("expected a 2D texture"));
+            }
+            self.pages.push((link, t, t.levels().concat()));
+            self.pages.len() - 1
         };
-        Ok((Image{page:PageId::new(index as u32),layer:0},self.pages[index].1.packing()))
+        Ok((
+            Image {
+                page: PageId::new(index as u32),
+                layer: 0,
+            },
+            self.pages[index].1.packing(),
+        ))
     }
 
-    pub fn bind(&mut self,link:Link<assets::Material>)->Result<crate::MaterialId,Error>{
-        let id=|i:usize|crate::MaterialId::new(i as u32);
-        if let Some(i)=self.table.iter().position(|m|m.0==link){return Ok(id(i));}
-        let key=self.pack.key(link).ok_or(Error::Invalid("unknown material link"))?;
-        let AssetState::Ready(material)=self.assets.surface(self.pack,key) else{return Err(Error::Invalid("material unavailable"))};
-        let surface=self.compile(material)?;
-        self.table.push((link,surface));
-        Ok(id(self.table.len()-1))
+    pub fn bind(&mut self, link: Link<assets::Material>) -> Result<crate::MaterialId, Error> {
+        let id = |i: usize| crate::MaterialId::new(i as u32);
+        if let Some(i) = self.table.iter().position(|m| m.0 == link) {
+            return Ok(id(i));
+        }
+        let key = self
+            .pack
+            .key(link)
+            .ok_or(Error::Invalid("unknown material link"))?;
+        let AssetState::Ready(material) = self.assets.surface(self.pack, key) else {
+            return Err(Error::Invalid("material unavailable"));
+        };
+        let surface = self.compile(material)?;
+        self.table.push((link, surface));
+        Ok(id(self.table.len() - 1))
     }
 
-    fn compile(&mut self,source:&assets::Material)->Result<Material,Error>{
-        let p=Params(source);
-        let family=match source.shader.trim_end_matches(".vfx") {
-            "hero" | "hero_fluid"=>Surface::Hero,
+    fn compile(&mut self, source: &assets::Material) -> Result<Material, Error> {
+        let p = Params(source);
+        let family = match source.shader.trim_end_matches(".vfx") {
+            "hero" | "hero_fluid" => Surface::Hero,
             "global_lit_simple" => Surface::GlobalLit,
-            "multiblend"|"dota_terrain"=>Surface::MultiBlend,
-            "water_dota"=>Surface::Water,
-            _=>return Err(Error::Invalid("unsupported VMAT family")),
+            "multiblend" | "dota_terrain" => Surface::MultiBlend,
+            "water_dota" => Surface::Water,
+            _ => return Err(Error::Invalid("unsupported VMAT family")),
         };
-        let base=match family {
-            Surface::MultiBlend=>"g_tColor0",Surface::Water=>"g_tFlow",_=>"g_tColor",
+        let base = match family {
+            Surface::MultiBlend => "g_tColor0",
+            Surface::Water => "g_tFlow",
+            _ => "g_tColor",
         };
-        let mut texture=|key:&str|source.texture(key).map(|link|self.image(link)).transpose();
-        let (color,packing)=texture(base)?.ok_or(Error::Invalid("missing VMAT base input"))?;
-        let mut m=Material::unlit(color);
-        m.surface=family;
-        m.ycocg=packing==Packing::YCoCg;
-        m.casts_shadow=!p.enabled("F_DO_NOT_CAST_SHADOWS");
-        m.double_sided=p.enabled("F_RENDER_BACKFACES");
-        let tint=p.rgb("g_vColorTint",[1.;3]);
-        m.tint=crate::cull::with_w(tint,1.);
-        m.secondary_tint=p.rgb("g_vColorTint2",[1.;3]);
-        if p.enabled("F_ALPHA_TEST"){m.cutoff=p.scalar("g_flAlphaTestReference",0.5);}
-        if p.enabled("F_ADDITIVE_BLEND") || p.enabled("F_ADDITIVE_BLENDING") {m.blend=Blend::Additive;}
-        else if p.enabled("F_TRANSLUCENT") && m.cutoff==0. {m.blend=Blend::Alpha;}
-        if m.blend!=Blend::Opaque{m.casts_shadow=false;}
-        m.normal=texture("g_tNormal")?.map(|(image,packing)|(image,match packing{
-            Packing::Dxt5Normal=>NormalPacking::AlphaGreen,
-            Packing::HemiOct|Packing::HemiOctBlueToAlpha=>NormalPacking::HemiOct,
-            Packing::NormalRg=>NormalPacking::Rg,
-            _=>NormalPacking::Rgb,
-        }));
+        let mut texture = |key: &str| source.texture(key).map(|link| self.image(link)).transpose();
+        let (color, packing) = texture(base)?.ok_or(Error::Invalid("missing VMAT base input"))?;
+        let mut m = Material::unlit(color);
+        m.surface = family;
+        m.ycocg = packing == Packing::YCoCg;
+        m.casts_shadow = !p.enabled("F_DO_NOT_CAST_SHADOWS");
+        m.double_sided = p.enabled("F_RENDER_BACKFACES");
+        let tint = p.rgb("g_vColorTint", [1.; 3]);
+        m.tint = crate::cull::with_w(tint, 1.);
+        m.secondary_tint = p.rgb("g_vColorTint2", [1.; 3]);
+        if p.enabled("F_ALPHA_TEST") {
+            m.cutoff = p.scalar("g_flAlphaTestReference", 0.5);
+        }
+        if p.enabled("F_ADDITIVE_BLEND") || p.enabled("F_ADDITIVE_BLENDING") {
+            m.blend = Blend::Additive;
+        } else if p.enabled("F_TRANSLUCENT") && m.cutoff == 0. {
+            m.blend = Blend::Alpha;
+        }
+        if m.blend != Blend::Opaque {
+            m.casts_shadow = false;
+        }
+        m.normal = texture("g_tNormal")?.map(|(image, packing)| {
+            (
+                image,
+                match packing {
+                    Packing::Dxt5Normal => NormalPacking::AlphaGreen,
+                    Packing::HemiOct | Packing::HemiOctBlueToAlpha => NormalPacking::HemiOct,
+                    Packing::NormalRg => NormalPacking::Rg,
+                    _ => NormalPacking::Rgb,
+                },
+            )
+        });
         match family {
-            Surface::Hero=>{
-                m.masks=[texture("g_tMasks1")?.map(|v|v.0),texture("g_tMasks2")?.map(|v|v.0)];
-                m.fresnel=texture("g_tFresnelWarp")?.map(|v|v.0);
-                m.diffuse_warp=texture("g_tDiffuseWarp")?.map(|v|v.0);
-                m.ambient_scale=p.scalar("g_flAmbientScale",1.);
-                m.floors=["g_flDiffuseWarpBlendToFull","g_flMetalnessBlendToFull","g_flSelfIllumBlendToFull","g_flSpecularBlendToFull","g_flSpecularExponentBlendToFull"].map(|key|p.scalar(key,0.));
-                m.exponent=p.scalar("g_flSpecularExponent",32.);
-                let scale=|rgb:&str,strength:&str|p.rgb(rgb,[1.;3]).map(|x|x*p.scalar(strength,1.));
-                m.specular=scale("g_vSpecularColor","g_flSpecularScale");
-                m.rim=scale("g_vRimLightColor","g_flRimLightScale");
-                m.emission=scale("g_vSelfIllumTint","g_flSelfIllumScale");
+            Surface::Hero => {
+                m.masks = [
+                    texture("g_tMasks1")?.map(|v| v.0),
+                    texture("g_tMasks2")?.map(|v| v.0),
+                ];
+                m.fresnel = texture("g_tFresnelWarp")?.map(|v| v.0);
+                m.diffuse_warp = texture("g_tDiffuseWarp")?.map(|v| v.0);
+                m.ambient_scale = p.scalar("g_flAmbientScale", 1.);
+                m.floors = [
+                    "g_flDiffuseWarpBlendToFull",
+                    "g_flMetalnessBlendToFull",
+                    "g_flSelfIllumBlendToFull",
+                    "g_flSpecularBlendToFull",
+                    "g_flSpecularExponentBlendToFull",
+                ]
+                .map(|key| p.scalar(key, 0.));
+                m.exponent = p.scalar("g_flSpecularExponent", 32.);
+                let scale = |rgb: &str, strength: &str| {
+                    p.rgb(rgb, [1.; 3]).map(|x| x * p.scalar(strength, 1.))
+                };
+                m.specular = scale("g_vSpecularColor", "g_flSpecularScale");
+                m.rim = scale("g_vRimLightColor", "g_flRimLightScale");
+                m.emission = scale("g_vSelfIllumTint", "g_flSelfIllumScale");
             }
-            Surface::GlobalLit=>{
-                if p.enabled("F_TINT_MASK"){m.masks[0]=texture("g_tTintMask")?.map(|v|v.0);}
-                if p.enabled("F_SPECULAR"){
-                    m.masks[1]=texture("g_tSpecular")?.map(|v|v.0);
-                    m.specular=[p.scalar("g_flSpecularIntensity",1.);3];
-                    m.exponent=p.scalar("g_flSpecularExponent",32.);
+            Surface::GlobalLit => {
+                if p.enabled("F_TINT_MASK") {
+                    m.masks[0] = texture("g_tTintMask")?.map(|v| v.0);
+                }
+                if p.enabled("F_SPECULAR") {
+                    m.masks[1] = texture("g_tSpecular")?.map(|v| v.0);
+                    m.specular = [p.scalar("g_flSpecularIntensity", 1.); 3];
+                    m.exponent = p.scalar("g_flSpecularExponent", 32.);
                 }
             }
-            Surface::MultiBlend=>{
-                let layer=|i:usize,color,packing| Layer{color,ycocg:packing==Packing::YCoCg,
-                    scale:p.scalar(&format!("g_flTexCoordScale{i}"),1.),
-                    rotation_degrees:p.scalar(&format!("g_flTexCoordRotate{i}"),0.),
-                    tint:p.rgb(&format!("g_vColorTint{i}"),[1.;3])};
-                let mut layers=[layer(0,color,packing);4];
-                for (i,l) in layers.iter_mut().enumerate().skip(1){
-                    let (map,packing)=texture(&format!("g_tColor{i}"))?.ok_or(Error::Invalid("missing terrain layer"))?;
-                    *l=layer(i,map,packing);
+            Surface::MultiBlend => {
+                let layer = |i: usize, color, packing| Layer {
+                    color,
+                    ycocg: packing == Packing::YCoCg,
+                    scale: p.scalar(&format!("g_flTexCoordScale{i}"), 1.),
+                    rotation_degrees: p.scalar(&format!("g_flTexCoordRotate{i}"), 0.),
+                    tint: p.rgb(&format!("g_vColorTint{i}"), [1.; 3]),
+                };
+                let mut layers = [layer(0, color, packing); 4];
+                for (i, l) in layers.iter_mut().enumerate().skip(1) {
+                    let (map, packing) = texture(&format!("g_tColor{i}"))?
+                        .ok_or(Error::Invalid("missing terrain layer"))?;
+                    *l = layer(i, map, packing);
                 }
-                m.terrain=Some(layers);
+                m.terrain = Some(layers);
             }
-            Surface::Water=>{
-                m.masks[0]=texture("g_tNoise")?.map(|v|v.0);
-                m.casts_shadow=false;
-                m.water=Some(Water {
-                    normal_scale:p.scalar("g_flNormalUvScale",500.),
-                    interval:p.scalar("g_flNormalFlowTimeIntervalInSeconds",0.6),
-                    scroll:p.scalar("g_flNormalFlowUvScrollDistance",0.18),
-                    bump:p.scalar("g_flBumpStrength",1.),
-                    noise_scale:p.scalar("g_flNoiseUvScale",0.0005),
-                    noise_strength:p.scalar("g_flNoiseStrength",2.),
-                    reflectance:p.scalar("g_flReflectance",0.33),
-                    reflection:crate::cull::with_w(p.rgb("g_vReflectionColor",[1.;3]),p.scalar("g_flReflectionAmount",0.2)),
-                    refraction:crate::cull::with_w(p.rgb("g_vRefractionTint",[1.;3]),p.scalar("g_flRefractionAmount",0.06)),
-                    fog:crate::cull::with_w(p.rgb("g_vWaterFogColor",[0.;3]),p.scalar("g_flWaterDepth",35.)),
+            Surface::Water => {
+                m.masks[0] = texture("g_tNoise")?.map(|v| v.0);
+                m.casts_shadow = false;
+                m.water = Some(Water {
+                    normal_scale: p.scalar("g_flNormalUvScale", 500.),
+                    interval: p.scalar("g_flNormalFlowTimeIntervalInSeconds", 0.6),
+                    scroll: p.scalar("g_flNormalFlowUvScrollDistance", 0.18),
+                    bump: p.scalar("g_flBumpStrength", 1.),
+                    noise_scale: p.scalar("g_flNoiseUvScale", 0.0005),
+                    noise_strength: p.scalar("g_flNoiseStrength", 2.),
+                    reflectance: p.scalar("g_flReflectance", 0.33),
+                    reflection: crate::cull::with_w(
+                        p.rgb("g_vReflectionColor", [1.; 3]),
+                        p.scalar("g_flReflectionAmount", 0.2),
+                    ),
+                    refraction: crate::cull::with_w(
+                        p.rgb("g_vRefractionTint", [1.; 3]),
+                        p.scalar("g_flRefractionAmount", 0.06),
+                    ),
+                    fog: crate::cull::with_w(
+                        p.rgb("g_vWaterFogColor", [0.; 3]),
+                        p.scalar("g_flWaterDepth", 35.),
+                    ),
                 });
             }
-            Surface::Unlit=>unreachable!(),
+            Surface::Unlit => unreachable!(),
         }
-        if p.enabled("F_FULLBRIGHT") && matches!(family,Surface::GlobalLit|Surface::Hero){m.surface=Surface::Unlit;}
+        if p.enabled("F_FULLBRIGHT") && matches!(family, Surface::GlobalLit | Surface::Hero) {
+            m.surface = Surface::Unlit;
+        }
         Ok(m)
     }
 }
