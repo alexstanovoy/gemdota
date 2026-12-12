@@ -51,13 +51,13 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` → `d00d077` → `256c570` → `f304da2` | Pack v6, worker completion epochs, cache, checked actor narrowing. Native dev-only particle decoder. [Delivery](crates/gemdota2_assets/DELIVERY.md). |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` → `0cd44af` → `ab2c799` | Signed anchors and occurrence keys. Checked 127 heroes, one inherited channel, three inherited slots and summon declaration ownership. |
 | Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` → `51a3f27` → `e04a5ed` → `03e7b36` → `85ee999` | Device-independent effect IDs and signed times. Vulkan evaluator, fallback per unsupported node, 17,195 complete hero trees reported by the lane. |
-| Render | `0599b4e` → `e32c642` → `9d74289` → `fc8642e` → `2459b61` → `b4fc30a` → `1e7355b` → `dd90785` | Transactional actor slots, cooked surfaces, checked WGSL math, live GPU particle spans and mask uploads. [Workloads](crates/gemdota2_render/LANE.md). |
+| Render | `0599b4e` → `e32c642` → `9d74289` → `fc8642e` → `2459b61` → `b4fc30a` → `1e7355b` → `dd90785` → `f223cd9` | Transactional actor slots, cooked surfaces, checked WGSL math, live GPU particle spans and mask uploads. [Workloads](crates/gemdota2_render/LANE.md). |
 
 
 ## Measured limits
 
 - The [render lane](crates/gemdota2_render/LANE.md) measured 2.967 ms deterministic p99 and zero misses over 720 frames on the 1080p combined Vulkan fixture. Desktop Chromium delivered 59.92 fps on a 60 Hz display. Timing excludes full simulation, UI, equipment, live particle dispatch and native presentation. **240 fps end to end and 15 fps on Pixel 10 Chrome remain unverified.**
-- The render lane’s regional lighting survey has 15 bound frames and five diagnostic frames. SSIM improved across all 20, but day mid mean ΔE2000 went from 16.970 to 17.261 while night mid improved from 22.329 to 13.524. No visual admission. The earlier timing figures predate this shader and live FX gather.
+- The render lane’s regional lighting survey has 15 bound frames (mean ΔE2000 18.4822 → 14.9800, SSIM 0.5380 → 0.6183) and five diagnostic frames. SSIM improved across all 20, but day mid mean ΔE2000 went from 16.970 to 17.261 while night mid improved from 22.329 to 13.524. No visual admission. The earlier timing figures predate this shader and live FX gather.
 - Desktop [range delivery](crates/gemdota2_assets/DELIVERY.md) took 5.429–8.475 s across three full-resolution tiers. [Pixel memory figures](crates/gemdota2_assets/PIXEL.md) are estimates. No handset measurement.
 
 ## Next work and owner decisions

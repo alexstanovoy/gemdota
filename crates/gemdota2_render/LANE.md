@@ -347,3 +347,10 @@ effects still limit the comparisons.
 - Terrain shares the hero lookup slots for four rotated tangent normals.
   VMAT tint masks select the primary and B tints per layer. The hero path
   consumes specular scale, rim floor, warp selection and shadow order.
+
+The arithmetic mean over 15 bound frames changed from 18.4822 to
+14.9800 ΔE2000 and 0.5380 to 0.6183 SSIM in the first corrected sweep.
+For side-by-side inspection save the comparator output to metrics.jsonl
+in the sweep directory and run `python3 -B examples/review.py target/after`.
+Open the resulting local review.html. It links both original sizes, with
+no writes under the stock root.
