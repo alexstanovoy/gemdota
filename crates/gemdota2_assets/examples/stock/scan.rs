@@ -305,7 +305,7 @@ fn sounds(install: &Install, report: &mut Coverage) -> Result<()> {
         report.observe(
             "referenced sounds",
             &path,
-            (!install.contains(&path)).then(|| "absent".into()),
+            (!install.contains_resource(&path)).then(|| "absent".into()),
         )?;
     }
     Ok(())

@@ -93,6 +93,12 @@ impl Install {
         self.index.entries()
     }
 
+    /// Apply the same slash, case and compiled-extension normalization as
+    /// resource imports before checking a script or event reference.
+    pub fn contains_resource(&self, path: &str) -> bool {
+        self.contains(&compiled(path))
+    }
+
     pub fn contains(&self, path: &str) -> bool {
         validate_path(path).is_ok()
             && self

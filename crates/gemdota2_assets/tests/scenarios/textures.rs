@@ -101,3 +101,24 @@ fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
         }
     }
 }
+
+#[test]
+fn volume_colour_lookup_preserves_every_depth_slice_on_all_adapters() {
+    let bytes = super::install()
+        .read("materials/models/heroes/morphling/morphling_colorwarp3d_z000_tga_1abcd3f2.vtex_c")
+        .unwrap();
+    for tier in [Tier::Bc, Tier::Astc, Tier::Etc2] {
+        let result = texture(&bytes, tier, Class::Hero, Role::Lookup, 0).unwrap();
+        assert!(result.volume());
+        assert_eq!(result.extent(), [32, 32]);
+        assert_eq!(result.layers(), 4);
+        let mut upload = result.upload();
+        let mut remaining = 4096;
+        for index in 0..4 {
+            let batch = upload.take(&mut remaining).unwrap();
+            assert_eq!((batch.layer, batch.bytes.len()), (index, 1024));
+        }
+        assert!(upload.done());
+        assert_eq!(remaining, 0);
+    }
+}

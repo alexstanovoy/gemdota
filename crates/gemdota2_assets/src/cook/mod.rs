@@ -8,6 +8,7 @@ mod install;
 mod materials;
 mod mesh;
 mod models;
+mod panorama;
 mod particle;
 mod plan;
 mod textures;

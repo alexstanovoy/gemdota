@@ -48,6 +48,7 @@ pub struct Texture {
     pub(crate) display: [u32; 2],
     pub(crate) layers: u16,
     pub(crate) cube: bool,
+    pub(crate) volume: bool,
     pub(crate) levels: Vec<Vec<u8>>,
     pub(crate) sequences: Vec<Sequence>,
 }
@@ -59,6 +60,7 @@ wire!(Texture {
     display,
     layers,
     cube,
+    volume,
     levels,
     sequences
 });
@@ -85,6 +87,18 @@ impl Texture {
     /// Includes all six faces for each cube.
     pub fn layers(&self) -> u16 {
         self.layers
+    }
+    /// Volume slices are stored in depth order. For WebGPU adapters without
+    /// sliced 3D compression, upload one 2D array per mip and interpolate depth.
+    pub fn volume(&self) -> bool {
+        self.volume
+    }
+    fn level_layers(&self, level: usize) -> usize {
+        if self.volume {
+            (usize::from(self.layers) >> level).max(1)
+        } else {
+            usize::from(self.layers)
+        }
     }
     pub fn cube(&self) -> bool {
         self.cube
@@ -116,6 +130,7 @@ impl Texture {
         }
         if self.layers == 0
             || self.layers > 2048
+            || self.volume && self.cube
             || self.cube && (!self.layers.is_multiple_of(6) || self.extent[0] != self.extent[1])
             || self.extent.iter().any(|v| !(1..=16384).contains(v))
             || self
@@ -124,13 +139,22 @@ impl Texture {
                 .zip(self.extent)
                 .any(|(d, s)| d == 0 || d > s)
             || self.levels.is_empty()
-            || self.levels.len() > self.extent[0].max(self.extent[1]).ilog2() as usize + 1
+            || self.levels.len()
+                > self.extent[0]
+                    .max(self.extent[1])
+                    .max(if self.volume {
+                        u32::from(self.layers)
+                    } else {
+                        1
+                    })
+                    .ilog2() as usize
+                    + 1
         {
             return Err(Error::Invalid("texture dimensions"));
         }
         for (level, bytes) in self.levels.iter().enumerate() {
             let (stride, rows) = self.layout(level);
-            if (stride * rows).checked_mul(self.layers as usize) != Some(bytes.len()) {
+            if (stride * rows).checked_mul(self.level_layers(level)) != Some(bytes.len()) {
                 return Err(Error::Invalid("texture mip length"));
             }
         }
@@ -190,7 +214,7 @@ impl<'a> Upload<'a> {
         if self.row == rows {
             self.row = 0;
             self.layer += 1;
-            if self.layer == self.texture.layers as usize {
+            if self.layer == self.texture.level_layers(self.level) {
                 self.layer = 0;
                 self.level += 1;
             }

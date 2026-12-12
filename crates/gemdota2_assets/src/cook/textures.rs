@@ -21,8 +21,8 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
     }
     let vtex = VTex::parse(source)?;
     let meta = vtex.meta();
-    if meta.flags.is_volume() || meta.mip_count == 0 || meta.mip_count > 15 {
-        return Err(Error::Invalid("volume texture or mip count"));
+    if meta.mip_count == 0 || meta.mip_count > 15 {
+        return Err(Error::Invalid("texture mip count"));
     }
     let first = if class == Class::Interface || role == Role::Lookup {
         0
@@ -71,6 +71,7 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
         display,
         layers: layers as u16,
         cube: faces == 6,
+        volume: meta.flags.is_volume(),
         levels: Vec::new(),
         sequences: sheet(meta)?,
     };
@@ -192,6 +193,7 @@ fn single_image(
         display: meta.and_then(|m| m.display_rect).unwrap_or(extent),
         layers: 1,
         cube: false,
+        volume: false,
         levels: vec![image],
         sequences: meta.map(sheet).transpose()?.unwrap_or_default(),
     };
