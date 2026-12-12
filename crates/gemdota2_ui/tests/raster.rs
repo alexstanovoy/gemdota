@@ -71,7 +71,7 @@ fn truetype_stem_has_exact_font_bounds_and_fractional_edge_coverage() {
     assert_eq!(mask.size, [5, 23]);
     assert_eq!(mask.alpha.len(), 115);
     assert_eq!(&mask.alpha[..5], &[4, 231, 231, 231, 4]);
-    for row in mask.alpha[5..].chunks_exact(5) {
+    for row in mask.alpha[5..].as_chunks::<5>().0 {
         assert_eq!(row, &[4, 255, 255, 255, 4]);
     }
     assert!(run.glyphs[1].raster_key(ui.viewport()).is_none());

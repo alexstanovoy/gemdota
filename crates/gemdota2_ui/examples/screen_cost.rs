@@ -111,6 +111,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{} {rows} {visible} hud cooldown shop menu lobby pick timer settings",
         std::process::id()
     );
+    let mut hud_draw = hud.ui.draw_list();
+    let mut menu_draw = menu.ui.draw_list();
+    let mut pick_draw = pick.ui.draw_list();
+    let mut settings_draw = settings.ui.draw_list();
+    let mut masks = std::collections::BTreeMap::new();
+    for list in [&hud_draw, &menu_draw, &pick_draw, &settings_draw] {
+        for quad in list.quads() {
+            if let gemdota2_ui::draw::Source::Glyph { key, .. } = quad.source
+                && let std::collections::btree_map::Entry::Vacant(slot) = masks.entry(key)
+            {
+                slot.insert(list.fonts().rasterize(key)?);
+            }
+        }
+    }
+    eprintln!(
+        "{} warm masks, {} bytes",
+        masks.len(),
+        masks.values().map(|m| m.alpha.len()).sum::<usize>()
+    );
     let mut previous = String::new();
     for command in io::stdin().lock().lines() {
         let case = command?;
@@ -160,7 +179,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "settings" => settings.ui.present(at)?,
                 _ => return Err("unknown screen cost case".into()),
             });
+            let (draw, ui) = match case.as_str() {
+                "hud" | "shop" | "cooldown" => (&mut hud_draw, &hud.ui),
+                "menu" | "lobby" => (&mut menu_draw, &menu.ui),
+                "pick" | "timer" => (&mut pick_draw, &pick.ui),
+                _ => (&mut settings_draw, &settings.ui),
+            };
+            draw.refresh(ui);
+            black_box(draw.updates());
         }
+        black_box(&masks);
         println!("{count} {work:?}");
     }
     Ok(())
