@@ -257,6 +257,12 @@ pub struct Animator<'a> {
 }
 
 impl<'a> Animator<'a> {
+    pub(crate) fn graph(&self) -> &'a SequenceGraph {
+        self.graph
+    }
+    pub(crate) fn latest(&self) -> GameTime {
+        self.latest
+    }
     pub fn new(graph: &'a SequenceGraph) -> Self {
         Self {
             graph,

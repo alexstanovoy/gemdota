@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = []
+deterministic-render = []
+
 [dependencies]
 glam = { version = "0.33.12", default-features = false, features = ["std"] }
 heatel = { path = "../../../../gemdota2-core/heatel", default-features = false }

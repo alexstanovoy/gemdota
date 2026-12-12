@@ -16,6 +16,7 @@ mod clip;
 mod cloth;
 mod draw;
 pub mod face;
+pub mod gpu;
 mod graph;
 mod sample;
 mod skeleton;

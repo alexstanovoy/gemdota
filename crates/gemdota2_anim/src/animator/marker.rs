@@ -293,3 +293,13 @@ impl Animator<'_> {
         self.start(slot, intent)
     }
 }
+
+impl Animator<'_> {
+    pub(crate) fn suppression(&self, slot: crate::Slot) -> impl Iterator<Item = [u32; 2]> + '_ {
+        self.tracks[slot.index()]
+            .schedule
+            .entries
+            .iter()
+            .filter_map(|e| Some([e.time.0, u32::from(e.suppress_constant?)]))
+    }
+}

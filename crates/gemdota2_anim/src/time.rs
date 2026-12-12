@@ -14,6 +14,9 @@ pub struct Span(pub u32);
 pub struct Age(u64);
 
 impl Age {
+    pub(crate) fn bits(self) -> u64 {
+        self.0
+    }
     pub const ZERO: Self = Self(0);
 
     pub fn from_micros(micros: u64) -> Option<Self> {

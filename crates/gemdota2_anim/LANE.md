@@ -51,3 +51,7 @@ Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim
 - Import `FaceRig::read` with a model resource and the installed phoneme table. `FaceRig::compile` takes the Flex from an individual mesh. Compile each selected VSND Lipsync and optional Scene into a `VoiceTrack` once.
 - The audible checkpoint's `micros` and `scene_micros` feed `VoiceSample` directly. Pass None on loss of the voice. `FacePose::sample` layers optional local controllers, idle and VCD expressions, weighted phonemes and named audio curves, then runs the flex rules. Use the same Q16.16 weights in MRPH description order for portrait and world before skinning.
 - Three new release scenarios pass on installed speech. They cover onset, transition, release, VCD timing, seek, hidden voice and absent data. The 80 ms forward filter follows build 6997. Overlapping curve and phoneme values add before clamping. Only controller tokens present on the rig are applied. The unidentified channel on the tested voice has no binding. These mixing choices need transcript confirmation.
+
+## GPU work in progress
+
+`gpu::Batch` packs immutable rig and clip words, event-rate segment instructions and per-instance palette offsets. `gpu::Palette` produces the renderer's three signed Q16.16 rows per bone from the analytic pose. Two packing tests passed. Compute execution and timing follow. Face sampling is moving to the audio lane's stream.
