@@ -23,6 +23,13 @@ Drop the nested workspace. Inherit workspace lints and dependencies for heatel a
 - Keep the returned `ActiveAction` through recovery. On reported changes use `reanchor` with current progress, gain or hold. Stop by handle. All 127 bodies select attacks under both tested fact sets. The tests exercise both cast and channel routes on 1,310 merged definitions. [FACTS.md](FACTS.md) lists coverage, simulator gaps and visibility cases.
 - Bind `Anchor::attachment` or `Anchor::joint` to one visible part instance and its graph. Pass the post-merge `PartPose` to `world`. Changed generation, different model and lost disclosure invalidate the socket. Tests exercise animated weapon, mount and separate arm, chain and hook anchors.
 
+## Cast lookup
+
+- Load `AbilitySources::new(global, unit_definitions)` once. `CastBindings::bind_slot` uses the acting unit's own graph and declared slot. Only the script can come from a unique foreign declaration. Reject ambiguous sources.
+- Resolve each field from local and shared rows, then nonempty `_base` before `BaseClass`, up to 16 levels, finally `ability_base`. Reject cycles. Empty or disabled local values block inheritance.
+- `ActivityLink::Disabled` leaves the current pose untouched. `Passive` and `Attack` describe default behavior when the named cast is absent. Use the disclosed swing, never the autocast toggle, for `AttackBinding`. An unresolved link stays explicit.
+- [Cast audit](CASTS.md) records the effective totals, 67 open references, and checked sources. [FACTS.md](FACTS.md) covers only gameplay facts. Focused release tests passed on the 127-body roster, inheritance, suppression, actor-slot cases and slot distribution. Strict Clippy passed on the affected targets.
+
 ## Voice and face
 
 - Audio owns phonemes, expression timing and the audible cursor. Adapt its `Face::sample` callback to `FacePose::sample(base, |emit| ...)`. Forward the ordered `face::Flex` channel, controller token, signed value and weight in millionths. Use an empty stream on lost voice.
@@ -46,13 +53,13 @@ Limits per actor are 256 bones, 128 clocks, 2,048 instructions and 12 pose regis
 
 ## Verification on build 6997
 
-Final acceptance passed 61 release tests, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
+Before the cast audit, acceptance passed 61 release tests, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
 
 - `cargo test --release --all-features -- --include-ignored --test-threads=2`
 - `cargo run --release --example teamfight --features deterministic-render` and the same command without the feature for default
 - `cargo run --release --features deterministic-render --example measure` for the separate native CPU workload
 
-Sampled 13,471 sequences across all 127 enabled bodies. Verified 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments, 121 embedded facial programs and 9,362 PHYS nodes on 99 bodies. Of 1,310 merged ability rows, 1,170 omit the slot, 134 use DEFAULT, five ABSOLUTE and one ATTACK.
+Sampled 13,471 sequences across all 127 enabled bodies. Verified 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments, 121 embedded facial programs and 9,362 PHYS nodes on 99 bodies. After inheritance, 1,167 ability rows omit the slot, 137 use DEFAULT, five ABSOLUTE and one ATTACK.
 
 All 18 older PHYS rigs lacking a partition among 194 distinct unit templates passed two solver anchors. `first_position_driven()` preserves None. Inverse masses and locks select dynamic nodes across the non-static range in this case. Checks include exact beast and flying courier counts, triangle/quad shapes, swing and twist chains, mapped colliders and a named wind envelope.
 
@@ -87,10 +94,3 @@ CPU probe at `659d4fa` on one Ryzen 9 9950X3D thread under shared load. Ten walk
 - Hook's scripted cast activity is absent from the base graph. Its override is separately selectable. Verify the actual hook, gesture placement order, driver normalization, transition curves and marker overlaps against live observations.
 - The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices and exact motion parity need capture evidence.
 - Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.
-- Cast audit batch 1 separates the 76 explicit `ACT_INVALID` rows as `ActivityLink::Disabled`. A disabled request returns `ActionError::Disabled` and preserves an active pose. The 130 missing model references remain distinct. Verification queued.
-- Cast audit batch 2 follows declared local and shared BaseClass chains up to 16 levels, with per-field precedence and a final ability_base lookup. Explicit clears stop inheritance. Cycles produce errors. Verification queued.
-- Cast audit batch 3 reads nonempty `_base` before `BaseClass` with ASCII case folding on definition keys, matching the install reader's ability-definition precedence. Verification queued.
-- Install audit found 15 `_base` references. The parent rows supply ten suppressions, three plain casts and two requiring tags. The old counts described local fields. Tests now check both totals. No shared ability or parent supplied any of the 130 explicit local misses. The three new focused inheritance and suppression tests passed.
-- Batch 4 separates passive defaults and attack autocasts among explicit unresolved cast names. `PassiveDeclaration` and `NeedsSwing` preserve the original token for auditing. An actual swing uses `AttackBinding`. No fallback from a cast to a guessed attack. Focused verification pending.
-- Batch 5 distinguishes one inherited channel and three inherited DEFAULT slots. Both the raw and resolved distributions are checked.
-- Batch 6 indexes unique declaration owners with `AbilitySources::new`. For an acting unit call `CastBindings::bind_slot` with that unit's declared slot and own graph. This resolves Fetch on the bear and Raise Dead on the troll. Duplicate foreign definitions are rejected. Focused tests and strict Clippy pass for all six batches.

@@ -15,27 +15,8 @@ Example — two visible casts enter recovery with identical `ActionPhaseView`. B
 
 Client-owned data includes activities, ordered modifier tags, equipment, gesture slots, pose parameters, random draws, cloth and sockets. Keep these out of the wire. Model omissions need installed bindings or capture evidence. They do not justify adding simulator presentation fields.
 
-## Installed route coverage on 7.42a build 6997
+## Cast audit implications
 
-Every enabled body selected a regular attack at both (distance 0, speed 100) and (450, 400). The second speed exercises fast variants. Of 127 bodies, 43 declare attack-speed thresholds and seven declare range thresholds. The three without a plain attack all carry an explicit range tier from zero.
-
-| 1,310 merged hero definitions | Plain activity | Requires tags | Absent on base model | Explicitly disabled | Unspecified |
-|---|---:|---:|---:|---:|---:|
-| Cast | 622 | 8 | 130 | 76 | 474 |
-| Channel | 6 | 1 | 5 | 0 | 1,298 |
-
-These are routing outcomes, not 1,310 playable casts. The catalog includes passive and unused definitions. The roster test checks required modifiers separately and never assumes them in play. Missing activity references, including Meat Hook's cast, remain explicit. An authored override or channel is not evidence that the game chose it. Resolve the corresponding client hook before using it.
-
-## Cast lookup boundary
-
-The 76 explicit invalid values suppress an animation. The 130 other failed lookups already have nonempty local `AbilityCastAnimation` values. An inherited activity cannot replace an explicit value just because a particular body lacks the sequence. Keep an unresolved reference distinct from suppression, empty and absent. Do not pair an override with a cast by suffix.
-
-Ask for an effective gameplay form, stance, upgrade or inflictor only where it changes the visible action and cannot be read directly. Choosing an alternate activity on the same body requires an authored client mapping or an independent observation. A missing clip by itself adds no simulator requirement.
-
-The raw table above counts local fields. Fifteen of the 474 omissions declare an explicit `_base` reference. Their parent scripts supply ten suppressions, three plain activities and two tagged activities. The effective totals are 459 absent, 86 suppressed, 130 unresolved against the base body, ten tagged and 625 plain. No `ability_base` cast animation exists in this install.
-
-The 130 unresolved model names include 52 passive declarations and nine attack autocasts. A passive proc has no ordinary cast windup. Route an authorized swing independently through the attack binding. For a passive that becomes castable or an attack toggle that changes behavior, retain the effective gameplay mode and the disclosed execution kind. Never infer a swing from a cast or toggle.
-
-One child also inherits its parent's explicit channel. Three inherit DEFAULT gesture placement. Effective channel counts are 1,297 absent, five missing, one tagged and seven plain. Effective gesture slots are 1,167 absent, 137 DEFAULT, five ABSOLUTE and one ATTACK.
-
-Two abilities have a different declaring and acting unit. The unit's explicit ability slot and own model resolve both Spirit Bear Fetch and Dark Troll Raise Dead. Use the disclosed actor's template and action lifetime. No extra simulator field is needed when those are already present.
+- A passive that becomes castable needs its effective gameplay mode only if that mode cannot be read from an authorized observation. Distinguish passive triggers, activations, toggles and actual directed attacks. Nine default attack-autocast declarations need a real swing occurrence for attack playback.
+- For summoned actors use the disclosed acting unit's template, slot, ability key and lifetime. The declaring hero does not identify the caster. No extra field is needed when those facts are already visible.
+- Never ask the simulator for a replacement activity, cosmetic model, negative animation result or animation-overlay index. See [the install audit](CASTS.md) for client-side gaps.
