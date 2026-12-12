@@ -1356,3 +1356,110 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
     assert_eq!(list.clips(), baseline.clips());
     assert_eq!(list.text(), baseline.text());
 }
+
+#[test]
+fn tooltip_switches_keep_their_own_data_and_target_arrow() {
+    use gemdota2_ui::{
+        Target,
+        hud::{Details, Edge, Tooltip, TooltipBody},
+    };
+    let mut hud = Hud::mount(mount(56), 4).unwrap();
+    let target = Target {
+        panel: hud.ability_buttons().next().unwrap(),
+        action: Some(ActionId::new(6, 1)),
+    };
+    let bar = vec![
+        AbilitySlot {
+            action: target.action,
+            content: AbilityId::new(1),
+            enabled: true,
+            learned: true,
+            ..Default::default()
+        };
+        4
+    ];
+    let loc = &install().locale;
+    let name = loc
+        .token("DOTA_Tooltip_ability_axe_berserkers_call")
+        .unwrap();
+    let info = Details {
+        name: Some(loc.token("DOTA_Tooltip_Ability_item_blink").unwrap()),
+        cost: Some(2250),
+        ..Default::default()
+    };
+    let variants = [
+        (
+            "DOTATooltipAbilityWindow",
+            TooltipBody::Item(info),
+            "BLINK DAGGER",
+        ),
+        (
+            "DOTATooltipBuffWindow",
+            TooltipBody::Buff {
+                name,
+                description: loc
+                    .token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
+                    .unwrap(),
+                seconds: Some(62),
+            },
+            "1:02",
+        ),
+        (
+            "DOTATooltipGoldWindow",
+            TooltipBody::Gold {
+                reliable: 200,
+                unreliable: 760,
+                buyback_cost: 310,
+                death_cost: 90,
+                death_seconds: 15,
+            },
+            "760",
+        ),
+        (
+            "DOTATooltipGlyphWindow",
+            TooltipBody::Glyph {
+                charges: 2,
+                cooldown_seconds: 80,
+            },
+            "Charges Available: 2",
+        ),
+        (
+            "DOTATooltipRadarWindow",
+            TooltipBody::Scan {
+                charges: 1,
+                cooldown_seconds: 8,
+            },
+            "Cooldown: 0:08",
+        ),
+    ];
+    for (n, (window, body, expected)) in variants.into_iter().enumerate() {
+        let tip = Tooltip {
+            target,
+            side: Edge::Right,
+            body,
+        };
+        let at = n as u64 * 1_000_000;
+        let facts = HudFacts {
+            hero: Some(axe()),
+            abilities: &bar,
+            tooltip: Some(&tip),
+            ..Default::default()
+        };
+        hud.bind(UiTime::from_micros(at), &facts).unwrap();
+        hud.ui.present(UiTime::from_micros(at + 500_000)).unwrap();
+        let ui = &hud.ui;
+        let id = ui.resolve(ui.root(), window).unwrap();
+        let contents = ui.descendants(id).unwrap();
+        assert!(
+            contents.iter().any(|p| p.text.as_deref() == Some(expected)),
+            "{window} missing {expected}"
+        );
+        assert!(ui.panel(id).unwrap().geometry.visible);
+        let arrow = ui
+            .panel(ui.resolve(id, "LeftArrow").unwrap())
+            .unwrap()
+            .geometry
+            .rect;
+        assert_eq!(arrow.origin[1], U::px(961), "{window}");
+    }
+}

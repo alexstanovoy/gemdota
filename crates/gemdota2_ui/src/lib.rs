@@ -218,7 +218,7 @@ pub struct Ui {
     changed: Vec<PanelId>,
     order: Vec<PanelId>,
     order_dirty: bool,
-    tooltip_anchor: Option<(PanelId, PanelId, hud::Edge)>,
+    tooltip_anchor: Option<(PanelId, PanelId, PanelId, hud::Edge)>,
     revision: u64,
     order_revision: u64,
 }

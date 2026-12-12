@@ -232,7 +232,7 @@ impl Ui {
         if self.nodes[0].cache.arranged.is_some() {
             return;
         }
-        if let Some((id, _, _)) = self.tooltip_anchor {
+        if let Some((_, _, id, _)) = self.tooltip_anchor {
             self.invalidate(id.index(), false);
         }
         let bounds = self.viewport.bounds();
@@ -590,13 +590,26 @@ impl Ui {
             }
             let origin = std::array::from_fn(|axis| base.origin[axis] + offset[axis]);
             let mut child = Placement { origin, ..base };
-            if let Some((window, target, side)) = self.tooltip_anchor
-                && j == window.index()
-            {
-                let anchor = self.rows[target.index()].geometry;
-                child.visible &= anchor.visible;
-                child.origin =
-                    tooltip_origin(self.viewport.bounds(), anchor.bounds(), cache.size, side);
+            if let Some((window, target, arrow, side)) = self.tooltip_anchor {
+                if j == window.index() {
+                    let anchor = self.rows[target.index()].geometry;
+                    child.visible &= anchor.visible;
+                    child.origin =
+                        tooltip_origin(self.viewport.bounds(), anchor.bounds(), cache.size, side);
+                } else if j == arrow.index() {
+                    let axis = usize::from(matches!(
+                        side,
+                        crate::hud::Edge::Left | crate::hud::Edge::Right
+                    ));
+                    let anchor = self.rows[target.index()].geometry.bounds();
+                    let centered =
+                        anchor.origin[axis] + (anchor.size[axis] - cache.size[axis]).scaled(1, 2);
+                    let start = base.origin[axis] + cache.margin.before[axis];
+                    let end = base.origin[axis] + room[axis]
+                        - cache.size[axis]
+                        - cache.margin.after[axis];
+                    child.origin[axis] = centered.clamp(start, end.max(start));
+                }
             }
             self.arrange(j, child, work);
         }
