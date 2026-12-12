@@ -31,3 +31,6 @@ pub use engine::{Ambience, AudioEngine, Counts, Decision, Error, Face, Receipt, 
 
 mod dialogue;
 pub use dialogue::{Book, Choice, Query, Reply, Speaker};
+
+mod face;
+pub use face::{Channel, Flex, Phonemes};

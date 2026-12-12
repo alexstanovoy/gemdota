@@ -135,3 +135,69 @@ fn authorized_axe_spawn_uses_rule_candidates_and_one_cursor_for_both_faces_and_p
     engine.cancel(request.key, End::Interrupted).unwrap();
     assert!(engine.face(subject).is_none());
 }
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn stock_phoneme_filter_and_morph_channels_are_sampled_independently_at_exact_times() {
+    use heatel::face::PhonemeTable;
+    use heatel::sound::token;
+    let install = Install::open();
+    let table_bytes = install.read("expressions/heroes/phonemes.txt").unwrap();
+    let table = Phonemes::read(&table_bytes).unwrap();
+    let source = PhonemeTable::parse(&table_bytes).unwrap();
+    assert_eq!((source.keys.len(), source.phonemes.len()), (31, 48));
+    let clip = Clip::decode(&install.read("sounds/vo/axe/axe_spawn_01.vsnd_c").unwrap()).unwrap();
+    let row = source.phonemes.iter().find(|p| p.code == 230).unwrap();
+    let index = row.settings.iter().position(|&x| x != 0.).unwrap();
+    let controller = token(&source.keys[index]);
+    let event = "axe_axe_spawn_01";
+    let mut cooker = Cooker::default();
+    for path in [
+        "soundstacks/soundstacks_manifest.vrman",
+        "soundevents/voscripts/game_sounds_vo_axe.vsndevts",
+    ] {
+        cooker.load(&mut |p| install.read(p), path).unwrap();
+    }
+    let bank = Catalog::compile(&cooker.graph, Routing::default(), [event]).unwrap();
+    let clip_id = bank.files(bank.event(event).unwrap()).next().unwrap();
+    let mut face = Face {
+        voice: VoiceId(1),
+        clip: clip_id,
+        cursor: Cursor::at(0),
+        micros: 0,
+        lips: clip.lips(),
+        expression: None,
+        scene_micros: 0,
+    };
+    let sample = |face: &Face<'_>| {
+        let mut result = Vec::new();
+        face.sample(&table, |c| result.push(c));
+        result
+    };
+    face.micros = 16_000;
+    assert!(sample(&face).iter().all(|c| c.channel != Channel::Viseme));
+    face.micros = 96_000;
+    let result = sample(&face);
+    assert!(result.iter().any(|c| c.channel == Channel::Morph));
+    let flex = result
+        .iter()
+        .find(|c| c.channel == Channel::Viseme && c.controller == controller)
+        .unwrap();
+    assert_eq!(
+        flex.value_millionths,
+        (f64::from(row.settings[index]) * 1_000_000.).round() as i64
+    );
+    // Isolate the 80 ms filter from the baked morph and emphasis channels.
+    let mut phonemes = clip.lips().unwrap().clone();
+    phonemes.emphasis.clear();
+    phonemes.morph = None;
+    face.lips = Some(&phonemes);
+    for (at, weight) in [(56_000, 500_000), (96_000, 1_000_000)] {
+        face.micros = at;
+        let visemes = sample(&face);
+        assert!(visemes.iter().all(|c| c.channel == Channel::Viseme));
+        assert_eq!(visemes[0].weight_millionths, weight);
+    }
+    face.lips = None;
+    assert!(sample(&face).is_empty());
+}

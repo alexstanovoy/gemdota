@@ -75,3 +75,6 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   accumulator pass. `submit_group` checks all handles at submission and during
   playback. Cubic response uses the stock incoming and outgoing tangent fields.
   `calc_distant_dsp`, Steam Audio HRTF and pitch-shift DSP remain gaps.
+- Load `Phonemes::read` from the heroes' phoneme table. `Face::sample` emits
+  fixed-point expression, viseme and normalized morph contributions for the
+  model's flex pass. Tests use all 31 keys and 48 rows and a 44.1 kHz line.
