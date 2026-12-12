@@ -99,3 +99,38 @@ fn silent_or_stolen_voice_only_leaves_the_local_animation() {
     face.sample(None, |_| {}).unwrap();
     assert_eq!(face.weights()[36], PoseValue(0));
 }
+
+#[test]
+fn face_programs_preserve_all_embedded_controller_rules_on_the_enabled_roster() {
+    let (install, _) = fixture();
+    let mut rigs = 0;
+    for entry in install
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+    {
+        let path = entry.path();
+        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
+        let file = install.script(&path);
+        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
+            continue;
+        };
+        if unit.get("Enabled").and_then(heatel::keyvalues::Kv::as_str) != Some("1") {
+            continue;
+        }
+        let model = unit.get("Model").unwrap().as_str().unwrap();
+        let bytes = install.bytes(&format!("{model}_c"));
+        let resource = Resource::parse(&bytes).unwrap();
+        let Some(rig) = FaceRig::read(&resource).unwrap_or_else(|e| panic!("{model} {e}")) else {
+            continue;
+        };
+        let mut face = FacePose::new(&rig);
+        face.sample(None, |emit| {
+            emit(flex("jawOpen", Channel::Viseme, 450_000, 1_000_000))
+        })
+        .unwrap();
+        assert_eq!(face.weights().len(), rig.descriptions().len());
+        rigs += 1;
+    }
+    assert_eq!(rigs, 121);
+}

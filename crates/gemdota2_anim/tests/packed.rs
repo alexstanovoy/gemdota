@@ -82,3 +82,28 @@ fn palette_width_refusal_never_truncates_wide_keys() {
     );
     assert_eq!(page.workgroups(), 0);
 }
+
+#[test]
+fn time_uniform_refuses_unwrapped_age_overflow_and_accepts_a_suspended_cursor() {
+    let graph = installed("axe");
+    let mut animator = start(&graph, "idle");
+    let mut batch = Batch::default();
+    let maximum = GameTime(((1i64 << 48) - 1) - 100_000);
+    let after = GameTime(maximum.0 + 1);
+    batch
+        .update(&[Instance {
+            animator: &animator,
+            palette: PaletteBase(0),
+        }])
+        .unwrap();
+    assert!(batch.sample(maximum).is_ok());
+    assert_eq!(batch.sample(after), Err(Error::Range));
+    animator.suspend(GameTime(0)).unwrap();
+    batch
+        .update(&[Instance {
+            animator: &animator,
+            palette: PaletteBase(0),
+        }])
+        .unwrap();
+    assert!(batch.sample(after).is_ok());
+}

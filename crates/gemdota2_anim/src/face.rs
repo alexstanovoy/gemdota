@@ -90,6 +90,14 @@ impl FaceRig {
             return Ok(None);
         };
         let set = MorphSet::read(&doc.root, "").map_err(|e| e.to_string())?;
+        let authored = doc
+            .root
+            .get("m_FlexRules")
+            .and_then(heatel::kv3::Value::as_array)
+            .unwrap_or_default();
+        if set.flex.rules.len() != authored.len() {
+            return Err("unsupported model flex operation".into());
+        }
         Self::compile(&set.flex).map(Some)
     }
 

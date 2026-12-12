@@ -25,7 +25,22 @@ pub enum Error {
     Empty,
 }
 
-/// Base in bones, not bytes, of the instance's destination in the palette pool.
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Range => "animation input exceeds the packed numeric range",
+            Self::BoneCount => "skeleton length is unsupported or differs from the pose",
+            Self::Capacity => "animation page or evaluation program exceeds the GPU limit",
+            Self::Unsupported => "layer mapping needs CPU evaluation",
+            Self::Overlap => "animation palette ranges overlap",
+            Self::Stale => "animation sample precedes its batch",
+            Self::Empty => "no valid animation batch",
+        })
+    }
+}
+impl std::error::Error for Error {}
+
+/// First output bone for the instance in the renderer's palette pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaletteBase(pub u32);
 
@@ -167,6 +182,7 @@ pub struct Batch<'a> {
     scratch: Program,
     ranges: Vec<(u32, u32)>,
     first: crate::GameTime,
+    last: crate::GameTime,
     count: u32,
     end: u32,
 }
@@ -180,6 +196,7 @@ impl Default for Batch<'_> {
             scratch: Program::default(),
             ranges: Vec::new(),
             first: crate::GameTime(i64::MIN),
+            last: crate::GameTime(i64::MAX),
             count: 0,
             end: 0,
         }
@@ -191,6 +208,7 @@ impl<'a> Batch<'a> {
         self.count = 0;
         self.end = 0;
         self.first = crate::GameTime(i64::MIN);
+        self.last = crate::GameTime(i64::MAX);
         self.state.clear();
         self.ranges.clear();
         if instances.is_empty() {
@@ -212,6 +230,16 @@ impl<'a> Batch<'a> {
             self.ranges.push((begin, end));
             self.end = self.end.max(end);
             self.first = self.first.max(instance.animator.latest());
+            for segment in crate::Slot::all().flat_map(|s| instance.animator.segments(s)) {
+                let limit = segment.timing.last_instant();
+                if let Some(at) = instance.animator.suspended_at() {
+                    if at > limit {
+                        return Err(Error::Range);
+                    }
+                } else {
+                    self.last = self.last.min(limit);
+                }
+            }
             let rig = match self
                 .rigs
                 .iter()
@@ -260,12 +288,15 @@ impl<'a> Batch<'a> {
         if at < self.first {
             return Err(Error::Stale);
         }
+        if at > self.last {
+            return Err(Error::Range);
+        }
         Ok([at.0 as u32, (at.0 >> 32) as u32, self.count, VERSION])
     }
 }
 
-/// One workgroup per actor. Uses only WebGPU core integer operations.
-/// The test configuration normalizes rotations by exact integer square root.
+// Both variants produce integer results. The fast path verifies a floating
+// estimate and the deterministic-render reference uses integer arithmetic only.
 macro_rules! shader {
     ($exact:literal) => {
         concat!(

@@ -105,6 +105,22 @@ pub struct Timing {
 }
 
 impl Timing {
+    /// Last representable instant of the unwrapped age, used to reject an
+    /// overflowing GPU sample once per batch without scanning actors per frame.
+    pub(crate) fn last_instant(self) -> GameTime {
+        if self.rate.clip == 0 {
+            return GameTime(i64::MAX);
+        }
+        let remaining = u128::from(u64::MAX - self.age.bits()) + 1;
+        let elapsed =
+            (remaining * u128::from(self.rate.game.get()) - 1) / (u128::from(self.rate.clip) << 16);
+        GameTime(
+            self.at
+                .0
+                .saturating_add_unsigned(u64::try_from(elapsed).unwrap_or(u64::MAX)),
+        )
+    }
+
     pub fn age_at(self, time: GameTime) -> Option<Age> {
         if time < self.at {
             return None;
