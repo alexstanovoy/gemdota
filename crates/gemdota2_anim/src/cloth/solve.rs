@@ -221,6 +221,7 @@ impl<'a> ClothSim<'a> {
             self.positions[rod.a] += correction * wa;
             self.positions[rod.b] -= correction * (1.0 - wa);
         }
+        cloth.bend(&mut self.positions, scale);
         for cap in &cloth.colliders {
             let frame = self.goals[cap.node];
             let a = frame.transform_point3(cap.a);

@@ -349,6 +349,8 @@ impl Reader<'_> {
             follows,
             rods,
             surface: self.surface()?,
+            bends: self.bends()?,
+            axial: self.axial()?,
             twists: self.twists()?,
             colliders: self.colliders(maps.len())?,
             boxes: self.boxes(maps.len())?,

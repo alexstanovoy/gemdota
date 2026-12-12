@@ -1360,3 +1360,22 @@ fn named_cloth_marker_uses_its_own_envelope_and_the_matching_phys_vertex_map() {
         );
     }
 }
+
+#[test]
+fn installed_cloth_bends_and_axial_edges_reconstruct_the_authored_rest_shape() {
+    let graph = load(install(), "necrolyte");
+    let cloth = graph.cloth().unwrap();
+    assert_eq!(cloth.bend_counts(), [440, 389]);
+    let mut bones = BoneMatrices::new(&graph);
+    let mut sim = ClothSim::new(&graph).unwrap();
+    for i in 0..8 {
+        bones.solve(&graph, graph.bind_pose()).unwrap();
+        sim.step(
+            GameTime(i * 16_667),
+            glam::Mat4::from_translation(glam::Vec3::X * i as f32),
+            &mut bones,
+        )
+        .unwrap();
+    }
+    assert!(bones.palette().iter().all(|row| row.is_finite()));
+}

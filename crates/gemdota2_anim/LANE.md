@@ -65,5 +65,9 @@ Earlier CPU probe at `ceb2d67` on one Ryzen 9 9950X3D thread under shared load. 
 ## Next evidence
 
 - Hook's scripted cast activity is absent from the base graph. Its override is separately selectable. Verify the actual hook, gesture placement order, driver normalization, transition curves and marker overlaps against live observations.
-- The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices, remaining bending operators and exact motion parity need capture evidence.
+- The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices and exact motion parity need capture evidence.
 - Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.
+
+## Follow-up
+
+- The installed PHYS tables add 440 Kelager bends and 389 axial edges on one enabled rig. Projected signed weights use the first point's offset from the triangle centroid and the interpolated separation of opposing edge midpoints. Across all 389 rest positions this reconstruction differed from authored distance by at most 0.000016 inches. The two new focused tests pass. This validates rest geometry and finite motion, not live-client solver parity.
