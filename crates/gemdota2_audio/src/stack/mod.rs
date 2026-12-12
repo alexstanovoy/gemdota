@@ -56,6 +56,7 @@ fn port(value: &Value, depth: u8) -> Result<Port, String> {
         }
         if let Some(vector) = s.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let parts = vector
+                .trim_end_matches(',')
                 .split(',')
                 .map(|v| {
                     v.trim()
@@ -74,6 +75,7 @@ fn port(value: &Value, depth: u8) -> Result<Port, String> {
             "false" => Some(0),
             _ => s
                 .trim()
+                .trim_end_matches('f')
                 .parse::<f32>()
                 .ok()
                 .filter(|n| n.is_finite())

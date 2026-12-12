@@ -76,6 +76,7 @@ struct Job {
     request: Request,
     due: Option<Sample>,
     source: Source,
+    group: Arc<[crate::Follow]>,
     event: EventId,
     parent: Option<VoiceId>,
     path: u64,
@@ -377,10 +378,27 @@ impl AudioEngine {
         }))
     }
     pub fn submit(&mut self, cue: Cue) -> Result<(), Error> {
+        self.submit_group(cue, &[])
+    }
+    /// An indexed stack is all-or-nothing. Losing any group member revokes the
+    /// occurrence. It never reads undisclosed entity indices from an asset.
+    pub fn submit_group(&mut self, cue: Cue, members: &[crate::Follow]) -> Result<(), Error> {
         let Some(source) = self.authorize(cue.request)? else {
             return Ok(());
         };
+        if members.len() > 64 {
+            return Err(Error::WorkLimit);
+        }
+        if !members.is_empty()
+            && (source != Source::Follow(members[0])
+                || members
+                    .iter()
+                    .any(|id| !self.view.emitters.contains_key(id)))
+        {
+            return Ok(());
+        }
         self.enqueue(Job {
+            group: members.into(),
             request: cue.request,
             due: None,
             event: cue.event,
@@ -498,7 +516,9 @@ fn same(a: &Job, b: &Job) -> bool {
     a.request.key == b.request.key && a.path == b.path && a.parent == b.parent && a.cycle == b.cycle
 }
 fn disclosed(view: &View, job: &Job) -> bool {
-    view.resolve(job.source).is_some() && job.speech.is_none_or(|s| s.speaker.permitted(view))
+    view.resolve(job.source).is_some()
+        && job.group.iter().all(|id| view.emitters.contains_key(id))
+        && job.speech.is_none_or(|s| s.speaker.permitted(view))
 }
 fn speed(clock: Clock, at: Time) -> Rate {
     if matches!(at, Time::Game(_)) {

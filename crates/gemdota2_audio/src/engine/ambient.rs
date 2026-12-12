@@ -199,6 +199,7 @@ impl AudioEngine {
             let job = Job {
                 request,
                 due: None,
+                group: Arc::default(),
                 source,
                 event: layer.event,
                 parent: None,

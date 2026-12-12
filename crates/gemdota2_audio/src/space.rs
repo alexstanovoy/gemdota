@@ -100,6 +100,9 @@ impl Default for Listener {
 pub struct Emitter {
     pub point: Point,
     pub local: bool,
+    pub player: bool,
+    /// Optional authored fog mix reduction, independent of visibility permission.
+    pub fogged: bool,
     pub selected: bool,
     pub speed_milli: u32,
     pub class: std::sync::Arc<str>,

@@ -61,9 +61,12 @@ pub(crate) struct State {
     pub(super) last: i64,
     latched: BTreeSet<u64>,
     pub finished: BTreeSet<u64>,
+    diagnosed: BTreeSet<Text>,
 }
 pub(crate) struct Context<'a> {
     pub emitter: &'a Emitter,
+    pub view: &'a crate::View,
+    pub members: &'a [crate::Follow],
     pub listener: Listener,
     pub source: Source,
     pub key: Key,
@@ -292,6 +295,10 @@ struct Run<'a> {
     out: Evaluation,
     group: Option<GroupId>,
     trigger: Option<i64>,
+    pan: Option<i64>,
+    send: i64,
+    graph: Option<Text>,
+    speakers: [i64; 2],
     budget: usize,
 }
 
@@ -311,6 +318,10 @@ impl Catalog {
             out: Evaluation::default(),
             group: None,
             trigger: None,
+            pan: None,
+            send: UNIT,
+            graph: None,
+            speakers: [0; 2],
             budget: 4096,
         };
         run.stack(&definition.stack, None, run.input.path, 0)?;
@@ -340,6 +351,11 @@ impl Run<'_> {
         };
         let mut count = 0;
         let mut pc = 0;
+        for (op, node) in program.iter().zip(&mut nodes) {
+            if &*op.class == "sos_goto" {
+                node.enabled = false;
+            }
+        }
         while let Some(op) = program.get(pc) {
             self.budget = self.budget.checked_sub(1).ok_or("operator work bound")?;
             let index = pc;
@@ -383,6 +399,12 @@ impl Run<'_> {
                             }
                         } else {
                             node.set("position", Port::Vector(vector(self.input.emitter.point)));
+                            if node.extra.contains_key("num_entities") {
+                                node.set(
+                                    "num_entities",
+                                    Port::Number(self.input.members.len().max(1) as i64 * UNIT),
+                                );
+                            }
                             self.out.kind = node
                                 .extra
                                 .get("event_type")
@@ -403,7 +425,7 @@ impl Run<'_> {
                         self.out.exit = true;
                         break;
                     }
-                    if count < (i.num("input_max_loop_count") / UNIT).clamp(0, 64) {
+                    if count + 1 < (i.num("input_max_loop_count") / UNIT).clamp(0, 64) {
                         pc = program
                             .iter()
                             .position(|op| &*op.name == i.text("input_goto_operator"))
@@ -491,6 +513,15 @@ impl Run<'_> {
                 set("output_entity_classname", Port::Text(emitter.class.clone()));
             }
             "game_entity_info" => {
+                let emitter = if ctx.members.is_empty() {
+                    emitter
+                } else {
+                    let index = (i.num("input_entity_index").max(0) / UNIT) as usize;
+                    ctx.members
+                        .get(index)
+                        .and_then(|id| ctx.view.emitters.get(id))
+                        .ok_or("undisclosed grouped source")?
+                };
                 set("output_success", N(UNIT));
                 set("output_position", Vector(vector(emitter.point)));
                 set("output_velocity", N(i64::from(emitter.speed_milli) * 1000));
@@ -498,7 +529,10 @@ impl Run<'_> {
                     "output_entity_is_actual_player_entity",
                     N(flag(emitter.local)),
                 );
-                set("output_entity_is_player", N(flag(emitter.local)));
+                set(
+                    "output_entity_is_player",
+                    N(flag(emitter.local || emitter.player)),
+                );
                 set(
                     "output_is_selected_by_local_player",
                     N(flag(emitter.selected)),
@@ -513,6 +547,12 @@ impl Run<'_> {
                     "output_stop_elapsed_time",
                     N(if ctx.stopped { 1 } else { 0 }),
                 );
+            }
+            "opvar_get_float"
+                if i.text("array_selection_type") == "index"
+                    && i.text("input_field_name") == "entities" =>
+            {
+                set("output", N(i.num("input_index")));
             }
             "opvar_get_float" => {
                 let key = i.address();
@@ -652,7 +692,55 @@ impl Run<'_> {
                 };
                 set("output", Port::Stereo(speakers));
             }
-            "calc_audibility" => set("output", N(UNIT)),
+            "calc_audibility" => set("output", N(flag(!emitter.fogged))),
+            "accumulate_indexed_speakers" => {
+                if i.num("input_index") == 0 {
+                    self.speakers = [0; 2];
+                }
+                let gains = i.stereo("input").unwrap_or([0; 2]);
+                for (total, n) in self.speakers.iter_mut().zip(gains) {
+                    *total = total.saturating_add(n);
+                }
+                set("output", Port::Stereo(self.speakers));
+            }
+            "sos_builtins" | "sos_set_builtins" => {
+                let field = if &*op.class == "sos_builtins" {
+                    "_voicegraph"
+                } else {
+                    "input_voicegraph"
+                };
+                if let Some(Port::Text(name)) = i
+                    .get(field)
+                    .filter(|p| p.text().is_some_and(|s| !s.is_empty()))
+                {
+                    self.graph = Some(name.clone());
+                }
+            }
+            "vmix_voicegraph_input" => match i.text("input_name") {
+                "pan_amount" => self.pan = Some(i.num("input").clamp(-UNIT, UNIT)),
+                "hrtf_on" | "HRTF Mix" if !i.yes("input") || self.graph.is_none() => (),
+                name => {
+                    if self.state.diagnosed.insert(name.into()) {
+                        self.out.unsupported.push(name.into());
+                    }
+                }
+            },
+            "calc_spatialize_speakers_hrtf" => {
+                if i.num("input_hrtf_on") == UNIT && self.state.diagnosed.insert(op.class.clone()) {
+                    self.out.unsupported.push(op.class.clone());
+                }
+                // The two non-HRTF tracks pass the stereo input to the voice graph.
+                set("output", Port::Stereo([UNIT; 2]));
+            }
+            "vmix_mixgraph_send" if i.text("send_type") == "named" => {
+                self.group = Some(
+                    self.catalog
+                        .routing
+                        .group(i.text("submix_name"))
+                        .ok_or("unmapped named VMIX send")?,
+                );
+                self.send = i.num("input");
+            }
             "dota_ground_under_water" => set("output", N(flag(emitter.underwater))),
             "util_elements_float3" => {
                 for (k, n) in ["output_0", "output_1", "output_2"]
@@ -668,7 +756,7 @@ impl Run<'_> {
                 if let Some(value) = eval(kind, i, self.state, id, draw, ctx.elapsed, &mut self.out)
                 {
                     set("output", value);
-                } else {
+                } else if self.state.diagnosed.insert(op.class.clone()) {
                     self.out.unsupported.push(op.class.clone());
                 }
             }
@@ -677,13 +765,22 @@ impl Run<'_> {
     }
 
     fn voice(&self, i: &Inputs<'_>) -> Option<Voice> {
-        let &Port::Sample(clip, variant) = i.get("input_vsnd1")? else {
-            return None;
+        let (clip, variant) = match i.get("input_vsnd1")? {
+            &Port::Sample(id, n) => (id, n),
+            Port::List(_) | Port::Text(_) => (self.catalog.track(self.event)?.files.first()?.0, 0),
+            _ => return None,
         };
-        let stereo = i
-            .stereo("input_speaker_volumes")
-            .unwrap_or([UNIT; 2])
-            .map(|v| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32);
+        let pan = if self.graph.is_some() && i.text("input_track1") == "stereo" {
+            self.pan.unwrap_or(0)
+        } else {
+            0
+        };
+        let balance = [UNIT - pan.max(0), UNIT + pan.min(0)];
+        let gains = i.stereo("input_speaker_volumes").unwrap_or([UNIT; 2]);
+        let stereo: [i32; 2] = std::array::from_fn(|ch| {
+            crate::space::mul(crate::space::mul(gains[ch], balance[ch]), self.send)
+                .clamp(i32::MIN.into(), i32::MAX.into()) as i32
+        });
         let trigger = self
             .trigger
             .unwrap_or_else(|| i64::from(stereo[0].unsigned_abs().max(stereo[1].unsigned_abs())));

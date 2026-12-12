@@ -148,6 +148,8 @@ impl AudioEngine {
         let emitter = self.view.resolve(job.source).ok_or(Error::StaleEpoch)?;
         let ctx = Context {
             emitter: &emitter,
+            view: &self.view,
+            members: &job.group,
             listener: self.view.listener,
             source: job.source,
             key: job.request.key,
@@ -452,6 +454,7 @@ impl AudioEngine {
             self.enqueue(Job {
                 request,
                 due: None,
+                group: job.group.clone(),
                 source: job.source,
                 event,
                 parent: Some(id),

@@ -183,6 +183,7 @@ impl AudioEngine {
             jobs.push(Job {
                 request,
                 due: None,
+                group: Arc::default(),
                 source,
                 event,
                 path: index as u64,

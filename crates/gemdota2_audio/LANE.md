@@ -69,3 +69,9 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   Include `Scape::events()` as roots then `bind` against the resulting catalog.
   Use `enter` with a distinct key per map/weather placement, `cancel` on leave.
   Two-placement install test passed without restarting the surviving loop.
+- Archive census covers 75 Dota stacks, 947 operators and 58 classes plus four VMIX files.
+  The interpreter has branches for 57 classes including partial support. This is
+  class coverage only. The UI stereo curve/bypass and a two-member projected
+  accumulator pass. `submit_group` checks all handles at submission and during
+  playback. Cubic response uses the stock incoming and outgoing tangent fields.
+  `calc_distant_dsp`, Steam Audio HRTF and pitch-shift DSP remain gaps.
