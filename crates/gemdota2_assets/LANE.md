@@ -16,6 +16,14 @@
 
 Run `cargo run --release --features cook --example stock -- --check` with DOTA_DIR. Select affected domains by appending any of `roster map variants effects images documents sound`. `--report` lists misses without writing. `--record` rejects a changed set of stock names and any newly missing asset, even if the total rises. Counts use the main and shared VPKs plus the default map overlay. The roster, map and effects use the actual importers and check dependencies transitively. If a repair exposes new inputs, `--record DOMAIN --add=CLASS=PATH` accepts only working additions and rechecks every old name after excluding them. UI reference and sound-event checks include path resolution.
 
+## Remaining inputs
+
+The 917 original failed checks fell by **655**. Of those, 616 event names used source extensions. Every recovered VSND has the exact stem and a matching MP3 input in REDI/RED2. A loose Conquest sound belongs to its own bank. The other 38 checks recovered through the client particle decoder, wide positions and N-way flex programs. The restored sky card exposed two more working dependencies. The ratchet verified the previous set before admitting them.
+
+[ABSENT.tsv](ABSENT.tsv) traces the 262 remaining checks to 167 absent paths affecting 258 checks and one malformed snapshot affecting four. The missing paths comprise 106 sounds, 31 textures, 12 materials, 12 snapshots, four vectors and two models. `particles/dev/placeholder.vsnap_c` declares 900 hitbox string indices at offset 32,400 but has no string table. Its name and status are retained. No placeholder or similar filename resolves a miss.
+
+Run `python3 tools/verify_absence.py` with DOTA_DIR. The independent scan verifies build 6997, fingerprints the directory trees in 747 VPK indexes (455,900 entries) and the names of 5,619 loose files under game, including core, language packs, maps and add-ons. It checks folded exact paths and applicable source spellings. Counts per absent path follow the recorded dependency chain. Use `--record` only after a coverage update.
+
 ## Integration
 
 - The default reader supports native and wasm. Enable `cache` for native disk storage, `cook` for the importer and cache. Replay and browser probes use target-specific development dependencies. Keep workspace dependency and lint tables at integration.
