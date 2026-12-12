@@ -6,9 +6,10 @@ edition = "2024"
 [features]
 default = []
 deterministic-render = []
-snapshot = []
+snapshot = ["dep:futures-channel"]
 
 [dependencies]
+futures-channel = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 thiserror = { version = "2.0", default-features = false }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"] }

@@ -1,0 +1,279 @@
+use crate::{Batch, Batching, Config, Error, FrameStats, Scene, Timing, View, cull,
+    geometry::Geometry, gpu::*, pipeline::{self, Bindings, Composite, SurfacePass, Targets},
+    state::State, texture, timer::Timer};
+use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt};
+
+/// One device, pack and authorized viewer epoch. Recreate from a complete
+/// scene on an epoch change. The host owns surface acquisition and present.
+pub struct Renderer {
+    pub(crate) device: Device,
+    pub(crate) queue: Queue,
+    pub(crate) config: Config,
+    pub(crate) state: State,
+    pub(crate) buffers: Buffers,
+    pub(crate) targets: Targets,
+    surface: SurfacePass,
+    composite: Composite,
+    visibility: Visibility,
+    pub(crate) buckets: Vec<GpuBucket>,
+    pub(crate) draws: Vec<GpuDraw>,
+    shadows: usize,
+    pub(crate) previous: Option<GpuFrame>,
+    frame: u64,
+    resident: u64,
+    timer: Option<Timer>,
+}
+
+pub(crate) struct Buffers {
+    pub frame: Buffer,
+    pub slots: Buffer,
+    pub bones: Buffer,
+    vertices: Buffer,
+    indices: Buffer,
+    pub visible: Buffer,
+    pub draws: Buffer,
+}
+
+fn storage(device: &Device, name: &str, bytes: u64, usage: U) -> Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(name), size: bytes, usage, mapped_at_creation: false,
+    })
+}
+
+fn upload<T: bytemuck::Pod + Default>(device: &Device, name: &str, data: &[T], usage: U) -> Buffer {
+    // A shader's runtime array binding must hold at least one element even
+    // when no geometry, palette or draw is referenced.
+    if data.is_empty() { return storage(device, name, size_of::<T>() as u64, usage); }
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(name), contents: bytemuck::cast_slice(data), usage,
+    })
+}
+
+fn readback() -> U {
+    if cfg!(feature = "snapshot") { U::COPY_SRC } else { U::empty() }
+}
+
+impl Buffers {
+    fn new(device: &Device, g: &Geometry) -> Self {
+        let table = |name, count: u32, stride| storage(device, name,
+            u64::from(count.max(1)) * stride, U::STORAGE | U::COPY_DST | readback());
+        Self {
+            frame: storage(device, "view", size_of::<GpuFrame>() as u64, U::UNIFORM | U::COPY_DST),
+            slots: table("instances", g.slots, size_of::<GpuSlot>() as u64),
+            bones: table("palettes", g.bones, size_of::<GpuBone>() as u64),
+            vertices: upload(device, "geometry", &g.vertices, U::VERTEX),
+            indices: upload(device, "triangles", &g.indices, U::INDEX),
+            visible: storage(device, "visible", u64::from(g.visible.max(1)) * 8, U::STORAGE | U::VERTEX | U::COPY_DST | readback()),
+            draws: upload(device, "indirect", &g.draws, U::STORAGE | U::INDIRECT | readback()),
+        }
+    }
+}
+
+enum Visibility {
+    Direct(Vec<[u32; 2]>),
+    Indirect(wgpu::ComputePipeline, wgpu::BindGroup),
+}
+
+impl Visibility {
+    fn new(device: &Device, mode: Batching, buffers: &Buffers, g: &Geometry) -> Self {
+        if mode == Batching::Direct { return Self::Direct(vec![[0; 2];g.visible as usize]); }
+        let module = pipeline::shader(device, "cull", include_str!(concat!(env!("OUT_DIR"), "/cull.wgsl")));
+        let layout = Cull0::layout(device);
+        let bind = Cull0 {
+            frame: &buffers.frame, slots: &buffers.slots,
+            buckets: &upload(device, "buckets", &g.buckets, U::STORAGE),
+            draws: &buffers.draws, visible: &buffers.visible,
+        }.bind(device, &layout);
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("compact"), layout: Some(&pipeline::layout(device, &[Some(&layout)])),
+            module: &module, entry_point: Some("cull"), compilation_options: Default::default(), cache: None,
+        });
+        Self::Indirect(pipeline, bind)
+    }
+}
+
+impl Renderer {
+    pub fn new(device: &Device, queue: &Queue, config: Config, scene: &Scene<'_>) -> Result<Self, Error> {
+        Self::create(device, queue, config, scene, cfg!(feature = "deterministic-render"))
+    }
+
+    pub(crate) fn create(device: &Device, queue: &Queue, config: Config, scene: &Scene<'_>, fixed: bool) -> Result<Self, Error> {
+        let limits = device.limits();
+        if !texture::dimensions(config.size, &limits)
+            || !texture::dimensions([config.shadow_size; 2], &limits)
+            || !texture::dimensions(scene.fog_size, &limits) {
+            return Err(Error::Invalid("target, shadow or fog size"));
+        }
+        use wgpu::TextureFormat as F;
+        if !matches!(config.format, F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Rgba16Float) {
+            return Err(Error::Invalid("output format"));
+        }
+        for (i,page) in scene.pages.iter().enumerate() {
+            page.validate(crate::PageId(i as u32), device)?;
+        }
+        let mut g = Geometry::new(scene, &limits)?;
+        let resident = payload(config, scene, &g);
+        if resident > config.max_bytes { return Err(Error::Limit("GPU payload")); }
+        let pages: Vec<_> = scene.pages.iter().map(|p| p.upload(device, queue)).collect();
+        let fog = texture::texture(device, "projected sight", scene.fog_size, F::R8Unorm, Usage::TEXTURE_BINDING | Usage::COPY_DST);
+        let buffers = Buffers::new(device, &g);
+        let targets = Targets::new(device, config);
+        let inputs = Bindings {
+            frame: &buffers.frame, slots: &buffers.slots, bones: &buffers.bones,
+            parameters: &upload(device, "parameters", &g.materials, U::STORAGE),
+            pages: &pages, fog: &fog, targets: &targets,
+        };
+        let surface = SurfacePass::new(device, inputs, scene.materials, &g.buckets, fixed);
+        let composite = Composite::new(device, &buffers.frame, &targets, config);
+        let visibility = Visibility::new(device, config.batching, &buffers, &g);
+        let state = State::new(scene.epoch, &mut g, fog);
+        Ok(Self {
+            device: device.clone(), queue: queue.clone(), config,
+            state, buffers, targets, surface, composite, visibility,
+            buckets: g.buckets, draws: g.draws, shadows: g.shadows,
+            previous: None, frame: 0, resident,
+            timer: if config.timestamps { Timer::new(device, queue) } else { None },
+        })
+    }
+
+    pub fn apply(&mut self, batch: Batch<'_>) -> Result<(), Error> {
+        self.state.apply(&self.queue, batch)
+    }
+
+    #[must_use]
+    pub fn resident_bytes(&self) -> u64 { self.resident }
+
+    #[must_use]
+    pub fn timestamps_available(&self) -> bool { self.timer.is_some() }
+
+    /// Poll the device from the host on native platforms. No waiting or
+    /// timestamps are required to draw, including when a timing was lost.
+    pub fn take_timing(&mut self) -> Option<Timing> { self.timer.as_mut()?.take() }
+
+    /// Encode all passes and submit once. Skip this call entirely while idle.
+    pub fn draw(&mut self, view: View, output: &TextureView) -> Result<FrameStats, Error> {
+        let target = output.texture();
+        if [target.width(), target.height()] != self.config.size || target.sample_count() != 1
+            || target.format().remove_srgb_suffix() != self.config.format.remove_srgb_suffix()
+            || !target.usage().contains(Usage::RENDER_ATTACHMENT) {
+            return Err(Error::Invalid("output attachment"));
+        }
+        let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
+        let frame = view.uniform(self.config.size, encode)?;
+        self.frame = self.frame.checked_add(1).ok_or(Error::Limit("frame number"))?;
+        let changed = self.previous.as_ref() != Some(&frame);
+        let recull = self.state.dirty || changed;
+        let mut uploaded_bytes = self.state.flush(&self.queue, &self.buffers.slots, &self.buffers.bones);
+        if changed {
+            self.queue.write_buffer(&self.buffers.frame, 0, bytemuck::bytes_of(&frame));
+            uploaded_bytes += size_of::<GpuFrame>() as u64;
+            self.previous = Some(frame);
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut compute = false;
+        if recull && !self.buckets.is_empty() {
+            match &mut self.visibility {
+                Visibility::Direct(indices) => {
+                    cull::compact(&frame, &self.state.slots, &self.buckets, &mut self.draws, indices);
+                    let bytes = bytemuck::cast_slice(indices);
+                    self.queue.write_buffer(&self.buffers.visible, 0, bytes);
+                    uploaded_bytes += bytes.len() as u64;
+                }
+                Visibility::Indirect(pipeline, group) => {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("visibility"), timestamp_writes: self.timer.as_ref().map(Timer::compute),
+                    });
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, &*group, &[]);
+                    pass.dispatch_workgroups(self.buckets.len() as u32, 1, 1);
+                    compute = true;
+                }
+            }
+        }
+        let shadows = self.geometry(&mut encoder, true);
+        let main = self.geometry(&mut encoder, false);
+        self.composite(&mut encoder, output);
+        let slot = self.timer.as_mut().and_then(|timer| timer.resolve(&mut encoder, self.frame, compute));
+        self.queue.submit([encoder.finish()]);
+        if let (Some(timer), Some(index)) = (&self.timer, slot) { timer.submitted(index); }
+        Ok(FrameStats { frame: self.frame, uploaded_bytes, draws: shadows + main + 1, compute_dispatches: u32::from(compute) })
+    }
+
+    fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool) -> u32 {
+        let targets = [Some(color_attachment(&self.targets.hdr))];
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(if shadow { "shadow" } else { "world" }),
+            color_attachments: if shadow { &[] } else { &targets },
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: if shadow { &self.targets.shadow } else { &self.targets.depth },
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.),
+                    store: if shadow || cfg!(feature = "snapshot") { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard },
+                }), stencil_ops: None,
+            }),
+            timestamp_writes: self.timer.as_ref().map(|t| t.render(if shadow { 1 } else { 2 })),
+            ..Default::default()
+        });
+        let range = if shadow { 0..self.shadows } else { self.shadows..self.buckets.len() };
+        pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
+        pass.set_index_buffer(self.buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_bind_group(0, &self.surface.scene, &[]);
+        if !shadow { pass.set_bind_group(2, &self.surface.lighting, &[]); }
+        let mut calls = 0;
+        let mut pipeline = None;
+        let mut material = None;
+        for i in range {
+            let bucket = self.buckets[i];
+            let draw = self.draws[i];
+            if self.config.batching == Batching::Direct && draw.instance_count == 0 { continue; }
+            let variant = self.surface.per_draw[i];
+            if pipeline != Some(variant) {
+                pass.set_pipeline(&self.surface.variants[variant]);
+                pipeline = Some(variant);
+            }
+            if material != Some(bucket.material) {
+                pass.set_bind_group(1, &self.surface.pages[bucket.material as usize], &[]);
+                material = Some(bucket.material);
+            }
+            // Portable bucket base. A nonzero first_instance requires an
+            // optional WebGPU feature even for a single indirect draw.
+            pass.set_vertex_buffer(1, self.buffers.visible.slice(u64::from(bucket.output) * 8..));
+            match self.config.batching {
+                Batching::Indirect => pass.draw_indexed_indirect(&self.buffers.draws, (i * size_of::<GpuDraw>()) as u64),
+                Batching::Direct => pass.draw_indexed(draw.first_index..draw.first_index + draw.index_count, 0, 0..draw.instance_count),
+            }
+            calls += 1;
+        }
+        calls
+    }
+
+    fn composite(&self, encoder: &mut wgpu::CommandEncoder, output: &TextureView) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("composite"), color_attachments: &[Some(color_attachment(output))],
+            timestamp_writes: self.timer.as_ref().map(|t| t.render(3)), ..Default::default()
+        });
+        pass.set_pipeline(&self.composite.pipeline);
+        pass.set_bind_group(0, &self.composite.bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
+    wgpu::RenderPassColorAttachment {
+        view, depth_slice: None, resolve_target: None,
+        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+    }
+}
+
+fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
+    let area = |[w,h]: [u32; 2]| u64::from(w) * u64::from(h);
+    let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
+    let fixed = area(config.size) * 12 + area([config.shadow_size; 2]) * 4 + area(scene.fog_size)
+        + size_of::<GpuFrame>() as u64
+        + table(g.slots, size_of::<GpuSlot>()) + table(g.bones, size_of::<GpuBone>())
+        + table(g.vertices.len() as u32, size_of::<GpuVertex>()) + table(g.indices.len() as u32, 4)
+        + table(g.materials.len() as u32, size_of::<GpuMaterial>()) + table(g.visible, 8)
+        + table(g.draws.len() as u32, size_of::<GpuDraw>())
+        + if config.batching == Batching::Direct { 0 } else { table(g.buckets.len() as u32, size_of::<GpuBucket>()) };
+    scene.pages.iter().fold(fixed, |bytes, page| bytes.saturating_add(page.data.len() as u64))
+}

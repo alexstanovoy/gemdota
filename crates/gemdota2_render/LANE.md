@@ -33,3 +33,29 @@ offsets and strides. The first install probe read the five declared default
 bodies (17,394 triangles and 285 bones), base colours, alpha-green normals
 and masks directly from build 6997. The test follows the script's Model key.
 The GPU pipeline and measurements are pending.
+
+## Native path
+
+`Tier::choose(adapter.features())` selects BC, ASTC or ETC2. Request its feature
+and optionally TIMESTAMP_QUERY, with WebGPU core limits. Call
+`Renderer::new(device, queue, config, &scene)`, `apply(batch)` and
+`draw(view, output_view)` once per requested frame. The renderer submits once.
+Poll from the host and drain `take_timing()` when enabled. Uploaded bytes count
+queue writes after load. `resident_bytes()` counts logical texture and buffer
+payload, excluding output, driver overhead, staging and queries.
+
+Indirect uses one compute group per bucket, stable compaction without atomics,
+zero indirect first instance and an offset instance buffer. Direct is a
+non-compute path using the same vertex and fragment stages. Both keep material
+pages and geometry resident. Shadow and scene share cutout, pose and transforms.
+Only adjacent parts with equal model, material and LOD are merged.
+`deterministic-render` selects signed fixed-point GPU skin position arithmetic.
+Both builds use fixed origins and conservative integer culling. Lighting,
+quaternions, surface filtering and rasterization remain GPU floats.
+
+The Vulkan probe passed on RTX 5090 (driver 610.57.04) with
+`cargo test --release --features deterministic-render,snapshot --test render --test install`.
+It checks all 17×9 pixels and depth bits, 130-slot compaction order, update
+rollback, fog, depth, palette replacement, reused slots, direct vs indirect,
+and zero idle uploads. `snapshot` also checks uploaded tables and arguments.
+Next are install-backed frames, browser verification and profiling.

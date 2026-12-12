@@ -238,3 +238,26 @@ pub struct View {
     pub fog_light: f32,
     pub exposure: f32,
 }
+
+/// Host-selected physical size and resource budget. The output view must be a
+/// matching, single-sample render attachment. No special indirect feature is used.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub size: [u32; 2],
+    pub format: wgpu::TextureFormat,
+    pub shadow_size: u32,
+    pub batching: Batching,
+    pub timestamps: bool,
+    /// Limit on resident logical GPU payload, excluding the host's output.
+    pub max_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameStats {
+    pub frame: u64,
+    /// Queue uploads after initial geometry, material and page residency.
+    pub uploaded_bytes: u64,
+    /// Actual draw API calls, including shadow, empty indirect buckets and composite.
+    pub draws: u32,
+    pub compute_dispatches: u32,
+}

@@ -1,6 +1,20 @@
 //! The presentation side of the scene boundary. A host supplies the device, target,
 //! sampled time and an ordered stream of facts already projected to one viewer.
 
+mod cull;
+mod geometry;
+mod gpu { include!(concat!(env!("OUT_DIR"), "/bindings.rs")); }
+mod pipeline;
+mod renderer;
+mod state;
+mod texture;
+mod timer;
+#[cfg(feature = "snapshot")]
+pub mod snapshot;
+
+pub use renderer::Renderer;
+pub use texture::Tier;
+pub use timer::Timing;
 mod input;
 pub use input::*;
 
@@ -23,4 +37,7 @@ pub enum Error {
     Page(PageId, &'static str),
     #[error("no supported block compression tier")]
     Compression,
+    #[cfg(feature = "snapshot")]
+    #[error("readback failed: {0}")]
+    Readback(&'static str),
 }

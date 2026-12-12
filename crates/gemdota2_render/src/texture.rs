@@ -1,0 +1,91 @@
+use crate::{Error, Page, PageId};
+use wgpu::{Features, TextureFormat as Format, TextureUsages as Usage, util::DeviceExt};
+
+/// Choose a pack before requesting a device. Only the selected compression
+/// feature is required. Timestamp queries are optional on both platforms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tier {
+    Bc,
+    Astc,
+    Etc2,
+}
+
+impl Tier {
+    pub fn choose(available: Features) -> Result<Self, Error> {
+        [Self::Bc, Self::Astc, Self::Etc2].into_iter()
+            .find(|tier| available.contains(tier.feature())).ok_or(Error::Compression)
+    }
+
+    #[must_use]
+    pub fn feature(self) -> Features {
+        match self {
+            Self::Bc => Features::TEXTURE_COMPRESSION_BC,
+            Self::Astc => Features::TEXTURE_COMPRESSION_ASTC,
+            Self::Etc2 => Features::TEXTURE_COMPRESSION_ETC2,
+        }
+    }
+}
+
+pub(crate) fn extent([width, height]: [u32; 2], layers: u32) -> wgpu::Extent3d {
+    wgpu::Extent3d { width, height, depth_or_array_layers: layers }
+}
+
+pub(crate) fn dimensions([x, y]: [u32; 2], limits: &wgpu::Limits) -> bool {
+    x.min(y) > 0 && x.max(y) <= limits.max_texture_dimension_2d
+}
+
+impl Page<'_> {
+    pub(crate) fn validate(&self, id: PageId, device: &wgpu::Device) -> Result<(), Error> {
+        let limits = device.limits();
+        let [x, y] = self.size;
+        let (bw, bh) = self.format.block_dimensions();
+        let allowed = self.format.is_bcn() || self.format.is_astc()
+            || self.format.required_features() == Features::TEXTURE_COMPRESSION_ETC2
+            || matches!(self.format, Format::R8Unorm | Format::Rg8Unorm | Format::Rgba8Unorm | Format::Rgba8UnormSrgb);
+        if !allowed || !device.features().contains(self.format.required_features()) {
+            return Err(Error::Page(id, "unsupported texture format or device tier"));
+        }
+        if !dimensions(self.size, &limits) || !x.is_multiple_of(bw) || !y.is_multiple_of(bh)
+            || !(1..=limits.max_texture_array_layers).contains(&self.layers)
+            || !(1..=x.max(y).ilog2() + 1).contains(&self.mips) {
+            return Err(Error::Page(id, "invalid layer, mip or block dimensions"));
+        }
+        let block = self.format.block_copy_size(None).ok_or(Error::Page(id, "unknown block size"))?;
+        let mut bytes = 0_u64;
+        for level in 0..self.mips {
+            let width = (x >> level).max(1).div_ceil(bw);
+            let height = (y >> level).max(1).div_ceil(bh);
+            let level_size = width.checked_mul(height).and_then(|n| n.checked_mul(block))
+                .ok_or(Error::Page(id, "mip size overflow"))?;
+            bytes += u64::from(level_size) * u64::from(self.layers);
+        }
+        if self.data.len() as u64 != bytes {
+            return Err(Error::Page(id, "wrong byte length for mip chain"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+        let texture = device.create_texture_with_data(queue, &wgpu::TextureDescriptor {
+            label: Some("material page"),
+            size: extent(self.size, self.layers),
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format, mip_level_count: self.mips, sample_count: 1,
+            usage: Usage::TEXTURE_BINDING, view_formats: &[],
+        }, wgpu::util::TextureDataOrder::LayerMajor, self.data);
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
+        })
+    }
+}
+
+pub(crate) const HDR: Format = Format::Rgba16Float;
+pub(crate) const DEPTH: Format = Format::Depth32Float;
+
+pub(crate) fn texture(device: &wgpu::Device, name: &str, size: [u32; 2], format: Format, usage: Usage) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(name), size: extent(size, 1), format,
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        usage, view_formats: &[],
+    })
+}
