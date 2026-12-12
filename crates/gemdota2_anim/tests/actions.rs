@@ -349,6 +349,13 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
             if let Some(parent) = definition.get("_base").and_then(Kv::as_str) {
                 let parent = unit.get("AbilityDefinitions").unwrap().get(parent).unwrap();
                 assert!(definition.get("AbilityCastAnimation").is_none());
+                let authored_channel = parent.get("AbilityChannelAnimation").and_then(Kv::as_str);
+                if let Some(name) = authored_channel {
+                    assert_eq!(
+                        row.channel,
+                        ActivityLink::Model(graph.activity(name).unwrap())
+                    );
+                }
                 let declared = parent
                     .get("AbilityCastAnimation")
                     .and_then(Kv::as_str)
@@ -468,7 +475,18 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
         ],
         [474, 76, 130, 8, 622]
     );
-    assert_eq!(channel, [1298, 0, 5, 1, 6]);
+    // A single child adds the channel declared by its parent.
+    assert_eq!(channel, [1297, 0, 5, 1, 7]);
+    assert_eq!(
+        [
+            channel[0] + 1,
+            channel[1],
+            channel[2],
+            channel[3],
+            channel[4] - 1
+        ],
+        [1298, 0, 5, 1, 6]
+    );
 }
 
 #[test]
