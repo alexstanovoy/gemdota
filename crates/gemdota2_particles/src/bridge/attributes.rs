@@ -1,0 +1,1221 @@
+use super::stages::{cp, scalar, scalar_input, transform, vector, vector_input};
+use super::*;
+use crate::{
+    FadeDuration, Initializer, Operator, ParticleField, ScalarField, ScalarInput,
+    ScalarMapping, ScalarSource, ScratchField, SequenceOrder, SetMethod, TimeRange, VectorField,
+    VectorOscillation,
+};
+
+fn range(input: &source::FloatInput) -> Option<[f32; 2]> {
+    match input {
+        source::FloatInput::Literal(value) if value.is_finite() => Some([*value; 2]),
+        source::FloatInput::Random {
+            min,
+            max,
+            varying: false,
+            bias: None,
+            sign_flip,
+        } if min.is_finite() && max.is_finite() => {
+            let (lo, hi) = if min <= max {
+                (*min, *max)
+            } else {
+                (*max, *min)
+            };
+            (!sign_flip || min == &0.0).then_some(if *sign_flip { [-hi, hi] } else { [lo, hi] })
+        }
+        _ => None,
+    }
+}
+
+/// An angle authored in degrees, as the radians it is kept in: a literal or a draw from a range.
+fn angle_input(input: &source::FloatInput) -> Option<ScalarInput> {
+    let ScalarInput {
+        source,
+        mapping: ScalarMapping::Direct,
+    } = scalar_input(input)?
+    else {
+        return None;
+    };
+    let source = match source {
+        ScalarSource::Literal(value) => ScalarSource::Literal(value.to_radians()),
+        ScalarSource::Random {
+            range,
+            sign_flip,
+            bias,
+        } => ScalarSource::Random {
+            range: range.map(f32::to_radians),
+            sign_flip,
+            bias,
+        },
+        _ => return None,
+    };
+    Some(ScalarInput {
+        source,
+        mapping: ScalarMapping::Direct,
+    })
+}
+
+pub(super) fn initializer(
+    input: &source::Initializer,
+    status_effect_only: bool,
+) -> Option<Initializer> {
+    use source::Initializer as S;
+    match input {
+        S::InitFloat {
+            field,
+            value,
+            set_method: source::SetMethod::Replace,
+            strength: source::FloatInput::Literal(1.0),
+        } if range(value)
+            .and_then(|bounds| initial_scalar(*field, bounds, status_effect_only))
+            .is_some() =>
+        {
+            initial_scalar(*field, range(value)?, status_effect_only)
+        }
+        // An orientation the model renderer turns by, authored in degrees and kept in radians.
+        S::InitFloat {
+            field: field @ (source::Field::YAW | source::Field::PITCH),
+            value,
+            set_method,
+            strength,
+        } => Some(Initializer::Set {
+            field: scalar_field(*field)?,
+            method: set_method_of(*set_method),
+            input: angle_input(value)?,
+            share: scalar(strength)?,
+        }),
+        S::InitFloat {
+            field,
+            value,
+            set_method,
+            strength,
+        } => Some(Initializer::Set {
+            field: set_field(*field, status_effect_only)?,
+            method: set_method_of(*set_method),
+            input: scalar_input(value)?,
+            share: scalar(strength)?,
+        }),
+        S::DistanceToCp(distance)
+            if distance.bias.is_finite()
+                && distance
+                    .distance_scale
+                    .iter()
+                    .all(|scale| scale.is_finite()) =>
+        {
+            Some(Initializer::DistanceToCp {
+                field: set_field(distance.field, status_effect_only)?,
+                cp: cp(distance.control_point),
+                input: [
+                    scalar_input(&distance.input[0])?,
+                    scalar_input(&distance.input[1])?,
+                ],
+                output: [
+                    scalar_input(&distance.output[0])?,
+                    scalar_input(&distance.output[1])?,
+                ],
+                method: set_method_of(distance.set_method),
+                active_range: distance.active_range,
+                scale: Vec3::from_array(distance.distance_scale),
+                bias: distance.bias,
+            })
+        }
+        S::InitVec {
+            field,
+            value,
+            set_method,
+            normalized: false,
+            write_previous,
+        } => Some(Initializer::SetVector {
+            field: vector_field(*field)?,
+            method: set_method_of(*set_method),
+            input: vector_input(value)?,
+            write_previous: *write_previous,
+        }),
+        S::RandomColor {
+            min,
+            max,
+            field: source::Field::COLOR,
+        } => Some(Initializer::RandomColor {
+            min: Vec3::from_array(*min),
+            max: Vec3::from_array(*max),
+        }),
+        S::RandomSequence {
+            min,
+            max,
+            shuffle,
+            linear,
+        } if *min >= 0 && max >= min => {
+            let range = [*min as u32, *max as u32];
+            let order = match (*shuffle, *linear) {
+                (false, false) => SequenceOrder::Random,
+                (false, true) => SequenceOrder::Linear,
+                (true, _) if range[1] - range[0] < SequenceOrder::SHUFFLED_LIMIT => {
+                    SequenceOrder::Shuffled
+                }
+                (true, _) => return None,
+            };
+            Some(Initializer::RandomSequence { range, order })
+        }
+        S::SequenceFromCp {
+            control_point,
+            kill_unused,
+        } => Some(Initializer::SequenceFromCp {
+            cp: cp(*control_point),
+            kill_unused: *kill_unused,
+        }),
+        S::PositionOffset {
+            min,
+            max,
+            transform: frame,
+            local,
+            proportional: false,
+        } => Some(Initializer::PositionOffset {
+            min: vector(min)?,
+            max: vector(max)?,
+            local_to: if *local {
+                Some(transform(*frame)?)
+            } else {
+                None
+            },
+        }),
+        S::CreateWithinBox(value) => Some(Initializer::CreateWithinBox {
+            cp: cp(value.control_point),
+            min: vector(&value.min)?,
+            max: vector(&value.max)?,
+            local: value.local,
+        }),
+        S::CreateWithinSphere(value) => sphere(value),
+        S::CreateFromParentParticles {
+            velocity_scale,
+            increment,
+            random,
+            ..
+        } if velocity_scale.is_finite() && increment.is_finite() => {
+            Some(Initializer::CreateFromParent {
+                velocity_scale: *velocity_scale,
+                increment: *increment,
+                random: *random,
+            })
+        }
+        S::InheritFromParentParticles {
+            scale,
+            field,
+            increment,
+            random,
+            ..
+        } if inherits_in_order(*increment as f32, *random) => {
+            let field = particle_field(*field)?;
+            Some(Initializer::InheritFromParent {
+                scale: inherited_scale(field, *scale)?,
+                field,
+            })
+        }
+        S::RingWave(value) => ring_wave(value),
+        S::VelocityRandom {
+            local_min,
+            local_max,
+            speed_min,
+            speed_max,
+            control_point,
+            ignore_dt: false,
+        } => Some(Initializer::VelocityRandom {
+            cp: cp(*control_point),
+            min: vector(local_min)?,
+            max: vector(local_max)?,
+            speed: [scalar_input(speed_min)?, scalar_input(speed_max)?],
+        }),
+        S::CreateInEpitrochoid(value) => epitrochoid(value),
+        S::RemapParticleCountToScalar {
+            field,
+            input,
+            output,
+            active_range,
+            invert,
+            wrap,
+            bias,
+            set_method,
+        } if bias.is_finite() && output.iter().all(|value| value.is_finite()) => {
+            Some(Initializer::ParticleNumberToScalar {
+                field: set_field(*field, status_effect_only)?,
+                input: *input,
+                output: *output,
+                active_range: *active_range,
+                invert: *invert,
+                wrap: *wrap,
+                bias: *bias,
+                method: set_method_of(*set_method),
+            })
+        }
+        S::CreationNoise(value) if value.output_min.is_finite() && value.output_max.is_finite() => {
+            let lo = value.output_min.min(value.output_max);
+            let hi = value.output_min.max(value.output_max);
+            initial_scalar(value.field, [lo, hi], status_effect_only)
+        }
+        S::InitialVelocityNoise {
+            min,
+            max,
+            transform: frame,
+            ..
+        } => {
+            let local_to = match frame {
+                source::Transform::Identity => None,
+                _ => Some(transform(*frame)?),
+            };
+            Some(Initializer::InitialVelocity {
+                min: vector(min)?,
+                max: vector(max)?,
+                local_to,
+            })
+        }
+        S::SkinnedSnapshot {
+            snapshot_control_point,
+            start,
+            random,
+            set_normal,
+            ..
+        } => Some(Initializer::InitSkinnedPositionFromCpSnapshot {
+            cp: cp(*snapshot_control_point),
+            start: *start,
+            random: *random,
+            set_normal: *set_normal,
+            rigid: false,
+        }),
+        S::SkinnedSnapshotWithOptions(value) => {
+            Some(Initializer::InitSkinnedPositionFromCpSnapshot {
+                cp: cp(value.snapshot_control_point),
+                start: value.start,
+                random: value.random,
+                set_normal: value.set_normal,
+                rigid: value.rigid,
+            })
+        }
+        S::CreateOnModel(value)
+            if (value.use_mesh || value.use_bones)
+                && value.bone_velocity == 0.0
+                && value.hitbox_from_control_point.is_none()
+                && (!value.local || transform(value.transform) == Some(cp(value.model))) =>
+        {
+            Some(Initializer::CreateOnModel {
+                cp: cp(value.model),
+                scale: vector(&value.scale)?,
+                direction_bias: vector(&value.direction_bias)?,
+                local: value.local,
+                use_bones: value.use_bones,
+                desired_hitbox: scalar(&value.desired_hitbox)?.round() as i32,
+                shell_size: scalar(&value.shell_size)?.clamp(0.0, 1.0),
+            })
+        }
+        S::SetHitboxToModel(value) => Some(Initializer::SetHitboxToModel {
+            cp: cp(value.control_point),
+            desired_hitbox: value.desired,
+            offset: Vec3::from_array(value.direction_bias),
+        }),
+        S::NormalAlignToCp {
+            transform: frame,
+            axis,
+        } => Some(Initializer::NormalAlignToCp {
+            cp: transform(*frame)?,
+            axis: *axis,
+        }),
+        S::NormalOffset {
+            offset,
+            control_point,
+            local,
+            normalize,
+        } => Some(Initializer::NormalOffsetVec {
+            cp: cp(*control_point),
+            min: Vec3::from_array(offset[0]),
+            max: Vec3::from_array(offset[1]),
+            local: *local,
+            normalize: *normalize,
+        }),
+        S::RemapTransformToVector(value) => {
+            let [input, output] = remap_corners(value)?;
+            Some(Initializer::RemapPointToVector {
+                cp: transform(value.transform)?,
+                field: vector_field(value.field)?,
+                input,
+                output,
+                offset: value.offset,
+            })
+        }
+        S::Orient2dRelToCp {
+            control_point,
+            field,
+            offset_degrees,
+        } if offset_degrees.is_finite() => {
+            let target = match *field {
+                source::Field::ROLL => ScalarField::Rotation,
+                source::Field::YAW => ScalarField::Yaw,
+                source::Field::PITCH => ScalarField::Pitch,
+                _ => return None,
+            };
+            Some(Initializer::Orient2dRelToCp {
+                cp: cp(*control_point),
+                field: target,
+                offset_rad: offset_degrees.to_radians(),
+            })
+        }
+        S::VelocityFromCp {
+            velocity,
+            transform: frame,
+            scale,
+            direction_only: false,
+        } => Some(Initializer::VelocityFromCp {
+            cp: match frame {
+                source::Transform::Identity => None,
+                frame => Some(transform(*frame)?),
+            },
+            velocity: vector_input(velocity)?,
+            scale: *scale,
+        }),
+        S::PositionWarp(value)
+            if value.scale_control_point.is_none()
+                && value.radius_component.is_none()
+                && value.time == 0.0
+                && !value.invert
+                && !value.use_count =>
+        {
+            Some(Initializer::PositionWarp {
+                cp: cp(value.control_point),
+                scale: [vector(&value.min)?, vector(&value.max)?],
+                previous_scale: value.previous_scale,
+            })
+        }
+        S::InitFromCpSnapshot(value)
+            if value.output == source::Field::POSITION
+                && value
+                    .input
+                    .is_none_or(|input| input == source::Field::POSITION)
+                && !value.local_space_angles
+                && value.subset.is_empty()
+                && matches!(value.increment, source::FloatInput::Literal(step) if step == 1.0)
+                && matches!(value.manual_index, source::FloatInput::Literal(index) if index < 0.0) =>
+        {
+            Some(Initializer::InitFromCpSnapshot {
+                cp: cp(value.control_point?),
+                local: value.local_control_point.map(cp),
+                random: value.random,
+                reverse: value.reverse,
+            })
+        }
+        S::InitVec {
+            field: source::Field::COLOR,
+            value,
+            set_method,
+            ..
+        } => match value {
+            source::VectorInput::ControlPointValue {
+                control_point,
+                scale,
+            } if scale.iter().all(|v| v.is_finite()) => Some(Initializer::InitColorFromCp {
+                cp: cp(*control_point),
+                scale: Vec3::from_array(*scale),
+                method: set_method_of(*set_method),
+            }),
+            source::VectorInput::Literal(rgb) if rgb.iter().all(|v| v.is_finite()) => {
+                let max_ch = rgb[0].max(rgb[1]).max(rgb[2]);
+                let c = if max_ch > 1.0 {
+                    Vec3::from_array(*rgb) / 255.0
+                } else {
+                    Vec3::from_array(*rgb)
+                }
+                .clamp(Vec3::ZERO, Vec3::ONE);
+                Some(Initializer::RandomColor { min: c, max: c })
+            }
+            _ => None,
+        },
+        S::CreateSequentialPath(value) if !value.pairs => {
+            let count = scalar(&value.count)?
+                .round()
+                .clamp(1.0, MAX_PARTICLES as f32) as u32;
+            let max_distance = scalar(&value.max_distance)?.max(0.0);
+            Some(Initializer::CreateSequentialPath {
+                start: cp(value.path.start),
+                end: cp(value.path.end),
+                start_offset: Vec3::from_array(value.path.start_offset),
+                end_offset: Vec3::from_array(value.path.end_offset),
+                count,
+                max_distance,
+                looped: value.looped,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn initial_scalar(
+    field: source::Field,
+    mut value: [f32; 2],
+    status_effect_only: bool,
+) -> Option<Initializer> {
+    if field.is_angle() && !(status_effect_only && field == source::Field::ROLL) {
+        value = value.map(f32::to_radians);
+    }
+    Some(match field {
+        source::Field::LIFE_DURATION => Initializer::RandomLifeTime(value),
+        source::Field::RADIUS => Initializer::RandomRadius(value),
+        source::Field::ALPHA => Initializer::RandomAlpha(value),
+        source::Field::ROLL => Initializer::RandomRotation {
+            angle: value,
+            speed: [0.0; 2],
+        },
+        source::Field::ROLL_SPEED => Initializer::RandomRotation {
+            angle: [0.0; 2],
+            speed: value,
+        },
+        _ => return None,
+    })
+}
+
+fn epitrochoid(value: &source::Epitrochoid) -> Option<Initializer> {
+    Some(Initializer::CreateInEpitrochoid {
+        cp: transform(value.transform)?,
+        components: value.components,
+        density: scalar(&value.density)?,
+        offset: scalar(&value.offset)?,
+        radius: [scalar(&value.radius1)?, scalar(&value.radius2)?],
+        by_count: value.use_count,
+        local: value.local,
+        add_to_position: value.offset_existing,
+    })
+}
+
+fn ring_wave(value: &source::Ring) -> Option<Initializer> {
+    let per_orbit = scalar(&value.per_orbit)?;
+    let angles = value.angles.each_ref().map(scalar);
+    let [pitch, yaw, roll] = [angles[0]?, angles[1]?, angles[2]?].map(f32::to_radians);
+    Some(Initializer::RingWave {
+        cp: transform(value.transform)?,
+        even_per_turn: (value.even && per_orbit >= 1.0).then_some(per_orbit as u32),
+        radius: scalar_input(&value.radius)?,
+        thickness: scalar_input(&value.thickness)?,
+        speed: [
+            scalar_input(&value.speed_min)?,
+            scalar_input(&value.speed_max)?,
+        ],
+        angles: [pitch, yaw, roll],
+        level_velocity: value.xy_velocity_only,
+    })
+}
+
+fn sphere(value: &source::Sphere) -> Option<Initializer> {
+    if value.speed_exponent != 1.0 || value.output != source::Field::POSITION {
+        return None;
+    }
+    let cp = transform(value.transform)?;
+    let bias = vector(&value.distance_bias)?;
+    let absolute = value.distance_bias_absolute;
+    let literals = [
+        &value.radius_min,
+        &value.radius_max,
+        &value.speed_min,
+        &value.speed_max,
+    ]
+    .map(scalar);
+    let plain = bias == Vec3::ONE && absolute == [false; 3];
+    if let (
+        true,
+        [
+            Some(radius_min),
+            Some(radius_max),
+            Some(speed_min),
+            Some(speed_max),
+        ],
+    ) = (plain, literals)
+    {
+        return Some(Initializer::CreateWithinSphere {
+            cp,
+            radius: [radius_min, radius_max],
+            speed: [speed_min, speed_max],
+        });
+    }
+    let inputs = |bounds: [&source::FloatInput; 2]| {
+        let [low, high] = bounds.map(scalar_input);
+        Some([low?, high?])
+    };
+    Some(Initializer::CreateWithinSphereOf {
+        cp,
+        radius: inputs([&value.radius_min, &value.radius_max])?,
+        speed: inputs([&value.speed_min, &value.speed_max])?,
+        bias,
+        absolute,
+    })
+}
+
+/// The attribute of a particle that a field names, for copying between two particles.
+fn particle_field(field: source::Field) -> Option<ParticleField> {
+    Some(match field {
+        source::Field::POSITION => ParticleField::Position,
+        source::Field::POSITION_PREVIOUS => ParticleField::PreviousPosition,
+        source::Field::COLOR => ParticleField::Color,
+        source::Field::SEQUENCE_NUMBER => ParticleField::Sequence,
+        source::Field::NORMAL => ParticleField::Normal,
+        field => ParticleField::Scalar(scalar_field(field)?),
+    })
+}
+
+/// Parent inheritance as the runtime does it: the parent particle a child is bound to, one
+/// after another in birth order.
+fn inherits_in_order(increment: f32, random: bool) -> bool {
+    increment == 1.0 && !random
+}
+
+/// The scale of an inherited value, which only a scalar attribute takes.
+fn inherited_scale(field: ParticleField, scale: f32) -> Option<f32> {
+    (scale.is_finite() && (scale == 1.0 || matches!(field, ParticleField::Scalar(_))))
+        .then_some(scale)
+}
+
+pub(super) fn sphere_local_speed(value: &source::Sphere) -> Option<Initializer> {
+    let min = vector(&value.local_speed_min)?;
+    let max = vector(&value.local_speed_max)?;
+    if min == Vec3::ZERO && max == Vec3::ZERO {
+        return None;
+    }
+    Some(Initializer::InitialVelocity {
+        min,
+        max,
+        local_to: Some(transform(value.transform)?),
+    })
+}
+
+/// Whether a fade's duration range is one a particle can live out: shares stay within the
+/// lifetime, seconds are not negative.
+fn fade_duration_fits(range: [f32; 2], proportional: bool) -> bool {
+    let top = if proportional { 1.0 } else { f32::MAX };
+    range.iter().all(|length| (0.0..=top).contains(length))
+}
+
+/// The fade times of a function, which the lifetime-share fades here do not move or stretch. A
+/// stored scale of zero is how an absent one reads.
+fn fade_time_unmodified(modifiers: &source::FadeTimeModifiers) -> bool {
+    modifiers.offset == [0.0; 2]
+        && matches!(modifiers.scale, [0.0, 0.0] | [1.0, 1.0])
+        && !modifiers.normalize_to_stop_time
+}
+
+pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Option<Operator> {
+    use source::Operator as S;
+    Some(match input {
+        S::BasicMovement { gravity, drag, .. } => {
+            let drag = scalar(drag)?;
+            if !(0.0..=1.0).contains(&drag) {
+                return None;
+            }
+            Operator::BasicMovement {
+                gravity: vector(gravity)?,
+                drag,
+            }
+        }
+        S::AlphaDecay { min_alpha } => Operator::AlphaDecay {
+            threshold: *min_alpha,
+        },
+        S::RadiusDecay { min_radius } => Operator::RadiusDecay {
+            threshold: *min_radius,
+        },
+        S::FadeInSimple {
+            time,
+            field: source::Field::ALPHA,
+        } => Operator::FadeIn {
+            duration: FadeDuration::fixed(*time, true),
+        },
+        S::FadeOutSimple {
+            time,
+            field: source::Field::ALPHA,
+        } => Operator::FadeOut {
+            duration: FadeDuration::fixed(*time, true),
+            ease: true,
+        },
+        S::FadeIn {
+            time,
+            exponent,
+            proportional,
+            fade_time,
+        } if fade_time_unmodified(fade_time) && fade_duration_fits(*time, *proportional) => {
+            Operator::FadeIn {
+                duration: FadeDuration {
+                    range: *time,
+                    exponent: *exponent,
+                    proportional: *proportional,
+                },
+            }
+        }
+        S::FadeOut {
+            min,
+            max,
+            exponent,
+            proportional,
+            ease,
+        } if fade_duration_fits([*min, *max], *proportional) => Operator::FadeOut {
+            duration: FadeDuration {
+                range: [*min, *max],
+                exponent: *exponent,
+                proportional: *proportional,
+            },
+            ease: *ease,
+        },
+        S::FadeAndKill {
+            fade_in,
+            fade_out,
+            start_alpha,
+            end_alpha,
+        } => Operator::FadeAndKill {
+            fade_in: TimeRange::Lifetime(*fade_in),
+            fade_out: TimeRange::Lifetime(*fade_out),
+            start_alpha: *start_alpha,
+            end_alpha: *end_alpha,
+        },
+        S::InterpolateRadius {
+            time,
+            start_scale,
+            end_scale,
+            bias,
+            ..
+        } if bias.is_finite() => {
+            let scale = [scalar(start_scale)?, scalar(end_scale)?];
+            if (*bias - 0.5).abs() > 1e-4 {
+                Operator::InterpolateRadiusBiased {
+                    time: TimeRange::Lifetime(*time),
+                    scale,
+                    bias: *bias,
+                }
+            } else {
+                Operator::InterpolateRadius {
+                    time: TimeRange::Lifetime(*time),
+                    scale,
+                }
+            }
+        }
+        S::ColorInterpolate {
+            fade,
+            time,
+            field: source::Field::COLOR,
+            ..
+        } => Operator::ColorFade {
+            time: TimeRange::Lifetime(*time),
+            color: Vec3::from_array(*fade),
+        },
+        S::SetFloat {
+            field,
+            value,
+            set_method,
+            lerp,
+        } => Operator::Set {
+            field: set_field(*field, status_effect_only)?,
+            method: set_method_of(*set_method),
+            input: scalar_input(value)?,
+            share: scalar(lerp)?,
+        },
+        // A component of a point remapped onto an attribute each step. The remap's timing (a
+        // window of the system's age to read in, a rate to ease toward the value) is a gap: only
+        // a remap read at every age and set at once is taken.
+        S::RemapCpToScalar(remap)
+            if remap.time == [-1.0, -1.0]
+                && remap.interpolation == 0.0
+                && remap
+                    .input_range
+                    .iter()
+                    .chain(&remap.output_range)
+                    .all(|value| value.is_finite()) =>
+        {
+            let output = if remap.field == source::Field::ALPHA {
+                remap.output_range.map(|value| value.clamp(0.0, 1.0))
+            } else {
+                remap.output_range
+            };
+            Operator::Set {
+                field: set_field(remap.field, status_effect_only)?,
+                method: set_method_of(remap.set_method),
+                input: ScalarInput {
+                    source: ScalarSource::ControlPointComponent {
+                        cp: cp(remap.control_point),
+                        component: match remap.component {
+                            source::VectorComponent::X => 0,
+                            source::VectorComponent::Y => 1,
+                            source::VectorComponent::Z => 2,
+                        },
+                    },
+                    mapping: ScalarMapping::Remap {
+                        input: remap.input_range,
+                        output,
+                        looped: false,
+                        bias: None,
+                    },
+                },
+                share: 1.0,
+            }
+        }
+        S::RampScalarLinearSimple { rate, time, field } => Operator::RampScalar {
+            field: ramp_field(*field, status_effect_only)?,
+            rate: [angle_rate(*field, *rate, status_effect_only); 2],
+            start: [time[0]; 2],
+            end: [time[1]; 2],
+            proportional: true,
+        },
+        S::RampScalarSplineSimple {
+            rate, time, field, ..
+        } => Operator::RampScalar {
+            field: ramp_field(*field, status_effect_only)?,
+            rate: [angle_rate(*field, *rate, status_effect_only); 2],
+            start: [time[0]; 2],
+            end: [time[1]; 2],
+            proportional: true,
+        },
+        S::RampScalarLinear {
+            rate,
+            start,
+            end,
+            proportional,
+            field,
+        } => Operator::RampScalar {
+            field: ramp_field(*field, status_effect_only)?,
+            rate: rate.map(|rate| angle_rate(*field, rate, status_effect_only)),
+            start: *start,
+            end: *end,
+            proportional: *proportional,
+        },
+        S::LerpEndCapScalar {
+            field,
+            output,
+            lerp_time,
+        } => Operator::LerpToInEndCap {
+            field: set_field(*field, status_effect_only)?,
+            value: *output,
+            time: *lerp_time,
+        },
+        S::DistanceToTransform(distance) if !distance.additive => Operator::DistanceToCp {
+            field: set_field(distance.field, status_effect_only)?,
+            cp: transform(distance.transform)?,
+            input: [
+                scalar_input(&distance.input[0])?,
+                scalar_input(&distance.input[1])?,
+            ],
+            output: [
+                scalar_input(&distance.output[0])?,
+                scalar_input(&distance.output[1])?,
+            ],
+            method: set_method_of(distance.set_method),
+            active_range: distance.active_range,
+            scale: vector_input(&distance.component_scale)?,
+        },
+        S::MovementRotateParticleAroundAxis {
+            axis,
+            rate,
+            transform: frame,
+            local,
+        } => Operator::RotateAroundAxis {
+            cp: transform(*frame)?,
+            axis: vector_input(axis)?,
+            rate: scalar_input(rate)?,
+            local: *local,
+        },
+        S::ClampScalar { field, min, max } => Operator::ClampScalar {
+            field: set_field(*field, status_effect_only)?,
+            min: scalar(min)?,
+            max: scalar(max)?,
+        },
+        S::LerpScalar {
+            field,
+            target,
+            time,
+        } => Operator::LerpScalar {
+            field: set_field(*field, status_effect_only)?,
+            target: scalar(target)?,
+            time: TimeRange::Seconds(*time),
+        },
+        S::OscillateScalarSimple {
+            field,
+            rate,
+            frequency,
+            multiplier,
+            offset,
+        } => Operator::OscillateScalarSimple {
+            field: set_field(*field, status_effect_only)?,
+            rate: *rate,
+            frequency: *frequency,
+            multiplier: *multiplier,
+            offset: *offset,
+        },
+        S::OscillateVectorSimple {
+            field,
+            rate,
+            frequency,
+            multiplier,
+            offset,
+        } => Operator::OscillateVector(Box::new(VectorOscillation {
+            field: vector_field(*field)?,
+            rate: [Vec3::from_array(*rate); 2],
+            frequency: [Vec3::from_array(*frequency); 2],
+            multiplier: ScalarInput::literal(*multiplier),
+            offset: ScalarInput::literal(*offset),
+            rate_scale: ScalarInput::literal(1.0),
+            proportional: false,
+            window_in_lifetime: false,
+            start: [0.0; 2],
+            end: [f32::MAX; 2],
+            moves_previous: false,
+        })),
+        S::ClampVector { field, min, max } => Operator::ClampVector {
+            field: vector_field(*field)?,
+            min: Vec3::from_array(*min),
+            max: Vec3::from_array(*max),
+        },
+        S::LerpEndCapVector {
+            field,
+            output,
+            lerp_time,
+        } => Operator::LerpToVectorInEndCap {
+            field: vector_field(*field)?,
+            value: Vec3::from_array(*output),
+            time: *lerp_time,
+        },
+        _ => return operator_motion(input),
+    })
+}
+
+/// The input and output corners of a remap of a transform to a vector, if it is a plain one: the
+/// transform's position as it is, replacing the attribute or added to it, the output not turned.
+fn remap_corners(value: &source::TransformToVector) -> Option<[[Vec3; 2]; 2]> {
+    if value.local.is_some()
+        || value.window.is_some()
+        || value.accelerate
+        || value.bias != 0.5
+        || !matches!(value.set_method, source::SetMethod::Replace)
+    {
+        return None;
+    }
+    let pair = |corners: [[f32; 3]; 2]| {
+        corners
+            .iter()
+            .all(|corner| corner.iter().all(|value| value.is_finite()))
+            .then(|| corners.map(Vec3::from_array))
+    };
+    Some([pair(value.input)?, pair(value.output)?])
+}
+
+/// The vector attributes the runtime carries.
+pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
+    match field {
+        source::Field::POSITION => Some(VectorField::Position),
+        source::Field::POSITION_PREVIOUS => Some(VectorField::PreviousPosition),
+        source::Field::COLOR => Some(VectorField::Color),
+        source::Field::NORMAL => Some(VectorField::Normal),
+        _ => None,
+    }
+}
+
+/// A lock on a control point's moves, held until the share of the lifetime its window starts at
+/// (drawn for each particle) and let go by the share it ends at. A fade over a distance and a lock
+/// on anything but the position are not read yet.
+fn position_lock(lock: &source::PositionLock) -> Option<Operator> {
+    // A fading lock that also turns the particles is a gap.
+    if lock.output != source::Field::POSITION
+        || !(lock.range >= 0.0 && lock.range.is_finite())
+        || (lock.range > 0.0 && lock.lock_rotation)
+        || !lock.jump_threshold.is_finite()
+    {
+        return None;
+    }
+    if [lock.start, lock.end]
+        .iter()
+        .flatten()
+        .any(|value| !value.is_finite())
+    {
+        return None;
+    }
+    Some(Operator::PositionLock {
+        cp: transform(lock.transform)?,
+        scale: vector(&lock.scale)?,
+        rotate: lock.lock_rotation,
+        window: [lock.start, lock.end],
+        jump: lock.jump_threshold.max(0.0),
+        range: lock.range,
+        bias: scalar(&lock.range_bias)?,
+    })
+}
+
+fn operator_motion(input: &source::Operator) -> Option<Operator> {
+    use source::Operator as S;
+    Some(match input {
+        S::SpinUpdate => Operator::SpinUpdate,
+        S::InheritFromParentParticles {
+            scale,
+            field,
+            increment,
+            random,
+        } if inherits_in_order(*increment as f32, *random) => {
+            let field = particle_field(*field)?;
+            Operator::InheritFromParentParticlesV2 {
+                scale: inherited_scale(field, *scale)?,
+                field,
+            }
+        }
+        S::InheritFromParentParticlesV2(value)
+            if inherits_in_order(scalar(&value.increment)?, value.random)
+                && scalar(&value.interpolation)? == 1.0
+                && !value.reverse
+                && !value.subsample
+                && value.missing_parent == source::MissingParentBehavior::DoNothing =>
+        {
+            let field = particle_field(value.field)?;
+            Operator::InheritFromParentParticlesV2 {
+                scale: inherited_scale(field, scalar(&value.scale)?)?,
+                field,
+            }
+        }
+        S::SetVec {
+            field,
+            value,
+            set_method,
+            lerp,
+            normalized: false,
+        } => Operator::SetVector {
+            field: vector_field(*field)?,
+            method: set_method_of(*set_method),
+            input: vector_input(value)?,
+            share: scalar_input(lerp)?,
+        },
+        S::DampenToCp {
+            control_point,
+            range,
+            scale,
+        } if range.is_finite() && scale.is_finite() => Operator::DampenToCp {
+            cp: cp(*control_point),
+            range: *range,
+            scale: *scale,
+        },
+        S::Spin {
+            rate_degrees,
+            stop_time: 0.0,
+            ..
+        } => Operator::Spin {
+            rate: (*rate_degrees as f32).to_radians(),
+        },
+        S::Decay { .. } => Operator::Decay,
+        S::MovementMaintainOffset {
+            offset,
+            control_point,
+            radius_scale,
+        } => Operator::MaintainOffset {
+            offset: Vec3::from_array(*offset),
+            cp: control_point.map(cp),
+            radius_scale: *radius_scale,
+        },
+        S::RemapTransformToVector(value) if !value.offset => {
+            let [input, output] = remap_corners(value)?;
+            Operator::RemapPointToVector {
+                cp: transform(value.transform)?,
+                field: vector_field(value.field)?,
+                input,
+                output,
+            }
+        }
+        S::Orient2dRelToCp {
+            control_point,
+            field: source::Field::ROLL,
+            offset_degrees,
+            spin_strength,
+        } => Operator::Orient2dRelToCp {
+            cp: cp(*control_point),
+            offset: offset_degrees.to_radians(),
+            strength: *spin_strength,
+        },
+        S::MaxVelocity { max, min } => Operator::MaxVelocity {
+            min: scalar_input(min)?,
+            max: scalar_input(max)?,
+        },
+        S::VectorNoise {
+            field,
+            min,
+            max,
+            scale,
+            time_scale,
+            additive,
+        } if scale.is_finite() && time_scale.is_finite() => Operator::VectorNoise {
+            field: vector_field(*field)?,
+            min: Vec3::from_array(*min),
+            max: Vec3::from_array(*max),
+            scale: *scale,
+            time_scale: *time_scale,
+            additive: *additive,
+        },
+        S::PositionLock(lock) => position_lock(lock)?,
+        S::EndCapTimedDecay { decay_time } => Operator::EndCapTimedDecay {
+            decay: scalar(decay_time)?.max(0.0),
+        },
+        S::LerpEndCapScalar {
+            field: source::Field::ALPHA,
+            output,
+            lerp_time,
+        } if output.is_finite() && lerp_time.is_finite() => Operator::LerpEndCapAlpha {
+            target: *output,
+            duration: lerp_time.max(0.0),
+        },
+        S::DistanceCull {
+            control_point,
+            offset,
+            distance,
+            inside,
+            field: source::Field::POSITION,
+        } if offset.iter().all(|value| value.is_finite()) => Operator::DistanceCull {
+            cp: cp(*control_point),
+            offset: Vec3::from_array(*offset),
+            distance: scalar(distance)?,
+            cull_inside: *inside,
+        },
+        S::SnapshotRigidSkinToBones { control_point, .. } => Operator::SnapshotRigidSkinToBones {
+            cp: cp(*control_point),
+        },
+        S::SnapshotSkinToBones { control_point, .. } => Operator::SnapshotSkinToBones {
+            cp: cp(*control_point),
+        },
+        S::LockToBone(lock) if lock.output == source::Field::POSITION => Operator::LockToBone {
+            cp: cp(lock.model),
+            fade: lock.fade,
+            previous_scale: if lock.previous_scale.is_finite() {
+                lock.previous_scale
+            } else {
+                1.0
+            },
+            rigid: lock.rigid,
+            use_bones: lock.use_bones,
+            rotation: lock.rotation,
+        },
+        S::MoveToHitbox {
+            control_point,
+            lifetime,
+            previous_scale,
+            constant,
+            interpolation,
+        } => Operator::MoveToHitbox {
+            cp: cp(*control_point),
+            lifetime: *lifetime,
+            previous_scale: if previous_scale.is_finite() {
+                *previous_scale
+            } else {
+                1.0
+            },
+            constant: *constant,
+            interpolation: scalar_input(interpolation)?,
+        },
+        S::NormalLock { control_point } => Operator::NormalLock {
+            cp: cp(*control_point),
+        },
+        S::RemapVelocityToVector {
+            field,
+            scale,
+            normalize,
+        } if scale.is_finite() => Operator::RemapVelocityToVector {
+            field: vector_field(*field)?,
+            scale: *scale,
+            normalize: *normalize,
+        },
+        S::OscillateVector(value) => Operator::OscillateVector(Box::new(VectorOscillation {
+            field: vector_field(value.field)?,
+            rate: [
+                Vec3::from_array(value.rate_min),
+                Vec3::from_array(value.rate_max),
+            ],
+            frequency: [
+                Vec3::from_array(value.frequency_min),
+                Vec3::from_array(value.frequency_max),
+            ],
+            multiplier: scalar_input(&value.multiplier)?,
+            offset: scalar_input(&value.offset)?,
+            rate_scale: scalar_input(&value.rate_scale)?,
+            proportional: value.proportional,
+            window_in_lifetime: value.proportional_window,
+            start: value.start,
+            end: value.end,
+            moves_previous: value.offset_position,
+        })),
+        S::OscillateScalar(value)
+            if value.start[0] == value.start[1] && value.end[0] == value.end[1] =>
+        {
+            Operator::OscillateScalar {
+                field: scalar_field(value.field)?,
+                amplitude: value
+                    .rate
+                    .map(|rate| angle_rate(value.field, rate * value.multiplier, false)),
+                frequency: value.frequency,
+                phase: value.phase,
+                time: if value.proportional_window {
+                    TimeRange::Lifetime([value.start[0], value.end[0]])
+                } else {
+                    TimeRange::Seconds([value.start[0], value.end[0]])
+                },
+                proportional: value.proportional,
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// The attributes that set operators write. Angles are left out for ordinary systems because they
+/// are authored in degrees and held in radians; in status-effect systems `ROLL` carries raw
+/// `color_warp_intensity` (`0..1`) and `CREATION_TIME` carries `specular_exponent`.
+fn set_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
+    if status_effect_only {
+        if field == source::Field::ROLL {
+            return Some(ScalarField::Rotation);
+        }
+        if field == source::Field::CREATION_TIME {
+            return Some(ScalarField::StatusSpecExp);
+        }
+    }
+    if field.is_angle() {
+        return None;
+    }
+    scalar_field(field)
+}
+
+/// What a ramp may change: an angle too, its rate turned from degrees to radians (except `ROLL`
+/// in status-effect systems, which is a unitless scalar).
+fn ramp_field(field: source::Field, status_effect_only: bool) -> Option<ScalarField> {
+    if status_effect_only && field == source::Field::CREATION_TIME {
+        return Some(ScalarField::StatusSpecExp);
+    }
+    scalar_field(field)
+}
+
+fn angle_rate(field: source::Field, rate: f32, _status_effect_only: bool) -> f32 {
+    if field.is_angle() {
+        rate.to_radians()
+    } else {
+        rate
+    }
+}
+
+fn set_method_of(method: source::SetMethod) -> SetMethod {
+    match method {
+        source::SetMethod::Replace => SetMethod::Replace,
+        source::SetMethod::ScaleInitial => SetMethod::ScaleInitial,
+        source::SetMethod::AddToInitial => SetMethod::AddToInitial,
+        source::SetMethod::RampCurrent => SetMethod::RampCurrent,
+        source::SetMethod::ScaleCurrent => SetMethod::ScaleCurrent,
+        source::SetMethod::AddToCurrent => SetMethod::AddToCurrent,
+        _ => SetMethod::Replace,
+    }
+}
+
+pub(super) fn scalar_field(field: source::Field) -> Option<ScalarField> {
+    Some(match field {
+        source::Field::ALPHA_ALTERNATE => ScalarField::AlphaAlternate,
+        source::Field::ALPHA => ScalarField::Alpha,
+        source::Field::RADIUS => ScalarField::Radius,
+        source::Field::ROLL => ScalarField::Rotation,
+        source::Field::ROLL_SPEED => ScalarField::RotationSpeed,
+        source::Field::YAW => ScalarField::Yaw,
+        source::Field::PITCH => ScalarField::Pitch,
+        source::Field::LIFE_DURATION => ScalarField::Lifetime,
+        source::Field::TRAIL_LENGTH => ScalarField::TrailLength,
+        source::Field::SCRATCH_FLOAT => ScalarField::Scratch(ScratchField::Float),
+        source::Field::SCRATCH_FLOAT_1 => ScalarField::Scratch(ScratchField::Float1),
+        source::Field::SCRATCH_FLOAT_2 => ScalarField::Scratch(ScratchField::Float2),
+        source::Field::SHADER_EXTRA_DATA_1 => ScalarField::Scratch(ScratchField::ShaderData1),
+        source::Field::SHADER_EXTRA_DATA_2 => ScalarField::Scratch(ScratchField::ShaderData2),
+        source::Field::SEQUENCE_NUMBER => ScalarField::Sequence,
+        _ => return None,
+    })
+}

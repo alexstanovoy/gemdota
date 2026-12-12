@@ -1,7 +1,15 @@
 //! The cook boundary. The host owns the archive, snapshot decoding and asset registry.
 //! Paths are the uncompiled names from the resource, including the extension.
 
+use crate::{
+    CpIndex, CpMask, CpOffset, CpSnapshot, CpWriter, CpWriterTarget, Emitter, EndCapPhase, Force,
+    Gate, Initializer, MAX_PARTICLES, Operator, ParticleDefaults, PreEmission, Renderer,
+    ScalarInput, Vec3,
+};
 use heatel::particle as source;
+
+mod attributes;
+pub(crate) mod stages;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroU32,
@@ -11,6 +19,10 @@ use std::{
 /// Lookup failures keep their path and cause. There is no substitute resource.
 pub trait Resources {
     fn system(&self, path: &str) -> Result<source::System, String>;
+    /// Number of frames per authored sheet sequence, indexed by its sequence number.
+    fn sequence_frames(&self, _texture: &str) -> Option<Vec<u32>> {
+        None
+    }
     fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId>;
 }
 
@@ -55,6 +67,45 @@ pub struct Coverage {
     pub missing_children: BTreeMap<String, String>,
     pub unsupported: BTreeMap<String, usize>,
     pub unresolved: BTreeMap<String, usize>,
+    pub renderers: usize,
+    pub renderer_gaps: BTreeMap<String, usize>,
+    pub stages: usize,
+}
+
+impl Coverage {
+    pub fn dependencies_resolved(&self) -> bool {
+        self.missing_children.is_empty() && self.unresolved.is_empty()
+    }
+
+    pub fn program_complete(&self) -> bool {
+        self.dependencies_resolved() && self.unsupported.is_empty() && self.renderer_gaps.is_empty()
+    }
+}
+
+/// A stage and its schedule cannot get out of sync. Ordinals are original list
+/// positions, including gaps, to key independent draws.
+#[derive(Debug)]
+pub struct Stage<T> {
+    pub ordinal: usize,
+    pub phase: EndCapPhase,
+    pub gate: Gate,
+    pub once: bool,
+    pub function: T,
+}
+
+#[derive(Debug)]
+pub enum Update {
+    Particle(Box<Operator>),
+    Write(CpWriter),
+    Offset(CpOffset),
+    PerChild {
+        group: i32,
+        cp: CpIndex,
+        first: ScalarInput,
+        increment: ScalarInput,
+        count: Option<usize>,
+        orientation: bool,
+    },
 }
 
 #[derive(Debug)]
@@ -62,6 +113,19 @@ pub struct SystemDefinition {
     pub path: Arc<str>,
     pub children: Vec<ChildSystem>,
     pub max_particles: usize,
+    pub max_step_us: u64,
+    pub initial_particles: usize,
+    pub group: i32,
+    pub defaults: ParticleDefaults,
+    pub pre_emission: Vec<Stage<PreEmission>>,
+    pub emitters: Vec<Stage<Emitter>>,
+    pub initializers: Vec<Stage<Initializer>>,
+    pub operators: Vec<Stage<Update>>,
+    pub forces: Vec<Stage<Force>>,
+    pub renderers: Vec<Stage<Renderer>>,
+    pub snapshot: Option<(CpIndex, Arc<CpSnapshot>)>,
+    pub status: Option<Box<source::StatusEffectInit>>,
+    pub(crate) runnable: bool,
 }
 
 #[derive(Debug)]
@@ -158,10 +222,405 @@ impl<R: Resources> Compiler<'_, R> {
             });
         }
         self.ancestors.pop();
-        Ok(Arc::new(SystemDefinition {
+        let program = self.lower(path, children, system)?;
+        Ok(Arc::new(program))
+    }
+}
+
+impl<R: Resources> Compiler<'_, R> {
+    fn lower(
+        &mut self,
+        path: Arc<str>,
+        children: Vec<ChildSystem>,
+        system: &source::System,
+    ) -> Result<SystemDefinition, String> {
+        let max_step_us = (f64::from(system.max_time_step) * 1_000_000.).round() as u64;
+        if max_step_us == 0 {
+            return Err(format!(
+                "{path}: maximum step is below one game microsecond"
+            ));
+        }
+        let mut missing = BTreeMap::new();
+        let snapshot = if let Some(snapshot) = &system.snapshot {
+            match CpSnapshot::try_from(snapshot) {
+                Ok(snapshot) => Some((
+                    stages::cp(system.snapshot_control_point),
+                    Arc::new(snapshot),
+                )),
+                Err(cause) => {
+                    missing.insert(format!("snapshot ({cause})"), 1);
+                    None
+                }
+            }
+        } else {
+            if let Some(file) = &system.snapshot_file {
+                *self.coverage.unresolved.entry(file.clone()).or_default() += 1;
+            }
+            None
+        };
+        let status_only = is_status_effect_only(system);
+        let pre_emission = lower_list(&system.pre_emission, &mut missing, |class, phase| {
+            let op = stages::pre_emission(class, phase)?;
+            Some((op.reads(), false, op))
+        });
+        let emitters = lower_list(&system.emitters, &mut missing, |class, _| {
+            let emitter = Emitter::compile(class)?;
+            Some((emitter.reads(), emitter.continuous(), emitter))
+        });
+        let mut status = None;
+        let mut initializers = Vec::new();
+        for (ordinal, init) in system.initializers.iter().enumerate() {
+            let op = match &init.class {
+                source::Initializer::StatusEffect(value) => {
+                    status = Some(value.clone());
+                    Some(Initializer::StatusEffect {
+                        specular_scale: value.specular_scale,
+                        diffuse_warp_blend_to_full: value.diffuse_warp_blend_to_full,
+                        rim_light_scale: value.rim_light_scale,
+                        color_warp_intensity: value.color_warp_intensity,
+                        specular_exponent: value.specular_exponent,
+                    })
+                }
+                source::Initializer::SequenceLifetime { framerate } if *framerate > 0. => {
+                    self.sequence_lifetime(system, *framerate)
+                }
+                _ => attributes::initializer(&init.class, status_only),
+            };
+            let Some(op) = op else {
+                record(&mut missing, &init.class);
+                continue;
+            };
+            let Some(stage) = schedule(ordinal, &init.timing, op.reads(), false, op) else {
+                record_timing(&mut missing, &init.class, &init.timing);
+                continue;
+            };
+            initializers.push(stage);
+            if let source::Initializer::CreateWithinSphere(value) = &init.class
+                && let Some(speed) = attributes::sphere_local_speed(value)
+                && let Some(stage) = schedule(ordinal, &init.timing, speed.reads(), false, speed)
+            {
+                initializers.push(stage);
+            }
+        }
+        let operators = lower_list(&system.operators, &mut missing, |class, _| {
+            update(class, status_only)
+        });
+        let forces = lower_list(&system.forces, &mut missing, |class, _| {
+            let force = stages::force_of(class)?;
+            Some((force.reads(), true, force))
+        });
+        for constraint in &system.constraints {
+            record(&mut missing, &constraint.class);
+        }
+        let renderers = lower_list(
+            &system.renderers,
+            &mut self.coverage.renderer_gaps,
+            |class, _| {
+                let renderer =
+                    Renderer::compile(class, self.resources, &mut self.coverage.unresolved)?;
+                Some((renderer.needs, true, renderer))
+            },
+        );
+        let runnable = missing.is_empty() && (system.snapshot_file.is_none() || snapshot.is_some());
+        for (class, count) in missing {
+            *self.coverage.unsupported.entry(class).or_default() += count;
+        }
+        self.coverage.stages += system.pre_emission.len()
+            + system.emitters.len()
+            + system.initializers.len()
+            + system.operators.len()
+            + system.forces.len()
+            + system.constraints.len();
+        self.coverage.renderers += system.renderers.len();
+        let constant = &system.constants;
+        Ok(SystemDefinition {
             path,
             children,
             max_particles: system.max_particles as usize,
-        }))
+            initial_particles: system.initial_particles as usize,
+            max_step_us,
+            group: system.group,
+            defaults: ParticleDefaults {
+                color_rgb: Vec3::new(constant.color[0], constant.color[1], constant.color[2]),
+                alpha: constant.color[3],
+                radius: constant.radius,
+                lifetime: constant.lifetime,
+                rotation: constant.rotation,
+                rot_speed: constant.rotation_speed,
+                sequence: constant.sequence.max(0.) as u32,
+                normal: Vec3::from_array(constant.normal),
+                trail_length: 0.1,
+                last_slot_is_one: system.behavior_version >= 12,
+                ..ParticleDefaults::default()
+            },
+            pre_emission,
+            emitters,
+            initializers,
+            operators,
+            forces,
+            renderers,
+            status,
+            snapshot,
+            runnable,
+        })
+    }
+
+    fn sequence_lifetime(&self, system: &source::System, fps: f32) -> Option<Initializer> {
+        let texture = system
+            .renderers
+            .iter()
+            .find_map(|stage| match &stage.class {
+                source::Renderer::Sprites(sprite) => sprite.look.texture.as_deref(),
+                source::Renderer::Trails(trail) => trail.look.texture.as_deref(),
+                _ => None,
+            })?;
+        let lengths = self.resources.sequence_frames(texture)?;
+        if lengths.is_empty() || lengths.contains(&0) {
+            return None;
+        }
+        Some(Initializer::SequenceLifeTime {
+            durations: lengths.iter().map(|&count| count as f32 / fps).collect(),
+        })
     }
 }
+
+fn update(class: &source::Operator, status_only: bool) -> Option<(CpMask, bool, Update)> {
+    if let Some(writer) = stages::cp_writer(class) {
+        return Some((CpMask::EMPTY, false, Update::Write(writer)));
+    }
+    if let Some(offset) = stages::cp_offset(class) {
+        return Some((offset.reads(), false, Update::Offset(offset)));
+    }
+    if let source::Operator::SetPerChildControlPoint {
+        group,
+        control_point,
+        count,
+        first,
+        increment,
+        per_particle,
+        orientation,
+    } = class
+    {
+        let first = stages::scalar_input(first)?;
+        let increment = stages::scalar_input(increment)?;
+        return Some((
+            first.reads().union(increment.reads()),
+            false,
+            Update::PerChild {
+                group: *group,
+                cp: stages::cp(*control_point),
+                first,
+                increment,
+                count: (!*per_particle).then_some((*count).max(0) as usize),
+                orientation: *orientation,
+            },
+        ));
+    }
+    let op = attributes::operator(class, status_only)?;
+    Some((
+        op.reads(),
+        op.scales_with_strength(),
+        Update::Particle(Box::new(op)),
+    ))
+}
+
+fn phase_of(phase: source::EndCap) -> EndCapPhase {
+    match phase {
+        source::EndCap::Always => EndCapPhase::Always,
+        source::EndCap::Off => EndCapPhase::BeforeEndCap,
+        source::EndCap::On => EndCapPhase::InEndCap,
+    }
+}
+
+fn lower_list<S: Class, T>(
+    functions: &[source::Function<S>],
+    missing: &mut BTreeMap<String, usize>,
+    mut lower: impl FnMut(&S, EndCapPhase) -> Option<(CpMask, bool, T)>,
+) -> Vec<Stage<T>> {
+    functions
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, f)| {
+            let Some((reads, scales, op)) = lower(&f.class, phase_of(f.timing.end_cap)) else {
+                record(missing, &f.class);
+                return None;
+            };
+            let stage = schedule(ordinal, &f.timing, reads, scales, op);
+            if stage.is_none() {
+                record_timing(missing, &f.class, &f.timing);
+            }
+            stage
+        })
+        .collect()
+}
+
+fn schedule<T>(
+    ordinal: usize,
+    timing: &source::Timing,
+    reads: CpMask,
+    scales: bool,
+    function: T,
+) -> Option<Stage<T>> {
+    let mut gate = gate_of(timing)?;
+    if !scales && !gate.is_step() {
+        return None;
+    }
+    gate.needs = gate.needs.union(reads);
+    Some(Stage {
+        ordinal,
+        phase: phase_of(timing.end_cap),
+        gate,
+        once: timing.run_once,
+        function,
+    })
+}
+
+fn gate_of(timing: &source::Timing) -> Option<Gate> {
+    use source::{FloatInput, Mapping};
+    let mut within = None;
+    let mut strength_cp = None;
+    let mut needs = CpMask::EMPTY;
+    match &timing.strength {
+        FloatInput::Literal(strength) if *strength == 1.0 => {}
+        FloatInput::CollectionAge(Mapping::Notched {
+            range,
+            inside: 1.0,
+            outside: 0.0,
+        }) => within = Some(*range),
+        FloatInput::ControlPointComponent {
+            control_point,
+            component,
+            mapping,
+        } => {
+            let (input, output) = match mapping {
+                Mapping::Direct => ([0.0, 1.0], [0.0, 1.0]),
+                Mapping::Mult(factor) if factor.is_finite() => ([0.0, 1.0], [0.0, *factor]),
+                Mapping::Remap {
+                    input,
+                    output,
+                    looped: false,
+                    bias: None,
+                } if input.iter().chain(output).all(|v| v.is_finite()) => (*input, *output),
+                _ => return None,
+            };
+            let cp = stages::cp(*control_point);
+            needs = CpMask::of(cp);
+            strength_cp = Some(crate::gate::CpStrength {
+                cp,
+                component: *component,
+                input,
+                output,
+            });
+        }
+        _ => return None,
+    };
+    if timing.oscillate < 0.0 {
+        return None;
+    }
+    Some(Gate {
+        fade_in: timing.fade_in,
+        fade_out: timing.fade_out,
+        within,
+        strength_cp,
+        period: timing.oscillate,
+        needs,
+    })
+}
+
+fn timing_gap(timing: &source::Timing) -> &'static str {
+    use source::{FloatInput, Mapping};
+    match &timing.strength {
+        FloatInput::Literal(strength) if *strength == 1.0 => {}
+        FloatInput::CollectionAge(Mapping::Notched {
+            inside: 1.0,
+            outside: 0.0,
+            ..
+        }) => {}
+        _ => return "strength",
+    }
+    if timing.run_once {
+        "run_once"
+    } else if timing.oscillate != 0.0 {
+        "oscillate"
+    } else if timing.fade_in != [0.0; 2] || timing.fade_out != [0.0; 2] {
+        "fade"
+    } else {
+        "limit"
+    }
+}
+
+/// [`record`] under the name of a gap in the function's timing, such as `InitFloat@end_cap`.
+fn record_timing(
+    unsupported: &mut BTreeMap<String, usize>,
+    class: &impl Class,
+    timing: &source::Timing,
+) {
+    let mut gaps = BTreeMap::new();
+    record(&mut gaps, class);
+    for (name, count) in gaps {
+        let key: String = format!("{name}@{}", timing_gap(timing))
+            .chars()
+            .take(128)
+            .collect();
+        *unsupported.entry(key).or_default() += count;
+    }
+}
+
+fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
+    use std::fmt::Write;
+    if let Some(name) = class.unsupported_name() {
+        *unsupported
+            .entry(name.chars().take(128).collect())
+            .or_default() += 1;
+        return;
+    }
+    struct Name(String);
+    impl Write for Name {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            for character in text.chars() {
+                if matches!(character, '(' | '{' | ' ') || self.0.len() >= 128 {
+                    return Err(std::fmt::Error);
+                }
+                self.0.push(character);
+            }
+            Ok(())
+        }
+    }
+    let mut name = Name(String::new());
+    let _ = write!(&mut name, "{class:?}");
+    *unsupported.entry(name.0).or_default() += 1;
+}
+
+trait Class: std::fmt::Debug {
+    fn unsupported_name(&self) -> Option<&str>;
+}
+
+/// Whether every renderer of the system is a status effect, whose tint reads the particle's
+/// alpha and the constants of its initializer.
+fn is_status_effect_only(system: &source::System) -> bool {
+    !system.renderers.is_empty()
+        && system
+            .renderers
+            .iter()
+            .all(|renderer| matches!(renderer.class, source::Renderer::StatusEffect(_)))
+}
+
+macro_rules! classes {
+    ($($class:ty),+ $(,)?) => { $(
+        impl Class for $class {
+            fn unsupported_name(&self) -> Option<&str> {
+                match self { Self::Unsupported(name) => Some(name), _ => None }
+            }
+        }
+    )+ };
+}
+
+classes!(
+    source::PreEmission,
+    source::Emitter,
+    source::Initializer,
+    source::Operator,
+    source::Force,
+    source::Renderer,
+    source::Constraint
+);

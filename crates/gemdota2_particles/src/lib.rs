@@ -1,2 +1,26 @@
-//! Ordered particle programs and their CPU reference evaluator.
+//! A VPCF program consumes an authorized effect occurrence and CP samples in game time.
+//! The engine owns cue selection, attachment sampling and visibility. Only presentation
+//! uses floating point. No system reads a clock, archive or ambient random source.
+
 pub mod bridge;
+pub mod cp;
+pub mod emit;
+pub mod gate;
+mod math;
+pub mod ops;
+pub mod pool;
+mod render;
+pub mod scalar;
+mod sim;
+pub mod vector;
+
+pub use cp::*;
+pub use emit::Emitter;
+pub use gate::*;
+pub use glam::{Quat, Vec3};
+pub use ops::*;
+pub use pool::*;
+pub use render::*;
+pub use scalar::*;
+pub use sim::*;
+pub use vector::*;

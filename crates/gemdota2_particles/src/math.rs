@@ -1,0 +1,176 @@
+use glam::{Quat, Vec3};
+
+pub(crate) struct SplitMix64(u64);
+
+impl SplitMix64 {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        mix(self.0)
+    }
+
+    pub(crate) fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 * (1.0 / 16_777_216.0)
+    }
+
+    pub(crate) fn range(&mut self, range: [f32; 2]) -> f32 {
+        lerp(range, self.unit())
+    }
+
+    pub(crate) fn sequence(&mut self, [first, last]: [u32; 2]) -> u32 {
+        let low = first.min(last);
+        let span = u64::from(first.max(last) - low) + 1;
+        low + (((self.next() >> 32) * span) >> 32) as u32
+    }
+}
+
+fn mix(mut word: u64) -> u64 {
+    word = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    word = (word ^ (word >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    word ^ (word >> 31)
+}
+
+// The random parameters of an operator are fixed for a particle and independent of update count.
+pub(crate) fn particle_random(seed: u64, id: u64, operator: usize) -> SplitMix64 {
+    SplitMix64::new(mix(mix(seed.wrapping_add(1)) ^ id) ^ mix(operator as u64 + 1))
+}
+
+/// `fraction` eased in and out: the curve every fade of the game follows.
+pub(crate) fn smoothstep(fraction: f32) -> f32 {
+    fraction * fraction * (3.0 - 2.0 * fraction)
+}
+
+pub(crate) fn nonnegative(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn lerp([start, end]: [f32; 2], fraction: f32) -> f32 {
+    if fraction == 0.0 {
+        return start;
+    }
+    if fraction == 1.0 {
+        return end;
+    }
+    (f64::from(start) + (f64::from(end) - f64::from(start)) * f64::from(fraction)) as f32
+}
+
+pub(crate) fn lerp_vec(start: Vec3, end: Vec3, fraction: f32) -> Vec3 {
+    Vec3::new(
+        lerp([start.x, end.x], fraction),
+        lerp([start.y, end.y], fraction),
+        lerp([start.z, end.z], fraction),
+    )
+}
+
+pub(crate) fn fraction(value: f32, [start, end]: [f32; 2]) -> f32 {
+    if start == end {
+        return f32::from(value >= end);
+    }
+    let ratio = (f64::from(value) - f64::from(start)) / (f64::from(end) - f64::from(start));
+    if ratio.is_nan() {
+        0.0
+    } else {
+        ratio.clamp(0.0, 1.0) as f32
+    }
+}
+
+pub(crate) fn sample_box(rng: &mut SplitMix64, min: Vec3, max: Vec3) -> Vec3 {
+    Vec3::new(
+        rng.range([min.x, max.x]),
+        rng.range([min.y, max.y]),
+        rng.range([min.z, max.z]),
+    )
+}
+
+pub(crate) fn length_squared(vector: Vec3) -> f64 {
+    let [x, y, z] = vector.to_array().map(f64::from);
+    (x * x + y * y) + z * z
+}
+
+pub(crate) fn normalize(vector: Vec3) -> Vec3 {
+    let length = length_squared(vector).sqrt();
+    if length.is_finite() && length > 0.0 {
+        Vec3::from_array(
+            vector
+                .to_array()
+                .map(|component| (f64::from(component) / length) as f32),
+        )
+    } else {
+        Vec3::ZERO
+    }
+}
+
+// Use the same scalar quaternion operations on both targets, including the sum order.
+pub(crate) fn normalize_orientation(orientation: Quat) -> Quat {
+    let [x, y, z, w] = orientation.to_array().map(f64::from);
+    let length = ((x * x + y * y) + (z * z + w * w)).sqrt();
+    if length.is_finite() && length > 0.0 {
+        Quat::from_array([x, y, z, w].map(|component| (component / length) as f32))
+    } else {
+        Quat::IDENTITY
+    }
+}
+
+pub(crate) fn rotate(orientation: Quat, vector: Vec3) -> Vec3 {
+    let [x, y, z, w] = orientation.to_array();
+    let imaginary = Vec3::new(x, y, z);
+    let cross = imaginary.cross(vector) * 2.0;
+    (vector + cross * w) + imaginary.cross(cross)
+}
+
+/// The turn of `angle` radians about a unit `axis`.
+pub(crate) fn turn_about(axis: Vec3, angle: f32) -> Quat {
+    let cycles = f64::from(angle) * 0.5 / std::f64::consts::TAU;
+    let (sine, cosine) = (sine_cycles(cycles), sine_cycles(cycles + 0.25));
+    Quat::from_xyzw(axis.x * sine, axis.y * sine, axis.z * sine, cosine)
+}
+
+pub(crate) fn sine_cycles(cycles: f64) -> f32 {
+    (cycles * std::f64::consts::TAU).sin() as f32
+}
+
+pub(crate) fn power(base: f32, exponent: f32) -> f32 {
+    base.powf(exponent)
+}
+
+pub(crate) fn atan2(y: f32, x: f32) -> f32 {
+    y.atan2(x)
+}
+
+/// Smooth value noise at a point of space and time, in 0..1, from an integer lattice hash: the
+/// same on every target and for every seed.
+pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
+    let floors = point.map(|component| f64::from(component).floor());
+    let fractions = [0, 1, 2, 3].map(|axis| {
+        let share = f64::from(point[axis]) - floors[axis];
+        share * share * (3.0 - 2.0 * share)
+    });
+    let corner = |bits: usize| -> f64 {
+        let mut word = seed;
+        for (axis, floor) in floors.iter().enumerate() {
+            let lattice = *floor as i64 + ((bits >> axis) & 1) as i64;
+            word = mix(word ^ (lattice as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        }
+        (word >> 40) as f64 / 16_777_216.0
+    };
+    let mut values = [0.0_f64; 16];
+    for (bits, value) in values.iter_mut().enumerate() {
+        *value = corner(bits);
+    }
+    let mut width = 16;
+    for axis in (0..4).rev() {
+        width /= 2;
+        for index in 0..width {
+            values[index] =
+                values[index] + (values[index + width] - values[index]) * fractions[axis];
+        }
+    }
+    values[0] as f32
+}
