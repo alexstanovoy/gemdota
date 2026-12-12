@@ -253,13 +253,11 @@ fn patch<T: Clone>(dest: &mut [T], src: &[T], first: u32) {
 }
 
 fn physical(vp: Viewport, point: [U; 2]) -> [i32; 2] {
-    vp.physical(Rect {
+    let [x, y, _, _] = vp.physical(Rect {
         origin: point,
         size: [U::ZERO; 2],
-    })[..2]
-        .try_into()
-        .map(|p: [PhysicalPx; 2]| p.map(PhysicalPx::raw))
-        .expect("two axes")
+    });
+    [x.raw(), y.raw()]
 }
 
 fn corners(vp: Viewport, map: Affine, r: Rect) -> Corners {

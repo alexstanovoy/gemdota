@@ -103,7 +103,8 @@ fn incremental_glyph_patch_and_reordered_or_skipped_frames_match_a_fresh_extract
     ui.set_integer(&digits, 11).unwrap();
     ui.flush();
     list.refresh(&ui);
-    assert_eq!(list.updates(), std::slice::from_ref(&(1..3)));
+    assert_eq!(list.updates().len(), 1);
+    assert_eq!(list.updates()[0], 1..3);
     assert_eq!(list.quads(), ui.draw_list().quads());
     ui.set_integer(&digits, 100).unwrap();
     ui.flush();
