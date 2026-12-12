@@ -17,4 +17,19 @@ Standalone until integration. Replace the temporary heatel path with the workspa
 - Use `suspend` and `resume` for effective unit suspension, `withdraw` on loss of visibility. The host decides when those facts apply.
 - World-space blends use model-space rotations and local translations. Tests also cover the full-pose tower overlay and six unmodified melee-creep attacks.
 - Twenty-seven focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
-- Next work covers measured frame cost. No frame or memory result yet.
+
+## Native release measurement
+
+`cargo run --release --manifest-path crates/gemdota2_anim/Cargo.toml --example measure` with DOTA_DIR. The example alone uses Instant. Register its single documented exception at integration.
+
+One CPU thread on Ryzen 9 9950X3D under shared load. 10 walking heroes, 202 idle melee creeps, 8,850 bones and 826 cloth nodes. 64 warmup frames then 1,024 samples at indexed 240 Hz. Process RSS rose from 43,680 KiB with the VPK open to 228,344 KiB (+180.3 MiB, peak 228,344 KiB). Includes all clips for 11 graphs, actor state, palettes, scratch and allocator retention.
+
+| Work | Median µs | p99 µs |
+|---|---:|---:|
+| 212 activity selections separately | 9.65 | 12.84 |
+| 10 walking hero poses and skin | 74.65 | 114.34 |
+| All 212 poses, markers and skin | 590.19 | 829.95 |
+| Cloth | 60.68 | 75.54 |
+| Complete CPU frame including cloth | 650.95 | 903.60 |
+
+Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim.
