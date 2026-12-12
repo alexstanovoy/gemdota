@@ -34,6 +34,7 @@ enum Task {
     World(Link<World>),
     Model(Link<Model>, Class),
     Original(Link<SourceModel>),
+    Addon(Link<SourceSound>, SourceSound),
     Particle(Link<SourceParticle>),
     Snapshot(Link<SourceSnapshot>),
     Tree(Link<ParticleSet>, Class),
@@ -97,6 +98,19 @@ impl Plan {
     pub fn source_particle(&mut self, path: &str) -> Result<Link<SourceParticle>> {
         self.schedule(path, &[], Task::Particle)
     }
+    pub(super) fn addon_clip(
+        &mut self,
+        path: &str,
+        bank: &str,
+        bytes: Vec<u8>,
+    ) -> Result<Link<SourceSound>> {
+        let mut variant = bank.as_bytes().to_vec();
+        variant.extend(blake3::hash(&bytes).as_bytes());
+        self.exact(path, &variant, |link| {
+            Task::Addon(link, SourceSound { bytes })
+        })
+    }
+
     pub fn source_sound(&mut self, path: &str) -> Result<Link<SourceSound>> {
         self.schedule(path, &[], Task::Sound)
     }
@@ -178,7 +192,7 @@ impl Plan {
             writer.insert(key, &appearance)?;
         }
         while let Some((id, job)) = self.pending.pop_last() {
-            if !install.contains(&job.path) {
+            if !matches!(job.task, Task::Addon(..)) && !install.contains(&job.path) {
                 writer.absent(id)?;
                 missing.push(job.path);
                 continue;
@@ -251,6 +265,7 @@ impl Plan {
                     bytes: install.read(&job.path)?,
                 },
             ),
+            Task::Addon(key, ref clip) => writer.insert(key, clip),
             Task::Sound(key) => writer.insert(
                 key,
                 &SourceSound {

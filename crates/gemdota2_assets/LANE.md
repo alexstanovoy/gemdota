@@ -2,7 +2,7 @@
 
 ## Coverage on build 6997
 
-**498,118 / 499,035 checks passed.** Each TSV names the failed inputs and reasons. A shared dependency may fail several checks. The denominator includes unused and event content, and counts a name once per domain and class. These checks establish importability, not activation or visual parity.
+**498,735 / 499,035 checks passed.** Each TSV names the failed inputs and reasons. A shared dependency may fail several checks. The denominator includes unused and event content, and counts a name once per domain and class. These checks establish importability, not activation or visual parity.
 
 | Domain | Passed / checked | Evidence and gaps |
 |---|---:|---|
@@ -12,7 +12,7 @@
 | [Particle inputs](coverage/effects.tsv) | 186,897 / 187,035 | 83,674 / 83,771 complete inputs. Gaps include four textures, two models, three models outside Q16.16, an unsupported flex program, one snapshot and 11 strict heatel parser refusals before domain normalization |
 | [Images](coverage/images.tsv) | 47,441 / 47,441 | 47,046 raster images through the BC cook, 394 vector sources and one image material |
 | [Documents](coverage/documents.tsv) | 10,591 / 10,622 | All 1,929 layouts, 1,962 stylesheets and 439 other UI textures. 31 missing image references |
-| [Sound](coverage/sound.tsv) | 209,612 / 210,335 | All 105,089 original sound files, 956 dictionaries and 14 stacks. 723 event file references absent from mounted packages |
+| [Sound](coverage/sound.tsv) | 210,229 / 210,335 | All 105,089 original sound files, 956 dictionaries and 14 stacks. 106 unresolved event file references. Legacy wave names use the exact compiled VSND stem. A bank can explicitly bind its own loose add-on recording via `Plan::addon_sound` |
 
 Run `cargo run --release --features cook --example stock -- --check` with DOTA_DIR. Select affected domains by appending any of `roster map variants effects images documents sound`. `--report` lists misses without writing. `--record` rejects a changed set of stock names and any newly missing asset, even if the total rises. Counts use the main and shared VPKs plus the default map overlay. The roster, map and effects use the actual importers and check dependencies transitively. UI reference and sound-event checks include path resolution.
 

@@ -133,9 +133,19 @@ impl Install {
 
 pub(super) fn compiled(path: &str) -> String {
     let mut path = path.replace('\\', "/").to_ascii_lowercase();
-    if !path.ends_with("_c") {
-        path.push_str("_c");
+    if let Some(base) = path.strip_suffix("_c") {
+        path.truncate(base.len());
     }
+    // Legacy soundevent values name an input (.wav or .mp3). Both are
+    // compiled to the same-stem VSND, irrespective of the stored codec.
+    if let Some(base) = path
+        .strip_suffix(".wav")
+        .or_else(|| path.strip_suffix(".mp3"))
+    {
+        path.truncate(base.len());
+        path.push_str(".vsnd");
+    }
+    path.push_str("_c");
     path
 }
 
