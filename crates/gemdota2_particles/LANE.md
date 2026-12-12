@@ -1,85 +1,92 @@
-# Particles
+# Particle evaluator · 7.42a build 6997
 
-- `bridge::compile("…vpcf", &impl Resources)` takes validated heatel systems in file order.
-  The host loads snapshots into the systems, resolves typed assets and supplies sheet lengths.
-  `Coverage` counts the expanded tree, including repeated, delayed and end-cap declarations.
-  Inspect missing children, unresolved assets, stage and renderer gaps separately. This checks
-  program support only. The dispatcher owns trigger evidence and permission to show an effect.
-- Per public occurrence call `CpuParticleSim::new(definition, Start, &points)`, then
-  `advance(game_time, &complete_cp_sample)` at ordered events and frame samples.
-  Signed microseconds include pregame. Freeze, stop, drain, end cap, release and destroy
-  via `apply` at the current instant. Restore a clone and replay the same suffix for seeks.
-  The operator integrator uses the authored maximum step. Exact replay needs identical
-  presentation sample history. No internal tick rate, host clock or ambient RNG.
-- `root().render(callback)` visits borrowed batches. Missing render assets and unsupported
-  stages never generate substitute geometry. `metrics()` reports reservations, live particles,
-  drops, skips and owned state bytes. Per-node counts and dense birth IDs remain inspectable.
-- Build 6997, `DOTA_DIR` set to game/dota. Ran `cargo test --manifest-path
-  crates/gemdota2_particles/Cargo.toml --release --offline --test install` via heavy.sh.
-  Three cases passed, including all five §6 tree counts, absent/cyclic children and pause.
-- Next are more stage semantics, complete-tree census and frame cost.
-  No GPU evaluator, dispatcher integration or visual parity claim. Remove the local
-  workspace table and point heatel at the shared dependency during integration.
+## Integration
 
-The census example accepts system stems for a diagnostic dump, or scans all hero roots
-without arguments. Distance/plane/path constraints, path maintenance, axis twist, signed
-angles and sprite-sheet lifetimes now use authored parameters. Two further install cases
-passed (`--test install -- duel_victory chronosphere`), including CP2.x with a Y-only
-negative control, 200 particles at 200 ms and 32 particles at 150 ms.
+1. Call `bridge::compile(root_vpcf_path, &resources)` at cook time. Paths have the
+   uncompiled extension. `Resources::system` returns `bridge::Decoded::read(&resource)`
+   with any loaded VSNAP in `.system.snapshot`. Supply nonzero asset slots, sprite
+   sequence frame counts and model ASEQ indices. Typed heatel systems alone lose some
+   KV3 parameters. An absent resource or unimplemented stage is reported in `Coverage`.
+2. Dispatch one `CpuParticleSim::new(definition, Start, &points)` per authorized occurrence
+   and disconnected visible span. Supply the public occurrence ID and a stable variation
+   key derived from match, perspective and role. Child declaration, emitter and birth
+   ordinals partition draws. Equal-time births use file order. No event inference.
+3. Use `binding::Bindings::sample` or supply the complete `ControlPoints` sample directly.
+   Bind named components, entity/socket poses, offsets, parent frames and visible endpoints.
+   Mark teleports with `mark_cut`. Supply bones, snapshots, equipment and `geometry::Terrain`
+   when required. Missing model or terrain inputs cannot create substitute geometry.
+4. Call `advance(GameTime::from_micros(t), &points)` in order, then `apply(Action)` at that
+   instant for freeze, release, stop, drain, end cap or destroy. Repeated times do no work.
+   Restore a clone and replay the ordered suffix for seeks. Float presentation integrators
+   require the same sample history. The smallest authored maximum step bounds a tree.
+5. `root().render(|batch| …)` borrows renderer parameters, assets and particles.
+   `batch.samples()` evaluates CPU draw inputs. `metrics()` and per-node counts cover
+   births, skipped inputs, overflows, live particles, bounds and state storage.
+   `gpu::Program::compile(&definition)` encodes this same program into preorder system
+   and instruction buffers plus 32-bit argument words. `gpu::State::capture` exposes
+   controls, emitter counters, particles and history for readback comparison.
+   The layout is internal to one build. No GPU kernels or framebuffer output in this crate.
 
-`gpu::Program::compile(&effect.definition)` emits 16-byte-aligned systems and instructions
-plus 32-bit arguments, using the CPU stage types directly. Stable preorder indexes every
-occurrence. `gpu::State::capture` exports dense attributes, transforms and birth IDs for
-readback comparison. Two further checks passed (`--test install -- gpu_layout hook_checkpoint`)
-including independent decoding of Chronosphere's four-particle root burst and both ends
-of a moving 16-link Hook path after checkpoint replay. No shader dispatch was tested.
+Remove the standalone manifest's workspace table and adapt its relative heatel path
+when integrating. Keep serde enabled on heatel and glam.
 
-`binding::Bindings` samples named values per axis, visible span endpoints and entity/socket
-poses into the same CP input. Use a separate occurrence per disclosed span. Sample-once,
-follow, cuts and parent-space offsets are explicit. Supply the map through
-`ControlPoints::set_terrain` (or the binding set). A missing trace is counted and the
-particle omitted. Two binding and terrain cases passed (`hook_binding ripple_projects`).
+## Measured coverage
 
-`batch.samples()` evaluates authored paint, size, UV distance, trail endpoints, decal
-selection, light intensity, model choice/scale and status attributes without a draw-list
-allocation. The consumer owns camera projection, sheet lookup, tessellation and shading.
-Verified the Duel burst's 200 live particles, zero-length trails at birth and 200 stock
-trails 1 ms later. Without the texture, no batch. Without CP3, no particles. A separate
-Duel case checks delayed and end-cap children, drain and repeated stops.
+All 83,716 VPCFs in the main package parsed. Each file is also a candidate root.
+Every child occurrence counts, including repeats, delays and end caps. Each column
+requires the whole tree to pass that check. The last column requires all three checks.
 
-The resource entry point is `bridge::Decoded::read(&heatel::Resource)`. Return this
-from `Resources::system` after loading its optional `.system.snapshot`. It preserves
-literal child groups, previous-particle distance parameters and authored CP rotation.
-The world ping group and lightning remap pass independent build 6997 checks. A typed
-heatel system alone can be converted with `.into()`, with lost parameters reported as gaps.
+| Roots | Expanded nodes | Dependencies resolved | Stages compiled | Renderers bound | All checks |
+|---|---:|---:|---:|---:|---:|
+| Heroes · 21,570 | 55,803 | 21,045 | 15,908 | 20,258 | 15,326 (71.1%) |
+| Package · 83,716 | 250,425 | 78,735 | 51,635 | 71,834 | 47,346 (56.6%) |
 
-The full Supernova egg tree compiles with its sheet data, and the inherited pose follows CP1.
-Five analytic cases verify continuous births across a cut, the area of a repeating fade,
-the 5,000-particle limit and explicit overflow count, end-cap-only emission and easing.
+| Probe | Nodes | Slots | Remaining stage occurrences |
+|---|---:|---:|---|
+| Meat Hook | 5 | 146 | 3 visibility remaps, 1 CP distance |
+| Chronosphere | 60 | 2,910 | 2 vector rotations, 2 turbulence forces, 1 spiral sphere, 1 previous-particle difference variant |
+| Supernova egg | 20 | 679 | 0 |
+| Duel ring | 26 | 1,072 | 0 |
+| Duel victory | 7 | 481 | 0 |
+| Berserker's Call | 1 | 192 | 0 |
 
-Emission merges by birth time then file ordinal. Local variation keys use the exposed
-occurrence, child ordinal, emitter ordinal, emitter-local requested birth and stage index.
-Two more analytic checks passed for independent interleaved draws and 137 births over
-241 uneven intervals. Neither frame index nor storage slot participates in the key.
+These are compiler checks. Asset resolution checks package entries and referenced
+metadata. Trigger evidence, in-match CP sources and units, GPU execution and visible
+output are unverified. A compiled class can still have unverified parameter semantics.
 
-`Resources::model_sequences` resolves candidate names against actual model ASEQ order.
-The full Duel ring compiles, including the banner's secondary sequence. Model placement
-binds to host hitboxes, bones or mesh samples. Missing input and an exact joint-space
-placement passed (`duel_ring_resolves absent_model_drops`).
+## CPU cost
 
-Axe Call matches raw KV3 child order and stage accounting. Three further analytic cases
-verify authored stop boundaries, cadence-independent decay and GPU rows with distinct
-birth and current attributes. `gpu::History` and `gpu::Emitter` share dense slot and stage
-order. External entity, mesh, terrain and equipment data remain host responsibilities.
+Six simultaneous roots, 600 frames at 240 samples/s on the 9950X3D, release, shared host.
+The probe injects CP values, a moving origin and a plane. Timing excludes loading, startup,
+metric collection, rasterization and GPU work.
 
-First scan and CPU measurement, before the next coverage pass. The package scan counts
-each .vpcf_c as a root, compiling its complete reachable tree. 21,570/21,570 hero roots
-parsed and 13,552 had no reported gaps. One package parse failure out of 83,716.
-The six-root probe peaked at 2,226 live particles and 4,490,944 owned state bytes.
-Combined simulation and render-input p50/p99 were 402/725 µs over 600 samples.
-The scene supplies diagnostic CP values and a plane, with no inferred game hooks.
+| µs/frame | Mean | p50 | p99 | Max |
+|---|---:|---:|---:|---:|
+| Simulation | 274 | 293 | 374 | 479 |
+| Draw inputs | 82 | 86 | 107 | 160 |
+| Combined | 356 | 379 | 477 | 586 |
 
-Added warp timing, radius-relative offsets, saved segmented paths, glow, noise, percentage
-remaps and supported world collisions. Axe Call now has no flagged compilation gaps.
-The one failing package file used a literal group with inactive map metadata. Its check
-passes together with rejection of dynamic and fractional group inputs and a bounce case.
+5,480 reserved slots, 2,226 peak live, 2,322 peak draw samples, 65 peak batches.
+4,674,872 B owned CPU state including reserved storage, excluding shared programs,
+host assets and allocator overhead. 356,576 B packed GPU program buffers.
+5,673 births, 3,536 culled, 3,998 rejected at authored pool capacity, 1,184 skipped
+evaluations, 4,276 unsubmitted batches. This is a partial workload.
+
+## Reproduce
+
+From the repository root with `DOTA_DIR` set to game/dota and `HEAVY` set to heavy.sh.
+Passed 18 install and 15 analytic tests, strict Clippy and wasm32 library checking.
+
+```sh
+export HEAVY_MEMORY_EST=1G HEAVY_VRAM_EST=0 CARGO_BUILD_JOBS=4
+manifest=crates/gemdota2_particles/Cargo.toml
+"$HEAVY" cargo test --manifest-path "$manifest" --release --offline --all-targets --all-features --quiet
+"$HEAVY" cargo clippy --manifest-path "$manifest" --release --offline --all-targets --all-features -- -D warnings
+"$HEAVY" cargo check --manifest-path "$manifest" --offline --lib --target wasm32-unknown-unknown
+"$HEAVY" cargo run --manifest-path "$manifest" --release --offline --example census -- --all --frames \
+  pudge_meathook faceless_void_chronosphere phoenix_supernova_egg legion_duel_ring legion_commander_duel_victory axe_beserkers_call
+```
+
+Pass just a system stem to `census` for per-node diagnostics. Next address unsupported
+sprite inputs and snapshot channels, the two incomplete probes, then compare GPU
+aggregates on identical histories and verify actual bindings and visuals against captures.
