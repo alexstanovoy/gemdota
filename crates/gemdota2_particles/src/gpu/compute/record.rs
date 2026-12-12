@@ -15,8 +15,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Deferred {
     rows: Vec<Row>,
-    radius_predicate: bool,
-    alpha_predicate: bool,
+    pub(crate) feedback: Feedback,
 }
 #[derive(Clone)]
 struct Row {
@@ -50,10 +49,125 @@ fn channel(field: ScalarField) -> Option<u8> {
     })
 }
 
-fn reads_parent(def: &SystemDefinition) -> bool {
-    def.initializers.iter().any(|s|matches!(s.function,Initializer::CreateFromParent{..}|Initializer::InheritFromParent{..}))
-        ||def.emitters.iter().any(|s|matches!(s.function.mode,crate::emit::Mode::ParentDeath{..}))
-        ||def.operators.iter().any(|s|matches!(&s.function,Update::Particle(op) if matches!(op.as_ref(),Op::InheritFromParentParticlesV2{..})))
+/// Authoritative values needed before the draw is submitted. Never expose
+/// stale position or attributes to a child initializer, CP writer or query.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Feedback {
+    pub(crate) motion: bool,
+    radius: bool,
+    alpha: bool,
+    alternate: bool,
+}
+
+impl Feedback {
+    fn inherit(&mut self, field: crate::ParticleField) -> Option<()> {
+        use crate::ParticleField as F;
+        match field {
+            F::Position | F::PreviousPosition | F::Velocity => self.motion = true,
+            F::Scalar(ScalarField::Alpha) => self.alpha = true,
+            F::Scalar(ScalarField::AlphaAlternate) => self.alternate = true,
+            F::Scalar(ScalarField::Radius) => self.radius = true,
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn required(def: &SystemDefinition) -> Option<Self> {
+        let mut f = Self {
+            motion: def
+                .pre_emission
+                .iter()
+                .any(|s| matches!(s.function, PreEmission::Center { .. })),
+            ..Self::default()
+        };
+        for child in &def.children {
+            let child = &child.definition;
+            if child
+                .emitters
+                .iter()
+                .any(|s| matches!(s.function.mode, crate::emit::Mode::ParentDeath { .. }))
+            {
+                return None;
+            }
+            for init in &child.initializers {
+                match init.function {
+                    Initializer::CreateFromParent { .. } => f.motion = true,
+                    Initializer::InheritFromParent { field, .. } => f.inherit(field)?,
+                    _ => {}
+                }
+            }
+            for stage in &child.operators {
+                if let Update::Particle(op) = &stage.function
+                    && let Op::InheritFromParentParticlesV2 { field, .. } = **op
+                {
+                    f.inherit(field)?;
+                }
+            }
+        }
+        for stage in &def.operators {
+            match &stage.function {
+                Update::Write(w) if w.from_yaw => return None,
+                Update::Write(_) | Update::PerChild { .. } => f.motion = true,
+                Update::Offset(_) => {}
+                Update::Particle(op) => match **op {
+                    Op::AlphaDecay { .. } => f.alpha = true,
+                    Op::RadiusDecay { .. } => f.radius = true,
+                    Op::LockToBone { .. } => f.motion = true,
+                    Op::Visibility { .. } | Op::Ground(_) => {
+                        f.radius = true;
+                        f.motion = true;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        Some(f)
+    }
+
+    fn needs(self, field: ScalarField) -> bool {
+        match field {
+            ScalarField::Alpha => self.alpha,
+            ScalarField::AlphaAlternate => self.alternate,
+            ScalarField::Radius => self.radius,
+            _ => false,
+        }
+    }
+
+    fn mirror(self, op: &Op) -> bool {
+        match *op {
+            Op::BasicMovement { .. }
+            | Op::SetToControlPoint { .. }
+            | Op::MaxVelocity { .. }
+            | Op::DampenToCp { .. }
+            | Op::PositionLock { .. }
+            | Op::RotateAroundAxis { .. }
+            | Op::MaintainPath { .. } => self.motion,
+            Op::OscillateVector(ref v) => {
+                self.motion
+                    && matches!(
+                        v.field,
+                        VectorField::Position | VectorField::PreviousPosition
+                    )
+            }
+            Op::VectorNoise { field, .. } => {
+                self.motion
+                    && matches!(field, VectorField::Position | VectorField::PreviousPosition)
+            }
+            Op::InterpolateRadius { .. } => self.radius,
+            Op::FadeIn { .. } | Op::FadeOut { .. } | Op::FadeAndKill { .. } => self.alpha,
+            Op::FadeAlternate { .. } => self.alternate,
+            Op::Set { field, .. }
+            | Op::LerpToInEndCap { field, .. }
+            | Op::ClampScalar { field, .. }
+            | Op::RampScalar { field, .. }
+            | Op::OscillateScalar { field, .. }
+            | Op::OscillateScalarSimple { field, .. }
+            | Op::LerpScalar { field, .. }
+            | Op::ControlDistance { field, .. }
+            | Op::DistanceToCp { field, .. } => self.needs(field),
+            _ => false,
+        }
+    }
 }
 
 fn vector_independent(v: &VectorInput) -> bool {
@@ -75,6 +189,25 @@ fn supports(op: &Op) -> bool {
         Op::VectorNoise { .. }
         | Op::BasicMovement { .. }
         | Op::Decay
+        | Op::InheritFromParentParticlesV2 {
+            field: crate::ParticleField::Scalar(ScalarField::Radius | ScalarField::AlphaAlternate),
+            ..
+        }
+        | Op::ControlDistance {
+            field: ScalarField::Alpha,
+            method: SetMethod::ScaleCurrent,
+            ..
+        }
+        | Op::Visibility {
+            field: ScalarField::AlphaAlternate,
+            radius_field: ScalarField::Radius,
+            ..
+        }
+        | Op::RemapSpeed {
+            field: ScalarField::Rotation,
+            ..
+        }
+        | Op::LockToBone { rotation: 0, .. }
         | Op::EndCapTimedDecay { .. }
         | Op::FadeIn { .. }
         | Op::FadeOut { .. }
@@ -120,6 +253,20 @@ fn supports(op: &Op) -> bool {
         Op::OscillateVector(v) => {
             independent(&v.multiplier) && independent(&v.offset) && independent(&v.rate_scale)
         }
+        Op::Noise {
+            range,
+            field: ScalarField::Rotation,
+            ..
+        } => range.iter().all(independent),
+        Op::Ground(g) => {
+            independent(&g.offset) && independent(&g.distance) && vector_independent(&g.direction)
+        }
+        Op::MaintainPath {
+            count,
+            max_distance,
+            cohesion,
+            ..
+        } => independent(count) && independent(max_distance) && independent(cohesion),
         Op::MaxVelocity { min, max } => independent(min) && independent(max),
         Op::RotateAroundAxis { axis, rate, .. } => vector_independent(axis) && independent(rate),
         Op::DistanceToCp {
@@ -143,71 +290,91 @@ fn supports(op: &Op) -> bool {
 }
 
 fn neighbor_stages(def: &SystemDefinition) -> usize {
-    def.operators.iter().filter(|s|matches!(&s.function,Update::Particle(op) if matches!(**op,Op::PreviousDistance{..}|Op::ScalePreviousDistance{..}))).count()
+    particles(def)
+        .filter(|op| {
+            matches!(
+                op,
+                Op::PreviousDistance { .. } | Op::ScalePreviousDistance { .. }
+            )
+        })
+        .count()
 }
 
-fn predicates(def: &SystemDefinition) -> (bool, bool) {
-    let mut radius = false;
-    let mut alpha = false;
-    for stage in &def.operators {
-        if let Update::Particle(op) = &stage.function {
-            radius |= matches!(**op, Op::RadiusDecay { .. });
-            alpha |= matches!(**op, Op::AlphaDecay { .. });
+fn particles(def: &SystemDefinition) -> impl Iterator<Item = &Op> {
+    def.operators.iter().filter_map(|s| match &s.function {
+        Update::Particle(op) => Some(op.as_ref()),
+        _ => None,
+    })
+}
+
+fn supported_force(force: &Force) -> bool {
+    match force {
+        Force::Twist { .. }
+        | Force::Constant(_)
+        | Force::Random { .. }
+        | Force::Varying { .. }
+        | Force::Turbulence { .. } => true,
+        Force::Attract { falloff, .. } => {
+            matches!(falloff.abs(), 0. | 0.125 | 0.25 | 0.5 | 1. | 2.)
         }
+        _ => false,
     }
-    (radius, alpha)
 }
 
 impl Deferred {
     fn per_row(def: &SystemDefinition) -> usize {
-        let (radius, alpha) = predicates(def);
-        if def.operators.iter().any(|s| {
-            matches!(&s.function, Update::Particle(op) if matches!(**op,
-            Op::DistanceToCp{field:ScalarField::Radius,..} if radius) || matches!(**op,
-            Op::DistanceToCp{field:ScalarField::Alpha,..} if alpha))
-        }) {
+        let Some(f) = Feedback::required(def) else {
+            return 0;
+        };
+        if !def.runnable
+            || particles(def).next().is_none()
+            || !particles(def).all(supports)
+            || !def.forces.iter().all(|s| supported_force(&s.function))
+        {
             return 0;
         }
-        if neighbor_stages(def)>0 && (alpha || !def.forces.is_empty() || def.operators.iter().any(|s|
-            matches!(&s.function,Update::Particle(op) if matches!(**op,
-            Op::VectorNoise{..}|Op::SetToControlPoint{..}|Op::PositionLock{..}|Op::RotateAroundAxis{..}|
-            Op::MaxVelocity{..}|Op::DampenToCp{..}|Op::OscillateVector(_))))) {return 0;}
-        let supported = !def.children.iter().any(|c| reads_parent(&c.definition))
-            && def.runnable
-            && !def.operators.is_empty()
-            // One shell may iterate locally without a cross-constraint barrier.
-            && def.constraints.len() <= 1
-            && def.constraints.iter().all(|s|matches!(&s.function, Constraint::Distance {offset,min,max,..} if vector_independent(offset) && independent(min) && independent(max)))
-            && def
-                .pre_emission
-                .iter()
-                .all(|s| !matches!(s.function, PreEmission::Center { .. }))
-            && def.forces.iter().all(|s| {
-                match s.function {
-                    Force::Twist{..} | Force::Constant(_) | Force::Random { .. } | Force::Varying { .. } | Force::Turbulence{..} => true,
-                    Force::Attract{falloff, ..} => matches!(falloff.abs(), 0.|0.25|0.5|1.|2.),
-                    _ => false
-                }
-            })
-            && def
-                .operators
-                .iter()
-                .all(|s| matches!(&s.function,Update::Particle(op) if supports(op)));
-        if !supported {
+        // Only a single distance shell can iterate without a barrier.
+        if def.constraints.len()>1 || !def.constraints.iter().all(|s|{
+            matches!(&s.function,Constraint::Distance{offset,min,max,..} if vector_independent(offset)&&independent(min)&&independent(max))
+        }){return 0;}
+        if !f.motion
+            && particles(def).any(|op| matches!(op, Op::DistanceToCp{field,..} if f.needs(*field)))
+        {
+            return 0;
+        }
+        if neighbor_stages(def) > 0
+            && (f.alpha
+                || f.alternate
+                || !def.forces.is_empty()
+                || particles(def).any(|op| {
+                    matches!(
+                        op,
+                        Op::VectorNoise { .. }
+                            | Op::SetToControlPoint { .. }
+                            | Op::PositionLock { .. }
+                            | Op::RotateAroundAxis { .. }
+                            | Op::MaxVelocity { .. }
+                            | Op::DampenToCp { .. }
+                            | Op::OscillateVector(_)
+                            | Op::MaintainPath { .. }
+                            | Op::Ground(_)
+                            | Op::LockToBone { .. }
+                    )
+                }))
+        {
             return 0;
         }
         let mut count = 1;
-        for stage in &def.operators {
-            let Update::Particle(op) = &stage.function else {
-                unreachable!()
-            };
-            count += match op.as_ref() {
+        for op in particles(def) {
+            count += match op {
                 Op::PreviousDistance { .. }
                 | Op::ScalePreviousDistance { .. }
                 | Op::PositionLock { .. }
+                | Op::Noise { .. }
                 | Op::Direction { .. }
                 | Op::VectorNoise { .. }
                 | Op::DistanceToCp { .. }
+                | Op::Ground(_)
                 | Op::RotateAroundAxis { .. } => 2,
                 Op::BasicMovement { .. } => {
                     1 + def.constraints.len()
@@ -233,7 +400,9 @@ impl Deferred {
         let count = Self::per_row(def);
         let mut base = count.saturating_mul(def.max_particles);
         let mut paired = if count > 0 {
-            let moves=def.operators.iter().filter(|s|matches!(&s.function,Update::Particle(op) if matches!(**op,Op::BasicMovement{..}))).count();
+            let moves = particles(def)
+                .filter(|op| matches!(op, Op::BasicMovement { .. }))
+                .count();
             neighbor_stages(def)
                 .saturating_mul(moves)
                 .saturating_mul(1 + def.constraints.len())
@@ -269,12 +438,8 @@ impl Deferred {
                     steps: 0,
                 })
                 .collect();
-            let (radius_predicate, alpha_predicate) = predicates(def);
-            instance.deferred = Some(Self {
-                rows,
-                radius_predicate,
-                alpha_predicate,
-            });
+            let feedback = Feedback::required(def).expect("admitted feedback");
+            instance.deferred = Some(Self { rows, feedback });
         }
         for child in &mut instance.children {
             Self::configure(child);
@@ -458,28 +623,155 @@ impl Deferred {
         let life = p.pool.lifetime[i];
         let dt = p.pool.step_time[i];
         let mut rng = particle_random(ctx.seed, p.pool.draw_key[i], ordinal);
-        // The host must decide survival before issuing a dense draw. Mirror
-        // only the channel read by the predicate, never the motion.
-        let mirror = match *op {
-            Op::InterpolateRadius { .. } => self.radius_predicate,
-            Op::FadeIn { .. } | Op::FadeOut { .. } | Op::FadeAndKill { .. } => self.alpha_predicate,
-            Op::Set { field, .. }
-            | Op::LerpToInEndCap { field, .. }
-            | Op::ClampScalar { field, .. }
-            | Op::RampScalar { field, .. }
-            | Op::OscillateScalar { field, .. }
-            | Op::OscillateScalarSimple { field, .. }
-            | Op::LerpScalar { field, .. } => {
-                (self.radius_predicate && field == ScalarField::Radius)
-                    || (self.alpha_predicate && field == ScalarField::Alpha)
-            }
-            _ => false,
-        };
-        if mirror {
+        if self.feedback.mirror(op) {
             op.apply(p, ctx, ordinal);
         }
         match *op {
             Op::RadiusDecay { .. } | Op::AlphaDecay { .. } => op.apply(p, ctx, ordinal),
+            Op::Ground(ref ground) => {
+                if let Some((pos, share, normal)) = p.project(ground, ctx, ordinal) {
+                    row.push(34, [pos.x, pos.y, pos.z, share]);
+                    if let Some(v) = normal {
+                        row.push(35, v.to_array());
+                    }
+                }
+            }
+            Op::LockToBone {
+                cp,
+                fade,
+                previous_scale,
+                rigid,
+                use_bones,
+                rotation,
+            } => {
+                if let Some(v) = crate::ops::lock_to_bone(
+                    p,
+                    ctx.points,
+                    cp,
+                    fade,
+                    previous_scale,
+                    rigid,
+                    use_bones,
+                    rotation,
+                ) {
+                    row.push(36, [v.x, v.y, v.z, previous_scale]);
+                }
+            }
+            Op::Visibility {
+                field,
+                radius_scale,
+                input,
+                output,
+                ..
+            } => {
+                let query = ctx
+                    .points
+                    .visibility
+                    .as_ref()
+                    .expect("visibility checked by scheduler");
+                let fraction_seen = query.fraction(p.pool.pos[i], p.pool.radius[i] * radius_scale);
+                if !fraction_seen.is_finite() {
+                    p.pool.missing_input[i] = true;
+                    return;
+                }
+                let t = fraction(fraction_seen.clamp(0., 1.), input);
+                if self.feedback.alternate {
+                    p.set_scalar(
+                        field,
+                        lerp([p.pool.alpha2[i], lerp(output, t)], ctx.strength),
+                    );
+                }
+                row.push(37, [output[0], output[1], t, ctx.strength]);
+            }
+            Op::MaintainPath {
+                ref path,
+                ref count,
+                ref max_distance,
+                ref cohesion,
+                looped,
+                live_count,
+            } => {
+                let at = p.scalar_context(ctx);
+                let count = if live_count {
+                    p.pool.len() as u32
+                } else {
+                    count.eval(&at, &mut rng).round() as u32
+                };
+                let share = crate::geometry::share(i as u64, count, looped);
+                let target = path.evaluate(ctx.points, share, ctx.seed);
+                let max = max_distance.eval(&at, &mut rng).max(0.);
+                let k = 1. - cohesion.eval(&at, &mut rng).clamp(0., 1.);
+                row.push(38, [target.x, target.y, target.z, max, k]);
+            }
+            Op::InheritFromParentParticlesV2 {
+                field: crate::ParticleField::Scalar(field),
+                scale,
+            } => {
+                if let Some(parent) = ctx.parent
+                    && let Some(id) = p.pool.parent_index[i]
+                    && let Ok(source) = parent.id.binary_search(&id)
+                {
+                    let value = parent.attributes(source).get(field);
+                    if self.feedback.needs(field) {
+                        p.set_scalar(field, value * scale);
+                    }
+                    row.scalar(field, 1., value, scale, 1., 0.);
+                }
+            }
+            Op::ControlDistance {
+                start,
+                end,
+                field,
+                input,
+                output,
+                ..
+            } => {
+                let d = ctx.points[start].pos.distance(ctx.points[end].pos);
+                row.scalar(
+                    field,
+                    4.,
+                    lerp(output, fraction(d, input)),
+                    0.,
+                    ctx.strength,
+                    dt,
+                );
+            }
+            Op::RemapSpeed { input, output, .. } => {
+                row.push(39, [input[0], input[1], output[0], output[1], ctx.strength])
+            }
+            Op::Noise {
+                ref range,
+                scale,
+                time_scale,
+                additive,
+                angle,
+                ..
+            } => {
+                let at = p.scalar_context(ctx);
+                let [a, b] = range.each_ref().map(|v| v.eval(&at, &mut rng));
+                let key = ctx.seed;
+                row.push(
+                    15,
+                    [
+                        (key & 65535) as f32,
+                        ((key >> 16) & 65535) as f32,
+                        ((key >> 32) & 65535) as f32,
+                        (key >> 48) as f32,
+                    ],
+                );
+                row.push(
+                    40,
+                    [
+                        a,
+                        b,
+                        scale,
+                        ctx.system_age * time_scale,
+                        dt,
+                        f32::from(additive),
+                        f32::from(angle),
+                    ],
+                );
+            }
             Op::DampenToCp { cp, range, scale } => {
                 let c = ctx.points[cp].pos;
                 if range > 0. {

@@ -248,6 +248,27 @@ fn mixed(a:vec2<u32>)->vec2<u32>{
     let c=mul64(scramble(b,27u),vec2(0x133111ebu,0x94d049bbu));
     return scramble(c,31u);
 }
+fn scalar_noise(seed:vec2<u32>,p:vec4<f32>)->f32{
+    let base=floor(p);
+    var samples:array<f32,16>;
+    for(var i=0u;i<16u;i++){
+        var key=seed;
+        for(var k=0u;k<4u;k++){
+            let n=i32(base[k])+i32((i>>k)&1u);
+            let cell=vec2(bitcast<u32>(n),select(0u,0xffffffffu,n<0));
+            key=mixed(key^mul64(cell,vec2(0x7f4a7c15u,0x9e3779b9u)));
+        }
+        samples[i]=f32(key.y>>8u)*(1./16777216.);
+    }
+    for(var width=8u;width>0u;width=width>>1u){
+        let axis=31u-countLeadingZeros(width);
+        let weight=smooth_weight(add(p[axis],-base[axis]));
+        for(var j=0u;j<width;j++){
+            samples[j]=interpolate(samples[j],samples[j+width],weight);
+        }
+    }
+    return samples[0];
+}
 fn lattice(seed:vec2<u32>,cell:vec3<f32>)->vec3<f32>{
     var key=seed;
     var sample=vec3<f32>(0.);
@@ -454,6 +475,7 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     let reach=select(d,1.,d<op.f);
                     var w=reach;
                     if op.e==0. {w=1.;}
+                    if abs(op.e)==0.125 {w=root(root(root(reach)));}
                     if abs(op.e)==0.25 {w=root(root(reach));}
                     if abs(op.e)==0.5 {w=root(reach);}
                     if abs(op.e)==2. {w=product(reach,reach);}
@@ -596,6 +618,43 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     unfaded=clamp(interpolate(unfaded,product(value,link.alpha),op.e),0.,1.);
                     p.alpha=product(unfaded,fade);
                 } else {p.alpha2=clamp(interpolate(p.alpha2,value,op.e),0.,1.);}
+            }
+            case 34u:{
+                let delta=scale(add3(xyz,-p.position),op.d);
+                p.position=add3(p.position,delta);
+                p.previous=add3(p.previous,delta);
+            }
+            case 35u:{p.normal=xyz;}
+            case 36u:{
+                p.position=add3(p.position,xyz);
+                p.previous=add3(p.previous,scale(xyz,op.d));
+            }
+            case 37u:{
+                p.alpha2=clamp(interpolate(p.alpha2,interpolate(op.a,op.b,op.c),op.d),0.,1.);
+            }
+            case 38u:{
+                var delta=add3(p.position,-xyz);
+                let sq=squared(delta);
+                if sq>product(op.d,op.d){
+                    let d=root(sq);
+                    delta=scale(vec3(divide(delta.x,d),divide(delta.y,d),divide(delta.z,d)),op.d);
+                }
+                p.position=add3(xyz,scale(delta,op.e));
+            }
+            case 39u:{
+                let d=root(squared(p.velocity));
+                var t=f32(d>=op.b);
+                if op.a!=op.b {t=clamp(divide(add(d,-op.a),add(op.b,-op.a)),0.,1.);}
+                p.roll=interpolate(p.roll,interpolate(op.c,op.d,t),op.e);
+            }
+            case 40u:{
+                let key=commands[link.first+n-1u];
+                let seed=vec2(u32(key.a)|(u32(key.b)<<16u),u32(key.c)|(u32(key.d)<<16u));
+                let weight=scalar_noise(seed,vec4(scale(p.position,op.c),op.d));
+                var value=interpolate(op.a,op.b,weight);
+                if op.g!=0. {value=product(value,0.017453292519943295);}
+                if op.f!=0. {value=add(p.roll,product(value,op.e));}
+                p.roll=value;
             }
             default:{}
         }

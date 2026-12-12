@@ -125,3 +125,12 @@ compacting contiguous survivors and sharing bit-identical command streams
 preserved 600 frames. Preparation p99 fell from 837 to 637 µs, CPU sim+draw
 1.011 to 0.924 ms. Transfer fell 630,510 → 516,411 B/frame, yet upload p99
 rose 75 → 327 µs and hybrid p99 1.086 → 1.148 ms. Measurements vary with load.
+
+CP feedback batch verified 159/181 systems, 1,407,270 device rows out of
+1,411,065 (99.73%). The scheduler also computed motion for 58,734 rows that
+feed CP bounds, child births, visibility or terrain queries. The new
+`Stats::motion_feedback_rows` counts that overlap. All 600 frames matched.
+Alternating direct writes and reusable staging pages measured upload plus submit
+p99 371 vs 524 µs. Kept direct writes. One 10.97 ms preparation outlier was
+largely off-thread (running maximum 0.69 ms). The 3,795 remaining CPU rows use
+both distance and plane constraints.

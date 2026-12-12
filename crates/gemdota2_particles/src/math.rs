@@ -269,6 +269,32 @@ pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
     values[0] as f32
 }
 
+/// Scalar operator on the same 64-bit lattice as value_noise. Match the
+/// shader's binary32 interpolation when exact rendering is selected.
+pub(crate) fn scalar_noise(seed: u64, p: [f32; 4]) -> f32 {
+    if !cfg!(feature = "deterministic-render") {
+        return value_noise(seed, p);
+    }
+    let base = p.map(f32::floor);
+    let mut samples = [0.; 16];
+    for (i, value) in samples.iter_mut().enumerate() {
+        let mut key = seed;
+        for (axis, floor) in base.iter().enumerate() {
+            let cell = (*floor as i64).wrapping_add(((i >> axis) & 1) as i64);
+            key = mix(key ^ (cell as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        }
+        *value = (key >> 40) as f32 * (1. / 16777216.);
+    }
+    for axis in (0..4).rev() {
+        let t = smoothstep(p[axis] - base[axis]);
+        let width = 1 << axis;
+        for j in 0..width {
+            samples[j] = lerp([samples[j], samples[j + width]], t);
+        }
+    }
+    samples[0]
+}
+
 /// Three decorrelated signed noise channels. The gradient of each trilinear
 /// smoothstep patch gives its curl without a frame- or scale-dependent epsilon.
 pub(crate) fn field_noise(seed: u64, p: Vec3, curl: bool) -> Vec3 {

@@ -819,8 +819,10 @@ impl SystemInstance {
                                         force.ordinal,
                                         step * scale,
                                     );
-                                    self.counts.invocations += 1;
-                                    continue;
+                                    if !device.feedback.motion {
+                                        self.counts.invocations += 1;
+                                        continue;
+                                    }
                                 }
                                 let push = force.function.at(&particle, &context, force.ordinal);
                                 self.pool.vel[index] += push * (step * scale);
@@ -868,15 +870,19 @@ impl SystemInstance {
                                     let mut particle = ParticleStep::new(&mut self.pool, index);
                                     #[cfg(feature = "compute")]
                                     if let Some(device) = &mut self.deferred {
-                                        device.constraint(
-                                            &stage.function,
-                                            &particle,
-                                            &context,
-                                            stage.ordinal,
-                                            *passes,
-                                        );
-                                        self.counts.invocations += 1;
-                                        continue;
+                                        if pass == 0 {
+                                            device.constraint(
+                                                &stage.function,
+                                                &particle,
+                                                &context,
+                                                stage.ordinal,
+                                                *passes,
+                                            );
+                                        }
+                                        if !device.feedback.motion {
+                                            self.counts.invocations += 1;
+                                            continue;
+                                        }
                                     }
                                     moved |= stage.function.solve(
                                         &mut particle,
