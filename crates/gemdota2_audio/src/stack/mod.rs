@@ -15,6 +15,10 @@ pub(super) type Fields = BTreeMap<Text, Port>;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) enum Port {
+    Vector([i64; 3]),
+    Stereo([i64; 2]),
+    Sample(ClipId, u16),
+    Elapsed(i64),
     #[default]
     Empty,
     Number(i64),
@@ -24,7 +28,7 @@ pub(super) enum Port {
 }
 impl Port {
     pub(super) fn number(&self) -> Option<i64> {
-        if let Self::Number(n) = self {
+        if let Self::Number(n) | Self::Elapsed(n) = self {
             Some(*n)
         } else {
             None
@@ -401,3 +405,10 @@ impl Catalog {
         Ok(names)
     }
 }
+
+mod math;
+mod run;
+pub use run::Control;
+pub(crate) use run::{
+    Block, Context, Evaluation, Limit, Queue, Selection, State, Variables, Voice, frames,
+};

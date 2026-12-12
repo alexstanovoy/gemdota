@@ -26,4 +26,14 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   `Catalog::compile` follows stack imports and child starts from selected roots.
   The catalog scenario checks these links, the three Axe attack files, intentional
   silence, and decoding a VO line with lip data.
-- Next are execution, projected source lifetimes, speech, music and cost.
+- At each committed sample boundary call `project` with a complete disclosed view,
+  `set_rate` / `set_mix` for changes, `submit` and `cancel`, then `advance(until, media)`
+  for a half-open interval. Drain commands and receipts independently. On overflow
+  recover from a paired engine/mixer checkpoint or reset the epoch. Treat `Source`
+  as an explicit disclosure, never substitute the listener for a redacted point.
+- Ordered operator interpreter shares imported programs across effects, speech and
+  music. Controls and selection are fixed-point. Draw v1 uses the public seed, key,
+  child path and purpose. No callback or render timing affects selection.
+- Both install scenarios in `tests/engine.rs` passed (five heroes, delayed layer,
+  hidden inputs and revocation, bit-exact 4,800 frames with seven pull sizes).
+- Next are response rules, music and admission stress scenarios, coverage and cost.

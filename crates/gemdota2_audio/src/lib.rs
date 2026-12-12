@@ -19,4 +19,12 @@ pub const MAX_VOICES: usize = 64;
 mod cook;
 mod stack;
 pub use cook::{Cooker, Npc};
-pub use stack::{Catalog, Track};
+pub use stack::{Catalog, Control, Track};
+
+mod draw;
+pub use draw::Seed;
+mod space;
+pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
+
+mod engine;
+pub use engine::{AudioEngine, Counts, Decision, Error, Receipt};
