@@ -47,6 +47,10 @@ pub enum ScalarSource {
         field: ScalarField,
         initial: bool,
     },
+    Degrees {
+        field: ScalarField,
+        initial: bool,
+    },
 }
 
 /// The curve of a bias.
@@ -192,11 +196,13 @@ pub enum ScalarMapping {
         inside: f32,
         outside: f32,
     },
+    Radians(Box<ScalarMapping>),
 }
 
 impl ScalarMapping {
     pub(crate) fn map(&self, value: f32) -> f32 {
         match self {
+            Self::Radians(source) => source.map(value).to_radians(),
             Self::Direct => value,
             Self::Mult(factor) => value * factor,
             Self::Remap {
@@ -297,6 +303,12 @@ impl ScalarInput {
                 .get(usize::from(component))
                 .copied()
                 .unwrap_or(0.0),
+            ScalarSource::Degrees { field, initial } => if initial {
+                at.initial.get(field)
+            } else {
+                at.current.get(field)
+            }
+            .to_degrees(),
             ScalarSource::Attribute { field, initial } => {
                 if initial {
                     at.initial.get(field)

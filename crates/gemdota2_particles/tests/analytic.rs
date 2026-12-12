@@ -556,3 +556,45 @@ fn collision_projects_velocity_once_even_with_multiple_constraint_passes() {
     assert_eq!(sim.root().particles().normal(), &[Vec3::Z]);
     assert_eq!(sim.root().particles().vel(), &[Vec3::Z * 4.]);
 }
+
+#[test]
+fn alternate_alpha_fade_is_absolute_and_does_not_change_primary_alpha() {
+    let mut f = fixture();
+    f.0.constants.color = [1., 1., 1., 0.75];
+    f.0.emitters.push(burst(1., 0.));
+    f.0.operators.push(stage(source::Operator::FadeOutSimple {
+        time: 1.,
+        field: source::Field::ALPHA_ALTERNATE,
+    }));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    for time in [250_000, 500_000] {
+        sim.advance(GameTime::from_micros(time), &points).unwrap();
+    }
+    assert_eq!(sim.root().particles().alpha2(), &[0.5]);
+    assert_eq!(sim.root().particles().alpha(), &[0.75]);
+}
+
+#[test]
+fn a_driven_roll_maps_in_degrees_before_converting_to_radians() {
+    let mut f = fixture();
+    f.0.emitters.push(burst(1., 0.));
+    let cp = source::ControlPoint::new(1).unwrap();
+    f.0.initializers.push(stage(source::Initializer::InitFloat {
+        field: source::Field::ROLL,
+        value: source::FloatInput::ControlPointComponent {
+            control_point: cp,
+            component: 0,
+            mapping: source::Mapping::Mult(2.),
+        },
+        set_method: source::SetMethod::Replace,
+        strength: Literal(1.),
+    }));
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::new(1).unwrap(), Vec3::X * 45., Quat::IDENTITY);
+    let sim = f.start(&points);
+    assert_eq!(
+        sim.root().particles().rotation(),
+        &[std::f32::consts::FRAC_PI_2]
+    );
+}

@@ -6,32 +6,19 @@ use crate::{
     VectorOscillation,
 };
 
-/// An angle authored in degrees, as the radians it is kept in: a literal or a draw from a range.
-fn angle_input(input: &source::FloatInput) -> Option<ScalarInput> {
-    let ScalarInput {
-        source,
-        mapping: ScalarMapping::Direct,
-    } = scalar_input(input)?
-    else {
-        return None;
-    };
-    let source = match source {
-        ScalarSource::Literal(value) => ScalarSource::Literal(value.to_radians()),
-        ScalarSource::Random {
-            range,
-            sign_flip,
-            bias,
-        } => ScalarSource::Random {
-            range: range.map(f32::to_radians),
-            sign_flip,
-            bias,
-        },
-        _ => return None,
-    };
-    Some(ScalarInput {
-        source,
-        mapping: ScalarMapping::Direct,
-    })
+/// Angle input providers and their mappings are authored in degrees. A
+/// multiplier stays unitless. The status tint reuses roll for a shader scalar.
+fn value_input(
+    field: source::Field,
+    value: &source::FloatInput,
+    method: source::SetMethod,
+    status: bool,
+) -> Option<ScalarInput> {
+    let mut input = scalar_input(value)?;
+    if field.is_angle() && method.takes_degrees() && !(status && field == source::Field::ROLL) {
+        input.mapping = ScalarMapping::Radians(Box::new(input.mapping));
+    }
+    Some(input)
 }
 
 pub(super) fn initializer(
@@ -45,19 +32,12 @@ pub(super) fn initializer(
             value,
             set_method,
             strength,
-        } => {
-            let angle = field.is_angle() && !(status_effect_only && *field == source::Field::ROLL);
-            Some(Initializer::Set {
-                field: ramp_field(*field, status_effect_only)?,
-                method: set_method_of(*set_method),
-                input: if angle {
-                    angle_input(value)?
-                } else {
-                    scalar_input(value)?
-                },
-                share: scalar(strength)?,
-            })
-        }
+        } => Some(Initializer::Set {
+            field: ramp_field(*field, status_effect_only)?,
+            method: set_method_of(*set_method),
+            input: value_input(*field, value, *set_method, status_effect_only)?,
+            share: scalar(strength)?,
+        }),
         S::RadiusFromCpObject { control_point } => {
             Some(Initializer::ObjectRadius(cp(*control_point)))
         }
@@ -115,8 +95,8 @@ pub(super) fn initializer(
             max,
             shuffle,
             linear,
-        } if *min >= 0 && max >= min => {
-            let range = [*min as u32, *max as u32];
+        } if *min >= 0 && *max >= 0 => {
+            let range = [*min as u32, *max.max(min) as u32];
             let order = match (*shuffle, *linear) {
                 (false, false) => SequenceOrder::Random,
                 (false, true) => SequenceOrder::Linear,
@@ -650,6 +630,17 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
         },
         S::FadeInSimple {
             time,
+            field: source::Field::ALPHA_ALTERNATE,
+        }
+        | S::FadeOutSimple {
+            time,
+            field: source::Field::ALPHA_ALTERNATE,
+        } => Operator::FadeAlternate {
+            duration: *time,
+            fade_in: matches!(input, S::FadeInSimple { .. }),
+        },
+        S::FadeInSimple {
+            time,
             field: source::Field::ALPHA,
         } => Operator::FadeIn {
             duration: FadeDuration::fixed(*time, true),
@@ -728,9 +719,9 @@ pub(super) fn operator(input: &source::Operator, status_effect_only: bool) -> Op
             set_method,
             lerp,
         } => Operator::Set {
-            field: set_field(*field, status_effect_only)?,
+            field: ramp_field(*field, status_effect_only)?,
             method: set_method_of(*set_method),
-            input: scalar_input(value)?,
+            input: value_input(*field, value, *set_method, status_effect_only)?,
             share: scalar(lerp)?,
         },
         // A component of a point remapped onto an attribute each step. The remap's timing (a

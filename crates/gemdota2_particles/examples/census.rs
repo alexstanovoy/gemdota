@@ -2,6 +2,8 @@
 //! report the exact unsupported occurrences in each chosen effect tree.
 #[path = "census/frame_cost.rs"]
 mod frame_cost;
+#[path = "census/impact.rs"]
+mod impact;
 #[path = "../tests/support/mod.rs"]
 mod support;
 use gemdota2_particles::bridge::{self, SystemDefinition};
@@ -105,7 +107,8 @@ impl Census {
     }
 }
 
-fn census(all: bool) {
+fn census(all: bool, impact: bool, prior: Option<&str>) {
+    let mut rank = impact::Impact::default();
     let archive = install();
     let mut package = Census::default();
     let mut heroes = Census::default();
@@ -126,12 +129,18 @@ fn census(all: bool) {
         let coverage = result.as_ref().ok().map(|tree| &tree.coverage);
         if hero {
             heroes.include(coverage);
+            if impact && let Some(c) = coverage {
+                rank.add(root, c);
+            }
         }
         if all {
             package.include(coverage);
         }
     }
     heroes.report("heroes");
+    if impact {
+        rank.finish(prior);
+    }
     if all {
         package.report("package");
     }
@@ -143,6 +152,9 @@ fn main() {
     if all {
         args.remove(0);
     }
+    if args.first().is_some_and(|value| value == "--impact") {
+        return census(all, true, args.get(1).map(String::as_str));
+    }
     if args.first().is_some_and(|value| value == "--frames") {
         frame_cost::run(&args[1..]);
     } else {
@@ -153,6 +165,6 @@ fn main() {
         }
     }
     if all || args.is_empty() {
-        census(all);
+        census(all, false, None);
     }
 }

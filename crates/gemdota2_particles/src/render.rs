@@ -107,7 +107,14 @@ impl Renderer {
             _ => return None,
         };
         if let Some(look) = look {
-            bind(Texture, look.texture.as_deref()?);
+            // The build 6997 sprite-card constructor binds this stock texture
+            // for an empty texture input. An explicit unresolved path stays missing.
+            let texture = match look.texture.as_deref() {
+                Some(path) => path,
+                None if matches!(class, R::Sprites(_)) => "materials/particle/base_sprite.vtex",
+                None => return None,
+            };
+            bind(Texture, texture);
             for layer in &look.layers {
                 bind(Texture, &layer.texture);
             }

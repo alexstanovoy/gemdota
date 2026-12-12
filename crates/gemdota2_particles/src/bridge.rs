@@ -309,7 +309,11 @@ impl<R: Resources> Compiler<'_, R> {
                 source::Initializer::SequenceLifetime { framerate } if *framerate > 0. => {
                     self.sequence_lifetime(system, *framerate)
                 }
-                _ => attributes::initializer(&init.class, status_only),
+                _ => decoded
+                    .initializers
+                    .get(&ordinal)
+                    .cloned()
+                    .or_else(|| attributes::initializer(&init.class, status_only)),
             };
             let Some(op) = op else {
                 record(&mut missing, &init.class);
@@ -319,7 +323,13 @@ impl<R: Resources> Compiler<'_, R> {
                 ordinal,
                 &init.timing,
                 op.reads(),
-                matches!(op, Initializer::RandomColor { .. }),
+                matches!(
+                    op,
+                    Initializer::RandomColor { .. }
+                        | Initializer::RemapPointToVector { .. }
+                        | Initializer::Set { .. }
+                        | Initializer::SetVector { .. }
+                ),
                 op,
             ) else {
                 record_timing(&mut missing, &init.class, &init.timing);
@@ -337,8 +347,12 @@ impl<R: Resources> Compiler<'_, R> {
             }
             update(class, status_only)
         });
-        let forces = lower_list(&system.forces, &mut missing, |_, class, _| {
-            let force = stages::force_of(class)?;
+        let forces = lower_list(&system.forces, &mut missing, |ordinal, class, _| {
+            let force = decoded
+                .forces
+                .get(&ordinal)
+                .copied()
+                .or_else(|| stages::force_of(class))?;
             Some((force.reads(), true, force))
         });
         let constraints = lower_list(&system.constraints, &mut missing, |_, class, _| {

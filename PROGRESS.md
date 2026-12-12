@@ -42,7 +42,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` | Stock HUD with typed actions and signed clock. Both settled layout tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` | Signed game time, distinct occurrence keys and explicit base precedence tested. Counted one clock exemption in the standalone CPU measurement example. |
-| Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |
+| Particles | `0bf716f` → `dc1688a` → `65df64d` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Hitbox, collision and stop tests plus five new sprite, roll, opacity and visibility cases passed. |
 | Render | `0599b4e` → `e32c642` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
 
 The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.

@@ -174,3 +174,55 @@ pub(crate) fn value_noise(seed: u64, point: [f32; 4]) -> f32 {
     }
     values[0] as f32
 }
+
+/// Three decorrelated signed noise channels. The gradient of each trilinear
+/// smoothstep patch gives its curl without a frame- or scale-dependent epsilon.
+pub(crate) fn field_noise(seed: u64, p: Vec3, curl: bool) -> Vec3 {
+    let cell = p.floor();
+    let u = p - cell;
+    let s = u * u * (Vec3::splat(3.) - 2. * u);
+    let slope = 6. * u * (Vec3::ONE - u);
+    let mut result = Vec3::ZERO;
+    for corner in 0..8 {
+        let sign = Vec3::new(
+            (corner & 1) as f32,
+            ((corner >> 1) & 1) as f32,
+            ((corner >> 2) & 1) as f32,
+        );
+        let value = cell_vector(seed, cell + sign) * 2. - Vec3::ONE;
+        let w = Vec3::ONE - (sign - s).abs();
+        if curl {
+            let grad = slope * (2. * sign - Vec3::ONE) * Vec3::new(w.y * w.z, w.z * w.x, w.x * w.y);
+            result += grad.cross(value);
+        } else {
+            result += value * (w.x * w.y * w.z);
+        }
+    }
+    result
+}
+
+fn cell_vector(seed: u64, cell: Vec3) -> Vec3 {
+    let mut key = seed;
+    for value in cell.to_array() {
+        key = mix(key ^ (value as i64 as u64));
+    }
+    let mut rng = SplitMix64::new(key);
+    Vec3::new(rng.unit(), rng.unit(), rng.unit())
+}
+
+pub(crate) fn worley(seed: u64, p: Vec3, jitter: f32) -> Vec3 {
+    let cell = p.floor();
+    let mut nearest = Vec3::splat(f32::MAX);
+    for z in -1..=1 {
+        for y in -1..=1 {
+            for x in -1..=1 {
+                let corner = cell + Vec3::new(x as f32, y as f32, z as f32);
+                let delta = corner - p + cell_vector(seed, corner) * jitter.clamp(0., 1.);
+                if delta.length_squared() < nearest.length_squared() {
+                    nearest = delta;
+                }
+            }
+        }
+    }
+    nearest
+}
