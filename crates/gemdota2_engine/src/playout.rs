@@ -85,8 +85,11 @@ impl StreamTime {
     pub fn tick(self) -> Tick {
         Tick((self.units / TICK) as u32)
     }
+    pub(crate) fn phase(self) -> i64 {
+        self.units % TICK
+    }
     pub fn fraction(self) -> u16 {
-        (((self.units % TICK) << 16) / TICK) as u16
+        ((self.phase() << 16) / TICK) as u16
     }
     pub fn nanos_since_start(self) -> u64 {
         (self.units / i64::from(self.rate.hz())) as u64

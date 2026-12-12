@@ -42,6 +42,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
+ "bota_proto",
  "gemdota2_engine",
  "gemdota2_testkit",
 ]

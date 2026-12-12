@@ -22,3 +22,19 @@ pub struct FrameHeader {
     pub tick: u32,
     pub fraction: u16,
 }
+
+impl Transform {
+    /// Arithmetic shift rounds toward negative infinity. An exact half turn
+    /// takes the negative arc. Only angular arithmetic wraps.
+    pub fn interpolate(self, end: Self, fraction: u16) -> Self {
+        let lerp = |start: i32, finish: i32| {
+            let distance = i64::from(finish) - i64::from(start);
+            (i64::from(start) + ((distance * i64::from(fraction)) >> 16)) as i32
+        };
+        let turn = end.facing.wrapping_sub(self.facing) as i16;
+        Self {
+            xy: [lerp(self.xy[0], end.xy[0]), lerp(self.xy[1], end.xy[1])],
+            facing: self.facing.wrapping_add(lerp(0, i32::from(turn)) as u16),
+        }
+    }
+}

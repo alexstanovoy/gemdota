@@ -10,12 +10,16 @@ extern crate alloc;
 mod clock;
 mod playout;
 mod queue;
+mod world;
 
 pub mod api {
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
+    pub use super::world::{
+        Fact, GameTime, TickContext, UnitSample, World, WorldError, WorldFrame,
+    };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
     pub use super::clock::{Clock, ClockError, ClockPort, Duration, Instant};
