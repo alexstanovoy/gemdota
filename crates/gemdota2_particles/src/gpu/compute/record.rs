@@ -4,8 +4,9 @@
 use super::{Command, Frame, Work};
 use crate::{
     Force, Initializer, Operator as Op, ParticlePool, PreEmission, ScalarField, ScalarSource,
-    SetMethod, SystemInstance, TimeRange, Vec3,
+    SetMethod, SystemInstance, TimeRange, Vec3, VectorField, VectorInput,
     bridge::{SystemDefinition, Update},
+    geometry::Constraint,
     gpu::{ABSENT, Particle},
     math::{fraction, lerp, particle_random, power, sine_cycles, smoothstep},
     ops::{OperatorContext, ParticleStep, lock_strength},
@@ -14,6 +15,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct Deferred {
     rows: Vec<Row>,
+    radius_predicate: bool,
 }
 #[derive(Clone)]
 struct Row {
@@ -51,6 +53,20 @@ fn reads_parent(def: &SystemDefinition) -> bool {
         ||def.operators.iter().any(|s|matches!(&s.function,Update::Particle(op) if matches!(op.as_ref(),Op::InheritFromParentParticlesV2{..})))
 }
 
+fn vector_independent(v: &VectorInput) -> bool {
+    match v {
+        VectorInput::Literal(_)
+        | VectorInput::Random { .. }
+        | VectorInput::ControlPointValue { .. }
+        | VectorInput::ControlPointDelta { .. } => true,
+        VectorInput::Components(parts) => parts.iter().all(independent),
+        VectorInput::Interpolated { input, .. } | VectorInput::Gradient { input, .. } => {
+            independent(input)
+        }
+        _ => false,
+    }
+}
+
 fn supports(op: &Op) -> bool {
     match op {
         Op::VectorNoise { .. }
@@ -70,7 +86,23 @@ fn supports(op: &Op) -> bool {
             range: 0.,
             ..
         } => true,
-        Op::LerpScalar { field, .. }
+        Op::Direction {
+            field: VectorField::Normal,
+            angle: 0.,
+            ..
+        }
+        | Op::RadiusDecay { .. } => true,
+        Op::RotateAroundAxis { axis, rate, .. } => vector_independent(axis) && independent(rate),
+        Op::DistanceToCp {
+            input,
+            output,
+            scale,
+            field: ScalarField::AlphaAlternate,
+            method: SetMethod::Replace,
+            ..
+        } => input.iter().chain(output).all(independent) && vector_independent(scale),
+        Op::LerpToInEndCap { field, .. }
+        | Op::LerpScalar { field, .. }
         | Op::RampScalar { field, .. }
         | Op::OscillateScalar { field, .. }
         | Op::OscillateScalarSimple { field, .. }
@@ -83,25 +115,28 @@ fn supports(op: &Op) -> bool {
 
 impl Deferred {
     fn per_row(def: &SystemDefinition) -> usize {
-        let independent = !def.children.iter().any(|c| reads_parent(&c.definition))
+        let supported = !def.children.iter().any(|c| reads_parent(&c.definition))
             && def.runnable
             && !def.operators.is_empty()
-            && def.constraints.is_empty()
+            // One shell may iterate locally without a cross-constraint barrier.
+            && def.constraints.len() <= 1
+            && def.constraints.iter().all(|s|matches!(&s.function, Constraint::Distance {offset,min,max,..} if vector_independent(offset) && independent(min) && independent(max)))
             && def
                 .pre_emission
                 .iter()
                 .all(|s| !matches!(s.function, PreEmission::Center { .. }))
             && def.forces.iter().all(|s| {
-                matches!(
-                    s.function,
-                    Force::Constant(_) | Force::Random { .. } | Force::Varying { .. }
-                )
+                match s.function {
+                    Force::Constant(_) | Force::Random { .. } | Force::Varying { .. } | Force::Turbulence{..} => true,
+                    Force::Attract{falloff, ..} => matches!(falloff.abs(), 0.|0.25|0.5|1.|2.),
+                    _ => false
+                }
             })
             && def
                 .operators
                 .iter()
                 .all(|s| matches!(&s.function,Update::Particle(op) if supports(op)));
-        if !independent {
+        if !supported {
             return 0;
         }
         let mut count = 1;
@@ -110,8 +145,19 @@ impl Deferred {
                 unreachable!()
             };
             count += match op.as_ref() {
-                Op::VectorNoise { .. } => 2,
-                Op::BasicMovement { .. } => 1 + def.forces.len(),
+                Op::VectorNoise { .. } | Op::DistanceToCp { .. } | Op::RotateAroundAxis { .. } => 2,
+                Op::BasicMovement { .. } => {
+                    1 + def.constraints.len()
+                        + def
+                            .forces
+                            .iter()
+                            .map(|s| match s.function {
+                                Force::Turbulence { .. } => 5,
+                                Force::Attract { .. } => 2,
+                                _ => 1,
+                            })
+                            .sum::<usize>()
+                }
                 _ => 1,
             };
         }
@@ -146,7 +192,11 @@ impl Deferred {
                     commands: Vec::with_capacity(instructions),
                 })
                 .collect();
-            instance.deferred = Some(Self { rows });
+            let radius_predicate=def.operators.iter().any(|stage|matches!(&stage.function,Update::Particle(op) if matches!(**op,Op::RadiusDecay{..})));
+            instance.deferred = Some(Self {
+                rows,
+                radius_predicate,
+            });
         }
         for child in &mut instance.children {
             Self::configure(child);
@@ -168,8 +218,86 @@ impl Deferred {
             }
         }
     }
-    pub(crate) fn impulse(&mut self, index: usize, push: Vec3, dt: f32) {
-        self.rows[index].push(1, [push.x, push.y, push.z, dt]);
+    pub(crate) fn impulse(
+        &mut self,
+        force: &Force,
+        p: &ParticleStep<'_>,
+        ctx: &OperatorContext<'_>,
+        ordinal: usize,
+        dt: f32,
+    ) {
+        let row = &mut self.rows[p.index];
+        match *force {
+            Force::Attract {
+                cp,
+                amount,
+                falloff,
+                min_distance,
+                scale,
+            } => {
+                let c = ctx.points[cp].pos;
+                row.push(15, [scale.x, scale.y, scale.z]);
+                row.push(16, [c.x, c.y, c.z, amount, falloff, min_distance, dt]);
+            }
+            Force::Turbulence { octaves } => {
+                // Keep both halves of the lattice key lossless through f32 uniforms.
+                let key = ctx.seed;
+                row.push(
+                    17,
+                    [
+                        dt,
+                        (key & 65535) as f32,
+                        ((key >> 16) & 65535) as f32,
+                        ((key >> 32) & 65535) as f32,
+                        (key >> 48) as f32,
+                    ],
+                );
+                for (scale, amount) in octaves {
+                    if scale != 0. && amount != Vec3::ZERO {
+                        row.push(18, [amount.x, amount.y, amount.z, scale]);
+                    }
+                }
+            }
+            _ => {
+                let push = force.at(p, ctx, ordinal);
+                row.push(1, [push.x, push.y, push.z, dt]);
+            }
+        }
+    }
+
+    pub(crate) fn constraint(
+        &mut self,
+        constraint: &Constraint,
+        p: &ParticleStep<'_>,
+        ctx: &OperatorContext<'_>,
+        ordinal: usize,
+        passes: u8,
+    ) {
+        let Constraint::Distance {
+            center,
+            local,
+            offset,
+            min,
+            max,
+        } = constraint
+        else {
+            unreachable!()
+        };
+        let at = p.scalar_context(ctx);
+        let mut rng = particle_random(ctx.seed ^ 0x43535452, p.pool.draw_key[p.index], ordinal);
+        let offset = offset.eval(&at, &mut rng);
+        let c = center.map_or(offset, |id| {
+            let cp = &ctx.points[id];
+            if *local {
+                cp.transform_point(offset)
+            } else {
+                cp.pos + offset
+            }
+        });
+        let lo = min.eval(&at, &mut rng).abs();
+        let hi = max.eval(&at, &mut rng);
+        let hi = if hi < 0. { f32::MAX } else { hi.max(lo) };
+        self.rows[p.index].push(19, [c.x, c.y, c.z, lo, hi, passes as f32]);
     }
 
     pub(crate) fn record(
@@ -185,7 +313,115 @@ impl Deferred {
         let life = p.pool.lifetime[i];
         let dt = p.pool.step_time[i];
         let mut rng = particle_random(ctx.seed, p.pool.draw_key[i], ordinal);
+        // The host must decide survival before issuing a dense draw. Mirror
+        // only the channel read by the predicate, never the motion.
+        if self.radius_predicate
+            && matches!(
+                *op,
+                Op::InterpolateRadius { .. }
+                    | Op::Set {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::LerpToInEndCap {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::ClampScalar {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::RampScalar {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::OscillateScalar {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::OscillateScalarSimple {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+                    | Op::LerpScalar {
+                        field: ScalarField::Radius,
+                        ..
+                    }
+            )
+        {
+            op.apply(p, ctx, ordinal);
+        }
         match *op {
+            Op::RadiusDecay { .. } => op.apply(p, ctx, ordinal),
+            Op::LerpToInEndCap { field, time, value } => {
+                if let Some(age) = ctx.end_cap_age {
+                    let left = time - (age - dt);
+                    row.scalar(
+                        field,
+                        0.,
+                        value,
+                        0.,
+                        if left > dt { dt / left } else { 1. },
+                        0.,
+                    );
+                }
+            }
+            Op::Direction {
+                cp,
+                scale,
+                normalize,
+                ..
+            } => {
+                let c = ctx.points[cp].pos;
+                row.push(20, [c.x, c.y, c.z, scale, f32::from(normalize)]);
+            }
+            Op::RotateAroundAxis {
+                cp,
+                ref axis,
+                ref rate,
+                local,
+            } => {
+                let at = p.scalar_context(ctx);
+                let point = &ctx.points[cp];
+                let angle = rate.eval(&at, &mut rng).to_radians() * dt;
+                let mut axis = crate::math::normalize(axis.eval(&at, &mut rng));
+                if axis == Vec3::ZERO {
+                    axis = Vec3::Z;
+                }
+                if local {
+                    axis = point.transform_direction(axis);
+                }
+                let c = point.pos;
+                let q = crate::math::turn_about(axis, angle);
+                row.push(21, [c.x, c.y, c.z, ctx.strength]);
+                row.push(22, q.to_array());
+            }
+            Op::DistanceToCp {
+                cp,
+                ref input,
+                ref output,
+                ref scale,
+                active_range,
+                ..
+            } => {
+                let at = p.scalar_context(ctx);
+                let [lo, hi] = input.each_ref().map(|s| s.eval(&at, &mut rng));
+                let [a, b] = output.each_ref().map(|s| s.eval(&at, &mut rng));
+                let k = scale.eval(&at, &mut rng);
+                let c = ctx.points[cp].pos;
+                row.push(23, [c.x, c.y, c.z, k.x, k.y, k.z]);
+                row.push(
+                    24,
+                    [
+                        lo * lo,
+                        hi * hi,
+                        a,
+                        b,
+                        ctx.strength,
+                        f32::from(active_range),
+                    ],
+                );
+            }
             Op::Set {
                 field,
                 method,

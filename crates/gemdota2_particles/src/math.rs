@@ -102,6 +102,54 @@ pub(crate) fn length_squared(vector: Vec3) -> f64 {
     (x * x + y * y) + z * z
 }
 
+/// Shared with the per-row shader. Round at each component operation in
+/// deterministic render mode. Keep the wider host path for offline evaluation.
+pub(crate) fn radial_length(v: Vec3) -> f32 {
+    if cfg!(feature = "deterministic-render") {
+        v.length()
+    } else {
+        length_squared(v).sqrt() as f32
+    }
+}
+
+pub(crate) fn radial_normal(v: Vec3) -> Vec3 {
+    if !cfg!(feature = "deterministic-render") {
+        return normalize(v);
+    }
+    let len = v.length();
+    if len > 0. && len.is_finite() {
+        v * len.recip()
+    } else {
+        Vec3::ZERO
+    }
+}
+
+pub(crate) fn attraction(reach: f32, falloff: f32) -> f32 {
+    if cfg!(feature = "deterministic-render") {
+        let weight = match falloff.abs() {
+            0. => return 1.,
+            0.25 => reach.sqrt().sqrt(),
+            0.5 => reach.sqrt(),
+            1. => reach,
+            2. => reach * reach,
+            _ => return power(reach, -falloff),
+        };
+        return if falloff > 0. { weight.recip() } else { weight };
+    }
+    power(reach, -falloff)
+}
+
+pub(crate) fn radial_fraction(offset: Vec3, bounds: [f32; 2]) -> (f32, f32) {
+    let [near, far] = bounds;
+    if cfg!(feature = "deterministic-render") && near != far {
+        let d = offset.length_squared();
+        (d, ((d - near) / (far - near)).clamp(0., 1.))
+    } else {
+        let d = length_squared(offset) as f32;
+        (d, fraction(d, bounds))
+    }
+}
+
 pub(crate) fn normalize(vector: Vec3) -> Vec3 {
     let length = length_squared(vector).sqrt();
     if length.is_finite() && length > 0.0 {

@@ -688,6 +688,7 @@ name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
  "bota_proto",
+ "bytemuck",
  "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
