@@ -14,6 +14,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - [Integrated L1](crates/gemdota2_e2e/tests/scenarios/journey.rs) passed in 2.33 s on Vulkan. One live demo server and player app cover lobby echo, stock inspection and lock, two installed actors, ground and unit input, damage, learning, a HUD cast, observed animation age, independent CPU vs GPU skinning, a 48 kHz command, the installed particle tree, delayed scene drain and leaving. The test selects a declared gesture and a diagnostic CP recipe. It proves the handoffs. Exact cue selection and full scene parity remain open.
 
+- Installed ARROW and WASD bindings, derived Alt and Shift chords, profile conflicts and the literal backslash binder passed three tests. Only the supported gameplay, score and chat binders are imported. No commands are executed.
+
 ## Earlier verification
 
 | Scope | Result |

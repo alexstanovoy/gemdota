@@ -9,6 +9,7 @@ mod assets;
 mod clock;
 mod glyph;
 mod input;
+mod keys;
 mod picking;
 mod playout;
 mod queue;
@@ -24,6 +25,7 @@ pub mod api {
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
+    pub use super::keys::{AbilityKeybind, Chord, Hotkey, KeyError, Keys};
     pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,

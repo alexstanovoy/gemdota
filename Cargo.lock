@@ -714,6 +714,7 @@ dependencies = [
  "gemdota2_audio",
  "gemdota2_gpu_types",
  "gemdota2_ui",
+ "heatel",
 ]
 
 [[package]]

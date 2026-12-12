@@ -13,6 +13,7 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;
     mod input;
+    mod keys;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
     mod local_lobby;
