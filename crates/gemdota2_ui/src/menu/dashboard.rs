@@ -87,7 +87,7 @@ fn shell(stock: &mut Stock<'_>) -> Result<Document, Error> {
     backdrop
         .attributes
         .retain(|a| a.name != "override-background");
-    let mut default = stock.from_path("panorama/layout/dashboard_background_default.vxml_c")?;
+    let mut default = stock.load_path("panorama/layout/dashboard_background_default.vxml_c")?;
     backdrop
         .children
         .push(default.root.take().ok_or(Error::NoRoot)?);

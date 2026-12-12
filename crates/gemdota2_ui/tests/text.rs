@@ -188,3 +188,48 @@ fn inline_markup_uses_the_same_cascade_and_keeps_user_content_literal() {
         [255, 0, 0, 255]
     );
 }
+
+#[test]
+fn changing_intrinsic_digits_reflows_only_if_the_measured_extent_changes() {
+    let mut fonts = Fonts::default();
+    fonts.add_opentype(font("radiancem-regular")).unwrap();
+    let child = Panel {
+        kind: "Label".into(),
+        attributes: vec![
+            Attribute {
+                name: "text".into(),
+                value: "{d:n}".into(),
+            },
+            Attribute {
+                name: "style".into(),
+                value: "font-family:RadianceM;font-size:20px;".into(),
+            },
+        ],
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            children: vec![child],
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let mut ui = Ui::new(
+        DocumentId::new(10).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| None,
+    )
+    .unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    let n = ui.integer_var(ui.root(), "n").unwrap();
+    ui.set_integer(&n, 8).unwrap();
+    ui.flush();
+    ui.set_integer(&n, 9).unwrap();
+    assert_eq!(ui.flush().arranged, 0);
+    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::from_raw(700));
+    ui.set_integer(&n, 10).unwrap();
+    ui.flush();
+    assert_eq!(ui.panels()[0].geometry.rect.size[0], U::from_raw(1400));
+}

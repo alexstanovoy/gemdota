@@ -100,7 +100,7 @@ impl Fonts {
 
     fn priority(&self, style: &TextStyle) -> Vec<FontId> {
         let mut order: Vec<_> = (0..self.0.len()).map(|i| FontId(i as u16)).collect();
-        order.sort_unstable_by_key(|&id| {
+        order.sort_by_cached_key(|&id| {
             let face = &self.0[usize::from(id.0)];
             let family = style
                 .family

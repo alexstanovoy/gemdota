@@ -98,7 +98,7 @@ impl<'a> Stock<'a> {
         Ok(layout)
     }
 
-    pub(crate) fn from_path(&mut self, path: &str) -> Result<Layout, Error> {
+    pub(crate) fn load_path(&mut self, path: &str) -> Result<Layout, Error> {
         let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
         Ok(read_layout(&bytes)?)
     }

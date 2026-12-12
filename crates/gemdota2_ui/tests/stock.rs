@@ -803,7 +803,6 @@ fn full_hud_hit_order_reaches_the_bound_slot_at_the_client_dump_location() {
     use gemdota2_ui::hud::ItemSlot;
     let action = ActionId::new(0, 71);
     let item = ActionId::new(1, 72);
-    let mut input = HudFacts::default();
     let abilities = [
         AbilitySlot {
             content: AbilityId::new(10),
@@ -816,8 +815,11 @@ fn full_hud_hit_order_reaches_the_bound_slot_at_the_client_dump_location() {
         AbilitySlot::default(),
         AbilitySlot::default(),
     ];
-    input.abilities = &abilities;
-    input.hero = Some(axe());
+    let mut input = HudFacts {
+        abilities: &abilities,
+        hero: Some(axe()),
+        ..Default::default()
+    };
     input.inventory.items[0] = ItemSlot {
         content: ItemId::new(2),
         enabled: true,
@@ -887,4 +889,30 @@ fn all_main_shop_products_have_painted_hit_targets_in_the_stock_grid() {
             failed.first()
         );
     }
+}
+
+#[test]
+fn pick_clock_updates_one_label_without_remeasuring_the_header() {
+    use gemdota2_ui::menu::{HeroPick, PickView};
+    let mut screen = HeroPick::mount(mount(31), &[]).unwrap();
+    let frame = |seconds| PickView {
+        availability: &[],
+        inspected: None,
+        can_lock: false,
+        locked: false,
+        remaining_seconds: seconds,
+        revision: 1,
+    };
+    screen.bind(UiTime::ZERO, frame(9)).unwrap();
+    screen.ui.present(UiTime::from_micros(1_000_000)).unwrap();
+    let work = screen
+        .bind(UiTime::from_micros(2_000_000), frame(10))
+        .unwrap();
+    assert_eq!(
+        (work.formatted, work.shaped, work.measured, work.arranged),
+        (1, 1, 1, 0)
+    );
+    let timer = screen.ui.resolve(screen.ui.root(), "ClockLabel").unwrap();
+    assert_eq!(screen.ui.changed(), &[timer]);
+    assert_eq!(screen.ui.panel(timer).unwrap().text.as_deref(), Some("10"));
 }
