@@ -1,6 +1,10 @@
 //! Stock HUD view models. Values describe one displayed observation, including
 //! visibility and action bindings. No gameplay event is inferred from a delta.
+mod feed;
+mod shop;
 mod slots;
+pub use feed::{Kill, Participant, Side};
+pub use shop::{Offer, Product, ShopTab, ShopView};
 mod status;
 use crate::{
     Document, Error, PanelId, Stock, Ui, UiTime, Work,
@@ -30,6 +34,9 @@ id!(HeroId);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudFacts<'a> {
+    pub shop: ShopView<'a>,
+    /// Visible events, oldest first.
+    pub kills: &'a [Kill],
     pub abilities: &'a [AbilitySlot],
     pub inventory: Inventory,
     pub hero: Option<HeroStats>,
@@ -41,6 +48,8 @@ pub struct HudFacts<'a> {
 pub struct Hud {
     pub ui: Ui,
     slots: Slots,
+    feed: feed::Feed,
+    shop: shop::Shop,
     status: status::Status,
     minimap: PanelId,
     minimap_frame: PanelId,
@@ -50,7 +59,14 @@ pub struct Hud {
 
 impl Hud {
     /// Pass the maximum number of visible slots for this view at mount.
-    pub fn mount(mut stock: Stock<'_>, ability_capacity: usize) -> Result<Self, Error> {
+    pub fn mount(stock: Stock<'_>, ability_capacity: usize) -> Result<Self, Error> {
+        Self::with_shop(stock, ability_capacity, &[])
+    }
+    pub fn with_shop(
+        mut stock: Stock<'_>,
+        ability_capacity: usize,
+        catalog: &[Product],
+    ) -> Result<Self, Error> {
         if ability_capacity > heatel::panorama::MAX_PANELS {
             return Err(Error::Limit("ability capacity"));
         }
@@ -78,7 +94,11 @@ impl Hud {
         slots::compose(&mut stock, &mut doc, ability_capacity)?;
         status::compose(&mut stock, &mut doc)?;
         doc.register(stock.layout("DOTAQuickBuy")?)?;
+        shop::compose(&mut stock, &mut doc, catalog)?;
+        feed::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
+        let shop = shop::Shop::new(&mut ui, catalog)?;
+        let feed = feed::Feed::new(&mut ui)?;
         let slots = Slots::new(&ui, ability_capacity)?;
         let minimap = ui.named("minimap")?;
         let minimap_frame = ui.named("minimap_block")?;
@@ -87,6 +107,8 @@ impl Hud {
         Ok(Self {
             ui,
             slots,
+            feed,
+            shop,
             status,
             minimap,
             minimap_frame,
@@ -95,6 +117,9 @@ impl Hud {
         })
     }
 
+    pub fn next_kill_expiry(&self) -> Option<UiTime> {
+        self.feed.deadline()
+    }
     pub fn minimap_frame(&self) -> PanelId {
         self.minimap_frame
     }
@@ -109,8 +134,17 @@ impl Hud {
         if at < self.ui.time() {
             return Err(Error::TimeRegression);
         }
+        self.shop.validate(&facts.shop)?;
+        if facts.kills.last().is_some_and(|k| k.at > at) || !facts.kills.is_sorted_by_key(|k| k.at)
+        {
+            return Err(Error::InvalidBinding(
+                "kill times must be ordered and presented",
+            ));
+        }
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
+        self.shop.bind(&mut self.ui, &facts.shop)?;
+        self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.status
             .bind(&mut self.ui, facts.hero.as_ref(), &facts.top)?;
         if self.last_gold != Some(facts.gold) {

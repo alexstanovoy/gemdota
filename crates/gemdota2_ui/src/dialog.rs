@@ -22,6 +22,15 @@ impl Locale {
             entries: BTreeMap::new(),
         }
     }
+    pub fn token(&self, name: &str) -> Result<LocKey, Error> {
+        let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
+        if self.entries.contains_key(&name) {
+            Ok(LocKey(name.into()))
+        } else {
+            Err(Error::UnknownToken(name))
+        }
+    }
+
     pub fn language(&self) -> &str {
         &self.language
     }
@@ -31,7 +40,7 @@ impl Locale {
         Ok(())
     }
 
-    fn get(&self, key: &LocKey) -> Option<&str> {
+    pub fn get(&self, key: &LocKey) -> Option<&str> {
         self.entries.get(key.0.as_ref()).map(String::as_str)
     }
 }
@@ -43,6 +52,9 @@ pub struct LocKey(Arc<str>);
 pub struct PlayerText(Arc<str>);
 
 impl PlayerText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
     pub fn new(text: &str) -> Result<Self, Error> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(Error::Limit("user text"));
@@ -56,6 +68,7 @@ pub enum UiText {
     Token(LocKey),
     Player(PlayerText),
     Number(i32),
+    Unsigned(u32),
     Signed(i32),
     /// Fixed-point regeneration, one decimal digit including the sign.
     RegenTenths(i32),
@@ -89,6 +102,7 @@ enum Part {
 
 #[derive(Default)]
 pub(crate) struct Binding {
+    native: Option<UiText>,
     token: Option<LocKey>,
     parts: Vec<Part>,
     values: Vec<(Field, UiText)>,
@@ -167,14 +181,23 @@ impl Ui {
     }
 
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
-        let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
-        if self.locale.entries.contains_key(&name) {
-            Ok(LocKey(name.into()))
-        } else {
-            Err(Error::UnknownToken(name))
-        }
+        self.locale.token(name)
     }
-
+    /// Native text controls with no XML text pattern (e.g. search input).
+    pub(crate) fn native_text(&mut self, id: PanelId, value: Option<UiText>) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
+            return Err(Error::MissingVariable(
+                self.rows[i].name.clone().unwrap_or_default(),
+            ));
+        }
+        let binding = &mut self.nodes[i].binding;
+        if binding.native != value {
+            binding.native = value;
+            self.dirty_text.push(i);
+        }
+        Ok(())
+    }
     /// Bind a localization token to a native label. None restores the authored pattern.
     pub fn set_token(&mut self, id: PanelId, key: Option<LocKey>) -> Result<(), Error> {
         let i = self.check(id)?;
@@ -293,7 +316,13 @@ impl Ui {
     fn format_label(&self, i: usize) -> Option<String> {
         let parts = &self.nodes[i].binding.parts;
         if parts.is_empty() {
-            return None;
+            return match self.nodes[i].binding.native.as_ref()? {
+                UiText::Player(p) => Some(p.0.to_string()),
+                UiText::Number(n) => Some(n.to_string()),
+                UiText::Unsigned(n) => Some(n.to_string()),
+                UiText::Token(t) => self.locale.get(t).map(str::to_owned),
+                _ => None,
+            };
         }
         let mut result = String::new();
         for part in parts {
@@ -330,6 +359,10 @@ impl Ui {
                             value % 60
                         )
                         .ok()?;
+                        ""
+                    }
+                    UiText::Unsigned(n) => {
+                        write!(result, "{n}").ok()?;
                         ""
                     }
                     UiText::Number(n) => {

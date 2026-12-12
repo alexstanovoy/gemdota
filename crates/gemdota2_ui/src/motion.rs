@@ -179,7 +179,7 @@ struct Timing {
     easing: Easing,
 }
 
-fn micros(s: &str) -> Option<i32> {
+pub(crate) fn micros(s: &str) -> Option<i32> {
     if let Some(n) = s.strip_suffix("ms") {
         decimal(n, 1000, 1)
     } else {

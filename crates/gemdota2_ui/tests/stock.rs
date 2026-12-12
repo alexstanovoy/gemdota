@@ -227,3 +227,124 @@ fn disclosed_cooldowns_charges_and_stats_update_their_own_stock_slots() {
             .visible
     );
 }
+
+#[test]
+fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Offer, Product, ShopTab, ShopView},
+    };
+    let locale = &install().locale;
+    let category = locale.token("DOTA_SHOP_CATEGORY_CONSUMABLES").unwrap();
+    let products = ["item_sheepstick", "item_black_king_bar"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            Product::from_key(
+                locale,
+                ItemId::new(i as u32 + 1).unwrap(),
+                key,
+                category.clone(),
+                ShopTab::Upgrades,
+                None,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut hud = Hud::with_shop(mount(4), 4, &products).unwrap();
+    let offers = products
+        .iter()
+        .map(|p| Offer {
+            item: p.id,
+            cost: 1250,
+            stock: Some(3),
+            owned: false,
+            can_purchase: true,
+            action: ActionId::new(p.id.get(), 82),
+        })
+        .collect::<Vec<_>>();
+    let mut facts = HudFacts {
+        shop: ShopView {
+            open: true,
+            tab: ShopTab::Upgrades,
+            query: Some(PlayerText::new("HEX").unwrap()),
+            offers: &offers,
+        },
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(250_000)).unwrap();
+    let ui = &hud.ui;
+    let shop = ui.resolve(ui.root(), "shop").unwrap();
+    assert!(ui.resolve(shop, "GuideFlyout").is_err());
+    assert!(ui.resolve(shop, "BuybackProtection").is_err());
+    let a = ui.resolve(shop, "Result0").unwrap();
+    let b = ui.resolve(shop, "Result1").unwrap();
+    assert!(ui.panel(a).unwrap().geometry.visible);
+    assert!(!ui.panel(b).unwrap().geometry.visible);
+    let label = |id| ui.panel(ui.resolve(a, id).unwrap()).unwrap();
+    assert_eq!(label("ItemName").text.as_deref(), Some("SCYTHE OF VYSE"));
+    assert_eq!(label("ItemCost").text.as_deref(), Some("1250"));
+    assert_eq!(label("ShopItem").action, Some(ActionId::new(1, 82)));
+    facts.shop.query = None;
+    hud.bind(UiTime::from_micros(300_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(550_000)).unwrap();
+    let ui = &hud.ui;
+    assert!(
+        ui.panel(ui.resolve(shop, "Product0").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(!ui.panel(a).unwrap().geometry.visible);
+}
+
+#[test]
+fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Kill, Participant, Side},
+    };
+    let at = UiTime::from_micros;
+    let participant = |s| Participant {
+        name: PlayerText::new(s).unwrap(),
+        icon: None,
+    };
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    let feed = [
+        Kill {
+            at: at(420_000),
+            killer: Some(participant("<p>")),
+            victim: participant("B"),
+            bounty: Some(203),
+            side: Side::Ally,
+        },
+        Kill {
+            at: at(920_000),
+            killer: None,
+            victim: participant("C"),
+            bounty: None,
+            side: Side::Enemy,
+        },
+    ];
+    let facts = HudFacts {
+        kills: &feed,
+        ..HudFacts::default()
+    };
+    hud.bind(at(920_000), &facts).unwrap();
+    hud.bind(at(1_420_000), &facts).unwrap();
+    let row = hud.ui.resolve(hud.ui.root(), "Kill0").unwrap();
+    let label =
+        |ui: &gemdota2_ui::Ui, id| ui.panel(ui.resolve(row, id).unwrap()).unwrap().text.clone();
+    assert_eq!(label(&hud.ui, "Killer").as_deref(), Some("<p>"));
+    assert_eq!(label(&hud.ui, "Bounty").as_deref(), Some("203"));
+    assert!(hud.ui.panel(row).unwrap().geometry.visible);
+    assert_eq!(hud.next_kill_expiry(), Some(at(10_420_000)));
+    hud.bind(at(10_420_000), &facts).unwrap();
+    assert_eq!(label(&hud.ui, "Killer"), None);
+    assert_eq!(label(&hud.ui, "Victim").as_deref(), Some("C"));
+    assert_eq!(label(&hud.ui, "Bounty"), None);
+    hud.bind(at(10_920_000), &facts).unwrap();
+    assert_eq!(hud.next_kill_expiry(), None);
+    assert!(!hud.ui.panel(row).unwrap().geometry.visible);
+}

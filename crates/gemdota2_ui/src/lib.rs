@@ -40,6 +40,8 @@ pub use style::{
 pub enum Error {
     #[error("layout has no root panel")]
     NoRoot,
+    #[error("invalid UI binding {0}")]
+    InvalidBinding(&'static str),
     #[error("missing or ambiguous layout {0:?}")]
     MissingLayout(String),
     #[error("missing language table {0:?}")]
