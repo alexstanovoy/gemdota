@@ -61,7 +61,7 @@ impl Easing {
         match self {
             Self::Linear => x,
             Self::Steps(n, start) => {
-                let step = (i64::from(x.0) * i64::from(n) >> 16) + i64::from(start);
+                let step = ((i64::from(x.0) * i64::from(n)) >> 16) + i64::from(start);
                 Ratio(div_round(step * 65536, i64::from(n))).min(Ratio::ONE)
             }
             Self::Cubic([x1, y1, x2, y2]) => {
