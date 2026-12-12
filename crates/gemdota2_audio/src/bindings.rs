@@ -8,11 +8,26 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Trigger {
     AbilityCast,
     AbilityKill,
+    AbilityNoKill,
+    CastStart,
+    PointStrike,
+    Victory,
+    Destroyed,
+    Rebirth,
+    ModifierApplied,
+    ModifierRemoved,
+    BossRoared,
     Contact,
     Return,
     Release,
     ItemUsed,
     ItemOutcome,
+    ItemAlly,
+    ItemEnemy,
+    ItemPulse,
+    ItemProc,
+    ChannelOrigin,
+    ChannelDestination,
     ChannelStart,
     ItemPickup,
     ItemDrop,
@@ -61,10 +76,31 @@ pub enum Evidence {
     SoundSet,
     Marker,
     Observed,
+    Replay,
     Interface,
 }
+/// Authored or observed source role, resolved independently for each layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    Supplied,
+    Caster,
+    Target,
+    Point,
+}
+
+/// A point in a replay does not imply a cast target. Supply a point only when
+/// the matching gameplay edge discloses that particular location.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Origins {
+    pub caster: Option<Source>,
+    pub target: Option<Source>,
+    pub point: Option<crate::Point>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Binding {
+    pub origin: Origin,
     pub event: String,
     pub evidence: Evidence,
 }
@@ -248,6 +284,7 @@ impl Bindings {
             }
         }
         result.observed()?;
+        result.replays()?;
         Ok(result)
     }
     fn remember(&mut self, kind: Definition, name: &str) {
@@ -276,6 +313,7 @@ impl Bindings {
         if !list.iter().any(|r| r.event.eq_ignore_ascii_case(event)) {
             list.push(Binding {
                 event: event.into(),
+                origin: Origin::Supplied,
                 evidence,
             });
         }
@@ -296,6 +334,17 @@ impl Bindings {
                 "outcome" => ItemOutcome,
                 "channel" => ChannelStart,
                 "kill" => AbilityKill,
+                "no_kill" => AbilityNoKill,
+                "victory" => Victory,
+                "destroyed" => Destroyed,
+                "rebirth" => Rebirth,
+                "point_strike" => PointStrike,
+                "ally_target" => ItemAlly,
+                "enemy_target" => ItemEnemy,
+                "pulse" => ItemPulse,
+                "boss" => BossRoared,
+                "channel_from" => ChannelOrigin,
+                "channel_to" => ChannelDestination,
                 "contact" => Contact,
                 "return" => Return,
                 "release" => Release,
@@ -344,6 +393,53 @@ impl Bindings {
                     Evidence::Observed
                 },
             );
+        }
+        Ok(())
+    }
+
+    fn replays(&mut self) -> Result<(), String> {
+        for row in include_str!("../data/replay_6997.tsv")
+            .lines()
+            .filter(|s| !s.starts_with('#'))
+        {
+            let mut fields = row.split('\t');
+            let trigger = match fields.next() {
+                Some("ability") => Trigger::AbilityCast,
+                Some("item") => Trigger::ItemUsed,
+                Some("phase") => Trigger::CastStart,
+                Some("modifier_add") => Trigger::ModifierApplied,
+                Some("modifier_remove") => Trigger::ModifierRemoved,
+                _ => return Err("invalid replay edge".into()),
+            };
+            let key = fields.next().ok_or("missing replay subject")?;
+            let event = fields.next().ok_or("missing replay event")?;
+            let origin = match fields.next() {
+                Some("caster") => Origin::Caster,
+                Some("target") => Origin::Target,
+                Some("world") => Origin::Point,
+                _ => return Err("invalid replay source".into()),
+            };
+            if trigger == Trigger::CastStart
+                && let Some(rows) = self
+                    .rows
+                    .get_mut(&Trigger::AbilityCast)
+                    .and_then(|t| t.get_mut(key))
+            {
+                rows.retain(|b| !b.event.eq_ignore_ascii_case(event));
+            }
+            self.add(trigger, key, event, Evidence::Replay);
+            if let Some(binding) = self
+                .rows
+                .get_mut(&trigger)
+                .and_then(|t| t.get_mut(key))
+                .and_then(|rows| {
+                    rows.iter_mut()
+                        .find(|b| b.event.eq_ignore_ascii_case(event))
+                })
+            {
+                binding.origin = origin;
+                binding.evidence = Evidence::Replay;
+            }
         }
         Ok(())
     }
@@ -449,7 +545,11 @@ impl Bindings {
                 let id = HookId(hooks.plans.len());
                 let ids = rows
                     .iter()
-                    .map(|r| bank.event(&r.event).ok_or(Error::UnknownAsset))
+                    .map(|r| {
+                        bank.event(&r.event)
+                            .map(|id| (id, r.origin))
+                            .ok_or(Error::UnknownAsset)
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 hooks.plans.push((trigger, ids));
                 hooks
@@ -468,7 +568,7 @@ pub struct HookId(usize);
 #[derive(Default)]
 pub struct Hooks {
     keys: BTreeMap<Trigger, BTreeMap<String, HookId>>,
-    plans: Vec<(Trigger, Vec<EventId>)>,
+    plans: Vec<(Trigger, Vec<(EventId, Origin)>)>,
 }
 impl Hooks {
     pub fn lookup(&self, trigger: Trigger, subject: &str) -> Option<HookId> {
@@ -480,6 +580,30 @@ impl Hooks {
         engine: &mut AudioEngine,
         hook: HookId,
         request: Request,
+    ) -> Result<(), Error> {
+        let (_, events) = self.plans.get(hook.0).ok_or(Error::UnknownAsset)?;
+        if events.windows(2).any(|pair| pair[0].1 != pair[1].1) {
+            return Err(Error::OriginsRequired);
+        }
+        let origins = Origins {
+            caster: request.source,
+            target: request.source,
+            point: match request.source {
+                Some(Source::WorldPoint(p)) => Some(p),
+                _ => None,
+            },
+        };
+        self.fire_at(engine, hook, request, origins)
+    }
+
+    /// Resolve each layer at the authorized event-time origin. In particular,
+    /// never replace a hidden caster by a visible victim or vice versa.
+    pub fn fire_at(
+        &self,
+        engine: &mut AudioEngine,
+        hook: HookId,
+        request: Request,
+        origins: Origins,
     ) -> Result<(), Error> {
         let (trigger, events) = self.plans.get(hook.0).ok_or(Error::UnknownAsset)?;
         if trigger.private()
@@ -493,12 +617,21 @@ impl Hooks {
         {
             return Ok(());
         }
-        for (index, &event) in events.iter().enumerate() {
+        for (index, &(event, origin)) in events.iter().enumerate() {
             let mut request = request;
+            request.source = match origin {
+                Origin::Supplied => request.source,
+                Origin::Caster => origins.caster,
+                Origin::Target => origins.target,
+                Origin::Point => origins.point.map(Source::WorldPoint),
+            };
+            if request.source.is_none() {
+                continue;
+            }
             request.key.layer = request
                 .key
                 .layer
-                .checked_add(index as u16)
+                .checked_add(u16::try_from(index).map_err(|_| Error::WorkLimit)?)
                 .ok_or(Error::WorkLimit)?;
             engine.submit(Cue { request, event })?;
         }
@@ -543,7 +676,7 @@ impl Hooks {
             return Ok(false);
         };
         if marker.name == "AE_CL_STOPSOUND" {
-            for &event in &self.plans[hook.0].1 {
+            for &(event, _) in &self.plans[hook.0].1 {
                 engine.stop_marker(request, event)?;
             }
         } else {
@@ -566,5 +699,36 @@ impl Hooks {
             return None;
         }
         self.lookup(role, unit)
+    }
+}
+
+/// Join registered simulator IDs to the cooked hook programs once, at setup.
+/// Keep empty rows so a missing binding cannot be mistaken for an unknown ID.
+pub struct RegistryHooks<Id>(BTreeMap<Id, BTreeMap<Trigger, HookId>>);
+impl<Id: Ord> RegistryHooks<Id> {
+    pub fn get(&self, id: &Id) -> Option<&BTreeMap<Trigger, HookId>> {
+        self.0.get(id)
+    }
+    pub fn hook(&self, id: &Id, trigger: Trigger) -> Option<HookId> {
+        self.get(id)?.get(&trigger).copied()
+    }
+}
+impl Hooks {
+    pub fn registry<'a, Id: Ord>(
+        &self,
+        ids: impl IntoIterator<Item = (Id, &'a str)>,
+    ) -> Result<RegistryHooks<Id>, Error> {
+        let mut output = BTreeMap::new();
+        for (id, key) in ids {
+            let roles = self
+                .keys
+                .iter()
+                .filter_map(|(role, bindings)| Some((*role, *bindings.get(key)?)))
+                .collect();
+            if output.insert(id, roles).is_some() {
+                return Err(Error::DuplicateId);
+            }
+        }
+        Ok(RegistryHooks(output))
     }
 }

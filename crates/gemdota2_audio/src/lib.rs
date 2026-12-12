@@ -41,7 +41,8 @@ pub use face::{Channel, Flex, Phonemes};
 
 mod bindings;
 pub use bindings::{
-    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Trigger,
+    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Origin, Origins,
+    RegistryHooks, Trigger,
 };
 
 pub mod device;

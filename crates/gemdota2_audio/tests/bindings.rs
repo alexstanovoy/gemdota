@@ -49,7 +49,7 @@ fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
         eprintln!("missing {:?} {} {}", miss.trigger, miss.subject, miss.event);
     }
     let coverage = map.coverage();
-    assert_eq!(coverage[&Trigger::RuneActivated], 8);
+    assert_eq!(coverage[&Trigger::RuneActivated], 9);
     assert_eq!(coverage[&Trigger::ItemPickup], 14);
     assert_eq!(coverage[&Trigger::ItemDrop], 14);
     assert_eq!(coverage[&Trigger::WorldDrop], 14);
@@ -149,4 +149,124 @@ fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
     assert_eq!(engine.commands().len(), 1);
     assert_eq!(engine.commands()[0].header.key.occurrence, 2);
     assert!(matches!(engine.commands()[0].action,Action::Start(s) if s.event==id));
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn projection_layers_route_duel_and_a_disclosed_rupture_target_without_naming_the_hidden_caster() {
+    let install = Install::open();
+    let mut read = |p: &str| install.read(p);
+    let mut map = Bindings::read(&mut read).unwrap();
+    let mut cook = Cooker::default();
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    map.load(&mut cook, &mut read).unwrap();
+    for row in &map.missing {
+        if row.trigger != Trigger::AbilityCast {
+            eprintln!(
+                "unavailable {:?} {} {}",
+                row.trigger, row.subject, row.event
+            );
+        }
+    }
+    let bank = Arc::new(Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap());
+    let hooks = map.bind(&bank).unwrap();
+    let roles = hooks
+        .registry([
+            (1, "legion_commander_duel"),
+            (2, "bloodseeker_rupture"),
+            (3, "no_binding_in_install"),
+        ])
+        .unwrap();
+    assert!(roles.get(&3).unwrap().is_empty());
+    assert!(roles.get(&4).is_none());
+    let duel = roles.hook(&1, Trigger::AbilityCast).unwrap();
+    let rupture = roles.hook(&2, Trigger::AbilityCast).unwrap();
+    let mut media = Media::new(4096);
+    for key in ["legion_commander_duel", "bloodseeker_rupture"] {
+        for name in map.events(Trigger::AbilityCast, key) {
+            for clip in bank.files(bank.event(name).unwrap()) {
+                if media.get(clip).is_none() {
+                    media
+                        .insert(clip, Clip::pcm(SAMPLE_RATE, 1, vec![1.; 64]).unwrap())
+                        .unwrap();
+                }
+            }
+        }
+    }
+    let mut e = AudioEngine::new(
+        bank.clone(),
+        Epoch::default(),
+        Perspective::Player { seat: 1, team: 2 },
+        Seed {
+            match_id: 3,
+            perspective: 1,
+        },
+        Sample(0),
+        GameTime::default(),
+    );
+    let own = Source::WorldPoint(Point([1_000_000, 0, 0]));
+    let request = Request {
+        epoch: Epoch::default(),
+        key: Key {
+            occurrence: 1,
+            ..Default::default()
+        },
+        at: Time::Ui(Sample(0)),
+        audience: Audience::Public,
+        source: Some(own),
+    };
+    hooks
+        .fire_at(
+            &mut e,
+            duel,
+            request,
+            Origins {
+                caster: Some(own),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut request = request;
+    request.key.occurrence = 2;
+    request.source = None;
+    assert_eq!(
+        hooks.fire(&mut e, rupture, request),
+        Err(Error::OriginsRequired)
+    );
+    let target = Source::WorldPoint(Point([-1_000_000, 0, 0]));
+    hooks
+        .fire_at(
+            &mut e,
+            rupture,
+            request,
+            Origins {
+                target: Some(target),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    e.advance(Sample(1), &media).unwrap();
+    let events: Vec<_> = e
+        .commands()
+        .iter()
+        .filter_map(|c| match c.action {
+            Action::Start(s) => Some((bank.name(s.event).to_ascii_lowercase(), s.source)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            ("hero_legioncommander.duel".into(), own),
+            ("hero_legioncommander.duel.cast".into(), own),
+            ("hero_bloodseeker.rupture".into(), target),
+        ]
+    );
+    eprintln!(
+        "direct {:?} events {} clips {}",
+        map.coverage(),
+        bank.event_count(),
+        bank.clips().len()
+    );
 }

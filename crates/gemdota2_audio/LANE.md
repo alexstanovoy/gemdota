@@ -200,3 +200,22 @@ names), 1,884 layouts, 1,917 styles and all 127 enabled base models. It found
 173 resolved Panorama names and 6,614 PlaySound, 30 position, 74 stop, 188
 attack, 5 backstab and 448 speech markers. An empty game-selected attack
 marker still needs the disclosed attack variant/SoundSet.
+
+### Replay and ID joins
+
+`data/replay_6997.tsv` supplements the scripts with 456 event/role rows.
+`python3 tools/verify_witnesses.py data/replay_6997.tsv DUMPS` confirmed
+30,530 starts in 38 public matches. It checks both directions on exact match,
+tick, count and recorded caster/target class or world origin. The actor check
+is class-level. Recordings establish observed relations, never visibility
+grants or proof of a universal trigger. Ambiguous and cosmetic variants stay out.
+An apparent Centaur movement match failed the per-tick check and was excluded.
+
+Join the active simulator registry per typed ID space with `Hooks::registry`.
+Look up each role by ID. Unknown IDs and known IDs with empty role tables are
+distinct. Use `fire_at` with independently disclosed caster, target and point.
+No missing source can inherit another layer's coordinates. Exact tests cover
+two Duel layers and Rupture's target without its caster. The default mount
+compiled 1,809 reachable soundevents and 1,749 clip references before model
+and UI resources. The cook covers 585 cast keys, 15 phase-start keys, 98
+item activation keys and distinct result, effect, pulse and channel rows.

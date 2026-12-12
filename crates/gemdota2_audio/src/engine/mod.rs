@@ -36,6 +36,8 @@ pub enum Error {
     TimeReversed,
     WrongBoundary,
     UnknownAsset,
+    DuplicateId,
+    OriginsRequired,
     PendingFull,
     CommandOverflow,
     WorkLimit,

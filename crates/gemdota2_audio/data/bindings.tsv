@@ -22,7 +22,7 @@ item	item_ash_legion_shield	item_ash_legion_shield	3426
 outcome	item_ash_legion_shield	item_ash_legion_shield.target	3427
 item	item_black_king_bar	DOTA_Item.BlackKingBar.Activate	3428
 item	item_blade_mail	DOTA_Item.BladeMail.Activate	3429
-outcome	item_blood_grenade	Item.BloodGrenade.Location	3430
+point_strike	item_blood_grenade	Item.BloodGrenade.Location	3430
 item	item_bloodstone	DOTA_Item.Bloodstone.Cast	3431
 item	item_bloodthorn	DOTA_Item.Bloodthorn.Activate	3432
 outcome	item_book_of_shadows	Item.BookOfShadows.Target	3433
@@ -31,13 +31,13 @@ unresolved	item_branches	Tree.CutDown	3435
 item	item_brick	item_brick.cast	3436
 outcome	item_brick	item_brick.target	3437
 item	item_bullwhip	Item.Bullwhip.Cast	3438
-outcome	item_bullwhip	Item.Bullwhip.Enemy	3439
+enemy_target	item_bullwhip	Item.Bullwhip.Enemy	3439
 unresolved	item_caduceus	Item.Phylactery.Target	3440
 unresolved	item_caduceus	Tree.CutDown	3441
 item	item_cheese	DOTA_Item.Cheese.Activate	3442
 item	item_clarity	DOTA_Item.ClarityPotion.Activate	3443
 item	item_crellas_crozier	item_crozier.cast	3444
-outcome	item_crellas_crozier	item_crozier.pulse	3445
+pulse	item_crellas_crozier	item_crozier.pulse	3445
 item	item_crimson_guard	Item.CrimsonGuard.Cast	3446
 item	item_crippling_crossbow	item_crippling_crossbow.cast	3447
 outcome	item_crippling_crossbow	item_crippling_crossbow.target	3448
@@ -87,7 +87,7 @@ unresolved	item_mango_tree	Tree.CutDown	3491
 item	item_manta	DOTA_Item.Manta.Activate	3492
 unresolved	item_manta	DOTA_Item.Manta.End	3493
 item	item_mask_of_madness	DOTA_Item.MaskOfMadness.Activate	3494
-outcome	item_medallion_of_courage	DOTA_Item.MedallionOfCourage.Ally	3495
+ally_target	item_medallion_of_courage	DOTA_Item.MedallionOfCourage.Ally	3495
 item	item_mekansm	DOTA_Item.Mekansm.Activate	3496
 outcome	item_mekansm	DOTA_Item.Mekansm.Target	3497
 unresolved	item_metamorphic_mandible	General.MorphOut	3498
@@ -104,7 +104,7 @@ unresolved	item_necronomicon_3	DOTA_Item.Necronomicon.Bow	3508
 item	item_nullifier	DOTA_Item.Nullifier.Cast	3509
 outcome	item_nullifier	DOTA_Item.Nullifier.Target	3510
 item	item_ogre_seal_totem	Item.OgreSealTotem.Cast	3511
-outcome	item_ogre_seal_totem	Item.OgreSealTotem.Smash	3512
+point_strike	item_ogre_seal_totem	Item.OgreSealTotem.Smash	3512
 item	item_orchid	DOTA_Item.Orchid.Activate	3513
 item	item_outworld_staff	item_outworld_staff	3514
 unresolved	item_overwhelming_blink	Blink_Layer.Overwhelming	3515
@@ -129,7 +129,7 @@ item	item_shadow_amulet	DOTA_Item.ShadowAmulet.Activate	3533
 item	item_sheepstick	DOTA_Item.Sheepstick.Activate	3534
 item	item_shivas_guard	DOTA_Item.ShivasGuard.Activate	3535
 item	item_smoke_of_deceit	DOTA_Item.SmokeOfDeceit.Activate	3536
-outcome	item_solar_crest	Item.StarEmblem.Friendly	3537
+ally_target	item_solar_crest	Item.StarEmblem.Friendly	3537
 item	item_soul_ring	DOTA_Item.SoulRing.Activate	3538
 item	item_spider_legs	DOTA_Item.SpiderLegs.Cast	3539
 unresolved	item_stonefeather_satchel	item_stonefeather.armor	3540
@@ -142,7 +142,7 @@ item	item_ward_observer	DOTA_Item.ObserverWard.Activate	3546
 item	item_ward_sentry	DOTA_Item.SentryWard.Activate	3547
 unresolved	item_woodland_striders	Tree.CutDown	3548
 item	item_wraith_pact	Item.WraithTotem.Cast	3549
-outcome	item_wraith_pact	Item.WraithTotem.Pulse	3550
+pulse	item_wraith_pact	Item.WraithTotem.Pulse	3550
 kill	axe_culling_blade	Hero_Axe.Culling_Blade_Success	3551
 contact	pudge_meat_hook	Hero_Pudge.AttackHookImpact	pudge_kit 165
 return	pudge_meat_hook	Hero_Pudge.AttackHookRetract	pudge_kit 165
@@ -184,3 +184,14 @@ ping	Attack	General.PingAttack	game_sounds
 ping	Defend	General.PingDefense	game_sounds
 ping	EnemyVision	General.PingEnemyWard	game_sounds
 ping	NeedVision	General.PingFriendlyWard	game_sounds
+no_kill	axe_culling_blade	Hero_Axe.Culling_Blade_Fail	6997 cast outcome
+point_strike	crystal_maiden_freezing_field	hero_Crystal.freezingField.explosion	6997 strike capture
+victory	legion_commander_duel	Hero_LegionCommander.Duel.Victory	6997 duel outcome
+destroyed	phoenix_supernova	Hero_Phoenix.SuperNova.Death	6997 sun destruction
+rebirth	phoenix_supernova	Hero_Phoenix.SuperNova.Explode	6997 sun survival
+boss	Roshan	Roshan.RevengeRoar	CHAT_MESSAGE_ROSHAN_ROAR
+channel	ability_capture	Outpost.Channel	6997 channel onset
+channel	twin_gate_portal_warp	TwinGate.Channel	6997 channel onset
+channel_from	item_tpscroll	Portal.Loop_Disappear	6997 teleport channel
+channel_to	item_tpscroll	Portal.Loop_Appear	6997 teleport channel
+rune	illusion	Rune.Illusion	game_sounds
