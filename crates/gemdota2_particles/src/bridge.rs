@@ -8,6 +8,8 @@ use crate::{
 use heatel::particle as source;
 
 mod attributes;
+mod decode;
+pub use decode::Decoded;
 pub(crate) mod stages;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,7 +19,7 @@ use std::{
 
 /// Lookup failures keep their path and cause. There is no substitute resource.
 pub trait Resources {
-    fn system(&self, path: &str) -> Result<source::System, String>;
+    fn system(&self, path: &str) -> Result<Decoded, String>;
     /// Number of frames per authored sheet sequence, indexed by its sequence number.
     fn sequence_frames(&self, _texture: &str) -> Option<Vec<u32>> {
         None
@@ -170,11 +172,8 @@ struct Compiler<'a, R> {
 }
 
 impl<R: Resources> Compiler<'_, R> {
-    fn expand(
-        &mut self,
-        path: &str,
-        system: &source::System,
-    ) -> Result<Arc<SystemDefinition>, String> {
+    fn expand(&mut self, path: &str, decoded: &Decoded) -> Result<Arc<SystemDefinition>, String> {
+        let system = &decoded.system;
         system
             .validate()
             .map_err(|error| format!("{path}: {error}"))?;
@@ -222,7 +221,7 @@ impl<R: Resources> Compiler<'_, R> {
             });
         }
         self.ancestors.pop();
-        let program = self.lower(path, children, system)?;
+        let program = self.lower(path, children, decoded)?;
         Ok(Arc::new(program))
     }
 }
@@ -232,8 +231,9 @@ impl<R: Resources> Compiler<'_, R> {
         &mut self,
         path: Arc<str>,
         children: Vec<ChildSystem>,
-        system: &source::System,
+        decoded: &Decoded,
     ) -> Result<SystemDefinition, String> {
+        let system = &decoded.system;
         let max_step_us = (f64::from(system.max_time_step) * 1_000_000.).round() as u64;
         if max_step_us == 0 {
             return Err(format!(
@@ -259,15 +259,23 @@ impl<R: Resources> Compiler<'_, R> {
             None
         };
         let status_only = is_status_effect_only(system);
-        let pre_emission = lower_list(&system.pre_emission, &mut missing, |class, phase| {
-            let op = stages::pre_emission(class, phase)?;
-            Some((
-                op.reads(),
-                matches!(op, PreEmission::SetSingleControlPointPosition { .. }),
-                op,
-            ))
-        });
-        let emitters = lower_list(&system.emitters, &mut missing, |class, _| {
+        let pre_emission = lower_list(
+            &system.pre_emission,
+            &mut missing,
+            |ordinal, class, phase| {
+                let op = decoded
+                    .pre
+                    .get(&ordinal)
+                    .cloned()
+                    .or_else(|| stages::pre_emission(class, phase))?;
+                Some((
+                    op.reads(),
+                    matches!(op, PreEmission::SetSingleControlPointPosition { .. }),
+                    op,
+                ))
+            },
+        );
+        let emitters = lower_list(&system.emitters, &mut missing, |_, class, _| {
             let emitter = Emitter::compile(class)?;
             Some((emitter.reads(), emitter.continuous(), emitter))
         });
@@ -312,21 +320,28 @@ impl<R: Resources> Compiler<'_, R> {
                 initializers.push(stage);
             }
         }
-        let operators = lower_list(&system.operators, &mut missing, |class, _| {
+        let operators = lower_list(&system.operators, &mut missing, |ordinal, class, _| {
+            if let Some(op) = decoded.operators.get(&ordinal) {
+                return Some((
+                    op.reads(),
+                    op.scales_with_strength(),
+                    Update::Particle(Box::new(op.clone())),
+                ));
+            }
             update(class, status_only)
         });
-        let forces = lower_list(&system.forces, &mut missing, |class, _| {
+        let forces = lower_list(&system.forces, &mut missing, |_, class, _| {
             let force = stages::force_of(class)?;
             Some((force.reads(), true, force))
         });
-        let constraints = lower_list(&system.constraints, &mut missing, |class, _| {
+        let constraints = lower_list(&system.constraints, &mut missing, |_, class, _| {
             let constraint = crate::geometry::Constraint::compile(class)?;
             Some((constraint.reads(), false, constraint))
         });
         let renderers = lower_list(
             &system.renderers,
             &mut self.coverage.renderer_gaps,
-            |class, _| {
+            |_, class, _| {
                 let renderer =
                     Renderer::compile(class, self.resources, &mut self.coverage.unresolved)?;
                 Some((renderer.needs, true, renderer))
@@ -447,13 +462,14 @@ fn phase_of(phase: source::EndCap) -> EndCapPhase {
 fn lower_list<S: Class, T>(
     functions: &[source::Function<S>],
     missing: &mut BTreeMap<String, usize>,
-    mut lower: impl FnMut(&S, EndCapPhase) -> Option<(CpMask, bool, T)>,
+    mut lower: impl FnMut(usize, &S, EndCapPhase) -> Option<(CpMask, bool, T)>,
 ) -> Vec<Stage<T>> {
     functions
         .iter()
         .enumerate()
         .filter_map(|(ordinal, f)| {
-            let Some((reads, scales, op)) = lower(&f.class, phase_of(f.timing.end_cap)) else {
+            let Some((reads, scales, op)) = lower(ordinal, &f.class, phase_of(f.timing.end_cap))
+            else {
                 record(missing, &f.class);
                 return None;
             };

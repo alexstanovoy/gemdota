@@ -46,3 +46,9 @@ allocation. The consumer owns camera projection, sheet lookup, tessellation and 
 Verified the Duel burst's 200 live particles, zero-length trails at birth and 200 stock
 trails 1 ms later. Without the texture, no batch. Without CP3, no particles. A separate
 Duel case checks delayed and end-cap children, drain and repeated stops.
+
+The resource entry point is `bridge::Decoded::read(&heatel::Resource)`. Return this
+from `Resources::system` after loading its optional `.system.snapshot`. It preserves
+literal child groups, previous-particle distance parameters and authored CP rotation.
+The world ping group and lightning remap pass independent build 6997 checks. A typed
+heatel system alone can be converted with `.into()`, with lost parameters reported as gaps.

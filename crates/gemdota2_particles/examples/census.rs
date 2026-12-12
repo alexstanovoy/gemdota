@@ -31,11 +31,9 @@ fn inspect(def: &SystemDefinition, seen: &mut BTreeSet<String>) {
         initializers,
         operators,
         forces,
+        constraints,
         renderers
     );
-    for c in &s.constraints {
-        println!("  constraint {:?}", c.class);
-    }
     for child in &def.children {
         inspect(&child.definition, seen);
     }

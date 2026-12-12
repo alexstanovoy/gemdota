@@ -72,6 +72,11 @@ impl PointVector {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum PreEmission {
+    Rotate {
+        cp: CpIndex,
+        axis: Vec3,
+        rate: f32,
+    },
     Center {
         target: CpIndex,
         offset: Vec3,
@@ -198,7 +203,9 @@ impl PreEmission {
             // A point nobody wrote is no shift, not a gap: most heroes carry no gem colour.
             Self::HsvShiftToCp { .. } => CpMask::EMPTY,
             Self::StopAfter { duration, .. } => duration.reads(),
-            Self::Center { .. } | Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
+            Self::Rotate { .. }
+            | Self::Center { .. }
+            | Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
             Self::SelectivelyEnableChildren { first, count, .. } => {
                 first.reads().union(count.reads())
             }
@@ -223,6 +230,9 @@ impl PreEmission {
         }
         state.ran = true;
         match self {
+            Self::Rotate { cp, axis, rate } => {
+                points.write_orientation(*cp, turn_about(*axis, cx.system_age * rate))
+            }
             Self::Center {
                 target,
                 offset,
@@ -387,7 +397,8 @@ impl PreEmission {
             Self::SetControlPointOrientation { once, .. }
             | Self::SetSingleControlPointPosition { once, .. } => *once,
             Self::SetControlPointPositions { once, .. } => *once,
-            Self::Center { .. }
+            Self::Rotate { .. }
+            | Self::Center { .. }
             | Self::RemapSpeedToCp { .. }
             | Self::HsvShiftToCp { .. }
             | Self::StopAfter { .. }
@@ -2068,6 +2079,12 @@ pub struct VectorOscillation {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum Operator {
+    PreviousDistance {
+        field: ScalarField,
+        previous: bool,
+        input: [f32; 2],
+        output: [f32; 2],
+    },
     Ground(Box<Ground>),
     /// Semi-implicit movement with gravity and nonnegative per-second damping.
     BasicMovement {
@@ -2537,7 +2554,7 @@ impl Operator {
                 .union(count.reads())
                 .union(max_distance.reads())
                 .union(cohesion.reads()),
-            Self::RemapSpeed { .. } => CpMask::EMPTY,
+            Self::PreviousDistance { .. } | Self::RemapSpeed { .. } => CpMask::EMPTY,
             Self::Orient2dRelToCp { cp, .. } | Self::MaintainOffset { cp, .. } => {
                 cp.map_or(CpMask::EMPTY, CpMask::of)
             }
@@ -2599,12 +2616,37 @@ impl Operator {
     /// Whether it acts on the whole pool at once, which [`Self::apply_to_pool`] does, rather than
     /// on one particle at a time.
     pub(crate) fn acts_on_pool(&self) -> bool {
-        matches!(self, Self::MaintainOffset { .. })
+        matches!(
+            self,
+            Self::MaintainOffset { .. } | Self::PreviousDistance { .. }
+        )
     }
 
     /// One step of an operator that [acts on the pool](Self::acts_on_pool), over the particles
     /// that are still alive.
     pub(crate) fn apply_to_pool(&self, pool: &mut ParticlePool, context: &OperatorContext<'_>) {
+        if let Self::PreviousDistance {
+            field,
+            previous,
+            input,
+            output,
+        } = *self
+        {
+            let mut last = None;
+            for index in 0..pool.len() {
+                if pool.dead[index] || pool.missing_input[index] {
+                    continue;
+                }
+                if let Some(prev) = last {
+                    let distance = pool.pos[index].distance(pool.pos[prev]);
+                    let target = if previous { prev } else { index };
+                    ParticleStep::new(pool, target)
+                        .set_scalar(field, lerp(output, fraction(distance, input)));
+                }
+                last = Some(index);
+            }
+            return;
+        }
         let Self::MaintainOffset {
             offset,
             cp,
@@ -3061,7 +3103,9 @@ impl Operator {
                 self.apply_appearance(particle, context, ordinal)
             }
             // Acts on the pool, once: see `apply_to_pool`.
-            Self::MaintainOffset { .. } => {}
+            Self::PreviousDistance { .. } | Self::MaintainOffset { .. } => {
+                unreachable!("pool operator in particle pass")
+            }
         }
     }
 
@@ -3281,6 +3325,7 @@ impl Operator {
             Self::Ground(_)
             | Self::BasicMovement { .. }
             | Self::MaintainPath { .. }
+            | Self::PreviousDistance { .. }
             | Self::MaintainOffset { .. }
             | Self::DistanceCull { .. }
             | Self::Decay

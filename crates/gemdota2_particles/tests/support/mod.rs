@@ -19,14 +19,18 @@ pub fn install() -> &'static Install {
 
 impl Install {
     pub fn read(&self, name: &str) -> heatel::Result<System> {
+        Ok(self.decode(name)?.system)
+    }
+    fn decode(&self, name: &str) -> heatel::Result<Decoded> {
         let bytes = self.package.read_file(&self.source, &format!("{name}_c"))?;
-        let mut system = System::read(&Resource::parse(&bytes)?)?;
+        let mut decoded = Decoded::read(&Resource::parse(&bytes)?)?;
+        let system = &mut decoded.system;
         if let Some(path) = &system.snapshot_file
             && let Ok(bytes) = self.package.read_file(&self.source, &format!("{path}_c"))
         {
             system.snapshot = heatel::particle::Snapshot::read(&Resource::parse(&bytes)?).ok();
         }
-        Ok(system)
+        Ok(decoded)
     }
 
     pub fn hero(&self, name: &str) -> String {
@@ -41,11 +45,11 @@ impl Install {
     }
 }
 
-use gemdota2_particles::bridge::{AssetId, AssetKind, Resources};
+use gemdota2_particles::bridge::{AssetId, AssetKind, Decoded, Resources};
 
 impl Resources for Install {
-    fn system(&self, path: &str) -> Result<System, String> {
-        self.read(path).map_err(|error| error.to_string())
+    fn system(&self, path: &str) -> Result<Decoded, String> {
+        self.decode(path).map_err(|error| error.to_string())
     }
 
     fn sequence_frames(&self, path: &str) -> Option<Vec<u32>> {

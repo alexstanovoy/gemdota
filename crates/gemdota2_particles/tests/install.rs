@@ -31,7 +31,7 @@ struct WithMissing<'a> {
 }
 
 impl bridge::Resources for WithMissing<'_> {
-    fn system(&self, path: &str) -> Result<heatel::particle::System, String> {
+    fn system(&self, path: &str) -> Result<bridge::Decoded, String> {
         if path == self.unavailable {
             if self.cycle {
                 return self.archive.system(&self.archive.hero("pudge_meathook"));
@@ -371,8 +371,8 @@ fn ripple_projects_onto_supplied_terrain_and_cannot_draw_without_it() {
 fn missing_renderer_asset_never_yields_a_substitute_batch() {
     struct NoMaterials;
     impl bridge::Resources for NoMaterials {
-        fn system(&self, path: &str) -> Result<heatel::particle::System, String> {
-            install().read(path).map_err(|e| e.to_string())
+        fn system(&self, path: &str) -> Result<bridge::Decoded, String> {
+            install().system(path)
         }
         fn resolve(&self, _: bridge::AssetKind, _: &str) -> Option<bridge::AssetId> {
             None
@@ -501,4 +501,64 @@ fn duel_child_schedule_distinguishes_stop_drain_and_end_cap() {
     let count = sim.root().children()[index].counts();
     sim.apply(Action::EndCap);
     assert_eq!(sim.root().children()[index].counts(), count);
+}
+
+#[test]
+fn world_ping_preserves_authored_child_group() {
+    let archive = install();
+    let path = "particles/ui_mouseactions/ping_world.vpcf";
+    let bytes = archive
+        .package
+        .read_file(&archive.source, &format!("{path}_c"))
+        .unwrap();
+    let resource = heatel::Resource::parse(&bytes).unwrap();
+    let raw = resource.kv3(b"DATA").unwrap().unwrap();
+    let mut groups = Vec::new();
+    for stage in ["m_PreEmissionOperators", "m_Operators"] {
+        for op in raw
+            .root
+            .get(stage)
+            .and_then(|value| value.as_array())
+            .unwrap_or_default()
+        {
+            if let Some(group) = op.get("m_nChildGroupID") {
+                groups.push(group);
+            }
+        }
+    }
+    assert_eq!(groups.len(), 1);
+    assert_eq!(
+        groups[0].get("m_flLiteralValue").unwrap().as_f64(),
+        Some(1.0)
+    );
+    let decoded = bridge::Decoded::from_document(raw).unwrap();
+    use heatel::particle::{Operator as O, PreEmission as P};
+    let pre = decoded.system.pre_emission.iter().any(|stage| {
+        matches!(
+            stage.class,
+            P::SetParentControlPointsToChildCp { group: 1, .. }
+                | P::SelectivelyEnableChildren { group: 1, .. }
+        )
+    });
+    let op = decoded
+        .system
+        .operators
+        .iter()
+        .any(|stage| match &stage.class {
+            O::SetChildControlPoints(writer) => writer.group == 1,
+            O::SetPerChildControlPoint { group, .. } => *group == 1,
+            _ => false,
+        });
+    assert!(pre || op, "{decoded:?}");
+}
+
+#[test]
+fn lightning_maps_the_previous_particle_distance_into_alternate_alpha() {
+    use gemdota2_particles::{Operator, ScalarField, bridge::Update};
+    let archive = install();
+    let effect =
+        bridge::compile(&archive.hero("chronosphere_new_surface_lightning"), archive).unwrap();
+    assert!(effect.definition.operators.iter().any(|stage|matches!(&stage.function,Update::Particle(op) if matches!(op.as_ref(),Operator::PreviousDistance{
+        field:ScalarField::AlphaAlternate,previous:true,input:[110.,111.],output:[1.,0.],
+    }))));
 }
