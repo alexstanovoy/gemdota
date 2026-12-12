@@ -25,3 +25,9 @@ Every enabled body selected a regular attack at both (distance 0, speed 100) and
 | Channel | 6 | 1 | 5 | 0 | 1,298 |
 
 These are routing outcomes, not 1,310 playable casts. The catalog includes passive and unused definitions. The roster test checks required modifiers separately and never assumes them in play. Missing activity references, including Meat Hook's cast, remain explicit. An authored override or channel is not evidence that the game chose it. Resolve the corresponding client hook before using it.
+
+## Cast lookup boundary
+
+The 76 explicit invalid values suppress an animation. The 130 other failed lookups already have nonempty local `AbilityCastAnimation` values. An inherited activity cannot replace an explicit value just because a particular body lacks the sequence. Keep an unresolved reference distinct from suppression, empty and absent. Do not pair an override with a cast by suffix.
+
+Ask for an effective gameplay form, stance, upgrade or inflictor only where it changes the visible action and cannot be read directly. Choosing an alternate activity on the same body requires an authored client mapping or an independent observation. A missing clip by itself adds no simulator requirement.
