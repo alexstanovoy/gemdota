@@ -83,6 +83,7 @@ pub struct SequenceGraph {
     clips: Vec<Clip>,
     masks: Vec<BoneMask>,
     parameters: Vec<Parameter>,
+    pub(crate) depth: usize,
 }
 
 impl SequenceGraph {
@@ -119,7 +120,7 @@ impl SequenceGraph {
             activities.insert(SequenceId(sequences.len()), &row.activity_entries)?;
             sequences.push(sequence);
         }
-        validate_graph(&sequences)?;
+        let depth = validate_graph(&sequences)?;
         let mut clips = Vec::with_capacity(set.clips.len());
         let mut budget = crate::clip::MAX_TRACK_BYTES;
         for index in 0..set.clips.len() {
@@ -139,6 +140,7 @@ impl SequenceGraph {
             clips,
             masks,
             parameters,
+            depth,
         })
     }
 
@@ -323,12 +325,13 @@ const MAX_VISITS: usize = 256;
 const MAX_LAYERS: usize = 64;
 
 /// Limit a full expansion including repeated children. Acyclic DAGs can also explode.
-fn validate_graph(sequences: &[Sequence]) -> Result<(), String> {
+fn validate_graph(sequences: &[Sequence]) -> Result<usize, String> {
     fn visit(
         sequences: &[Sequence],
         id: SequenceId,
         stack: &mut Vec<SequenceId>,
         cost: &mut (usize, usize),
+        depth: &mut usize,
     ) -> Result<(), String> {
         if stack.contains(&id) {
             return Err(format!("cyclic animation at {}", sequences[id.0].name));
@@ -343,6 +346,7 @@ fn validate_graph(sequences: &[Sequence]) -> Result<(), String> {
             return Err("animation graph expansion exceeds budget".into());
         }
         stack.push(id);
+        *depth = (*depth).max(stack.len());
         for source in seq
             .grid
             .cells()
@@ -351,15 +355,22 @@ fn validate_graph(sequences: &[Sequence]) -> Result<(), String> {
             .chain(seq.layers.iter().map(|l| l.target))
         {
             if let Source::Sequence(child) = source {
-                visit(sequences, child, stack, cost)?
+                visit(sequences, child, stack, cost, depth)?
             }
         }
         stack.pop();
         Ok(())
     }
     let mut stack = Vec::with_capacity(MAX_DEPTH);
+    let mut depth = 0;
     for i in 0..sequences.len() {
-        visit(sequences, SequenceId(i), &mut stack, &mut (0, 0))?;
+        visit(
+            sequences,
+            SequenceId(i),
+            &mut stack,
+            &mut (0, 0),
+            &mut depth,
+        )?;
     }
-    Ok(())
+    Ok(depth)
 }

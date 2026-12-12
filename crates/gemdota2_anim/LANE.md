@@ -8,5 +8,6 @@ Standalone until integration. Replace the temporary heatel path with the workspa
 - `SequenceGraph::read(&Resource)` compiles a model, including typed sequence and clip references, ordered layers, per-bone inherited masks, pose grids and complete marker metadata. Resolve activities and active modifier names once. `candidates` and `select` prefer the most requirements, then earlier active tags, then weight in file order.
 - `PoseInputs` accepts signed Q16.16 drivers. `PoseValue::turn` uses signed brads and effective limit for the same step. Bind the installed parameter by name. There is no velocity or yaw history.
 - Clips store sparse Q16.16 position, scale and morph keys, Q2.30 rotations and authored ground speed. `BoneMatrices` builds Source-space model and skin transforms, weighted attachments and wearable remaps in reusable storage.
-- Eleven focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
-- Next work covers segment and marker decisions, layered pose sampling, cloth and measured frame cost. No frame or memory result yet.
+- `PoseSampler::layer` samples and combines a sequence and its nested grids, masks and auto-layers. Scratch size derives from validated depth.
+- Thirteen focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
+- Next work covers segment and marker decisions, cloth and measured frame cost. No frame or memory result yet.

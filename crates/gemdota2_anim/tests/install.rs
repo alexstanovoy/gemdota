@@ -306,3 +306,72 @@ fn hook_attachment_uses_the_installed_bone_offset_and_actor_transform() {
     assert_eq!(matrices.palette(), merged.palette());
     assert!(matrices.attachment_world(&graph, hook, Mat4::NAN).is_none());
 }
+
+#[test]
+fn full_and_partial_gesture_use_the_same_mask_at_the_sampled_keys() {
+    let graph = load(&Install::open(), "axe");
+    let mut sampler = PoseSampler::new(&graph);
+    let drivers = PoseInputs::new(&graph);
+    let attack = graph.sequence_named("attack_main_anim").unwrap();
+    let call = graph.sequence_named("berserkers_call").unwrap();
+    let [Source::Clip(id)] = graph.sequence(call).unwrap().grid.cells() else {
+        panic!("clip")
+    };
+    let clip = graph.clip(*id).unwrap();
+    sampler
+        .layer(attack, Cycle::END, Weight::ONE, &drivers)
+        .unwrap();
+    let base = sampler.local().to_vec();
+    sampler
+        .layer(call, Cycle::ZERO, Weight::ONE, &drivers)
+        .unwrap();
+    let root = graph.bone("root").unwrap();
+    let spine = graph.bone("spine1").unwrap();
+    assert_eq!(
+        sampler.local()[root.index()].translation,
+        [-685_268, -815_957, 4_974_955]
+    );
+    assert_eq!(
+        sampler.local()[spine.index()],
+        clip.sample(spine, Cycle::ZERO, base[1]).unwrap()
+    );
+    assert_eq!(sampler.local()[25..28], base[25..28]);
+    sampler.reset();
+    assert_eq!(sampler.local(), graph.bind_pose());
+}
+
+#[test]
+fn walk_uses_all_authored_turn_keys_as_deltas_over_the_same_base() {
+    let graph = load(&Install::open(), "pudge");
+    let mut sampler = PoseSampler::new(&graph);
+    let mut drivers = PoseInputs::new(&graph);
+    let parameter = graph.parameter("turn").unwrap();
+    let walk = graph.sequence_named("pudge_walkN_anim").unwrap();
+    assert_eq!(graph.duration(walk, &drivers), Some(Span(1_000_000)));
+    let [Source::Clip(walk_clip)] = graph.sequence(walk).unwrap().grid.cells() else {
+        panic!("walk")
+    };
+    let walk_clip = graph.clip(*walk_clip).unwrap();
+    let turns = graph.sequence_named("turns").unwrap();
+    let grid = &graph.sequence(turns).unwrap().grid;
+    let mut poses = Vec::new();
+    for (cell, angle) in [-65536, 0, 65536].into_iter().enumerate() {
+        let Source::Clip(turn) = grid.cells()[cell] else {
+            panic!("turn")
+        };
+        let turn = graph.clip(turn).unwrap();
+        sampler.reset();
+        drivers.set(parameter, PoseValue(angle)).unwrap();
+        sampler
+            .layer(walk, Cycle::ZERO, Weight::ONE, &drivers)
+            .unwrap();
+        for (i, &base) in graph.bind_pose().iter().enumerate() {
+            let stride = walk_clip.bones[i].sample(Span(0), base);
+            let delta = turn.bones[i].sample(Span(0), BonePose::IDENTITY);
+            let expected = stride.add_delta(delta, Weight::ONE);
+            assert_eq!(sampler.local()[i], expected, "bone {i}, turn {angle}");
+        }
+        poses.push(sampler.local().to_vec());
+    }
+    assert_ne!(poses[0], poses[2]);
+}

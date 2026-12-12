@@ -16,3 +16,5 @@ mod clip;
 pub use clip::*;
 mod skeleton;
 pub use skeleton::*;
+mod sample;
+pub use sample::*;

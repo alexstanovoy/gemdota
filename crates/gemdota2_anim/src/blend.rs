@@ -89,6 +89,9 @@ impl Parameter {
 pub struct PoseInputs(Box<[PoseValue]>);
 
 impl PoseInputs {
+    pub(crate) fn fits(&self, graph: &SequenceGraph) -> bool {
+        self.0.len() == graph.parameters().len()
+    }
     pub fn new(graph: &SequenceGraph) -> Self {
         Self(vec![PoseValue(0); graph.parameters().len()].into_boxed_slice())
     }
