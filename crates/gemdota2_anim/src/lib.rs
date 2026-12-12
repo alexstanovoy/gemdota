@@ -9,6 +9,7 @@
 //! copy of the matrices if the analytic pose is also needed for picking.
 
 mod activity;
+mod anchor;
 mod animator;
 mod bindings;
 mod blend;
@@ -23,6 +24,7 @@ mod skeleton;
 mod time;
 
 pub use activity::*;
+pub use anchor::*;
 pub use animator::*;
 pub use bindings::*;
 pub use blend::*;
