@@ -13,6 +13,7 @@ snapshot = []
 deterministic-render = ["gemdota2_audio/deterministic-render","gemdota2_anim/deterministic-render"]
 
 [dependencies]
+heatel_dota.workspace = true
 heatel.workspace = true
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true

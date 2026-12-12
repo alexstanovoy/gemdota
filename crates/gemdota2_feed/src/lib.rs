@@ -199,6 +199,32 @@ impl SessionPort for Session {
         })
     }
 
+    fn quotes<'a>(
+        &'a self,
+        view: &'a bota_proto::WorldView,
+        seat: bota_proto::SlotId,
+    ) -> Option<impl Fn(bota_proto::ItemId) -> gemdota2_engine::api::Quote + 'a> {
+        use bota_client_core::shop;
+        let statics = self.seat.as_ref()?.session()?.statics();
+        let player = view.player(seat)?;
+        if Some(player.team) != view.viewer || self.lobby.slot != Some(seat) {
+            return None;
+        }
+        let held = shop::held_items(view, player);
+        let primary = shop::primary_of(player);
+        Some(move |id| gemdota2_engine::api::Quote {
+            cost: shop::price_for(id, &held, primary).max(0) as u32,
+            stock: view
+                .stock
+                .iter()
+                .find(|s| s.team == player.team && s.item == id)
+                .map(|s| u16::from(s.left)),
+            owned: held.contains(&id),
+            available: shop::purchase_availability(view, player, statics, id)
+                == shop::PurchaseAvailability::Available,
+        })
+    }
+
     fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Fault> {
         let session = self
             .seat

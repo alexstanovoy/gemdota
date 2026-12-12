@@ -699,6 +699,7 @@ dependencies = [
  "gemdota2_testkit",
  "gemdota2_ui",
  "heatel",
+ "heatel_dota",
  "pollster",
  "wgpu",
 ]
@@ -715,6 +716,7 @@ dependencies = [
  "gemdota2_gpu_types",
  "gemdota2_ui",
  "heatel",
+ "heatel_dota",
 ]
 
 [[package]]

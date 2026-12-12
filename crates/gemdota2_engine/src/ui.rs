@@ -1,6 +1,7 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
 mod controls;
+mod shop;
 use crate::api::{
     Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
     WorldFrame,
@@ -15,6 +16,7 @@ use gemdota2_ui::{
     ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
     hud,
 };
+pub use shop::{Purchase, Quote};
 
 pub enum HudPress {
     Scan(Presented, bota_proto::SlotId),
@@ -79,6 +81,7 @@ impl ChatLine {
 
 pub struct MatchHud {
     controls: controls::Controls,
+    shop: shop::Shop,
     messages: Vec<hud::Message>,
     hud: hud::Hud,
     buttons: Vec<Button>,
@@ -105,6 +108,7 @@ impl MatchHud {
             .collect::<Vec<_>>();
         Self {
             controls: Default::default(),
+            shop: Default::default(),
             messages: Vec::with_capacity(hud.chat_capacity()),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
@@ -192,7 +196,11 @@ impl MatchHud {
             self.controls.clear();
             (None, None, None, None)
         };
+        if app.phase() != Phase::Playing {
+            self.close_shop();
+        }
         let facts = hud::HudFacts {
+            shop: self.shop.bind(app, frame, seat)?,
             chat: hud::ChatView {
                 messages: &self.messages,
                 ..Default::default()
@@ -299,9 +307,11 @@ impl MatchHud {
             return Ok(None);
         }
         let Some(button) = self.buttons.get(action.key() as usize) else {
-            return Ok(self
-                .shown
-                .and_then(|(stamp, _)| self.controls.resolve(action, stamp)));
+            return Ok(self.shown.and_then(|(stamp, seat)| {
+                self.shop
+                    .resolve(action, stamp, seat)
+                    .or_else(|| self.controls.resolve(action, stamp))
+            }));
         };
         if button.panel != target.panel || action.revision() != button.revision {
             return Ok(None);

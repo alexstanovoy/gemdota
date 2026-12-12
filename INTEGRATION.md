@@ -55,3 +55,5 @@ Match HUD activations are typed as ability presses or direct commands. The couri
 Keep the scan ledger on the completed record and read Glyph from that same record. Check current Scan authority through the session, including any radar count limit. Neither team action needs a visible hero. Buyback also acts on the seat and is bound to the displayed fall and gold cost.
 
 `ClientApp::send_next` commits dequeue only after the framed sink accepts the transmission. `Wire::send_all` leaves a blocked head in place. The sink tracks partial byte offsets. A transport loss requires fresh framing and baseline reconciliation. The pin does not support unambiguous cross-connection order retries.
+
+`MatchHud::with_shop` joins the installed category order and localized search aliases to registry IDs. `open_shop` supplies the tab and query. The seat adapter prices the displayed cut through the shared purchase functions. A product click retains that price and seat. At enqueue compare with the newest complete record, then run ordinary order admission.

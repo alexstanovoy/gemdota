@@ -43,6 +43,7 @@ pub enum Input {
     QueueOrder(Presented, Action),
     Courier(Presented, crate::api::CourierCommand),
     EndTurn,
+    Buy(crate::api::Purchase),
     Leave,
 }
 
@@ -124,6 +125,11 @@ pub trait SessionPort {
     type Error;
     fn ingest(&mut self, message: ServerMsg) -> Result<Update, Self::Error>;
     fn lobby(&self) -> LobbyView<'_>;
+    fn quotes<'a>(
+        &'a self,
+        view: &'a WorldView,
+        seat: SlotId,
+    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a>;
     fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error>;
     fn end_turn(&mut self) -> Option<u32>;
     fn pause(&self) -> Option<bota_proto::PauseView>;
@@ -188,6 +194,13 @@ impl<S: SessionPort> ClientApp<S> {
         }
     }
 
+    pub(crate) fn quotes<'a>(
+        &'a self,
+        frame: &'a WorldFrame<'_>,
+        seat: SlotId,
+    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a> {
+        self.session.quotes(frame.shop_view(), seat)
+    }
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), QueueError> {
         self.queue.push(at, Source::Input, Work::Input(input))
     }
@@ -451,6 +464,18 @@ impl<S: SessionPort> ClientApp<S> {
                     .route(stamp, slot, action)?;
                 routed.queued = matches!(input, Input::QueueOrder(..))
                     && bota_core::order_queues(routed.order());
+                self.session
+                    .issue(routed)
+                    .map_err(AppError::Session)?
+                    .message()
+            }
+            Input::Buy(purchase) if playing => {
+                let seat = self.lobby().slot.ok_or(InputError::WrongPhase)?;
+                let routed = self
+                    .world
+                    .as_ref()
+                    .ok_or(InputError::WrongPhase)?
+                    .purchase(purchase, seat, &self.session)?;
                 self.session
                     .issue(routed)
                     .map_err(AppError::Session)?

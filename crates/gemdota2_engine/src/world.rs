@@ -324,6 +324,9 @@ impl<'a> WorldFrame<'a> {
     pub fn rate(&self) -> TickRate {
         self.rate
     }
+    pub(crate) fn shop_view(&self) -> &WorldView {
+        self.earlier
+    }
     pub(crate) fn players(&self) -> &[bota_proto::PlayerView] {
         &self.earlier.players
     }
@@ -491,6 +494,30 @@ impl World {
             return Err(InputError::Hidden);
         }
         Ok(())
+    }
+
+    pub(crate) fn purchase(
+        &self,
+        purchase: crate::api::Purchase,
+        seat: SlotId,
+        session: &impl crate::api::SessionPort,
+    ) -> Result<RoutedOrder, InputError> {
+        self.displayed(purchase.shown)?;
+        let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
+        let quote = session
+            .quotes(latest, seat)
+            .ok_or(InputError::ChangedBinding)?;
+        if purchase.seat != seat || quote(purchase.item).cost != purchase.cost {
+            return Err(InputError::ChangedBinding);
+        }
+        Ok(RoutedOrder {
+            unit: None,
+            seen: purchase.shown.tick,
+            queued: false,
+            order: bota_proto::Order::Buy {
+                item: purchase.item,
+            },
+        })
     }
 
     pub fn route(

@@ -34,6 +34,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Blocked writes lost the second opening frame. Two checks now pass for ordered retry on the same stream, no duplicate greeting and the original enqueue stamp after a one-second delay. Reconnection still needs an authoritative command cursor.
 
+- Live stock shop tests passed. The HEX alias led to Scythe of Vyse at 5,200 and item 260 reached inventory. Receiving Mystic Staff invalidated a held quote before presentation caught up. The updated 2,400 price issued without losing a sequence number.
+
 ## Earlier verification
 
 | Scope | Result |
