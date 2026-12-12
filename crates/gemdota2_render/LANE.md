@@ -85,20 +85,21 @@ GPU payload excludes host output, driver, staging and queries.
 
 | Bodies | Mode | Fixed mean / p99 / max | Float mean / p99 / max | Fixed GPU span | Payload bytes |
 |---:|---|---|---|---:|---:|
-| 5 | direct | 103 / 162 / 1806 | 173 / 1912 / 3902 | 34 | 46,944,788 |
-| 5 | indirect | 135 / 215 / 1964 | 222 / 1639 / 4496 | 51 | 46,945,068 |
-| 50 | direct | 157 / 206 / 2058 | 157 / 228 / 2323 | 63 | 47,072,948 |
-| 50 | indirect | 159 / 236 / 2285 | 197 / 245 / 2262 | 82 | 47,073,228 |
-| 220 | direct | 239 / 363 / 2411 | 283 / 919 / 5839 | 144 | 47,557,108 |
-| 220 | indirect | 255 / 395 / 2263 | 310 / 420 / 3220 | 163 | 47,557,388 |
+| 5 | direct | 124 / 191 / 2252 | 117 / 174 / 2056 | 34 | 46,944,788 |
+| 5 | indirect | 154 / 202 / 3058 | 164 / 197 / 2109 | 51 | 46,945,068 |
+| 50 | direct | 176 / 219 / 2026 | 161 / 208 / 2171 | 63 | 47,072,948 |
+| 50 | indirect | 228 / 273 / 2090 | 195 / 249 / 2052 | 82 | 47,073,228 |
+| 220 | direct | 365 / 2579 / 17081 | 257 / 356 / 2105 | 144 | 47,557,108 |
+| 220 | indirect | 325 / 426 / 3166 | 271 / 387 / 2387 | 163 | 47,557,388 |
 
-Fixed missed 0/4320 at 4.167 ms. Float missed two single frames. At 220 bodies,
-765,336 triangles/pass, fixed indirect averaged 74,564 uploaded bytes/frame,
-4.3 µs cull, 46.3 shadow, 82.8 world, 6.1 post. Process high-water RSS was
-307,764 KiB fixed and 295,464 KiB float, including the driver and fixtures.
-First device-warm scene setup through first frame was 104/83 ms. Direct was
-cheaper on these small bucket counts. Use direct for the initial phone probe.
-These measurements cannot establish end-to-end cadence on any target.
+Final source 424681c. Fixed indirect missed 0/2160 at 4.167 ms. Fixed direct
+missed 2/2160, both consecutive at 220 bodies. Float missed 0/4320. All p99
+values fit. At 220 bodies, 765,336 triangles/pass, fixed indirect averaged
+74,564 uploaded bytes/frame, 119.6 µs CPU to submit, 4.3 µs GPU cull,
+46.4 shadow, 82.8 world, 6.1 post. Process high-water RSS was 290,948 KiB
+fixed and 296,216 KiB float, including driver and fixtures. First scene
+setup through first frame took 138/61 ms after device creation. Direct had
+lower GPU span on all three loads. No causal attribution for host outliers.
 
 ## Integration and remaining work
 
