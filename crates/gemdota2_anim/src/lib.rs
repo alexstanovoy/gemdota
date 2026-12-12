@@ -18,3 +18,5 @@ mod skeleton;
 pub use skeleton::*;
 mod sample;
 pub use sample::*;
+mod animator;
+pub use animator::*;

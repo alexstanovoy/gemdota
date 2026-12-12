@@ -179,3 +179,64 @@ mod tests {
         assert_eq!(resume.age_at(GameTime(124)), Some(target));
     }
 }
+
+/// Simulator progress units, never a duration. A match defines their scale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beats(pub u32);
+
+/// Disclosed progress from the start of a swing or cast, through recovery.
+/// Supply the current gain, including any cap, slow or facing penalty, exactly once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActionProgress {
+    pub elapsed: Beats,
+    pub point: Beats,
+    pub per_second: Beats,
+}
+
+impl ActionProgress {
+    /// The point in the original animation maps to the gameplay point. The same
+    /// rule handles a cast, an attack and a rate change during either one.
+    pub fn timing(self, at: GameTime, authored: Span) -> Option<Timing> {
+        let threshold = NonZeroU32::new(self.point.0)?;
+        let phase = (u128::from(self.elapsed.0) * u128::from(authored.0)) << 16;
+        // Round up by at most one fractional bit so adding the floor of the
+        // remaining advance still lands exactly on an integral marker.
+        let age = Age(u64::try_from(phase.div_ceil(u128::from(threshold.get()))).ok()?);
+        let mut a = u64::from(self.per_second.0) * u64::from(authored.0);
+        let mut b = u64::from(threshold.get()) * 1_000_000;
+        let (clip, game) = (a, b);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let rate = Rate {
+            clip: u32::try_from(clip / a).ok()?,
+            game: NonZeroU32::new(u32::try_from(game / a).ok()?)?,
+        };
+        Some(Timing { at, age, rate })
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    #[test]
+    fn progress_with_non_integral_anchor_hits_the_disclosed_point() {
+        let progress = ActionProgress {
+            elapsed: Beats(100),
+            point: Beats(300),
+            per_second: Beats(1000),
+        };
+        let timing = progress.timing(GameTime(5), Span(400_000)).unwrap();
+        let release = Age::from_micros(400_000).unwrap();
+        assert_eq!(timing.reaches(release), Some(GameTime(200_005)));
+        assert_eq!(timing.age_at(GameTime(200_005)), Some(release));
+        let held = ActionProgress {
+            per_second: Beats(0),
+            ..progress
+        }
+        .timing(GameTime(5), Span(400_000))
+        .unwrap();
+        assert_eq!(held.rate, Rate::HOLD);
+        assert_eq!(held.reaches(release), None);
+    }
+}

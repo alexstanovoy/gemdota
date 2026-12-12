@@ -375,3 +375,137 @@ fn walk_uses_all_authored_turn_keys_as_deltas_over_the_same_base() {
     }
     assert_ne!(poses[0], poses[2]);
 }
+
+fn intent(activity: ActivityId, at: i64, occurrence: u64) -> AnimIntent<'static> {
+    AnimIntent {
+        selection: Selection::Activity(activity, &[]),
+        phase: Phase::Rest,
+        key: DrawKey {
+            occurrence: OccurrenceId(occurrence),
+            ..KEY
+        },
+        timing: Timing {
+            at: GameTime(at),
+            age: Age::ZERO,
+            rate: Rate::NORMAL,
+        },
+    }
+}
+
+#[test]
+fn cast_uses_the_authored_fade_and_leaves_the_walk_in_its_own_slot() {
+    let graph = load(&Install::open(), "nevermore");
+    let mut animator = Animator::new(&graph);
+    let walk = graph.activity("ACT_DOTA_RUN").unwrap();
+    let raze = graph.activity("ACT_DOTA_RAZE_1").unwrap();
+    let base = animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                phase: Phase::Walk,
+                ..intent(walk, -300_000, 1)
+            },
+        )
+        .unwrap();
+    let placement = GestureSlots::new(2, 5, 8).unwrap();
+    let slot = placement.slot(GestureSlot::Default);
+    let cast = animator
+        .start(
+            slot,
+            AnimIntent {
+                phase: Phase::Cast,
+                ..intent(raze, 0, 2)
+            },
+        )
+        .unwrap();
+    let half = animator.state(GameTime(25_000)).unwrap();
+    assert_eq!(half.current(slot).unwrap().weight.bits(), 32768);
+    let point = animator.state(GameTime(550_000)).unwrap();
+    assert_eq!(point.current(slot).unwrap().sequence.index(), 24);
+    assert_eq!(point.current(slot).unwrap().weight, Weight::ONE);
+    assert_eq!(point.current(Slot::Base).unwrap().handle, base);
+    assert!(point.current(placement.slot(GestureSlot::Attack)).is_none());
+    assert!(
+        point
+            .current(placement.slot(GestureSlot::Absolute))
+            .is_none()
+    );
+    let mut sampler = PoseSampler::new(&graph);
+    sampler.sample(point).unwrap();
+    let at_point = sampler.local().to_vec();
+    sampler.sample(half).unwrap();
+    sampler.sample(point).unwrap();
+    assert_eq!(sampler.local(), at_point);
+    animator
+        .stop(cast, GameTime(550_000), Stop::Fade(Span(80_000)))
+        .unwrap();
+    assert!(
+        animator
+            .state(GameTime(550_000))
+            .unwrap()
+            .current(slot)
+            .is_none()
+    );
+    assert_eq!(
+        animator
+            .state(GameTime(590_000))
+            .unwrap()
+            .layers(slot)
+            .next()
+            .unwrap()
+            .weight
+            .bits(),
+        32768
+    );
+    assert_eq!(
+        animator
+            .state(GameTime(630_000))
+            .unwrap()
+            .layers(slot)
+            .count(),
+        0
+    );
+    assert_eq!(GestureSlots::new(0, 0, 1), None);
+    assert_eq!(Slot::overlay(9), None);
+}
+
+#[test]
+fn interrupted_crossfade_keeps_both_poses_and_rejects_the_old_stop() {
+    let graph = load(&Install::open(), "axe");
+    let mut animator = Animator::new(&graph);
+    let rest = graph.activity("ACT_DOTA_IDLE").unwrap();
+    let walk = graph.activity("ACT_DOTA_RUN").unwrap();
+    let old = animator.start(Slot::Base, intent(rest, 0, 1)).unwrap();
+    animator
+        .start(Slot::Base, intent(walk, 200_000, 2))
+        .unwrap();
+    let half = animator.state(GameTime(300_000)).unwrap();
+    let mut sampler = PoseSampler::new(&graph);
+    sampler.sample(half).unwrap();
+    let before = sampler.local().to_vec();
+    assert_eq!(
+        half.layers(Slot::Base)
+            .map(|s| s.weight.bits())
+            .collect::<Vec<_>>(),
+        [32768, 32768]
+    );
+    animator
+        .start(Slot::Base, intent(rest, 300_000, 3))
+        .unwrap();
+    let interrupted = animator.state(GameTime(300_000)).unwrap();
+    sampler.sample(interrupted).unwrap();
+    assert_eq!(sampler.local(), before);
+    assert_eq!(
+        animator.stop(old, GameTime(300_000), Stop::Snap),
+        Err(AnimError::StaleHandle)
+    );
+    assert_eq!(
+        animator
+            .state(GameTime(500_000))
+            .unwrap()
+            .layers(Slot::Base)
+            .count(),
+        1
+    );
+    assert!(animator.state(GameTime(299_999)).is_none());
+}

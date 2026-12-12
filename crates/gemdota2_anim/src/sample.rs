@@ -1,8 +1,8 @@
 //! Pose evaluation is a pure function of the graph, drivers and current layers. Reuse
 //! one sampler for any number of instances sharing a graph, resetting before each pose.
 use crate::{
-    BonePose, Clip, Cycle, Layer, PoseInputs, Sequence, SequenceGraph, SequenceId, Source, Span,
-    Weight,
+    AnimState, BonePose, Clip, Cycle, Layer, PoseInputs, Sequence, SequenceGraph, SequenceId, Slot,
+    Source, Span, Weight,
 };
 
 impl SequenceGraph {
@@ -36,7 +36,8 @@ impl<'a> PoseSampler<'a> {
         Self {
             graph,
             locals: bones.into(),
-            scratch: vec![BonePose::IDENTITY; 2 * graph.depth * bones.len()].into_boxed_slice(),
+            scratch: vec![BonePose::IDENTITY; 2 * (1 + graph.depth) * bones.len()]
+                .into_boxed_slice(),
         }
     }
 
@@ -46,6 +47,60 @@ impl<'a> PoseSampler<'a> {
 
     pub fn reset(&mut self) {
         self.locals.copy_from_slice(self.graph.bind_pose())
+    }
+
+    /// Each transitioning arm is evaluated over the same underlying pose. Sequentially
+    /// applying two half weights to bind would leave a quarter of the bind pose visible.
+    pub fn sample(&mut self, state: AnimState<'_>) -> Result<(), &'static str> {
+        if !std::ptr::eq(self.graph, state.graph()) {
+            return Err("animation state belongs to another graph");
+        }
+        self.reset();
+        let evaluation = Evaluation {
+            graph: self.graph,
+            pose: state.drivers(),
+        };
+        let (under, rest) = self.scratch.split_at_mut(self.locals.len());
+        let (arm, scratch) = rest.split_at_mut(self.locals.len());
+        for slot in Slot::all() {
+            let mut layers = state.layers(slot).peekable();
+            let Some(first) = layers.next() else { continue };
+            if layers.peek().is_none() {
+                evaluation.apply(
+                    Source::Sequence(first.sequence),
+                    first.cycle,
+                    first.weight,
+                    &mut self.locals,
+                    scratch,
+                );
+                continue;
+            }
+            under.copy_from_slice(&self.locals);
+            let mut total = 0;
+            for layer in std::iter::once(first).chain(layers) {
+                arm.copy_from_slice(under);
+                evaluation.apply(
+                    Source::Sequence(layer.sequence),
+                    layer.cycle,
+                    Weight::ONE,
+                    arm,
+                    scratch,
+                );
+                total += u64::from(layer.weight.bits());
+                let w = Weight::ratio(u64::from(layer.weight.bits()), total);
+                for (dst, &src) in self.locals.iter_mut().zip(arm.iter()) {
+                    *dst = dst.blend(src, w)
+                }
+            }
+            if let Some(weight) = Weight::from_bits(total as u32)
+                && weight < Weight::ONE
+            {
+                for (dst, &base) in self.locals.iter_mut().zip(under.iter()) {
+                    *dst = base.blend(*dst, weight)
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn layer(

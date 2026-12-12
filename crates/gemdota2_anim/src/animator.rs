@@ -1,0 +1,402 @@
+//! Discrete segment decisions. The host applies disclosed facts in timestamp order,
+//! sampling the resulting state at any time up to its next change.
+use crate::{
+    ActivityId, Age, Cycle, DrawKey, GameTime, GestureSlot, ModifierId, PoseInputs, SequenceGraph,
+    SequenceId, Span, Timing, Weight,
+};
+
+pub const OVERLAYS: usize = 9;
+const TRACKS: usize = OVERLAYS + 1;
+const MAX_TRANSITION_SEGMENTS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Overlay(u8);
+
+/// Overlay indices are zero-based and in composition order. Model autolayers never
+/// occupy a slot in this array.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Slot {
+    Base,
+    Overlay(Overlay),
+}
+
+impl Slot {
+    pub fn overlay(index: u8) -> Option<Self> {
+        (usize::from(index) < OVERLAYS).then_some(Self::Overlay(Overlay(index)))
+    }
+    pub fn index(self) -> usize {
+        match self {
+            Self::Base => 0,
+            Self::Overlay(Overlay(i)) => usize::from(i) + 1,
+        }
+    }
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Base).chain((0..OVERLAYS as u8).map(|i| Self::Overlay(Overlay(i))))
+    }
+}
+
+/// Client-side routing data. The script supplies the symbolic slot, not the dump's
+/// overlay index. Keep an absent gesture distinct from all three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GestureSlots {
+    default: Slot,
+    absolute: Slot,
+    attack: Slot,
+}
+
+impl GestureSlots {
+    pub fn new(default: u8, absolute: u8, attack: u8) -> Option<Self> {
+        if default == absolute || absolute == attack || attack == default {
+            return None;
+        }
+        Some(Self {
+            default: Slot::overlay(default)?,
+            absolute: Slot::overlay(absolute)?,
+            attack: Slot::overlay(attack)?,
+        })
+    }
+    pub fn slot(self, kind: GestureSlot) -> Slot {
+        match kind {
+            GestureSlot::Default => self.default,
+            GestureSlot::Absolute => self.absolute,
+            GestureSlot::Attack => self.attack,
+        }
+    }
+}
+
+/// Disclosed phase or presentation role, independent of any asset name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Rest,
+    Walk,
+    Turn,
+    Attack,
+    Cast,
+    Channel,
+    Recovery,
+    Gesture,
+    Ambient,
+    Death,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Selection<'a> {
+    Activity(ActivityId, &'a [ModifierId]),
+    Named(SequenceId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AnimIntent<'a> {
+    pub selection: Selection<'a>,
+    pub phase: Phase,
+    pub key: DrawKey,
+    pub timing: Timing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Snap,
+    Authored,
+    Fade(Span),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimError {
+    OutOfOrder,
+    StaleHandle,
+    NoSequence,
+    WrongGraph,
+    TooManyTransitions,
+    TimeOverflow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Handle {
+    slot: Slot,
+    generation: u64,
+}
+
+impl Handle {
+    pub fn slot(self) -> Slot {
+        self.slot
+    }
+    pub fn generation(self) -> u64 {
+        self.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fade {
+    pub start: GameTime,
+    pub duration: Span,
+    pub from: Weight,
+    pub to: Weight,
+}
+
+impl Fade {
+    pub fn at(self, at: GameTime) -> Weight {
+        let elapsed = at.0.saturating_sub(self.start.0).max(0) as u64;
+        let t = Weight::ratio(elapsed, u64::from(self.duration.0));
+        if self.to == Weight::ZERO {
+            self.from.product(t.complement())
+        } else {
+            self.from.complement().product(t.complement()).complement()
+        }
+    }
+}
+
+/// Publish at event rate. A replacement invalidates its predecessor's handle
+/// immediately, even while the predecessor remains visible during a transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub handle: Handle,
+    pub key: DrawKey,
+    pub phase: Phase,
+    pub sequence: SequenceId,
+    pub duration: Span,
+    pub looping: bool,
+    pub timing: Timing,
+    pub fade: Fade,
+    pub fade_out: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerSample {
+    pub handle: Handle,
+    pub phase: Phase,
+    pub sequence: SequenceId,
+    pub cycle: Cycle,
+    pub weight: Weight,
+}
+
+impl Segment {
+    pub fn sample(&self, at: GameTime) -> Option<LayerSample> {
+        let age = self.timing.age_at(at)?;
+        let cycle = age.cycle(self.duration, self.looping);
+        let mut weight = self.fade.at(at);
+        if !self.looping && self.handle.slot != Slot::Base && self.duration.0 != 0 {
+            let remaining = u64::from(self.duration.0).saturating_sub(age.micros());
+            if remaining == 0 {
+                weight = Weight::ZERO
+            } else {
+                weight = weight.min(Weight::ratio(remaining, u64::from(self.fade_out.0)))
+            }
+        }
+        Some(LayerSample {
+            handle: self.handle,
+            phase: self.phase,
+            sequence: self.sequence,
+            cycle,
+            weight,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Track {
+    segments: Vec<Segment>,
+}
+
+impl Track {
+    fn current(&self) -> Option<&Segment> {
+        self.segments.last().filter(|s| s.fade.to == Weight::ONE)
+    }
+
+    fn fade_out(&mut self, at: GameTime, duration: Span) {
+        self.segments.retain_mut(|s| {
+            if duration.0 == 0 {
+                return false;
+            }
+            let Some(sample) = s.sample(at) else {
+                return false;
+            };
+            s.fade = Fade {
+                start: at,
+                duration,
+                from: sample.weight,
+                to: Weight::ZERO,
+            };
+            sample.weight != Weight::ZERO
+        });
+    }
+}
+
+#[derive(Clone)]
+pub struct Animator<'a> {
+    graph: &'a SequenceGraph,
+    drivers: PoseInputs,
+    tracks: [Track; TRACKS],
+    generation: u64,
+    latest: GameTime,
+}
+
+impl<'a> Animator<'a> {
+    pub fn new(graph: &'a SequenceGraph) -> Self {
+        Self {
+            graph,
+            drivers: PoseInputs::new(graph),
+            tracks: std::array::from_fn(|_| Track::default()),
+            generation: 0,
+            latest: GameTime(i64::MIN),
+        }
+    }
+
+    pub fn drivers(&self) -> &PoseInputs {
+        &self.drivers
+    }
+
+    pub fn set_drivers(&mut self, at: GameTime, drivers: &PoseInputs) -> Result<(), AnimError> {
+        self.check_time(at)?;
+        if !drivers.fits(self.graph) {
+            return Err(AnimError::WrongGraph);
+        }
+        self.drivers.clone_from(drivers);
+        self.latest = at;
+        Ok(())
+    }
+
+    pub fn segments(&self, slot: Slot) -> &[Segment] {
+        &self.tracks[slot.index()].segments
+    }
+
+    pub fn current(&self, slot: Slot) -> Option<&Segment> {
+        self.tracks[slot.index()].current()
+    }
+
+    fn check_time(&self, at: GameTime) -> Result<(), AnimError> {
+        if at < self.latest {
+            return Err(AnimError::OutOfOrder);
+        }
+        Ok(())
+    }
+
+    /// Start an explicitly reported occurrence. Repeated observations of the
+    /// same action should update its handle, never reroll its variant.
+    pub fn start(&mut self, slot: Slot, intent: AnimIntent<'_>) -> Result<Handle, AnimError> {
+        let at = intent.timing.at;
+        self.check_time(at)?;
+        let id = match intent.selection {
+            Selection::Activity(activity, active) => self
+                .graph
+                .select(activity, active, intent.key)
+                .ok_or(AnimError::NoSequence)?,
+            Selection::Named(id) => id,
+        };
+        let seq = self.graph.sequence(id).ok_or(AnimError::NoSequence)?;
+        let duration = self
+            .graph
+            .duration(id, &self.drivers)
+            .ok_or(AnimError::WrongGraph)?;
+        let handle = Handle {
+            slot,
+            generation: self
+                .generation
+                .checked_add(1)
+                .ok_or(AnimError::TimeOverflow)?,
+        };
+        let track = &mut self.tracks[slot.index()];
+        let mut fade = seq.fade_in.unwrap_or_default();
+        if let Some(current) = track.current() {
+            fade = fade.min(current.fade_out);
+        } else if slot == Slot::Base && track.segments.is_empty() {
+            fade = Span(0);
+        }
+        if seq.flags.snap || intent.timing.age != Age::ZERO {
+            fade = Span(0)
+        }
+        if fade.0 > 0
+            && track.segments.len() >= MAX_TRANSITION_SEGMENTS
+            && track
+                .segments
+                .iter()
+                .all(|s| s.sample(at).is_some_and(|s| s.weight > Weight::ZERO))
+        {
+            return Err(AnimError::TooManyTransitions);
+        }
+        track.fade_out(at, fade);
+        track.segments.push(Segment {
+            handle,
+            key: intent.key,
+            phase: intent.phase,
+            sequence: id,
+            duration,
+            looping: seq.flags.looping,
+            timing: intent.timing,
+            fade: Fade {
+                start: at,
+                duration: fade,
+                from: Weight::ZERO,
+                to: Weight::ONE,
+            },
+            fade_out: seq.fade_out.unwrap_or_default(),
+        });
+        self.generation = handle.generation;
+        self.latest = at;
+        Ok(handle)
+    }
+
+    fn active(&mut self, handle: Handle, at: GameTime) -> Result<&mut Track, AnimError> {
+        self.check_time(at)?;
+        let track = &mut self.tracks[handle.slot.index()];
+        if track.current().map(|s| s.handle) != Some(handle) {
+            return Err(AnimError::StaleHandle);
+        }
+        Ok(track)
+    }
+
+    pub fn reanchor(
+        &mut self,
+        handle: Handle,
+        phase: Phase,
+        timing: Timing,
+    ) -> Result<(), AnimError> {
+        let track = self.active(handle, timing.at)?;
+        let current = track.segments.last_mut().ok_or(AnimError::StaleHandle)?;
+        current.timing = timing;
+        current.phase = phase;
+        self.latest = timing.at;
+        Ok(())
+    }
+
+    pub fn stop(&mut self, handle: Handle, at: GameTime, stop: Stop) -> Result<(), AnimError> {
+        let track = self.active(handle, at)?;
+        let duration = match stop {
+            Stop::Snap => Span(0),
+            Stop::Authored => track.current().ok_or(AnimError::StaleHandle)?.fade_out,
+            Stop::Fade(span) => span,
+        };
+        track.fade_out(at, duration);
+        self.latest = at;
+        Ok(())
+    }
+
+    /// Use a snapshot of this animator when seeking before its latest input.
+    pub fn state(&self, at: GameTime) -> Option<AnimState<'_>> {
+        (at >= self.latest).then_some(AnimState { animator: self, at })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct AnimState<'a> {
+    animator: &'a Animator<'a>,
+    at: GameTime,
+}
+
+impl<'a> AnimState<'a> {
+    pub fn graph(self) -> &'a SequenceGraph {
+        self.animator.graph
+    }
+    pub fn drivers(self) -> &'a PoseInputs {
+        self.animator.drivers()
+    }
+    pub fn current(self, slot: Slot) -> Option<LayerSample> {
+        self.animator.current(slot)?.sample(self.at)
+    }
+    pub fn layers(self, slot: Slot) -> impl Iterator<Item = LayerSample> + 'a {
+        self.animator
+            .segments(slot)
+            .iter()
+            .filter_map(move |s| s.sample(self.at))
+            .filter(|s| s.weight > Weight::ZERO)
+    }
+}
