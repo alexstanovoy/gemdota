@@ -1,62 +1,53 @@
-# DotaOSS client
+# DotaOSS client progress
 
-**Acceptance at `a703452`** One `tools/precheck` run. All 11 gate controls, guard checks, resolved graphs, formatting and workspace Clippy passed. Of 326 distinct Rust cases, 325 passed and the expanded scoreboard made the scenario's unscoped level lookup ambiguous. Scoping each lookup to its own widget fixed the remaining case. Only the broken test ran again, with the existing exact text, geometry and input checks intact. Includes all 55 engine scenarios. Count the isolated ALSA child once. One timing probe was intentionally filtered.
+**First path complete in Rust.** [Run it](README.md). The native lobby probe and web socket callbacks share `ClientApp`. Neither host presents a complete playable match yet. [Contracts](INTEGRATION.md) · [Simulator handoff](BOTA-NEEDS.md).
 
-Targeted Clippy on both hosts and the changed test passed after making both product dependency checks visible in all configurations. The final wasm32 web check passed with the pinned replay writer warning. Local logs are `target/acceptance.log`, `target/acceptance-hud.log` and `target/acceptance-wasm.log`. Later lane changes receive targeted checks.
+## Verification
 
-| Implemented | Check |
+| Scope | Result |
 |---|---|
-| Rust 2024 workspace, sealed monotonic clock ports, shared scene keys, sourced scenario expectations | Targeted Clippy and `regressing_port_never_rewinds_the_clock` passed. |
-| Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Eight `scenarios::playout` tests passed at 10–240 Hz, including a server pause and one resync across 100 same-instant receipts. |
-| Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
-| Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
-| Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs, including a same-ability rebind. |
-| One event-driven ClientApp and a pinned Seat adapter. Lobby, filtered chat, complete ticks, command admission, observed order tick and bounded outbox | Two `scenarios::feed` tests and core Clippy passed. The pin warns about an unused replay writer method with the writer disabled. |
-| In-process two-player lockstep server over framed loopback. The last join starts selection. Server picks precede MatchStart on this pin. | `join_chat_start_select_and_play_a_live_solo_match` passed in 0.17 s. Checks lobby, chat echo, hero, selection, movement, attack-move, learn, cast event and leave. |
-| Second two-seat scenario at the demo map starts | `displayed_enemy_receives_a_targeted_melee_strike` passed in 0.06 s. Exact spawn positions, attack target, one launch and one damage event. Hero Demo requires cheats enabled. No cheat orders. |
-| SceneReader publishes ordered instance lifetimes and transform changes per cut | Two `scenarios::scene` tests passed. Independent CPU reconstruction, delayed consumers, lost history and fresh baselines. |
-| Engine to mixer using the audio lane | `a_projected_marker` with deterministic-render passed in 0.12 s. Installed attack soundevent with three simultaneous layers and a 50 ms child. Absolute samples at 1× and 8× without frames. No gameplay trigger claimed. |
-| Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
-| Coarse host clocks | `coarse_clock_callbacks` reproduced a dropped reply. The wire now preserves causal order on equal readings and rejects actual clock regression. Lockstep catch-up also passed after a one-second host stall. |
-| Scripted network | `one_stalled_frame` passed in 0.07 s. A one-second stall delayed six ticks, each handler ran once. The reader reproduced every public pose from the independent pre-Seat records. Receipt reached tick 7 while presentation held at tick 2. |
-| Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
-| Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
-| Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Eleven source and graph controls passed individually. Nine Rust clock exceptions. The additional Linux thread clock is confined to the teamfight measurement. Two JS workers have six clock reads each and the render probe has two. Both render HTML probes have one animation frame callback. Rustc rejected both forbidden product features through the shared guard. |
-| UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
-| Scores and victory | `live_scoreboard_binds` passed in 0.43 s. Both players and heroes, only local gold, no work on rebinding, cleared rows on close and a server-confirmed Radiant victory. |
-| Glyph bindings | `installed_glyphs_share` passed. Exact stock cap bytes, physical bounds, UVs, tint and one upload for two occurrences. Page exhaustion, font-set mismatch and device loss covered. Full HUD composition remains open. |
-| Match chat | `live_team_chat_appears` passed in 0.46 s. Localized channel, sender retained at receipt, literal user text, no line before echo or extra dirty work. |
-| Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
-| Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
-| Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
-| Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. The [lane delivery probe](crates/gemdota2_assets/DELIVERY.md) measured desktop Chromium loopback loads of 5.429–8.475 s for the full working set. No device upload. |
-| Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate keys may select the same variant. `a_live_windup` verified the disclosed spell’s installed gesture and cast point. |
-| Voice to face | `the_committed_voice` passed. Shared cursor at 96 ms. Revoking the emitter clears all 45 flex weights. |
-| Audio hosts | CPAL null-device reopen and stale callback tests passed. Browser worker and AudioWorklet adapter checked for wasm32. No physical output. |
-| Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
-| Particle device | `gpu_readback_matches_all_128_bytes` passed with deterministic-render. Shared effect types moved out of the compute crate and a graph control bars it from the engine. |
-| Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
-| Server to audio | `live_cast_commit` passed in 0.27 s. Typed cast hooks, installed AbilitySound, authorized follow, exact occurrence and sample. Independent caster and target grants passed. Trigger parity with Dota remains open. |
-| Server to assets to animation | `a_disclosed_template` with `cook` passed in 0.83 s including a cold one-body in-memory fixture. Confirms 73 installed sequences, matching rig lengths and wrong-template rejection. |
-| Fixed-point picking | Three new `cook` scenarios passed for a live tower selection, an aimed cast confirmed against the picked enemy, and invalid viewport rejection. Analytic camera, authored box sets and bind poses. Non-box hit shapes are explicitly unsupported. |
-| Headless device path | `live_bracket_and_cooked_skeleton` with `render` passed in 1.08 s. A live transform, cooked material, original rig and palette reached Vulkan. Diffuse warp now uses the same linear lookup role on cook and render. |
-| Animated GPU readback | `every_animated_vertex` passed in 0.95 s for a specified half-cycle pose against independent widened CPU arithmetic. No image or golden. |
-| Timing publication | `delayed_input_samples` and `rendering_at_arbitrary` passed. Scene cuts carry their own mapping. An older timestamp sees only records then received, intersected with current visibility. |
+| One `tools/precheck` at `a703452` | 11 gate controls, product rejection, resolved dependency graphs, Rustfmt and workspace Clippy with warnings denied passed. 325 of 326 distinct Rust tests passed, including install and headless device checks. Count the isolated ALSA child once. The timing probe was intentionally filtered. |
+| Correction `4ced00b` | The expanded scoreboard made the scenario's root lookup for `LevelLabel` ambiguous. Scoped it to the XP widget and kept every exact assertion. The failed test passed in 0.41 s. All 55 engine scenarios accounted for. Clippy on changed hosts and scenario passed. The wasm32 web check passed with one unused replay writer warning in the pin. |
+| Subsequent lane merges | Four new asset tests and the Vulkan particle phase-order test passed. Targeted Clippy passed on affected crates and examples. Checked changed source and manifests against the nine reviewed Rust exceptions. No second suite run. |
+| Local logs | `target/acceptance.log`, `target/acceptance-hud.log`, `target/acceptance-wasm.log`. No reference approvals changed. |
 
-Next up are scene and FX bindings. The second render merge passed the new combined multiblend, water and hero test, 65-particle and selection test, and installed GPU palette test. Verify the stock camera, terrain depth, posed picking and overlap priority against the reference. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+## Implemented paths
+
+| Boundary | Evidence in [Rust scenarios](crates/gemdota2_e2e/tests/scenarios) |
+|---|---|
+| Foundation | Rust 2024, no-std engine, sealed clock ports, private stamps, bounded queue, typed command and asset handles, feature guards and sourced expectations. Host time, RNG, shader ordering and dependency gates in `tools/`. |
+| Live session | `local_lobby.rs` checks chat, exact orders, learn, cast, targeted melee damage, split ticks, refusal, receipt, settlement and result. Real in-process bota over private loopback. Last join opens selection. Picks precede MatchStart. The pin lacks a manual in-memory host covering lobby chat. |
+| Time and input | Tests at 10–240 Hz cover p95 jitter, holds, slew, resync, pause, reconnect, seeks and 8×. A one-second stall delivers seven cuts exactly once, showing tick 2 at receipt 7. Input retains the displayed tick and rejects revoked targets and changed binding revisions. No velocity extrapolation without authorized motion. |
+| UI and picking | Live stock lobby rows, card lock, HUD button geometry, team chat echo, hidden opponent gold and victory label. Tower selection and targeted cast use authored boxes, bind poses and caller-supplied ground depth. Glyph masks preserve subpixel geometry and recover on device loss. |
+| Scene and effects | Every public pose checked against pre-Seat frames. Stale mount and lost-reader recovery. Installed actor, 73 sequences, authorized windup, per-vertex CPU/Vulkan comparison and direct particle buffer swaps. Skipped facts without game time cannot start an effect. |
+| Sound | Exact 48 kHz layer starts at 1× and 8×, live cast roles, independent emitter grants, voice-to-face cursor and revocation. Native null output and browser adapter checks. |
+
+## Merged lane heads
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
-| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` → `2e8dd0f` → `4a25110` → `3fcbbe8` | Soundtrack and sample stream. Install checks passed for disclosed outcomes, origins, pulses, phases, loops and releases. Qualified attack procs need simulator support. |
-| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` → `41ebb9a` → `5cc61f2` → `6d78086` → `7f4ddb4` → `ee52dc3` → `c6fd810` | Stock HUD with typed actions and signed clock. Settled layout, font raster, retained paint, captured tooltip, arrow rebinding and full-HUD draw checks passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
-| Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` → `d00d077` → `256c570` → `f304da2` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. Pack v6 preserves wide coordinates and N-way flex inputs. Both new checks passed. The actor uploader refuses positions requiring extra scaling. Native dev-only particle decoder. Four new coverage, snapshot and sound tests passed after acceptance. |
-| Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` → `0cd44af` → `ab2c799` | Signed game time, distinct occurrence keys and explicit base precedence tested. 127-hero routing and all gesture slots verified, including one inherited channel and three inherited slots. Both summon declaration checks passed. |
-| Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` → `51a3f27` → `e04a5ed` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Visibility, child bursts and volume placement covered. Lane reports 17,195 complete hero trees. The post-acceptance phase order and rejection test passed on Vulkan. |
-| Render | `0599b4e` → `e32c642` → `9d74289` → `fc8642e` → `2459b61` → `b4fc30a` | Transactional model slot mapping, epoch and bracket transfer. Both timing examples have counted clock exemptions. Product excludes the combined fixture. Direct particle transfer passed the CPU comparison through both buffer swaps. Latest camera comparison example passed Clippy. |
+| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` → `2e8dd0f` → `4a25110` → `3fcbbe8` | Typed cast hooks and sample stream. Device adapters live in the hosts. Pulse and proc attribution need simulator support. |
+| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` → `41ebb9a` → `5cc61f2` → `6d78086` → `7f4ddb4` → `ee52dc3` → `c6fd810` | Panorama [draw v1](crates/gemdota2_ui/DRAW.md), skrifa 0.44, scoped HUD controls. The engine binds roster, draft, abilities, chat and result. |
+| Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` → `d00d077` → `256c570` → `f304da2` | Pack v6, worker completion epochs, cache, checked actor narrowing. Native dev-only particle decoder. [Delivery](crates/gemdota2_assets/DELIVERY.md). |
+| Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` → `0cd44af` → `ab2c799` | Signed anchors and occurrence keys. Checked 127 heroes, one inherited channel, three inherited slots and summon declaration ownership. |
+| Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` → `51a3f27` → `e04a5ed` | Device-independent effect IDs and signed times. Vulkan evaluator, fallback per unsupported node, 17,195 complete hero trees reported by the lane. |
+| Render | `0599b4e` → `e32c642` → `9d74289` → `fc8642e` → `2459b61` → `b4fc30a` | Transactional actor slots, cooked surfaces, checked WGSL math, live GPU particle spans and mask uploads. [Workloads](crates/gemdota2_render/LANE.md). |
 
-The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). The combined fixture at `9d74289` missed both visual checks (river 13.434 / 0.6312, mid 16.969 / 0.4884 mean CIEDE2000 / SSIM). The build checks the animation math mode and normalizes WGSL. The combined desktop probe measured 2.967 ms deterministic p99 (0 of 720 over 4.167 ms) and 59.92 fps in 60 Hz desktop Chrome. Missing equipment, some effects, UI, simulation and native presentation prevent a full workload claim. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 
-**Owner decision** During a stall, target the last displayed binding and reject changed or revoked targets on issue. Recommended until measured against the reference client.
+## Measured limits
 
-Run `tools/precheck` after sourcing the unit environment for final acceptance. It checks sources, resolved graphs, formatting, Clippy, scenarios, wasm and product guards.
+- The [render lane](crates/gemdota2_render/LANE.md) measured 2.967 ms deterministic p99 and zero misses over 720 frames on the 1080p combined Vulkan fixture. Desktop Chromium delivered 59.92 fps on a 60 Hz display. Timing excludes full simulation, UI, equipment, live particle dispatch and native presentation. **240 fps end to end and 15 fps on Pixel 10 Chrome remain unverified.**
+- River and mid reference checks failed at mean ΔE2000 / SSIM of 13.434 / 0.6312 and 16.969 / 0.4884. The later world survey has 15 bound frames and five diagnostic frames. Missing vegetation, sight, lighting and material inputs remain visible gaps.
+- Desktop [range delivery](crates/gemdota2_assets/DELIVERY.md) took 5.429–8.475 s across three full-resolution tiers. [Pixel memory figures](crates/gemdota2_assets/PIXEL.md) are estimates. No handset measurement.
+
+## Next work and owner decisions
+
+1. Finish the native and web presentation loop, stock atlas images, transformed clips, HUD controls, posed picks and terrain depth. Keep the native and browser logic in the same application.
+2. Close one ability through authorized animation, control points, sound, child systems and rendering. Then exercise concealment and overlapping lifetimes. Continue the replay feed beyond the existing clock controls.
+3. Measure the complete deterministic workload and sustained Pixel 10 Chrome workload, including frame tails, simulation rate, misses and memory.
+
+| Owner question | Recommendation |
+|---|---|
+| Which observation owns a click during a stall? | Keep the implemented displayed revision, recheck authority and reject changed slots. Verify against a stalled reference capture. |
+| Which simulator changes come first? | Prioritize the manual host and pure session, observed order binding, signed game time and disclosed action lifetimes. Review each [fact request](BOTA-NEEDS.md) before protocol changes. |
+| What should be admitted for mobile? | Test ASTC first when supported, ETC2 otherwise, with full-resolution UI. Keep both performance targets open until on-device results exist. |
