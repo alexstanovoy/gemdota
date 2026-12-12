@@ -261,3 +261,55 @@ cost excludes the newly added evaluator dispatch and gather. The fixture
 uses the first sprite sheet frame and simplified additive/alpha blending.
 It still needs animated sheets, non-sprite draws, equipment, environmental
 lighting and actual match visibility for visual parity.
+
+
+## Fixed world comparisons, build 6997
+
+The sweep discovers Dota captures without HUD, staged actors or setup
+commands. Validate build, identity, scenario, tick, viewport and actual
+eye, angles, distance and FOV before comparing. Render the terrain at the
+recorded physical size, with repeated exact colour and depth. No actual
+sight field or synchronized water time is supplied. The initial renderer
+used full visibility, global day lighting and a fixed water instant. The
+injected teamfight has no matching stock capture. Exclude it and all actor
+or HUD scenarios from this world comparison. A dash means unbound provenance
+and the result is diagnostic only. No stock files or approvals changed.
+
+Run `match_scene sweep target/before` under the resource wrapper with fixture,
+snapshot and deterministic-render. Then run `examples/compare.py target/before`
+using the same reference metrics module. This is full-image ΔE2000 / SSIM.
+The 13 bound cases have 15 frames. Five more frames are unbound.
+
+| Scene | Identity | Tick | Before |
+|---|---|---:|---:|
+| 01_terrain_day_mid | 73f1331d93ba21cf | 35 | 16.970 / 0.4884 |
+| 02_terrain_night_mid | 3ddaa40ff7575c59 | 31 | 22.329 / 0.5125 |
+| 03_terrain_fow_river | fdaf710d05069881 | 31 | 13.467 / 0.6294 |
+| 03a_terrain_river_vision | 402b5589b8fa78d2 | 30 | 13.444 / 0.6311 |
+| 07_river_nw | f91b4d7321ddca16 | 34 | 14.249 / 0.5926 |
+| 08_river_se1 | 3eafa163639d43ee | 33 | 17.983 / 0.5307 |
+| 09_river_se2 | 20065e4f77201e18 | 32 | 19.120 / 0.4098 |
+| 10_river_nw2 | dc9d57e7544a97c2 | 32 | 15.607 / 0.5312 |
+| 11_river_night_mid | bcd31d6b120e2c84 | 31 | 21.755 / 0.6405 |
+| 12_river_night_se1 | 4ff09246c121c33f | 33 | 22.546 / 0.5810 |
+| 13_void_west_edge | 468fef7589e6b7f1 | 32 | 21.209 / 0.5117 |
+| 14_grass_mid_jungle | — | 30 | 18.315 / 0.4328 |
+| 15_grass_radiant_jungle | — | 30 | 15.047 / 0.6079 |
+| 16_grass_bot_lane | — | 30 | 18.093 / 0.4446 |
+| 17_grass_top_lane | — | 31 | 20.307 / 0.4503 |
+| audio_ambient_day | 98e0f98676a0bec2 | 31 | 17.012 / 0.4843 |
+| audio_ambient_day | 98e0f98676a0bec2 | 330 | 16.998 / 0.4883 |
+| audio_ambient_night | 4ea4e13601a58cf8 | 31 | 22.344 / 0.5157 |
+| audio_ambient_night | 4ea4e13601a58cf8 | 331 | 22.200 / 0.5227 |
+| dota_river | — | 30 | 13.325 / 0.5975 |
+
+Initial causes identified by source inspection and the install inventory
+
+- Mid and jungle lack trees. The 40 nearby tree placements included model
+  instances with a default mask but no geometry from the generic reader.
+- Day and night use the same global lighting despite four authored day/night
+  volumes. The river uses material-local flow and omits the map flow texture.
+- Multiblend omits the layer tint selectors and world UV mode. The overlay
+  applies the same depth rule to coincident surfaces.
+- The edge capture reaches a texture-free solid shader. Bottom lane also
+  reaches crystal shader variants that the material adapter rejects.
