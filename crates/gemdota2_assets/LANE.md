@@ -36,6 +36,8 @@ Run `python3 tools/verify_absence.py` with DOTA_DIR. The independent scan verifi
 
 ## Verification and costs
 
+[Pixel 10 plan](PIXEL.md) proposes a 2,048 MiB ceiling. Expected live allocations are 1,753 MiB ASTC and 1,946 MiB ETC2 after dropping uploaded CPU texture copies and streaming the measured 360 MiB audio set. These steps still require host and renderer work and physical-device validation.
+
 - 40 release tests passed. Native Clippy with warnings denied and the wasm probe check passed. Run `cargo test --release --all-targets --all-features` with DOTA_DIR. No generated packs or game files are tracked.
 - [Full match delivery](DELIVERY.md) covers the ten-player replay, per-tier memory, LOD chains, boot budget and measured HTTP range loads. Full texture blocks were 974.50 MiB BC, 777.21 MiB ASTC and 969.68 MiB ETC2. Chromium ran on the workstation.
 - Earlier five-hero CPU probe `cargo run --release --features cook --example asset_cost -- 2 14 41 104 110` took 439 ns/frame median for resident key lookups and first-LOD triangle counts across 31 models. It excluded rendering.

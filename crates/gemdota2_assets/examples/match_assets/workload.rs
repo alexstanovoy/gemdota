@@ -95,6 +95,15 @@ impl Inputs {
                     let bank = names.contains(&path);
                     for event in events {
                         let hash = dotadem::soundevent_hash(&event.name);
+                        if let Some(uses) = self.trace.sounds.get(&hash) {
+                            for clip in &event.files {
+                                if !self.game.contains_resource(clip) {
+                                    println!(
+                                        "unavailable event candidate {hash:08x} {uses} starts {clip}"
+                                    );
+                                }
+                            }
+                        }
                         if bank || self.trace.sounds.contains_key(&hash) {
                             audio.remove(&hash);
                             self.sounds.insert(path.clone());
@@ -213,7 +222,28 @@ fn inspect(inputs: &Inputs) -> Result<()> {
     let audit = inputs.plan(Tier::Bc)?.audit(&inputs.game);
     let mut misses = 0;
     let mut roots = 0;
+    let mut media = std::collections::BTreeMap::new();
     for (kind, path, issue) in audit.rows() {
+        if matches!(
+            kind,
+            Kind::SourceSound
+                | Kind::SourceModel
+                | Kind::SourceMap
+                | Kind::SourcePanorama
+                | Kind::SourceParticle
+                | Kind::SourceSnapshot
+        ) && let Some(size) = inputs.game.byte_len(path)
+        {
+            let channel = if kind == Kind::SourceSound && !path.ends_with(".vsnd_c") {
+                "sound programs".to_string()
+            } else {
+                format!("{kind:?}")
+            };
+            let (count, total, peak) = media.entry(channel).or_insert((0usize, 0u64, 0u64));
+            *count += 1;
+            *total += size;
+            *peak = (*peak).max(size);
+        }
         if kind == Kind::Texture {
             roots += 1;
         }
@@ -222,6 +252,7 @@ fn inspect(inputs: &Inputs) -> Result<()> {
             println!("unavailable {kind:?} {path} {reason}");
         }
     }
+    println!("original media (files, bytes, largest) {media:?}");
     println!("match texture count {roots} missing records {misses}");
     Ok(())
 }

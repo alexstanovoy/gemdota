@@ -9,6 +9,8 @@ The fixture reads all ordinary and sign-on packets of replay 9107999222. Only th
 
 ## Full-resolution measurements on the development machine
 
+Measured on schema 5. Schema 6 adds a position-width tag to vertex buffers and supports three additional off-map effect models. The current replay audit still finds 7,629 logical textures and the same single missing sound. See the [Pixel 10 memory plan](PIXEL.md) for the retained and transient allocations.
+
 A fresh wasm worker per tier fetched exact HTTP 206 ranges from a loopback server with no HTTP cache, up to two in flight. Loads include the 215-byte host pin fetch, range validation, unpacking and publication. File sizes exclude the pin. The 8-resource first-frame pack includes the stock default loading layout, styles, its own three images and regular font. Shared style imagery waits for the HUD. Admission limits are 1 MiB transferred, 2 MiB decoded and 4 ranges. All boot tiers used 3 ranges and 587,508 resident bytes on wasm.
 
 | Pack | Boot file B | Boot ready ms | Match file MiB | Ranges | Match ready s | wasm resident MiB | Texture blocks MiB |
