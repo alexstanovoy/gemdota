@@ -8,17 +8,19 @@
 compile_error!("product builds cannot enable renderer verification features");
 
 pub const PRODUCT_SAFE: bool = !cfg!(any(feature = "snapshot", feature = "deterministic-render"));
-
-mod upload;
-pub use upload::Upload;
 mod projection;
 pub use projection::{Body, Projection};
+mod upload;
+pub use upload::Upload;
+mod animation;
 mod cull;
 mod geometry;
+pub mod material;
 mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 mod overlay;
+pub mod particles;
 mod pipeline;
 mod renderer;
 #[cfg(feature = "snapshot")]
@@ -38,6 +40,8 @@ pub use input::*;
 pub enum Error {
     #[error("game time bracket must increase")]
     Time,
+    #[error("animation program rejected: {0:?}")]
+    Animation(gemdota2_anim::gpu::Error),
     #[error("wrong viewer epoch, expected {expected:?}, received {actual:?}")]
     Epoch { expected: Epoch, actual: Epoch },
     #[error("scene sequence gap, expected {expected}, received {actual}")]

@@ -15,6 +15,9 @@ pub struct Draw {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Snapshot {
+    /// Birth ID, parent ID and sampled Q16.16 center/radius in renderer order.
+    pub particles: Vec<([u32; 4], [i32; 4])>,
+    pub palettes: Vec<crate::Bone>,
     pub draws: Vec<Draw>,
     /// Physical bytes in target order, with row padding removed.
     pub color: Vec<u8>,
@@ -54,7 +57,8 @@ impl Renderer {
         let b = &self.buffers;
         let size =
             image_bytes * 2 + b.draws.size() + b.visible.size() + b.slots.size() + b.bones.size();
-        let staging = self.staging(size)?;
+        let particle_bytes = self.particles.as_ref().map_or(0, |p| p.sampled.size());
+        let staging = self.staging(size + particle_bytes)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
         for (offset, texture) in [(0, output), (image_bytes, self.targets.depth.texture())] {
             encoder.copy_texture_to_buffer(
@@ -75,6 +79,9 @@ impl Renderer {
             encoder.copy_buffer_to_buffer(source, 0, &staging, offset, source.size());
             offset += source.size();
         }
+        if let Some(p) = &self.particles {
+            encoder.copy_buffer_to_buffer(&p.sampled, 0, &staging, offset, particle_bytes);
+        }
         let bytes = self.map(encoder, staging).await?;
         let images = bytes[..(image_bytes * 2) as usize].chunks_exact(image_bytes as usize);
         let mut images = images.map(|data| {
@@ -88,14 +95,20 @@ impl Renderer {
         let tail = &bytes[(image_bytes * 2) as usize..];
         let (draw_bytes, tail) = tail.split_at(b.draws.size() as usize);
         let (indices, tail) = tail.split_at(b.visible.size() as usize);
-        let (slots, bones) = tail.split_at(b.slots.size() as usize);
+        let (slots, tail) = tail.split_at(b.slots.size() as usize);
+        let (bones, particle_data) = tail.split_at(b.bones.size() as usize);
+        let particles = words::<GpuSprite>(particle_data)
+            .into_iter()
+            .map(|p| (p.identity, p.center_radius))
+            .collect();
         if slots[..size_of_val(self.state.slots.as_slice())]
             != *bytemuck::cast_slice::<_, u8>(&self.state.slots)
         {
             return Err(Error::Readback("instance table"));
         }
-        if bones[..size_of_val(self.state.bones.as_slice())]
-            != *bytemuck::cast_slice::<_, u8>(&self.state.bones)
+        if self.animation.is_none()
+            && bones[..size_of_val(self.state.bones.as_slice())]
+                != *bytemuck::cast_slice::<_, u8>(&self.state.bones)
         {
             return Err(Error::Readback("bone table"));
         }
@@ -133,7 +146,13 @@ impl Renderer {
                 visible: indices[range].to_vec(),
             });
         }
+        let palettes = words::<GpuBone>(&bones[..size_of_val(self.state.bones.as_slice())])
+            .into_iter()
+            .map(|b| crate::Bone([b.x, b.y, b.z]))
+            .collect();
         Ok(Snapshot {
+            particles,
+            palettes,
             color,
             depth,
             draws,

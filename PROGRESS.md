@@ -30,7 +30,7 @@
 | Animated GPU readback | `every_animated_vertex` passed in 0.95 s for a specified half-cycle pose against independent widened CPU arithmetic. No image or golden. |
 | Timing publication | `delayed_input_samples` and `rendering_at_arbitrary` passed. Scene cuts carry their own mapping. An older timestamp sees only records then received, intersected with current visibility. |
 
-Next up are scene consumption and FX bindings. Verify the stock camera, terrain depth, posed picking and overlap priority against the reference. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are scene and FX bindings. The second render merge passed the new combined multiblend, water and hero test, 65-particle and selection test, and installed GPU palette test. Verify the stock camera, terrain depth, posed picking and overlap priority against the reference. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
@@ -39,9 +39,9 @@ Next up are scene consumption and FX bindings. Verify the stock camera, terrain 
 | Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` → `fa397c5` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |
-| Render | `0599b4e` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
+| Render | `0599b4e` → `e32c642` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |
 
-The render lane measured 363 µs p99 for 220 direct bodies on this machine with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
+The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 
 **Owner decision** During a stall, target the last displayed binding and reject changed or revoked targets on issue. Recommended until measured against the reference client.
 

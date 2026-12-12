@@ -126,6 +126,7 @@ pub enum Delta<'a> {
     Keyframe(InstanceId, Instance),
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
+    Style(InstanceId, Style),
     /// Overwrite or append a contiguous range in paint order. Holes are invalid.
     Quads {
         first: QuadIndex,
@@ -191,6 +192,7 @@ pub enum Surface {
     GlobalLit,
     /// Four consecutive layers of the colour page, weighted by vertex blends.
     MultiBlend,
+    Water,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -204,6 +206,8 @@ pub enum Blend {
 /// required texture must stay out of the scene until its page is available.
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
+    pub terrain: Option<[crate::material::Layer; 4]>,
+    pub water: Option<crate::material::Water>,
     pub surface: Surface,
     pub color: Image,
     /// Scaled YCoCg in a linear BC3-equivalent image.
@@ -233,6 +237,8 @@ impl Material {
     pub fn unlit(color: Image) -> Self {
         Self {
             surface: Surface::Unlit,
+            terrain: None,
+            water: None,
             color,
             ycocg: false,
             normal: None,
@@ -265,6 +271,8 @@ pub struct Vertex {
     pub joints: [u16; 8],
     pub weights: [u16; 8],
     pub blend: [f32; 4],
+    pub softness: [f32; 4],
+    pub paint: [f32; 4],
 }
 
 /// Indexed triangles. Parts sharing a model use the same instances and poses.
@@ -345,4 +353,30 @@ pub struct FrameStats {
     /// Actual draw API calls, including shadow, empty indirect buckets and composite.
     pub draws: u32,
     pub compute_dispatches: u32,
+}
+
+/// Appearance is a resolved, permission-filtered input. It cannot make
+/// undisclosed units visible. The engine resolves stacked effects in order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Finish {
+    #[default]
+    Base,
+    Invisible,
+    Ethereal,
+    Stone,
+    Frozen,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Style {
+    pub finish: Finish,
+    /// Linear RGB and effect weight.
+    pub tint: [f32; 4],
+    /// Coverage at full weight for translucent effects.
+    pub opacity: f32,
+    /// Authored grazing highlight strength and exponent.
+    pub rim: f32,
+    pub exponent: f32,
+    /// Linear outline colour and strength. Zero alpha clears selection.
+    pub outline: [f32; 4],
 }

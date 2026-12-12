@@ -10,6 +10,7 @@ struct GpuFrame {
     fraction: u32,
     encode_srgb: u32,
     viewport: vec2f,
+    time: vec4f,
 }
 
 struct GpuSlot {
@@ -20,6 +21,9 @@ struct GpuSlot {
     scale: vec2f,
     palette: u32,
     live: u32,
+    outline: vec4f,
+    status: vec4f,
+    response: vec4f,
     tint: vec4f,
 }
 
@@ -30,6 +34,10 @@ struct GpuBone {
 }
 
 struct GpuMaterial {
+    uv_transform:array<vec4f,4>,
+    terrain_tint:array<vec4f,4>,
+    indices:vec4u,
+    water:array<vec4f,5>,
     tint: vec4f,
     secondary_cutoff: vec4f,
     specular_exponent: vec4f,
@@ -54,6 +62,8 @@ struct GpuVertex {
     weights: vec4u,
     uv: vec2f,
     padding: vec2u,
+    paint:vec4f,
+    softness:vec4f,
 }
 
 struct GpuQuad {
@@ -91,10 +101,12 @@ fn fraction_of(distance: vec3u, alpha: vec3u) -> vec3u {
 }
 
 fn origin(slot: GpuSlot, alpha: u32) -> vec3i {
+    return interpolate_position(slot.start_pos.xyz, slot.end_pos.xyz, alpha);
+}
+
+fn interpolate_position(a:vec3i,b:vec3i,alpha:u32) -> vec3i {
     // The engine uses an arithmetic right shift even on a negative
     // difference. Reverse the bracket for descending axes to floor exactly.
-    let a = slot.start_pos.xyz;
-    let b = slot.end_pos.xyz;
     let lo = bitcast<vec3u>(min(a, b));
     let hi = bitcast<vec3u>(max(a, b));
     let t = select(vec3u(65536u - alpha), vec3u(alpha), a <= b);
@@ -111,4 +123,20 @@ fn facing(slot: GpuSlot, alpha: u32) -> i32 {
 fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
     if encode_srgb == 0u { return linear; }
     return select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, 12.92 * linear, linear <= vec3f(0.0031308));
+}
+
+// Eight 16-byte rows in gemdota2_particles::gpu::Particle order.
+struct GpuParticle {
+    identity: vec4u,
+    position_radius: vec4f,
+    previous_length: vec4f,
+    velocity_age: vec4f,
+    color_alpha: vec4f,
+    normal_alpha2: vec4f,
+    angles: vec4f,
+    sequence_lifetime: vec4u,
+}
+struct GpuSprite {
+    center_radius: vec4i,
+    identity: vec4u,
 }

@@ -10,7 +10,9 @@ fn main() {
     let shared = fs::read_to_string("src/shaders/types.wgsl").unwrap();
     let mut code = String::new();
     records(&mut code, &parse(&shared));
-    for name in ["Cull", "Surface", "Post", "Overlay", "Probe"] {
+    for name in [
+        "Cull", "Surface", "Post", "Overlay", "Probe", "Motion", "Sprite",
+    ] {
         if name == "Probe" && !cfg!(feature = "snapshot") {
             continue;
         }

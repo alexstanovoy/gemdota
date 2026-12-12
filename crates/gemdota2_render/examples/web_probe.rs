@@ -87,7 +87,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe, J
         .map_err(|e| e.to_string())?;
     queue.present(frame);
     let bgra = format == wgpu::TextureFormat::Bgra8UnormSrgb;
-    for (i, color) in image.color.chunks_exact(4).enumerate() {
+    for (i, color) in image.color.as_chunks::<4>().0.iter().enumerate() {
         let x = i as u32 % width;
         if x == 0 || x + 1 == width {
             let expected = if x == 0 {
@@ -97,7 +97,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe, J
             } else {
                 [255, 0, 0, 255]
             };
-            if color != expected {
+            if *color != expected {
                 return Err(format!("fog/color at {i} = {color:?}").into());
             }
         }
@@ -177,6 +177,8 @@ fn setup(device: &wgpu::Device, queue: &wgpu::Queue, config: Config) -> Result<R
         joints: [0; 8],
         weights: [4096; 8],
         blend: [1., 0., 0., 0.],
+        softness: [0.5; 4],
+        paint: [1.; 4],
     });
     let page = Page {
         size: [1, 1],

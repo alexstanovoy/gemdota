@@ -28,7 +28,7 @@ pub(crate) struct State {
     pub dirty: bool,
     pub fog: wgpu::Texture,
     pub paint: Option<crate::overlay::Paint>,
-    queued_bytes: u64,
+    pub queued_bytes: u64,
 }
 
 impl State {
@@ -58,13 +58,37 @@ impl State {
         }
     }
 
-    pub fn apply(&mut self, queue: &wgpu::Queue, batch: Batch<'_>) -> Result<(), Error> {
-        if batch.epoch != self.epoch {
+    pub fn palette_range(&self, id: InstanceId) -> Result<(u32, u32), Error> {
+        let pool = self
+            .pools
+            .get(id.model.get() as usize)
+            .filter(|pool| id.slot < pool.count)
+            .ok_or(Error::Instance(id))?;
+        let life = self.life[(pool.first + id.slot) as usize];
+        if !life.live || life.generation != Some(id.generation) {
+            return Err(Error::Instance(id));
+        }
+        Ok((pool.palette + id.slot * pool.bones, pool.bones))
+    }
+
+    pub fn restore_palette(&mut self, id: InstanceId) {
+        let pool = self.pools[id.model.get() as usize];
+        self.dirty_palettes[(pool.first + id.slot) as usize] = true;
+        self.dirty = true;
+    }
+
+    pub fn check_epoch(&self, epoch: Epoch) -> Result<(), Error> {
+        if epoch != self.epoch {
             return Err(Error::Epoch {
                 expected: self.epoch,
-                actual: batch.epoch,
+                actual: epoch,
             });
         }
+        Ok(())
+    }
+
+    pub fn apply(&mut self, queue: &wgpu::Queue, batch: Batch<'_>) -> Result<(), Error> {
+        self.check_epoch(batch.epoch)?;
         if batch.sequence != self.sequence {
             return Err(Error::Sequence {
                 expected: self.sequence,
@@ -142,6 +166,21 @@ impl State {
                 instance.validate()?;
                 id
             }
+            Delta::Style(id, s) => {
+                if !s
+                    .tint
+                    .iter()
+                    .chain(&s.outline)
+                    .chain([&s.opacity, &s.rim, &s.exponent])
+                    .all(|v| v.is_finite() && *v >= 0.)
+                    || s.tint[3] > 1.
+                    || s.outline[3] > 1.
+                    || s.opacity > 1.
+                {
+                    return Err(Error::Invalid("status style"));
+                }
+                id
+            }
             Delta::Palette(id, _) | Delta::Despawn(id) => id,
         };
         let pool = self
@@ -192,6 +231,15 @@ impl State {
                 self.set_slot(id, instance);
                 self.set_palette(id, palette);
             }
+            Delta::Style(id, s) => {
+                let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
+                let slot = &mut self.slots[index];
+                slot.outline = s.outline;
+                slot.status = s.tint;
+                slot.response = [s.finish as u32 as f32, s.opacity, s.rim, s.exponent];
+                self.dirty_slots[index] = true;
+                self.dirty = true;
+            }
             Delta::Keyframe(id, instance) => self.set_slot(id, instance),
             Delta::Palette(id, palette) => self.set_palette(id, palette),
             Delta::Despawn(id) => {
@@ -236,7 +284,7 @@ impl State {
     fn set_slot(&mut self, id: InstanceId, instance: Instance) {
         let pool = self.pools[id.model.0 as usize];
         let index = (pool.first + id.slot) as usize;
-        let slot = instance.record(pool.palette + pool.bones * id.slot);
+        let slot = instance.record(pool.palette + pool.bones * id.slot, self.slots[index]);
         if self.slots[index] != slot {
             self.slots[index] = slot;
             self.dirty_slots[index] = true;
@@ -363,7 +411,7 @@ impl Instance {
         Ok(())
     }
 
-    fn record(self, palette: u32) -> GpuSlot {
+    fn record(self, palette: u32, previous: GpuSlot) -> GpuSlot {
         let rotation_from = self.from.rotation;
         let mut rotation_to = self.to.rotation;
         if rotation_from
@@ -387,6 +435,7 @@ impl Instance {
             palette,
             live: 1,
             tint: self.tint,
+            ..previous
         }
     }
 }
