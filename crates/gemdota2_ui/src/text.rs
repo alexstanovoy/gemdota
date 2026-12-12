@@ -147,9 +147,11 @@ impl Shaper<'_> {
             .copied()
             .find(|&id| {
                 let face = &self.fonts.0[usize::from(id.0)];
-                face.font()
-                    .cmap()
-                    .is_ok_and(|map| cluster.chars().all(|c| map.map_codepoint(c).is_some()))
+                face.font().cmap().is_ok_and(|map| {
+                    cluster
+                        .chars()
+                        .all(|c| map.map_codepoint(c).is_some_and(|gid| gid.to_u32() != 0))
+                })
             })
             .unwrap_or(self.order[0])
     }
@@ -399,5 +401,57 @@ impl Ui {
         self.changed.push(row.id);
         work.shaped += 1;
         size
+    }
+}
+
+impl Fonts {
+    /// Register a stock OpenType face using its own family, weight and style.
+    pub fn add_opentype(&mut self, bytes: Arc<[u8]>) -> Result<FontId, Error> {
+        use read_fonts::tables::name::NameId;
+        let font = FontRef::new(&bytes).map_err(|_| Error::Font("directory"))?;
+        let names = font.name().map_err(|_| Error::Font("name"))?;
+        let family = [NameId::TYPOGRAPHIC_FAMILY_NAME, NameId::FAMILY_NAME]
+            .into_iter()
+            .find_map(|id| {
+                names
+                    .name_record()
+                    .iter()
+                    .filter(|r| r.name_id() == id && r.is_unicode())
+                    .min_by_key(|r| r.language_id() != 0x409)
+                    .and_then(|n| n.string(names.string_data()).ok())
+                    .map(|s| s.chars().collect::<String>())
+            })
+            .ok_or(Error::Font("family"))?;
+        let (weight, italic) = if let Ok(os) = font.os2() {
+            (os.us_weight_class(), os.fs_selection().bits() & 1 != 0)
+        } else {
+            // Some legacy TrueType faces supply style flags in head alone.
+            let flags = font
+                .head()
+                .map_err(|_| Error::Font("head"))?
+                .mac_style()
+                .bits();
+            (if flags & 1 != 0 { 700 } else { 400 }, flags & 2 != 0)
+        };
+        self.add(&family, weight, italic, bytes)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn covers(&self, text: &str) -> bool {
+        text.graphemes(true).all(|cluster| {
+            self.0.iter().any(|face| {
+                face.font().cmap().is_ok_and(|map| {
+                    cluster.chars().all(|ch| {
+                        ch.is_control()
+                            || map.map_codepoint(ch).is_some_and(|gid| gid.to_u32() != 0)
+                    })
+                })
+            })
+        })
     }
 }

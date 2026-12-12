@@ -267,6 +267,8 @@ impl World {
             fraction,
         };
         Ok(WorldFrame {
+            rate: self.rate,
+            pregame: self.pregame,
             scope: self.scope,
             header,
             game_time: GameTime(micros),
@@ -279,6 +281,8 @@ impl World {
 
 /// This borrow never exposes a complete historical view to the renderer.
 pub struct WorldFrame<'a> {
+    rate: TickRate,
+    pregame: u32,
     scope: Scope,
     header: FrameHeader,
     game_time: GameTime,
@@ -288,6 +292,26 @@ pub struct WorldFrame<'a> {
 }
 
 impl<'a> WorldFrame<'a> {
+    pub fn rate(&self) -> TickRate {
+        self.rate
+    }
+    pub(crate) fn players(&self) -> &[bota_proto::PlayerView] {
+        &self.earlier.players
+    }
+    pub fn night(&self) -> bool {
+        match self.earlier.time_of_day_override {
+            Some(bota_proto::TimeOfDayOverride::Night) => true,
+            Some(bota_proto::TimeOfDayOverride::Day) => false,
+            None => {
+                bota_core::time_of_day(
+                    self.earlier.day_tick(),
+                    bota_core::rules::Schedule::of(self.pregame),
+                )
+                .night
+            }
+        }
+    }
+
     #[cfg(feature = "snapshot")]
     pub fn snapshot(&self) -> &'a WorldView {
         self.earlier

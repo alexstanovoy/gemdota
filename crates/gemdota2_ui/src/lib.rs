@@ -7,13 +7,17 @@ mod dialog;
 mod document;
 pub use document::Document;
 mod geometry;
+pub mod hud;
 mod image;
 pub use image::{Image, ImageSource, TextureId};
 mod input;
 mod layout;
+pub mod menu;
 pub use input::{ActionId, Pointer, PointerEvent, PointerResult, Target};
 mod motion;
 pub use motion::UiTime;
+mod stock;
+pub use stock::{LayoutIndex, Stock};
 mod style;
 mod text;
 mod transform;
@@ -38,6 +42,12 @@ pub use style::{
 pub enum Error {
     #[error("layout has no root panel")]
     NoRoot,
+    #[error("invalid UI binding {0}")]
+    InvalidBinding(&'static str),
+    #[error("missing or ambiguous layout {0:?}")]
+    MissingLayout(String),
+    #[error("missing language table {0:?}")]
+    MissingTable(String),
     #[error("duplicate native template for {0}")]
     DuplicateWidget(String),
     #[error("unknown layout snippet {0:?}")]
@@ -123,6 +133,7 @@ pub struct Panel {
     pub classes: Vec<String>,
     pub state: State,
     pub action: Option<ActionId>,
+    pub value: Option<Ratio>,
     pub style: Style,
     pub text: Option<String>,
     pub label: Option<Label>,

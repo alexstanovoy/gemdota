@@ -27,7 +27,7 @@ pub mod api {
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::sound::{Marker, Soundtrack};
-    pub use super::ui::{AbilityBar, AbilityPress};
+    pub use super::ui::{AbilityPress, MatchHud};
     pub use super::world::{
         EffectStream, Fact, GameTime, Occurrence, SceneBatch, SceneReader, TickContext, UnitSample,
         World, WorldError, WorldFrame,

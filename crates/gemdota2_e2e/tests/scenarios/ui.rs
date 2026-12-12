@@ -1,49 +1,22 @@
 use bota_proto::{AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
-use gemdota2_engine::api::{AbilityBar, Action, Input};
-use gemdota2_testkit::{Client, Expected, Install, Server, expect};
-use gemdota2_ui::{Document, DocumentId, Pointer, PointerEvent, Ui, Viewport, Work};
-use heatel::panorama::{Panel, read_layout};
+use gemdota2_engine::api::{Action, Input, MatchHud};
+use gemdota2_testkit::{Client, Expected, Server, expect};
+use gemdota2_ui::{DocumentId, Pointer, PointerEvent, UiTime, Viewport, Work, hud::Hud};
 
-fn bar(count: usize) -> AbilityBar {
-    let install = Install::open();
-    let layout = |file: &str| read_layout(&install.read(file).unwrap()).unwrap();
-    let mut document = Document::from(layout("panorama/layout/hud/dota_hud_ability_list.vxml_c"));
-    let button = layout("panorama/layout/hud/dota_hud_ability_panel.vxml_c");
-    let kind = button.root.as_ref().unwrap().kind.clone();
-    document.register(button).unwrap();
-    let mut list = document.layout.root.take().unwrap();
-    list.id = Some("abilities".into());
-    for index in 0..count {
-        list.children.push(Panel {
-            kind: kind.clone(),
-            id: Some(format!("Ability{index}")),
-            ..Panel::default()
-        });
-    }
-    document.layout.root = Some(Panel {
-        kind: "Panel".into(),
-        classes: vec!["Reborn".into()],
-        children: vec![list],
-        ..Panel::default()
-    });
-    let ui = Ui::new(
+#[path = "../../../gemdota2_ui/tests/real/mod.rs"]
+mod real;
+
+fn bar(count: usize) -> MatchHud {
+    let stock = real::install().mount(
         DocumentId::new(1).unwrap(),
         Viewport::new(1920, 1080).unwrap(),
-        document,
-        |path| install.read(path).ok(),
-    )
-    .unwrap();
-    let panels = (0..count)
-        .map(|index| {
-            let root = ui.resolve(ui.root(), &format!("Ability{index}")).unwrap();
-            ui.resolve(root, "AbilityButton").unwrap()
-        })
-        .collect();
-    AbilityBar::new(ui, panels).unwrap()
+        UiTime::ZERO,
+    );
+    MatchHud::new(Hud::mount(stock, count).unwrap())
 }
 
 #[test]
-fn stock_panel_click_submits_the_observed_ability_through_real_admission() {
+fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();
@@ -67,17 +40,48 @@ fn stock_panel_click_submits_the_observed_ability_through_real_admission() {
         bar.bind(now, &frame, SlotId(0)).unwrap(),
         Expected::owner("no dirty work with identical bindings", Work::default()),
     );
-    // Build 6997 ability image centre in the stock 1080p list's local coordinates.
+    let label = |name: &str| {
+        let id = bar.ui().resolve(bar.ui().root(), name).unwrap();
+        bar.ui().panel(id).unwrap().text.as_deref().unwrap()
+    };
+    let hero = frame.hero(SlotId(0)).unwrap().observation();
+    expect(
+        label("HealthLabel"),
+        Expected::self_check(
+            "public current and maximum health using the installed pattern",
+            format!("{} / {}", hero.hp, hero.max_hp).as_str(),
+        ),
+    );
+    expect(
+        label("GameTime"),
+        Expected::contract("first second since demo horn", "0:00"),
+    );
+    expect(
+        label("LevelLabel"),
+        Expected::contract("starting hero level", "1"),
+    );
+    // Build 6997 HUD dump at 1080p. The list starts at (820, 850).
     let slot = bar.ui().resolve(bar.ui().root(), "Ability0").unwrap();
     let image = bar.ui().resolve(slot, "AbilityImage").unwrap();
+    let list = bar.ui().resolve(bar.ui().root(), "abilities").unwrap();
+    let origin = bar.ui().panel(list).unwrap().geometry.rect.origin;
+    let rect = bar.ui().panel(image).unwrap().geometry.rect;
     expect(
-        bar.ui().panel(image).unwrap().geometry.rect,
+        rect.origin.map(|v| v.raw() / 64),
+        Expected::contract("build 6997 HUD dump, integer device pixels", [827, 948]),
+    );
+    let local = gemdota2_ui::Rect {
+        origin: std::array::from_fn(|i| rect.origin[i] - origin[i]),
+        ..rect
+    };
+    expect(
+        local,
         Expected::contract(
-            "build 6997 ability image in list-local coordinates",
+            "exact stock list-local box",
             gemdota2_ui::Rect::px(7, 98, 49, 50),
         ),
     );
-    let point = bar.ui().viewport().point(31, 123);
+    let point = bar.ui().viewport().point(851, 973);
     let down = bar
         .pointer(now, Pointer::Mouse, PointerEvent::Down(point))
         .unwrap();

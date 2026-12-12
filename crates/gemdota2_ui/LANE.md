@@ -43,3 +43,15 @@ Process RSS 10,160 KiB (6,632 anonymous), peak 47,004 KiB. The initial run befor
 - Expand widget-specific Rust bindings in the engine. Typed handles currently resolve at mount. Cook-generated symbols, dynamic child insertion and IME composition remain open.
 - Compare further tooltip and dashboard rows to client dumps. Rich inline runs, date formatting, arbitrary transform lists, perspective and some CSS paint/animation properties remain incomplete. Expanded declaration values are available via `Style::property`.
 - Verify rendering and full-scene budgets on target devices. These checks cover the CPU table and input boundary only.
+
+## Stock screens
+
+Added installed OpenType name/weight/style registration, ordered language table overlays, unsigned and filtered string fields, signed match times and regeneration. The 6997 install contains 28 dota language tables. The loader uses game/dota OpenType faces and game/core TrueType fallback. The installed-font check includes Cyrillic, Japanese, Korean, Chinese, Arabic and Thai. The separate .uifont container is still unsupported.
+
+Use `LayoutIndex::observe` on each VXML at cook time, then `Stock::new` with the index, reader, viewport, mount time and shared locale/fonts. `hud::Hud::mount(stock, capacity)` returns one retained tree. `bind(at, &HudFacts)` updates abilities, main inventory, backpack, neutral and teleport slots, hero resources and stats, gold, minimap orientation and both teams. The engine supplies visible counters, active timers, portraits and action revisions. See `tests/stock.rs` for build 6997 geometry, text and state checks.
+
+`Hud::with_shop` mounts a product catalog. Open `ShopView` supplies one authoritative offer per item. Search uses the localized name and the installed search aliases. `HudFacts.kills` is the ordered disclosed kill history. The ToastManager XML supplies capacity and expiry. Bind again at `next_kill_expiry()` even in a quiet match. The alias and feed scenarios check the selected action revision and loss of hidden credit.
+
+`menu::Dashboard::mount` uses the default stock backdrop, play drawer, lobby browser and ten seat rows. Bind `Page` and a new revision on every state/roster change. Pass the activated `Target` to `action` for a typed engine command. The dashboard scenario checks four captured boxes including Play, two owner-defined queue choices, browser and lobby transitions. Queue option tokens live in `src/menu/english.txt` for the host to localize.
+
+`menu::HeroPick::mount` uses the attribute preset and hero-card snippets. Supply the authorized catalog, availability in that same order, inspection, lock permission and timer. `menu::Settings::mount` selects host-supported bindings by convar or key name in the installed settings popup. Fields carry their authored choices and slider bounds in thousandths. These return typed menu actions to the host. The tests click Lock In and verify field range and type checks.

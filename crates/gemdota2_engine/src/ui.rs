@@ -1,9 +1,12 @@
-//! Rust binding of installed ability buttons. Layout, paint and pointer
-//! capture stay in Panorama. The binding keeps the displayed observation.
-use crate::api::{Action, Input, Instant, Presented, WorldFrame};
+//! One binding for the stock HUD. Data comes from the displayed cut.
+//! The latest observation participates in command admission only.
+use crate::api::{Action, Input, Instant, Presented, TickRate, WorldFrame};
 use alloc::vec::Vec;
-use bota_proto::{AbilityId, AbilitySlot, Aim, EntityId, SlotId, Target};
-use gemdota2_ui::{ActionId, Error, PanelId, Pointer, PointerEvent, Ui, UiTime, Work};
+use bota_proto::{
+    AbilityId, AbilitySlot, Aim, DamageKind, EntityId, Fixed, ItemView, PlayerView, SlotId, Target,
+    Team, UnitView,
+};
+use gemdota2_ui::{ActionId, Error, PanelId, Pointer, PointerEvent, Ratio, Ui, UiTime, Work, hud};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Binding {
@@ -34,44 +37,42 @@ struct Button {
     revision: u64,
 }
 
-pub struct AbilityBar {
-    ui: Ui,
+pub struct MatchHud {
+    hud: hud::Hud,
     buttons: Vec<Button>,
+    abilities: Vec<hud::AbilitySlot>,
     shown: Option<Presented>,
+    flipped: bool,
 }
 
 fn ui_time(at: Instant) -> UiTime {
     UiTime::from_micros(at.nanos() / 1000)
 }
 
-impl AbilityBar {
-    pub fn new(ui: Ui, panels: Vec<PanelId>) -> Result<Self, Error> {
-        if panels.len() > bota_proto::limits::MAX_ABILITY_SLOTS {
-            return Err(Error::Limit("ability buttons"));
-        }
-        for (i, panel) in panels.iter().enumerate() {
-            ui.panel(*panel)?;
-            if panels[..i].contains(panel) {
-                return Err(Error::AmbiguousPanel("ability button".into()));
-            }
-        }
-        let buttons = panels
-            .into_iter()
+impl MatchHud {
+    pub fn new(hud: hud::Hud) -> Self {
+        let buttons = hud
+            .ability_buttons()
             .map(|panel| Button {
                 panel,
                 binding: None,
                 revision: 0,
             })
-            .collect();
-        Ok(Self {
-            ui,
+            .collect::<Vec<_>>();
+        Self {
+            hud,
+            abilities: Vec::with_capacity(buttons.len()),
             buttons,
             shown: None,
-        })
+            flipped: false,
+        }
     }
 
     pub fn ui(&self) -> &Ui {
-        &self.ui
+        &self.hud.ui
+    }
+    pub fn flip(&mut self, right: bool) {
+        self.flipped = right;
     }
 
     pub fn bind(
@@ -80,11 +81,42 @@ impl AbilityBar {
         frame: &WorldFrame<'_>,
         seat: SlotId,
     ) -> Result<Work, Error> {
+        let now = ui_time(at);
+        if now < self.hud.ui.time() {
+            return Err(Error::TimeRegression);
+        }
+        let player = frame
+            .players()
+            .iter()
+            .find(|p| p.slot == seat)
+            .ok_or(Error::InvalidBinding("unknown local seat"))?;
+        let gold = player
+            .gold
+            .ok_or(Error::InvalidBinding("withheld local gold"))?;
+        let unit = frame.hero(seat).map(|hero| hero.observation());
+        self.slots(frame, unit)?;
+        let facts = hud::HudFacts {
+            gold,
+            flipped: self.flipped,
+            abilities: &self.abilities,
+            inventory: unit
+                .map(|actor| inventory(actor, frame.rate()))
+                .transpose()?
+                .unwrap_or_default(),
+            hero: unit.map(|actor| stats(actor, player)),
+            top: scoreboard(frame)?,
+            ..Default::default()
+        };
+        let work = self.hud.bind(now, &facts)?;
+        self.shown = Some(frame.presented());
+        Ok(work)
+    }
+
+    fn slots(&mut self, frame: &WorldFrame<'_>, actor: Option<&UnitView>) -> Result<(), Error> {
         let stamp = frame.presented();
         let changed_feed = self.shown.is_some_and(|p| {
             (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
         });
-        let actor = frame.hero(seat).map(|hero| hero.observation());
         let mut slots = actor.into_iter().flat_map(|unit| {
             unit.abilities
                 .iter()
@@ -92,6 +124,7 @@ impl AbilityBar {
                 .filter(|(_, ability)| ability.visible)
                 .map(move |(slot, ability)| (unit, slot, ability))
         });
+        self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
             let binding = visible.map(|(unit, slot, ability)| Binding {
@@ -107,21 +140,30 @@ impl AbilityBar {
                     .checked_add(1)
                     .ok_or(Error::Limit("ability binding revision"))?;
                 button.binding = binding;
-                self.ui.bind_action(
-                    button.panel,
-                    binding.map(|_| ActionId::new(index as u32, button.revision)),
-                )?;
             }
-            self.ui.set_enabled(
-                button.panel,
-                visible.is_some_and(|(_, _, a)| !a.passive && a.enabled != Some(false)),
-            )?;
+            if let Some((unit, _, a)) = visible {
+                let cost = a.mana_cost.unwrap_or(0);
+                self.abilities.push(hud::AbilitySlot {
+                    content: hud::AbilityId::new(u32::from(a.id.0) + 1),
+                    enabled: !a.passive && a.enabled != Some(false),
+                    passive: a.passive,
+                    learned: a.level.is_some_and(|level| level > 0),
+                    insufficient_mana: cost > unit.mana,
+                    mana_cost: cost
+                        .try_into()
+                        .map_err(|_| Error::Limit("ability mana cost"))?,
+                    cooldown: cooldown(a.cooldown_left, frame.rate())?,
+                    charges: (a.charges > 0 || a.charge_restore_left > 0)
+                        .then_some(u16::from(a.charges)),
+                    action: Some(ActionId::new(index as u32, button.revision)),
+                    ..Default::default()
+                });
+            }
         }
         if slots.next().is_some() {
             return Err(Error::Limit("missing ability button"));
         }
-        self.shown = Some(stamp);
-        self.ui.present(ui_time(at))
+        Ok(())
     }
 
     pub fn pointer(
@@ -130,7 +172,7 @@ impl AbilityBar {
         source: Pointer,
         event: PointerEvent,
     ) -> Result<Option<AbilityPress>, Error> {
-        let Some(target) = self.ui.pointer(ui_time(at), source, event)?.activate else {
+        let Some(target) = self.hud.ui.pointer(ui_time(at), source, event)?.activate else {
             return Ok(None);
         };
         let Some(action) = target.action else {
@@ -141,7 +183,7 @@ impl AbilityBar {
         };
         if button.panel != target.panel
             || action.revision() != button.revision
-            || !self.ui.is_current(target)
+            || !self.hud.ui.is_current(target)
         {
             return Ok(None);
         }
@@ -150,4 +192,125 @@ impl AbilityBar {
             .zip(button.binding)
             .map(|(stamp, binding)| AbilityPress { stamp, binding }))
     }
+}
+
+fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> {
+    if ticks == 0 {
+        return Ok(None);
+    }
+    let micros = (u64::from(ticks) * 1_000_000).div_ceil(u64::from(rate.hz()));
+    // The pin discloses remaining time alone. Zero denominator leaves the
+    // radial fill unbound while retaining the independently known digits.
+    Ok(Some(hud::Cooldown {
+        remaining_micros: micros.try_into().map_err(|_| Error::Limit("cooldown"))?,
+        duration_micros: 0,
+    }))
+}
+
+fn inventory(unit: &UnitView, rate: TickRate) -> Result<hud::Inventory, Error> {
+    let mut slots = hud::Inventory::default();
+    let item = |value: &ItemView| -> Result<hud::ItemSlot, Error> {
+        Ok(hud::ItemSlot {
+            content: hud::ItemId::new(u32::from(value.id.0) + 1),
+            cooldown: cooldown(value.cooldown_left, rate)?,
+            charges: value.charges.map(u16::from),
+            passive: value.aim.is_none(),
+            mana_cost: value
+                .mana_cost
+                .try_into()
+                .map_err(|_| Error::Limit("item mana cost"))?,
+            insufficient_mana: value.mana_cost > unit.mana,
+            learned: true,
+            ..Default::default()
+        })
+    };
+    for (slot, value) in slots.items.iter_mut().zip(&unit.items) {
+        if let Some(value) = value {
+            *slot = item(value)?;
+        }
+    }
+    if let Some(scroll) = &unit.town_portal {
+        slots.teleport = item(scroll)?;
+    }
+    if let Some(neutral) = &unit.neutral {
+        slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
+        slots.neutral.cooldown = cooldown(neutral.cooldown_left, rate)?;
+    }
+    Ok(slots)
+}
+
+fn resource(current: i32, maximum: i32, regen: Fixed) -> hud::Resource {
+    let tenths = i64::from(regen.raw) * 10;
+    let rounded = (tenths.abs() + 32768) >> 16;
+    hud::Resource {
+        current: current.max(0) as u32,
+        maximum: maximum.max(0) as u32,
+        regen_tenths: (rounded * tenths.signum()) as i32,
+    }
+}
+
+fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
+    let xp = bota_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
+    let experience = match xp {
+        Some([base, next, ..]) => Ratio::fraction(
+            player.xp.saturating_sub(*base).max(0) as u32,
+            (next - base) as u32,
+        ),
+        _ => None,
+    };
+    let stats = hud::Stats {
+        damage: unit.attack_damage,
+        armor: unit.armor.to_int(),
+        movement: unit.move_speed.to_int(),
+        attack_speed: unit.attack_speed,
+        strength: unit.attributes.strength.to_int(),
+        agility: unit.attributes.agility.to_int(),
+        intelligence: unit.attributes.intelligence.to_int(),
+        magic_resistance: bota_core::magic_resist_bp(unit.magic_resist) / 100,
+        physical_resistance: (10000
+            - bota_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
+            / 100,
+    };
+    hud::HeroStats {
+        hero: hud::HeroId::new(u32::from(player.hero.0) + 1).expect("nonzero registry handle"),
+        health: resource(unit.hp, unit.max_hp, unit.hp_regen),
+        mana: resource(unit.mana, unit.max_mana, unit.mana_regen),
+        level: u16::from(unit.level),
+        experience,
+        dead: false,
+        stats,
+    }
+}
+
+fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
+    let seconds = frame.game_time().micros().div_euclid(1_000_000);
+    let mut top = hud::TopBar {
+        game_seconds: Some(seconds as i32),
+        night: frame.night(),
+        ..Default::default()
+    };
+    let mut radiant = top.radiant.iter_mut();
+    let mut dire = top.dire.iter_mut();
+    for player in frame.players() {
+        let (slot, score) = match player.team {
+            Team::Radiant => (radiant.next(), &mut top.radiant_score),
+            Team::Dire => (dire.next(), &mut top.dire_score),
+            _ => continue,
+        };
+        *score = score
+            .checked_add(player.kills)
+            .ok_or(Error::Limit("team score"))?;
+        let slot = slot.ok_or(Error::Limit("team seats"))?;
+        slot.hero = hud::HeroId::new(u32::from(player.hero.0) + 1);
+        if player.respawn_left > 0 {
+            let seconds = player.respawn_left.div_ceil(u32::from(frame.rate().hz()));
+            slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);
+        }
+        if let Some(hero) = frame.hero(player.slot) {
+            let u = hero.observation();
+            slot.health = Ratio::fraction(u.hp.max(0) as u32, u.max_hp.max(0) as u32);
+            slot.mana = Ratio::fraction(u.mana.max(0) as u32, u.max_mana.max(0) as u32);
+        }
+    }
+    Ok(top)
 }

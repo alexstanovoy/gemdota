@@ -24,7 +24,7 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 
 `Soundtrack` routes an authorized marker at a signed tick plus Q0.16 phase through the lane's `AudioEngine`. Commit through an exclusive output sample with ready media, then feed `drain()` to the mixer's ordered pull. Validate the sound binding and listener grant before scheduling. No event name lookup belongs on the frame path.
 
-`AbilityBar` receives scoped ability button handles resolved at mount. Bind it to a displayed frame and seat. A press carries that observation until the engine rechecks the current hero, slot revision, target visibility and shared admission. The binding never sets geometry or colors.
+`MatchHud` receives the stock HUD with scoped button handles resolved at mount. Bind it to a displayed frame and seat. A press carries that observation until the engine rechecks the current hero, slot revision, target visibility and shared admission. The binding never sets geometry or colors.
 
 Mount the validated pack through `AssetEvent::Mount`. The application owns a fresh asset epoch. Workers use that epoch for `Pack::request` and send a stamped ready, fetch-failed or rejected event. The engine ignores and counts stale completions. Native cache access requires the `cache` feature.
 

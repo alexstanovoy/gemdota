@@ -1,0 +1,271 @@
+use super::{AbilityId, ItemId};
+use crate::{
+    ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
+    stock::{element, root, widget},
+};
+
+/// The visible timer and its authored radial fill are supplied together.
+/// No comparison with earlier observations is used to detect a cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cooldown {
+    pub remaining_micros: u32,
+    pub duration_micros: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot<T> {
+    pub content: Option<T>,
+    pub icon: Option<Image>,
+    pub action: Option<ActionId>,
+    pub enabled: bool,
+    pub passive: bool,
+    pub learned: bool,
+    pub insufficient_mana: bool,
+    pub mana_cost: u16,
+    pub cooldown: Option<Cooldown>,
+    pub charges: Option<u16>,
+    pub hotkey: Option<UiText>,
+}
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self {
+            content: None,
+            icon: None,
+            action: None,
+            enabled: false,
+            passive: false,
+            learned: false,
+            insufficient_mana: false,
+            mana_cost: 0,
+            cooldown: None,
+            charges: None,
+            hotkey: None,
+        }
+    }
+}
+
+pub type AbilitySlot = Slot<AbilityId>;
+pub type ItemSlot = Slot<ItemId>;
+
+/// The order is the two main rows followed by the backpack. Dedicated
+/// teleport and neutral slots use their own XML hosts.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub items: [ItemSlot; 9],
+    pub teleport: ItemSlot,
+    pub neutral: ItemSlot,
+}
+
+pub(super) fn compose(
+    stock: &mut Stock<'_>,
+    doc: &mut Document,
+    slots: usize,
+) -> Result<(), Error> {
+    let mut bar = stock.layout("DOTAAbilityList")?;
+    for n in 0..slots {
+        root(&mut bar)?
+            .children
+            .push(widget("DOTAAbilityPanel", format!("Ability{n}")));
+    }
+    doc.register(bar)?;
+    let mut inventory = stock.layout("DOTAInventory")?;
+    for (n, host) in [
+        "inventory_list",
+        "inventory_list2",
+        "inventory_backpack_list",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = element(root(&mut inventory)?, host)?;
+        for j in 0..3 {
+            let mut item = widget("DOTAAbilityPanel", format!("inventory_slot_{}", 3 * n + j));
+            item.classes.push("InventoryItem".into());
+            if n == 2 {
+                item.classes.push("BackpackSlot".into());
+            }
+            row.children.push(item);
+        }
+    }
+    doc.register(inventory)?;
+    for name in ["inventory_tpscroll_slot", "inventory_neutral_slot"] {
+        element(root(&mut doc.layout)?, name)?
+            .classes
+            .push("InventoryItem".into());
+    }
+    doc.register(stock.layout("DOTAAbilityPanel")?)
+}
+
+struct Cell<T> {
+    host: PanelId,
+    button: PanelId,
+    icon: PanelId,
+    sweep: PanelId,
+    item: bool,
+    external: Option<PanelId>,
+    last: Option<Slot<T>>,
+}
+
+impl<T: Clone + Eq> Cell<T> {
+    fn new(ui: &Ui, host: PanelId, item: bool) -> Result<Self, Error> {
+        Ok(Self {
+            host,
+            button: ui.resolve(host, "AbilityButton")?,
+            icon: ui.resolve(host, if item { "ItemImage" } else { "AbilityImage" })?,
+            sweep: ui.resolve(host, "CooldownOverlay")?,
+            item,
+            external: None,
+            last: None,
+        })
+    }
+
+    fn bind(&mut self, ui: &mut Ui, value: &Slot<T>) -> Result<(), Error> {
+        if self.last.as_ref() == Some(value) {
+            return Ok(());
+        }
+        let id = self.host;
+        let cooldown = value.cooldown.filter(|c| c.remaining_micros > 0);
+        let present = value.content.is_some();
+        ui.bind_action(self.button, value.action.filter(|_| present))?;
+        ui.set_enabled(self.button, present && value.enabled)?;
+        ui.bind_image(self.icon, value.icon.clone())?;
+        ui.set_visible(self.icon, present)?;
+        ui.toggle(id, "no_level", !self.item && !value.learned)?;
+        ui.toggle(id, "is_passive", value.passive)?;
+        ui.toggle(id, "insufficient_mana", value.insufficient_mana)?;
+        ui.toggle(id, "in_cooldown", cooldown.is_some())?;
+        ui.toggle(id, "no_mana_cost", value.mana_cost == 0)?;
+        ui.toggle(id, "no_health_cost", true)?;
+        ui.toggle(id, "no_gold_cost", true)?;
+        ui.toggle(
+            id,
+            if self.item {
+                "show_item_charges"
+            } else {
+                "show_ability_charges"
+            },
+            value.charges.is_some(),
+        )?;
+        ui.number(id, "mana_cost", i32::from(value.mana_cost))?;
+        let seconds = cooldown.map_or(0, |c| c.remaining_micros.div_ceil(1_000_000));
+        ui.number(id, "cooldown_timer", seconds as i32)?;
+        ui.set_progress(
+            self.sweep,
+            cooldown.and_then(|c| Ratio::fraction(c.remaining_micros, c.duration_micros)),
+        )?;
+        ui.number(
+            id,
+            if self.item {
+                "item_charge_count"
+            } else {
+                "ability_charge_count"
+            },
+            i32::from(value.charges.unwrap_or(0)),
+        )?;
+        let key_host = if let Some(parent) = self.external {
+            ui.toggle(parent, "no_charges", value.charges.is_none())?;
+            ui.number(
+                parent,
+                "charge_count",
+                i32::from(value.charges.unwrap_or(0)),
+            )?;
+            let holder = ui
+                .descendants(parent)?
+                .iter()
+                .find(|p| {
+                    p.parent == Some(parent)
+                        && p.name
+                            .as_deref()
+                            .is_some_and(|s| s.ends_with("_HotkeyContainer"))
+                })
+                .ok_or_else(|| Error::MissingPanel("HotkeyContainer".into()))?
+                .id;
+            ui.set_visible(ui.resolve(id, "HotkeyContainer")?, false)?;
+            holder
+        } else {
+            ui.resolve(id, "HotkeyContainer")?
+        };
+        ui.set_visible(key_host, value.hotkey.is_some())?;
+        if let Some(key) = &value.hotkey {
+            ui.string(key_host, "hotkey", key.clone())?;
+        }
+        self.last = Some(value.clone());
+        Ok(())
+    }
+}
+
+pub(super) struct Slots {
+    bar: PanelId,
+    abilities: Vec<Cell<AbilityId>>,
+    items: Vec<Cell<ItemId>>,
+    count: Option<usize>,
+}
+
+impl Slots {
+    pub fn new(ui: &Ui, capacity: usize) -> Result<Self, Error> {
+        let bar = ui.named("abilities")?;
+        let mut abilities = Vec::new();
+        for n in 0..capacity {
+            abilities.push(Cell::new(
+                ui,
+                ui.resolve(bar, &format!("Ability{n}"))?,
+                false,
+            )?);
+        }
+        let mut items = Vec::new();
+        for n in 0..9 {
+            items.push(Cell::new(
+                ui,
+                ui.named(&format!("inventory_slot_{n}"))?,
+                true,
+            )?);
+        }
+        for name in ["inventory_tpscroll_slot", "inventory_neutral_slot"] {
+            let mut cell = Cell::new(ui, ui.named(name)?, true)?;
+            cell.external = ui.panel(cell.host)?.parent;
+            items.push(cell);
+        }
+        Ok(Self {
+            bar,
+            abilities,
+            items,
+            count: None,
+        })
+    }
+
+    pub fn bind(
+        &mut self,
+        ui: &mut Ui,
+        abilities: &[AbilitySlot],
+        inventory: &Inventory,
+    ) -> Result<(), Error> {
+        if abilities.len() > self.abilities.len() {
+            return Err(Error::Limit("visible ability slots"));
+        }
+        if self.count != Some(abilities.len()) {
+            for (n, cell) in self.abilities.iter().enumerate() {
+                ui.set_visible(cell.host, n < abilities.len())?;
+            }
+            ui.toggle(self.bar, "FiveAbilities", abilities.len() == 5)?;
+            ui.toggle(self.bar, "SixAbilities", abilities.len() == 6)?;
+            self.count = Some(abilities.len());
+        }
+        for (cell, fact) in self.abilities.iter_mut().zip(abilities) {
+            cell.bind(ui, fact)?;
+        }
+        for (cell, fact) in self.items.iter_mut().zip(
+            inventory
+                .items
+                .iter()
+                .chain([&inventory.teleport, &inventory.neutral]),
+        ) {
+            cell.bind(ui, fact)?;
+        }
+        Ok(())
+    }
+
+    pub fn buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.abilities.iter().map(|c| c.button)
+    }
+}

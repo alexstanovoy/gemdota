@@ -388,3 +388,22 @@ fn a_document_mounted_late_starts_its_animations_at_mount_time() {
     assert_eq!(ui.panels()[0].geometry.opacity.raw(), 0);
     assert!(!ui.has_motion());
 }
+
+#[test]
+fn a_percentage_only_wrapper_takes_the_available_axis_but_still_fits_intrinsic_siblings() {
+    let ui = scene(
+        node(
+            "Root",
+            vec![
+                node("Center", vec![node("Core", vec![])]),
+                node("Card", vec![node("Overlay", vec![]), node("Body", vec![])]),
+            ],
+        ),
+        "#Root{width:600px;height:300px;}#Center{width:100%;vertical-align:middle;}
+        #Core,#Overlay{width:100%;height:100%;}#Body{width:50px;height:40px;}",
+    );
+    assert_eq!(rect(&ui, "Center"), Rect::px(0, 0, 600, 300));
+    assert_eq!(rect(&ui, "Core"), Rect::px(0, 0, 600, 300));
+    assert_eq!(rect(&ui, "Card"), Rect::px(0, 0, 50, 40));
+    assert_eq!(rect(&ui, "Overlay"), Rect::px(0, 0, 50, 40));
+}

@@ -251,6 +251,9 @@ impl Cascade {
         }
         previous.clone_from(scratch);
         let mut style = Style::default();
+        if node.kind == "Label" {
+            style.layout.flow = crate::Flow::Right;
+        }
         let mut scale = style.scale;
         if let Some(&parent) = ancestors.first() {
             style.text.clone_from(&rows[parent].style.text);

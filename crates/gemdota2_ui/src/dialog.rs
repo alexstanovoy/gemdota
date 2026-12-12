@@ -19,9 +19,18 @@ impl Locale {
     pub fn new(language: &str) -> Self {
         Self {
             language: language.to_owned(),
-            entries: BTreeMap::new(),
+            entries: ordered_localization_table(include_str!("menu/english.txt")),
         }
     }
+    pub fn token(&self, name: &str) -> Result<LocKey, Error> {
+        let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
+        if self.entries.contains_key(&name) {
+            Ok(LocKey(name.into()))
+        } else {
+            Err(Error::UnknownToken(name))
+        }
+    }
+
     pub fn language(&self) -> &str {
         &self.language
     }
@@ -31,7 +40,7 @@ impl Locale {
         Ok(())
     }
 
-    fn get(&self, key: &LocKey) -> Option<&str> {
+    pub fn get(&self, key: &LocKey) -> Option<&str> {
         self.entries.get(key.0.as_ref()).map(String::as_str)
     }
 }
@@ -43,6 +52,9 @@ pub struct LocKey(Arc<str>);
 pub struct PlayerText(Arc<str>);
 
 impl PlayerText {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
     pub fn new(text: &str) -> Result<Self, Error> {
         if text.len() > MAX_TEXT_BYTES {
             return Err(Error::Limit("user text"));
@@ -56,6 +68,21 @@ pub enum UiText {
     Token(LocKey),
     Player(PlayerText),
     Number(i32),
+    Unsigned(u32),
+    Percentage(i32),
+    Fixed {
+        millis: i32,
+        precision: u8,
+    },
+    Count {
+        current: u16,
+        total: u16,
+    },
+    Signed(i32),
+    /// Fixed-point regeneration, one decimal digit including the sign.
+    RegenTenths(i32),
+    /// Already sampled signed clock seconds, independent of tick rate.
+    Clock(i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +111,7 @@ enum Part {
 
 #[derive(Default)]
 pub(crate) struct Binding {
+    native: Option<UiText>,
     token: Option<LocKey>,
     parts: Vec<Part>,
     values: Vec<(Field, UiText)>,
@@ -105,8 +133,8 @@ impl Binding {
             };
             self.literal(before, html);
             let kind = match slot.split_once(':').map(|(kind, _)| kind) {
-                Some("s") => Some(Kind::Text),
-                Some("d" | "i") => Some(Kind::Integer),
+                Some("s" | "g") => Some(Kind::Text),
+                Some("d" | "i" | "u") => Some(Kind::Integer),
                 _ => None,
             };
             if let Some(kind) = kind
@@ -154,7 +182,9 @@ impl Ui {
         }
         self.locale = locale;
         for i in 0..self.rows.len() {
-            if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
+            if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
+                || self.nodes[i].binding.token.is_some()
+            {
                 self.prepare_label(i);
                 self.invalidate_label(i);
             }
@@ -162,14 +192,25 @@ impl Ui {
     }
 
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
-        let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
-        if self.locale.entries.contains_key(&name) {
-            Ok(LocKey(name.into()))
-        } else {
-            Err(Error::UnknownToken(name))
-        }
+        self.locale.token(name)
     }
-
+    /// Native text controls with no XML text pattern (e.g. search input).
+    pub(crate) fn native_text(&mut self, id: PanelId, value: Option<UiText>) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
+            || self.nodes[i].binding.token.is_some()
+        {
+            return Err(Error::MissingVariable(
+                self.rows[i].name.clone().unwrap_or_default(),
+            ));
+        }
+        let binding = &mut self.nodes[i].binding;
+        if binding.native != value {
+            binding.native = value;
+            self.dirty_text.push(i);
+        }
+        Ok(())
+    }
     /// Bind a localization token to a native label. None restores the authored pattern.
     pub fn set_token(&mut self, id: PanelId, key: Option<LocKey>) -> Result<(), Error> {
         let i = self.check(id)?;
@@ -202,7 +243,7 @@ impl Ui {
         } else {
             None
         };
-        let html = matches!(row.attr("html"), Some("true" | "1"));
+        let html = binding.token.is_some() || matches!(row.attr("html"), Some("true" | "1"));
         binding.pattern(
             pattern
                 .filter(|s| s.len() <= MAX_TEXT_BYTES)
@@ -287,26 +328,24 @@ impl Ui {
 
     fn format_label(&self, i: usize) -> Option<String> {
         let parts = &self.nodes[i].binding.parts;
-        if parts.is_empty() {
-            return None;
-        }
         let mut result = String::new();
+        if parts.is_empty() {
+            self.nodes[i]
+                .binding
+                .native
+                .as_ref()?
+                .write_to(&self.locale, &mut result)?;
+        }
         for part in parts {
-            let s = match part {
-                Part::Literal(s) => s.as_str(),
-                Part::Variable(field) => match self.value(i, field)? {
-                    UiText::Token(token) => self.locale.get(token)?,
-                    UiText::Player(user) => user.0.as_ref(),
-                    UiText::Number(n) => {
-                        write!(result, "{n}").ok()?;
-                        ""
-                    }
-                },
-            };
-            if result.len() + s.len() > MAX_TEXT_BYTES {
+            match part {
+                Part::Literal(s) => result.push_str(s),
+                Part::Variable(field) => {
+                    self.value(i, field)?.write_to(&self.locale, &mut result)?
+                }
+            }
+            if result.len() > MAX_TEXT_BYTES {
                 return None;
             }
-            result.push_str(s);
         }
         Some(match self.rows[i].style.text.case {
             Case::Upper => result.to_uppercase(),
@@ -329,5 +368,99 @@ impl Ui {
             }
         }
         self.dirty_text.clear();
+    }
+}
+
+impl Locale {
+    /// Read each English table in the pack manifest and overlay any installed
+    /// translation. Resolve table order independently of archive enumeration.
+    pub fn load_tables(
+        &mut self,
+        language: &str,
+        paths: impl IntoIterator<Item = String>,
+        mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    ) -> Result<(), Error> {
+        if language.is_empty()
+            || !language
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err(Error::InvalidPath(language.into()));
+        }
+        let mut tables = Vec::new();
+        for path in paths {
+            if path.starts_with("resource/localization/") && path.ends_with("_english.txt") {
+                if path.contains("..") || path.contains(['\\', ':']) {
+                    return Err(Error::InvalidPath(path));
+                }
+                tables.push(path);
+            }
+        }
+        tables.sort_unstable();
+        tables.dedup();
+        for path in &tables {
+            self.extend(&read(path).ok_or_else(|| Error::MissingTable(path.clone()))?)?;
+        }
+        if language != "english" {
+            for path in tables {
+                let translation =
+                    format!("{}_{language}.txt", path.trim_end_matches("_english.txt"));
+                if let Some(table) = read(&translation) {
+                    self.extend(&table)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl UiText {
+    fn write_to(&self, locale: &Locale, out: &mut String) -> Option<()> {
+        match self {
+            Self::Token(key) => out.push_str(locale.get(key)?),
+            Self::Player(user) => out.push_str(user.as_str()),
+            Self::Signed(0) => (),
+            Self::Signed(n) => write!(out, "{n:+}").ok()?,
+            Self::Number(n) => write!(out, "{n}").ok()?,
+            Self::Unsigned(n) => write!(out, "{n}").ok()?,
+            Self::Percentage(n) => write!(out, "{n}%").ok()?,
+            Self::Count { current, total } => write!(out, "{current}/{total}").ok()?,
+            Self::Fixed { millis, precision } => {
+                let digits = usize::from((*precision).min(3));
+                let scale = 10_i64.pow(digits as u32);
+                let value = crate::geometry::div_round(i64::from(*millis) * scale, 1000);
+                let n = i64::from(value).abs();
+                if value < 0 {
+                    out.push('-');
+                }
+                write!(out, "{}", n / scale).ok()?;
+                if digits > 0 {
+                    write!(out, ".{:0digits$}", n % scale).ok()?;
+                }
+            }
+            Self::RegenTenths(n) => {
+                let v = n.unsigned_abs();
+                write!(
+                    out,
+                    "{}{}.{}",
+                    if *n < 0 { '-' } else { '+' },
+                    v / 10,
+                    v % 10
+                )
+                .ok()?;
+            }
+            Self::Clock(n) => {
+                let v = n.unsigned_abs();
+                write!(
+                    out,
+                    "{}{}:{:02}",
+                    if *n < 0 { "-" } else { "" },
+                    v / 60,
+                    v % 60
+                )
+                .ok()?;
+            }
+        }
+        (out.len() <= MAX_TEXT_BYTES).then_some(())
     }
 }

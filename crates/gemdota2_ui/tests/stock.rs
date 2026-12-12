@@ -1,0 +1,641 @@
+mod real;
+
+use gemdota2_ui::{DocumentId, Stock, UiTime, Viewport};
+use real::install;
+
+fn mount(id: u32) -> Stock<'static> {
+    install().mount(
+        DocumentId::new(id).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        UiTime::ZERO,
+    )
+}
+
+#[test]
+fn installed_layout_index_resolves_stock_roots_and_font_metadata() {
+    let data = install();
+    assert_eq!(
+        data.index.path("DOTAHud").unwrap(),
+        "panorama/layout/hud/hud_reborn.vxml_c"
+    );
+    assert_eq!(
+        data.index.path("DOTALobbyPlayerRow").unwrap(),
+        "panorama/layout/lobby_player_row.vxml_c"
+    );
+    assert_eq!(
+        data.index.path("PopupSettingsReborn").unwrap(),
+        "panorama/layout/popups/popup_settings_reborn.vxml_c"
+    );
+    assert!(data.fonts.len() > 30);
+    assert!(
+        data.fonts
+            .covers("Radiance • Привет 中文 日本語 한국어 العربية สวัสดี")
+    );
+    let ui = mount(9).open("DOTAAbilityDetails").unwrap();
+    assert_eq!(ui.panels()[0].kind, "DOTAAbilityDetails");
+}
+
+use gemdota2_ui::{
+    ActionId, LayoutUnit as U, Ratio, Rect,
+    hud::{
+        AbilityId, AbilitySlot, Cooldown, HeroId, HeroStats, Hud, HudFacts, ItemId, Resource,
+        TopBar,
+    },
+};
+
+fn axe() -> HeroStats {
+    HeroStats {
+        hero: HeroId::new(2).unwrap(),
+        health: Resource {
+            current: 840,
+            maximum: 840,
+            regen_tenths: 52,
+        },
+        mana: Resource {
+            current: 327,
+            maximum: 327,
+            regen_tenths: 11,
+        },
+        level: 3,
+        dead: false,
+        experience: None,
+        stats: Default::default(),
+    }
+}
+
+#[test]
+fn composed_hud_matches_build_6997_top_bar_minimap_and_axe_observation() {
+    let mut hud = Hud::mount(mount(1), 6).unwrap();
+    let slots = vec![AbilitySlot::default(); 4];
+    let mut facts = HudFacts {
+        abilities: &slots,
+        hero: Some(axe()),
+        gold: 1080,
+        top: TopBar {
+            game_seconds: Some(284),
+            ..TopBar::default()
+        },
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let ui = &hud.ui;
+    let panel = |name| ui.panel(ui.resolve(ui.root(), name).unwrap()).unwrap();
+    // Pixel geometry read from the 1920x1080 6997 HUD tooltip dump.
+    for (id, x, y, w, h) in [
+        ("lower_hud", 0, 574, 1920, 506),
+        ("minimap_container", 0, 800, 1920, 280),
+        ("center_block", 489, 644, 941, 436),
+        ("abilities", 820, 850, 256, 180),
+        ("inventory", 1135, 935, 202, 145),
+        ("inventory_neutral_slot", 1340, 976, 44, 44),
+        ("inventory_tpscroll_slot", 1340, 1025, 44, 44),
+        ("HealthManaContainer", 712, 1020, 412, 52),
+    ] {
+        let rect = panel(id).geometry.rect;
+        assert_eq!(
+            [rect.origin[0], rect.origin[1], rect.size[0], rect.size[1]].map(|v| v.raw() / 64),
+            [x, y, w, h],
+            "{id}"
+        );
+    }
+    for (id, text) in [
+        ("HealthLabel", "840 / 840"),
+        ("ManaLabel", "327 / 327"),
+        ("HealthRegenLabel", "+5.2"),
+        ("ManaRegenLabel", "+1.1"),
+        ("LevelLabel", "3"),
+        ("GoldLabel", "1080"),
+        ("GameTime", "4:44"),
+        ("TopBarRadiantScore", "0"),
+        ("TopBarDireScore", "0"),
+    ] {
+        assert_eq!(panel(id).text.as_deref(), Some(text), "{id}");
+        assert!(panel(id).geometry.visible, "{id}");
+    }
+    assert_eq!(panel("topbar").geometry.rect, Rect::px(140, 0, 1640, 200));
+    assert_eq!(panel("TimeOfDayBG").geometry.rect, Rect::px(915, 0, 90, 46));
+    assert_eq!(
+        panel("minimap_block").geometry.rect,
+        Rect::px(0, 836, 244, 244)
+    );
+    assert_eq!(panel("inventory").geometry.rect.size, [202, 145].map(U::px));
+    assert_eq!(
+        panel("inventory_neutral_slot").geometry.rect.size,
+        [44, 44].map(U::px)
+    );
+    facts.flipped = true;
+    assert_eq!(
+        hud.ui.panel(hud.minimap()).unwrap().geometry.rect,
+        Rect::px(-8, 828, 260, 260)
+    );
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    assert_eq!(
+        hud.ui.panel(hud.minimap_frame()).unwrap().geometry.bounds(),
+        Rect::px(1676, 836, 244, 244)
+    );
+}
+
+#[test]
+fn disclosed_cooldowns_charges_and_stats_update_their_own_stock_slots() {
+    let mut hud = Hud::mount(mount(2), 5).unwrap();
+    let slots = vec![
+        AbilitySlot {
+            content: AbilityId::new(1),
+            mana_cost: 90,
+            charges: Some(2),
+            enabled: true,
+            learned: true,
+            action: Some(ActionId::new(1, 9)),
+            cooldown: Some(Cooldown {
+                remaining_micros: 3_500_000,
+                duration_micros: 7_000_000
+            }),
+            ..AbilitySlot::default()
+        };
+        4
+    ];
+    let mut input = HudFacts {
+        hero: Some(axe()),
+        abilities: &slots,
+        ..HudFacts::default()
+    };
+    input.inventory.items[0].content = ItemId::new(2);
+    input.inventory.items[0].charges = Some(3);
+    input.inventory.neutral.content = ItemId::new(5);
+    input.inventory.neutral.charges = Some(4);
+    input.top.dire[0].respawn_seconds = Some(19);
+    input.top.radiant_score = 8;
+    hud.bind(UiTime::ZERO, &input).unwrap();
+    // RespawnTimer opacity transition is 0.2s in the top bar sheet.
+    hud.ui.present(UiTime::from_micros(200_000)).unwrap();
+    let ui = &hud.ui;
+    let within = |name, part| {
+        ui.panel(
+            ui.resolve(ui.resolve(ui.root(), name).unwrap(), part)
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    for (id, label, value) in [
+        ("Ability0", "ManaCost", "90"),
+        ("Ability0", "CooldownTimer", "4"),
+        ("inventory_slot_0", "ItemCharges", "3"),
+        ("inventory_neutral_slot_container", "neutralCharges", "4"),
+        ("DirePlayer0", "RespawnTimerLabel", "19"),
+    ] {
+        let p = within(id, label);
+        assert_eq!(p.text.as_deref(), Some(value), "{id}.{label}");
+        assert!(p.geometry.visible, "{id}.{label}");
+    }
+    assert_eq!(
+        within("Ability0", "CooldownOverlay").value,
+        Ratio::fraction(1, 2)
+    );
+    assert_eq!(
+        within("Ability0", "AbilityButton").action,
+        Some(ActionId::new(1, 9))
+    );
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "TopBarRadiantScore").unwrap())
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("8")
+    );
+    let mut cleared = input.clone();
+    let update = AbilitySlot {
+        cooldown: None,
+        charges: None,
+        ..slots[0].clone()
+    };
+    let mut next = slots.clone();
+    next[0] = update;
+    cleared.abilities = &next;
+    hud.bind(UiTime::from_micros(230_000), &cleared).unwrap();
+    let ui = &hud.ui;
+    let first = ui.resolve(ui.root(), "Ability0").unwrap();
+    assert!(
+        !ui.panel(ui.resolve(first, "Cooldown").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !ui.panel(ui.resolve(first, "AbilityCharges").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+}
+
+#[test]
+fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Offer, Product, ShopTab, ShopView},
+    };
+    let locale = &install().locale;
+    let category = locale.token("DOTA_SHOP_CATEGORY_CONSUMABLES").unwrap();
+    let products = ["item_sheepstick", "item_black_king_bar"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            Product::from_key(
+                locale,
+                ItemId::new(i as u32 + 1).unwrap(),
+                key,
+                category.clone(),
+                ShopTab::Upgrades,
+                None,
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let mut hud = Hud::with_shop(mount(4), 4, &products).unwrap();
+    let offers = products
+        .iter()
+        .map(|p| Offer {
+            item: p.id,
+            cost: 1250,
+            stock: Some(3),
+            owned: false,
+            can_purchase: true,
+            action: ActionId::new(p.id.get(), 82),
+        })
+        .collect::<Vec<_>>();
+    let mut facts = HudFacts {
+        shop: ShopView {
+            open: true,
+            tab: ShopTab::Upgrades,
+            query: Some(PlayerText::new("HEX").unwrap()),
+            offers: &offers,
+        },
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(250_000)).unwrap();
+    let ui = &hud.ui;
+    let shop = ui.resolve(ui.root(), "shop").unwrap();
+    assert!(ui.resolve(shop, "GuideFlyout").is_err());
+    assert!(ui.resolve(shop, "BuybackProtection").is_err());
+    let a = ui.resolve(shop, "Result0").unwrap();
+    let b = ui.resolve(shop, "Result1").unwrap();
+    assert!(ui.panel(a).unwrap().geometry.visible);
+    assert!(!ui.panel(b).unwrap().geometry.visible);
+    let label = |id| ui.panel(ui.resolve(a, id).unwrap()).unwrap();
+    assert_eq!(label("ItemName").text.as_deref(), Some("SCYTHE OF VYSE"));
+    assert_eq!(label("ItemCost").text.as_deref(), Some("1250"));
+    assert_eq!(label("ShopItem").action, Some(ActionId::new(1, 82)));
+    facts.shop.query = None;
+    hud.bind(UiTime::from_micros(300_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(550_000)).unwrap();
+    let ui = &hud.ui;
+    assert!(
+        ui.panel(ui.resolve(shop, "Product0").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(!ui.panel(a).unwrap().geometry.visible);
+}
+
+#[test]
+fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Kill, Participant, Side},
+    };
+    let at = UiTime::from_micros;
+    let participant = |s| Participant {
+        name: PlayerText::new(s).unwrap(),
+        icon: None,
+    };
+    let mut hud = Hud::mount(mount(5), 4).unwrap();
+    let feed = [
+        Kill {
+            at: at(420_000),
+            killer: Some(participant("<p>")),
+            victim: participant("B"),
+            bounty: Some(203),
+            side: Side::Ally,
+        },
+        Kill {
+            at: at(920_000),
+            killer: None,
+            victim: participant("C"),
+            bounty: None,
+            side: Side::Enemy,
+        },
+    ];
+    let facts = HudFacts {
+        kills: &feed,
+        ..HudFacts::default()
+    };
+    hud.bind(at(920_000), &facts).unwrap();
+    hud.bind(at(1_420_000), &facts).unwrap();
+    let row = hud.ui.resolve(hud.ui.root(), "Kill0").unwrap();
+    let label =
+        |ui: &gemdota2_ui::Ui, id| ui.panel(ui.resolve(row, id).unwrap()).unwrap().text.clone();
+    assert_eq!(label(&hud.ui, "Killer").as_deref(), Some("<p>"));
+    assert_eq!(label(&hud.ui, "Bounty").as_deref(), Some("203"));
+    assert!(hud.ui.panel(row).unwrap().geometry.visible);
+    assert_eq!(hud.next_kill_expiry(), Some(at(10_420_000)));
+    hud.bind(at(10_420_000), &facts).unwrap();
+    assert_eq!(label(&hud.ui, "Killer"), None);
+    assert_eq!(label(&hud.ui, "Victim").as_deref(), Some("C"));
+    assert_eq!(label(&hud.ui, "Bounty"), None);
+    hud.bind(at(10_920_000), &facts).unwrap();
+    assert_eq!(hud.next_kill_expiry(), None);
+    assert!(!hud.ui.panel(row).unwrap().geometry.visible);
+}
+
+#[test]
+fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
+    use gemdota2_ui::{
+        PlayerText, Pointer, PointerEvent,
+        menu::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat},
+    };
+    let at = UiTime::from_micros;
+    let mut screen = Dashboard::mount(mount(6), 4).unwrap();
+    let ui = &screen.ui;
+    let panel = |name| ui.panel(ui.resolve(ui.root(), name).unwrap()).unwrap();
+    // 6997 dashboard dump. Home state after the initial display.
+    for (name, rect) in [
+        ("DashboardCenter", Rect::px(0, 0, 1920, 1080)),
+        ("DashboardPages", Rect::px(0, 0, 1920, 1080)),
+        ("Play", Rect::px(0, 57, 1920, 1023)),
+        ("PlayButton", Rect::px(1532, 1010, 330, 49)),
+    ] {
+        assert_eq!(panel(name).geometry.rect, rect, "{name}");
+    }
+    assert!(
+        ui.descendants(panel("PlayButton").id)
+            .unwrap()
+            .iter()
+            .any(|p| p.text.as_deref() == Some("PLAY DOTA") && p.geometry.visible)
+    );
+    assert!(ui.resolve(ui.root(), "PracticeBotsSection").is_err());
+    let point = ui.viewport().point(1680, 1035);
+    screen
+        .ui
+        .pointer(at(1), Pointer::Mouse, PointerEvent::Down(point))
+        .unwrap();
+    let click = screen
+        .ui
+        .pointer(at(2), Pointer::Mouse, PointerEvent::Up(point))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(click), Some(MenuAction::ShowPlay));
+    screen.bind(at(3), Page::Play(Queue::Humans), 1).unwrap();
+    screen.ui.present(at(1_000_000)).unwrap();
+    assert_eq!(screen.action(click), None);
+    let options = screen
+        .ui
+        .panels()
+        .iter()
+        .filter(|p| {
+            p.attr("group") == Some("GameStyleTabGroup")
+                && p.name.as_deref() != Some("GameStyle_Lobbies")
+        })
+        .map(|p| {
+            (
+                p.text.as_ref().unwrap().to_lowercase(),
+                p.state.selected,
+                p.geometry.visible,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        options,
+        [
+            ("humans only".into(), true, true),
+            ("humans and bots".into(), false, true)
+        ]
+    );
+    let room = LobbyRow {
+        name: PlayerText::new("Weekend").unwrap(),
+        players: 2,
+        capacity: 10,
+        mode: install().locale.token("DOTA_GoodGuys").unwrap(),
+        region: install().locale.token("DOTA_BadGuys").unwrap(),
+        locked: true,
+    };
+    screen
+        .bind(at(1_100_000), Page::Browser(&[room]), 2)
+        .unwrap();
+    screen.ui.present(at(2_000_000)).unwrap();
+    let ui = &screen.ui;
+    let entry = ui.resolve(ui.root(), "LobbyRow0").unwrap();
+    assert!(
+        ui.descendants(entry)
+            .unwrap()
+            .iter()
+            .any(|p| p.text.as_deref() == Some("Weekend") && p.geometry.visible)
+    );
+    let mut lobby = Lobby {
+        title: PlayerText::new("Draft room").unwrap(),
+        host: PlayerText::new("Alex").unwrap(),
+        seats: Default::default(),
+        can_start: true,
+        can_edit: true,
+    };
+    lobby.seats[0] = Seat {
+        player: Some(lobby.host.clone()),
+        local: true,
+        ..Seat::default()
+    };
+    screen.bind(at(2_100_000), Page::Room(&lobby), 3).unwrap();
+    screen.ui.present(at(3_000_000)).unwrap();
+    let ui = &screen.ui;
+    let row = ui.resolve(ui.root(), "LobbySlot0").unwrap();
+    let name = ui
+        .panel(ui.resolve(row, "LobbyPlayerName").unwrap())
+        .unwrap();
+    assert_eq!(name.text.as_deref(), Some("Alex"));
+    assert!(name.geometry.visible);
+    assert_eq!(
+        ui.panels()
+            .iter()
+            .filter(|p| p.kind == "DOTALobbyPlayerRow")
+            .count(),
+        10
+    );
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "LobbyHost").unwrap())
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("Lobby Host: Alex")
+    );
+}
+
+#[test]
+fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
+    use gemdota2_ui::{
+        Pointer, PointerEvent,
+        menu::{Attribute, Availability, Hero, HeroPick, PickAction, PickView},
+    };
+    let roster = [
+        ("axe", Attribute::Strength),
+        ("pudge", Attribute::Strength),
+        ("faceless_void", Attribute::Agility),
+        ("phoenix", Attribute::Universal),
+        ("legion_commander", Attribute::Strength),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (key, attribute))| Hero {
+        id: gemdota2_ui::hud::HeroId::new(1 + i as u32).unwrap(),
+        attribute,
+        name: install()
+            .locale
+            .token(&format!("npc_dota_hero_{key}:n"))
+            .unwrap(),
+        portrait: None,
+    })
+    .collect::<Vec<_>>();
+    let mut screen = HeroPick::mount(mount(7), &roster).unwrap();
+    let mut facts = [Availability::Available; 5];
+    facts[1] = Availability::Banned;
+    let at = UiTime::from_micros;
+    screen
+        .bind(
+            at(0),
+            PickView {
+                availability: &facts,
+                inspected: Some(roster[0].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 17,
+                revision: 4,
+            },
+        )
+        .unwrap();
+    screen.ui.present(at(1_000_000)).unwrap();
+    let ui = &screen.ui;
+    assert!(ui.resolve(ui.root(), "Footer").is_err());
+    let card = ui.panel(screen.card(roster[1].id).unwrap()).unwrap();
+    assert!(card.classes.iter().any(|s| s == "Banned"));
+    assert!(!card.geometry.hittable);
+    let first = ui.panel(screen.card(roster[0].id).unwrap()).unwrap();
+    assert_eq!(first.geometry.rect.size, [51, 83].map(U::px));
+    let label = ui
+        .panel(ui.resolve(ui.root(), "HeroInspectHeroName").unwrap())
+        .unwrap();
+    assert_eq!(label.text.as_ref().unwrap().to_lowercase(), "axe");
+    assert!(label.geometry.visible);
+    let lock = ui.resolve(ui.root(), "LockInButton").unwrap();
+    let geometry = ui.panel(lock).unwrap().geometry;
+    assert!(geometry.visible);
+    let pos = geometry.bounds().origin.map(|x| x + U::px(12));
+    screen
+        .ui
+        .pointer(at(1_000_001), Pointer::Mouse, PointerEvent::Down(pos))
+        .unwrap();
+    let hit = screen
+        .ui
+        .pointer(at(1_000_002), Pointer::Mouse, PointerEvent::Up(pos))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(hit), Some(PickAction::LockIn(roster[0].id)));
+    screen
+        .bind(
+            at(1_000_003),
+            PickView {
+                availability: &facts,
+                inspected: Some(roster[1].id),
+                can_lock: false,
+                locked: false,
+                remaining_seconds: 16,
+                revision: 5,
+            },
+        )
+        .unwrap();
+    assert_eq!(screen.action(hit), None);
+    assert!(!screen.ui.panel(lock).unwrap().geometry.hittable);
+}
+
+#[test]
+fn settings_discover_installed_types_limits_choices_and_keys() {
+    use gemdota2_ui::{
+        PlayerText,
+        menu::{Amount, FieldKind, SettingValue, Settings},
+    };
+    let mut screen = Settings::mount(mount(8), |key| {
+        matches!(
+            key,
+            "dota_minimap_position_option"
+                | "volume"
+                | "dota_camera_speed"
+                | "dota_camera_edgemove"
+                | "HeroAttack"
+        )
+    })
+    .unwrap();
+    let field = |name: &str| {
+        screen
+            .fields()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap()
+            .clone()
+    };
+    let map = field("dota_minimap_position_option");
+    let volume = field("volume");
+    let camera = field("dota_camera_speed");
+    let pan = field("dota_camera_edgemove");
+    let attack = field("HeroAttack");
+    let FieldKind::Choice(options) = map.kind else {
+        panic!("expected radio group")
+    };
+    assert_eq!(
+        options.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+        ["0", "1"]
+    );
+    assert!(screen.set(map.panel, SettingValue::Choice("2")).is_err());
+    screen.set(map.panel, SettingValue::Choice("1")).unwrap();
+    screen
+        .set(volume.panel, SettingValue::Slider(Amount::from_millis(750)))
+        .unwrap();
+    assert!(
+        screen
+            .set(
+                camera.panel,
+                SettingValue::Slider(Amount::from_millis(8_000_001))
+            )
+            .is_err()
+    );
+    screen
+        .set(
+            camera.panel,
+            SettingValue::Slider(Amount::from_millis(8_000_000)),
+        )
+        .unwrap();
+    screen.set(pan.panel, SettingValue::Check(true)).unwrap();
+    screen
+        .set(
+            attack.panel,
+            SettingValue::Key(Some(PlayerText::new("A").unwrap())),
+        )
+        .unwrap();
+    screen.ui.flush();
+    let ui = &screen.ui;
+    let child = |p, name| ui.panel(ui.resolve(p, name).unwrap()).unwrap();
+    assert!(ui.panel(options[1].0).unwrap().state.selected);
+    assert!(!ui.panel(options[0].0).unwrap().state.selected);
+    assert_eq!(child(volume.panel, "Slider").value, Ratio::fraction(3, 4));
+    assert_eq!(child(volume.panel, "Value").text.as_deref(), Some("75%"));
+    assert_eq!(child(camera.panel, "Value").text.as_deref(), Some("8000"));
+    assert_eq!(child(attack.panel, "value").text.as_deref(), Some("A"));
+    assert!(ui.panel(pan.panel).unwrap().state.selected);
+    assert_eq!(
+        ui.panel(ui.resolve(ui.root(), "SettingsContainer").unwrap())
+            .unwrap()
+            .geometry
+            .rect
+            .size[0],
+        U::px(1320)
+    );
+}

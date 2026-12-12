@@ -1,0 +1,2 @@
+"DotaOSS_Queue_Players" "Humans only"
+"DotaOSS_Queue_Mixed" "Humans and Bots"

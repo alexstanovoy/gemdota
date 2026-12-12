@@ -368,13 +368,20 @@ impl Ui {
         let b = 1 - a;
         let mut line = Line::default();
         let mut free = ZERO;
+        let mut fills = [false; 2];
         for &child in &self.nodes[i].children {
             let l = self.rows[child].style.layout;
             if l.visibility == Visibility::Collapse {
                 continue;
             }
             let cache = &self.nodes[child].cache;
-            // A percentage cannot establish the size of its own containing box.
+            // A percentage waits for intrinsic siblings. A full-size wrapper
+            // with no intrinsic extent inherits its containing constraint.
+            if flow == Flow::None {
+                for axis in 0..2 {
+                    fills[axis] |= fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
+                }
+            }
             let extent = |axis: usize| {
                 if fitting[axis] && matches!(l.size[axis], Length::Percent(_)) {
                     cache.margin.total(axis).max(U::ZERO)
@@ -394,6 +401,11 @@ impl Ui {
         }
         free[a] = free[a].max(line.longest);
         free[b] = free[b].max(line.top + line.height);
+        for axis in 0..2 {
+            if fills[axis] && free[axis] == U::ZERO {
+                free[axis] = room[axis];
+            }
+        }
         free
     }
 
