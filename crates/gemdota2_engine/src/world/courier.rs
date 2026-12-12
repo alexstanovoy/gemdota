@@ -17,7 +17,23 @@ pub enum CourierCommand {
 }
 
 impl CourierCommand {
-    pub(crate) fn role(self) -> Role {
+    pub(crate) fn button(
+        self,
+        actor: &UnitView,
+    ) -> Option<(AbilitySlot, &bota_proto::AbilityView)> {
+        let mut matches = actor
+            .abilities
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.courier_role == Some(self.role()));
+        let (index, button) = matches.next()?;
+        if matches.next().is_some() || button.level.unwrap_or(0) == 0 {
+            return None;
+        }
+        Some((AbilitySlot(u8::try_from(index).ok()?), button))
+    }
+
+    fn role(self) -> Role {
         match self {
             Self::Deliver => Role::Deliver,
             Self::Retrieve => Role::RetrieveAndDeliver,
@@ -57,34 +73,20 @@ impl World {
             .find(|unit| owned(unit, self.scope.viewer, seat))
             .ok_or(InputError::NoCourier)?;
         self.confirm_target(stamp, body.id)?;
-        let mut candidates = body
-            .abilities
-            .iter()
-            .enumerate()
-            .filter(|(_, a)| a.courier_role == Some(command.role()));
-        let (slot, _) = candidates.next().ok_or(InputError::InvalidSlot)?;
-        if candidates.next().is_some() {
-            return Err(InputError::InvalidSlot);
-        }
         let binding = |view: &WorldView| {
             let actor = view.unit(body.id)?;
-            let button = actor.abilities.get(slot)?;
-            if !owned(actor, self.scope.viewer, seat) || button.level.unwrap_or(0) == 0 {
+            if !owned(actor, self.scope.viewer, seat) {
                 return None;
             }
-            Some((
-                actor.ability_layout_epoch,
-                button.id,
-                button.courier_role,
-                button.aim,
-            ))
+            let (slot, button) = command.button(actor)?;
+            Some((slot, actor.ability_layout_epoch, button.id, button.aim))
         };
         let shown = binding(observed).ok_or(InputError::InvalidSlot)?;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
         if binding(latest) != Some(shown) {
             return Err(InputError::ChangedBinding);
         }
-        let slot = AbilitySlot(u8::try_from(slot).map_err(|_| InputError::InvalidSlot)?);
+        let slot = shown.0;
         Ok(RoutedOrder {
             unit: Some(body.id),
             seen: stamp.tick,

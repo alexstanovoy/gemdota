@@ -84,6 +84,22 @@ impl InputRouter {
                     Audience::All
                 }));
             }
+            Hotkey::Courier(command) => {
+                self.cancel();
+                return Ok(KeyRoute::Issue(Input::Courier(frame.presented(), command)));
+            }
+            Hotkey::SelectHero | Hotkey::SelectCourier => {
+                self.cancel();
+                let unit = if key == Hotkey::SelectHero {
+                    frame.hero(seat).ok_or(InputError::NoHero)?
+                } else {
+                    frame.courier(seat).ok_or(InputError::NoCourier)?
+                };
+                return Ok(KeyRoute::Issue(Input::Select(
+                    frame.presented(),
+                    unit.observation().id,
+                )));
+            }
             Hotkey::Learn => {
                 self.cancel();
                 self.learn = true;

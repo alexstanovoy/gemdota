@@ -174,6 +174,9 @@ fn click_ability(player: &mut Client) {
         .unwrap()
         .unwrap();
     let seen = frame.header().tick;
+    let gemdota2_engine::api::HudPress::Ability(press) = press else {
+        panic!("expected an ability button")
+    };
     let sent = player.act(press.cast(Target::None));
     expect(
         sent[0].message(),

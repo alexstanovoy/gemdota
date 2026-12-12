@@ -101,9 +101,17 @@ impl InputRouter {
                 KeyRoute::Ignored
             }
             Gesture::Up => match self.captured.take() {
-                Some((_, Hover::Panel(_))) => button.map_or(KeyRoute::Ignored, |button| {
-                    self.ability(button, input.shift)
-                }),
+                Some((_, Hover::Panel(_))) => {
+                    button.map_or(KeyRoute::Ignored, |button| match button {
+                        crate::api::HudPress::Command(command) => {
+                            self.cancel();
+                            KeyRoute::Issue(command)
+                        }
+                        crate::api::HudPress::Ability(ability) => {
+                            self.ability(ability, input.shift)
+                        }
+                    })
+                }
                 Some((_, origin)) if !matches!(hover, Hover::Panel(_)) => {
                     match self.release(ray).map_err(PointerError::Order)? {
                         Some(command) => KeyRoute::Issue(shift(command)),

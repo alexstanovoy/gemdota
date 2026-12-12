@@ -83,6 +83,9 @@ pub enum Hotkey {
     Hold,
     Stop,
     Scoreboard,
+    SelectCourier,
+    SelectHero,
+    Courier(crate::api::CourierCommand),
     TeamChat,
     AllChat,
     Cancel,
@@ -91,6 +94,11 @@ pub enum Hotkey {
 fn action(name: &str) -> Option<Hotkey> {
     use Hotkey::*;
     match name {
+        "HeroSelect" => Some(SelectHero),
+        "CourierSelect" => Some(SelectCourier),
+        "CourierDeliver" => Some(Courier(crate::api::CourierCommand::Deliver)),
+        "CourierBurst" | "CourierHaste" => Some(Courier(crate::api::CourierCommand::SpeedBurst)),
+        "CourierShield" => Some(Courier(crate::api::CourierCommand::Shield)),
         "HeroAttack" => Some(Attack),
         "HeroMove" => Some(Move),
         "HeroHold" => Some(Hold),

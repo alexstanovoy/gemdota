@@ -24,6 +24,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - The live courier delivery order carried the owner’s courier ID and displayed role slot. The server acknowledged it. Removing a role without changing the ability ID rejected both an old press and a new request. Both cases passed.
 
+- Stock delivery button plus F2 and F3 passed on the live map. The HUD binds courier item count, respawn, delivery, burst and shield from the delayed cut. Stale bindings revoke on slot, role, owner or layout changes.
+
 ## Earlier verification
 
 | Scope | Result |

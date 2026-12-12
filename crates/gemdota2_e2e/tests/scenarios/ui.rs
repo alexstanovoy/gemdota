@@ -93,6 +93,9 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         .pointer(now, Pointer::Mouse, PointerEvent::Up(point))
         .unwrap()
         .unwrap();
+    let gemdota2_engine::api::HudPress::Ability(press) = press else {
+        panic!("expected an ability button")
+    };
     let sent = player.act(press.cast(Target::None));
     expect(
         sent[0].message(),

@@ -49,3 +49,5 @@ For live particle compute, require six storage bindings per shader stage. Keep t
 `InputRouter::press` handles keyboard edges. `ability` takes the same displayed binding from the HUD. A pending aim is resolved with `release` against the actually displayed picker and rechecked by the application. A focus change cancels the pending action. Use the simulator's alternate action to distinguish self-cast and autocast.
 
 `InputRouter::pointer` takes one physical cursor through the displayed picker. Bind the HUD to that same cut first. A mismatch in frame fraction, viewport or seat must be resolved before input. Return one hover owner. Call `pointer_lost` on loss of focus or capture. The active chat owns its hit region. Inactive history remains visible without intercepting the world.
+
+Match HUD activations are typed as ability presses or direct commands. The courier adapter binds the disclosed role on the owned body and rechecks the same role, slot, layout, generation and viewer at issue. Bindings never search by fallback ability IDs.

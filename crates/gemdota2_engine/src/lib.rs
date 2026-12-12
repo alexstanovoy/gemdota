@@ -35,7 +35,7 @@ pub mod api {
     pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};
     pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
-    pub use super::ui::{AbilityPress, ChatLine, MatchHud};
+    pub use super::ui::{AbilityPress, ChatLine, HudPress, MatchHud};
     pub use super::world::{
         CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence, SceneBatch,
         SceneReader, TickContext, UnitSample, Windup, World, WorldError, WorldFrame, ability_key,

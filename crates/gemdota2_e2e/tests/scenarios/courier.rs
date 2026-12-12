@@ -101,3 +101,97 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
         ),
     );
 }
+
+#[test]
+fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
+    use gemdota2_engine::api::{Gesture, InputRouter, KeyRoute, Keys, PointerInput};
+    use gemdota2_ui::Pointer;
+    let keys = Keys::import(
+        &gemdota2_testkit::Install::open()
+            .read("cfg/dotakeys.lst")
+            .unwrap(),
+        "ARROW",
+    )
+    .unwrap();
+    let mut router = InputRouter::new(keys);
+    let server = Server::solo();
+    let [mut local, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let now = local.now();
+    let frame = local.app().sample(now).unwrap();
+    let courier = frame.courier(SlotId(0)).unwrap().observation().id;
+    let mut bar = super::ui::bar(
+        frame
+            .hero(SlotId(0))
+            .unwrap()
+            .observation()
+            .abilities
+            .iter()
+            .filter(|a| a.visible)
+            .count(),
+    );
+    bar.bind(now, local.app()).unwrap();
+    let ui = bar.ui();
+    let panel = ui.resolve(ui.root(), "DeliverItemsButton").unwrap();
+    let [x, y, w, h] = ui
+        .viewport()
+        .physical(ui.panel(panel).unwrap().geometry.bounds())
+        .map(|v| v.raw());
+    let pixel = [((x + w / 2) / 64) as u32, ((y + h / 2) / 64) as u32];
+    let camera = super::input::overhead(bota_proto::Vec2::ZERO);
+    let pick = frame
+        .picker(&camera, pixel, bota_proto::Fixed::from_int(500))
+        .unwrap();
+    let mut button = |gesture| {
+        router
+            .pointer(
+                &mut bar,
+                PointerInput {
+                    at: now,
+                    source: Pointer::Mouse,
+                    gesture,
+                    shift: false,
+                },
+                &pick,
+            )
+            .unwrap()
+            .1
+    };
+    let _ = button(Gesture::Down);
+    let KeyRoute::Issue(clicked) = button(Gesture::Up) else {
+        panic!("stock deliver button did not activate")
+    };
+    let KeyRoute::Issue(keyed) = router
+        .press("F3".parse().unwrap(), &frame, SlotId(0))
+        .unwrap()
+    else {
+        panic!("no delivery hotkey")
+    };
+    let KeyRoute::Issue(selection) = router
+        .press("F2".parse().unwrap(), &frame, SlotId(0))
+        .unwrap()
+    else {
+        panic!("no selection hotkey")
+    };
+    for input in [&clicked, &keyed] {
+        expect(
+            matches!(input,Input::Courier(stamp,CourierCommand::Deliver) if *stamp==frame.presented()),
+            Expected::contract(
+                "installed F3 and delivery button resolve the same role and cut",
+                true,
+            ),
+        );
+    }
+    local.act(selection);
+    expect(
+        local.app().selected(),
+        Expected::contract("F2 selects the displayed owner courier", Some(courier)),
+    );
+    let sent = local.act(clicked);
+    expect(
+        matches!(sent[0].message(),ClientMsg::Order{unit:Some(id),order:Order::Cast{..},..} if *id==courier),
+        Expected::contract(
+            "courier selection stays separate from the issuer of the courier action",
+            true,
+        ),
+    );
+}

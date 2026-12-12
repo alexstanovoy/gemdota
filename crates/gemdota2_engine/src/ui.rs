@@ -1,5 +1,6 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
+mod controls;
 use crate::api::{
     Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
     WorldFrame,
@@ -14,6 +15,11 @@ use gemdota2_ui::{
     ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
     hud,
 };
+
+pub enum HudPress {
+    Ability(AbilityPress),
+    Command(Input),
+}
 
 pub struct AbilityPress {
     pub(crate) stamp: Presented,
@@ -71,6 +77,7 @@ impl ChatLine {
 }
 
 pub struct MatchHud {
+    controls: controls::Controls,
     messages: Vec<hud::Message>,
     hud: hud::Hud,
     buttons: Vec<Button>,
@@ -96,6 +103,7 @@ impl MatchHud {
             })
             .collect::<Vec<_>>();
         Self {
+            controls: Default::default(),
             messages: Vec::with_capacity(hud.chat_capacity()),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
@@ -172,6 +180,12 @@ impl MatchHud {
                 .cloned(),
         );
         self.messages.reverse();
+        let courier = if app.phase() == Phase::Playing {
+            self.controls.courier(frame, player)?
+        } else {
+            self.controls.clear();
+            None
+        };
         let facts = hud::HudFacts {
             chat: hud::ChatView {
                 messages: &self.messages,
@@ -179,6 +193,7 @@ impl MatchHud {
             },
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
+                courier,
                 end: winner.map(|winner| hud::GameEnd {
                     winner,
                     continue_action: None,
@@ -212,6 +227,9 @@ impl MatchHud {
         let changed_feed = self.shown.is_some_and(|(p, _)| {
             (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
         });
+        if changed_feed {
+            self.controls.clear();
+        }
         let mut slots = actor.into_iter().flat_map(|unit| {
             unit.abilities
                 .iter()
@@ -261,26 +279,29 @@ impl MatchHud {
         at: Instant,
         source: Pointer,
         event: PointerEvent,
-    ) -> Result<Option<AbilityPress>, Error> {
+    ) -> Result<Option<HudPress>, Error> {
         let Some(target) = self.hud.ui.pointer(ui_time(at), source, event)?.activate else {
             return Ok(None);
         };
         let Some(action) = target.action else {
             return Ok(None);
         };
-        let Some(button) = self.buttons.get(action.key() as usize) else {
+        if !self.hud.ui.is_current(target) {
             return Ok(None);
+        }
+        let Some(button) = self.buttons.get(action.key() as usize) else {
+            return Ok(self
+                .shown
+                .and_then(|(stamp, _)| self.controls.resolve(action, stamp))
+                .map(HudPress::Command));
         };
-        if button.panel != target.panel
-            || action.revision() != button.revision
-            || !self.hud.ui.is_current(target)
-        {
+        if button.panel != target.panel || action.revision() != button.revision {
             return Ok(None);
         }
         Ok(self
             .shown
             .zip(button.binding)
-            .map(|((stamp, _), binding)| AbilityPress { stamp, binding }))
+            .map(|((stamp, _), binding)| HudPress::Ability(AbilityPress { stamp, binding })))
     }
 }
 
