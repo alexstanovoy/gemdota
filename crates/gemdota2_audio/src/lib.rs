@@ -7,4 +7,12 @@ mod time;
 pub use time::{Clock, GameTime, Rate, Sample, Time};
 
 mod clip;
-pub use clip::Clip;
+pub use clip::{Clip, Media};
+
+mod command;
+pub use command::*;
+mod mix;
+pub use mix::{GroupId, Meters, MixId, Mixer, PullError, Routing};
+
+/// Physical voices after authored limits and repeat blocking.
+pub const MAX_VOICES: usize = 64;

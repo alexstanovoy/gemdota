@@ -154,3 +154,52 @@ fn wav(file: &[u8], bits: u16) -> Result<Vec<f32>, &'static str> {
     }
     Err("missing WAVE data")
 }
+
+/// Immutable clip registrations. The host supplies a budget for resident PCM,
+/// evicts unpinned entries and records the sample when each decode becomes ready.
+#[derive(Debug)]
+pub struct Media {
+    clips: std::collections::BTreeMap<crate::ClipId, Arc<Clip>>,
+    limit: usize,
+    used: usize,
+}
+impl Media {
+    pub fn new(limit_bytes: usize) -> Self {
+        Self {
+            clips: Default::default(),
+            limit: limit_bytes,
+            used: 0,
+        }
+    }
+    pub fn pcm_bytes(&self) -> usize {
+        self.used
+    }
+    pub fn get(&self, id: crate::ClipId) -> Option<&Arc<Clip>> {
+        self.clips.get(&id)
+    }
+    pub fn insert(&mut self, id: crate::ClipId, clip: Clip) -> Result<(), &'static str> {
+        let bytes = size_of_val(clip.samples());
+        if self.clips.contains_key(&id) {
+            return Err("duplicate clip registration");
+        }
+        if bytes > self.limit - self.used {
+            return Err("resident PCM budget exhausted");
+        }
+        self.clips.insert(id, Arc::new(clip));
+        self.used += bytes;
+        Ok(())
+    }
+    pub fn evict(&mut self, id: crate::ClipId) -> bool {
+        if self
+            .clips
+            .get(&id)
+            .is_none_or(|clip| Arc::strong_count(clip) > 1)
+        {
+            return false;
+        }
+        if let Some(clip) = self.clips.remove(&id) {
+            self.used -= size_of_val(clip.samples());
+        }
+        true
+    }
+}

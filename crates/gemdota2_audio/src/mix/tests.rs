@@ -1,0 +1,100 @@
+use super::super::*;
+use std::sync::Arc;
+
+fn command(at: u64, action: Action) -> Command {
+    Command {
+        header: Header {
+            epoch: Epoch::default(),
+            at: Sample(at),
+            logical: Time::Ui(Sample(at)),
+            sequence: at,
+            key: Key::default(),
+        },
+        action,
+    }
+}
+fn start() -> Start {
+    Start {
+        id: VoiceId(1),
+        parent: None,
+        event: EventId(0),
+        clip: ClipId(0),
+        variant: 0,
+        source: Source::Listener,
+        group: GroupId::default(),
+        priority: 0,
+        cursor: Cursor::at(0),
+        rate: SAMPLE_RATE,
+        looping: None,
+        pitch: Rate::NORMAL,
+        gain: Gain::UNITY,
+        fade_in: 0,
+        fade_out: 0,
+        speech: None,
+        has_lips: false,
+    }
+}
+fn render(clip: Clip, commands: &[Command], out: &mut [[f32; 2]]) {
+    let mut media = Media::new(4096);
+    media.insert(ClipId(0), clip).unwrap();
+    let mut mixer = Mixer::new(Arc::new(Routing::default()), Epoch::default(), Sample(0));
+    assert_eq!(mixer.pull(&media, commands, out).unwrap(), commands.len());
+}
+#[test]
+fn zero_delay_impulse_phase_inversion_and_silent_tail_are_exact() {
+    let clip = Clip::pcm(SAMPLE_RATE, 2, vec![1., -1., 0.25, 0.5]).unwrap();
+    let mut out = [[1.; 2]; 4];
+    render(clip, &[command(0, Action::Start(start()))], &mut out);
+    assert_eq!(
+        out.map(|p| p.map(f32::to_bits)),
+        [[1_f32, -1.], [0.25, 0.5], [0.; 2], [0.; 2]].map(|p| p.map(f32::to_bits))
+    );
+}
+
+#[test]
+fn fractional_source_start_and_loop_wrap_interpolate_across_seam() {
+    let clip = Clip::pcm(24000, 1, vec![1., 0., 0.5, -1.]).unwrap();
+    let mut s = start();
+    s.rate = 24000;
+    s.looping = Some([1, 3]);
+    s.cursor = Cursor::at(1);
+    let mut out = [[1.; 2]; 8];
+    render(
+        clip,
+        &[
+            command(1, Action::Start(s)),
+            command(
+                6,
+                Action::Stop {
+                    id: s.id,
+                    reason: End::Cancelled,
+                    fade: 0,
+                },
+            ),
+        ],
+        &mut out,
+    );
+    assert_eq!(out, [0., 0., 0.25, 0.5, 0.25, 0., 0., 0.].map(|x| [x; 2]));
+}
+
+#[test]
+fn a_gain_ramp_begins_on_the_addressed_sample_and_ends_at_equality() {
+    let clip = Clip::pcm(SAMPLE_RATE, 1, vec![1.; 8]).unwrap();
+    let mut out = [[1.; 2]; 7];
+    render(
+        clip,
+        &[
+            command(0, Action::Start(start())),
+            command(
+                1,
+                Action::Change {
+                    id: VoiceId(1),
+                    gain: Gain::SILENT,
+                    ramp: 4,
+                },
+            ),
+        ],
+        &mut out,
+    );
+    assert_eq!(out, [1., 1., 0.75, 0.5, 0.25, 0., 0.].map(|x| [x; 2]));
+}

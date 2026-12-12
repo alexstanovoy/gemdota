@@ -5,7 +5,11 @@ edition = "2024"
 
 [workspace]
 
+[features]
+deterministic-render = ["dep:libm"]
+
 [dependencies]
+libm = { version = "0.2", default-features = false, optional = true }
 heatel = { path = "../../../../../heatel", default-features = false }
 nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
 
