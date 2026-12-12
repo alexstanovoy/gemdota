@@ -411,7 +411,19 @@ impl State {
             glow: p.glow[i].to_array(),
             padding: 0,
         }));
-        self.particles.extend((0..p.len()).map(|i| Particle {
+        self.particles
+            .extend((0..p.len()).map(|i| Particle::from_pool(p, i)));
+        for child in instance.children() {
+            self.node(child);
+        }
+    }
+}
+
+#[cfg(feature = "compute")]
+pub mod compute;
+impl Particle {
+    pub(crate) fn from_pool(p: &crate::ParticlePool, i: usize) -> Self {
+        Self {
             id: pair(p.id[i]),
             parent: pair(p.parent_index[i].unwrap_or(u64::MAX)),
             position: p.pos[i].to_array(),
@@ -432,9 +444,6 @@ impl State {
             second_sequence: p.second_sequence[i],
             lifetime: p.lifetime[i],
             specular: p.spec_exp[i],
-        }));
-        for child in instance.children() {
-            self.node(child);
         }
     }
 }

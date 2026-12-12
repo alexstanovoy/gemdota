@@ -1,0 +1,239 @@
+// Particle is the existing eight-row render ABI. Each invocation owns one
+// output row. No atomic allocation, reductions or dependence on workgroup order.
+struct Particle {
+    lineage:vec4<u32>,
+    position:vec3<f32>, radius:f32,
+    previous:vec3<f32>, length:f32,
+    velocity:vec3<f32>, age:f32,
+    color:vec3<f32>, alpha:f32,
+    normal:vec3<f32>, alpha2:f32,
+    roll:f32, speed:f32, yaw:f32, pitch:f32,
+    sequence:vec2<u32>, lifetime:f32, specular:f32,
+}
+struct Work {
+    source:u32, first:u32, count:u32, total:u32,
+    color:vec3<f32>, radius:f32,
+    alpha:f32, alpha2:f32, pad:vec2<u32>,
+}
+struct Command {
+    kind:u32, a:f32, b:f32, c:f32, d:f32, e:f32, f:f32, g:f32,
+}
+@group(0) @binding(0) var<storage,read> previous:array<Particle>;
+@group(0) @binding(1) var<storage,read> seeds:array<Particle>;
+@group(0) @binding(2) var<storage,read> work:array<Work>;
+@group(0) @binding(3) var<storage,read> commands:array<Command>;
+@group(0) @binding(4) var<storage,read_write> output:array<Particle>;
+
+override exact:bool=false;
+
+// A shader compiler may contract a*b+c even when the Rust reference rounded
+// after a*b. In exact mode multiply the two 24-bit significands in integer
+// halves and round once, ties to even. Addition cannot fuse across this step.
+fn product(a:f32,b:f32)->f32 {
+    if !exact {return a*b;}
+    let x=bitcast<u32>(a);
+    let y=bitcast<u32>(b);
+    let sign=(x^y)&0x80000000u;
+    let ex=(x>>23u)&255u;
+    let ey=(y>>23u)&255u;
+    if ex==255u || ey==255u {return a*b;}
+    if (x&0x7fffffffu)==0u || (y&0x7fffffffu)==0u {return bitcast<f32>(sign);}
+    let mx=x&0x7fffffu;
+    let my=y&0x7fffffu;
+    let sx=select(0u,countLeadingZeros(mx)-8u,ex==0u);
+    let sy=select(0u,countLeadingZeros(my)-8u,ey==0u);
+    let u=(mx<<sx)|0x800000u;
+    let v=(my<<sy)|0x800000u;
+    let middle=(u>>16u)*(v&65535u)+(v>>16u)*(u&65535u);
+    let base=(u&65535u)*(v&65535u);
+    let low=base+(middle<<16u);
+    let high=(u>>16u)*(v>>16u)+(middle>>16u)+u32(low<base);
+    let carry=high>>15u;
+    let exponent=i32(max(ex,1u)+max(ey,1u)+carry)-127-i32(sx+sy);
+    if exponent>=255 {return bitcast<f32>(sign|0x7f800000u);}
+    if exponent < -23 {return bitcast<f32>(sign);}
+    let shift=23u+carry+u32(max(0,1-exponent));
+    var kept:u32;
+    var guard:u32;
+    var sticky:u32;
+    if shift<32u {
+        kept=(low>>shift)|(high<<(32u-shift));
+        guard=(low>>(shift-1u))&1u;
+        sticky=low&((1u<<(shift-1u))-1u);
+    } else if shift==32u {
+        kept=high;
+        guard=low>>31u;
+        sticky=low&0x7fffffffu;
+    } else {
+        kept=high>>(shift-32u);
+        guard=(high>>(shift-33u))&1u;
+        sticky=low|(high&((1u<<(shift-33u))-1u));
+    }
+    let rounded=kept+(guard&u32((sticky|(kept&1u))!=0u));
+    return bitcast<f32>(sign|((u32(max(0,exponent-1))<<23u)+rounded));
+}
+
+// Keep additions ordered as well. An expression like (x + dx) - x in a
+// control-point lock must preserve the rounding of the intermediate sum.
+fn shifted(m:u32,n:u32)->u32{
+    if n==0u{return m;}
+    if n>=32u{return u32(m!=0u);}
+    return (m>>n)|u32((m<<(32u-n))!=0u);
+}
+fn add(a:f32,b:f32)->f32{
+    if !exact{return a+b;}
+    let x=bitcast<u32>(a);
+    let y=bitcast<u32>(b);
+    let ax=x&0x7fffffffu;
+    let ay=y&0x7fffffffu;
+    let hi=max(ax,ay);
+    let lo=min(ax,ay);
+    if hi>=0x7f800000u{return a+b;}
+    if hi==0u{return bitcast<f32>(x&y);}
+    let negative=select(y,x,ax>=ay)&0x80000000u;
+    let e=max(1u,hi>>23u);
+    let lhs=select(hi,(hi&0x7fffffu)|0x800000u,hi>=0x800000u)<<3u;
+    let rhs=shifted(select(lo,(lo&0x7fffffu)|0x800000u,lo>=0x800000u)<<3u,e-max(1u,lo>>23u));
+    var m=select(lhs+rhs,lhs-rhs,(x^y)>=0x80000000u);
+    if m==0u{return 0.;}
+    var exponent=e;
+    if m>=0x8000000u{
+        m=shifted(m,1u);
+        exponent+=1u;
+    }else{
+        let places=min(countLeadingZeros(m)-5u,e-1u);
+        m=m<<places;
+        exponent-=places;
+    }
+    if exponent>=255u{return bitcast<f32>(negative|0x7f800000u);}
+    let rounded=(m>>3u)+u32((m&7u)>4u || (m&15u)==12u);
+    return bitcast<f32>(negative|(((exponent-1u)<<23u)+rounded));
+}
+fn add3(a:vec3<f32>,b:vec3<f32>)->vec3<f32>{
+    return vec3(add(a.x,b.x),add(a.y,b.y),add(a.z,b.z));
+}
+fn scale(a:vec3<f32>,k:f32)->vec3<f32>{
+    return vec3(product(a.x,k),product(a.y,k),product(a.z,k));
+}
+fn interpolate(a:f32,b:f32,t:f32)->f32{
+    if t==0. {return a;}
+    if t==1. {return b;}
+    return add(a,product(add(b,-a),t));
+}
+fn interpolate3(a:vec3<f32>,b:vec3<f32>,t:f32)->vec3<f32>{
+    if t==0. {return a;}
+    if t==1. {return b;}
+    return add3(a,scale(add3(b,-a),t));
+}
+fn smooth_weight(t:f32)->f32{return product(product(t,t),3.-product(2.,t));}
+
+fn noise_channel(h:u32,salt:u32)->u32{
+    var bits=h^salt;
+    bits=(bits^(bits>>16u))*0x7feb352du;
+    bits=(bits^(bits>>15u))*0x846ca68bu;
+    return (bits^(bits>>16u))>>16u;
+}
+
+fn noise(seed:u32,p:vec4<f32>)->vec3<f32>{
+    let base=floor(p);
+    let cell=bitcast<vec4<u32>>(vec4<i32>(base));
+    let t=vec4<u32>((p-base)*65536.);
+    var samples:array<vec3<u32>,16>;
+    for(var i=0u;i<16u;i++){
+        var h=seed;
+        for(var k=0u;k<4u;k++){
+            h=(h^(cell[k]+((i>>k)&1u)))*0x01000193u;
+        }
+        samples[i]=vec3(noise_channel(h,1u),noise_channel(h,2u),noise_channel(h,3u));
+    }
+    for(var width=8u;width>0u;width=width>>1u){
+        let w=t[31u-countLeadingZeros(width)];
+        let sq=(w*w)>>16u;
+        let weight=select(3u*sq-2u*((sq*w)>>16u),65536u,w==65536u);
+        for(var i=0u;i<width;i++){
+            samples[i]=(samples[i]*(65536u-weight)+samples[i+width]*weight)>>vec3<u32>(16u);
+        }
+    }
+    return vec3<f32>(samples[0])*(1./65536.);
+}
+
+@compute @workgroup_size(64)
+fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
+    let i=invocation.x;
+    if i>=work[0].total {return;}
+    let link=work[i];
+    var p:Particle;
+    if (link.source&0x80000000u)!=0u{p=seeds[link.source&0x7fffffffu];}
+    else {p=previous[link.source];}
+    var fade=1.;
+    for(var n=0u;n<link.count;n++){
+        let op=commands[link.first+n];
+        let xyz=vec3(op.a,op.b,op.c);
+        switch op.kind {
+            case 0u:{
+                if op.b!=0.{p.previous=p.position;}
+                p.age=op.a;
+                p.alpha=link.alpha;
+                fade=1.;
+            }
+            case 1u:{p.velocity=add3(p.velocity,scale(xyz,op.d));}
+            case 2u:{
+                p.velocity=scale(add3(p.velocity,scale(xyz,op.d)),op.e);
+                p.position=add3(p.position,scale(p.velocity,op.d));
+            }
+            case 3u:{p.roll=add(p.roll,product(product(p.speed,op.a),op.b));}
+            case 4u:{
+                let angle=product(product(op.a,op.b),op.c);
+                if op.d!=0.{p.yaw=add(p.yaw,angle);} else {p.roll=add(p.roll,angle);}
+            }
+            case 5u:{
+                let t=select(op.a,smooth_weight(op.a),op.b!=0.);
+                fade=product(fade,select(t,1.-t,op.c!=0.));
+                p.alpha=product(link.alpha,fade);
+            }
+            case 6u:{
+                let enter=interpolate(op.c,1.,smooth_weight(op.a));
+                let leave=interpolate(1.,op.d,smooth_weight(op.b));
+                fade=product(fade,product(enter,leave));
+                p.alpha=product(link.alpha,fade);
+            }
+            case 7u:{
+                let t=smooth_weight(op.a);
+                p.alpha2=product(link.alpha2,select(t,1.-t,op.b!=0.));
+            }
+            case 8u:{
+                let t=select(op.c,smooth_weight(op.c),op.d!=0.);
+                p.radius=max(0.,product(link.radius,interpolate(op.a,op.b,t)));
+            }
+            case 9u:{
+                let t=select(op.d,smooth_weight(op.d),op.e!=0.);
+                p.color=interpolate3(p.color,interpolate3(link.color,xyz,t),op.f);
+            }
+            case 10u:{p.position=xyz;}
+            case 11u:{
+                p.position=interpolate3(p.position,add3(p.position,xyz),op.d);
+                p.previous=interpolate3(p.previous,add3(p.previous,xyz),op.e);
+            }
+            case 12u:{} // two-command vector-noise record
+            case 13u:{
+                let range=commands[link.first+n-1u];
+                let seed=u32(op.a)|(u32(op.b)<<16u);
+                let weight=noise(seed,vec4(scale(p.position,range.g),op.c));
+                let lo=vec3(range.a,range.b,range.c);
+                let delta=vec3(range.d,range.e,range.f)-lo;
+                let sample=add3(lo,vec3(product(delta.x,weight.x),product(delta.y,weight.y),product(delta.z,weight.z)));
+                var current=p.position;
+                if op.f==1.{current=p.previous;}
+                if op.f==2.{current=p.color;}
+                if op.f==3.{current=p.normal;}
+                let value=select(interpolate3(current,sample,op.d),add3(current,scale(sample,op.d)),op.e!=0.);
+                if op.f==0.{p.position=value;}
+                if op.f==1.{p.previous=value;}
+                if op.f==2.{p.color=value;}
+                if op.f==3.{p.normal=value;}
+            }
+            default:{}
+        }
+    }
+    output[i]=p;
+}

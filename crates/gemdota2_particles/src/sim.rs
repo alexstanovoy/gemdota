@@ -85,8 +85,8 @@ pub struct CpuParticleSim {
     id: EffectId,
     at: GameTime,
     frozen: bool,
-    step_limit: u64,
-    root: SystemInstance,
+    pub(crate) step_limit: u64,
+    pub(crate) root: SystemInstance,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,14 +102,16 @@ pub enum Phase {
 #[derive(Clone)]
 pub struct SystemInstance {
     definition: Arc<SystemDefinition>,
-    pool: ParticlePool,
+    pub(crate) pool: ParticlePool,
     points: Box<ControlPoints>,
     seed: u64,
     elapsed: u64,
     pub(crate) end_time: Option<u64>,
     phase: Phase,
     held: bool,
-    children: Vec<SystemInstance>,
+    pub(crate) children: Vec<SystemInstance>,
+    #[cfg(feature = "compute")]
+    pub(crate) deferred: Option<crate::gpu::compute::Deferred>,
     pre: Vec<PreState>,
     pub(crate) emitters: Vec<EmitterState>,
     pending: Vec<Pending>,
@@ -167,9 +169,19 @@ pub struct Metrics {
 
 impl CpuParticleSim {
     pub fn new(program: Arc<SystemDefinition>, start: Start, points: &ControlPoints) -> Self {
+        Self::start(program, start, points, |_| {})
+    }
+
+    pub(crate) fn start(
+        program: Arc<SystemDefinition>,
+        start: Start,
+        points: &ControlPoints,
+        configure: impl FnOnce(&mut SystemInstance),
+    ) -> Self {
         let seed = particle_random(start.variation, start.id.get(), 0).next();
         let mut step_limit = u64::MAX;
         let mut root = SystemInstance::new(program, seed, &mut step_limit);
+        configure(&mut root);
         root.held = start.held;
         root.points.sample_frame(points, 1.);
         root.step(0, None);
@@ -282,6 +294,8 @@ impl SystemInstance {
             .collect();
         Self {
             children,
+            #[cfg(feature = "compute")]
+            deferred: None,
             pool: ParticlePool::new(definition.max_particles),
             points: Box::default(),
             seed,
@@ -667,6 +681,10 @@ impl SystemInstance {
     }
 
     fn update(&mut self, first: bool, parent: Option<&ParticlePool>) {
+        #[cfg(feature = "compute")]
+        if let Some(device) = &mut self.deferred {
+            device.begin(&self.pool);
+        }
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
         for stage in &self.definition.operators {
@@ -767,6 +785,12 @@ impl SystemInstance {
                                 let particle = ParticleStep::new(&mut self.pool, index);
                                 let push = force.function.at(&particle, &context, force.ordinal);
                                 let step = self.pool.step_time[index];
+                                #[cfg(feature = "compute")]
+                                if let Some(device) = &mut self.deferred {
+                                    device.impulse(index, push, step * scale);
+                                    self.counts.invocations += 1;
+                                    continue;
+                                }
                                 self.pool.vel[index] += push * (step * scale);
                                 self.counts.invocations += 1;
                             }
@@ -774,6 +798,17 @@ impl SystemInstance {
                     }
                     for index in 0..self.pool.len() {
                         if !self.pool.dead[index] && !self.pool.missing_input[index] {
+                            #[cfg(feature = "compute")]
+                            if let Some(device) = &mut self.deferred {
+                                device.record(
+                                    operator,
+                                    &mut ParticleStep::new(&mut self.pool, index),
+                                    &context,
+                                    stage.ordinal,
+                                );
+                                self.counts.invocations += 1;
+                                continue;
+                            }
                             operator.apply(
                                 &mut ParticleStep::new(&mut self.pool, index),
                                 &context,
@@ -821,6 +856,10 @@ impl SystemInstance {
                 self.pool.dead[index] = true;
                 self.counts.skipped += 1;
             }
+        }
+        #[cfg(feature = "compute")]
+        if let Some(device) = &mut self.deferred {
+            device.compact(&self.pool.dead);
         }
         self.counts.culled += self.pool.retain_live() as u64;
     }

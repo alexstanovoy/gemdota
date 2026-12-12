@@ -6,11 +6,27 @@ publish = false
 
 [workspace]
 
+[features]
+default = []
+compute = ["dep:wgpu"]
+deterministic-render = ["compute"]
+
 [dependencies]
 heatel = { path = "../../../../heatel", default-features = false, features = ["serde"] }
-glam = { version = "0.33.12", default-features = false, features = ["std","serde"] }
+glam = { version = "0.33.12", default-features = false, features = ["std", "serde"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std", "rc"] }
+
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["vulkan", "metal", "dx12"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["webgpu"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = { version = "0.4", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -18,3 +34,7 @@ warnings = "deny"
 
 [lints.clippy]
 all = "deny"
+
+[[example]]
+name = "teamfight"
+required-features = ["deterministic-render"]

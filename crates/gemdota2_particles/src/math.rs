@@ -58,7 +58,15 @@ pub(crate) fn lerp([start, end]: [f32; 2], fraction: f32) -> f32 {
     if fraction == 1.0 {
         return end;
     }
-    (f64::from(start) + (f64::from(end) - f64::from(start)) * f64::from(fraction)) as f32
+    // Match the shader's two rounded binary32 operations in exact render runs.
+    #[cfg(feature = "deterministic-render")]
+    {
+        start + (end - start) * fraction
+    }
+    #[cfg(not(feature = "deterministic-render"))]
+    {
+        (f64::from(start) + (f64::from(end) - f64::from(start)) * f64::from(fraction)) as f32
+    }
 }
 
 pub(crate) fn lerp_vec(start: Vec3, end: Vec3, fraction: f32) -> Vec3 {
@@ -225,4 +233,44 @@ pub(crate) fn worley(seed: u64, p: Vec3, jitter: f32) -> Vec3 {
         }
     }
     nearest
+}
+
+/// Four-dimensional smooth value noise for the vector operator. Q0.16
+/// weights keep the interpolation identical in Rust and WGSL. Convex sums
+/// of two 16-bit channels fit an unsigned word, even on the GPU.
+pub(crate) fn vector_noise(seed: u32, point: Vec3, time: f32) -> Vec3 {
+    let p = [point.x, point.y, point.z, time];
+    let cell = p.map(|x| x.floor() as i32 as u32);
+    let weights = p.map(|x| {
+        let w = ((x - x.floor()) * 65536.) as u32;
+        let square = w.wrapping_mul(w) >> 16;
+        if w == 65536 {
+            65536
+        } else {
+            3 * square - 2 * ((square * w) >> 16)
+        }
+    });
+    let mut values = [[0u32; 3]; 16];
+    for (index, value) in values.iter_mut().enumerate() {
+        let mut h = seed;
+        for (axis, base) in cell.iter().enumerate() {
+            let coordinate = base.wrapping_add((index as u32 >> axis) & 1);
+            h = (h ^ coordinate).wrapping_mul(0x01000193);
+        }
+        let hash = |salt: u32| {
+            let mut bits = h ^ salt;
+            bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d);
+            bits = (bits ^ (bits >> 15)).wrapping_mul(0x846ca68b);
+            (bits ^ (bits >> 16)) >> 16
+        };
+        *value = [hash(1), hash(2), hash(3)];
+    }
+    for (axis, t) in weights.into_iter().enumerate().rev() {
+        for index in 0..1 << axis {
+            values[index] = std::array::from_fn(|k| {
+                (values[index][k] * (65536 - t) + values[index + (1 << axis)][k] * t) >> 16
+            });
+        }
+    }
+    Vec3::from_array(values[0].map(|v| v as f32)) * (1. / 65536.)
 }
