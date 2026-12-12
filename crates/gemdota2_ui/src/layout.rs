@@ -279,6 +279,25 @@ impl Ui {
             std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
         } else if let [Some(w), Some(h)] = size {
             [w, h]
+        } else if let Some([w, h]) = self.rows[i]
+            .image
+            .as_ref()
+            .and_then(|asset| asset.size(self.rows[i].style.scale))
+        {
+            let width = if size[1].is_some() {
+                room[1].scaled(w.raw(), h.raw())
+            } else {
+                w.min(room[0]).min(room[1].scaled(w.raw(), h.raw()))
+            };
+            let height = if size[0].is_some() {
+                room[0].scaled(h.raw(), w.raw())
+            } else {
+                width.scaled(h.raw(), w.raw())
+            };
+            [
+                size[0].unwrap_or_else(|| clamp(0, width + inset.total(0))),
+                size[1].unwrap_or_else(|| clamp(1, height + inset.total(1))),
+            ]
         } else {
             self.measure_children(i, room, work);
             let fit = self.content_size(i, room, size.map(|x| x.is_none()));

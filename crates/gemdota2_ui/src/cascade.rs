@@ -67,6 +67,7 @@ struct Rule {
 #[derive(Default)]
 pub(crate) struct Cascade {
     pub scopes: Vec<Scope>,
+    pub images: BTreeMap<String, [u16; 2]>,
     defines: Defines,
     blocks: Vec<Block>,
     rules: Vec<Rule>,
@@ -136,6 +137,13 @@ impl Cascade {
         let sheet = read(&path)?;
         for nested in &sheet.imports {
             scope.include(self.import(nested, read, loaded, depth + 1)?);
+        }
+        for image in sheet.images {
+            if image.width != 0 && image.height != 0 {
+                self.images
+                    .entry(image.path)
+                    .or_insert([image.width, image.height]);
+            }
         }
         for def in sheet.defines {
             self.defines.insert(def.name, def.value);

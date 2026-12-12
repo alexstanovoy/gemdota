@@ -31,3 +31,5 @@ Run `cargo build --release --manifest-path crates/gemdota2_ui/Cargo.toml --examp
 Initial run on 9950X3D under shared load, median / p95 batch mean per operation. Idle 26.5 / 40.5 ns, hit 305 / 338 ns, cooldown digit 6.10 / 6.86 µs, one cooldown class change 287 / 293 µs (87 rows styled). Process RSS 10,316 KiB (6,628 anonymous), peak 47,244 KiB including archive indexes. These are fixture and process numbers only.
 
 Selector matches are retained per row. `Work.matched` counts selector checks on dirty rows, `Work.styled` counts actual cascades after comparing matches and inherited fields.
+
+Use `bind_image(panel, Image::loaded(texture_id, display_size))` with validated asset metadata. None restores the stock source. The layout scenario checks natural sizing and paint-only texture replacement.

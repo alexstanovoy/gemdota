@@ -133,6 +133,7 @@ impl Ui {
             style: Default::default(),
             text: None,
             label: None,
+            image: crate::Image::stock(&self.css, attr("src")),
             geometry: Default::default(),
         });
         if attr("text").is_some() {

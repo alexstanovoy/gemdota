@@ -302,3 +302,60 @@ fn a_class_change_publishes_only_its_affected_rows_and_propagates_inheritance() 
     );
     assert_eq!(ui.panel(id("B")).unwrap().style.text.color, [255; 4]);
 }
+
+#[test]
+fn installed_image_metadata_sizes_a_row_and_same_extent_asset_swaps_skip_layout() {
+    use gemdota2_ui::{Image, TextureId};
+    use heatel::panorama::{Attribute, ImageRef};
+    let mut image = node("Icon", vec![]);
+    image.kind = "Image".into();
+    image.attributes.push(Attribute {
+        name: "src".into(),
+        value: "panorama/images/icon_png.vtex".into(),
+    });
+    let xml = Layout {
+        root: Some(node("Root", vec![image, node("Next", vec![])])),
+        styles: vec![StyleInclude {
+            path: "ui.css".into(),
+        }],
+        ..Layout::default()
+    };
+    let mut ui = Ui::from_styles(
+        DocumentId::new(1).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        xml,
+        |_| {
+            let mut style = parse_css(
+                "#Root{flow-children:right;} #Icon{height:30px;} #Next{width:3px;height:4px;}",
+            )
+            .unwrap();
+            style.images.push(ImageRef {
+                path: "panorama/images/icon_png.vtex".into(),
+                width: 100,
+                height: 50,
+                crc32: 0,
+            });
+            Ok(style)
+        },
+    )
+    .unwrap();
+    let icon = ui.resolve(ui.root(), "Icon").unwrap();
+    assert_eq!(rect(&ui, "Next").origin[0], U::px(60));
+    ui.bind_image(
+        icon,
+        Some(Image::loaded(TextureId::new(7).unwrap(), [40, 40]).unwrap()),
+    )
+    .unwrap();
+    ui.flush();
+    assert_eq!(rect(&ui, "Next").origin[0], U::px(30));
+    ui.bind_image(
+        icon,
+        Some(Image::loaded(TextureId::new(9).unwrap(), [40, 40]).unwrap()),
+    )
+    .unwrap();
+    let work = ui.flush();
+    assert_eq!((work.measured, work.arranged, work.changed), (0, 0, 1));
+    ui.bind_image(icon, None).unwrap();
+    ui.flush();
+    assert_eq!(rect(&ui, "Next").origin[0], U::px(60));
+}

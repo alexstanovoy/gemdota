@@ -6,6 +6,8 @@ mod dialog;
 mod document;
 pub use document::Document;
 mod geometry;
+mod image;
+pub use image::{Image, ImageSource, TextureId};
 mod input;
 mod layout;
 pub use input::{ActionId, Pointer, PointerEvent, PointerResult, Target};
@@ -123,6 +125,7 @@ pub struct Panel {
     pub style: Style,
     pub text: Option<String>,
     pub label: Option<Label>,
+    pub image: Option<Image>,
     pub geometry: Geometry,
     scope: cascade::Scope,
     tag: String,
