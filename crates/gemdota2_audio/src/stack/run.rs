@@ -69,6 +69,7 @@ pub(crate) struct Context<'a> {
     pub key: Key,
     pub seed: Seed,
     pub path: u64,
+    pub cycle: u64,
     pub mix: MixId,
     pub history: &'a Selection,
     pub variables: &'a Variables,
@@ -454,7 +455,7 @@ impl Run<'_> {
             &*op.class,
             "opvar_get_vsnd" | "math_random_float" | "math_randomize_float"
         ) {
-            ctx.seed.draw(ctx.key, id, 1)
+            ctx.seed.draw(ctx.key, id, ctx.cycle.wrapping_add(1))
         } else {
             0
         };

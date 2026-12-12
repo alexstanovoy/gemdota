@@ -64,3 +64,8 @@ Standalone during lane work. Integrator removes the local workspace table and sw
 - `set_rate(PAUSED)` selects the stock pause mix when present and restores the
   previous mix on resume. Start ramps retain their nonzero authored onset, hold
   with gameplay and scale with rate. Exact fade and director restart scenarios passed.
+- `Cooker::soundscapes` reads manifest order (100 definitions, 487 entries).
+  `ambience` lowers raw wave entries into the installed legacy 2D/3D programs.
+  Include `Scape::events()` as roots then `bind` against the resulting catalog.
+  Use `enter` with a distinct key per map/weather placement, `cancel` on leave.
+  Two-placement install test passed without restarting the surviving loop.

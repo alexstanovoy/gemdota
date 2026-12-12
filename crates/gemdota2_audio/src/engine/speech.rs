@@ -186,6 +186,7 @@ impl AudioEngine {
                 source,
                 event,
                 path: index as u64,
+                cycle: 0,
                 parent: None,
                 depth: 0,
                 args: Fields::new(),

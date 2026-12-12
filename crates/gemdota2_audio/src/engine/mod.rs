@@ -14,6 +14,8 @@ use crate::{
 use std::{collections::BTreeSet, sync::Arc};
 
 mod admission;
+mod ambient;
+pub use ambient::{Ambience, Scape};
 mod speech;
 pub use speech::Face;
 
@@ -77,6 +79,7 @@ struct Job {
     event: EventId,
     parent: Option<VoiceId>,
     path: u64,
+    cycle: u64,
     depth: u8,
     args: Fields,
     speech: Option<Speech>,
@@ -141,6 +144,7 @@ pub struct AudioEngine {
     next_id: u64,
     sequence: u64,
     pending: Vec<Pending>,
+    placements: Vec<ambient::Placement>,
     active: Vec<Live>,
     repeats: Vec<Repeat>,
     cancelled: BTreeSet<Key>,
@@ -176,6 +180,7 @@ impl AudioEngine {
             next_id: 0,
             sequence: 0,
             pending: Vec::new(),
+            placements: Vec::new(),
             active: Vec::with_capacity(MAX_VOICES),
             repeats: Vec::new(),
             cancelled: BTreeSet::new(),
@@ -382,6 +387,7 @@ impl AudioEngine {
             source,
             parent: None,
             path: 0,
+            cycle: 0,
             depth: 0,
             args: Fields::new(),
             speech: None,
@@ -419,6 +425,7 @@ impl AudioEngine {
             return Err(Error::WorkLimit);
         }
         self.cancelled.insert(key);
+        self.placements.retain(|p| p.key != key);
         self.pending.retain(|p| p.job.request.key != key);
         let mut i = 0;
         while i < self.active.len() {
@@ -488,7 +495,7 @@ impl AudioEngine {
 }
 
 fn same(a: &Job, b: &Job) -> bool {
-    a.request.key == b.request.key && a.path == b.path && a.parent == b.parent
+    a.request.key == b.request.key && a.path == b.path && a.parent == b.parent && a.cycle == b.cycle
 }
 fn disclosed(view: &View, job: &Job) -> bool {
     view.resolve(job.source).is_some() && job.speech.is_none_or(|s| s.speaker.permitted(view))

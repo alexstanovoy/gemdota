@@ -1,0 +1,254 @@
+//! A placement owns its loops and random deadlines. Map and weather selection
+//! remain with the engine that knows which placements are active.
+use super::*;
+use crate::{Cooker, Point, draw::select};
+use heatel::{
+    Budget,
+    kv3::Value,
+    sound::soundscapes::{self, Soundscape, SoundscapeEntry, Soundscapes},
+};
+
+#[derive(Clone, Copy)]
+struct Layer<T> {
+    event: T,
+    origin: Option<Point>,
+    period: Option<[u64; 2]>,
+}
+pub struct Scape(Vec<Layer<String>>);
+#[derive(Clone)]
+pub struct Ambience(Arc<[Layer<EventId>]>);
+
+impl Scape {
+    pub fn events(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|l| l.event.as_str())
+    }
+    pub fn bind(&self, catalog: &Catalog) -> Result<Ambience, Error> {
+        let rows = self
+            .0
+            .iter()
+            .map(|l| {
+                Ok(Layer {
+                    event: catalog.event(&l.event).ok_or(Error::UnknownAsset)?,
+                    origin: l.origin,
+                    period: l.period,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Ambience(rows.into()))
+    }
+}
+
+impl Cooker {
+    pub fn soundscapes(
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+        manifest: &str,
+    ) -> Result<Soundscapes, String> {
+        let bytes = read(manifest)?;
+        let files = soundscapes::manifest_files(
+            heatel::keyvalues::text(&bytes).map_err(|e| e.to_string())?,
+        );
+        if files.is_empty() {
+            return Err("no soundscape scripts in manifest".into());
+        }
+        let mut scripts = Vec::new();
+        for file in files {
+            let text = String::from_utf8(read(&file)?).map_err(|e| format!("{file}: {e}"))?;
+            scripts.push(text);
+        }
+        Ok(soundscapes::read_soundscapes(
+            &scripts.iter().map(String::as_str).collect::<Vec<_>>(),
+        ))
+    }
+
+    /// Lower the legacy wave form to the install's 2D / 3D Source 1 stacks.
+    /// Unlike an NPC soundevent it has no repeated-instance limiter.
+    pub fn ambience(&mut self, scape: &Soundscape) -> Result<Scape, String> {
+        let mut rows = Vec::new();
+        let mut defs = Vec::new();
+        for (n, entry) in scape.entries.iter().enumerate() {
+            let (gain, pitch, origin, level, period) = match entry {
+                SoundscapeEntry::Loop {
+                    volume,
+                    pitch,
+                    origin,
+                    sound_level,
+                    ..
+                } => (
+                    (*volume, *volume),
+                    (*pitch, *pitch),
+                    *origin,
+                    *sound_level,
+                    None,
+                ),
+                SoundscapeEntry::Random {
+                    volume,
+                    pitch,
+                    origin,
+                    sound_level,
+                    time,
+                    ..
+                } => (
+                    *volume,
+                    *pitch,
+                    *origin,
+                    *sound_level,
+                    Some(
+                        [time.0, time.1]
+                            .map(|s| (s * f64::from(SAMPLE_RATE)).round().max(1.) as u64),
+                    ),
+                ),
+                SoundscapeEntry::Event { event, origin, .. } => {
+                    rows.push(Layer {
+                        event: event.clone(),
+                        origin: origin.map(point),
+                        period: None,
+                    });
+                    continue;
+                }
+            };
+            let name = format!("soundscape:{}:{n}", scape.name);
+            let spatial = origin.is_some() && level > 0;
+            let fade = if period.is_none() { scape.fade } else { 0. };
+            let stack = if spatial {
+                "dota_src1_3d"
+            } else {
+                "dota_src1_2d"
+            };
+            let variation = if gain.1 > 0. {
+                gain.0 / gain.1 - 1.
+            } else {
+                0.
+            };
+            let wave = Value::object([
+                ("type", Value::from(stack)),
+                ("volume", Value::from(gain.1)),
+                ("volume_rand_min", Value::from(variation)),
+                ("pitch", Value::from(pitch.0 / 100.)),
+                ("pitch_rand_max", Value::from((pitch.1 - pitch.0) / 100.)),
+                (
+                    "vsnd_files",
+                    Value::from(
+                        entry
+                            .waves()
+                            .iter()
+                            .cloned()
+                            .map(Value::from)
+                            .collect::<Vec<_>>(),
+                    ),
+                ),
+                ("soundlevel", Value::from(level)),
+                ("loop", Value::from(period.is_none())),
+                ("volume_fade_in", Value::from(fade)),
+                ("volume_fade_out", Value::from(fade)),
+                ("limiter_on", Value::from(false)),
+                ("block_multiple_instances", Value::from(false)),
+            ]);
+            defs.push((name.clone(), wave));
+            rows.push(Layer {
+                event: name,
+                origin: origin.map(point),
+                period,
+            });
+        }
+        self.graph
+            .add_events(Value::object(defs), &mut Budget::new(4 << 20))
+            .map_err(|e| e.to_string())?;
+        Ok(Scape(rows))
+    }
+}
+fn point(pos: [f64; 3]) -> Point {
+    Point(pos.map(|v| (v * 1000.).round() as i32))
+}
+
+#[derive(Clone)]
+pub(super) struct Placement {
+    pub key: Key,
+    timers: Vec<Timer>,
+}
+#[derive(Clone)]
+struct Timer {
+    job: Job,
+    range: [u64; 2],
+}
+impl Timer {
+    fn schedule(&mut self, seed: Seed) {
+        let [lo, hi] = self.range;
+        let draw = seed.draw(self.job.request.key, self.job.path, self.job.cycle);
+        let delta = lo.saturating_add(select(draw, hi.saturating_sub(lo)));
+        self.job.request.at = self.job.request.at.offset(delta.max(1));
+        self.job.cycle += 1;
+    }
+}
+impl AudioEngine {
+    /// Use a distinct occurrence key for each placement. Leave with cancel(key).
+    pub fn enter(&mut self, request: Request, program: &Ambience) -> Result<(), Error> {
+        let Some(Source::Listener) = self.authorize(request)? else {
+            return Ok(());
+        };
+        if self.placements.iter().any(|v| v.key == request.key) {
+            return Ok(());
+        }
+        if self.placements.len() >= soundscapes::MAX_PLACED
+            || self.pending.len() + program.0.len() > MAX_PENDING
+        {
+            return Err(Error::PendingFull);
+        }
+        let mut timers = Vec::new();
+        for (index, layer) in program.0.iter().enumerate() {
+            let source = layer.origin.map_or(Source::Listener, Source::WorldPoint);
+            let job = Job {
+                request,
+                due: None,
+                source,
+                event: layer.event,
+                parent: None,
+                path: index as u64 + 1,
+                depth: 0,
+                cycle: 0,
+                args: Fields::new(),
+                speech: None,
+                concept: None,
+                scene_offset: 0,
+                independent: true,
+            };
+            if let Some(range) = layer.period {
+                let mut timer = Timer { job, range };
+                timer.schedule(self.seed);
+                timers.push(timer);
+            } else {
+                self.enqueue(job)?;
+            }
+        }
+        self.placements.push(Placement {
+            key: request.key,
+            timers,
+        });
+        Ok(())
+    }
+
+    pub(super) fn schedule_ambient(&mut self, until: Sample) -> Result<Sample, Error> {
+        let mut next = until;
+        for placement in &mut self.placements {
+            for timer in &mut placement.timers {
+                let Some(due) = self.clock.sample(timer.job.request.at) else {
+                    continue;
+                };
+                if due <= self.now {
+                    if self.pending.len() >= MAX_PENDING {
+                        return Err(Error::PendingFull);
+                    }
+                    self.pending.push(Pending {
+                        job: timer.job.clone(),
+                        prepared: None,
+                        waiting: None,
+                    });
+                    timer.schedule(self.seed);
+                }
+                if let Some(at) = self.clock.sample(timer.job.request.at) {
+                    next = next.min(at.max(Sample(self.now.0.saturating_add(1))));
+                }
+            }
+        }
+        Ok(next)
+    }
+}

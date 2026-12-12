@@ -33,6 +33,7 @@ impl AudioEngine {
                 i += 1;
             }
             self.finish_tracks()?;
+            let mut next = self.schedule_ambient(until)?;
             while let Some(i) = self.pending.iter().position(|p| {
                 p.waiting.is_none_or(|id| media.get(id).is_some())
                     && self
@@ -45,7 +46,7 @@ impl AudioEngine {
                 self.start(pending, media)?;
                 self.finish_tracks()?;
             }
-            let mut next = until;
+
             for live in &self.active {
                 let end = live
                     .playing
@@ -152,6 +153,7 @@ impl AudioEngine {
             key: job.request.key,
             seed: self.seed,
             path: job.path,
+            cycle: job.cycle,
             mix: self.mix,
             history: &self.selection,
             variables: &self.variables,
@@ -454,6 +456,7 @@ impl AudioEngine {
                 event,
                 parent: Some(id),
                 path,
+                cycle: job.cycle,
                 depth: job.depth + 1,
                 args,
                 speech: job.speech,
