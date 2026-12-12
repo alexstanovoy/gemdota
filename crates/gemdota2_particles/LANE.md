@@ -71,3 +71,10 @@ Axe Call matches raw KV3 child order and stage accounting. Three further analyti
 verify authored stop boundaries, cadence-independent decay and GPU rows with distinct
 birth and current attributes. `gpu::History` and `gpu::Emitter` share dense slot and stage
 order. External entity, mesh, terrain and equipment data remain host responsibilities.
+
+First scan and CPU measurement, before the next coverage pass. The package scan counts
+each .vpcf_c as a root, compiling its complete reachable tree. 21,570/21,570 hero roots
+parsed and 13,552 had no reported gaps. One package parse failure out of 83,716.
+The six-root probe peaked at 2,226 live particles and 4,490,944 owned state bytes.
+Combined simulation and render-input p50/p99 were 402/725 µs over 600 samples.
+The scene supplies diagnostic CP values and a plane, with no inferred game hooks.

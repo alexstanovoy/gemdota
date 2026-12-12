@@ -71,6 +71,7 @@ pub struct Coverage {
     pub delayed: usize,
     pub end_caps: usize,
     pub missing_children: BTreeMap<String, String>,
+    pub missing_occurrences: usize,
     pub unsupported: BTreeMap<String, usize>,
     pub unresolved: BTreeMap<String, usize>,
     pub renderers: usize,
@@ -214,6 +215,7 @@ impl<R: Resources> Compiler<'_, R> {
             let source = match self.resources.system(&child.path) {
                 Ok(source) => source,
                 Err(error) => {
+                    self.coverage.missing_occurrences += 1;
                     self.coverage
                         .missing_children
                         .insert(child.path.clone(), error);

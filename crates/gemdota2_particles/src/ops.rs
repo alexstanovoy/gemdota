@@ -1067,7 +1067,7 @@ impl Initializer {
                     } else {
                         particle_random(random_seed as u64, particle.id, 0).next()
                     };
-                    ((draw >> 32) * slots as u64 >> 32) as usize
+                    (((draw >> 32) * slots as u64) >> 32) as usize
                 } else {
                     ((particle.id as f64 * f64::from(increment)).floor() as i64)
                         .rem_euclid(slots as i64) as usize
