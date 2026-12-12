@@ -30,6 +30,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - `restored_team_controls` passed through the real demo server. Both stock buttons and installed J/P shortcuts use displayed Glyph and Scan state. The session’s current scan ledger refused a second spend while the screen still showed one charge.
 
+- Offline mix driver passed a new live case with O, Q to learn and Q to cast, and no render callback. Both stereo channels were silent before the release, produced a signal within 100 ms and matched bit-for-bit for a single pull and 127/512-frame blocks. The same check now follows the integrated path’s command assertions.
+
 ## Earlier verification
 
 | Scope | Result |

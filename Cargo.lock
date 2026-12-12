@@ -792,6 +792,7 @@ dependencies = [
  "bota_core",
  "bota_proto",
  "bota_server",
+ "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_particles",

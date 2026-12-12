@@ -48,6 +48,9 @@ pub fn expect<T: Debug + PartialEq>(actual: T, expected: Expected<T>) {
     );
 }
 
+mod mix;
+pub use mix::mix_offline;
+
 mod network;
 pub use network::ScriptedNetwork;
 

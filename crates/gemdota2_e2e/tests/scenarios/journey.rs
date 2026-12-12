@@ -252,8 +252,9 @@ fn follow_cast(player: &mut Client, other: &mut Client, actor: EntityId) {
         .commit_until(sound::Sample(onset.0 + 1), &media)
         .unwrap();
     let actual = track
-        .drain()
-        .filter_map(|cmd| match cmd.action {
+        .commands()
+        .iter()
+        .filter_map(|cmd| match &cmd.action {
             sound::Action::Start(s) if catalog.name(s.event) == name => {
                 Some((cmd.header.at, cmd.header.key.occurrence, s.source))
             }
@@ -271,6 +272,7 @@ fn follow_cast(player: &mut Client, other: &mut Client, actor: EntityId) {
             )],
         ),
     );
+    super::audio::verify_pcm(&mut track, &catalog, &media, onset);
     verify_burst(start, position);
 }
 

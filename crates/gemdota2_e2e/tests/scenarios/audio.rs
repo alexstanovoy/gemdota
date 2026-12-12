@@ -448,3 +448,135 @@ pub(super) fn local_call(
     track.project(grant).unwrap();
     (track, catalog, media, follow, event_name.clone())
 }
+
+pub(super) fn verify_pcm(track: &mut Soundtrack, catalog: &Catalog, media: &Media, onset: Sample) {
+    let end = Sample(onset.0 + 4800);
+    track.commit_until(end, media).unwrap();
+    let mix = |block: usize| {
+        let mut output = vec![[0.; 2]; end.0.try_into().unwrap()];
+        let used = gemdota2_testkit::mix_offline(
+            catalog,
+            media,
+            Epoch::default(),
+            track.commands(),
+            &mut output,
+            block.try_into().unwrap(),
+        )
+        .unwrap();
+        expect(
+            used,
+            Expected::contract(
+                "every command in the committed prefix is consumed",
+                track.commands().len(),
+            ),
+        );
+        output
+            .into_iter()
+            .map(|frame| frame.map(f32::to_bits))
+            .collect::<Vec<_>>()
+    };
+    let full = mix(usize::try_from(end.0).unwrap());
+    let (before, after) = full.split_at(onset.0 as usize);
+    expect(
+        before.iter().all(|s| *s == [0; 2]),
+        Expected::contract("silence until the authorized release sample", true),
+    );
+    expect(
+        after.iter().any(|s| s.iter().any(|v| v & 0x7fff_ffff != 0)),
+        Expected::contract(
+            "the installed cast produces a signal in the next 100 ms",
+            true,
+        ),
+    );
+    for block in [127, 512] {
+        let partitioned = mix(block);
+        let first = full.iter().zip(&partitioned).position(|(a, b)| a != b);
+        expect(
+            (partitioned.len(), first),
+            Expected::self_check(
+                "both channels are bit-identical through every block boundary",
+                (full.len(), None),
+            ),
+        );
+    }
+}
+
+#[test]
+fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
+    use bota_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
+    use gemdota2_engine::api::{InputRouter, KeyRoute, Keys};
+    use gemdota2_testkit::{Client, Install, Server};
+    let server = Server::demo();
+    let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let seat = SlotId(0);
+    let actor = player.frame().hero(seat).unwrap().observation().id;
+    let rate = player.app().rate().unwrap();
+    let (mut track, catalog, media, _, _) = local_call(actor, rate);
+    let mut keys = InputRouter::new(
+        Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
+    );
+    let learn = keys
+        .press("O".parse().unwrap(), &player.frame(), seat)
+        .unwrap();
+    expect(
+        matches!(learn, KeyRoute::Learn),
+        Expected::contract("stock learn key arms a single activation", true),
+    );
+    for (seq, order) in [
+        (
+            1,
+            Order::Learn {
+                slot: AbilitySlot(0),
+            },
+        ),
+        (
+            2,
+            Order::Cast {
+                slot: AbilitySlot(0),
+                target: Target::None,
+            },
+        ),
+    ] {
+        let frame = player.frame();
+        let KeyRoute::Issue(input) = keys.press("Q".parse().unwrap(), &frame, seat).unwrap() else {
+            panic!("expected an immediate hotkey action")
+        };
+        let seen = frame.header().tick;
+        let sent = player.act(input);
+        expect(
+            sent[0].message(),
+            Expected::contract(
+                "one learning press then a no-target cast",
+                &ClientMsg::Order {
+                    seq,
+                    order,
+                    unit: None,
+                    queue: false,
+                    seen: Some(seen),
+                },
+            ),
+        );
+        if seq == 1 {
+            for _ in 0..4 {
+                Client::step(&mut player, &mut other);
+            }
+        }
+    }
+    let mut releases = Vec::new();
+    for _ in 0..rate.hz() {
+        Client::step_observing(&mut player, &mut other, |tick| {
+            for cast in tick
+                .casts()
+                .filter(|c| c.caster() == actor && c.ability() == AbilityId::BERSERKERS_CALL)
+            {
+                releases.push(cast.fact().tick().index());
+            }
+            track
+                .commits(tick, Audience::Player(0), 0, |_| None)
+                .unwrap();
+        });
+    }
+    expect(releases.len(), Expected::contract("one successful cast", 1));
+    let onset = Sample(u64::from(releases[0] - 1) * 48_000 / u64::from(rate.hz()));
+    verify_pcm(&mut track, &catalog, &media, onset);
+}
