@@ -88,6 +88,7 @@ impl<'a> Fact<'a> {
 }
 
 struct Record {
+    playout: crate::api::PlayoutMap,
     sequence: u64,
     view: Arc<WorldView>,
     jumps: BTreeSet<EntityId>,
@@ -218,6 +219,7 @@ impl World {
             self.records.pop_front();
         }
         self.records.push_back(Record {
+            playout: self.playout.mapping().map_err(WorldError::Timing)?,
             sequence,
             view,
             jumps,
@@ -226,10 +228,20 @@ impl World {
     }
 
     pub fn sample(&self, at: Instant) -> Result<WorldFrame<'_>, WorldError> {
-        let time = self.playout.sample(at).map_err(WorldError::Timing)?;
+        // Input may arrive after a later receipt. Historical authorization
+        // still intersects current visibility, but its time map cannot change.
+        let available = self.records.partition_point(|r| r.playout.received() <= at);
+        let Some(last) = available.checked_sub(1) else {
+            return Err(WorldError::Timing(TimingError::NoBaseline));
+        };
+        let time = self.records[last]
+            .playout
+            .sample(at)
+            .map_err(WorldError::Timing)?;
         let index = self
             .records
             .partition_point(|record| record.view.tick <= time.tick().index())
+            .min(available)
             .saturating_sub(1);
         let earlier = self
             .records
@@ -237,7 +249,8 @@ impl World {
             .ok_or(WorldError::Timing(TimingError::NoBaseline))?;
         let view = &earlier.view;
         let next = self.records.get(index + 1).filter(|next| {
-            view.tick == time.tick().index()
+            index < last
+                && view.tick == time.tick().index()
                 && view.tick.checked_add(1) == Some(next.view.tick)
                 && view.game_tick().checked_add(1) == Some(next.view.game_tick())
                 && view.pause.is_none()

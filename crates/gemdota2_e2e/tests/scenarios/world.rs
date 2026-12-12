@@ -189,3 +189,92 @@ fn game_clock_keeps_subtick_precision_before_quantizing_the_transform() {
         Expected::contract("1ms into a 50ms tick", 1_000),
     );
 }
+
+#[test]
+fn delayed_input_samples_its_recorded_mapping_without_reading_future_brackets() {
+    use gemdota2_engine::api::SceneReader;
+    let mut history = world();
+    let mut reader = SceneReader::default();
+    history
+        .ingest(at(0), Arc::new(view(100)), &[], |_| {})
+        .unwrap();
+    let held = history.sample(at(75)).unwrap().header();
+    let baseline = reader.next(&history).unwrap().playout();
+    expect(
+        baseline.authority().index(),
+        Expected::contract("first complete record", 100),
+    );
+    history
+        .ingest(at(90), Arc::new(view(101)), &[], |_| {})
+        .unwrap();
+    let delayed = reader.next(&history).unwrap().playout();
+    expect(
+        delayed.received(),
+        Expected::contract("mapping travels with its batch", at(90)),
+    );
+    expect(
+        baseline.sample(at(75)).unwrap().nanos_since_start(),
+        Expected::contract("clean nominal tick + 24ms", 5_024_000_000),
+    );
+    let expected = history.sample(at(95)).unwrap().header();
+    for n in 2..=40 {
+        history
+            .ingest(
+                at(90 + (n - 1) * 50),
+                Arc::new(view(100 + n as u32)),
+                &[],
+                |_| {},
+            )
+            .unwrap();
+    }
+    expect(
+        history.sample(at(75)).unwrap().header(),
+        Expected::self_check(
+            "a record received at 90ms cannot complete a bracket at 75ms",
+            held,
+        ),
+    );
+    expect(
+        held.fraction,
+        Expected::contract("no future tick at 75ms", 0),
+    );
+    expect(
+        history.sample(at(95)).unwrap().header(),
+        Expected::self_check("historical slew is preserved", expected),
+    );
+}
+
+#[test]
+fn rendering_at_arbitrary_cadences_cannot_change_logic_or_a_sample() {
+    let run = |fps: u64| {
+        let mut history = world();
+        let mut stamps = Vec::new();
+        let mut next = 0;
+        for n in 0..=50 {
+            history
+                .ingest(at(n * 50), Arc::new(view(100 + n as u32)), &[], |_| {})
+                .unwrap();
+            if let Some(fps) = std::num::NonZeroU64::new(fps) {
+                while next * 1000 / fps < (n + 1) * 50 {
+                    let _ = history.sample(at(next * 1000 / fps)).unwrap();
+                    next += 1;
+                }
+            }
+            if n % 5 == 0 {
+                let frame = history.sample(at(n * 50 + 17)).unwrap();
+                stamps.push((frame.header(), frame.game_time()));
+            }
+        }
+        stamps
+    };
+    let no_frames = run(0);
+    for fps in [15, 30, 60, 144, 240] {
+        expect(
+            run(fps),
+            Expected::self_check(
+                "any cadence agrees with a run without optional frames",
+                no_frames.clone(),
+            ),
+        );
+    }
+}

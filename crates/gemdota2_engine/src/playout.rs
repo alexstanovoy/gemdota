@@ -215,9 +215,36 @@ impl Live {
         Ok(reset)
     }
 
+    pub fn mapping(&self) -> Result<PlayoutMap, TimingError> {
+        let (authority, segment) = self.last.ok_or(TimingError::NoBaseline)?;
+        Ok(PlayoutMap {
+            rate: self.rate,
+            authority,
+            segment,
+        })
+    }
+
     pub fn sample(&self, at: Instant) -> Result<StreamTime, TimingError> {
-        let (_, segment) = self.last.ok_or(TimingError::NoBaseline)?;
-        StreamTime::checked(segment.sample(at, self.rate)?, self.rate)
+        self.mapping()?.sample(at)
+    }
+}
+
+/// Copy of the transport map valid from the receipt through the next anchor.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayoutMap {
+    rate: TickRate,
+    authority: Tick,
+    segment: Segment,
+}
+impl PlayoutMap {
+    pub fn authority(self) -> Tick {
+        self.authority
+    }
+    pub fn received(self) -> Instant {
+        self.segment.at
+    }
+    pub fn sample(self, at: Instant) -> Result<StreamTime, TimingError> {
+        StreamTime::checked(self.segment.sample(at, self.rate)?, self.rate)
     }
 }
 

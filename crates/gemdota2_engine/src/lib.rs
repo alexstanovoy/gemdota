@@ -23,7 +23,7 @@ pub mod api {
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::picking::{Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
-        Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,
+        Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::sound::{Marker, Soundtrack};

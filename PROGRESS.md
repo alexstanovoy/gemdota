@@ -25,6 +25,7 @@
 | Fixed-point picking | Three new `cook` scenarios passed for a live tower selection, an aimed cast confirmed against the picked enemy, and invalid viewport rejection. Analytic camera, authored box sets and bind poses. Non-box hit shapes are explicitly unsupported. |
 | Headless device path | `live_bracket_and_cooked_skeleton` with `render` passed in 1.08 s. A live transform, cooked material, original rig and palette reached Vulkan. Diffuse warp now uses the same linear lookup role on cook and render. |
 | Animated GPU readback | `every_animated_vertex` passed in 0.95 s for a specified half-cycle pose against independent widened CPU arithmetic. No image or golden. |
+| Timing publication | `delayed_input_samples` and `rendering_at_arbitrary` passed. Scene cuts carry their own mapping. An older timestamp sees only records then received, intersected with current visibility. |
 
 Next up are scene consumption and FX bindings. Verify the stock camera, terrain depth, posed picking and overlap priority against the reference. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 

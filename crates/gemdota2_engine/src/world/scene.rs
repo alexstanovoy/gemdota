@@ -15,6 +15,7 @@ pub(super) struct Scope {
 /// The view and time mapping agree on one immutable cut. Present it only
 /// at its delayed tick and apply all later visibility revocations immediately.
 pub struct SceneBatch<'a> {
+    playout: crate::api::PlayoutMap,
     baseline: bool,
     cut: FrameHeader,
     game_tick: i64,
@@ -22,6 +23,9 @@ pub struct SceneBatch<'a> {
 }
 
 impl SceneBatch<'_> {
+    pub fn playout(&self) -> crate::api::PlayoutMap {
+        self.playout
+    }
     pub fn baseline(&self) -> bool {
         self.baseline
     }
@@ -64,6 +68,7 @@ impl SceneReader {
         write_changes(before, current, &mut self.changes);
         self.last = Some((world.scope, current.sequence));
         Some(SceneBatch {
+            playout: current.playout,
             baseline: before.is_none(),
             cut: FrameHeader {
                 epoch: world.scope.epoch,
