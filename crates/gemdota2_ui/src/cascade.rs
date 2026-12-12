@@ -209,6 +209,70 @@ impl Cascade {
         self.classes.contains_key(name)
     }
 
+    fn matching(
+        &mut self,
+        rows: &[Panel],
+        node: Subject<'_>,
+        parent: Option<crate::PanelId>,
+        scope: Scope,
+    ) {
+        let mut ancestors = [0; MAX_LAYOUT_DEPTH];
+        let mut depth = 0;
+        let mut next = parent;
+        while depth < MAX_LAYOUT_DEPTH
+            && let Some(parent) = next
+        {
+            ancestors[depth] = parent.index();
+            depth += 1;
+            next = rows[parent.index()].parent;
+        }
+        let ancestors = &ancestors[..depth];
+        let scratch = &mut self.scratch;
+        scratch.clear();
+        scratch.extend_from_slice(&self.any);
+        if let Some(bucket) = node.name.and_then(|n| self.ids.get(n)) {
+            scratch.extend_from_slice(bucket);
+        }
+        for class in node.classes {
+            if let Some(bucket) = self.classes.get(class) {
+                scratch.extend_from_slice(bucket);
+            }
+        }
+        if let Some(bucket) = self.tags.get(node.tag) {
+            scratch.extend_from_slice(bucket);
+        }
+        scratch.retain(|&k| {
+            scope.has(self.rules[k].sheet)
+                && matches(&self.rules[k].selector, rows, node, ancestors)
+        });
+        scratch.sort_unstable();
+    }
+
+    pub fn inline_text(
+        &mut self,
+        rows: &[Panel],
+        i: usize,
+        classes: &[String],
+        inherited: &crate::TextStyle,
+    ) -> crate::TextStyle {
+        let label = &rows[i];
+        self.matching(
+            rows,
+            Subject {
+                tag: "span",
+                name: None,
+                classes,
+                state: label.state,
+            },
+            Some(label.id),
+            label.scope,
+        );
+        let mut style = Style::default();
+        style.text.clone_from(inherited);
+        self.apply(&mut style, &Block::default());
+        style.text
+    }
+
     pub fn compute(
         &mut self,
         rows: &[Panel],
@@ -218,34 +282,8 @@ impl Cascade {
         force: bool,
     ) -> Option<Style> {
         let node = &rows[i];
-        let mut ancestors = [0; MAX_LAYOUT_DEPTH];
-        let mut depth = 0;
-        let mut next = node.parent;
-        while let Some(parent) = next {
-            ancestors[depth] = parent.index();
-            depth += 1;
-            next = rows[parent.index()].parent;
-        }
-        let ancestors = &ancestors[..depth];
-        let scratch = &mut self.scratch;
-        scratch.clear();
-        scratch.extend_from_slice(&self.any);
-        if let Some(bucket) = node.name.as_ref().and_then(|n| self.ids.get(n)) {
-            scratch.extend_from_slice(bucket);
-        }
-        for class in &node.classes {
-            if let Some(bucket) = self.classes.get(class) {
-                scratch.extend_from_slice(bucket);
-            }
-        }
-        if let Some(bucket) = self.tags.get(&node.tag) {
-            scratch.extend_from_slice(bucket);
-        }
-        scratch.retain(|&k| {
-            node.scope.has(self.rules[k].sheet)
-                && matches(&self.rules[k].selector, rows, i, ancestors)
-        });
-        scratch.sort_unstable();
+        self.matching(rows, node.into(), node.parent, node.scope);
+        let scratch = &self.scratch;
         if !force && previous == scratch {
             return None;
         }
@@ -255,18 +293,42 @@ impl Cascade {
             style.layout.flow = crate::Flow::Right;
         }
         let mut scale = style.scale;
-        if let Some(&parent) = ancestors.first() {
+        if let Some(id) = node.parent {
+            let parent = id.index();
             style.text.clone_from(&rows[parent].style.text);
             scale = rows[parent].style.scale;
         }
-        for important in [false, true] {
-            for &k in scratch.iter() {
-                self.blocks[self.rules[k].block].apply(&mut style, important);
-            }
-            inline.apply(&mut style, important);
-        }
+        self.apply(&mut style, inline);
         style.scale_lengths(scale);
         Some(style)
+    }
+
+    fn apply(&self, style: &mut Style, inline: &Block) {
+        for important in [false, true] {
+            for &k in &self.scratch {
+                self.blocks[self.rules[k].block].apply(style, important);
+            }
+            inline.apply(style, important);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Subject<'a> {
+    tag: &'a str,
+    name: Option<&'a String>,
+    classes: &'a [String],
+    state: crate::State,
+}
+
+impl<'a> From<&'a Panel> for Subject<'a> {
+    fn from(p: &'a Panel) -> Self {
+        Self {
+            tag: &p.tag,
+            name: p.name.as_ref(),
+            classes: &p.classes,
+            state: p.state,
+        }
     }
 }
 
@@ -306,11 +368,11 @@ fn index_classes(index: &mut BTreeMap<String, Vec<usize>>, compound: &CompoundSe
 
 /// Bit 0 is the immediate parent. Keep all matches so an earlier child
 /// combinator can still select a more distant ancestor of the same class.
-fn matches(selector: &Selector, rows: &[Panel], i: usize, ancestors: &[usize]) -> bool {
+fn matches(selector: &Selector, rows: &[Panel], node: Subject<'_>, ancestors: &[usize]) -> bool {
     let Some((mut right, left)) = selector.segments.split_last() else {
         return false;
     };
-    if !compound_matches(&right.compound, &rows[i]) {
+    if !compound_matches(&right.compound, node) {
         return false;
     }
     let mut allowed = 1u128;
@@ -325,7 +387,7 @@ fn matches(selector: &Selector, rows: &[Panel], i: usize, ancestors: &[usize]) -
                 break;
             }
             allowed &= allowed - 1;
-            if compound_matches(&seg.compound, &rows[ancestors[n]]) {
+            if compound_matches(&seg.compound, (&rows[ancestors[n]]).into()) {
                 matched |= 1u128 << n;
             }
         }
@@ -338,12 +400,12 @@ fn matches(selector: &Selector, rows: &[Panel], i: usize, ancestors: &[usize]) -
     true
 }
 
-fn compound_matches(c: &CompoundSelector, p: &Panel) -> bool {
+fn compound_matches(c: &CompoundSelector, p: Subject<'_>) -> bool {
     let s = p.state;
-    c.id.as_ref().is_none_or(|id| p.name.as_ref() == Some(id))
+    c.id.as_ref().is_none_or(|id| p.name == Some(id))
         && c.tag
             .as_ref()
-            .is_none_or(|tag| p.kind.eq_ignore_ascii_case(tag))
+            .is_none_or(|tag| p.tag.eq_ignore_ascii_case(tag))
         && c.classes.iter().all(|class| p.classes.contains(class))
         && c.pseudos.iter().all(|pseudo| match pseudo {
             PseudoClass::Hover => s.hovered,

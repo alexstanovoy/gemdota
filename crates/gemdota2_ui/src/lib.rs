@@ -23,7 +23,7 @@ mod transform;
 pub use text::{FontId, Fonts, Glyph, Label, Line};
 pub use transform::{Affine, Transform};
 
-pub use dialog::{DialogVar, LocKey, Locale, PlayerText, UiText};
+pub use dialog::{DialogVar, LocKey, Locale, PlayerText, TextRun, UiText};
 use std::{num::NonZeroU32, sync::Arc};
 
 use cascade::{Block, Cascade};
@@ -135,6 +135,7 @@ pub struct Panel {
     pub value: Option<Ratio>,
     pub style: Style,
     pub text: Option<String>,
+    pub runs: Vec<TextRun>,
     pub label: Option<Label>,
     pub image: Option<Image>,
     pub geometry: Geometry,
@@ -394,6 +395,9 @@ impl Ui {
             }
             end = self.nodes[start].end;
             for i in start..end {
+                if self.nodes[i].binding.rich {
+                    self.dirty_text.push(i);
+                }
                 let inherited = i != start
                     && self.rows[i]
                         .parent

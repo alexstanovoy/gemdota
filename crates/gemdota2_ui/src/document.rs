@@ -144,6 +144,7 @@ impl Ui {
             attributes,
             style: Default::default(),
             text: None,
+            runs: Vec::new(),
             label: None,
             image: crate::Image::stock(&self.css, attr("src")),
             geometry: Default::default(),

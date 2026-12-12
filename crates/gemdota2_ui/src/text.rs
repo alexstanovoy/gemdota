@@ -131,6 +131,10 @@ pub struct Glyph {
     pub cluster: u32,
     pub origin: [U; 2],
     pub advance: U,
+    /// Scaled font dimensions for this glyph or the inline image.
+    pub em: [U; 2],
+    /// An inline object uses its TextRun image at the corresponding cluster.
+    pub inline_image: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +155,7 @@ pub struct Label {
 
 struct Shaper<'a> {
     fonts: &'a Fonts,
+    runs: Vec<ShapingRun<'a>>,
     order: Vec<FontId>,
     language: Option<Language>,
     em: [U; 2],
@@ -160,26 +165,42 @@ struct Shaper<'a> {
     buffer: UnicodeBuffer,
 }
 
+struct ShapingRun<'a> {
+    run: &'a crate::TextRun,
+    em: [U; 2],
+    spacing: U,
+    order: Vec<FontId>,
+}
+
 impl Shaper<'_> {
-    fn face_for(&self, cluster: &str) -> FontId {
-        self.order
+    fn face_for(&self, order: &[FontId], cluster: &str) -> FontId {
+        order
             .iter()
             .copied()
             .find(|&id| self.fonts.0[usize::from(id.0)].supports(cluster))
-            .unwrap_or(self.order[0])
+            .unwrap_or(order[0])
     }
 
     fn shape_range(&mut self, text: &str, start: usize, rtl: bool, glyphs: &mut Vec<Glyph>) {
-        let mut spans: Vec<(FontId, Script, Range<usize>)> = Vec::new();
+        let mut spans: Vec<(FontId, Script, Option<usize>, Range<usize>)> = Vec::new();
         for (offset, grapheme) in text.grapheme_indices(true) {
-            let font = self.face_for(grapheme);
+            let index = self
+                .runs
+                .partition_point(|r| r.run.bytes.end <= start + offset);
+            let run = self
+                .runs
+                .get(index)
+                .filter(|r| r.run.bytes.contains(&(start + offset)));
+            let key = run.map(|_| index);
+            let font = self.face_for(run.map_or(&self.order, |r| &r.order), grapheme);
             let script = grapheme
                 .chars()
                 .map(|c| c.script())
                 .find(|s| !matches!(s, Script::Common | Script::Inherited))
                 .unwrap_or(Script::Common);
             let end = offset + grapheme.len();
-            if let Some((id, writing, range)) = spans.last_mut()
+            if let Some((id, writing, old_key, range)) = spans.last_mut()
+                && *old_key == key
                 && *id == font
                 && (*writing == script || script == Script::Common || *writing == Script::Common)
             {
@@ -188,13 +209,28 @@ impl Shaper<'_> {
                 }
                 range.end = end;
             } else {
-                spans.push((font, script, offset..end));
+                spans.push((font, script, key, offset..end));
             }
         }
         if rtl {
             spans.reverse();
         }
-        for (id, _, span) in spans {
+        for (id, _, key, span) in spans {
+            let run = key.map(|n| &self.runs[n]);
+            let em = run.map_or(self.em, |r| r.em);
+            let spacing = run.map_or(self.spacing, |r| r.spacing);
+            if run.is_some_and(|r| r.run.image.is_some()) {
+                glyphs.push(Glyph {
+                    font: id,
+                    glyph: 0,
+                    cluster: (start + span.start) as u32,
+                    origin: [U::ZERO, U::ZERO - em[1]],
+                    advance: em[0],
+                    em,
+                    inline_image: true,
+                });
+                continue;
+            }
             let face = &self.fonts.0[usize::from(id.0)];
             let shaper = face.data.shaper(&face.font()).build();
             let mut buf = std::mem::take(&mut self.buffer);
@@ -210,19 +246,21 @@ impl Shaper<'_> {
             }
             buf.guess_segment_properties();
             let shaped = shaper.shape(buf, ShapeOptions::new());
-            let x = |n| self.em[0].scaled(n, face.em);
-            let y = |n| self.em[1].scaled(n, face.em);
+            let x = |n| em[0].scaled(n, face.em);
+            let y = |n| em[1].scaled(n, face.em);
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 let advance = x(pos.x_advance);
                 glyphs.push(Glyph {
                     font: id,
+                    em,
+                    inline_image: false,
                     glyph: info.glyph_id,
                     cluster: (start + span.start) as u32 + info.cluster,
                     origin: [x(pos.x_offset), U::ZERO - y(pos.y_offset)],
                     advance: if advance == U::ZERO {
                         advance
                     } else {
-                        advance + self.spacing
+                        advance + spacing
                     },
                 });
             }
@@ -297,13 +335,26 @@ impl Shaper<'_> {
     }
 
     fn finish_line(&self, first: usize, out: &mut Label) {
-        let baseline = out.size[1] + self.ascent;
+        let mut ascent = self.ascent;
+        let mut descent = self.line_height - self.ascent;
+        if !self.runs.is_empty() {
+            for glyph in &out.glyphs[first..] {
+                let face = &self.fonts.0[usize::from(glyph.font.0)];
+                if glyph.inline_image {
+                    ascent = ascent.max(glyph.em[1]);
+                } else {
+                    ascent = ascent.max(glyph.em[1].scaled(face.ascent, face.em));
+                    descent = descent.max(glyph.em[1].scaled(face.height - face.ascent, face.em));
+                }
+            }
+        }
+        let baseline = out.size[1] + ascent;
         let mut width = U::ZERO;
         for glyph in &mut out.glyphs[first..] {
             glyph.origin[0] += width;
             glyph.origin[1] += baseline;
             width += glyph.advance;
-            out.missing += usize::from(glyph.glyph == 0);
+            out.missing += usize::from(glyph.glyph == 0 && !glyph.inline_image);
         }
         out.lines.push(Line {
             glyphs: first..out.glyphs.len(),
@@ -311,7 +362,7 @@ impl Shaper<'_> {
             baseline,
         });
         out.size[0] = out.size[0].max(width);
-        out.size[1] += self.line_height;
+        out.size[1] += ascent + descent;
     }
 }
 
@@ -322,6 +373,7 @@ impl Label {
             self.em = self.em.map(shrink);
             for glyph in &mut self.glyphs {
                 glyph.origin = glyph.origin.map(shrink);
+                glyph.em = glyph.em.map(shrink);
                 glyph.advance = shrink(glyph.advance);
             }
             for line in &mut self.lines {
@@ -400,6 +452,16 @@ impl Ui {
             .max(U::ZERO);
         let mut shaper = Shaper {
             fonts: &self.fonts,
+            runs: row
+                .runs
+                .iter()
+                .map(|run| ShapingRun {
+                    run,
+                    order: self.fonts.priority(&run.style),
+                    em: [x.apply(run.style.size), y.apply(run.style.size)],
+                    spacing: x.apply(run.style.spacing),
+                })
+                .collect(),
             order,
             language: self.locale.language().parse().ok(),
             em,

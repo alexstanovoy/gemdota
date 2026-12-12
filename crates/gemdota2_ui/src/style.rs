@@ -476,7 +476,7 @@ fn four<T: Copy>(s: &str, parse: impl Fn(&str) -> Option<T>) -> Option<[T; 4]> {
     words.next().is_none().then_some([top, right, bottom, left])
 }
 
-fn color(s: &str) -> Option<Color> {
+pub(crate) fn color(s: &str) -> Option<Color> {
     if let Some(hex) = s.strip_prefix('#') {
         if !hex.is_ascii() || !matches!(hex.len(), 3 | 4 | 6 | 8) {
             return None;
