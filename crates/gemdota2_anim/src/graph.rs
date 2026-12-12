@@ -18,6 +18,7 @@ macro_rules! model_id {
     };
 }
 
+model_id!(BoneId);
 model_id!(SequenceId);
 model_id!(ClipId);
 model_id!(ParameterId);
@@ -69,11 +70,15 @@ pub struct Clip {
     pub flags: anim::AnimationFlags,
     pub duration: Span,
     pub markers: Box<[Marker]>,
+    pub ground_speed: Option<crate::Speed>,
+    pub bones: Box<[crate::BoneTrack]>,
+    pub morphs: Box<[crate::MorphTrack]>,
 }
 
 pub struct SequenceGraph {
     pub(crate) activities: Activities,
     pub(crate) rig: ModelRig,
+    pub(crate) skeleton: crate::skeleton::Skeleton,
     sequences: Vec<Sequence>,
     clips: Vec<Clip>,
     masks: Vec<BoneMask>,
@@ -116,11 +121,19 @@ impl SequenceGraph {
         }
         validate_graph(&sequences)?;
         let mut clips = Vec::with_capacity(set.clips.len());
-        for info in &mut set.clips {
-            clips.push(clip(info)?);
+        let mut budget = crate::clip::MAX_TRACK_BYTES;
+        for index in 0..set.clips.len() {
+            let tracks = set
+                .decode_clip(index)
+                .map_err(|e| format!("clip {index}: {e}"))?;
+            clips.push(
+                Clip::decode(&mut set.clips[index], tracks, &mut budget)
+                    .map_err(|e| format!("clip {index}: {e}"))?,
+            );
         }
         Ok(Self {
             activities,
+            skeleton: crate::skeleton::Skeleton::new(&rig)?,
             rig,
             sequences,
             clips,
@@ -173,6 +186,13 @@ impl SequenceGraph {
     }
     pub fn rig(&self) -> &ModelRig {
         &self.rig
+    }
+    pub fn bone(&self, name: &str) -> Option<BoneId> {
+        self.rig
+            .bones
+            .iter()
+            .position(|b| b.name.eq_ignore_ascii_case(name))
+            .map(BoneId)
     }
     pub fn attachment(&self, name: &str) -> Option<AttachmentId> {
         self.rig
@@ -296,28 +316,6 @@ pub(crate) fn micros(seconds: f64) -> Result<Span, String> {
         return Err(format!("invalid clip time {seconds}"));
     }
     Ok(Span(value as u32))
-}
-
-fn clip(info: &mut anim::AnimationInfo) -> Result<Clip, String> {
-    let frame_time = |n: u32| micros(f64::from(n) / f64::from(info.fps));
-    let markers = info
-        .events
-        .drain(..)
-        .map(|event| {
-            Ok(Marker {
-                at: frame_time(event.frame)?,
-                end: event.end_frame.map(frame_time).transpose()?,
-                event,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(Clip {
-        name: std::mem::take(&mut info.name),
-        frames: info.frames,
-        flags: info.flags,
-        duration: frame_time(info.frames.saturating_sub(1))?,
-        markers,
-    })
 }
 
 pub(crate) const MAX_DEPTH: usize = 16;

@@ -244,3 +244,65 @@ fn pudge_walk_retains_nested_turn_grid_and_exact_left_right_weights() {
     }
     assert_eq!(PoseValue::turn(0, 0), None);
 }
+
+#[test]
+fn axe_first_and_last_keys_and_ground_speed_come_from_anim() {
+    let graph = load(&Install::open(), "axe");
+    let id = graph.sequence_named("attack_main_anim").unwrap();
+    let [Source::Clip(id)] = graph.sequence(id).unwrap().grid.cells() else {
+        panic!("clip")
+    };
+    let clip = graph.clip(*id).unwrap();
+    let root = graph.bone("root").unwrap();
+    let first = clip.sample(root, Cycle::ZERO, BonePose::IDENTITY).unwrap();
+    let last = clip.sample(root, Cycle::END, BonePose::IDENTITY).unwrap();
+    assert_eq!(clip.duration, Span(1_100_000));
+    assert_eq!(first.translation, [-632_967, -707_375, 5_035_394]);
+    assert_eq!(last.translation, [-702_701, -852_150, 4_954_809]);
+    let haste = graph.sequence_named("run_haste").unwrap();
+    let [Source::Clip(id)] = graph.sequence(haste).unwrap().grid.cells() else {
+        panic!("clip")
+    };
+    // 360 inches in 20 frames at 30 fps.
+    let clip = graph.clip(*id).unwrap();
+    assert_eq!(clip.ground_speed, Some(Speed(540 << 16)));
+    let rate = clip.walk_rate(Speed(270 << 16)).unwrap();
+    assert_eq!(
+        Timing {
+            at: GameTime(0),
+            age: Age::ZERO,
+            rate
+        }
+        .age_at(GameTime(500_000))
+        .unwrap()
+        .micros(),
+        250_000
+    );
+}
+
+#[test]
+fn hook_attachment_uses_the_installed_bone_offset_and_actor_transform() {
+    use glam::{Mat4, Vec3};
+    let graph = load(&Install::open(), "pudge");
+    let hook = graph.attachment("attach_hook").unwrap();
+    let weapon = graph.bone("weapon_rt_1").unwrap();
+    assert_eq!(weapon.index(), 8);
+    let mut matrices = BoneMatrices::new(&graph);
+    matrices.solve(&graph, graph.bind_pose()).unwrap();
+    let entity = Mat4::from_scale_rotation_translation(
+        Vec3::splat(2.0),
+        glam::Quat::IDENTITY,
+        Vec3::new(-15., 30., 80.),
+    );
+    let at = matrices.attachment_world(&graph, hook, entity).unwrap();
+    let bone = matrices.model()[weapon.index()];
+    // attach_hook is a zero-offset, single-bone attachment in the VMDL.
+    assert_eq!(at.w_axis, (entity * bone).w_axis);
+    let map = Wearable::new(&graph, &graph);
+    let mut merged = BoneMatrices::new(&graph);
+    map.solve(&matrices, graph.bind_pose(), &mut merged)
+        .unwrap();
+    assert_eq!(matrices.model(), merged.model());
+    assert_eq!(matrices.palette(), merged.palette());
+    assert!(matrices.attachment_world(&graph, hook, Mat4::NAN).is_none());
+}

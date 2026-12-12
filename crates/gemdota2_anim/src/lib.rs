@@ -12,3 +12,7 @@ mod activity;
 pub use activity::*;
 mod blend;
 pub use blend::*;
+mod clip;
+pub use clip::*;
+mod skeleton;
+pub use skeleton::*;
