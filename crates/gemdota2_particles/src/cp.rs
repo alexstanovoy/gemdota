@@ -465,6 +465,10 @@ impl ControlPoints {
         self.model_origin[i] = pose.model_origin;
     }
 
+    pub fn is_cut(&self, cp: CpIndex) -> bool {
+        self.cuts.contains_all(CpMask::of(cp))
+    }
+
     pub fn clear_cuts(&mut self) {
         self.cuts = CpMask::EMPTY;
     }
@@ -475,6 +479,7 @@ impl ControlPoints {
     }
 
     pub(crate) fn sample_frame(&mut self, frame: &Self, share: f32) {
+        self.cuts = frame.cuts;
         self.terrain.clone_from(&frame.terrain);
         let old = self.written;
         for cp in CpMask(old.0 & !self.own.0 & !frame.written.0).indices() {
@@ -509,6 +514,7 @@ impl ControlPoints {
     /// Takes the points of the system above, except those this system set itself. What the
     /// system above set stays set here.
     pub(crate) fn inherit(&mut self, parent: &Self) {
+        self.cuts = CpMask(parent.cuts.0 & !self.own.0);
         self.terrain.clone_from(&parent.terrain);
         let inherited = CpMask((self.written.0 | parent.written.0) & !self.own.0);
         for cp in inherited.indices() {

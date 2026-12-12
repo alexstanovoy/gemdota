@@ -106,12 +106,12 @@ pub struct SystemInstance {
     points: Box<ControlPoints>,
     seed: u64,
     elapsed: u64,
-    end_time: Option<u64>,
+    pub(crate) end_time: Option<u64>,
     phase: Phase,
     held: bool,
     children: Vec<SystemInstance>,
     pre: Vec<PreState>,
-    emitters: Vec<EmitterState>,
+    pub(crate) emitters: Vec<EmitterState>,
     pending: Vec<Pending>,
     counts: Counts,
     fed: bool,
@@ -403,6 +403,55 @@ impl SystemInstance {
     }
 
     fn step(&mut self, step: u64, parent: Option<&ParticlePool>) {
+        if step > 0
+            && let Some(boundary) = self.stop_boundary(step)
+        {
+            let end = self.points.frame_end();
+            self.points
+                .place_between_steps(&end, boundary as f32 / step as f32);
+            self.interval(boundary, parent);
+            if self.active() {
+                self.points.place_between_steps(&end, 1.);
+                self.interval(step - boundary, parent);
+            }
+        } else {
+            self.interval(step, parent);
+        }
+    }
+
+    /// An authored stop is an event. Births up to that instant must survive a
+    /// sample that also crosses a delayed end-cap child or emitter.
+    fn stop_boundary(&self, step: u64) -> Option<u64> {
+        let age = seconds(self.elapsed) as f32;
+        let end = self.end_age();
+        let at = ScalarContext::of_system(&self.points, age, end.unwrap_or(0.));
+        self.definition
+            .pre_emission
+            .iter()
+            .filter_map(|stage| {
+                let PreEmission::StopAfter {
+                    duration, phase, ..
+                } = &stage.function
+                else {
+                    return None;
+                };
+                if !stage.phase.runs(end.is_some()) || !stage.gate.is_fed(&self.points) {
+                    return None;
+                }
+                let origin = if *phase == EndCapPhase::InEndCap {
+                    self.end_time?
+                } else {
+                    0
+                };
+                let mut rng = particle_random(self.seed, 2, stage.ordinal);
+                let deadline = origin.saturating_add(micros(duration.eval(&at, &mut rng)));
+                let distance = deadline.checked_sub(self.elapsed)?;
+                (distance > 0 && distance < step).then_some(distance)
+            })
+            .min()
+    }
+
+    fn interval(&mut self, step: u64, parent: Option<&ParticlePool>) {
         let first = self.phase == Phase::Pending;
         if first {
             self.phase = Phase::Running;
@@ -418,11 +467,9 @@ impl SystemInstance {
         {
             self.points.set_snapshot(*cp, snapshot.clone());
         }
-        self.pre_emission(first, seconds(step) as f32, parent);
-        if !self.active() {
-            return;
-        }
-        self.pool.begin_step(seconds(step) as f32);
+        let stop = self.pre_emission(first, seconds(step) as f32);
+        self.pool
+            .begin_step(seconds(step) as f32, seconds(self.elapsed));
         if self.phase == Phase::Running {
             self.emit([seconds(start), seconds(self.elapsed)], first, parent);
         } else if self.phase == Phase::EndCap
@@ -441,10 +488,17 @@ impl SystemInstance {
         self.update(first, parent);
         self.step_children(step);
         self.points.remember_positions();
+        if let Some((destroy, cap)) = stop {
+            if destroy {
+                self.counts.culled += self.pool.len() as u64;
+                self.pool.truncate(0);
+            }
+            self.stop(if cap { Phase::EndCap } else { Phase::Draining }, parent);
+        }
         self.finish(parent);
     }
 
-    fn pre_emission(&mut self, first: bool, interval: f32, parent: Option<&ParticlePool>) {
+    fn pre_emission(&mut self, first: bool, interval: f32) -> Option<(bool, bool)> {
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
         let mut stop = None;
@@ -483,13 +537,7 @@ impl SystemInstance {
                 Applied::Done => {}
             }
         }
-        if let Some((destroy, cap)) = stop {
-            if destroy {
-                self.counts.culled += self.pool.len() as u64;
-                self.pool.truncate(0);
-            }
-            self.stop(if cap { Phase::EndCap } else { Phase::Draining }, parent);
-        }
+        stop
     }
 
     fn emit(&mut self, times: [f64; 2], first: bool, parent: Option<&ParticlePool>) {
@@ -613,6 +661,7 @@ impl SystemInstance {
                 }
                 self.counts.invocations += 1;
             }
+            particle.birth = self.end_time.map_or(0., seconds) + birth;
             particle.record_birth((end - birth).max(0.) as f32);
             self.pool.push(particle);
             self.counts.emitted += 1;

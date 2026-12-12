@@ -66,3 +66,8 @@ Two more analytic checks passed for independent interleaved draws and 137 births
 The full Duel ring compiles, including the banner's secondary sequence. Model placement
 binds to host hitboxes, bones or mesh samples. Missing input and an exact joint-space
 placement passed (`duel_ring_resolves absent_model_drops`).
+
+Axe Call matches raw KV3 child order and stage accounting. Three further analytic cases
+verify authored stop boundaries, cadence-independent decay and GPU rows with distinct
+birth and current attributes. `gpu::History` and `gpu::Emitter` share dense slot and stage
+order. External entity, mesh, terrain and equipment data remain host responsibilities.

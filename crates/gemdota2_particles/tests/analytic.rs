@@ -302,3 +302,77 @@ fn absent_model_drops_birth_and_a_bound_hitbox_uses_its_bone_pose() {
         &[Vec3::new(2., 4., 1.)]
     );
 }
+
+#[test]
+fn stop_deadline_splits_ordinary_emission_from_end_cap_time() {
+    let mut f = fixture();
+    f.0.pre_emission
+        .push(stage(source::PreEmission::StopAfterDuration {
+            duration: Literal(0.375),
+            destroy: false,
+            play_end_cap: true,
+        }));
+    let mut cap = burst(1., 0.125);
+    cap.timing.end_cap = EndCap::On;
+    f.0.emitters = vec![continuous(4.), cap];
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    // One ordinary birth at 250 ms, then the cap birth at 375 + 125 ms.
+    assert_eq!(sim.root().particles().age(), &[0.25, 0.]);
+    assert_eq!(sim.root().phase(), Phase::EndCap);
+}
+
+#[test]
+fn lifetime_decays_at_the_same_instant_with_uniform_and_jittered_frames() {
+    let mut f = fixture();
+    f.0.emitters = vec![burst(1., 0.)];
+    f.0.operators = vec![stage(source::Operator::Decay { rope: false })];
+    let points = ControlPoints::default();
+    for samples in [1, 240, 241] {
+        let mut sim = f.start(&points);
+        for frame in 1..samples {
+            sim.advance(GameTime::from_micros(frame * 1_000_000 / samples), &points)
+                .unwrap();
+        }
+        sim.advance(GameTime::from_micros(999_999), &points)
+            .unwrap();
+        assert_eq!(sim.root().particles().len(), 1);
+        sim.advance(GameTime::from_micros(1_000_000), &points)
+            .unwrap();
+        assert_eq!(sim.root().particles().len(), 0);
+    }
+}
+
+#[test]
+fn readback_rows_keep_birth_attributes_separate_from_current_values() {
+    use gemdota2_particles::gpu::{self, State};
+    let mut f = fixture();
+    f.0.constants.radius = 8.;
+    f.0.emitters = vec![burst(2., 0.25)];
+    f.0.operators
+        .push(stage(source::Operator::InterpolateRadius {
+            time: [0., 1.],
+            start_scale: Literal(1.),
+            end_scale: Literal(2.),
+            ease: false,
+            bias: 0.5,
+        }));
+    let points = ControlPoints::default();
+    let mut sim = f.start(&points);
+    sim.advance(GameTime::from_micros(500_000), &points)
+        .unwrap();
+    let mut state = State::default();
+    state.capture(sim.root());
+    assert_eq!(state.particles.len(), 2);
+    assert_eq!(state.history.len(), 2);
+    assert_eq!(state.history[1].birth_us, [250_000, 0]);
+    assert_eq!(state.history[1].radius, 8.);
+    assert_eq!(state.particles[1].radius, 10.);
+    assert_eq!(state.emitters[0].requested, [2, 0]);
+    assert_eq!(std::mem::size_of::<gpu::Instruction>(), 32);
+    assert_eq!(std::mem::size_of::<gpu::System>(), 80);
+    assert_eq!(std::mem::size_of::<gpu::Particle>(), 128);
+    assert_eq!(std::mem::offset_of!(gpu::Particle, normal), 80);
+}

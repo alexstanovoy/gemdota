@@ -153,8 +153,8 @@ impl Emitter {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct EmitterState {
-    pending: Option<u64>,
-    credit: f64,
+    pub pending: Option<u64>,
+    pub credit: f64,
     pub finished: bool,
     pub requested: u64,
 }

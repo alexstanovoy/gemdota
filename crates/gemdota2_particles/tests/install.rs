@@ -609,3 +609,76 @@ fn duel_ring_resolves_model_sequences_from_the_authored_model() {
     assert_eq!(sequences.len(), 2);
     assert_ne!(sequences[0], sequences[1]);
 }
+
+#[test]
+fn axe_call_preserves_the_raw_root_stage_count_and_each_child_reference() {
+    let archive = install();
+    let path = archive.hero("axe_beserkers_call");
+    let tree = bridge::compile(&path, archive).unwrap();
+    let bytes = archive
+        .package
+        .read_file(&archive.source, &format!("{path}_c"))
+        .unwrap();
+    let raw = heatel::Resource::parse(&bytes)
+        .unwrap()
+        .kv3(b"DATA")
+        .unwrap()
+        .unwrap();
+    let entries = |key: &str| {
+        raw.root
+            .get(key)
+            .and_then(|v| v.as_array())
+            .unwrap_or_default()
+            .iter()
+    };
+    let references: Vec<_> = entries("m_Children")
+        .filter(|child| {
+            !child
+                .get("m_bDisableChild")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+        .filter_map(|child| child.get("m_ChildRef")?.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let children: Vec<_> = tree
+        .definition
+        .children
+        .iter()
+        .map(|child| child.definition.path.as_ref())
+        .collect();
+    assert_eq!(children, references);
+    let count = |name: &str| {
+        entries(name)
+            .filter(|stage| {
+                !stage
+                    .get("m_bDisableOperator")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            })
+            .count()
+    };
+    let stages = &tree.definition;
+    let raw_count = [
+        "m_Emitters",
+        "m_Initializers",
+        "m_PreEmissionOperators",
+        "m_Operators",
+        "m_ForceGenerators",
+        "m_Constraints",
+    ]
+    .into_iter()
+    .map(count)
+    .sum::<usize>();
+    let compiled = stages.emitters.len()
+        + stages.initializers.len()
+        + stages.pre_emission.len()
+        + stages.operators.len()
+        + stages.forces.len()
+        + stages.constraints.len();
+    assert_eq!(compiled + stages.unsupported, raw_count);
+    assert_eq!(
+        stages.renderers.len() + stages.unbound_renderers,
+        count("m_Renderers")
+    );
+}

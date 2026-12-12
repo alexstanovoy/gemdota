@@ -132,6 +132,9 @@ pub struct SystemDefinition {
     pub renderers: Vec<Stage<Renderer>>,
     pub snapshot: Option<(CpIndex, Arc<CpSnapshot>)>,
     pub status: Option<Box<source::StatusEffectInit>>,
+    /// Counts for this declaration alone. Coverage includes all descendants.
+    pub unsupported: usize,
+    pub unbound_renderers: usize,
     pub(crate) runnable: bool,
 }
 
@@ -349,6 +352,8 @@ impl<R: Resources> Compiler<'_, R> {
                 Some((renderer.needs, true, renderer))
             },
         );
+        let unsupported = missing.values().sum();
+        let unbound_renderers = system.renderers.len() - renderers.len();
         let runnable = missing.is_empty() && (system.snapshot_file.is_none() || snapshot.is_some());
         for (class, count) in missing {
             *self.coverage.unsupported.entry(class).or_default() += count;
@@ -391,6 +396,8 @@ impl<R: Resources> Compiler<'_, R> {
             status,
             snapshot,
             runnable,
+            unsupported,
+            unbound_renderers,
         })
     }
 
