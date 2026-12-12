@@ -299,3 +299,64 @@ fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_de
         ["DOTA_Item.Armlet.DeActivate"]
     );
 }
+
+#[test]
+#[ignore = "requires the build 6997 install"]
+fn a_bash_and_a_pierce_need_their_own_disclosed_proc_and_class() {
+    let (map, cook) = table();
+    let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
+    let hooks = map.bind(&bank).unwrap();
+    let melee = hooks.result("melee").unwrap();
+    let ranged = hooks.result("ranged").unwrap();
+    for (trigger, key, event) in [
+        (melee, "item_monkey_king_bar", "DOTA_Item.MKB.melee"),
+        (ranged, "item_monkey_king_bar", "DOTA_Item.MKB.ranged"),
+        (ranged, "item_witch_blade", "Item.WitchBlade.Target.Ranged"),
+        (Trigger::ItemProc, "item_basher", "DOTA_Item.SkullBasher"),
+        (Trigger::AbilityProc, "roshan_bash", "Roshan.Bash"),
+        (
+            Trigger::AbilityProc,
+            "juggernaut_blade_dance",
+            "Hero_Juggernaut.BladeDance",
+        ),
+        (
+            Trigger::Healed,
+            "dawnbreaker_luminosity",
+            "Hero_Dawnbreaker.Luminosity.Heal",
+        ),
+        (
+            Trigger::Damaged,
+            "doom_bringer_lvl_pain",
+            "Hero_DoomBringer.LvlPain",
+        ),
+        (
+            hooks.result("radiant").unwrap(),
+            "item_horn_of_battle_greater",
+            "GameStart.RadiantAncient",
+        ),
+        (
+            hooks.result("dire").unwrap(),
+            "item_horn_of_battle_greater",
+            "GameStart.DireAncient",
+        ),
+    ] {
+        assert_eq!(map.events(trigger, key).collect::<Vec<_>>(), [event]);
+        assert!(!bank.silent(bank.event(event).unwrap()));
+        assert!(bank.files(bank.event(event).unwrap()).next().is_some());
+    }
+    for key in [
+        "item_monkey_king_bar",
+        "item_witch_blade",
+        "item_basher",
+        "item_desolator",
+    ] {
+        assert!(hooks.lookup(Trigger::ItemUsed, key).is_none());
+        assert!(hooks.lookup(Trigger::Damaged, key).is_none());
+    }
+    assert!(
+        hooks
+            .lookup(Trigger::ItemProc, "item_monkey_king_bar")
+            .is_none()
+    );
+    assert!(hooks.lookup(Trigger::Damaged, "centaur_return").is_none());
+}

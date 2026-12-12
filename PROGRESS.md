@@ -43,7 +43,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
-| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` → `2e8dd0f` | Soundtrack and sample stream. Four install checks passed for disclosed outcomes, origins, pulses and phases. Additional outcomes need simulator support. |
+| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` → `2d4dcb5` → `2e8dd0f` → `4a25110` | Soundtrack and sample stream. Four install checks passed for disclosed outcomes, origins, pulses and phases. Qualified attack procs need simulator support. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` → `41ebb9a` → `5cc61f2` | Stock HUD with typed actions and signed clock. Both settled layout and both installed font raster tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` → `d00d077` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. Delivery tier, body selector and three sound resolution checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` → `0cd44af` → `ab2c799` | Signed game time, distinct occurrence keys and explicit base precedence tested. 127-hero routing and all gesture slots verified, including one inherited channel and three inherited slots. Both summon declaration checks passed. |

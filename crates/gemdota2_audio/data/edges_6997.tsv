@@ -105,3 +105,22 @@ release	keeper_of_the_light_illuminate_end	Hero_KeeperOfTheLight.Illuminate.Disc
 detonate	techies_mutually_assured_destruction	Hero_Techies.RemoteMine.Detonate	supplied	9106061642:15092
 point	ogre_seal_flop	Item.OgreSealTotem.Smash	supplied	9105888027:31038
 pulse	disruptor_electromagnetic_repulsion	Hero_Disruptor.Innate.Knockback	caster	9106444506:23206
+# Distinguish reaction edges from ordinary attack and damage records.
+proc	item_desolator	Item_Desolator.Target	target	9105888027:31888
+result:hero	centaur_return	Hero_Centaur.Retaliate.Target	target	9106083813:4396
+result:ranged	item_witch_blade	Item.WitchBlade.Target.Ranged	target	9105888027:42262
+result:melee	item_monkey_king_bar	DOTA_Item.MKB.melee	target	9106646764:63192
+result:ranged	item_monkey_king_bar	DOTA_Item.MKB.ranged	target	9106095066:57304
+ability_proc	juggernaut_blade_dance	Hero_Juggernaut.BladeDance	caster	9106172645:8898
+damage	special_bonus_cleave_40	DOTA_Item.BattleFury	target	9106073603:35754
+heal	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.Heal	target	9106646764:16786
+ability_proc	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.Strike	target	9106646764:13066
+proc	item_basher	DOTA_Item.SkullBasher	target	9106408941:50862
+damage	doom_bringer_lvl_pain	Hero_DoomBringer.LvlPain	target	9106444506:10046
+damage	ancient_apparition_chilling_touch	Hero_Ancient_Apparition.ChillingTouch.Target	target	9106408941:8242
+ability_proc	roshan_bash	Roshan.Bash	caster	9106457968:47864
+result:radiant	item_horn_of_battle_greater	GameStart.RadiantAncient	world	9106457968:66712
+result:dire	item_horn_of_battle_greater	GameStart.DireAncient	world	9106646764:77164
+cast	pangolier_rollup	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46910
+cast	pangolier_rollup_stop	Hero_Pangolier.Gyroshell.Layer	caster	9108172231:46926
+heal	huskar_berserkers_blood	Hero_Huskar.Cauterize.Heal	caster	9106529759:51572
