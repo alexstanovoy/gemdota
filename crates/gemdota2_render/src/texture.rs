@@ -45,7 +45,8 @@ impl Page<'_> {
         if !allowed || !device.features().contains(self.format.required_features()) {
             return Err(Error::Page(id, "unsupported texture format or device tier"));
         }
-        if !dimensions(self.size, &limits) || !x.is_multiple_of(bw) || !y.is_multiple_of(bh)
+        if self.display.into_iter().zip(self.size).any(|(v,max)| v == 0 || v > max)
+            || !dimensions(self.size, &limits) || !x.is_multiple_of(bw) || !y.is_multiple_of(bh)
             || !(1..=limits.max_texture_array_layers).contains(&self.layers)
             || !(1..=x.max(y).ilog2() + 1).contains(&self.mips) {
             return Err(Error::Page(id, "invalid layer, mip or block dimensions"));
@@ -72,7 +73,7 @@ impl Page<'_> {
             dimension: wgpu::TextureDimension::D2,
             format: self.format, mip_level_count: self.mips, sample_count: 1,
             usage: Usage::TEXTURE_BINDING, view_formats: &[],
-        }, wgpu::util::TextureDataOrder::LayerMajor, self.data);
+        }, wgpu::util::TextureDataOrder::MipMajor, self.data);
         texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default()
         })

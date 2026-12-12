@@ -35,6 +35,12 @@ struct GpuMaterial {
     specular_exponent: vec4f,
     rim: vec4f,
     emission: vec4f,
+    floors: vec4f,
+    factors: vec4f,
+    uv_main: vec4f,
+    uv_masks: vec4f,
+    uv_warps: vec4f,
+    lookups: vec4u,
     layers: vec4u,
     flags: vec4u,
 }
@@ -43,11 +49,11 @@ struct GpuVertex {
     position: vec4i,
     normal: vec4f,
     tangent: vec4f,
-    uv: vec2f,
-    joints: vec2u,
-    weights: vec2u,
-    padding: vec2u,
     blend: vec4f,
+    joints: vec4u,
+    weights: vec4u,
+    uv: vec2f,
+    padding: vec2u,
 }
 
 struct GpuBucket {

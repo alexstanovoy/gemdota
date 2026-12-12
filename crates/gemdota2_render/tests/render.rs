@@ -22,7 +22,7 @@ fn camera() -> View {
 fn vertex([x,y]: [i32;2]) -> Vertex {
     Vertex {
         position: [x*UNIT,y*UNIT,UNIT/2], normal: [0.,0.,1.],
-        tangent: [1.,0.,0.,1.], uv: [0.5;2], joints: [0;4], weights: [32768,0,0,0],
+        tangent: [1.,0.,0.,1.], uv: [0.5;2], joints: [0;8], weights: [4096;8],
         blend: [1.,0.,0.,0.],
     }
 }
@@ -50,7 +50,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
     let config = gpu::config([17,9], Batching::Indirect);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
-    let page = Page { size: [1,1], layers: 2, mips: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb, data: &[0,255,0,255,255,0,0,255] };
+    let page = Page { size: [1,1],display:[1,1], layers: 2, mips: 1, format: wgpu::TextureFormat::Rgba8UnormSrgb, data: &[0,255,0,255,255,0,0,255] };
     let mat = Material { casts_shadow: true, ..Material::unlit(Image {page: PageId(0), layer:1}) };
     let vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
     let parts = [Part {vertices:&vertices,indices:&[0,1,2,0,2,3],material:MaterialId(0),near:0,far:None}];

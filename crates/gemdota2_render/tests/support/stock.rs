@@ -35,7 +35,7 @@ struct Texture {
 fn source([y,z,x]: [f32;3]) -> [f32;3] { [x,y,z] }
 fn fixed(x: f32) -> i32 { (x * UNIT as f32).round() as i32 }
 
-fn weights(values: [f32;4]) -> [u16;4] {
+fn weights(values: [f32;8]) -> [u16;8] {
     let mut sum = 0.;
     let mut previous = 0;
     values.map(|value| {
@@ -53,16 +53,24 @@ fn mesh(model: &heatel::Model) -> (Vec<Vertex>, Vec<u32>) {
     for mesh in &model.meshes {
         for (index, block) in mesh.vertices.iter().enumerate() {
             let base = vertices.len() as u32;
-            assert!(block.skin_secondary.is_none());
+
             let skin = block.skin.as_ref().unwrap();
             for i in 0..block.len() {
                 let [ty,tz,tx,w] = block.tangents.as_ref().unwrap()[i];
+                let mut joints = [0;8];
+                let mut influences = [0.;8];
+                joints[..4].copy_from_slice(&skin.joints[i]);
+                influences[..4].copy_from_slice(&skin.weights[i]);
+                if let Some(extra) = &block.skin_secondary {
+                    joints[4..].copy_from_slice(&extra.joints[i]);
+                    influences[4..].copy_from_slice(&extra.weights[i]);
+                }
                 vertices.push(Vertex {
                     position: source(block.positions[i]).map(|x| fixed(x / 0.0254)),
                     normal: source(block.normals.as_ref().unwrap()[i]),
                     tangent: [tx,ty,tz,w],
                     uv: block.uvs[0][i],
-                    weights: weights(skin.weights[i]), joints: skin.joints[i],
+                    weights: weights(influences), joints,
                     blend: [1.,0.,0.,0.],
                 });
             }
@@ -133,6 +141,7 @@ impl Stock {
                 let page = PageId(out.textures.len() as u32);
                 use wgpu::TextureFormat as F;
                 let format = match (texture.pixel_format(),name) {
+                    (PixelFormat::Rgba8,_) => F::Rgba8Unorm,
                     (PixelFormat::Bc1,"g_tColor") => F::Bc1RgbaUnormSrgb,
                     (PixelFormat::Bc3,"g_tColor") => F::Bc3RgbaUnormSrgb,
                     (PixelFormat::Bc1,_) => F::Bc1RgbaUnorm,
@@ -149,6 +158,11 @@ impl Stock {
             mat.double_sided = material.int("F_RENDER_BACKFACES") != 0;
             mat.normal = Some((image("g_tNormal"), NormalPacking::AlphaGreen));
             mat.masks = [Some(image("g_tMasks1")),Some(image("g_tMasks2"))];
+            mat.fresnel = Some(image("g_tFresnelWarp"));
+            if material.int("F_DIFFUSE_WARP") != 0 { mat.diffuse_warp = Some(image("g_tDiffuseWarp")); }
+            let [warp,_,metal,glow,specular,exponent] = look.blend_full;
+            mat.floors = [warp,metal,glow,specular,exponent];
+            mat.ambient_scale = look.ambient_scale;
             mat.exponent = look.spec_exp;
             mat.specular = look.spec_color.map(|x| x * look.spec_scale);
             mat.rim = look.rim_color.map(|x| x * look.rim_scale);
@@ -163,7 +177,7 @@ impl Stock {
 
     pub fn scene<T>(&self, copies:u32, build: impl FnOnce(&Scene<'_>) -> T) -> T {
         let pages = self.textures.iter().map(|tex| Page {
-            data:&tex.data, format:tex.format,size:tex.size,mips:tex.mips,layers:1,
+            data:&tex.data, format:tex.format,size:tex.size,display:tex.size,mips:tex.mips,layers:1,
         }).collect::<Vec<_>>();
         let parts = self.bodies.iter().enumerate().map(|(i,b)| [Part {
             vertices:&b.vertices,indices:&b.indices,material:MaterialId(i as u32),near:0,far:None,

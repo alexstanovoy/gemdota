@@ -9,6 +9,8 @@ pub(crate) struct Pool {
     pub palette: u32,
     pub bones: u32,
     pub extent: [u32; 3],
+    #[cfg(feature = "snapshot")]
+    pub vertices: [u32; 2],
 }
 
 #[derive(Default)]
@@ -41,7 +43,7 @@ impl Geometry {
             g.materials.push(material.pack(scene.pages)?);
         }
         for model in scene.models {
-            g.add_model(model, scene.materials.len(), limits, storage)?;
+            g.add_model(model, scene.materials, limits, storage)?;
         }
         // Keep transparent author order, including ties. Shadows are culled in
         // the light frustum, so off-camera casters can still reach the surface.
@@ -66,15 +68,18 @@ impl Geometry {
         Ok(g)
     }
 
-    fn add_model(&mut self, model: &Model<'_>, materials: usize, limits: &wgpu::Limits, storage: u64) -> Result<(), Error> {
+    fn add_model(&mut self, model: &Model<'_>, materials: &[Material], limits: &wgpu::Limits, storage: u64) -> Result<(), Error> {
         if model.capacity == 0 || model.parts.is_empty() || model.bones > 65536 {
             return Err(Error::Invalid("model pool or joint count"));
         }
-        let mut pool = Pool { first: self.slots, count: model.capacity, palette: self.bones, bones: model.bones, extent: [0;3] };
+        let mut pool = Pool { first: self.slots, count: model.capacity, palette: self.bones, bones: model.bones, extent: [0;3],
+            #[cfg(feature = "snapshot")]
+            vertices:[self.vertices.len() as u32,0],
+        };
         self.slots = bounded::<GpuSlot>(u64::from(self.slots) + u64::from(model.capacity), storage, "instance table")?;
         self.bones = bounded::<GpuBone>(u64::from(self.bones) + u64::from(model.bones) * u64::from(model.capacity), storage, "bone table")?;
         for part in model.parts {
-            if part.material.0 as usize >= materials || part.near > 32768 || part.far.is_some_and(|far| far <= part.near || far > 32768) {
+            if part.material.0 as usize >= materials.len() || part.near > 32768 || part.far.is_some_and(|far| far <= part.near || far > 32768) {
                 return Err(Error::Invalid("part material or LOD interval"));
             }
             if part.indices.is_empty() || !part.indices.len().is_multiple_of(3) || part.indices.iter().any(|&i| i as usize >= part.vertices.len()) {
@@ -95,7 +100,7 @@ impl Geometry {
                 ..Default::default()
             };
             let index_count = part.indices.len() as u32;
-            if self.buckets.last() == Some(&bucket) {
+            if materials[part.material.0 as usize].blend == Blend::Opaque && self.buckets.last() == Some(&bucket) {
                 self.draws.last_mut().expect("paired draw").index_count += index_count;
             } else {
                 if self.buckets.len() >= MAX_DRAWS { return Err(Error::Limit("draw buckets")); }
@@ -103,6 +108,8 @@ impl Geometry {
                 self.draws.push(GpuDraw { first_index, index_count, ..Default::default() });
             }
         }
+        #[cfg(feature = "snapshot")]
+        { pool.vertices[1] = self.vertices.len() as u32 - pool.vertices[0]; }
         self.pools.push(pool);
         Ok(())
     }
@@ -134,7 +141,8 @@ impl Vertex {
 
 impl Material {
     fn pack(self, pages: &[Page<'_>]) -> Result<GpuMaterial, Error> {
-        let images = [Some(self.color), self.normal.map(|n| n.0), self.masks[0], self.masks[1]];
+        let images = [Some(self.color), self.normal.map(|n| n.0), self.masks[0], self.masks[1], self.fresnel, self.diffuse_warp];
+        let mut scales = [[1.;2]; 6];
         for (i, image) in images.iter().enumerate() {
             let Some(image) = image else { continue };
             let page = pages.get(image.page.0 as usize).ok_or(Error::Page(image.page, "missing page"))?;
@@ -142,19 +150,27 @@ impl Material {
             if image.layer.checked_add(layers).is_none_or(|end| end > page.layers) {
                 return Err(Error::Page(image.page, "layer range"));
             }
-            if i != 0 && page.format.is_srgb() { return Err(Error::Page(image.page, "sRGB data map")); }
+            scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
+            if (i != 0 || self.ycocg) && page.format.is_srgb() { return Err(Error::Page(image.page, "sRGB data map")); }
         }
         if !(0.0..=1.0).contains(&self.cutoff)
+            || !self.ambient_scale.is_finite() || self.floors.iter().any(|x| !(0.0..=1.0).contains(x))
             || self.tint.iter().chain(&self.specular).chain(&self.secondary_tint).chain(&self.rim)
                 .chain(&self.emission).chain([&self.exponent]).any(|v| !v.is_finite())
             || self.blend != Blend::Opaque && self.casts_shadow {
             return Err(Error::Invalid("material parameters or translucent caster"));
         }
+        let pair = |i:usize| [scales[i][0],scales[i][1],scales[i+1][0],scales[i+1][1]];
+        let [warp, metal, glow, specular, exponent] = self.floors;
         Ok(GpuMaterial {
             tint: self.tint, secondary_cutoff: with_w(self.secondary_tint, self.cutoff),
             specular_exponent: with_w(self.specular, self.exponent),
             rim: with_w(self.rim, 0.), emission: with_w(self.emission, 0.),
-            layers: images.map(|image| image.map_or(0, |i| i.layer)),
+            floors: [metal, glow, specular, exponent],
+            factors: [warp, self.ambient_scale, 0., 0.],
+            uv_main: pair(0), uv_masks: pair(2), uv_warps: pair(4),
+            lookups: [self.fresnel.map_or(u32::MAX, |i| i.layer), self.diffuse_warp.map_or(u32::MAX, |i| i.layer),u32::from(self.ycocg),0],
+            layers: std::array::from_fn(|k| images[k].map_or(0, |i| i.layer)),
             flags: [self.surface as u32, self.normal.map_or(0, |(_, p)| p as u32),
                 u32::from(self.masks[0].is_some()), u32::from(self.masks[1].is_some())],
         })

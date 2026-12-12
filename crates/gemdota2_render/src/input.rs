@@ -100,10 +100,13 @@ pub struct Batch<'a> {
 }
 
 /// All layers have identical format, mip count and dimensions. Tight rows,
-/// layer-major, largest mip first. Compression is chosen before fetching the pack.
+/// mip-major, largest mip first. Compression is chosen before fetching the pack.
 #[derive(Clone, Copy, Debug)]
 pub struct Page<'a> {
+    /// Physical storage rounded up to a whole compression block.
     pub size: [u32; 2],
+    /// Visible top-left rectangle, excluding block padding.
+    pub display: [u32; 2],
     pub layers: u32,
     pub mips: u32,
     pub format: wgpu::TextureFormat,
@@ -146,7 +149,14 @@ pub enum Blend {
 pub struct Material {
     pub surface: Surface,
     pub color: Image,
+    /// Scaled YCoCg in a linear BC3-equivalent image.
+    pub ycocg: bool,
     pub normal: Option<(Image, NormalPacking)>,
+    pub fresnel: Option<Image>,
+    pub diffuse_warp: Option<Image>,
+    pub ambient_scale: f32,
+    /// Minimum VMAT mask values for diffuse warp, metal, glow, specular and exponent.
+    pub floors: [f32; 5],
     /// Hero masks 1/2 or prop tint/specular masks.
     pub masks: [Option<Image>; 2],
     pub tint: [f32; 4],
@@ -165,7 +175,8 @@ impl Material {
     #[must_use]
     pub fn unlit(color: Image) -> Self {
         Self {
-            surface: Surface::Unlit, color, normal: None, masks: [None; 2],
+            surface: Surface::Unlit, color, ycocg:false, normal: None, masks: [None; 2],
+            fresnel:None,diffuse_warp:None,ambient_scale:1.,floors:[0.;5],
             tint: [1.; 4], secondary_tint: [1.; 3], specular: [0.; 3], exponent: 1.,
             rim: [0.; 3], emission: [0.; 3], cutoff: 0., blend: Blend::Opaque,
             casts_shadow: false, double_sided: false,
@@ -173,15 +184,15 @@ impl Material {
     }
 }
 
-/// Model space. Four weights sum to 32768 or all vanish for an unskinned vertex.
+/// Model space. Up to eight weights sum to 32768 or all vanish for an unskinned vertex.
 #[derive(Clone, Copy, Debug)]
 pub struct Vertex {
     pub position: [i32; 3],
     pub normal: [f32; 3],
     pub tangent: [f32; 4],
     pub uv: [f32; 2],
-    pub joints: [u16; 4],
-    pub weights: [u16; 4],
+    pub joints: [u16; 8],
+    pub weights: [u16; 8],
     pub blend: [f32; 4],
 }
 

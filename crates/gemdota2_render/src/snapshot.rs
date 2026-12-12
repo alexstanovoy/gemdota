@@ -115,3 +115,58 @@ impl Renderer {
 fn words<T: bytemuck::Pod>(bytes: &[u8]) -> Vec<T> {
     bytes.chunks_exact(size_of::<T>()).map(bytemuck::pod_read_unaligned).collect()
 }
+
+/// Exact samples from the same fixed-point functions as the vertex shader.
+pub struct Samples {
+    pub origin: [i32; 3],
+    pub skinned: Vec<[i32; 3]>,
+}
+
+impl Renderer {
+    /// One output position per uploaded vertex, in part order, before the
+    /// instance transform. Uses the last submitted bracket and palette.
+    pub async fn samples(&self, id: crate::InstanceId) -> Result<Samples, Error> {
+        use crate::pipeline::{layout, shader};
+        use wgpu::util::DeviceExt;
+        if self.previous.is_none() || self.state.dirty {
+            return Err(Error::Readback("draw the current batch first"));
+        }
+        let request = self.state.request(id)?;
+        let bytes = (u64::from(request[2]) + 1) * 16;
+        let limits = self.device.limits();
+        let groups = request[2].div_ceil(64);
+        if bytes.max(self.buffers.vertices.size()) > limits.max_storage_buffer_binding_size
+            || groups > limits.max_compute_workgroups_per_dimension {
+            return Err(Error::Limit("vertex probe"));
+        }
+        let staging = self.staging(bytes)?;
+        let points = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fixed positions"), size: bytes, mapped_at_creation: false,
+            usage: U::STORAGE | U::COPY_SRC,
+        });
+        let group = Probe0::layout(&self.device);
+        let bind = Probe0 {
+            frame: &self.buffers.frame, slots: &self.buffers.slots, bones: &self.buffers.bones,
+            vertices: &self.buffers.vertices, points: &points,
+            request: &self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("probe range"), contents: bytemuck::bytes_of(&request), usage: U::UNIFORM,
+            }),
+        }.bind(&self.device, &group);
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("fixed vertex probe"), layout: Some(&layout(&self.device, &[Some(&group)])),
+            module: &shader(&self.device, "probe", include_str!(concat!(env!("OUT_DIR"), "/probe.wgsl"))),
+            entry_point: Some("probe"), compilation_options: Default::default(), cache: None,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(groups,1,1);
+        }
+        encoder.copy_buffer_to_buffer(&points,0,&staging,0,bytes);
+        let raw = self.map(encoder,staging).await?;
+        let mut points = raw.chunks_exact(16).map(|row| bytemuck::pod_read_unaligned(&row[..12]));
+        Ok(Samples { origin: points.next().expect("one origin"), skinned: points.collect() })
+    }
+}

@@ -63,3 +63,43 @@ fn declared_lod_zero_poses_repeat_on_fresh_device_and_match_direct_draws() {
         encoder.write_header().unwrap().write_image_data(&fixed.color).unwrap();
     }
 }
+
+fn reference_vertex(v: &gemdota2_render::Vertex, palette: &[gemdota2_render::Bone]) -> [i32;3] {
+    if v.weights == [0;8] { return v.position; }
+    std::array::from_fn(|axis| {
+        let mut sum = 0i64;
+        for (&joint, &weight) in v.joints.iter().zip(&v.weights) {
+            if weight == 0 { continue; }
+            let row = palette[joint as usize].0[axis];
+            let mut p = i64::from(row[3]);
+            for (factor,value) in row.into_iter().zip(v.position) {
+                p += (i64::from(factor) * i64::from(value)) >> 16;
+            }
+            sum += (p * i64::from(weight)) >> 15;
+        }
+        i32::try_from(sum).unwrap()
+    })
+}
+
+#[test]
+fn every_stock_vertex_matches_widened_cpu_skin_at_an_authored_key() {
+    use gemdota2_render::{InstanceId,ModelId};
+    let stock = Stock::load();
+    let (device,queue) = pollster::block_on(gpu::device());
+    let config = gpu::config([95,53],Batching::Indirect);
+    let mut renderer = stock.scene(1,|scene| Renderer::new(&device,&queue,config,scene)).unwrap();
+    publish(&mut renderer,0,&stock.changes(1,0));
+    publish(&mut renderer,1,&stock.changes(1,1));
+    let output = gpu::output(&device,config);
+    let t = Sample::at(GameMicros(-1),GameMicros(-2),GameMicros(1)).unwrap();
+    renderer.draw(view(1,t), &output.create_view(&Default::default())).unwrap();
+    for (i,body) in stock.bodies.iter().enumerate() {
+        let id = InstanceId {model:ModelId(i as u32),slot:0,generation:std::num::NonZeroU32::MIN};
+        let gpu = pollster::block_on(renderer.samples(id)).unwrap();
+        assert_eq!(gpu.origin, [((i as i32 - 2) * 160 - 16) * 65536 + 32 * 21845,0,0]);
+        assert_eq!(gpu.skinned.len(),body.vertices.len());
+        for (j,(v,actual)) in body.vertices.iter().zip(&gpu.skinned).enumerate() {
+            assert_eq!(*actual,reference_vertex(v,&body.poses[1]),"body {i}, vertex {j}");
+        }
+    }
+}

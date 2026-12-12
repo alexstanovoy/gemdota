@@ -7,7 +7,7 @@
 fn passes(slot: GpuSlot, bucket: GpuBucket) -> bool {
     if slot.live == 0u { return false; }
     let center = origin(slot, frame.fraction) >> vec3u(16u);
-    let delta = min(vec3u(abs(center - frame.eye.xyz)), vec3u(32768u));
+    let delta = min(vec3u(abs(center - (frame.eye.xyz >> vec3u(16u)))), vec3u(32768u));
     let distance = dot(delta, delta);
     if distance < bucket.near_squared || distance >= bucket.far_squared { return false; }
     for (var i = 0u; i < 6u; i++) {

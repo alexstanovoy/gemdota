@@ -10,10 +10,14 @@ fn main() {
     let shared = fs::read_to_string("src/shaders/types.wgsl").unwrap();
     let mut code = String::new();
     records(&mut code, &parse(&shared));
-    for name in ["Cull", "Surface", "Post"] {
+    for name in ["Cull", "Surface", "Post", "Probe"] {
+        if name == "Probe" && !cfg!(feature = "snapshot") { continue; }
         let file = name.to_lowercase();
         let mut source = shared.clone();
         source.push_str(&fs::read_to_string(format!("src/shaders/{file}.wgsl")).unwrap());
+        if matches!(name, "Surface" | "Probe") {
+            source.push_str(&fs::read_to_string("src/shaders/skin.wgsl").unwrap());
+        }
         let module = parse(&source);
         let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
             .validate(&module)

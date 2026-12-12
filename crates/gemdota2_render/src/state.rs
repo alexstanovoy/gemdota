@@ -148,6 +148,16 @@ impl State {
         }
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn request(&self, id: InstanceId) -> Result<[u32;4], Error> {
+        let pool = self.pools.get(id.model.0 as usize).filter(|pool| id.slot < pool.count)
+            .ok_or(Error::Instance(id))?;
+        let index = pool.first + id.slot;
+        let life = self.life[index as usize];
+        if !life.live || life.generation != id.generation.get() { return Err(Error::Instance(id)); }
+        Ok([index,pool.vertices[0],pool.vertices[1],0])
+    }
+
     pub fn flush(&mut self, queue: &wgpu::Queue, slots: &wgpu::Buffer, bones: &wgpu::Buffer) -> u64 {
         let mut bytes = std::mem::take(&mut self.fog_bytes);
         if !std::mem::take(&mut self.dirty) { return bytes; }
@@ -182,9 +192,9 @@ fn flush<T: bytemuck::Pod>(queue: &wgpu::Queue, buffer: &wgpu::Buffer,
 fn validate_palette(pool: &Pool, palette: &[Bone]) -> Result<(), Error> {
     if palette.len() != pool.bones as usize { return Err(Error::Invalid("palette length")); }
     // Bound each row against the whole model's skinned AABB. Three floored
-    // products and four floored weight terms may cost up to seven raw units.
+    // products and eight floored weight terms may cost up to eleven raw units.
     for row in palette.iter().flat_map(|b| &b.0) {
-        let mut bound = u64::from(row[3].unsigned_abs()) + 7;
+        let mut bound = u64::from(row[3].unsigned_abs()) + 11;
         for (coefficient, extent) in row.iter().zip(pool.extent) {
             bound += (u64::from(coefficient.unsigned_abs()) * u64::from(extent)) >> 16;
         }

@@ -68,3 +68,11 @@ float-skin comparison measures channel differences. Set `RENDER_CAPTURE` to
 a private PNG path to inspect the 960×540 diagnostic. Equipment, full animation
 graphs and world lighting are outside this fixture. The first capture showed
 bright highlights. VMAT warp inputs still need connecting.
+
+New probes pass for every vertex of the five bodies at their second idle key.
+`Renderer::samples(id)` in `snapshot` runs the real transform and skin kernels
+against the resident buffers and compares in tests to widened Rust arithmetic.
+Weights now match the assets lane's two 4-influence sets (sum 32768).
+Page bytes are mip-major, including all layers. Pass both physical storage
+and display extents. The material path now consumes Fresnel and diffuse lookup
+pages and blend floors. Rerun the private capture during acceptance.

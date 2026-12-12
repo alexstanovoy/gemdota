@@ -45,7 +45,7 @@ impl View {
         frusta[6..].copy_from_slice(&planes(self.light_projection));
         Ok(GpuFrame {
             camera: self.view_projection, light_camera: self.light_projection,
-            eye: with_w(self.eye.map(|v| v >> 16), 0),
+            eye: with_w(self.eye, 0),
             light: with_w(self.light_direction.map(|n| n / norm), 0.),
             sun_exposure: with_w(self.sun, self.exposure),
             ambient_fog: with_w(self.ambient, self.fog_light),
@@ -68,7 +68,7 @@ fn visible(frame: &GpuFrame, slot: &GpuSlot, bucket: &GpuBucket) -> bool {
     if slot.live == 0 { return false; }
     let center = origin(slot, frame.fraction).map(|x| x >> 16);
     let squared: u32 = center.iter().zip(frame.eye)
-        .map(|(&a,b)| a.abs_diff(b).min(32768).pow(2)).sum();
+        .map(|(&a,b)| a.abs_diff(b >> 16).min(32768).pow(2)).sum();
     if !(bucket.near_squared..bucket.far_squared).contains(&squared) { return false; }
     let start = bucket.plane_base as usize;
     frame.planes[start..start + 6].iter().all(|[x, y, z, w]| {

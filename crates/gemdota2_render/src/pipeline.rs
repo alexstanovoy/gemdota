@@ -74,6 +74,7 @@ impl SurfacePass {
             Surface1 {
                 colors: view(Some(m.color)), normals: view(m.normal.map(|n| n.0)),
                 mask_one: view(m.masks[0]), mask_two: view(m.masks[1]),
+                fresnel_warp: view(m.fresnel), diffuse_warp: view(m.diffuse_warp),
             }.bind(device, &page_layout)
         }).collect();
         let module = shader(device, "surface", include_str!(concat!(env!("OUT_DIR"), "/surface.wgsl")));
@@ -121,23 +122,23 @@ fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTargetState {
 }
 
 const VERTEX: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
-    0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x2,
-    4 => Uint16x4, 5 => Uint16x4, 6 => Float32x4
+    0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 6 => Float32x4,
+    4 => Uint32x4, 5 => Uint32x4, 3 => Float32x2
 ];
 
 const _: () = {
+    assert!(std::mem::offset_of!(GpuVertex, blend) == VERTEX[3].offset as usize);
+    assert!(std::mem::offset_of!(GpuVertex, uv) == VERTEX[6].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, joints) == VERTEX[4].offset as usize);
     assert!(std::mem::offset_of!(GpuVertex, weights) == VERTEX[5].offset as usize);
 };
 
 fn surface(device: &Device, module: &ShaderModule, layout: &wgpu::PipelineLayout,
     material: Material, shadow: bool, fixed: bool) -> RenderPipeline {
-    let mut attributes = VERTEX;
-    attributes[6].offset = std::mem::offset_of!(GpuVertex, blend) as u64;
     let buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<GpuVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes,
+            step_mode: wgpu::VertexStepMode::Vertex, attributes: &VERTEX,
         }),
         Some(wgpu::VertexBufferLayout {
             array_stride: 8, step_mode: wgpu::VertexStepMode::Instance,

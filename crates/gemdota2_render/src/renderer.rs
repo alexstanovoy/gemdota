@@ -28,7 +28,7 @@ pub(crate) struct Buffers {
     pub frame: Buffer,
     pub slots: Buffer,
     pub bones: Buffer,
-    vertices: Buffer,
+    pub vertices: Buffer,
     indices: Buffer,
     pub visible: Buffer,
     pub draws: Buffer,
@@ -57,11 +57,12 @@ impl Buffers {
     fn new(device: &Device, g: &Geometry) -> Self {
         let table = |name, count: u32, stride| storage(device, name,
             u64::from(count.max(1)) * stride, U::STORAGE | U::COPY_DST | readback());
+        let vertex = if cfg!(feature="snapshot") { U::VERTEX | U::STORAGE } else { U::VERTEX };
         Self {
             frame: storage(device, "view", size_of::<GpuFrame>() as u64, U::UNIFORM | U::COPY_DST),
             slots: table("instances", g.slots, size_of::<GpuSlot>() as u64),
             bones: table("palettes", g.bones, size_of::<GpuBone>() as u64),
-            vertices: upload(device, "geometry", &g.vertices, U::VERTEX),
+            vertices: upload(device, "geometry", &g.vertices, vertex),
             indices: upload(device, "triangles", &g.indices, U::INDEX),
             visible: storage(device, "visible", u64::from(g.visible.max(1)) * 8, U::STORAGE | U::VERTEX | U::COPY_DST | readback()),
             draws: upload(device, "indirect", &g.draws, U::STORAGE | U::INDIRECT | readback()),
