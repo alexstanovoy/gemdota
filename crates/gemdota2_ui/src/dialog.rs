@@ -156,6 +156,7 @@ impl Ui {
         for i in 0..self.rows.len() {
             if self.rows[i].attr("text").is_some() || self.nodes[i].binding.token.is_some() {
                 self.prepare_label(i);
+                self.invalidate_label(i);
             }
         }
     }
@@ -323,7 +324,7 @@ impl Ui {
             work.formatted += 1;
             if self.rows[i].text != text {
                 self.rows[i].text = text;
-                self.invalidate(i, true);
+                self.invalidate_label(i);
                 self.changed.push(self.rows[i].id);
             }
         }

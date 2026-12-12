@@ -16,4 +16,6 @@ Mount a decoded `heatel::panorama::Layout` with `Ui::new` and a reader of compil
 
 Load language tables with `Locale::extend` and share via `set_locale`. Bind scoped `text_var` or `integer_var` handles. Missing tokens/values produce no text. Substitutions are literal. The install scenario switches between five ability names through the stock patterns and checks the captured Axe name and level.
 
-Next are glyph shaping, motion and interaction. No performance measurements yet.
+`Fonts::add(family, weight, italic, bytes)` registers an installed face. Share the immutable set with `set_fonts`. Label glyphs are visual-order baseline positions relative to `geometry.content_box`. Uncovered characters count as missing. `--test text` checks hhea/hmtx/cmap-derived numbers, wrapping, fallback, bidi and cached glyphs at 4K.
+
+Next are motion and interaction. No performance measurements yet.

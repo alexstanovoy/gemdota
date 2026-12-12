@@ -12,6 +12,7 @@ const ZERO: Pair = [U::ZERO; 2];
 pub struct Geometry {
     pub rect: Rect,
     pub clip: Rect,
+    pub content_box: Rect,
     pub opacity: Ratio,
     pub visible: bool,
     pub hittable: bool,
@@ -218,13 +219,16 @@ impl Ui {
                 size[a] = Some(clamp(a, v));
             }
         }
+        let available = std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, limit[a])));
+        let room = inset.inside(available);
         let resolved = if l.visibility == Visibility::Collapse {
             ZERO
+        } else if self.rows[i].text.is_some() || self.rows[i].label.is_some() {
+            let fit = self.measure_label(i, room, size[0].is_some(), work);
+            std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
         } else if let [Some(w), Some(h)] = size {
             [w, h]
         } else {
-            let available = std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, limit[a])));
-            let room = inset.inside(available);
             self.measure_children(i, room, work);
             let fit = self.content_size(i, room, size.map(|x| x.is_none()));
             std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
@@ -360,6 +364,10 @@ impl Ui {
         let geometry = Geometry {
             rect,
             clip: placement.clip,
+            content_box: Rect {
+                origin: std::array::from_fn(|a| rect.origin[a] + inset.before[a]),
+                size: room,
+            },
             opacity,
             visible,
             hittable: hit && self.nodes[i].hit,

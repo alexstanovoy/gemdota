@@ -6,6 +6,8 @@ mod dialog;
 mod geometry;
 mod layout;
 mod style;
+mod text;
+pub use text::{FontId, Fonts, Glyph, Label, Line};
 
 pub use dialog::{DialogVar, LocKey, Locale, PlayerText, UiText};
 use std::{num::NonZeroU32, sync::Arc};
@@ -45,6 +47,8 @@ pub enum Error {
     UnknownToken(String),
     #[error("dialog variable {0:?} absent or declared with a different type")]
     MissingVariable(String),
+    #[error("invalid font {0}")]
+    Font(&'static str),
 }
 
 /// A nonzero document lifetime chosen by the engine. Mint a fresh value on remount.
@@ -103,6 +107,7 @@ pub struct Panel {
     pub state: State,
     pub style: Style,
     pub text: Option<String>,
+    pub label: Option<Label>,
     pub geometry: Geometry,
     tag: String,
     attributes: Vec<panorama::Attribute>,
@@ -126,6 +131,7 @@ struct Node {
     hit: bool,
     hit_children: bool,
     cache: Cache,
+    shape_key: Option<(LayoutUnit, bool)>,
     binding: dialog::Binding,
 }
 
@@ -133,6 +139,7 @@ struct Node {
 pub struct Work {
     pub styled: usize,
     pub formatted: usize,
+    pub shaped: usize,
     pub measured: usize,
     pub arranged: usize,
     pub changed: usize,
@@ -146,6 +153,7 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    fonts: Arc<Fonts>,
     locale: Arc<Locale>,
     dirty_text: Vec<usize>,
     viewport: Viewport,
@@ -182,6 +190,7 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            fonts: Arc::default(),
             locale: Arc::default(),
             dirty_text: Vec::new(),
             viewport,
@@ -221,6 +230,7 @@ impl Ui {
             hit: flag("hittest", true),
             hit_children: flag("hittestchildren", true),
             cache: Cache::default(),
+            shape_key: None,
             binding: dialog::Binding::default(),
         });
         let state = State {
@@ -240,6 +250,7 @@ impl Ui {
             attributes: xml.attributes,
             style: Style::default(),
             text: None,
+            label: None,
             geometry: Geometry::default(),
         });
         if self.rows[slot].attr("text").is_some() {
@@ -354,6 +365,9 @@ impl Ui {
                 let old = &self.rows[i].style;
                 if old.text.case != style.text.case {
                     self.dirty_text.push(i);
+                }
+                if old.text != style.text || old.scale != style.scale {
+                    self.nodes[i].shape_key = None;
                 }
                 self.order_dirty |= old.z_index != style.z_index;
                 let layout_changed = old.layout != style.layout
