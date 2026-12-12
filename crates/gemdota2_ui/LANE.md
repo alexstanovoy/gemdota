@@ -29,3 +29,5 @@ Load language tables with `Locale::extend` and share via `set_locale`. Bind scop
 Run `cargo build --release --manifest-path crates/gemdota2_ui/Cargo.toml --example ui_cost`, then `python3 crates/gemdota2_ui/examples/measure.py crates/gemdota2_ui/target/release/examples/ui_cost` through the wrapper. The driver times 20 warm batches including pipe overhead. The 1920×1080 fixture loads stock ability list + 4 buttons (350 panels, 89 visible), Radiance and RadianceM, then drops the VPKs. No GPU.
 
 Initial run on 9950X3D under shared load, median / p95 batch mean per operation. Idle 26.5 / 40.5 ns, hit 305 / 338 ns, cooldown digit 6.10 / 6.86 µs, one cooldown class change 287 / 293 µs (87 rows styled). Process RSS 10,316 KiB (6,628 anonymous), peak 47,244 KiB including archive indexes. These are fixture and process numbers only.
+
+Selector matches are retained per row. `Work.matched` counts selector checks on dirty rows, `Work.styled` counts actual cascades after comparing matches and inherited fields.

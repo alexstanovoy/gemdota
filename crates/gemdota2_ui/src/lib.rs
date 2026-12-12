@@ -142,6 +142,9 @@ impl Panel {
 struct Node {
     end: usize,
     inline: Block,
+    matched: Vec<usize>,
+    own_dirty: bool,
+    inherited_changed: bool,
     visible: bool,
     children: Vec<usize>,
     hit: bool,
@@ -154,6 +157,7 @@ struct Node {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
+    pub matched: usize,
     pub styled: usize,
     pub animated: usize,
     pub formatted: usize,
@@ -303,7 +307,7 @@ impl Ui {
             }
             _ => return Ok(()),
         }
-        self.dirty.push(i);
+        self.mark_style(i);
         Ok(())
     }
 
@@ -311,7 +315,7 @@ impl Ui {
         let i = self.check(id)?;
         if self.nodes[i].visible != visible {
             self.nodes[i].visible = visible;
-            self.dirty.push(i);
+            self.mark_style(i);
         }
         Ok(())
     }
@@ -351,6 +355,13 @@ impl Ui {
         work.changed = self.changed.len();
         PointerResult { activate, work }
     }
+    fn mark_style(&mut self, i: usize) {
+        if !self.nodes[i].own_dirty {
+            self.nodes[i].own_dirty = true;
+            self.dirty.push(i);
+        }
+    }
+
     fn resolve_dirty(&mut self, work: &mut Work) {
         self.dirty.sort_unstable();
         let mut end = 0;
@@ -361,11 +372,28 @@ impl Ui {
             }
             end = self.nodes[start].end;
             for i in start..end {
-                self.rows[i].state.parent_disabled = self.rows[i].parent.is_some_and(|parent| {
+                let inherited = i != start
+                    && self.rows[i]
+                        .parent
+                        .is_some_and(|p| self.nodes[p.index()].inherited_changed);
+                let parent_disabled = self.rows[i].parent.is_some_and(|parent| {
                     let state = self.rows[parent.index()].state;
                     state.disabled || state.parent_disabled
                 });
-                let mut style = self.css.compute(&self.rows, i, &self.nodes[i].inline);
+                let node = &mut self.nodes[i];
+                node.inherited_changed = false;
+                let force = std::mem::take(&mut node.own_dirty)
+                    || !self.initialized
+                    || inherited
+                    || self.rows[i].state.parent_disabled != parent_disabled;
+                self.rows[i].state.parent_disabled = parent_disabled;
+                work.matched += 1;
+                let Some(mut style) =
+                    self.css
+                        .compute(&self.rows, i, &node.inline, &mut node.matched, force)
+                else {
+                    continue;
+                };
                 if !self.nodes[i].visible {
                     style.layout.visibility = Visibility::Collapse;
                 }
@@ -375,6 +403,7 @@ impl Ui {
                     self.dirty_text.push(i);
                 }
                 if old.text != style.text || old.scale != style.scale {
+                    self.nodes[i].inherited_changed = true;
                     self.nodes[i].shape_key = None;
                 }
                 self.order_dirty |= old.z_index != style.z_index;

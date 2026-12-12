@@ -82,6 +82,9 @@ impl Ui {
         }
         self.nodes.push(Node {
             end: 0,
+            matched: Vec::new(),
+            own_dirty: false,
+            inherited_changed: false,
             inline: self.css.inline(attr("style"))?,
             visible: flag("visible", true),
             children: Vec::with_capacity(count),

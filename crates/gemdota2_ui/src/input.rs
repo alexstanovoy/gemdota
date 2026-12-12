@@ -69,7 +69,7 @@ impl Ui {
         let i = self.check(id)?;
         if self.rows[i].state.disabled == enabled {
             self.rows[i].state.disabled = !enabled;
-            self.dirty.push(i);
+            self.mark_style(i);
             self.invalidate(i, false);
         }
         Ok(())
@@ -79,7 +79,7 @@ impl Ui {
         let i = self.check(id)?;
         if self.rows[i].state.selected != selected {
             self.rows[i].state.selected = selected;
-            self.dirty.push(i);
+            self.mark_style(i);
         }
         Ok(())
     }
@@ -157,7 +157,7 @@ impl Ui {
                 } else {
                     state.descendant_focus = on;
                 }
-                self.dirty.push(i);
+                self.mark_style(i);
                 next = self.rows[i].parent;
             }
         }
@@ -176,7 +176,7 @@ impl Ui {
                 .expect("the greater of distinct slots is present")
                 .index();
             self.rows[i].state.hovered = entering;
-            self.dirty.push(i);
+            self.mark_style(i);
             *next = self.rows[i].parent;
         }
         self.input.hover = hit;
@@ -185,7 +185,7 @@ impl Ui {
     fn release_capture(&mut self) -> Option<Target> {
         let (_, target) = self.input.capture.take()?;
         self.rows[target.panel.index()].state.active = false;
-        self.dirty.push(target.panel.index());
+        self.mark_style(target.panel.index());
         Some(target)
     }
 
@@ -226,7 +226,7 @@ impl Ui {
                         if let Some(t) = target {
                             self.input.capture = Some((pointer, t));
                             self.rows[t.panel.index()].state.active = true;
-                            self.dirty.push(t.panel.index());
+                            self.mark_style(t.panel.index());
                         }
                     }
                     if matches!(event, PointerEvent::Up(_)) {

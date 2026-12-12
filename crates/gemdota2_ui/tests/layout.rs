@@ -280,3 +280,25 @@ fn lost_touch_clears_active_state_and_only_a_fresh_click_can_invoke_the_parent()
     ui.bind_action(ui.root(), None).unwrap();
     assert!(!ui.is_current(target));
 }
+
+#[test]
+fn a_class_change_publishes_only_its_affected_rows_and_propagates_inheritance() {
+    let mut ui = scene(
+        node(
+            "Row",
+            vec![node("A", vec![node("Child", vec![])]), node("B", vec![])],
+        ),
+        "Panel{width:20px;height:20px;} .Selected #A { color:#fedcba; }",
+    );
+    let class = ui.class("Selected").unwrap();
+    ui.set_class(ui.root(), &class, true).unwrap();
+    let work = ui.flush();
+    let id = |name| ui.resolve(ui.root(), name).unwrap();
+    assert_eq!(work.styled, 3);
+    assert_eq!(ui.changed(), [ui.root(), id("A"), id("Child")]);
+    assert_eq!(
+        ui.panel(id("Child")).unwrap().style.text.color,
+        [254, 220, 186, 255]
+    );
+    assert_eq!(ui.panel(id("B")).unwrap().style.text.color, [255; 4]);
+}

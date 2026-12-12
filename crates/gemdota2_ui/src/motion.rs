@@ -301,6 +301,9 @@ impl Ui {
         let was_empty = tracks.is_empty();
         for ((name, from), (_, to)) in Value::read(old).into_iter().zip(Value::read(style)) {
             let existing = tracks.iter().position(|tr| tr.property == name);
+            if from == to && existing.is_none() {
+                continue;
+            }
             let spec = timing(style, name);
             if let Some(index) = existing {
                 if tracks[index].to == to && spec.is_some() {

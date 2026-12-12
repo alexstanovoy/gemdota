@@ -176,9 +176,15 @@ impl Cascade {
         self.classes.contains_key(name)
     }
 
-    pub fn compute(&mut self, rows: &[Panel], i: usize, inline: &Block) -> Style {
+    pub fn compute(
+        &mut self,
+        rows: &[Panel],
+        i: usize,
+        inline: &Block,
+        previous: &mut Vec<usize>,
+        force: bool,
+    ) -> Option<Style> {
         let node = &rows[i];
-        let mut style = Style::default();
         let mut ancestors = [0; MAX_LAYOUT_DEPTH];
         let mut depth = 0;
         let mut next = node.parent;
@@ -188,11 +194,6 @@ impl Cascade {
             next = rows[parent.index()].parent;
         }
         let ancestors = &ancestors[..depth];
-        let mut scale = style.scale;
-        if let Some(&parent) = ancestors.first() {
-            style.text.clone_from(&rows[parent].style.text);
-            scale = rows[parent].style.scale;
-        }
         let scratch = &mut self.scratch;
         scratch.clear();
         scratch.extend_from_slice(&self.any);
@@ -212,6 +213,16 @@ impl Cascade {
                 && matches(&self.rules[k].selector, rows, i, ancestors)
         });
         scratch.sort_unstable();
+        if !force && previous == scratch {
+            return None;
+        }
+        previous.clone_from(scratch);
+        let mut style = Style::default();
+        let mut scale = style.scale;
+        if let Some(&parent) = ancestors.first() {
+            style.text.clone_from(&rows[parent].style.text);
+            scale = rows[parent].style.scale;
+        }
         for important in [false, true] {
             for &k in scratch.iter() {
                 self.blocks[self.rules[k].block].apply(&mut style, important);
@@ -219,7 +230,7 @@ impl Cascade {
             inline.apply(&mut style, important);
         }
         style.scale_lengths(scale);
-        style
+        Some(style)
     }
 }
 
