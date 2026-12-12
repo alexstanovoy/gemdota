@@ -259,7 +259,7 @@ impl BlendGrid {
             x.low + y.high * self.width,
             x.high + y.high * self.width,
         ];
-        let w = weights(self.dimensions, x.weight, y.weight);
+        let w = weights(self.dimensions, x, y);
         indices.into_iter().zip(w).filter_map(|(cell, weight)| {
             if weight == Weight::ZERO {
                 return None;
@@ -272,11 +272,15 @@ impl BlendGrid {
     }
 }
 
-fn weights(dimensions: BlendDimensions, x: Weight, y: Weight) -> [Weight; 4] {
-    let xy = if dimensions == BlendDimensions::Triangular {
-        x.min(y)
-    } else {
-        x.product(y)
+fn weights(dimensions: BlendDimensions, column: Pair, row: Pair) -> [Weight; 4] {
+    let (x, y) = (column.weight, row.weight);
+    // Alternate diagonals so every quadrant in a directional grid meets at the center.
+    let xy = match dimensions {
+        BlendDimensions::Triangular if (column.low + row.low) % 2 == 1 => {
+            Weight((x.0 + y.0).saturating_sub(ONE))
+        }
+        BlendDimensions::Triangular => x.min(y),
+        _ => x.product(y),
     };
     [
         Weight(ONE + xy.0 - x.0 - y.0),

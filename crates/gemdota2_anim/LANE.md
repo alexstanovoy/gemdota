@@ -17,7 +17,8 @@ Standalone until integration. Replace the temporary heatel path with the workspa
 - Use `suspend` and `resume` for effective unit suspension, `withdraw` on loss of visibility. The host decides when those facts apply.
 - World-space blends use model-space rotations and local translations. Tests also cover the full-pose tower overlay and six unmodified melee-creep attacks.
 - For free variation schedule `next_variation` and call `vary` with the current tags. A constant overlay uses `Phase::Constant`. The suppression marker's boolean is evaluated at the sampled time, including late reveals.
-- Twenty-nine focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
+- The 1,310 merged script rows retain 1,170 omitted slots, 134 DEFAULT, five ABSOLUTE and one ATTACK. Triangular grids alternate diagonals to join the neutral center.
+- Thirty-two focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
 
 ## Native release measurement
 

@@ -4,9 +4,14 @@ mod support;
 use gemdota2_anim::*;
 use support::{Install, hero};
 
+fn install() -> &'static Install {
+    static INSTALL: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
+    INSTALL.get_or_init(Install::open)
+}
+
 #[test]
 fn script_preserves_three_gesture_slots_absence_levels_and_channels() {
-    let install = Install::open();
+    let install = install();
     let abilities = install.script("scripts/npc/npc_abilities.txt");
     let global = abilities.get("DOTAAbilities").unwrap();
     let rows = [
@@ -105,7 +110,7 @@ const KEY: DrawKey = DrawKey {
 
 #[test]
 fn axe_attack_eligibility_and_upper_body_weights_follow_aseq() {
-    let graph = load(&Install::open(), "axe");
+    let graph = load(install(), "axe");
     let attack = graph.activity("ACT_DOTA_ATTACK").unwrap();
     let options = |modifiers: &[ModifierId]| {
         graph
@@ -134,7 +139,7 @@ fn axe_attack_eligibility_and_upper_body_weights_follow_aseq() {
 
 #[test]
 fn hero_cast_binds_installed_sequence_or_reports_the_missing_activity() {
-    let install = Install::open();
+    let install = install();
     let abilities = install.script("scripts/npc/npc_abilities.txt");
     let global = abilities.get("DOTAAbilities").unwrap();
     for (name, key, index, sequence, frames) in [
@@ -160,7 +165,7 @@ fn hero_cast_binds_installed_sequence_or_reports_the_missing_activity() {
             40,
         ),
     ] {
-        let graph = load(&install, name);
+        let graph = load(install, name);
         let file = install.hero(name);
         let binding = AbilityAnimation::read(global, hero(&file, name), key)
             .unwrap()
@@ -176,7 +181,7 @@ fn hero_cast_binds_installed_sequence_or_reports_the_missing_activity() {
         };
         assert_eq!(graph.clip(*clip).unwrap().frames, frames);
     }
-    let graph = load(&install, "pudge");
+    let graph = load(install, "pudge");
     let file = install.hero("pudge");
     let hook = AbilityAnimation::read(global, hero(&file, "pudge"), "pudge_meat_hook")
         .unwrap()
@@ -207,7 +212,7 @@ fn hero_cast_binds_installed_sequence_or_reports_the_missing_activity() {
 
 #[test]
 fn pudge_walk_retains_nested_turn_grid_and_exact_left_right_weights() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let walk = graph
         .select(graph.activity("ACT_DOTA_RUN").unwrap(), &[], KEY)
         .unwrap();
@@ -247,7 +252,7 @@ fn pudge_walk_retains_nested_turn_grid_and_exact_left_right_weights() {
 
 #[test]
 fn axe_first_and_last_keys_and_ground_speed_come_from_anim() {
-    let graph = load(&Install::open(), "axe");
+    let graph = load(install(), "axe");
     let id = graph.sequence_named("attack_main_anim").unwrap();
     let [Source::Clip(id)] = graph.sequence(id).unwrap().grid.cells() else {
         panic!("clip")
@@ -283,7 +288,7 @@ fn axe_first_and_last_keys_and_ground_speed_come_from_anim() {
 #[test]
 fn hook_attachment_uses_the_installed_bone_offset_and_actor_transform() {
     use glam::{Mat4, Vec3};
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let hook = graph.attachment("attach_hook").unwrap();
     let weapon = graph.bone("weapon_rt_1").unwrap();
     assert_eq!(weapon.index(), 8);
@@ -309,7 +314,7 @@ fn hook_attachment_uses_the_installed_bone_offset_and_actor_transform() {
 
 #[test]
 fn full_and_partial_gesture_use_the_same_mask_at_the_sampled_keys() {
-    let graph = load(&Install::open(), "axe");
+    let graph = load(install(), "axe");
     let mut sampler = PoseSampler::new(&graph);
     let drivers = PoseInputs::new(&graph);
     let attack = graph.sequence_named("attack_main_anim").unwrap();
@@ -342,7 +347,7 @@ fn full_and_partial_gesture_use_the_same_mask_at_the_sampled_keys() {
 
 #[test]
 fn walk_uses_all_authored_turn_keys_as_deltas_over_the_same_base() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let mut sampler = PoseSampler::new(&graph);
     let mut drivers = PoseInputs::new(&graph);
     let parameter = graph.parameter("turn").unwrap();
@@ -394,7 +399,7 @@ fn intent(activity: ActivityId, at: i64, occurrence: u64) -> AnimIntent<'static>
 
 #[test]
 fn cast_uses_the_authored_fade_and_leaves_the_walk_in_its_own_slot() {
-    let graph = load(&Install::open(), "nevermore");
+    let graph = load(install(), "nevermore");
     let mut animator = Animator::new(&graph);
     let walk = graph.activity("ACT_DOTA_RUN").unwrap();
     let raze = graph.activity("ACT_DOTA_RAZE_1").unwrap();
@@ -473,7 +478,7 @@ fn cast_uses_the_authored_fade_and_leaves_the_walk_in_its_own_slot() {
 
 #[test]
 fn interrupted_crossfade_keeps_both_poses_and_rejects_the_old_stop() {
-    let graph = load(&Install::open(), "axe");
+    let graph = load(install(), "axe");
     let mut animator = Animator::new(&graph);
     let rest = graph.activity("ACT_DOTA_IDLE").unwrap();
     let walk = graph.activity("ACT_DOTA_RUN").unwrap();
@@ -525,7 +530,7 @@ fn dispatch_before(animator: &mut Animator<'_>, time: i64) {
 
 #[test]
 fn rate_change_before_a_footstep_then_hold_on_it_and_resume_at_eight_times() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let mut animator = Animator::new(&graph);
     let activity = graph.activity("ACT_DOTA_RUN").unwrap();
     let handle = animator.start(Slot::Base, intent(activity, 0, 1)).unwrap();
@@ -583,7 +588,7 @@ fn rate_change_before_a_footstep_then_hold_on_it_and_resume_at_eight_times() {
 
 #[test]
 fn start_marker_is_explicit_cancel_wins_at_equality_and_late_reveal_skips_history() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let mut animator = Animator::new(&graph);
     let activity = graph.activity("ACT_DOTA_OVERRIDE_ABILITY_1").unwrap();
     let handle = animator.start(Slot::Base, intent(activity, -1, 3)).unwrap();
@@ -614,7 +619,7 @@ fn start_marker_is_explicit_cancel_wins_at_equality_and_late_reveal_skips_histor
 
 #[test]
 fn changing_turn_between_markers_keeps_clip_anchor_and_remaining_footsteps() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let mut animator = Animator::new(&graph);
     let walk = graph.activity("ACT_DOTA_RUN").unwrap();
     let handle = animator.start(Slot::Base, intent(walk, 0, 10)).unwrap();
@@ -637,7 +642,7 @@ fn changing_turn_between_markers_keeps_clip_anchor_and_remaining_footsteps() {
 
 #[test]
 fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
-    let install = Install::open();
+    let install = install();
     // PHYS partitions from m_nStaticNodes, m_nFirstPositionDrivenNode and m_nNodeCount.
     // Bound counts are intersections of m_CtrlName with the DATA skeleton.
     for (name, counts) in [
@@ -646,7 +651,7 @@ fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
         ("pudge", [40, 97, 111, 14, 191, 11, 3]),
         ("phoenix", [8, 28, 28, 14, 30, 0, 0]),
     ] {
-        let graph = load(&install, name);
+        let graph = load(install, name);
         let cloth = graph.cloth().unwrap();
         assert_eq!(
             [
@@ -662,15 +667,15 @@ fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
             "{name}"
         );
     }
-    assert!(load(&install, "axe").cloth().is_none());
+    assert!(load(install, "axe").cloth().is_none());
 }
 
 #[test]
 fn cloth_history_is_repeatable_and_explicit_reset_snaps_to_the_new_anchor() {
     use glam::{Mat4, Vec3};
-    let install = Install::open();
+    let install = install();
     for hero in ["pudge", "phoenix", "legion_commander"] {
-        let graph = load(&install, hero);
+        let graph = load(install, hero);
         let mut bones = BoneMatrices::new(&graph);
         bones.solve(&graph, graph.bind_pose()).unwrap();
         let rest = bones.clone();
@@ -714,7 +719,7 @@ fn cloth_history_is_repeatable_and_explicit_reset_snaps_to_the_new_anchor() {
 
 #[test]
 fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
-    let install = Install::open();
+    let install = install();
     let mut failures = Vec::new();
     let mut models = 0;
     let mut tables = [0; 5];
@@ -799,7 +804,7 @@ fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
 
 #[test]
 fn outlying_authored_positions_keep_all_sixteen_fractional_bits() {
-    let graph = load(&Install::open(), "hoodwink");
+    let graph = load(install(), "hoodwink");
     for (_, clip) in graph
         .clips()
         .filter(|(id, _)| matches!(id.index(), 42 | 127))
@@ -818,7 +823,7 @@ fn outlying_authored_positions_keep_all_sixteen_fractional_bits() {
 
 #[test]
 fn disclosed_suspension_freezes_the_complete_pose_and_reschedules_the_remaining_marker() {
-    let graph = load(&Install::open(), "axe");
+    let graph = load(install(), "axe");
     let mut animator = Animator::new(&graph);
     let walk = graph.activity("ACT_DOTA_RUN").unwrap();
     animator.start(Slot::Base, intent(walk, 0, 1)).unwrap();
@@ -851,7 +856,7 @@ fn disclosed_suspension_freezes_the_complete_pose_and_reschedules_the_remaining_
 
 #[test]
 fn lost_disclosure_drops_old_slots_drivers_and_pending_markers() {
-    let graph = load(&Install::open(), "pudge");
+    let graph = load(install(), "pudge");
     let mut animator = Animator::new(&graph);
     let walk = graph.activity("ACT_DOTA_RUN").unwrap();
     let mut pose = PoseInputs::new(&graph);
@@ -874,7 +879,7 @@ fn lost_disclosure_drops_old_slots_drivers_and_pending_markers() {
 
 #[test]
 fn worldspace_upper_body_inherits_the_clip_orientation_above_an_unmasked_parent() {
-    let graph = load(&Install::open(), "bloodseeker");
+    let graph = load(install(), "bloodseeker");
     let id = graph.sequence_named("cast_thirst").unwrap();
     let sequence = graph.sequence(id).unwrap();
     assert!(sequence.flags.worldspace);
@@ -901,7 +906,7 @@ fn worldspace_upper_body_inherits_the_clip_orientation_above_an_unmasked_parent(
 
 #[test]
 fn tower_constant_overlay_keeps_its_full_pose_and_creep_variants_remain_selectable() {
-    let install = Install::open();
+    let install = install();
     let data = install.bytes("models/props_structures/radiant_tower002.vmdl_c");
     let graph = SequenceGraph::read(&heatel::Resource::parse(&data).unwrap()).unwrap();
     let mut animator = Animator::new(&graph);
@@ -947,7 +952,7 @@ fn tower_constant_overlay_keeps_its_full_pose_and_creep_variants_remain_selectab
 
 #[test]
 fn authored_suppression_clears_at_the_explicit_false_marker_even_on_direct_seek() {
-    let graph = load(&Install::open(), "invoker");
+    let graph = load(install(), "invoker");
     let mut animator = Animator::new(&graph);
     let slot = Slot::overlay(0).unwrap();
     let orbs = graph.activity("ACT_DOTA_CONSTANT_LAYER").unwrap();
@@ -1001,7 +1006,7 @@ fn authored_suppression_clears_at_the_explicit_false_marker_even_on_direct_seek(
 
 #[test]
 fn weighted_idle_deadline_can_select_a_nonlooping_variant_then_return_to_a_loop() {
-    let graph = load(&Install::open(), "gyrocopter");
+    let graph = load(install(), "gyrocopter");
     let mut animator = Animator::new(&graph);
     let idle = graph.activity("ACT_DOTA_IDLE").unwrap();
     assert_eq!(
@@ -1035,4 +1040,141 @@ fn weighted_idle_deadline_can_select_a_nonlooping_variant_then_return_to_a_loop(
     animator.vary(second, &[]).unwrap();
     assert_eq!(animator.current(Slot::Base).unwrap().sequence.index(), 24);
     assert_eq!(animator.vary(first, &[]), Err(AnimError::StaleHandle));
+}
+
+#[test]
+fn effective_attack_gain_moves_the_authored_sound_without_selecting_another_swing() {
+    let file = install().hero("pudge");
+    let point = attack_point(hero(&file, "pudge"), None).unwrap().unwrap();
+    let graph = load(install(), "pudge");
+    let mut animator = Animator::new(&graph);
+    let attack = graph.activity("ACT_DOTA_ATTACK").unwrap();
+    let mut progress = ActionProgress {
+        elapsed: Beats(0),
+        point: Beats(500),
+        per_second: Beats(1000),
+    };
+    let swing = animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                phase: Phase::Attack,
+                timing: progress.timing(GameTime(0), point).unwrap(),
+                ..intent(attack, 0, 7)
+            },
+        )
+        .unwrap();
+    let old = animator.next_marker().unwrap();
+    assert_eq!(old.at, GameTime(500_000));
+    progress.elapsed = Beats(250);
+    progress.per_second = Beats(2000);
+    animator
+        .reanchor(
+            swing,
+            Phase::Attack,
+            progress.timing(GameTime(250_000), point).unwrap(),
+        )
+        .unwrap();
+    let new = animator.next_marker().unwrap();
+    assert_eq!(new.at, GameTime(375_000));
+    assert_eq!(new.handle, swing);
+    assert_eq!(new.clip, old.clip);
+    assert!(animator.fire(old).is_none());
+    assert_eq!(
+        animator.fire(new).unwrap().event.name,
+        "AE_DOTA_PLAY_SOUND_ATTACK"
+    );
+    assert!(animator.next_marker().is_none());
+}
+
+#[test]
+fn two_dimensional_grids_keep_all_corners_and_nested_directional_cells() {
+    let graph = load(install(), "largo");
+    let grid = &graph
+        .sequence(graph.sequence_named("amphibian_rhapsody").unwrap())
+        .unwrap()
+        .grid;
+    let mut pose = PoseInputs::new(&graph);
+    pose.set(grid.axes[0].as_ref().unwrap().parameter, PoseValue(16384))
+        .unwrap();
+    pose.set(grid.axes[1].as_ref().unwrap().parameter, PoseValue(32768))
+        .unwrap();
+    assert_eq!(
+        grid.samples(&pose)
+            .map(|s| s.weight.bits())
+            .collect::<Vec<_>>(),
+        [24576, 8192, 24576, 8192]
+    );
+
+    let graph = load(install(), "bristleback");
+    let grid = &graph
+        .sequence(
+            graph
+                .sequence_named("bristleback_shard_8_way_soike_2022_weapon")
+                .unwrap(),
+        )
+        .unwrap()
+        .grid;
+    let mut pose = PoseInputs::new(&graph);
+    // The 3x3 array has a neutral center. Adjacent triangular cells share its diagonals.
+    for (x, y, ids) in [
+        (-32768, -32768, [151, 147]),
+        (32768, -32768, [153, 147]),
+        (-32768, 32768, [147, 150]),
+        (32768, 32768, [147, 152]),
+    ] {
+        pose.set(grid.axes[0].as_ref().unwrap().parameter, PoseValue(x))
+            .unwrap();
+        pose.set(grid.axes[1].as_ref().unwrap().parameter, PoseValue(y))
+            .unwrap();
+        let cells = grid
+            .samples(&pose)
+            .map(|s| {
+                let Source::Sequence(id) = s.source else {
+                    panic!("nested cell")
+                };
+                (id.index(), s.weight.bits())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cells, ids.map(|id| (id, 32768)));
+    }
+}
+
+#[test]
+fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
+    let install = install();
+    let shared = install.script("scripts/npc/npc_abilities.txt");
+    let global = shared.get("DOTAAbilities").unwrap();
+    let mut slots = [0; 4];
+    for entry in install
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+    {
+        let path = entry.path();
+        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
+        let file = install.script(&path);
+        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
+            continue;
+        };
+        if unit.get("Enabled").and_then(heatel::keyvalues::Kv::as_str) != Some("1") {
+            continue;
+        }
+        for (key, _) in unit
+            .get("AbilityDefinitions")
+            .and_then(heatel::keyvalues::Kv::block)
+            .unwrap_or_default()
+        {
+            let binding = AbilityAnimation::read(global, unit, key)
+                .unwrap_or_else(|e| panic!("{key}: {e}"))
+                .unwrap();
+            slots[match binding.gesture {
+                None => 0,
+                Some(GestureSlot::Default) => 1,
+                Some(GestureSlot::Absolute) => 2,
+                Some(GestureSlot::Attack) => 3,
+            }] += 1;
+        }
+    }
+    assert_eq!(slots, [1170, 134, 5, 1]);
 }
