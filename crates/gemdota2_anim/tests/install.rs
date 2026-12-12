@@ -634,3 +634,80 @@ fn changing_turn_between_markers_keeps_clip_anchor_and_remaining_footsteps() {
     assert_eq!(animator.next_marker(), Some(next));
     assert_eq!(animator.fire(next).unwrap().event.frame, 5);
 }
+
+#[test]
+fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
+    let install = Install::open();
+    // PHYS partitions from m_nStaticNodes, m_nFirstPositionDrivenNode and m_nNodeCount.
+    // Bound counts are intersections of m_CtrlName with the DATA skeleton.
+    for (name, counts) in [
+        ("faceless_void", [7, 17, 20, 3, 33, 2, 1]),
+        ("legion_commander", [27, 67, 73, 6, 182, 0, 6]),
+        ("pudge", [40, 97, 111, 14, 191, 11, 3]),
+        ("phoenix", [8, 28, 28, 14, 30, 0, 0]),
+    ] {
+        let graph = load(&install, name);
+        let cloth = graph.cloth().unwrap();
+        assert_eq!(
+            [
+                cloth.static_nodes(),
+                cloth.first_position_driven(),
+                cloth.node_count(),
+                cloth.driven_bones().count(),
+                cloth.rod_count(),
+                cloth.basis_count(),
+                cloth.fit_count()
+            ],
+            counts,
+            "{name}"
+        );
+    }
+    assert!(load(&install, "axe").cloth().is_none());
+}
+
+#[test]
+fn cloth_history_is_repeatable_and_explicit_reset_snaps_to_the_new_anchor() {
+    use glam::{Mat4, Vec3};
+    let install = Install::open();
+    for hero in ["pudge", "phoenix", "legion_commander"] {
+        let graph = load(&install, hero);
+        let mut bones = BoneMatrices::new(&graph);
+        bones.solve(&graph, graph.bind_pose()).unwrap();
+        let rest = bones.clone();
+        let mut simulation = ClothSim::new(&graph).unwrap();
+        simulation
+            .step(GameTime(-100), Mat4::IDENTITY, &mut bones)
+            .unwrap();
+        assert_eq!(bones.model(), rest.model());
+        let shifted = Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0));
+        let mut replay = simulation.clone();
+        simulation
+            .step(GameTime(16_566), shifted, &mut bones)
+            .unwrap();
+        let mut second = rest.clone();
+        replay.step(GameTime(16_566), shifted, &mut second).unwrap();
+        assert_eq!(second.palette(), bones.palette());
+        assert!(
+            graph
+                .cloth()
+                .unwrap()
+                .driven_bones()
+                .any(|id| bones.model()[id.index()] != rest.model()[id.index()]),
+            "{hero}"
+        );
+        assert!(bones.palette().iter().all(|m| m.is_finite()));
+        let mut paused = rest.clone();
+        simulation
+            .step(GameTime(16_566), shifted, &mut paused)
+            .unwrap();
+        assert_eq!(paused.model(), bones.model());
+        assert_eq!(
+            simulation.step(GameTime(0), shifted, &mut paused),
+            Err("cloth time moved backwards")
+        );
+        simulation.reset();
+        let mut jumped = rest.clone();
+        simulation.step(GameTime(0), shifted, &mut jumped).unwrap();
+        assert_eq!(jumped.model(), rest.model());
+    }
+}

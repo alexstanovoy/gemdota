@@ -20,3 +20,5 @@ mod sample;
 pub use sample::*;
 mod animator;
 pub use animator::*;
+mod cloth;
+pub use cloth::*;

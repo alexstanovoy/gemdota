@@ -79,6 +79,7 @@ pub struct SequenceGraph {
     pub(crate) activities: Activities,
     pub(crate) rig: ModelRig,
     pub(crate) skeleton: crate::skeleton::Skeleton,
+    pub(crate) cloth: Option<crate::Cloth>,
     sequences: Vec<Sequence>,
     clips: Vec<Clip>,
     masks: Vec<BoneMask>,
@@ -134,6 +135,7 @@ impl SequenceGraph {
         }
         Ok(Self {
             activities,
+            cloth: crate::Cloth::read(resource, &rig)?,
             skeleton: crate::skeleton::Skeleton::new(&rig)?,
             rig,
             sequences,
