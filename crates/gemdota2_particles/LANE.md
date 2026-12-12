@@ -39,3 +39,10 @@ poses into the same CP input. Use a separate occurrence per disclosed span. Samp
 follow, cuts and parent-space offsets are explicit. Supply the map through
 `ControlPoints::set_terrain` (or the binding set). A missing trace is counted and the
 particle omitted. Two binding and terrain cases passed (`hook_binding ripple_projects`).
+
+`batch.samples()` evaluates authored paint, size, UV distance, trail endpoints, decal
+selection, light intensity, model choice/scale and status attributes without a draw-list
+allocation. The consumer owns camera projection, sheet lookup, tessellation and shading.
+Verified the Duel burst's 200 live particles, zero-length trails at birth and 200 stock
+trails 1 ms later. Without the texture, no batch. Without CP3, no particles. A separate
+Duel case checks delayed and end-cap children, drain and repeated stops.

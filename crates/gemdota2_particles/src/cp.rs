@@ -82,6 +82,8 @@ impl CpIndex {
     }
 }
 
+pub type Equipment = Arc<[(Arc<str>, crate::bridge::AssetId)]>;
+
 #[derive(Clone, Debug)]
 pub struct ControlPoint {
     pub pos: Vec3,
@@ -94,6 +96,9 @@ pub struct ControlPoint {
     /// Opaque caller tag identifying the entity bound to this control point (e.g. for model snapshots).
     pub entity_tag: Option<crate::EntityId>,
     pub model: Option<crate::bridge::AssetId>,
+    pub object_radius: Option<f32>,
+    /// Named equipment from the authorized model view. Missing slots never use the body.
+    pub equipment: Option<Equipment>,
 }
 
 impl Default for ControlPoint {
@@ -108,6 +113,8 @@ impl Default for ControlPoint {
             snapshot: None,
             entity_tag: None,
             model: None,
+            object_radius: None,
+            equipment: None,
         }
     }
 }

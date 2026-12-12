@@ -1,6 +1,9 @@
 //! Borrowed renderer batches. A renderer is published only after all named
 //! resources resolve, including secondary layers and model overrides.
 
+mod sample;
+pub use sample::{Paint, Primitive, Sample};
+
 use crate::{
     CpIndex, CpMask, ParticlePool, SystemInstance,
     bridge::{AssetId, AssetKind, Resources, stages::cp},
@@ -16,9 +19,28 @@ pub struct Renderer {
     pub assets: Vec<(AssetKind, AssetId)>,
     pub(crate) needs: CpMask,
     model: Option<CpIndex>,
+    /// The upload stores the authored providers. This cache avoids decoding
+    /// them again per particle on the CPU.
+    #[serde(skip)]
+    inputs: Box<sample::Inputs>,
 }
 
 impl Renderer {
+    fn bound_model(&self, points: &crate::ControlPoints) -> Option<AssetId> {
+        let point = &points[self.model?];
+        if let source::Renderer::Models(model) = &self.class
+            && let Some(name) = &model.equipment_slot
+        {
+            return point
+                .equipment
+                .as_ref()?
+                .iter()
+                .find(|(slot, _)| slot.as_ref() == name)
+                .map(|(_, id)| *id);
+        }
+        point.model
+    }
+
     pub(crate) fn compile(
         class: &source::Renderer,
         resources: &impl Resources,
@@ -52,7 +74,7 @@ impl Renderer {
                 None
             }
             R::Models(m) => {
-                if m.equipment_slot.is_some() {
+                if m.equipment_slot.is_some() && m.model_input.is_none() {
                     return None;
                 }
                 model = m.model_input.map(cp);
@@ -90,7 +112,9 @@ impl Renderer {
                 bind(Texture, &layer.texture);
             }
         }
+        let inputs = Box::new(sample::Inputs::compile(class, &mut needs)?);
         resolved.then(|| Self {
+            inputs,
             class: class.clone(),
             assets,
             needs,
@@ -106,6 +130,8 @@ pub struct Batch<'a> {
     pub particles: &'a ParticlePool,
     pub strength: f32,
     pub ordinal: usize,
+    /// A preceding screen velocity rotation. Apply after projection.
+    pub screen_rotation_degrees: Option<f32>,
 }
 
 impl Batch<'_> {
@@ -136,6 +162,7 @@ impl SystemInstance {
         let age = self.age_micros() as f32 / 1_000_000.;
         let points = self.control_points();
         if !self.particles().is_empty() {
+            let mut screen_rotation_degrees = None;
             for stage in &self.definition().renderers {
                 if !stage.phase.runs(self.end_age().is_some())
                     || (stage.once && self.age_micros() != 0)
@@ -144,16 +171,20 @@ impl SystemInstance {
                 }
                 if !self.drawable()
                     || !stage.gate.is_fed(points)
-                    || stage
-                        .function
-                        .model
-                        .is_some_and(|cp| points[cp].model.is_none())
+                    || (stage.function.model.is_some()
+                        && stage.function.bound_model(points).is_none())
                 {
                     counts.missing += 1;
                     continue;
                 }
                 let strength = stage.gate.strength_at(age, points);
                 if strength <= 0. {
+                    continue;
+                }
+                if let source::Renderer::ScreenVelocityRotate { forward_degrees } =
+                    stage.function.class
+                {
+                    screen_rotation_degrees = Some(forward_degrees);
                     continue;
                 }
                 counts.batches += 1;
@@ -164,6 +195,7 @@ impl SystemInstance {
                     particles: self.particles(),
                     strength,
                     ordinal: stage.ordinal,
+                    screen_rotation_degrees,
                 });
             }
         }

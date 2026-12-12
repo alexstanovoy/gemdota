@@ -58,6 +58,9 @@ pub(super) fn initializer(
                 share: scalar(strength)?,
             })
         }
+        S::RadiusFromCpObject { control_point } => {
+            Some(Initializer::ObjectRadius(cp(*control_point)))
+        }
         S::RandomYawFlip { percent } => Some(Initializer::YawFlip(*percent)),
         S::RandomSecondSequence { min, max } if *min >= 0 && min <= max => {
             Some(Initializer::SecondSequence([*min as u32, *max as u32]))

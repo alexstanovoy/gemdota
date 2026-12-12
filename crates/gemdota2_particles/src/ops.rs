@@ -528,6 +528,7 @@ impl CpOffset {
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum Initializer {
+    ObjectRadius(CpIndex),
     Ground(Box<Ground>),
     /// Uniform volume within a shell, with optional outward speed in world units per second.
     CreateWithinSphere {
@@ -846,6 +847,7 @@ impl Initializer {
                 local_to.map_or(CpMask::EMPTY, CpMask::of)
             }
             Self::VelocityNoise { local_to, .. } => local_to.map_or(CpMask::EMPTY, CpMask::of),
+            Self::ObjectRadius(cp) => CpMask::of(*cp),
             Self::Ground(ground) => ground.reads(),
             Self::Set { input, .. } => input.reads(),
             Self::SetVector { input, .. } => input.reads(),
@@ -883,6 +885,16 @@ impl Initializer {
         seed: u64,
     ) {
         match *self {
+            Self::ObjectRadius(cp) => {
+                if let Some(radius) = points[cp]
+                    .object_radius
+                    .filter(|r| r.is_finite() && *r >= 0.)
+                {
+                    particle.radius = radius;
+                } else {
+                    particle.missing_input = true;
+                }
+            }
             Self::Ground(ref ground) => {
                 let at = birth_context(points, particle, creation_time);
                 match ground.project(&at, rng) {
@@ -2414,67 +2426,10 @@ impl<'a> ParticleStep<'a> {
     }
 
     fn attributes(&self) -> Attributes {
-        let (pool, index) = (&*self.pool, self.index);
-        Attributes {
-            alpha: pool.unfaded_alpha[index],
-            alpha_alternate: pool.alpha2[index],
-            radius: pool.radius[index],
-            rotation: pool.rotation[index],
-            rot_speed: pool.rot_speed[index],
-            yaw: pool.yaw[index],
-            pitch: pool.pitch[index],
-            spec_exp: pool.spec_exp[index],
-            lifetime: pool.lifetime[index],
-            trail_length: pool.trail_length[index],
-            scratch: pool.scratch[index],
-            sequence: pool.sequence[index] as f32,
-        }
+        self.pool.attributes(self.index)
     }
-
-    fn initial_attributes(&self) -> Attributes {
-        let (pool, index) = (&*self.pool, self.index);
-        Attributes {
-            alpha: pool.start_alpha[index],
-            alpha_alternate: pool.start_alpha2[index],
-            radius: pool.start_radius[index],
-            rotation: pool.start_rotation[index],
-            rot_speed: pool.start_rot_speed[index],
-            yaw: pool.start_yaw[index],
-            pitch: pool.start_pitch[index],
-            spec_exp: pool.start_spec_exp[index],
-            lifetime: pool.start_lifetime[index],
-            trail_length: pool.start_trail_length[index],
-            scratch: pool.start_scratch[index],
-            sequence: pool.sequence[index] as f32,
-        }
-    }
-
     pub(crate) fn scalar_context<'c>(&self, context: &'c OperatorContext<'c>) -> ScalarContext<'c> {
-        let (pool, index) = (&*self.pool, self.index);
-        ScalarContext {
-            points: context.points,
-            system_age: context.system_age,
-            end_cap_age: context.end_cap_age.unwrap_or(0.0),
-            age: pool.age[index],
-            lifetime: pool.lifetime[index],
-            id: pool.id[index],
-            place: Place {
-                slot: index as u32,
-                count: pool.len() as u32,
-                last_is_one: pool.birth_place[index].last_is_one,
-            },
-            speed: length_squared(pool.vel[index]).sqrt() as f32,
-            current: self.attributes(),
-            initial: self.initial_attributes(),
-            vectors: VectorAttributes {
-                position: pool.pos[index],
-                previous_position: pool.prev_pos[index],
-                color: pool.color_rgb[index],
-                normal: pool.normal[index],
-                velocity: pool.vel[index],
-            },
-            initial_color: pool.start_color[index],
-        }
+        self.pool.scalar_context(self.index, context)
     }
 
     fn set_scalar(&mut self, field: ScalarField, value: f32) {
@@ -3681,6 +3636,76 @@ fn inherit(
                 ScalarField::Sequence => parent.sequence[source] as f32,
             };
             particle.set_scalar(field, value * scale);
+        }
+    }
+}
+
+impl ParticlePool {
+    fn attributes(&self, index: usize) -> Attributes {
+        let pool = self;
+        Attributes {
+            alpha: pool.unfaded_alpha[index],
+            alpha_alternate: pool.alpha2[index],
+            radius: pool.radius[index],
+            rotation: pool.rotation[index],
+            rot_speed: pool.rot_speed[index],
+            yaw: pool.yaw[index],
+            pitch: pool.pitch[index],
+            spec_exp: pool.spec_exp[index],
+            lifetime: pool.lifetime[index],
+            trail_length: pool.trail_length[index],
+            scratch: pool.scratch[index],
+            sequence: pool.sequence[index] as f32,
+        }
+    }
+
+    fn initial_attributes(&self, index: usize) -> Attributes {
+        let pool = self;
+        Attributes {
+            alpha: pool.start_alpha[index],
+            alpha_alternate: pool.start_alpha2[index],
+            radius: pool.start_radius[index],
+            rotation: pool.start_rotation[index],
+            rot_speed: pool.start_rot_speed[index],
+            yaw: pool.start_yaw[index],
+            pitch: pool.start_pitch[index],
+            spec_exp: pool.start_spec_exp[index],
+            lifetime: pool.start_lifetime[index],
+            trail_length: pool.start_trail_length[index],
+            scratch: pool.start_scratch[index],
+            sequence: pool.sequence[index] as f32,
+        }
+    }
+
+    pub(crate) fn scalar_context<'c>(
+        &self,
+        index: usize,
+        context: &'c OperatorContext<'c>,
+    ) -> ScalarContext<'c> {
+        let pool = self;
+        ScalarContext {
+            points: context.points,
+            system_age: context.system_age,
+            end_cap_age: context.end_cap_age.unwrap_or(0.0),
+            age: pool.age[index],
+            lifetime: pool.lifetime[index],
+            id: pool.id[index],
+            place: Place {
+                slot: index as u32,
+                count: pool.len() as u32,
+                last_is_one: pool.birth_place[index].last_is_one,
+            },
+            speed: length_squared(pool.vel[index]).sqrt() as f32,
+            current: self.attributes(index),
+            initial: self.initial_attributes(index),
+            vectors: VectorAttributes {
+                position: pool.pos[index],
+                previous_position: pool.prev_pos[index],
+                color: pool.color_rgb[index],
+                normal: pool.normal[index],
+                velocity: pool.vel[index],
+            },
+            initial_color: pool.start_color[index],
         }
     }
 }

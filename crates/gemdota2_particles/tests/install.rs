@@ -366,3 +366,139 @@ fn ripple_projects_onto_supplied_terrain_and_cannot_draw_without_it() {
         }
     }
 }
+
+#[test]
+fn missing_renderer_asset_never_yields_a_substitute_batch() {
+    struct NoMaterials;
+    impl bridge::Resources for NoMaterials {
+        fn system(&self, path: &str) -> Result<heatel::particle::System, String> {
+            install().read(path).map_err(|e| e.to_string())
+        }
+        fn resolve(&self, _: bridge::AssetKind, _: &str) -> Option<bridge::AssetId> {
+            None
+        }
+    }
+    let archive = install();
+    let path = archive.hero("legion_commander_duel_victory_burst");
+    let missing = bridge::compile(&path, &NoMaterials).unwrap();
+    assert!(!missing.coverage.dependencies_resolved());
+    assert!(!missing.coverage.renderer_gaps.is_empty());
+    assert!(missing.definition.renderers.is_empty());
+    let mut points = ControlPoints::default();
+    points.set_transform(
+        CpIndex::new(3).unwrap(),
+        Vec3::new(2., 50., 30.),
+        Quat::IDENTITY,
+    );
+    let sim = |definition, points: &ControlPoints| {
+        let mut sim = CpuParticleSim::new(
+            definition,
+            Start {
+                at: GameTime::from_micros(0),
+                id: EffectId::new(55).unwrap(),
+                variation: 0,
+                held: true,
+            },
+            points,
+        );
+        sim.advance(GameTime::from_micros(200_000), points).unwrap();
+        sim
+    };
+    let broken = sim(missing.definition, &points);
+    assert_eq!(broken.root().particles().len(), 200);
+    assert_eq!(
+        broken.root().render(|_| panic!("unbound renderer")).batches,
+        0
+    );
+
+    // The sphere initializer and position lock both require CP3.
+    let definition = bridge::compile(&path, archive).unwrap().definition;
+    let absent = sim(definition.clone(), &ControlPoints::default());
+    assert_eq!(absent.root().particles().len(), 0);
+
+    let mut complete = sim(definition, &points);
+    assert_eq!(complete.root().particles().len(), 200);
+    // Authored 100 ms length fade. At birth every trail is zero length.
+    let at_birth = complete
+        .root()
+        .render(|batch| assert_eq!(batch.samples().count(), 0));
+    assert_eq!(at_birth.batches, 1);
+    complete
+        .advance(GameTime::from_micros(201_000), &points)
+        .unwrap();
+    let mut submitted = 0;
+    complete.root().render(|batch| {
+        assert!(!batch.renderer.assets.is_empty());
+        for sample in batch.samples() {
+            assert_eq!(sample.birth, submitted);
+            assert!(matches!(
+                sample.primitive,
+                gemdota2_particles::Primitive::Trail { .. }
+            ));
+            submitted += 1;
+        }
+    });
+    assert_eq!(submitted, 200);
+}
+
+#[test]
+fn duel_child_schedule_distinguishes_stop_drain_and_end_cap() {
+    use gemdota2_particles::{Phase, bridge::SystemDefinition};
+    fn parent(program: &SystemDefinition, cap: bool) -> Option<(&SystemDefinition, usize)> {
+        for (index, child) in program.children.iter().enumerate() {
+            if child.end_cap == cap && (cap || child.delay > 0.) {
+                return Some((program, index));
+            }
+            if let Some(ancestor) = parent(&child.definition, cap) {
+                return Some(ancestor);
+            }
+        }
+        None
+    }
+    let archive = install();
+    let tree = bridge::compile(&archive.hero("legion_duel_ring"), archive).unwrap();
+    let mut points = ControlPoints::default();
+    for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 60, 61] {
+        points.set_transform(CpIndex::new(i).unwrap(), Vec3::ONE, Quat::IDENTITY);
+    }
+    let (def, index) = parent(&tree.definition, false).unwrap();
+    let delay =
+        (archive.read(&def.path).unwrap().children[index].delay as f64 * 1_000_000.).round() as i64;
+    let mut sim = spawn(
+        def.path
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .trim_end_matches(".vpcf"),
+        &points,
+    );
+    sim.advance(GameTime::from_micros(delay - 1), &points)
+        .unwrap();
+    assert_eq!(sim.root().children()[index].phase(), Phase::Pending);
+    sim.advance(GameTime::from_micros(delay + 1), &points)
+        .unwrap();
+    assert_eq!(sim.root().children()[index].age_micros(), 1);
+    let (def, index) = parent(&tree.definition, true).unwrap();
+    let mut sim = spawn(
+        def.path
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .trim_end_matches(".vpcf"),
+        &points,
+    );
+    sim.apply(Action::StopEmission);
+    assert_eq!(sim.root().children()[index].phase(), Phase::Pending);
+    let mut drain = sim.clone();
+    drain.apply(Action::Drain);
+    assert_eq!(drain.root().children()[index].phase(), Phase::Dead);
+    sim.apply(Action::EndCap);
+    let delay =
+        (archive.read(&def.path).unwrap().children[index].delay as f64 * 1_000_000.).round() as i64;
+    sim.advance(GameTime::from_micros(delay + 1), &points)
+        .unwrap();
+    assert_ne!(sim.root().children()[index].phase(), Phase::Pending);
+    let count = sim.root().children()[index].counts();
+    sim.apply(Action::EndCap);
+    assert_eq!(sim.root().children()[index].counts(), count);
+}
