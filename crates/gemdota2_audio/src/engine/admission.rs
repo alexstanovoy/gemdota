@@ -490,11 +490,11 @@ impl AudioEngine {
                 let elapsed = frames(self.elapsed(live.job.request.at));
                 let earliest = elapsed.saturating_add(target.lead);
                 let duration = current.end.saturating_sub(current.lead);
-                let offset = if duration == 0 {
-                    0
-                } else {
-                    earliest.saturating_sub(current.lead) / duration * duration
-                };
+                let offset = earliest
+                    .saturating_sub(current.lead)
+                    .checked_div(duration)
+                    .unwrap_or(0)
+                    * duration;
                 if let Some(sync) = current
                     .sync_points
                     .iter()

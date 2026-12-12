@@ -1,83 +1,89 @@
-# Audio
+# Audio · build 6997
 
-Standalone during lane work. Integrator removes the local workspace table and switches
-`heatel` to the workspace dependency. No device or simulator dependency.
+The host supplies public occurrences, their bindings, listener grants and clock
+anchors. No simulator, device, wall clock or random stream in audio logic.
+For workspace integration remove the local workspace table and inherit dependencies
+and lints. Only the Linux cost probe uses a host timer.
 
-- `Clock` maps signed gameplay ticks plus Q0.16 phase or microseconds to absolute
-  48 kHz stereo frames. Anchor once per segment. UI uses output frames during pause.
-- Rust scenarios in `tests/clock.rs` pin marker deadlines and phase across speed changes.
-- `Clip::decode` reads original VSND streams through heatel and nanomp3, keeps source
-  rate, channels, gapless trim, half-open loop bounds and embedded lipsync.
-- First release run passed both clock scenarios and PCM input checks.
-- `Command` uses epoch, absolute sample, logical game/UI time, causal sequence and
-  disclosed occurrence/role/marker/layer. `Mixer::pull` takes an ordered slice plus a
-  stereo destination, returning the consumed prefix. Keep later commands. Install a
-  new mixer and discard queued output on epoch change. Retain the selected `Media`
-  registrations through consumption. Each `Mixer` clone holds a full DSP checkpoint.
-- `Routing::read` cooks all mixes, authored priority, path/class/level matching,
-  triggers and the main VMIX graph. `deterministic-render` uses libm for dynamics.
-  Install checks need `DOTA_DIR` pointing at game/dota, sibling game/core and
-  `-- --include-ignored`. Release routing and exact impulse, seam, ramp tests passed.
-- `Cooker::load` takes a VPK read callback and a manifest or explicit override.
-  Mount dota first, then core. The build 6997 root manifest yields 8,798 event
-  names and 118 stacks across those mounts. Three unavailable imports (dark
-  carnival act 2, test, staging) are reported in `unavailable`. A missing root fails.
-  `npc` adds GameSoundsFile and VoiceFile and returns authored bindings.
-  `Catalog::compile` follows stack imports and child starts from selected roots.
-  The catalog scenario checks these links, the three Axe attack files, intentional
-  silence, and decoding a VO line with lip data.
-- At each committed sample boundary call `project` with a complete disclosed view,
-  `set_rate` / `set_mix` for changes, `submit` and `cancel`, then `advance(until, media)`
-  for a half-open interval. Drain commands and receipts independently. On overflow
-  recover from a paired engine/mixer checkpoint or reset the epoch. Treat `Source`
-  as an explicit disclosure, never substitute the listener for a redacted point.
-- Ordered operator interpreter shares imported programs across effects, speech and
-  music. Controls and selection are fixed-point. Draw v1 uses the public seed, key,
-  child path and purpose. No callback or render timing affects selection.
-- Both install scenarios in `tests/engine.rs` passed (five heroes, delayed layer,
-  hidden inputs and revocation, bit-exact 4,800 frames with seven pull sizes).
-- `Book::read` resolves VRR includes, groups, VCD speech and expression tracks. Load
-  its `scripts` and NPC voice file, include reachable `events()` as catalog roots,
-  then `register_book`. `respond` takes audience, speaker and current facts (including
-  classname). Trigger/mute policy uses build 6997 client measurements. `drain_replies`
-  returns authored followups for a fresh authorized target query. Sample `face`
-  from the audible checkpoint for portrait and world. The Axe spawn install scenario
-  passed rule, keyed draw, delay, first phoneme, PCM cursor, pause and interrupt checks.
-- Bind score inputs once via `Catalog::control` and supply current disclosed values
-  through `set_control` (millionths). The music event runs the same interpreter,
-  including timer deadlines, track priority, sync points and imported child arguments.
-  Install tests passed day/night three-layer request times and actual decoded
-  battle_01 loop bounds, late admission and transition to death music.
-- Admission tests fill all 64 voices, delay a missing lower-priority clip, verify
-  refusal and then a deterministic steal at voice 65. Exact checks also cover
-  duplicate delivery, cancel at equality, stale epoch rejection, projection
-  rotation and distance, two simultaneous layers and release times.
-- Reuse compiled node slots across updates. A late clip keeps its original draw,
-  uses the current authorized position and catches up by elapsed domain time.
-  Two new install scenarios passed late arrival across pause + 2× and paired
-  engine/VMIX checkpoints with a moving listener and unequal pull sizes.
-- First native release cost probe, deterministic-render, 64 followed voices and
-  main VMIX, 200 stereo frames per pull. Mixing averaged 147 µs, changing
-  projection 798 µs (p99 1,133 µs), unchanged advance 0.6 µs. Selected media
-  7,287,260 PCM bytes. This motivated compiled links and node reuse. Final cost
-  and remaining coverage below will supersede this baseline.
-- `set_rate(PAUSED)` selects the stock pause mix when present and restores the
-  previous mix on resume. Start ramps retain their nonzero authored onset, hold
-  with gameplay and scale with rate. Exact fade and director restart scenarios passed.
-- `Cooker::soundscapes` reads manifest order (100 definitions, 487 entries).
-  `ambience` lowers raw wave entries into the installed legacy 2D/3D programs.
-  Include `Scape::events()` as roots then `bind` against the resulting catalog.
-  Use `enter` with a distinct key per map/weather placement, `cancel` on leave.
-  Two-placement install test passed without restarting the surviving loop.
-- Archive census covers 75 Dota stacks, 947 operators and 58 classes plus four VMIX files.
-  The interpreter has branches for 57 classes including partial support. This is
-  class coverage only. The UI stereo curve/bypass and a two-member projected
-  accumulator pass. `submit_group` checks all handles at submission and during
-  playback. Cubic response uses the stock incoming and outgoing tangent fields.
-  `calc_distant_dsp`, Steam Audio HRTF and pitch-shift DSP remain gaps.
-- Load `Phonemes::read` from the heroes' phoneme table. `Face::sample` emits
-  fixed-point expression, viseme and normalized morph contributions for the
-  model's flex pass. Tests use all 31 keys and 48 rows and a 44.1 kHz line.
-- `decode_failed` releases unresolved requests. Playback rejects stale epochs or
-  sequence reversal and zeroes the entire failed pull. Stop commands keep capacity
-  for all 64 voices under normal command pressure. Both recovery checks passed.
+## Integration
+
+1. Resolve VPK paths in `game/dota`, then `game/core`. Call `Cooker::load` on
+   `soundevents/soundevents_manifest.vrman`, then `npc` and selected overrides
+   in precedence order. Read `Book` includes and load the book's sound scripts.
+   `Routing::read` takes soundmixers and the main VMIX bytes.
+2. `Catalog::compile(&cook.graph, routing, roots)` follows imported programs and
+   nested starts. Include selected `Book::events` and `Scape::events`. Resolve IDs
+   once and keep the same catalog for each epoch. Decode selected original VSND
+   bytes with `Clip::decode` off the pull thread. Pin `Media` through consumption.
+3. `AudioEngine::new(catalog, epoch, perspective, seed, sample, game)` starts at
+   1×. `GameTime::ticks(tick, phase_q16, hz)` uses the announced rate.
+   `Time::Ui` counts output frames. `set_rate` preserves phase, holds gameplay
+   and selects the installed pause mix at zero. Use `set_mix` for other mixes.
+4. At a committed boundary replace the complete disclosed `View` via `project`.
+   `Point` uses thousandths of a world unit. Use `set_listener` for camera changes.
+   Explicitly authorize listener, point or follow. Use `None` for withheld sources.
+   `submit_group` requires every member. Loss of a handle or generation revokes
+   live and delayed audio. `Key` names an occurrence, role, marker and layer.
+5. `submit(Cue)`, `cancel(key, reason)` and `advance(until, &media)` commit
+   [current, until) without graphics. A same-sample cancel wins. Bind score
+   variables via `Catalog::control`, apply authorized `set_control` values in
+   millionths. Use `enter` and `cancel` per ambient placement. Raw soundscape
+   waves use the install's legacy 2D or 3D stack.
+6. `register_book` and `respond` take a speaker, concept and current disclosed
+   facts including classname. Trigger and mute timings use measured client data.
+   Resolve `drain_replies` with fresh target facts at the supplied deadline.
+   `face(subject)` at the audible checkpoint shares the voice cursor across
+   portrait and world. `Face::sample` emits expression, phoneme and normalized
+   morph contributions using `Phonemes::read` and the clip's embedded curves.
+7. Drain commands in sequence. `Mixer::new(catalog.routing().clone(), epoch, sample)`
+   pulls 48 kHz f32 stereo via `pull(&media, commands, output)`. Retain the
+   unconsumed suffix. For `Decision::Waiting`, insert decoded media at a recorded
+   boundary or call `decode_failed`. Late clips skip elapsed source time.
+   After an error restore paired engine/mixer clones or reset to a new epoch.
+   Discard stale queued PCM, recreate the mixer and rebind books on a feed change.
+
+## Evidence
+
+Run in the standalone crate with `DOTA_DIR` pointing to game/dota.
+
+```sh
+cargo test --offline --release --all-targets --all-features -- --include-ignored --test-threads=1 --nocapture
+cargo clippy --offline --all-targets --all-features -- -D warnings
+cargo check --offline --target wasm32-unknown-unknown
+```
+
+31 checks passed, including 23 explicitly selected install and cost checks.
+The five-hero trace covers Axe attack layers, Hook, Chronosphere, Supernova
+and Duel. All 4,800 stereo frames matched bitwise at pull sizes 1, 127, 128,
+257, 512, 1,024 and 4,800. Independent impulse, ramp, loop, delay, pause,
+duck, visibility, voice 65, restart, checkpoint, speech and music assertions
+use authored data or analytic expectations. No stored audio golden.
+
+Native 9950X3D, release with deterministic-render, 240 pulls of 200 stereo frames.
+A moving listener projection every fourth pull. Installed Chronosphere voices
+and main VMIX. Times in µs, mean / p99. One shared-machine run.
+
+| Voices | Start batch | Mix per pull | Projection change | Unchanged advance |
+|---|---:|---:|---:|---:|
+| 8 | 126 | 59 / 76 | 34 / 94 | 0.15 / 2.15 |
+| 64 | 701 | 153 / 291 | 272 / 619 | 0.69 / 2.22 |
+
+Reusing operator slots reduced the 64-voice projection mean from 798 to 272 µs.
+The selected bank held 9 events, 4 programs, 17 clips and 7,287,260 PCM bytes.
+Peak test process RSS during the probe was 65,428 KiB including VPK/cook work.
+
+## Coverage and remaining work
+
+- Root manifest across both mounts yielded 8,798 event names and 118 stacks.
+  Three missing nested imports (Dark Carnival act 2, test and staging) appear
+  in `Cooker::unavailable`. Missing explicit roots fail.
+- Dota archive inventory found 75 stacks, 947 operators, 58 classes and 4 VMIX
+  files. The interpreter recognizes 57 classes with partial field support.
+  Unimplemented DSP includes distant reverb, Steam Audio HRTF, pitch shifting
+  and procedural VSND containers. Inspect `Decision::Unsupported` receipts.
+- All 26 mixgroups, 4 mixes and 13 layers load. Tests check priority, stereo
+  curves, main graph, duck overlap and pause. Both soundscape scripts yield
+  100 definitions and 487 entries. The phoneme table has 31 keys and 48 rows.
+- Next compare real-client transcripts for gameplay bindings, operator fields,
+  speech choices, DSP and replay-speed policy. The client voice limit is 64.
+  Device latency, browser PCM, mobile cost and parity with Dota remain unverified.
