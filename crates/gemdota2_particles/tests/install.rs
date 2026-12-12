@@ -827,3 +827,107 @@ fn hook_chain_remaps_observed_visibility_and_requires_a_disclosed_query() {
         assert_eq!(sim.root().particles().alpha2(), &[expected; 16]);
     }
 }
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[path = "support/device.rs"]
+mod device;
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+#[test]
+fn gpu_readback_matches_all_128_bytes_of_every_live_particle() {
+    use gemdota2_particles::gpu::{
+        self,
+        compute::{Evaluator, Launch},
+    };
+    let archive = install();
+    let (device, queue) = device::device();
+    let mut points = ControlPoints::default();
+    for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 60, 61, 62] {
+        points.set_transform(
+            CpIndex::new(i).unwrap(),
+            Vec3::splat(if i == 1 { 300. } else { 3. }),
+            Quat::IDENTITY,
+        );
+    }
+    let mut cp_samples = Vec::new();
+    let mut reference = Vec::new();
+    let mut launches = Vec::new();
+    for (i, name) in [
+        "legion_commander_duel_victory_burst",
+        "phoenix_supernova_egg",
+        "pudge_meathook",
+        "faceless_void_chronosphere",
+        "legion_duel_ring",
+        "axe_beserkers_call",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tree = bridge::compile(&archive.hero(name), archive).unwrap();
+        let start = Start {
+            at: GameTime::from_micros(0),
+            id: EffectId::new(i as u64 + 1).unwrap(),
+            variation: 21,
+            held: true,
+        };
+        reference.push(CpuParticleSim::new(tree.definition.clone(), start, &points));
+        cp_samples.push(points.clone());
+        launches.push(Launch {
+            definition: tree.definition,
+            start,
+            points: &points,
+        });
+    }
+    let mut evaluator = Evaluator::new(&device, &queue, &launches).unwrap();
+    let mut invoked = 0;
+    for us in [
+        0, 1_000, 1_000, 33_333, 150_000, 200_000, 204_167, 251_000, 501_000, 700_000, 751_001,
+        900_000, 1_100_000,
+    ] {
+        let at = GameTime::from_micros(us);
+        let actions = if us == 700_000 {
+            vec![(EffectId::new(4).unwrap(), Action::EndCap)]
+        } else if us == 751_001 {
+            vec![(EffectId::new(3).unwrap(), Action::Destroy)]
+        } else {
+            vec![]
+        };
+        let mut expected = Vec::new();
+        for (cpu, inputs) in reference.iter_mut().zip(&mut cp_samples) {
+            inputs.set_transform(
+                CpIndex::ORIGIN,
+                Vec3::new(us as f32 * 0.0001, -13.2, 128.3),
+                Quat::IDENTITY,
+            );
+            cpu.advance(at, inputs).unwrap();
+            for &(id, action) in &actions {
+                if cpu.id() == id {
+                    cpu.apply(action);
+                }
+            }
+            let mut state = gpu::State::default();
+            state.capture(cpu.root());
+            expected.extend(state.particles);
+        }
+        let stats = evaluator.dispatch(at, &cp_samples, &actions, None).unwrap();
+        invoked += stats.operations;
+        assert_eq!(stats.rows as usize, expected.len());
+        if us == 204_167 {
+            assert!(stats.device_rows >= 200, "{stats:?}");
+        }
+        let bytes = std::mem::size_of_val(expected.as_slice()) as u64;
+        let output = device::read(&device, &queue, evaluator.output(), bytes);
+        let cpu: &[u8] = bytemuck::cast_slice(&expected);
+        if let Some(byte) = cpu.iter().zip(&output).position(|(a, b)| a != b) {
+            let row = byte / 128;
+            let actual = bytemuck::pod_read_unaligned::<gpu::Particle>(&output[row * 128..][..128]);
+            panic!(
+                "at {us} row {row}, byte {}: expected {:?}, actual {actual:?}",
+                byte % 128,
+                expected[row]
+            );
+        }
+    }
+    assert!(invoked > 0);
+    eprintln!("matched {invoked} device operations");
+}

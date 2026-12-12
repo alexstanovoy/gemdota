@@ -18,7 +18,7 @@
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Seven source and graph controls passed individually. Seven Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Rustc rejected both forbidden product features through the shared guard. |
+| Negative checks | Eight source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
@@ -28,6 +28,7 @@
 | Voice to face | `the_committed_voice` passed. Shared cursor at 96 ms. Revoking the emitter clears all 45 flex weights. |
 | Audio hosts | CPAL null-device reopen and stale callback tests passed. Browser worker and AudioWorklet adapter checked for wasm32. No physical output. |
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
+| Particle device | `gpu_readback_matches_all_128_bytes` passed with deterministic-render. Shared effect types moved out of the compute crate and a graph control bars it from the engine. |
 | Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
 | Server to audio | `live_cast_commit` passed in 0.27 s. Typed cast hooks, installed AbilitySound, authorized follow, exact occurrence and sample. Independent caster and target grants passed. Trigger parity with Dota remains open. |
 | Server to assets to animation | `a_disclosed_template` with `cook` passed in 0.83 s including a cold one-body in-memory fixture. Confirms 73 installed sequences, matching rig lengths and wrong-template rejection. |
@@ -44,7 +45,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` → `fe9bbae` → `b1d5c06` | Stock HUD with typed actions and signed clock. Both settled layout and both installed font raster tests passed. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` → `f03238b` → `4295592` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. New delivery tier and body selector checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` → `7031361` → `b47bb65` → `65a9418` | Signed game time, distinct occurrence keys and explicit base precedence tested. 127-hero routing and all gesture slots verified, including one inherited channel and three inherited slots. |
-| Particles | `0bf716f` → `dc1688a` → `65df64d` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Hitbox, collision and stop tests plus five new sprite, roll, opacity and visibility cases passed. |
+| Particles | `0bf716f` → `dc1688a` → `65df64d` → `a0b26eb` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Hitbox, collision and stop tests plus five new sprite, roll, opacity and visibility cases passed. |
 | Render | `0599b4e` → `e32c642` → `9d74289` | Transactional model slot mapping, epoch and bracket transfer. Both timing examples have counted clock exemptions. Product excludes the combined fixture. |
 
 The render lane at `424681c` measured 220 bodies in 2.579 ms p99 direct (two consecutive missed frames) and 0.426 ms p99 indirect with deterministic-render. This excludes maps, wearables, effects, UI, animation, simulation and display. See its [workload](crates/gemdota2_render/LANE.md). The combined fixture at `9d74289` missed both visual checks (river 13.434 / 0.6312, mid 16.969 / 0.4884 mean CIEDE2000 / SSIM). Chromium initially rejected an animation shader. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.

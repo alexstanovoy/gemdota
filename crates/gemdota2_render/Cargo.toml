@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 default = []
-deterministic-render = ["gemdota2_anim/deterministic-render"]
+deterministic-render = ["gemdota2_anim/deterministic-render", "gemdota2_particles/deterministic-render"]
 snapshot = ["dep:futures-channel"]
 fixture = ["dep:serde", "wgpu/serde"]
 

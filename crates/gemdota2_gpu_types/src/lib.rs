@@ -2,6 +2,8 @@
 //! Semantic keys on the CPU / GPU boundary. A slot can be reused only in a new lifetime.
 #![no_std]
 
+pub mod effects;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InstanceKey {
     pub slot: u32,

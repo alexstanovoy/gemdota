@@ -26,6 +26,13 @@ class Gates(unittest.TestCase):
         with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches web-sys"):
             gates.graphs()
 
+    def test_particle_compute_cannot_reach_the_engine_through_unified_features(self):
+        def graph(crate, target):
+            if crate == "engine":
+                yield "gemdota2_particles", set()
+        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches gemdota2_particles"):
+            gates.graphs()
+
     def test_unordered_shader_operations_and_ambient_js_clocks_are_rejected(self):
         for name, source in [("test.wgsl", "atomicAdd(&count, 1u);"),
                              ("test.wgsl", "subgroupBroadcast(v, 0u)"),

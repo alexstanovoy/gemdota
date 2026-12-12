@@ -140,7 +140,7 @@ def graphs():
                         raise SystemExit(f"G7 {crate} reaches {name} for {host}")
         for name, _ in tree("engine", target):
             if name in {"wgpu", "winit", "web-sys", "js-sys", "cpal", "getrandom",
-                        "bota_client_core", "bota_server", "gemdota2_render", "tokio", "socket2"}:
+                        "bota_client_core", "bota_server", "gemdota2_render", "gemdota2_particles", "tokio", "socket2"}:
                 raise SystemExit(f"G7 engine reaches {name} for {host}")
 
 

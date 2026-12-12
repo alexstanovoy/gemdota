@@ -51,7 +51,7 @@ impl GameTime {
 }
 
 use super::WorldError;
-use gemdota2_particles as particles;
+use gemdota2_gpu_types::effects as particles;
 
 impl GameTime {
     pub fn particles(self) -> particles::GameTime {

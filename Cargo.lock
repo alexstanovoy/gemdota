@@ -711,7 +711,6 @@ dependencies = [
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_gpu_types",
- "gemdota2_particles",
  "gemdota2_ui",
 ]
 
@@ -745,9 +744,12 @@ name = "gemdota2_particles"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "gemdota2_gpu_types",
  "glam",
  "heatel",
+ "pollster",
  "serde",
+ "wgpu",
 ]
 
 [[package]]

@@ -2095,12 +2095,12 @@ impl FadeDuration {
         }
     }
 
-    fn draw(self, rng: &mut SplitMix64) -> f32 {
+    pub(crate) fn draw(self, rng: &mut SplitMix64) -> f32 {
         lerp(self.range, power(rng.unit(), self.exponent))
     }
 
     /// The particle's time in the unit the duration is in.
-    fn clock(self, particle: &ParticleStep<'_>) -> f32 {
+    pub(crate) fn clock(self, particle: &ParticleStep<'_>) -> f32 {
         if self.proportional {
             particle.time(TimeRange::Lifetime([0.0, 1.0]))
         } else {
@@ -2109,7 +2109,7 @@ impl FadeDuration {
     }
 
     /// The end of the life in the unit the duration is in.
-    fn end(self, particle: &ParticleStep<'_>) -> f32 {
+    pub(crate) fn end(self, particle: &ParticleStep<'_>) -> f32 {
         if self.proportional {
             1.0
         } else {
@@ -2772,11 +2772,11 @@ impl<'a> ParticleStep<'a> {
         Self { pool, index }
     }
 
-    fn time(&self, range: TimeRange) -> f32 {
+    pub(crate) fn time(&self, range: TimeRange) -> f32 {
         range.age(self.pool.age[self.index], self.pool.lifetime[self.index])
     }
 
-    fn progress(&self, range: TimeRange) -> f32 {
+    pub(crate) fn progress(&self, range: TimeRange) -> f32 {
         fraction(self.time(range), range.bounds())
     }
 
@@ -2857,7 +2857,7 @@ impl<'a> ParticleStep<'a> {
         }
     }
 
-    fn birth_value(&self, field: ScalarField) -> f32 {
+    pub(crate) fn birth_value(&self, field: ScalarField) -> f32 {
         let index = self.index;
         match field {
             ScalarField::AlphaAlternate => self.pool.start_alpha2[index],
@@ -3385,13 +3385,8 @@ impl Operator {
                 let pool = &particle.pool;
                 let at = pool.pos[index];
                 let time = context.system_age * time_scale;
-                let draw = |axis: u64| {
-                    value_noise(
-                        context.seed ^ axis.wrapping_mul(0x2545_f491_4f6c_dd1d),
-                        [at.x * scale, at.y * scale, at.z * scale, time],
-                    )
-                };
-                let share = Vec3::new(draw(1), draw(2), draw(3));
+                let seed = context.seed as u32 ^ (context.seed >> 32) as u32;
+                let share = crate::math::vector_noise(seed, at * scale, time);
                 let noise = min + (max - min) * share;
                 let current = particle.vector(field);
                 let step_time = particle.pool.step_time[index];
@@ -4028,7 +4023,7 @@ fn oscillate_vector(
     }
 }
 
-fn lock_strength(fade: [f32; 2], age: f32, lifetime: f32) -> f32 {
+pub(crate) fn lock_strength(fade: [f32; 2], age: f32, lifetime: f32) -> f32 {
     if lifetime <= 0.0 || fade[0] >= 1.0 {
         return 1.0;
     }

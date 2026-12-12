@@ -1,0 +1,432 @@
+//! Persistent compute evaluator. The shared scheduler samples emitters, CPs,
+//! field providers and lifetime predicates. An independent node either runs
+//! its complete numerical update on the device or stays on the CPU. The latter
+//! also covers nodes that feed other nodes or need host-only scene geometry.
+//!
+//! Call [Evaluator::dispatch] once per presentation sample. Queue submission
+//! orders it before the renderer. [Evaluator::output] contains dense
+//! [Particle] records in occurrence/preorder/birth order, including non-drawing
+//! systems. Select [Span]s with valid bindings and apply the camera and materials
+//! separately. Each dispatch invalidates the previous spans.
+
+use super::Particle;
+use crate::{
+    Action, ControlPoints, CpuParticleSim, EffectId, GameTime, Start, SystemInstance,
+    bridge::SystemDefinition,
+};
+use bytemuck::{Pod, Zeroable};
+use std::{collections::BTreeSet, sync::Arc};
+use wgpu::{Buffer, BufferUsages as U, Device, Queue};
+
+mod record;
+pub(crate) use record::Deferred;
+
+pub struct Launch<'a> {
+    pub definition: Arc<SystemDefinition>,
+    pub start: Start,
+    pub points: &'a ControlPoints,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    EmptyScene,
+    Duplicate(EffectId),
+    Unknown(EffectId),
+    InputCount,
+    Reversed(EffectId),
+    IntervalTooLong(EffectId),
+    Capacity,
+    InsufficientBindings,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub rows: u32,
+    pub device_rows: u32,
+    pub operations: usize,
+    pub device_systems: u32,
+    pub upload_bytes: usize,
+}
+
+/// Index into one occurrence's compiled preorder, valid until the next dispatch.
+/// Renderer gates, resource bindings and visibility are the host's responsibility.
+#[derive(Clone, Copy, Debug)]
+pub struct Span {
+    pub effect: EffectId,
+    pub system: u32,
+    pub first: u32,
+    pub count: u32,
+    pub drawable: bool,
+    pub device: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Work {
+    source: u32,
+    first: u32,
+    count: u32,
+    total: u32,
+    color: [f32; 3],
+    radius: f32,
+    alpha: f32,
+    alpha2: f32,
+    pad: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Command {
+    kind: u32,
+    data: [f32; 7],
+}
+
+const _: () = {
+    assert!(size_of::<Particle>() == 128);
+    assert!(size_of::<Work>() == 48);
+    assert!(size_of::<Command>() == 32);
+};
+
+#[derive(Default)]
+struct Frame {
+    seeds: Vec<Particle>,
+    work: Vec<Work>,
+    commands: Vec<Command>,
+    spans: Vec<Span>,
+    operations: usize,
+}
+
+impl Frame {
+    fn clear(&mut self) {
+        self.seeds.clear();
+        self.work.clear();
+        self.commands.clear();
+        self.spans.clear();
+        self.operations = 0;
+    }
+    fn upload(&mut self, row: Particle) -> u32 {
+        let source = 0x8000_0000 | self.seeds.len() as u32;
+        self.seeds.push(row);
+        source
+    }
+    fn append(&mut self, effect: EffectId, base: usize, node: &mut SystemInstance) {
+        let first = self.work.len() as u32;
+        self.spans.push(Span {
+            effect,
+            system: (self.spans.len() - base) as u32,
+            first,
+            count: node.pool.len() as u32,
+            drawable: node.drawable(),
+            device: node.deferred.is_some(),
+        });
+        if let Some(deferred) = &mut node.deferred {
+            deferred.append(&node.pool, self);
+        } else {
+            for i in 0..node.pool.len() {
+                let source = self.upload(Particle::from_pool(&node.pool, i));
+                self.work.push(Work {
+                    source,
+                    ..Work::zeroed()
+                });
+            }
+        }
+        for child in &mut node.children {
+            self.append(effect, base, child);
+        }
+    }
+
+    fn stats(&self) -> Stats {
+        let mut stats = Stats {
+            rows: self.work.len() as u32,
+            operations: self.operations,
+            upload_bytes: self.work.len() * size_of::<Work>()
+                + self.commands.len() * size_of::<Command>()
+                + self.seeds.len() * size_of::<Particle>(),
+            ..Stats::default()
+        };
+        for span in &self.spans {
+            if span.device {
+                stats.device_rows += span.count;
+                stats.device_systems += 1;
+            }
+        }
+        stats
+    }
+}
+
+pub struct Evaluator {
+    effects: Vec<CpuParticleSim>,
+    frame: Frame,
+    pipeline: wgpu::ComputePipeline,
+    device: Device,
+    queue: Queue,
+    buffers: Buffers,
+    bind: [wgpu::BindGroup; 2],
+    current: usize,
+    command_budget: usize,
+    per_step: Vec<usize>,
+    pending_launch: bool,
+}
+
+fn capacity(def: &SystemDefinition) -> usize {
+    def.children.iter().fold(def.max_particles, |n, c| {
+        n.saturating_add(capacity(&c.definition))
+    })
+}
+
+impl Evaluator {
+    pub fn new(device: &Device, queue: &Queue, launches: &[Launch<'_>]) -> Result<Self, Error> {
+        let limits = device.limits();
+        if limits.max_storage_buffers_per_shader_stage < 5 {
+            return Err(Error::InsufficientBindings);
+        }
+        let mut ids = BTreeSet::new();
+        let mut rows = 0usize;
+        for launch in launches {
+            if !ids.insert(launch.start.id) {
+                return Err(Error::Duplicate(launch.start.id));
+            }
+            rows = rows.saturating_add(capacity(&launch.definition));
+        }
+        if rows == 0 {
+            return Err(Error::EmptyScene);
+        }
+        let max_bytes = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if rows > 0x7fff_ffff
+            || rows.div_ceil(64) > limits.max_compute_workgroups_per_dimension as usize
+            || rows as u64 * size_of::<Particle>() as u64 > max_bytes
+        {
+            return Err(Error::Capacity);
+        }
+        let command_budget = (max_bytes / size_of::<Command>() as u64) as usize;
+        let per_step: Vec<_> = launches
+            .iter()
+            .map(|l| Deferred::max_commands(&l.definition))
+            .collect();
+        let reserve = per_step.iter().copied().fold(0usize, usize::saturating_add);
+        if reserve > command_budget {
+            return Err(Error::Capacity);
+        }
+        let effects = launches
+            .iter()
+            .map(|launch| {
+                CpuParticleSim::start(
+                    launch.definition.clone(),
+                    launch.start,
+                    launch.points,
+                    Deferred::configure,
+                )
+            })
+            .collect();
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("particle operator evaluator"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("compute/evaluate.wgsl").into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("particle operators"),
+            layout: None,
+            module: &module,
+            entry_point: Some("evaluate"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[(
+                    "exact",
+                    if cfg!(feature = "deterministic-render") {
+                        1.
+                    } else {
+                        0.
+                    },
+                )],
+                ..Default::default()
+            },
+            cache: None,
+        });
+        let buffers = Buffers::new(device, rows, reserve.max(1));
+        let bind = buffers.bind(device, &pipeline);
+        let frame = Frame {
+            work: Vec::with_capacity(rows),
+            seeds: Vec::with_capacity(rows),
+            commands: Vec::with_capacity(reserve),
+            ..Frame::default()
+        };
+        Ok(Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            buffers,
+            pipeline,
+            bind,
+            effects,
+            current: 0,
+            frame,
+            command_budget,
+            per_step,
+            pending_launch: true,
+        })
+    }
+
+    pub fn output(&self) -> &Buffer {
+        &self.buffers.particles[self.current]
+    }
+    pub fn spans(&self) -> &[Span] {
+        &self.frame.spans
+    }
+    pub fn storage_bytes(&self) -> u64 {
+        self.buffers.bytes()
+    }
+
+    /// `points` is in launch order. Lifecycle actions are applied in order at
+    /// `at`. No wait or device readback occurs on this path.
+    pub fn dispatch(
+        &mut self,
+        at: GameTime,
+        points: &[ControlPoints],
+        actions: &[(EffectId, Action)],
+        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) -> Result<Stats, Error> {
+        self.validate(at, points, actions)?;
+        self.pending_launch = false;
+        for (effect, sample) in self.effects.iter_mut().zip(points) {
+            effect.advance(at, sample).expect("validated time interval");
+        }
+        for &(id, action) in actions {
+            self.effects
+                .iter_mut()
+                .find(|effect| effect.id() == id)
+                .expect("validated id")
+                .apply(action);
+        }
+        self.frame.clear();
+        for effect in &mut self.effects {
+            self.frame
+                .append(effect.id(), self.frame.spans.len(), &mut effect.root);
+        }
+        let stats = self.frame.stats();
+        if stats.rows == 0 {
+            return Ok(stats);
+        }
+        self.frame.work[0].total = stats.rows;
+        let count = self.frame.commands.len();
+        assert!(count <= self.command_budget, "validated command budget");
+        if count as u64 * size_of::<Command>() as u64 > self.buffers.commands.size() {
+            let capacity = count.next_power_of_two().min(self.command_budget);
+            self.buffers.commands =
+                allocate::<Command>(&self.device, "particle commands", capacity);
+            self.bind = self.buffers.bind(&self.device, &self.pipeline);
+        }
+        self.buffers.upload(&self.queue, &self.frame);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particle step"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("particle update"),
+                timestamp_writes: timestamps,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind[self.current], &[]);
+            pass.dispatch_workgroups(stats.rows.div_ceil(64), 1, 1);
+        }
+        self.queue.submit([encoder.finish()]);
+        self.current = 1 - self.current;
+        Ok(stats)
+    }
+
+    fn validate(
+        &self,
+        at: GameTime,
+        points: &[ControlPoints],
+        actions: &[(EffectId, Action)],
+    ) -> Result<(), Error> {
+        if points.len() != self.effects.len() {
+            return Err(Error::InputCount);
+        }
+        let mut available = self.command_budget;
+        for (effect, limit) in self.effects.iter().zip(&self.per_step) {
+            if at < effect.at() {
+                return Err(Error::Reversed(effect.id()));
+            }
+            let steps = at
+                .micros()
+                .abs_diff(effect.at().micros())
+                .div_ceil(effect.step_limit);
+            if steps > 4096 {
+                return Err(Error::IntervalTooLong(effect.id()));
+            }
+            let required = limit.saturating_mul(steps as usize + usize::from(self.pending_launch));
+            available = available
+                .checked_sub(required)
+                .ok_or(Error::IntervalTooLong(effect.id()))?;
+        }
+        for &(id, _) in actions {
+            if !self.effects.iter().any(|e| e.id() == id) {
+                return Err(Error::Unknown(id));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn allocate<T>(device: &Device, label: &str, capacity: usize) -> Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: capacity as u64 * size_of::<T>() as u64,
+        usage: U::STORAGE | U::COPY_DST | U::COPY_SRC,
+        mapped_at_creation: false,
+    })
+}
+
+struct Buffers {
+    particles: [Buffer; 2],
+    seeds: Buffer,
+    work: Buffer,
+    commands: Buffer,
+}
+
+impl Buffers {
+    fn new(device: &Device, rows: usize, commands: usize) -> Self {
+        Self {
+            particles: std::array::from_fn(|_| allocate::<Particle>(device, "particle rows", rows)),
+            seeds: allocate::<Particle>(device, "particle births", rows),
+            work: allocate::<Work>(device, "particle indices", rows),
+            commands: allocate::<Command>(device, "particle commands", commands),
+        }
+    }
+    fn bytes(&self) -> u64 {
+        self.particles[0].size() * 2 + self.seeds.size() + self.work.size() + self.commands.size()
+    }
+    fn bind(&self, device: &Device, pipeline: &wgpu::ComputePipeline) -> [wgpu::BindGroup; 2] {
+        let layout = pipeline.get_bind_group_layout(0);
+        std::array::from_fn(|i| {
+            let buffers = [
+                &self.particles[i],
+                &self.seeds,
+                &self.work,
+                &self.commands,
+                &self.particles[1 - i],
+            ];
+            let entries = std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffers[binding].as_entire_binding(),
+            });
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("particle ping pong"),
+                layout: &layout,
+                entries: &entries,
+            })
+        })
+    }
+    fn upload(&self, queue: &Queue, frame: &Frame) {
+        for (buffer, bytes) in [
+            (&self.seeds, bytemuck::cast_slice(&frame.seeds)),
+            (&self.work, bytemuck::cast_slice(&frame.work)),
+            (&self.commands, bytemuck::cast_slice(&frame.commands)),
+        ] {
+            if !bytes.is_empty() {
+                queue.write_buffer(buffer, 0, bytes);
+            }
+        }
+    }
+}

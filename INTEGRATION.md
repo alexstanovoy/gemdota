@@ -16,7 +16,7 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 ## Shared Rust vocabulary
 
 - `gemdota2_engine::api` is the host surface. `Instant` and `Duration` are distinct. `TickRate` scales transport time only. Game clock values are signed, optional before play and frozen during pause.
-- `gemdota2_gpu_types` carries semantic instance keys and integer transforms, with no device dependency. Shader layout conversions stay on the render side. `deterministic-render` is for verification only.
+- `gemdota2_gpu_types` carries semantic instance keys and integer transforms, with no device dependency. The particles crate re-exports `gemdota2_gpu_types::effects` for CPU and GPU programs. The engine consumes only the shared vocabulary. Shader layout conversions stay on the render side. `deterministic-render` is for verification only.
 - Identity is scoped by feed epoch. Each complete batch has one sequence. A missing batch requires a baseline before reuse. A tick plus ordinal identifies a standalone event, never an ongoing action. Do not substitute a vector index for a lifetime.
 - The lane's `LANE.md` records exact constructors, tests, missing facts and measurements. Only committed branch tips enter main. Local workspace tables, lockfiles and dependency paths are reconciled here.
 

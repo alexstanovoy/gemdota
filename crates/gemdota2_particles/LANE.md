@@ -104,3 +104,31 @@ or `Bindings::set_visibility` before sampling occlusion-dependent effects. A mis
 query suppresses that batch. The installed sprite-card default texture applies to an
 empty layer only. Dedicated checks cover the defaults, mapped angles, strength,
 alternate alpha and Hook visibility. No trigger or pixel claim is implied.
+
+## Compute interface
+
+- Enable `compute` to construct `gpu::compute::Evaluator` on the render device and queue.
+  `deterministic-render` enables compute and rounded binary32 shader products. Both
+  use the same typed stage definitions, game-time scheduler, CPs and birth order.
+- Supply `Launch` records once. `dispatch(at, samples, actions, timestamps)` takes the CP
+  sets in launch order and actions by public effect ID. It submits a compute pass
+  without waiting. A rejected input or interval leaves the previous frame intact.
+- Render from `output()` on the same queue. Consecutive submissions alternate buffers.
+  `spans()` maps (effect ID, preorder node) to (first row, count). Respect `drawable`,
+  the node's renderer gates and bound assets. The output is also COPY_SRC for tests.
+- The render ABI stays at eight 16-byte rows per particle. In order these are
+  ID and parent as u32 pairs, position/radius, previous/trail length, velocity/age,
+  color/alpha, normal/alternate alpha, roll/speed/yaw/pitch, two u32 sequences plus
+  lifetime and specular. There are no pointers or external handles in a particle row.
+- Independent leaves use the device only when the entire numerical operator list is
+  supported. Their position, velocity, roll, fades and other live attributes persist
+  there. The host resolves births, providers and death predicates, and supplies
+  stable source indices. Coupled nodes, world constraints and unsupported kernels
+  remain CPU-evaluated. `Stats` separates device rows, all rows, arithmetic commands
+  and bytes uploaded. Shader verification and teamfight cost follow below.
+
+Ten stock spell roots and two waves of three melee impacts and a ranged shot ran
+for 600 samples on Vulkan. All 180,616,320 bytes of the 128-byte rows matched
+the CPU reference. Rounding products alone had missed one position bit at frame 120.
+The exact shader now preserves ordered sums too. The second scan gained 1,654
+complete hero trees and lost none of the previous set. The floor is now 16,980.

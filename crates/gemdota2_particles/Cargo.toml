@@ -8,8 +8,28 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+compute = ["dep:wgpu"]
+deterministic-render = ["compute"]
+
 [dependencies]
+gemdota2_gpu_types.workspace = true
 heatel = { workspace = true, features = ["serde"] }
 glam = { workspace = true, features = ["std", "serde"] }
 bytemuck = { workspace = true, features = ["derive"] }
 serde = { workspace = true, features = ["derive", "std", "rc"] }
+wgpu = { workspace = true, features = ["std", "wgsl"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { workspace = true, features = ["vulkan", "metal", "dx12"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu"], optional = true }
+
+[[example]]
+name = "teamfight"
+required-features = ["deterministic-render"]
