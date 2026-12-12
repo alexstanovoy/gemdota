@@ -1,0 +1,19 @@
+[package]
+name = "gemdota2_particles"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+heatel = { path = "../../../../heatel", default-features = false }
+glam = { version = "0.33.12", default-features = false, features = ["std"] }
+bytemuck = { version = "1.25.2", default-features = false, features = ["derive"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = "deny"
