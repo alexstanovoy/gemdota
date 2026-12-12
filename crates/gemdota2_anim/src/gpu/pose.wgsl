@@ -115,7 +115,43 @@ fn fetch(clip:u32,joint:u32,stamp:vec4u,rest:Pose)->Pose{
     return result;
 }
 
-fn evaluate(first:u32,count:u32,bind:u32,joint:u32)->Pose{
+// A WORLD operation temporarily reuses the shared matrix rows. Each lane
+// follows the same root-to-parent order as CPU forward kinematics.
+fn world_blend(rig:u32, joint:u32, bones:u32, a:Pose, b:Pose, mask:u32, amount:u32)->Pose{
+    var weight=amount;
+    if joint<bones{
+        if mask!=0u{weight=mul_weight(weight,data[mask+joint]);}
+        local_bones[joint]=Bone(a.q,b.q,vec4i(i32(weight),0,0,0));
+    }
+    workgroupBarrier();
+    var result=a;
+    if joint<bones && weight!=0u{
+        let bind=rig+22u*joint;
+        let first=data[bind+20u];
+        let count=data[bind+21u];
+        var original=identity_pose().q;
+        var desired=original;
+        var solved=original;
+        for(var k=0u;k<count;k++){
+            let row=local_bones[data[first+k]];
+            original=compose_rotation(original,row.x);
+            desired=compose_rotation(desired,row.y);
+            if row.z.x==0{
+                solved=compose_rotation(solved,row.x);
+            }else{
+                solved=nlerp(original,desired,u32(row.z.x));
+            }
+        }
+        let absolute=nlerp(compose_rotation(original,a.q),compose_rotation(desired,b.q),weight);
+        result.q=compose_rotation(vec4i(-solved.xyz,solved.w),absolute);
+        result.ts=lerp4(a.ts,b.ts,weight);
+    }
+    workgroupBarrier();
+    return result;
+}
+
+fn evaluate(first:u32,count:u32,rig:u32,joint:u32,bones:u32)->Pose{
+    let bind=rig+min(joint,bones-1u)*22u;
     var regs:array<Pose,12>;
     regs[0]=Pose(load4(bind),load4(bind+4u));
     regs[1]=regs[0];
@@ -129,7 +165,11 @@ fn evaluate(first:u32,count:u32,bind:u32,joint:u32)->Pose{
         let stamp=stamps[instruction>>24u];
         let arg=state[address+1u];
         let mode=state[address+2u];
-        if op==0u{
+        if op==4u{
+            regs[dst]=world_blend(rig,joint,bones,regs[dst],regs[src],arg,stamp.z);
+        }else if joint>=bones{
+            continue;
+        }else if op==0u{
             regs[dst]=regs[src];
         }else if op==1u{
             let pose=fetch(arg,joint,stamp,regs[src]);

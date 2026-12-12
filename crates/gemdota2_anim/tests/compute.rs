@@ -219,3 +219,71 @@ fn uploaded_morphs_follow_the_axe_flex_stream_on_original_vertex_indices() {
         device.times_ns()[0]
     );
 }
+
+#[test]
+#[ignore = "headless Vulkan and the build 6997 install"]
+fn model_space_mask_and_nested_directional_blend_match_cpu_at_every_joint() {
+    let install = Install::open();
+    let blood = load(&install, "bloodseeker");
+    let nested = load(&install, "bristleback");
+    let mut upper = Animator::new(&blood);
+    let mut grid = Animator::new(&nested);
+    let sequence = blood.sequence_named("cast_thirst").unwrap();
+    start(
+        &mut upper,
+        Slot::overlay(3).unwrap(),
+        sequence,
+        0,
+        0,
+        Rate::NORMAL,
+    );
+    let sequence = nested
+        .sequence_named("bristleback_shard_8_way_soike_2022_weapon")
+        .unwrap();
+    let axes = &nested.sequence(sequence).unwrap().grid.axes;
+    let mut drivers = PoseInputs::new(&nested);
+    drivers
+        .set(axes[0].as_ref().unwrap().parameter, PoseValue(-36555))
+        .unwrap();
+    drivers
+        .set(axes[1].as_ref().unwrap().parameter, PoseValue(24812))
+        .unwrap();
+    grid.set_drivers(GameTime(0), &drivers).unwrap();
+    start(&mut grid, Slot::Base, sequence, 0, 0, Rate::NORMAL);
+    let mut packed = Batch::default();
+    let base = blood.bind_pose().len();
+    let actors = [(&upper, &blood, 0), (&grid, &nested, base)];
+    packed
+        .update(&actors.map(|(animator, _, start)| Instance {
+            animator,
+            palette: PaletteBase(start as u32),
+        }))
+        .unwrap();
+    let times = [0, 1, 33333, 81011, 190000, 250000, 320017, 510934, 733333];
+    let gpu = compute::Compute::new(
+        gpu::SHADER,
+        "animate",
+        packed.assets(),
+        packed.instances(),
+        (packed.palette_len() * 48) as u64,
+        times.len() as u32,
+    );
+    for (i, time) in times.into_iter().enumerate() {
+        let at = GameTime(time);
+        gpu.run(packed.sample(at).unwrap(), packed.workgroups(), i as u32);
+        let rows: Vec<gpu::Bone> = gpu.output();
+        for &(anim, graph, start) in &actors {
+            let mut sampler = PoseSampler::new(graph);
+            sampler.sample(anim.state(at).unwrap()).unwrap();
+            let mut cpu = Palette::new(graph).unwrap();
+            let expected = cpu.solve(sampler.local()).unwrap();
+            for (joint, reference) in expected.iter().enumerate() {
+                assert_eq!(
+                    &rows[start + joint],
+                    reference,
+                    "palette {start} joint {joint} t {time}"
+                );
+            }
+        }
+    }
+}

@@ -32,7 +32,7 @@ fn compose(a:Bone,b:Bone)->Bone{
     return Bone(transform_row(a.x,b),transform_row(a.y,b),transform_row(a.z,b));
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn animate(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32){
     if group.x>=sample_time.z || sample_time.w!=1u {return;}
     let base=state[group.x];
@@ -44,11 +44,13 @@ fn animate(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) l
     let first=clock_at(base,clocks);
     if lane==0u {prepare(base,clocks,first+ops*4u);}
     workgroupBarrier();
-    for(var i=lane;i<count;i+=64u){
-        local_bones[i]=local_matrix(evaluate(first,ops,rig+22u*i,i));
+    let pose=evaluate(first,ops,rig,lane,count);
+    if lane<count{
+        local_bones[lane]=local_matrix(pose);
     }
     workgroupBarrier();
-    for(var i=lane;i<count;i+=64u){
+    if lane<count{
+        let i=lane;
         let bind=rig+22u*i;
         let start=data[bind+20u];
         let n=data[bind+21u];

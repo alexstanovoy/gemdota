@@ -8,6 +8,7 @@ const COPY: u32 = 0;
 const FETCH: u32 = 1;
 const APPLY: u32 = 2;
 const MIX: u32 = 3;
+const WORLD: u32 = 4;
 const BASE: usize = 0;
 const BIND: usize = 1;
 const IDENTITY: usize = 2;
@@ -184,11 +185,6 @@ impl Lower<'_, '_> {
             }
         };
         let seq = graph.sequence(id).ok_or(Error::Range)?;
-        // A world-space mask needs its parent pose before blending. Reject this batch
-        // for CPU evaluation instead of silently changing it to a local-space mask.
-        if seq.flags.worldspace {
-            return Err(Error::Unsupported);
-        }
         let delta = seq.flags.delta;
         let base = if delta {
             IDENTITY
@@ -226,7 +222,12 @@ impl Lower<'_, '_> {
             self.layer(l, temp, temp + 1, clock)?
         }
         let mask = seq.mask.map_or(0, |i| self.rig.masks[i.index()]);
-        self.p.emit(out, [mask, u32::from(delta), 0])?;
+        let instruction = if seq.flags.worldspace {
+            [WORLD, out[1], out[2], out[3]]
+        } else {
+            out
+        };
+        self.p.emit(instruction, [mask, u32::from(delta), 0])?;
         for l in seq.layers.iter().filter(|l| !l.local) {
             self.layer(l, dst, temp, clock)?
         }
