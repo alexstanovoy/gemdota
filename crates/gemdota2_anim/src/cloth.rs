@@ -5,7 +5,7 @@ mod effect;
 use bend::{Axial, Bend};
 mod read;
 use crate::{BoneId, SequenceGraph};
-pub use effect::{ClothAction, ClothCue, ClothEffect};
+pub use effect::{ClothAction, ClothCue, ClothEffect, Turbulence, Vortex};
 use glam::{Quat, Vec3};
 
 struct Node {

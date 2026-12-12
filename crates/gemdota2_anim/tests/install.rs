@@ -739,12 +739,15 @@ fn cloth_history_is_repeatable_and_explicit_reset_snaps_to_the_new_anchor() {
 }
 
 #[test]
-fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
+fn enabled_roster_retains_every_graph_and_replays_each_phys_rig_from_a_checkpoint() {
     let install = install();
     let mut failures = Vec::new();
     let mut models = 0;
     let mut tables = [0; 5];
     let mut physics = [0; 6];
+    let mut shape = [0; 6];
+    let mut wind_layers = [0; 5];
+    let mut cloth_events = [0; 3];
     let mut events = [0; 4];
     let mut bindings = [0; 4];
     for (file, key) in enabled_units(install) {
@@ -772,10 +775,41 @@ fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
             physics[3] += c.basis_count();
             physics[4] += c.fit_count();
             physics[5] += c.driven_bones().count();
+            let [tri, quad] = c.surface_counts();
+            let [bend, axial] = c.bend_counts();
+            for (count, n) in
+                shape
+                    .iter_mut()
+                    .zip([tri, quad, bend, axial, c.twist_count(), c.effects().len()])
+            {
+                *count += n
+            }
+            for effect in c.effects() {
+                if let Some(wind) = &effect.turbulence {
+                    wind_layers[wind.vortices.len()] += 1;
+                }
+            }
+            replay_cloth(&graph);
         }
         for (_, clip) in graph.clips() {
             assert_eq!(clip.bones.len(), graph.bind_pose().len());
             for marker in &clip.markers {
+                if let Some(index) = [
+                    "AE_CL_CLOTH_EFFECT",
+                    "AE_CL_CLOTH_STIFFEN",
+                    "AE_CL_CLOTH_GROUND_OFFSET",
+                ]
+                .iter()
+                .position(|&n| n == marker.event.name)
+                {
+                    assert!(
+                        marker.cloth_cue().is_some(),
+                        "{model} {} {:?}",
+                        clip.name,
+                        marker.event
+                    );
+                    cloth_events[index] += 1;
+                }
                 match marker.event.name.as_str() {
                     "AE_CL_PLAYSOUND" => events[0] += 1,
                     "AE_CL_CREATE_PARTICLE_EFFECT_CFG" => events[1] += 1,
@@ -808,6 +842,9 @@ fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
     assert_eq!(tables, [13471, 13073, 293, 1112, 113]);
     assert_eq!(physics, [99, 9362, 25919, 755, 603, 1553]);
     assert_eq!(events, [6614, 2226, 675, 448]);
+    assert_eq!(shape, [126, 120, 440, 389, 44, 147]);
+    assert_eq!(wind_layers, [1, 30, 46, 13, 9]);
+    assert_eq!(cloth_events, [675, 214, 62]);
     assert_eq!(bindings, [1517, 284, 15, 42]);
 }
 
@@ -1320,6 +1357,15 @@ fn named_cloth_marker_uses_its_own_envelope_and_the_matching_phys_vertex_map() {
         .unwrap();
     assert!(matches!(effect.action, ClothAction::Wind { .. }));
     assert_eq!(effect.vertex_map, Some(2035036269));
+    let wind = effect.turbulence.as_ref().unwrap();
+    assert_eq!(wind.choppiness, 0.8);
+    assert_eq!(
+        *wind.vortices,
+        [Vortex {
+            max_speed: 126.72001,
+            max_cell: 128.0
+        }; 2]
+    );
     assert_eq!(cloth.vertex_map(effect.vertex_map.unwrap()), Some(0));
     let (seq, _) = graph
         .sequences()
@@ -1378,4 +1424,32 @@ fn installed_cloth_bends_and_axial_edges_reconstruct_the_authored_rest_shape() {
         .unwrap();
     }
     assert!(bones.palette().iter().all(|row| row.is_finite()));
+}
+
+fn replay_cloth(graph: &SequenceGraph) {
+    let mut pose = PoseSampler::new(graph);
+    let inputs = PoseInputs::new(graph);
+    let mut bones = BoneMatrices::new(graph);
+    let mut sim = ClothSim::new(graph).unwrap();
+    bones.solve(graph, graph.bind_pose()).unwrap();
+    sim.step(GameTime(-10_000), glam::Mat4::IDENTITY, &mut bones)
+        .unwrap();
+    let snapshot = sim.clone();
+    let mut restored = snapshot;
+    let sequence = graph
+        .activity("ACT_DOTA_IDLE")
+        .and_then(|a| graph.select(a, &[], KEY));
+    for (at, cycle) in [(0, 0), (16667, 1 << 27), (33333, 1 << 28), (50000, 3 << 27)] {
+        pose.reset();
+        if let Some(id) = sequence {
+            pose.layer(id, Cycle::fraction(cycle), Weight::ONE, &inputs)
+                .unwrap();
+        }
+        bones.solve(graph, pose.local()).unwrap();
+        let mut again = bones.clone();
+        let entity = glam::Mat4::from_translation(glam::Vec3::X * (at as f32 / 10_000.));
+        sim.step(GameTime(at), entity, &mut bones).unwrap();
+        restored.step(GameTime(at), entity, &mut again).unwrap();
+        assert_eq!(bones.palette(), again.palette());
+    }
 }
