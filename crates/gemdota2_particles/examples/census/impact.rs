@@ -63,9 +63,5 @@ impl Impact {
             println!("impact {only} {total} {class} {example}");
         }
         assert_eq!(lost, 0, "previously complete trees were lost");
-        assert!(
-            self.complete.len() >= 16_980,
-            "build 6997 complete-tree coverage fell"
-        );
     }
 }

@@ -137,6 +137,12 @@ fn census(all: bool, impact: bool, prior: Option<&str>) {
             package.include(coverage);
         }
     }
+    assert_eq!(heroes.roots, 21_570, "expected the build 6997 hero corpus");
+    assert!(
+        heroes.program >= 17_195,
+        "complete hero tree count fell to {}",
+        heroes.program
+    );
     heroes.report("heroes");
     if impact {
         rank.finish(prior);
