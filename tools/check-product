@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+mkdir -p target
+compile_product_guard() {
+    rustc --edition 2024 --crate-type lib --emit metadata -o target/product_guard.rmeta tools/product_guard.rs "$@"
+}
+compile_product_guard --cfg gemdota_product
 for feature in snapshot deterministic-render; do
-    if message=$(cargo rustc -p gemdota2_native --locked --profile test-release --features "$feature" -- --cfg gemdota_product 2>&1); then
+    if message=$(compile_product_guard --cfg gemdota_product --cfg "feature=\"$feature\"" 2>&1); then
         echo "product admitted $feature" >&2
         exit 1
     fi

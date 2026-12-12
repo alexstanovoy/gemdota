@@ -1,0 +1,37 @@
+"""Negative controls for escape accounting and feature unification."""
+import collections
+import unittest
+from unittest.mock import patch
+
+import gates
+
+
+class Gates(unittest.TestCase):
+    def test_a_second_call_needs_a_second_reviewed_occurrence(self):
+        source = 'escape::unit("test reason", n);'
+        hits = collections.Counter(gates.exceptions("sample", source * 2))
+        self.assertEqual(hits, {("sample", "escape::unit", "test reason"): 2})
+
+    def test_hidden_or_unexplained_exemptions_are_refused(self):
+        for source in ('#[allow(dead_code)]', '#![expect(dead_code)]',
+                       '#[cfg_attr(unix, allow(dead_code))]', 'use crate::escape as bypass;',
+                       'escape::unit(reason, value)', 'use crate::escape::{unit};'):
+            with self.subTest(source=source), self.assertRaisesRegex(SystemExit, "reason|hidden"):
+                list(gates.exceptions("sample", source))
+
+    def test_indirect_target_dependencies_are_checked(self):
+        def graph(crate, target):
+            if crate == "engine" and target == gates.WASM:
+                yield "web-sys", set()
+        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches web-sys"):
+            gates.graphs()
+
+    def test_product_rejects_dependency_features(self):
+        def graph(crate, target):
+            yield "gemdota2_audio", {"deterministic-render"}
+        with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "product reaches gemdota2_audio"):
+            gates.graphs()
+
+
+if __name__ == "__main__":
+    unittest.main()

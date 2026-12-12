@@ -1,10 +1,6 @@
 //! One complete bota frame per WebSocket message. The browser supplies stamps
 //! in microseconds relative to performance.timeOrigin. No polling timer.
-#[cfg(all(
-    gemdota_product,
-    any(feature = "snapshot", feature = "deterministic-render")
-))]
-compile_error!("DotaOSS product cannot contain test features");
+include!("../../../tools/product_guard.rs");
 
 use gemdota2_engine::api::{ClockPort, Input};
 use gemdota2_feed::Wire;

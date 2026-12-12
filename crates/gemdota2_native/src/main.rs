@@ -1,8 +1,4 @@
-#[cfg(all(
-    gemdota_product,
-    any(feature = "snapshot", feature = "deterministic-render")
-))]
-compile_error!("DotaOSS product cannot contain test features");
+include!("../../../tools/product_guard.rs");
 
 use bota_client_core::{DEFAULT_IO_TIMEOUT, Link, Redial, Transport};
 use gemdota2_engine::api::{ClockPort, Input};

@@ -1,11 +1,7 @@
 #![deny(clippy::float_arithmetic)]
 #![no_std]
 
-#[cfg(all(
-    gemdota_product,
-    any(feature = "snapshot", feature = "deterministic-render")
-))]
-compile_error!("DotaOSS product cannot contain test features");
+include!("../../../tools/product_guard.rs");
 
 extern crate alloc;
 mod app;

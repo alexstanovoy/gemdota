@@ -17,6 +17,8 @@ ESCAPES = ROOT / "tools/gates/escapes.json"
 
 
 def exceptions(path, text):
+    forbid(path, text, "G19 hidden exemption",
+           r'cfg_attr\s*\([^]]*\b(?:allow|expect)\s*\(|\bescape\b(?!\s*::\s*\w+\s*\(\s*"[^"]+")')
     for match in re.finditer(r'#\s*!?\s*\[\s*(allow|expect)\s*\((.*?)\)\s*\]', text, re.S):
         name, body = match.groups()
         lint, _, reason = body.partition("reason")
@@ -42,15 +44,22 @@ def sources():
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
+        if name in ("engine", "native", "web"):
+            entry = "main.rs" if name == "native" else "lib.rs"
+            if 'include!("../../../tools/product_guard.rs");' not in (manifest.parent / "src" / entry).read_text():
+                raise SystemExit(f"{name}: missing product guard")
+        if name in ("engine", "gpu_types", "feed") and "#![deny(clippy::float_arithmetic)]" not in (manifest.parent / "src/lib.rs").read_text():
+            raise SystemExit(f"{name}: fixed logic must deny floating-point arithmetic")
         for file in sorted(manifest.parent.rglob("*.rs")):
             path = file.relative_to(ROOT).as_posix()
-            text = file.read_text()
+            text = re.sub(r"(?m)^[ \t]*//.*", "", file.read_text())
             actual.update(exceptions(path, text))
-            forbid(path, text, "G19 hidden exemption", r'cfg_attr\s*\([^]]*\b(?:allow|expect)\s*\(|\bescape\s*::(?!\s*\w+\s*\(\s*")')
             if name == "e2e":
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
             if name not in PORTS:
                 forbid(path, text, "clock port", r'\bimpl\b[^{};]*\bClockPort\s+for\b')
+            if name != "feed":
+                forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):
                 forbid(path, text, "G14 pure logic", r'\b(?:std|rayon|f32|f64|getrandom|rand|thread_local)\b')
                 forbid(path, text, "G16 frame step", r'\b(?:dt|frame_dt|dt_secs)\b|\bdelta\s*:\s*Duration')
@@ -75,11 +84,22 @@ def tree(crate, target):
         yield package.split()[0], set(features.split(","))
 
 
+LAYER_RULES = {
+    "render": {"gemdota2_engine", "gemdota2_feed", "gemdota2_ui", "bota_proto", "bota_core"},
+    "ui": {"gemdota2_engine", "bota_proto", "bota_core"},
+}
+
+
 def graphs():
     for host, target in [("native", None), ("web", WASM)]:
         for name, features in tree(host, target):
             if name in {"gemdota2_testkit", "gemdota2_e2e"} or features & PROBES:
                 raise SystemExit(f"G14 {host} product reaches {name} {features & PROBES}")
+        for crate, excluded in LAYER_RULES.items():
+            if (CRATES / ("gemdota2_" + crate)).is_dir():
+                for name, _ in tree(crate, target):
+                    if name in excluded:
+                        raise SystemExit(f"G7 {crate} reaches {name} for {host}")
         for name, _ in tree("engine", target):
             if name in {"wgpu", "winit", "web-sys", "js-sys", "cpal", "getrandom",
                         "bota_client_core", "bota_server", "gemdota2_render", "tokio", "socket2"}:
