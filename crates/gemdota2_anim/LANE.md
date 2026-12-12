@@ -16,6 +16,13 @@ Drop the nested workspace. Inherit workspace lints and dependencies for heatel a
 | Sample | `state(at)` and `PoseSampler::sample` leave playback unchanged. Local positions use i64 with 16 fractional bits because two clips exceed 47,000 inches. Scale and morph keys use Q16.16, rotations Q2.30. `BoneMatrices` computes floating-point model and skin transforms, attachments and wearable remaps. |
 | Cloth | Pass a visual copy of the matrices to `ClothSim::step_animated` with the sampled state at explicit game-time anchors. Keep the analytic pose for picks. Clone cloth at seek cuts and reset on teleport or loss of disclosure. Repeatability requires identical input history and solver times. |
 
+## Action and attachment inputs
+
+- Bind `AttackBinding::read` per rig and attack class. `start` uses ordered visible form/equipment modifiers followed by the highest inclusive range and speed tiers from unit KV. Give `Swing` the actual Q16.16 separation and effective speed, with None for withheld values. Tiers select the sequence. Timing comes only from `ActionTime`.
+- Build `CastBindings` with the client’s gesture routing. Bind simulator ability or item keys to the owning script definitions at load. Start from a disclosed `CastFact`. Windup and channel resolve independently. The three explicit script playback multipliers apply once after gameplay timing.
+- Keep the returned `ActiveAction` through recovery. On reported changes use `reanchor` with current progress, gain or hold. Stop by handle. All 127 bodies select attacks under both tested fact sets. The tests exercise both cast and channel routes on 1,310 merged definitions. [FACTS.md](FACTS.md) lists coverage, simulator gaps and visibility cases.
+- Bind `Anchor::attachment` or `Anchor::joint` to one visible part instance and its graph. Pass the post-merge `PartPose` to `world`. Changed generation, different model and lost disclosure invalidate the socket. Tests exercise animated weapon, mount and separate arm, chain and hook anchors.
+
 ## Voice and face
 
 - Audio owns phonemes, expression timing and the audible cursor. Adapt its `Face::sample` callback to `FacePose::sample(base, |emit| ...)`. Forward the ordered `face::Flex` channel, controller token, signed value and weight in millionths. Use an empty stream on lost voice.
@@ -39,7 +46,7 @@ Limits per actor are 256 bones, 128 clocks, 2,048 instructions and 12 pose regis
 
 ## Verification on build 6997
 
-50 release tests passed, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
+Initial acceptance passed 50 release tests, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
 
 - `cargo test --release --all-features -- --include-ignored --test-threads=2`
 - `cargo run --release --example teamfight --features deterministic-render` and the same command without the feature for default
@@ -48,6 +55,12 @@ Limits per actor are 256 bones, 128 clocks, 2,048 instructions and 12 pose regis
 Sampled 13,471 sequences across all 127 enabled bodies. Verified 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments, 121 embedded facial programs and 9,362 PHYS nodes on 99 bodies. Of 1,310 merged ability rows, 1,170 omit the slot, 134 use DEFAULT, five ABSOLUTE and one ATTACK.
 
 All 18 older PHYS rigs lacking a partition among 194 distinct unit templates passed two solver anchors. `first_position_driven()` preserves None. Inverse masses and locks select dynamic nodes across the non-static range in this case. Checks include exact beast and flying courier counts, triangle/quad shapes, swing and twist chains, mapped colliders and a named wind envelope.
+
+Every hero-body attachment has a single resolved bone. One ignores rotation. All 13,471 sequence IK lock arrays, 127 autoplay IK lock arrays and 127 bone flex driver arrays are empty. No model evidence for an IK target was found. Runtime IK remains unverified.
+
+Restored solver checkpoints reproduce every palette row across four movement anchors on all 99 PHYS rigs. The import checks cover 126 triangles, 120 quads, 44 twist links, 440 Kelager bends, 389 axial edges, 147 named effects and 951 cloth markers. The measured separation between interpolated opposing edge midpoints and the shared edge matched the 389 rest distances within 0.000016 inches. All 197 vortex layers and their choppiness, speed and cell limits are retained. The asset alone does not establish the field's phases or transport.
+
+`step_animated` excludes complete unit suspension intervals even if no frames were sampled during a hold. Pass the same timestamp as the animation sample. Follow-up checks through `eb3f9f7` passed. The latest suspension scenario and refreshed acceptance are queued.
 
 The Vulkan tests compare every output joint across long seeks, masks, interruption, suspension, model-space blends and nested directional grids. The face test compares 3,067 vertices (597 moved under the jaw control) and a silent second actor.
 
@@ -67,15 +80,3 @@ Earlier CPU probe at `ceb2d67` on one Ryzen 9 9950X3D thread under shared load. 
 - Hook's scripted cast activity is absent from the base graph. Its override is separately selectable. Verify the actual hook, gesture placement order, driver normalization, transition curves and marker overlaps against live observations.
 - The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices and exact motion parity need capture evidence.
 - Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.
-
-## Follow-up
-
-- The installed PHYS tables add 440 Kelager bends and 389 axial edges on one enabled rig. Projected signed weights use the first point's offset from the triangle centroid and the interpolated separation of opposing edge midpoints. Across all 389 rest positions this reconstruction differed from authored distance by at most 0.000016 inches. The two new focused tests pass. This validates rest geometry and finite motion, not live-client solver parity.
-- Bind `Anchor::attachment` or `Anchor::joint` to a disclosed part instance and its graph. Pass the post-merge `PartPose` to `world`. Loss of disclosure, changing model or reusing the instance generation invalidates the socket. Three new tests cover animated weapon, mount and chain anchors. Every one of 1,112 hero-body attachments has a single resolved bone. One ignores rotation. All 13,471 sequence IK lock tables, 127 autoplay IK lock tables and 127 bone flex driver arrays are empty. This does not rule out runtime IK. No speculative IK targets were added.
-- `AttackBinding::read` binds a disclosed attack class on one rig. `start` uses the current ordered form and equipment tags plus the highest inclusive AttackRangeActivityModifiers and AttackSpeedActivityModifiers tiers. Supply Q16.16 actual swing distance and attack speed, with None for withheld fields. Only ActionProgress or explicit elapsed timing changes playback speed. Keep the returned `ActiveAction` through recovery. Exact threshold and re-anchor tests pass.
-
-See [FACTS.md](FACTS.md) for the simulator handoff, current fields and loss-of-disclosure cases.
-- Build `CastBindings` per graph with the client gesture routing. Bind the simulator adapter's typed ability/item keys to their owning KV definitions at load. `start` consumes a disclosed windup or channel, level, tags, occurrence and timing. Re-anchor the same handle through recovery. Authored playback multipliers apply once after gameplay timing. Explicit unknowns remain errors.
-- The new action scenarios test two swings per enabled body and both windup and channel routes for every merged hero definition. See [FACTS.md](FACTS.md) for counts and gaps.
-- Extended install evidence passed for every one of the 99 PHYS rigs. A restored checkpoint reproduces all palette rows across four explicit movement anchors. Checked 126 triangle and 120 quad shapes, 44 twist links, 440 bends, 389 axial edges, 147 named effects and all 951 cloth markers (675 named, 214 stiffening, 62 ground offsets). Wind choppiness and all 197 vortex layers are retained. The 99 wind profiles carry 0/1/2/3/4 layers in counts 1/30/46/13/9. The data specifies speed and cell bounds. Vortex centers, phase and transport remain unverified, so the solver uses the directional term only.
-- `step_animated` uses the supplied animation sample's timestamp and excludes complete effective suspension intervals even if rendering skipped the hold. The CPU probe now exercises that API. The new hold test and final acceptance are queued. The preceding focused checks through `eb3f9f7` passed.
