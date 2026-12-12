@@ -1,0 +1,433 @@
+//! Pick against the displayed cut. Ray work runs on input only and widens
+//! products before narrowing to map Q16.16 and Q2.30 basis vectors.
+use crate::api::{Input, Presented, ResidentAppearance, WorldFrame};
+use alloc::vec::Vec;
+use bota_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
+use core::array::from_fn;
+use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
+use gemdota2_assets::model::Lod;
+
+const ONE: i64 = 1 << 30;
+type Vector = [i64; 3];
+type Axes = [Vector; 3];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickError {
+    Camera,
+    Range,
+    MissingBox,
+    UnsupportedShape,
+    WrongRig,
+    WrongTemplate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldPoint(Vector);
+impl WorldPoint {
+    pub fn at(position: Vec2, height: Fixed) -> Self {
+        Self([position.x.raw, position.y.raw, height.raw].map(i64::from))
+    }
+}
+
+fn heading(angle: Angle) -> [i64; 2] {
+    let v = bota_core::heading_of(angle);
+    let [x, y] = [v.x.raw, v.y.raw].map(i64::from);
+    let length = (x * x + y * y).isqrt();
+    [x * ONE / length, y * ONE / length]
+}
+
+fn dot(a: Vector, b: Vector) -> i64 {
+    let sum = (0..3)
+        .map(|i| i128::from(a[i]) * i128::from(b[i]))
+        .sum::<i128>();
+    (sum >> 30) as i64
+}
+
+fn local(axes: Axes, offset: Vector) -> Vector {
+    axes.map(|v| dot(v, offset))
+}
+fn world(axes: Axes, offset: Vector) -> Vector {
+    from_fn(|i| dot(axes.map(|v| v[i]), offset))
+}
+
+fn sub(a: Vector, b: Vector) -> Vector {
+    from_fn(|i| a[i] - b[i])
+}
+fn add(a: Vector, b: Vector) -> Vector {
+    from_fn(|i| a[i] + b[i])
+}
+
+pub struct Camera {
+    eye: WorldPoint,
+    axes: Axes,
+    size: [u32; 2],
+    focal: i64,
+}
+
+impl Camera {
+    /// Physical dimensions and focal length come from the displayed viewport.
+    pub fn new(
+        eye: WorldPoint,
+        yaw: Angle,
+        pitch: Angle,
+        size: [u32; 2],
+        focal_pixels: u32,
+    ) -> Result<Self, PickError> {
+        if gemdota2_ui::Viewport::new(size[0] as i32, size[1] as i32).is_none() || focal_pixels == 0
+        {
+            return Err(PickError::Camera);
+        }
+        let [x, y] = heading(yaw);
+        let [cos, sin] = heading(pitch);
+        let axes = [
+            [y, -x, 0],
+            [(-x * sin) >> 30, (-y * sin) >> 30, cos],
+            [(x * cos) >> 30, (y * cos) >> 30, sin],
+        ];
+        Ok(Self {
+            eye,
+            axes,
+            size,
+            focal: i64::from(focal_pixels) * 64,
+        })
+    }
+
+    fn project(&self, point: Vector) -> Option<[i64; 2]> {
+        let [x, y, depth] = local(self.axes, sub(point, self.eye.0));
+        if depth <= 0 {
+            return None;
+        }
+        let pixel =
+            |v: i64| i64::try_from(i128::from(v) * i128::from(self.focal) / i128::from(depth)).ok();
+        Some([pixel(x)?, pixel(-y)?])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Joint {
+    origin: Vector,
+    rotation: Rotation,
+    scale: i32,
+}
+
+fn axes(rotation: Rotation) -> Axes {
+    let [x, y, z, w] = rotation.bits().map(i64::from);
+    let twice = |n: i64| n >> 29;
+    [
+        [
+            ONE - twice(y * y + z * z),
+            twice(x * y + w * z),
+            twice(x * z - w * y),
+        ],
+        [
+            twice(x * y - w * z),
+            ONE - twice(x * x + z * z),
+            twice(y * z + w * x),
+        ],
+        [
+            twice(x * z + w * y),
+            twice(y * z - w * x),
+            ONE - twice(x * x + y * y),
+        ],
+    ]
+}
+
+impl Joint {
+    fn child(self, pose: BonePose) -> Result<Self, PickError> {
+        let scale = i32::try_from((i64::from(pose.scale) * i64::from(self.scale)) >> 16)
+            .map_err(|_| PickError::Range)?;
+        let offset = pose
+            .translation
+            .map(|v| (i128::from(v) * i128::from(self.scale)) >> 16);
+        // At most 512 joints. Bounding individual local offsets below 2^46
+        // leaves room for every parent, dot product and screen projection.
+        if offset.iter().any(|x| x.unsigned_abs() > 1 << 46) {
+            return Err(PickError::Range);
+        }
+        let offset = world(axes(self.rotation), offset.map(|x| x as i64));
+        Ok(Self {
+            origin: add(self.origin, offset),
+            rotation: self.rotation.compose(pose.rotation),
+            scale,
+        })
+    }
+}
+
+struct Volume {
+    bone: usize,
+    corners: [[i32; 3]; 2],
+    translation_only: bool,
+}
+
+pub struct PickMesh {
+    template: UnitTemplateId,
+    scale: i32,
+    volumes: Vec<Volume>,
+    joints: Vec<Joint>,
+    parents: Vec<Option<usize>>,
+}
+
+impl ResidentAppearance<'_> {
+    /// Resolve authored names once. An unknown shape must not turn into a hit.
+    pub fn pick_mesh(
+        &self,
+        graph: &SequenceGraph,
+        lod: Lod,
+        mask: u64,
+        set: &str,
+    ) -> Result<PickMesh, PickError> {
+        let bones = &graph.rig().bones;
+        if self.model.bones.len() != bones.len()
+            || self
+                .model
+                .bones
+                .iter()
+                .zip(bones)
+                .any(|(a, b)| a.name != b.name)
+        {
+            return Err(PickError::WrongRig);
+        }
+        let mut volumes = Vec::new();
+        for hit in self
+            .model
+            .visible(lod, mask)
+            .flat_map(|mesh| &mesh.hitboxes)
+            .filter(|hit| hit.set == set)
+        {
+            if hit.shape != 0 || hit.radius != 0 {
+                return Err(PickError::UnsupportedShape);
+            }
+            let bone = graph.bone(&hit.bone).ok_or(PickError::WrongRig)?.index();
+            volumes.push(Volume {
+                bone,
+                corners: hit.ordered_corners(),
+                translation_only: hit.translation_only,
+            });
+        }
+        if volumes.is_empty() {
+            return Err(PickError::MissingBox);
+        }
+        Ok(PickMesh {
+            template: self.template(),
+            scale: self.appearance.scale.q16(),
+            volumes,
+            joints: Vec::with_capacity(bones.len()),
+            parents: bones.iter().map(|b| b.parent).collect(),
+        })
+    }
+}
+
+impl PickMesh {
+    fn pose(&mut self, locals: &[BonePose]) -> Result<(), PickError> {
+        if self.parents.len() != locals.len() {
+            return Err(PickError::WrongRig);
+        }
+        let root = Joint {
+            origin: [0; 3],
+            rotation: Rotation::IDENTITY,
+            scale: self.scale,
+        };
+        self.joints.clear();
+        for (&parent, &pose) in self.parents.iter().zip(locals) {
+            let joint = parent.map_or(root, |p| self.joints[p]);
+            self.joints.push(joint.child(pose)?);
+        }
+        Ok(())
+    }
+}
+
+/// Fraction of the ground-clipped segment, with an exact far endpoint.
+fn entry(start: Vector, end: Vector, bounds: [Vector; 2]) -> Option<u64> {
+    let (mut near, mut far) = (0i128, 1i128 << 32);
+    for i in 0..3 {
+        let a = i128::from(start[i]);
+        let d = i128::from(end[i]) - a;
+        let [lo, hi] = bounds.map(|b| (i128::from(b[i]) - a) << 32);
+        if d == 0 {
+            if lo > 0 || hi < 0 {
+                return None;
+            }
+            continue;
+        }
+        let (lo, hi, d) = if d > 0 { (lo, hi, d) } else { (-hi, -lo, -d) };
+        near = near.max(-(-lo).div_euclid(d));
+        far = far.min(hi.div_euclid(d));
+        if near > far {
+            return None;
+        }
+    }
+    Some(near as u64)
+}
+
+struct Bounds {
+    min: [i64; 2],
+    max: [i64; 2],
+}
+
+impl Bounds {
+    fn include(&mut self, p: [i64; 2]) {
+        for (i, value) in p.into_iter().enumerate() {
+            self.min[i] = self.min[i].min(value);
+            self.max[i] = self.max[i].max(value);
+        }
+    }
+    fn distance(&self, point: [i64; 2]) -> u128 {
+        let squared = |i: usize| {
+            let d = i128::from(self.min[i]) + i128::from(self.max[i]) - 2 * i128::from(point[i]);
+            d.unsigned_abs().saturating_pow(2)
+        };
+        squared(0).saturating_add(squared(1))
+    }
+}
+
+type BodyRank = (u128, bool, u8, EntityId);
+pub struct Picker<'f, 'w> {
+    frame: &'f WorldFrame<'w>,
+    camera: &'f Camera,
+    point: [i64; 2],
+    end: Vector,
+    body: Option<(BodyRank, u64)>,
+    building: Option<(u64, EntityId)>,
+}
+
+impl<'w> WorldFrame<'w> {
+    pub fn picker<'f>(
+        &'f self,
+        camera: &'f Camera,
+        pixel: [u32; 2],
+        ground_depth: Fixed,
+    ) -> Result<Picker<'f, 'w>, PickError> {
+        if ground_depth.raw <= 0 || pixel.iter().zip(camera.size).any(|(&p, limit)| p >= limit) {
+            return Err(PickError::Camera);
+        }
+        let point: [i64; 2] =
+            from_fn(|i| i64::from(pixel[i]) * 64 - i64::from(camera.size[i]) * 32);
+        let depth = i64::from(ground_depth.raw);
+        let offset = |v: i64| {
+            i64::try_from(i128::from(v) * i128::from(depth) / i128::from(camera.focal))
+                .map_err(|_| PickError::Range)
+        };
+        let ray = [offset(point[0])?, offset(-point[1])?, depth];
+        let end = add(camera.eye.0, world(camera.axes, ray));
+        Ok(Picker {
+            frame: self,
+            camera,
+            point,
+            end,
+            body: None,
+            building: None,
+        })
+    }
+}
+
+impl Picker<'_, '_> {
+    pub fn consider(
+        &mut self,
+        id: EntityId,
+        mesh: &mut PickMesh,
+        pose: &[BonePose],
+        height: Fixed,
+        preference: u8,
+    ) -> Result<(), PickError> {
+        let Some(sample) = self.frame.unit(id) else {
+            return Ok(());
+        };
+        let unit = sample.observation();
+        if unit.template != Some(mesh.template) {
+            return Err(PickError::WrongTemplate);
+        }
+        mesh.pose(pose)?;
+        let transform = sample.transform();
+        let [x, y] = heading(Angle {
+            brads: transform.facing,
+        });
+        let yaw = [[x, y, 0], [-y, x, 0], [0, 0, ONE]];
+        let root = [transform.xy[0], transform.xy[1], height.raw].map(i64::from);
+        let mut best = None;
+        let mut screen = Bounds {
+            min: [i64::MAX; 2],
+            max: [i64::MIN; 2],
+        };
+        for hit in &mesh.volumes {
+            let joint = mesh.joints[hit.bone];
+            if joint.scale <= 0 {
+                continue;
+            }
+            let origin = add(root, world(yaw, joint.origin));
+            let basis = if hit.translation_only {
+                axes(Rotation::IDENTITY)
+            } else {
+                axes(joint.rotation).map(|v| world(yaw, v))
+            };
+            let corners = hit
+                .corners
+                .map(|corner| corner.map(|c| (i64::from(c) * i64::from(joint.scale)) >> 16));
+            let unproject = |p| local(basis, sub(p, origin));
+            if let Some(depth) = entry(unproject(self.camera.eye.0), unproject(self.end), corners) {
+                best = Some(best.map_or(depth, |old: u64| old.min(depth)));
+            }
+            for bits in 0usize..8 {
+                let vertex = from_fn(|i| corners[(bits >> i) & 1][i]);
+                if let Some(p) = self.camera.project(add(origin, world(basis, vertex))) {
+                    screen.include(p);
+                }
+            }
+        }
+        let Some(depth) = best else { return Ok(()) };
+        if bota_core::kind_def(unit.kind).structure {
+            let rank = (depth, id);
+            if self.building.is_none_or(|prior| rank < prior) {
+                self.building = Some(rank);
+            }
+        } else if screen.min[0] <= screen.max[0] {
+            let rank = (
+                screen.distance(self.point),
+                unit.hero.is_none(),
+                preference,
+                id,
+            );
+            if self.body.is_none_or(|(prior, _)| rank < prior) {
+                self.body = Some((rank, depth));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn hit(&self) -> Option<Picked> {
+        let id = match (self.body, self.building) {
+            (Some((_, body)), Some((front, id))) if front < body => id,
+            (Some(((_, _, _, id), _)), _) | (_, Some((_, id))) => id,
+            _ => return None,
+        };
+        Some(Picked {
+            stamp: self.frame.presented(),
+            id,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picked {
+    stamp: Presented,
+    id: EntityId,
+}
+impl Picked {
+    pub fn id(self) -> EntityId {
+        self.id
+    }
+    pub fn select(self) -> Input {
+        Input::Select(self.stamp, self.id)
+    }
+    pub fn cast(self, slot: bota_proto::AbilitySlot) -> Input {
+        Input::Play(
+            self.stamp,
+            crate::api::Action::Cast(slot, bota_proto::Target::Unit(self.id)),
+        )
+    }
+    pub fn attack(self) -> Input {
+        Input::Play(
+            self.stamp,
+            crate::api::Action::Attack(bota_proto::Target::Unit(self.id)),
+        )
+    }
+}

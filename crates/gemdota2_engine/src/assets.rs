@@ -26,7 +26,14 @@ pub enum AssetError {
     EpochExhausted,
 }
 
+impl ResidentAppearance<'_> {
+    pub fn template(&self) -> UnitTemplateId {
+        self.template
+    }
+}
+
 pub struct ResidentAppearance<'a> {
+    template: UnitTemplateId,
     pub appearance: &'a Appearance,
     pub model: &'a Model,
     pub source: &'a SourceModel,
@@ -65,6 +72,7 @@ impl Resources {
             require(assets.get(pack.key(appearance.base.model).ok_or(AssetError::Missing)?))?;
         let source = require(assets.get(pack.key(model.source).ok_or(AssetError::Missing)?))?;
         Ok(ResidentAppearance {
+            template,
             appearance,
             model,
             source,

@@ -8,6 +8,7 @@ mod app;
 mod assets;
 mod clock;
 mod input;
+mod picking;
 mod playout;
 mod queue;
 mod sound;
@@ -20,6 +21,7 @@ pub mod api {
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
+    pub use super::picking::{Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
         Control, Live, Playback, Speed, StreamTime, Tick, TickRate, TimingError,
     };

@@ -29,3 +29,5 @@ The engine owns the clock, viewer, world history, binding decisions and occurren
 Mount the validated pack through `AssetEvent::Mount`. The application owns a fresh asset epoch. Workers use that epoch for `Pack::request` and send a stamped ready, fetch-failed or rejected event. The engine ignores and counts stale completions. Native cache access requires the `cache` feature.
 
 `gemdota2_render::Projection` maps ordered visible body parts to model slots. Supply the presented bracket, a model-specific elevation, scale, bounds and palette. The projection sends an ordered batch to `Renderer::apply` and returns the Q0.16 sample. An upload refusal leaves the previous mapping intact. Recreate the projection with the renderer on a new baseline.
+
+`ResidentAppearance::pick_mesh` binds one authored hitbox set and mesh selection to an animation rig. `WorldFrame::picker` takes a physical cursor and camera with a caller-supplied ground depth. Supply the CPU pose at the presented instant to `consider`. Picked orders retain that cut. Model and screen math are integer throughout.
