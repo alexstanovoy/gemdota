@@ -5,7 +5,9 @@ use bota_client_core::{
     Ingested, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, order_legality::Verdict,
 };
 use bota_proto::{OutgoingOrder, RejectReason, ServerMsg};
-use gemdota2_engine::api::{LobbyView, RoutedOrder, SessionPort, TickRate, TimingError, Update};
+use gemdota2_engine::api::{
+    LobbyView, Outcome, RoutedOrder, SessionPort, TickRate, TimingError, Update,
+};
 use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,7 +179,8 @@ impl SessionPort for Session {
                 }
             }
             Ingested::Rejected { seq, reason } => Update::Rejected { seq, reason },
-            Ingested::Over { .. } | Ingested::Aborted { .. } => Update::End,
+            Ingested::Over { winner, .. } => Update::End(Outcome::Finished(winner)),
+            Ingested::Aborted { reason, .. } => Update::End(Outcome::Aborted(reason)),
             Ingested::Resumed { .. } | Ingested::Unheard => Update::Other,
         })
     }

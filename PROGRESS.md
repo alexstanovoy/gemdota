@@ -15,6 +15,7 @@
 | Shared wire adapter, headless native lobby probe (`ADDRESS NAME`) and WebClient socket callbacks | Frame round trip plus trailing-data refusal passed. Wasm32 check passed. Neither host displays a client yet. |
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
+| Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
 | Negative checks | Six isolated source and graph controls passed. Six counted clock exceptions, all in the native port or measurement harnesses. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |

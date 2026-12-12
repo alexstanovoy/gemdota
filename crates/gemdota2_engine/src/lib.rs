@@ -18,7 +18,7 @@ mod world;
 
 pub mod api {
     pub use super::app::{
-        AppError, ClientApp, Input, LobbyView, Phase, SessionPort, Transmission, Update,
+        AppError, ClientApp, Input, LobbyView, Outcome, Phase, SessionPort, Transmission, Update,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};

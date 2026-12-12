@@ -206,7 +206,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
     );
     player.act(Input::Leave);
     opponent.act(Input::EndTurn);
-    player.until("match ends", |app| app.phase() == Phase::Ended);
+    player.until("match ends", |app| matches!(app.phase(), Phase::Ended(_)));
 }
 
 #[test]
@@ -342,5 +342,33 @@ fn refusal_receipt_and_settlement_are_three_distinct_boundaries() {
     expect(
         player.app().rejection(),
         Expected::contract("no server rejection of the admitted learn command", None),
+    );
+}
+
+#[test]
+fn a_finished_match_reports_the_winning_side_and_disables_input() {
+    use gemdota2_engine::api::{AppError, InputError, Outcome};
+    let server = Server::solo();
+    let [mut left, mut right] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let stale = left.frame().presented();
+    right.act(Input::Leave);
+    left.act(Input::EndTurn);
+    left.until("authoritative end", |app| {
+        matches!(app.phase(), Phase::Ended(_))
+    });
+    expect(
+        left.app().phase(),
+        Expected::contract(
+            "permanent leave awards the game to the other side",
+            Phase::Ended(Outcome::Finished(Team::Radiant)),
+        ),
+    );
+    expect(
+        left.try_act(Input::Play(stale, Action::Move(Vec2::ZERO)))
+            .err(),
+        Expected::contract(
+            "no postgame orders",
+            Some(AppError::Input(InputError::WrongPhase)),
+        ),
     );
 }

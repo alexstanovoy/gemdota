@@ -22,8 +22,14 @@ pub enum Phase {
     Selecting,
     Starting,
     Playing,
-    Ended,
+    Ended(Outcome),
     Disconnected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Finished(Team),
+    Aborted(bota_proto::AbortReason),
 }
 
 #[derive(Debug)]
@@ -93,7 +99,7 @@ pub enum Update {
         reason: RejectReason,
     },
     Resume,
-    End,
+    End(Outcome),
     Ping,
     Other,
 }
@@ -327,7 +333,10 @@ impl<S: SessionPort> ClientApp<S> {
                 self.outbox.clear();
                 self.phase = Phase::Starting;
             }
-            Update::End => self.phase = Phase::Ended,
+            Update::End(outcome) => {
+                self.phase = Phase::Ended(outcome);
+                self.outbox.clear();
+            }
             Update::Ping => self.enqueue(at, ClientMsg::Pong)?,
             Update::Other => {}
         }

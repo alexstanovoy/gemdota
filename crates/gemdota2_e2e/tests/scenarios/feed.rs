@@ -173,3 +173,46 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         Expected::owner("connection reaches lobby", Phase::Lobby),
     );
 }
+
+#[test]
+fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
+    use gemdota2_engine::api::Outcome;
+    let mut app = ClientApp::new(Session::default());
+    let mut clock = Clock::new(Manual::default());
+    let at = clock.now().unwrap();
+    app.input(at, Input::Connect("seat".into())).unwrap();
+    app.advance_to(at, |_| {}).unwrap();
+    clock.port_mut().nanos = 1;
+    let at = clock.now().unwrap();
+    app.server(
+        at,
+        ServerMsg::Welcome {
+            player_id: PlayerId(1),
+            slot: Some(SlotId(0)),
+            tick_rate: 20,
+            mode: TickMode::Lockstep,
+        },
+    )
+    .unwrap();
+    let reason = bota_proto::AbortReason::TimeLimit;
+    app.server(
+        at,
+        ServerMsg::MatchAborted {
+            reason,
+            stats: None,
+        },
+    )
+    .unwrap();
+    app.advance_to(at, |_| {}).unwrap();
+    expect(
+        app.phase(),
+        Expected::contract(
+            "service abort remains distinct from a draw",
+            Phase::Ended(Outcome::Aborted(reason)),
+        ),
+    );
+    expect(
+        app.pop_outgoing().is_none(),
+        Expected::contract("drop pending traffic when the session ends", true),
+    );
+}
