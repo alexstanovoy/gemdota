@@ -36,7 +36,7 @@ impl<'a> PoseSampler<'a> {
         Self {
             graph,
             locals: bones.into(),
-            scratch: vec![BonePose::IDENTITY; 2 * (1 + graph.depth) * bones.len()]
+            scratch: vec![BonePose::IDENTITY; (3 + 2 * graph.depth) * bones.len()]
                 .into_boxed_slice(),
         }
     }
@@ -181,18 +181,56 @@ impl Evaluation<'_> {
             self.layer(layer, cycle, Weight::ONE, composed, rest);
         }
         let mask = sequence.mask.and_then(|id| self.graph.mask(id));
-        for (i, (dst, &pose)) in output.iter_mut().zip(composed.iter()).enumerate() {
-            let w = mask.map_or(weight, |mask| weight.product(mask.weights[i]));
-            if w != Weight::ZERO {
-                *dst = if delta {
-                    dst.add_delta(pose, w)
-                } else {
-                    dst.blend(pose, w)
-                };
+        let weight_for = |i: usize| mask.map_or(weight, |mask| weight.product(mask.weights[i]));
+        if sequence.flags.worldspace {
+            self.blend_world(composed, output, rest, weight_for);
+        } else {
+            for (i, (dst, &pose)) in output.iter_mut().zip(composed.iter()).enumerate() {
+                let w = weight_for(i);
+                if w != Weight::ZERO {
+                    *dst = if delta {
+                        dst.add_delta(pose, w)
+                    } else {
+                        dst.blend(pose, w)
+                    };
+                }
             }
         }
         for layer in sequence.layers.iter().filter(|l| !l.local) {
             self.layer(layer, cycle, weight, output, scratch);
+        }
+    }
+
+    /// Legacy world-space layers blend orientations in the common model frame.
+    /// Keep translations local so a parent's rotation preserves joint lengths.
+    fn blend_world(
+        &self,
+        target: &mut [BonePose],
+        output: &mut [BonePose],
+        scratch: &mut [BonePose],
+        weight: impl Fn(usize) -> Weight,
+    ) {
+        let (from, solved) = scratch.split_at_mut(output.len());
+        for (i, bone) in self.graph.rig().bones.iter().enumerate() {
+            let parent = |frames: &[BonePose]| {
+                bone.parent
+                    .map_or(crate::Rotation::IDENTITY, |p| frames[p].rotation)
+            };
+            let parent_rotation = parent(solved);
+            let w = weight(i);
+            let original = output[i];
+            from[i].rotation = parent(from).compose(original.rotation);
+            target[i].rotation = parent(target).compose(target[i].rotation);
+            if w == Weight::ZERO {
+                solved[i].rotation = parent_rotation.compose(original.rotation);
+                continue;
+            }
+            let world = from[i].rotation.blend(target[i].rotation, w);
+            solved[i].rotation = world;
+            let mut local = target[i];
+            local.rotation = original.rotation;
+            output[i] = original.blend(local, w);
+            output[i].rotation = parent_rotation.conjugate().compose(world);
         }
     }
 

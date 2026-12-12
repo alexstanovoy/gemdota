@@ -65,6 +65,11 @@ impl Rotation {
         }))
     }
 
+    pub fn conjugate(self) -> Self {
+        let [x, y, z, w] = self.0;
+        Self([-x, -y, -z, w])
+    }
+
     pub fn compose(self, other: Self) -> Self {
         if other == Self::IDENTITY {
             return self;

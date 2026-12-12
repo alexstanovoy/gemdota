@@ -871,3 +871,76 @@ fn lost_disclosure_drops_old_slots_drivers_and_pending_markers() {
         Err(AnimError::StaleHandle)
     );
 }
+
+#[test]
+fn worldspace_upper_body_inherits_the_clip_orientation_above_an_unmasked_parent() {
+    let graph = load(&Install::open(), "bloodseeker");
+    let id = graph.sequence_named("cast_thirst").unwrap();
+    let sequence = graph.sequence(id).unwrap();
+    assert!(sequence.flags.worldspace);
+    let [Source::Clip(clip)] = sequence.grid.cells() else {
+        panic!("clip")
+    };
+    let tracks = &graph.clip(*clip).unwrap().bones;
+    let mut sampler = PoseSampler::new(&graph);
+    sampler
+        .layer(id, Cycle::ZERO, Weight::ONE, &PoseInputs::new(&graph))
+        .unwrap();
+    // Source stores local keys. The upper-body list starts at spine1, so retaining
+    // the bind root requires changing spine1's local rotation in compensation.
+    let root = graph.bind_pose()[0];
+    let target = tracks[0].rotation[0]
+        .value
+        .compose(tracks[1].rotation[0].value);
+    assert_eq!(sampler.local()[0], root);
+    assert_eq!(
+        sampler.local()[1].rotation,
+        root.rotation.conjugate().compose(target)
+    );
+}
+
+#[test]
+fn tower_constant_overlay_keeps_its_full_pose_and_creep_variants_remain_selectable() {
+    let install = Install::open();
+    let data = install.bytes("models/props_structures/radiant_tower002.vmdl_c");
+    let graph = SequenceGraph::read(&heatel::Resource::parse(&data).unwrap()).unwrap();
+    let mut animator = Animator::new(&graph);
+    let constant = graph.activity("ACT_DOTA_CONSTANT_LAYER").unwrap();
+    let attack = graph.activity("ACT_DOTA_ATTACK").unwrap();
+    animator
+        .start(Slot::overlay(0).unwrap(), intent(constant, -500_000, 1))
+        .unwrap();
+    animator.start(Slot::Base, intent(attack, 0, 2)).unwrap();
+    let marker = animator.next_marker().unwrap();
+    assert_eq!(marker.at, GameTime(400_000));
+    assert_eq!(
+        animator.fire(marker).unwrap().event.name,
+        "AE_DOTA_PLAY_SOUND_ATTACK"
+    );
+    let state = animator.state(GameTime(1_000_000)).unwrap();
+    let layer = state.current(Slot::overlay(0).unwrap()).unwrap();
+    assert_eq!(layer.sequence.index(), 2);
+    assert_eq!(layer.cycle.bits(), 1 << 31);
+    let mut sample = PoseSampler::new(&graph);
+    sample.sample(state).unwrap();
+    let [Source::Clip(clip)] = graph.sequence(layer.sequence).unwrap().grid.cells() else {
+        panic!("clip")
+    };
+    for (i, track) in graph.clip(*clip).unwrap().bones.iter().enumerate() {
+        assert_eq!(
+            sample.local()[i],
+            track.sample(Span(1_500_000), graph.bind_pose()[i])
+        );
+    }
+
+    let data = install.bytes("models/creeps/lane_creeps/creep_radiant_melee/radiant_melee.vmdl_c");
+    let creep = SequenceGraph::read(&heatel::Resource::parse(&data).unwrap()).unwrap();
+    let attacks = creep
+        .candidates(creep.activity("ACT_DOTA_ATTACK").unwrap(), &[])
+        .unwrap();
+    assert_eq!(
+        attacks.map(|v| v.sequence.index()).collect::<Vec<_>>(),
+        [8, 9, 10, 11, 12, 13]
+    );
+    assert_eq!(creep.sequence_count(), 154);
+}
