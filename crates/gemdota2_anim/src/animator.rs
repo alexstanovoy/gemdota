@@ -38,7 +38,7 @@ impl Slot {
     }
 }
 
-/// Client-side routing data. The script supplies the symbolic slot, not the dump's
+/// The script supplies a symbolic slot. The client's routing data assigns its
 /// overlay index. Keep an absent gesture distinct from all three.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GestureSlots {
@@ -114,6 +114,22 @@ pub enum AnimError {
     TooManyTransitions,
     TimeOverflow,
 }
+
+impl std::fmt::Display for AnimError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OutOfOrder => "animation input precedes the last applied timestamp",
+            Self::MarkerDue => "dispatch the pending animation marker before advancing",
+            Self::StaleHandle => "animation occurrence or deadline is no longer active",
+            Self::NoSequence => "no eligible animation sequence",
+            Self::WrongGraph => "animation inputs do not match the model graph",
+            Self::TooManyTransitions => "too many simultaneous animation transitions",
+            Self::TimeOverflow => "animation time or generation is out of range",
+        })
+    }
+}
+
+impl std::error::Error for AnimError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handle {

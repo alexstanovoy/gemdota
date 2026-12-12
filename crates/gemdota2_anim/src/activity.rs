@@ -1,7 +1,7 @@
 //! Activity resolution works exclusively on ASEQ activity rows and active modifier ids.
 use crate::{DrawKey, Purpose, SequenceGraph, SequenceId};
 use heatel::anim::ActivityEntry;
-use std::num::NonZeroU64;
+use std::{collections::BTreeMap, num::NonZeroU64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActivityId(usize);
@@ -31,8 +31,9 @@ impl Variant {
 
 #[derive(Default)]
 pub(crate) struct Activities {
-    rows: Vec<(String, Vec<Variant>)>,
-    modifiers: Vec<String>,
+    names: BTreeMap<String, ActivityId>,
+    rows: Vec<Vec<Variant>>,
+    modifiers: BTreeMap<String, ModifierId>,
 }
 
 impl Activities {
@@ -44,15 +45,12 @@ impl Activities {
         let mut current: Option<&mut Variant> = None;
         for entry in entries {
             if entry.is_activity() {
-                let index = self
-                    .rows
-                    .iter()
-                    .position(|(name, _)| name == &entry.name)
-                    .unwrap_or_else(|| {
-                        self.rows.push((entry.name.clone(), Vec::new()));
-                        self.rows.len() - 1
-                    });
-                let variants = &mut self.rows[index].1;
+                let id = *self.names.entry(entry.name.clone()).or_insert_with(|| {
+                    let id = ActivityId(self.rows.len());
+                    self.rows.push(Vec::new());
+                    id
+                });
+                let variants = &mut self.rows[id.0];
                 variants.push(Variant {
                     sequence,
                     weight: u32::try_from(entry.weight)
@@ -61,17 +59,13 @@ impl Activities {
                 });
                 current = variants.last_mut();
             } else if let Some(row) = &mut current {
-                let id = ModifierId(
-                    self.modifiers
-                        .iter()
-                        .position(|name| name == &entry.name)
-                        .unwrap_or_else(|| {
-                            self.modifiers.push(entry.name.clone());
-                            self.modifiers.len() - 1
-                        }),
-                );
+                let next = ModifierId(self.modifiers.len());
+                let id = *self.modifiers.entry(entry.name.clone()).or_insert(next);
                 // Repeated cosmetic tags count once.
                 if !row.required.contains(&id) {
+                    if row.required.len() == 64 {
+                        return Err("activity has too many required modifiers".into());
+                    }
                     row.required.push(id);
                 }
             }
@@ -81,27 +75,24 @@ impl Activities {
 }
 
 impl SequenceGraph {
-    pub fn activity(&self, name: &str) -> Option<ActivityId> {
+    /// Names in lexical order with model-local handles. Variant order remains ASEQ order.
+    pub fn activities(&self) -> impl Iterator<Item = (&str, ActivityId)> {
         self.activities
-            .rows
+            .names
             .iter()
-            .position(|(n, _)| n == name)
-            .map(ActivityId)
+            .map(|(n, &id)| (n.as_str(), id))
+    }
+
+    pub fn activity(&self, name: &str) -> Option<ActivityId> {
+        self.activities.names.get(name).copied()
     }
 
     pub fn modifier(&self, name: &str) -> Option<ModifierId> {
-        self.activities
-            .modifiers
-            .iter()
-            .position(|n| n == name)
-            .map(ModifierId)
+        self.activities.modifiers.get(name).copied()
     }
 
     pub fn variants(&self, activity: ActivityId) -> Option<&[Variant]> {
-        self.activities
-            .rows
-            .get(activity.0)
-            .map(|(_, v)| v.as_slice())
+        self.activities.rows.get(activity.0).map(Vec::as_slice)
     }
 
     /// Most required tags wins, then earliest active tag in caller priority order.

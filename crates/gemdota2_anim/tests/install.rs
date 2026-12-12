@@ -9,6 +9,20 @@ fn install() -> &'static Install {
     INSTALL.get_or_init(Install::open)
 }
 
+fn enabled_units(install: &Install) -> impl Iterator<Item = (heatel::keyvalues::Kv, String)> + '_ {
+    install
+        .pak
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+        .filter_map(|entry| {
+            let path = entry.path();
+            let key = path.rsplit_once('/')?.1.trim_end_matches(".txt");
+            let file = install.script(&path);
+            let unit = file.get("DOTAHeroes")?.get(key)?;
+            (unit.get("Enabled")?.as_str()? == "1").then(|| (file, key.to_owned()))
+        })
+}
+
 #[test]
 fn script_preserves_three_gesture_slots_absence_levels_and_channels() {
     let install = install();
@@ -112,6 +126,11 @@ const KEY: DrawKey = DrawKey {
 fn axe_attack_eligibility_and_upper_body_weights_follow_aseq() {
     let graph = load(install(), "axe");
     let attack = graph.activity("ACT_DOTA_ATTACK").unwrap();
+    assert!(
+        graph
+            .activities()
+            .any(|(name, id)| name == "ACT_DOTA_ATTACK" && id == attack)
+    );
     let options = |modifiers: &[ModifierId]| {
         graph
             .candidates(attack, modifiers)
@@ -726,20 +745,8 @@ fn enabled_roster_retains_every_graph_and_physics_table_in_build_6997() {
     let mut physics = [0; 6];
     let mut events = [0; 4];
     let mut bindings = [0; 4];
-    for entry in install
-        .pak
-        .entries()
-        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
-    {
-        let path = entry.path();
-        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
-        let file = install.script(&path);
-        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
-            continue;
-        };
-        if unit.get("Enabled").and_then(heatel::keyvalues::Kv::as_str) != Some("1") {
-            continue;
-        }
+    for (file, key) in enabled_units(install) {
+        let unit = file.get("DOTAHeroes").unwrap().get(&key).unwrap();
         let model = unit.get("Model").unwrap().as_str().unwrap();
         let bytes = install.bytes(&format!("{model}_c"));
         let resource = heatel::Resource::parse(&bytes).unwrap();
@@ -1146,20 +1153,8 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
     let shared = install.script("scripts/npc/npc_abilities.txt");
     let global = shared.get("DOTAAbilities").unwrap();
     let mut slots = [0; 4];
-    for entry in install
-        .pak
-        .entries()
-        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
-    {
-        let path = entry.path();
-        let key = path.rsplit_once('/').unwrap().1.trim_end_matches(".txt");
-        let file = install.script(&path);
-        let Some(unit) = file.get("DOTAHeroes").and_then(|r| r.get(key)) else {
-            continue;
-        };
-        if unit.get("Enabled").and_then(heatel::keyvalues::Kv::as_str) != Some("1") {
-            continue;
-        }
+    for (file, key) in enabled_units(install) {
+        let unit = file.get("DOTAHeroes").unwrap().get(&key).unwrap();
         for (key, _) in unit
             .get("AbilityDefinitions")
             .and_then(heatel::keyvalues::Kv::block)

@@ -1,24 +1,33 @@
 //! Animation decisions and Source-space pose sampling at signed game times.
+//!
+//! Compile each installed model with [`SequenceGraph::read`]. Its identifiers are
+//! local to that graph. Resolve animation references and modifiers at asset load,
+//! then supply disclosed occurrences to [`Animator`] in presentation order.
+//!
+//! [`Animator::state`] and [`PoseSampler::sample`] do not advance playback. Dispatch
+//! [`Animator::next_marker`] deadlines separately. Keep [`ClothSim`] on a visual
+//! copy of the matrices if the analytic pose is also needed for picking.
 
-mod draw;
-pub use draw::*;
-mod time;
-pub use time::*;
-mod bindings;
-pub use bindings::*;
-mod graph;
-pub use graph::*;
 mod activity;
-pub use activity::*;
-mod blend;
-pub use blend::*;
-mod clip;
-pub use clip::*;
-mod skeleton;
-pub use skeleton::*;
-mod sample;
-pub use sample::*;
 mod animator;
-pub use animator::*;
+mod bindings;
+mod blend;
+mod clip;
 mod cloth;
+mod draw;
+mod graph;
+mod sample;
+mod skeleton;
+mod time;
+
+pub use activity::*;
+pub use animator::*;
+pub use bindings::*;
+pub use blend::*;
+pub use clip::*;
 pub use cloth::*;
+pub use draw::*;
+pub use graph::*;
+pub use sample::*;
+pub use skeleton::*;
+pub use time::*;
