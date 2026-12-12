@@ -16,3 +16,7 @@ pub use mix::{GroupId, Meters, MixId, Mixer, PullError, Routing};
 
 /// Physical voices after authored limits and repeat blocking.
 pub const MAX_VOICES: usize = 64;
+mod cook;
+mod stack;
+pub use cook::{Cooker, Npc};
+pub use stack::{Catalog, Track};

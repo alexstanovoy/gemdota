@@ -18,4 +18,12 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   triggers and the main VMIX graph. `deterministic-render` uses libm for dynamics.
   Install checks need `DOTA_DIR` pointing at game/dota, sibling game/core and
   `-- --include-ignored`. Release routing and exact impulse, seam, ramp tests passed.
-- Next are stack execution, projected source lifetimes, speech, music and cost.
+- `Cooker::load` takes a VPK read callback and a manifest or explicit override.
+  Mount dota first, then core. The build 6997 root manifest yields 8,798 event
+  names and 118 stacks across those mounts. Three unavailable imports (dark
+  carnival act 2, test, staging) are reported in `unavailable`. A missing root fails.
+  `npc` adds GameSoundsFile and VoiceFile and returns authored bindings.
+  `Catalog::compile` follows stack imports and child starts from selected roots.
+  The catalog scenario checks these links, the three Axe attack files, intentional
+  silence, and decoding a VO line with lip data.
+- Next are execution, projected source lifetimes, speech, music and cost.
