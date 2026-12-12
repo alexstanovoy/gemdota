@@ -7,16 +7,14 @@ fn install() -> (DirSource, Vpk) {
     (source, vpk)
 }
 
-fn stock_with(
-    path: &str,
-    setup: impl FnOnce(&mut heatel::panorama::Layout, &DirSource, &Vpk),
-) -> Ui {
+fn stock_with(path: &str, setup: impl FnOnce(&mut gemdota2_ui::Document, &DirSource, &Vpk)) -> Ui {
     let (source, vpk) = install();
-    let mut xml = read_layout(
+    let xml = read_layout(
         &vpk.read_file(&source, &format!("panorama/layout/{path}.vxml_c"))
             .unwrap(),
     )
     .unwrap();
+    let mut xml = gemdota2_ui::Document::from(xml);
     setup(&mut xml, &source, &vpk);
     let core = DirSource::new(
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap()).join("../core"),
@@ -83,15 +81,19 @@ fn four_ability_buttons_match_the_build_6997_hud_panel_dump() {
                 .unwrap(),
         )
         .unwrap();
-        list.styles.extend(button.styles);
-        let mut slots = list.root.take().unwrap();
+        let kind = button.root.as_ref().unwrap().kind.clone();
+        list.register(button).unwrap();
+        let mut slots = list.layout.root.take().unwrap();
         slots.id = Some("abilities".into());
         for index in 0..4 {
-            let mut slot = button.root.as_ref().unwrap().clone();
+            let mut slot = Panel {
+                kind: kind.clone(),
+                ..Panel::default()
+            };
             slot.id = Some(format!("Ability{index}"));
             slots.children.push(slot);
         }
-        list.root = Some(Panel {
+        list.layout.root = Some(Panel {
             kind: "Panel".into(),
             classes: vec!["Reborn".into()],
             children: vec![slots],
@@ -167,4 +169,35 @@ fn changing_the_selected_ability_changes_only_its_localized_dialog_fields() {
         ui.set_text(&title, UiText::Token(key)).unwrap();
         assert_eq!(ui.flush(), Work::default());
     }
+}
+
+#[test]
+fn stock_tooltip_mounts_the_installed_ability_details_template_by_its_root_tag() {
+    let mut ui = stock_with("tooltips/tooltip_ability", |doc, source, vpk| {
+        let details = read_layout(
+            &vpk.read_file(source, "panorama/layout/ability_details.vxml_c")
+                .unwrap(),
+        )
+        .unwrap();
+        doc.register(details).unwrap();
+    });
+    let widget = ui.resolve(ui.root(), "AbilityDetails").unwrap();
+    let name = ui.resolve(widget, "AbilityName").unwrap();
+    assert_eq!(
+        ui.panel(name).unwrap().attr("text"),
+        Some("#DOTA_AbilityTooltip_Name")
+    );
+    assert_eq!(ui.panel(name).unwrap().style.text.size, U::px(18));
+    ui.set_class(widget, &ui.class("NoAbilityData").unwrap(), true)
+        .unwrap();
+    ui.flush();
+    assert_eq!(
+        ui.panel(widget).unwrap().style.layout.visibility,
+        Visibility::Collapse
+    );
+    assert!(!ui.panel(name).unwrap().geometry.visible);
+    ui.set_class(widget, &ui.class("NoAbilityData").unwrap(), false)
+        .unwrap();
+    ui.flush();
+    assert!(ui.panel(name).unwrap().geometry.visible);
 }

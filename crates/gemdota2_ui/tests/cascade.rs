@@ -108,3 +108,58 @@ fn dialog_scope_shadows_parent_and_user_text_is_never_interpreted() {
         Some("<b>{d:points}</b> (7)")
     );
 }
+
+#[test]
+fn native_widget_styles_apply_only_inside_their_instance_and_share_imports() {
+    use gemdota2_ui::{Document, Viewport};
+    let label = Panel {
+        kind: "Label".into(),
+        id: Some("Name".into()),
+        ..Panel::default()
+    };
+    let widget = Panel {
+        kind: "Widget".into(),
+        id: Some("Child".into()),
+        ..Panel::default()
+    };
+    let host = Panel {
+        kind: "Panel".into(),
+        children: vec![label.clone(), widget.clone()],
+        ..Panel::default()
+    };
+    let wrap = |root: Panel, path: &str| Layout {
+        root: Some(root),
+        styles: vec![StyleInclude { path: path.into() }],
+        ..Layout::default()
+    };
+    let mut doc = Document::from(wrap(host, "base.css"));
+    doc.register(wrap(
+        Panel {
+            children: vec![label],
+            ..widget
+        },
+        "child.css",
+    ))
+    .unwrap();
+    let mut loads = vec![];
+    let ui = Ui::from_styles(
+        DocumentId::new(5).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        doc,
+        |path| {
+            loads.push(path.to_owned());
+            let sheet = match path {
+                "base.vcss_c" => "Label{color:blue;}",
+                "child.vcss_c" => "@import url(\"base.css\"); Label{color:red;}",
+                _ => panic!("unexpected path {path}"),
+            };
+            Ok(heatel::panorama::parse_css(sheet).unwrap())
+        },
+    )
+    .unwrap();
+    assert_eq!(loads, ["base.vcss_c", "child.vcss_c"]);
+    assert_eq!(ui.panels()[1].style.text.color, [0, 0, 255, 255]);
+    let child = ui.resolve(ui.root(), "Child").unwrap();
+    let name = ui.resolve(child, "Name").unwrap();
+    assert_eq!(ui.panel(name).unwrap().style.text.color, [255, 0, 0, 255]);
+}

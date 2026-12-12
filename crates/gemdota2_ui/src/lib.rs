@@ -3,6 +3,8 @@
 
 mod cascade;
 mod dialog;
+mod document;
+pub use document::Document;
 mod geometry;
 mod input;
 mod layout;
@@ -19,7 +21,7 @@ pub use dialog::{DialogVar, LocKey, Locale, PlayerText, UiText};
 use std::{num::NonZeroU32, sync::Arc};
 
 use cascade::{Block, Cascade};
-use heatel::panorama::{self, Layout, MAX_LAYOUT_DEPTH, MAX_PANELS, Stylesheet};
+use heatel::panorama::{self, Stylesheet};
 use layout::Cache;
 pub use layout::Geometry;
 
@@ -33,6 +35,10 @@ pub use style::{
 pub enum Error {
     #[error("layout has no root panel")]
     NoRoot,
+    #[error("duplicate native template for {0}")]
+    DuplicateWidget(String),
+    #[error("unknown layout snippet {0:?}")]
+    MissingSnippet(String),
     #[error("UI time moved backwards")]
     TimeRegression,
     #[error("invalid stylesheet path {0:?}")]
@@ -118,6 +124,7 @@ pub struct Panel {
     pub text: Option<String>,
     pub label: Option<Label>,
     pub geometry: Geometry,
+    scope: cascade::Scope,
     tag: String,
     attributes: Vec<panorama::Attribute>,
 }
@@ -183,7 +190,7 @@ impl Ui {
     pub fn new(
         id: DocumentId,
         viewport: Viewport,
-        layout: Layout,
+        layout: impl Into<Document>,
         mut read: impl FnMut(&str) -> Option<Vec<u8>>,
     ) -> Result<Self, Error> {
         Self::from_styles(id, viewport, layout, |path| {
@@ -196,10 +203,11 @@ impl Ui {
     pub fn from_styles(
         id: DocumentId,
         viewport: Viewport,
-        layout: Layout,
+        layout: impl Into<Document>,
         read: impl FnMut(&str) -> Result<Stylesheet, Error>,
     ) -> Result<Self, Error> {
-        let css = Cascade::load(&layout, read)?;
+        let document = layout.into();
+        let css = Cascade::load(&document, read)?;
         let mut ui = Self {
             id,
             css,
@@ -219,73 +227,16 @@ impl Ui {
             order: Vec::new(),
             order_dirty: true,
         };
-        ui.mount(layout.root.ok_or(Error::NoRoot)?, None, 0, 0)?;
+        ui.mount(
+            &document,
+            document.layout.root.as_ref().ok_or(Error::NoRoot)?,
+            None,
+            0,
+            0,
+        )?;
         ui.flush();
         ui.initialized = true;
         Ok(ui)
-    }
-
-    fn mount(
-        &mut self,
-        xml: panorama::Panel,
-        parent: Option<PanelId>,
-        ordinal: u32,
-        depth: usize,
-    ) -> Result<(), Error> {
-        let slot = self.rows.len();
-        if depth > MAX_LAYOUT_DEPTH || slot >= MAX_PANELS {
-            return Err(Error::Limit("layout depth or panel count"));
-        }
-        let id = PanelId {
-            document: self.id,
-            slot: slot as u32,
-        };
-        let flag = |key: &str, default: bool| {
-            xml.attr(key)
-                .map_or(default, |v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        };
-        self.nodes.push(Node {
-            end: 0,
-            inline: self.css.inline(xml.attr("style"))?,
-            visible: flag("visible", true),
-            children: Vec::with_capacity(xml.children.len()),
-            hit: flag("hittest", true),
-            hit_children: flag("hittestchildren", true),
-            cache: Cache::default(),
-            tracks: Vec::new(),
-            shape_key: None,
-            binding: dialog::Binding::default(),
-        });
-        let state = State {
-            disabled: !flag("enabled", true),
-            selected: flag("selected", false),
-            ..State::default()
-        };
-        self.rows.push(Panel {
-            id,
-            parent,
-            ordinal,
-            state,
-            action: None,
-            tag: xml.kind.to_ascii_lowercase(),
-            kind: xml.kind,
-            name: xml.id,
-            classes: xml.classes,
-            attributes: xml.attributes,
-            style: Style::default(),
-            text: None,
-            label: None,
-            geometry: Geometry::default(),
-        });
-        if self.rows[slot].attr("text").is_some() {
-            self.prepare_label(slot);
-        }
-        for (ordinal, child) in xml.children.into_iter().enumerate() {
-            self.nodes[slot].children.push(self.rows.len());
-            self.mount(child, Some(id), ordinal as u32, depth + 1)?;
-        }
-        self.nodes[slot].end = self.rows.len();
-        Ok(())
     }
 
     pub fn panels(&self) -> &[Panel] {

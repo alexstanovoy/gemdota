@@ -1,11 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use heatel::panorama::{
-    self, Combinator, CompoundSelector, Declaration, Layout, MAX_LAYOUT_DEPTH, MAX_RULES,
-    PseudoClass, Selector, Stylesheet,
+    self, Combinator, CompoundSelector, Declaration, MAX_LAYOUT_DEPTH, MAX_RULES, PseudoClass,
+    Selector, Stylesheet,
 };
 
 use crate::{Error, Panel, Style};
@@ -45,7 +42,23 @@ impl Block {
     }
 }
 
+/// A bounded set of sheets inherited from enclosing VXML documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Scope([u64; 4]);
+
+impl Scope {
+    pub fn include(&mut self, other: Self) {
+        for (set, more) in self.0.iter_mut().zip(other.0) {
+            *set |= more;
+        }
+    }
+    fn has(self, key: usize) -> bool {
+        self.0[key / 64] & (1 << (key % 64)) != 0
+    }
+}
+
 struct Rule {
+    sheet: usize,
     selector: Selector,
     specificity: (u32, u32, u32),
     block: usize,
@@ -53,6 +66,7 @@ struct Rule {
 
 #[derive(Default)]
 pub(crate) struct Cascade {
+    pub scopes: Vec<Scope>,
     defines: Defines,
     blocks: Vec<Block>,
     rules: Vec<Rule>,
@@ -65,13 +79,17 @@ pub(crate) struct Cascade {
 
 impl Cascade {
     pub fn load(
-        layout: &Layout,
+        document: &crate::Document,
         mut read: impl FnMut(&str) -> Result<Stylesheet, Error>,
     ) -> Result<Self, Error> {
         let mut css = Self::default();
-        let mut loaded = BTreeSet::new();
-        for include in &layout.styles {
-            css.import(&include.path, &mut read, &mut loaded, 0)?;
+        let mut loaded = BTreeMap::new();
+        for layout in std::iter::once(&document.layout).chain(&document.widgets) {
+            let mut scope = Scope::default();
+            for include in &layout.styles {
+                scope.include(css.import(&include.path, &mut read, &mut loaded, 0)?);
+            }
+            css.scopes.push(scope);
         }
         // Stable order preserves document order across selectors with equal specificity.
         css.rules.sort_by_key(|rule| rule.specificity);
@@ -101,19 +119,23 @@ impl Cascade {
         &mut self,
         raw: &str,
         read: &mut impl FnMut(&str) -> Result<Stylesheet, Error>,
-        loaded: &mut BTreeSet<String>,
+        loaded: &mut BTreeMap<String, Scope>,
         depth: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<Scope, Error> {
         let path = style_path(raw)?;
-        if !loaded.insert(path.clone()) {
-            return Ok(());
+        if let Some(scope) = loaded.get(&path) {
+            return Ok(*scope);
         }
-        if depth >= 32 || loaded.len() > 256 {
+        if depth >= 32 || loaded.len() >= 256 {
             return Err(Error::Limit("stylesheet imports"));
         }
+        let key = loaded.len();
+        let mut scope = Scope::default();
+        scope.0[key / 64] = 1 << (key % 64);
+        loaded.insert(path.clone(), scope);
         let sheet = read(&path)?;
         for nested in &sheet.imports {
-            self.import(nested, read, loaded, depth + 1)?;
+            scope.include(self.import(nested, read, loaded, depth + 1)?);
         }
         for def in sheet.defines {
             self.defines.insert(def.name, def.value);
@@ -128,13 +150,15 @@ impl Cascade {
             for selector in rule.selectors {
                 let specificity = selector.specificity();
                 self.rules.push(Rule {
+                    sheet: key,
                     selector,
                     specificity,
                     block,
                 });
             }
         }
-        Ok(())
+        loaded.insert(path, scope);
+        Ok(scope)
     }
 
     pub fn inline(&self, style: Option<&str>) -> Result<Block, Error> {
@@ -183,7 +207,10 @@ impl Cascade {
         if let Some(bucket) = self.tags.get(&node.tag) {
             scratch.extend_from_slice(bucket);
         }
-        scratch.retain(|&k| matches(&self.rules[k].selector, rows, i, ancestors));
+        scratch.retain(|&k| {
+            node.scope.has(self.rules[k].sheet)
+                && matches(&self.rules[k].selector, rows, i, ancestors)
+        });
         scratch.sort_unstable();
         for important in [false, true] {
             for &k in scratch.iter() {
