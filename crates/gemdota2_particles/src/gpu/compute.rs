@@ -154,6 +154,15 @@ impl Frame {
     }
 }
 
+/// End markers for host profiling. The caller supplies the timer.
+#[derive(Debug, Clone, Copy)]
+pub enum Phase {
+    Simulate,
+    Pack,
+    Upload,
+    Submit,
+}
+
 pub struct Evaluator {
     effects: Vec<CpuParticleSim>,
     frame: Frame,
@@ -284,6 +293,18 @@ impl Evaluator {
         actions: &[(EffectId, Action)],
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<Stats, Error> {
+        self.dispatch_profiled(at, points, actions, timestamps, |_| {})
+    }
+
+    /// Same command stream as dispatch, with one marker after each host phase.
+    pub fn dispatch_profiled(
+        &mut self,
+        at: GameTime,
+        points: &[ControlPoints],
+        actions: &[(EffectId, Action)],
+        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        mut mark: impl FnMut(Phase),
+    ) -> Result<Stats, Error> {
         self.validate(at, points, actions)?;
         self.pending_launch = false;
         for (effect, sample) in self.effects.iter_mut().zip(points) {
@@ -296,12 +317,14 @@ impl Evaluator {
                 .expect("validated id")
                 .apply(action);
         }
+        mark(Phase::Simulate);
         self.frame.clear();
         for effect in &mut self.effects {
             self.frame
                 .append(effect.id(), self.frame.spans.len(), &mut effect.root);
         }
         let stats = self.frame.stats();
+        mark(Phase::Pack);
         if stats.rows == 0 {
             return Ok(stats);
         }
@@ -315,6 +338,7 @@ impl Evaluator {
             self.bind = self.buffers.bind(&self.device, &self.pipeline);
         }
         self.buffers.upload(&self.queue, &self.frame);
+        mark(Phase::Upload);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -331,6 +355,7 @@ impl Evaluator {
         }
         self.queue.submit([encoder.finish()]);
         self.current = 1 - self.current;
+        mark(Phase::Submit);
         Ok(stats)
     }
 
