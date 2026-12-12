@@ -6,7 +6,7 @@
 | Match-rate playout, 3-second arrival window, p95 jitter, bounded slew and holds, catch-up, snap, reconnect, playback controls | Six `scenarios::playout` tests passed at 10–240 Hz. |
 | Bounded event queue, stable ties, late rejection, overflow count and wakeups | `scenarios::queue` passed. |
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
-| Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs. |
+| Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs, including a same-ability rebind. |
 | One event-driven ClientApp and a pinned Seat adapter. Lobby, filtered chat, complete ticks, command admission, observed order tick and bounded outbox | Two `scenarios::feed` tests and core Clippy passed. The pin warns about an unused replay writer method with the writer disabled. |
 | In-process two-player lockstep server over framed loopback. The last join starts selection. Server picks precede MatchStart on this pin. | `join_chat_start_select_and_play_a_live_solo_match` passed in 0.17 s. Checks lobby, chat echo, hero, selection, movement, attack-move, learn, cast event and leave. |
 | Second two-seat scenario at the demo map starts | `displayed_enemy_receives_a_targeted_melee_strike` passed in 0.06 s. Exact spawn positions, attack target, one launch and one damage event. Hero Demo requires cheats enabled. No cheat orders. |

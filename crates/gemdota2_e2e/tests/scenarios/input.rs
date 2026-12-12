@@ -45,3 +45,33 @@ fn pointer_commands_preserve_the_exact_aim() {
         ),
     );
 }
+
+#[test]
+fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
+    use bota_proto::{HeroId, SlotId};
+    use gemdota2_testkit::Server;
+    let server = Server::demo();
+    let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let rate = player.app().rate().unwrap();
+    let mut world = World::new(rate, Team::Radiant, 1);
+    let mut view = player.frame().snapshot().clone();
+    let at = player.now();
+    world
+        .ingest(at, Arc::new(view.clone()), &[], |_| {})
+        .unwrap();
+    let stamp = world.sample(at).unwrap().presented();
+    let own = view.player(SlotId(0)).unwrap().unit.unwrap();
+    let unit = view.units.iter_mut().find(|u| u.id == own).unwrap();
+    unit.ability_layout_epoch += 2;
+    view.tick += 1;
+    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    expect(
+        world
+            .route(stamp, SlotId(0), Action::Cast(AbilitySlot(0), Target::None))
+            .err(),
+        Expected::contract(
+            "same ability ID, different observed layout revision",
+            Some(InputError::ChangedBinding),
+        ),
+    );
+}

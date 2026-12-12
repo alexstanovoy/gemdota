@@ -242,6 +242,11 @@ pub struct WorldFrame<'a> {
 }
 
 impl<'a> WorldFrame<'a> {
+    #[cfg(feature = "snapshot")]
+    pub fn snapshot(&self) -> &'a WorldView {
+        self.earlier
+    }
+
     pub fn header(&self) -> FrameHeader {
         self.header
     }
@@ -390,22 +395,18 @@ impl World {
             Action::Learn(s) | Action::Cast(s, _) => Some(usize::from(s.0)),
             _ => None,
         };
-        let binding = |view: &WorldView| {
-            view.unit(hero)
-                .and_then(|unit| unit.abilities.get(ability?))
-                .map(|a| a.id)
-        };
-        let expected = binding(observed);
-        if ability.is_some() && expected.is_none() {
-            return Err(InputError::InvalidSlot);
+        let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
+        if latest.player(slot).and_then(|p| p.unit) != Some(hero) {
+            return Err(InputError::ChangedBinding);
         }
-        // Until the wire carries a revision, check every retained binding. Even
-        // A -> B -> A is a new binding. A skipped record cannot certify one.
-        for record in self.records.range(index + 1..) {
-            if record.view.player(slot).and_then(|p| p.unit) != Some(hero)
-                || (ability.is_some()
-                    && (!record.view.skipped_ticks.is_empty() || binding(&record.view) != expected))
-            {
+        if let Some(index) = ability {
+            // A -> B -> A can happen between two delivered views.
+            let binding = |view: &WorldView| {
+                let unit = view.unit(hero)?;
+                Some((unit.ability_layout_epoch, unit.abilities.get(index)?.id))
+            };
+            let displayed = binding(observed).ok_or(InputError::InvalidSlot)?;
+            if binding(latest) != Some(displayed) {
                 return Err(InputError::ChangedBinding);
             }
         }

@@ -65,6 +65,25 @@ impl Server {
         }
     }
 
+    pub fn playing(&self, heroes: [bota_proto::HeroId; 2]) -> [Client; 2] {
+        use gemdota2_engine::api::Phase;
+        let mut left = self.connect("left");
+        left.until("first player seated", |app| {
+            app.lobby().slot == Some(bota_proto::SlotId(0))
+        });
+        let right = self.connect("right");
+        let mut clients = [left, right];
+        for (client, pick) in clients.iter_mut().zip(heroes) {
+            client.until("selection", |app| app.phase() == Phase::Selecting);
+            client.act(Input::Pick(pick));
+            client.act(Input::Ready(true));
+        }
+        for client in &mut clients {
+            client.until("opening record", |app| app.phase() == Phase::Playing);
+        }
+        clients
+    }
+
     pub fn connect(&self, name: &str) -> Client {
         let wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
         wire.set_read_timeout(Some(IO_GUARD)).unwrap();

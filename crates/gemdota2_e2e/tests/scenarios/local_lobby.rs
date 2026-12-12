@@ -214,17 +214,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
 #[test]
 fn displayed_enemy_receives_a_targeted_melee_strike() {
     let server = Server::demo();
-    let mut player = server.connect("left");
-    player.until("first player seated", |app| app.lobby().slot == Some(ME));
-    let mut opponent = server.connect("right");
-    for (client, pick) in [(&mut player, HeroId::AXE), (&mut opponent, HeroId::PUDGE)] {
-        client.until("selection", |app| app.phase() == Phase::Selecting);
-        client.act(Input::Pick(pick));
-        client.act(Input::Ready(true));
-    }
-    for client in [&mut player, &mut opponent] {
-        client.until("opening record", |app| app.phase() == Phase::Playing);
-    }
+    let [mut player, mut opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let frame = player.frame();
     let hero = frame.hero(ME).unwrap();
     let enemy = frame.hero(SlotId(1)).unwrap();
