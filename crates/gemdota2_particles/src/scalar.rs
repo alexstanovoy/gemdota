@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// What an input reads before it maps the value.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
 pub enum ScalarSource {
     Literal(f32),
     /// A draw in the range that the particle keeps, its sign flipped at random when asked. A bias
@@ -50,7 +50,7 @@ pub enum ScalarSource {
 }
 
 /// The curve of a bias.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BiasKind {
     Standard,
     Gain,
@@ -60,7 +60,7 @@ pub enum BiasKind {
 /// Bends a value in 0..=1 that is the identity at a parameter of 0 (`m_flBiasParameter`, in
 /// -1..=1). The exponential curve is a power of the value, the exponent 1 at 0, 20 at -1 and 0 at
 /// 1; the others reshape it around a bias drawn from the parameter's range onto 0..=1.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct Bias {
     pub kind: BiasKind,
     pub parameter: f32,
@@ -113,7 +113,7 @@ impl Bias {
 }
 
 /// A piecewise cubic Hermite curve: keys `[x, y, slope in, slope out]` by increasing `x`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Curve {
     keys: Box<[[f32; 4]]>,
     /// The output is held within these.
@@ -171,7 +171,7 @@ fn hermite(from: [f32; 4], to: [f32; 4], at: f32) -> f32 {
 }
 
 /// How a source's value becomes the input's.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub enum ScalarMapping {
     Direct,
     Mult(f32),
@@ -213,7 +213,7 @@ impl ScalarMapping {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct ScalarInput {
     pub source: ScalarSource,
     pub mapping: ScalarMapping,
@@ -425,7 +425,7 @@ impl<'a> ScalarContext<'a> {
 }
 
 /// How the value an input gives is written into an attribute (`m_nSetMethod`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetMethod {
     Replace,
     ScaleInitial,

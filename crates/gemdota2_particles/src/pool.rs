@@ -13,7 +13,7 @@ pub const MAX_PARTICLES: usize = heatel::particle::MAX_PARTICLES as usize;
 /// A birth index within a system. An index is never reassigned when the pool compacts.
 pub type ParticleId = u64;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub struct ParticleDefaults {
     pub velocity: Vec3,
     pub color_rgb: Vec3,

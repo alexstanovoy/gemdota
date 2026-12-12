@@ -25,7 +25,7 @@ pub trait Resources {
     fn resolve(&self, kind: AssetKind, path: &str) -> Option<AssetId>;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AssetKind {
     Texture,
     Material,
@@ -33,7 +33,7 @@ pub enum AssetKind {
 }
 
 /// A slot in the host's immutable asset table. Zero is reserved for absence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssetId(NonZeroU32);
 
 impl AssetId {
@@ -92,7 +92,7 @@ pub struct Stage<T> {
     pub function: T,
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub enum Update {
     Particle(Box<Operator>),
     Write(CpWriter),
@@ -261,7 +261,11 @@ impl<R: Resources> Compiler<'_, R> {
         let status_only = is_status_effect_only(system);
         let pre_emission = lower_list(&system.pre_emission, &mut missing, |class, phase| {
             let op = stages::pre_emission(class, phase)?;
-            Some((op.reads(), false, op))
+            Some((
+                op.reads(),
+                matches!(op, PreEmission::SetSingleControlPointPosition { .. }),
+                op,
+            ))
         });
         let emitters = lower_list(&system.emitters, &mut missing, |class, _| {
             let emitter = Emitter::compile(class)?;
@@ -290,7 +294,13 @@ impl<R: Resources> Compiler<'_, R> {
                 record(&mut missing, &init.class);
                 continue;
             };
-            let Some(stage) = schedule(ordinal, &init.timing, op.reads(), false, op) else {
+            let Some(stage) = schedule(
+                ordinal,
+                &init.timing,
+                op.reads(),
+                matches!(op, Initializer::RandomColor { .. }),
+                op,
+            ) else {
                 record_timing(&mut missing, &init.class, &init.timing);
                 continue;
             };

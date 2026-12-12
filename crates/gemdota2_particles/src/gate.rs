@@ -14,7 +14,7 @@
 use crate::cp::{ControlPoints, CpIndex, CpMask};
 
 /// A control-point component that scales a function's gate strength (`m_flOpStrength`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct CpStrength {
     pub cp: CpIndex,
     pub component: u8,
@@ -44,7 +44,7 @@ impl CpStrength {
 
 /// The ages of a system at which one of its functions runs, and how strongly. The default runs at
 /// every age at full strength.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Gate {
     /// Strength rises from nothing at the first age to full at the second. Before the first age it
     /// is nothing.

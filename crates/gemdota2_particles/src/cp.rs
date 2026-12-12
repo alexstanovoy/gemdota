@@ -12,11 +12,11 @@ pub const MAX_BONES: usize = 4096;
 /// How near to vertical a direction is before its right side no longer follows from it.
 const LEVEL_EPSILON: f32 = 1e-3;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpIndex(u8);
 
 /// A set of control points.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpMask(u64);
 
 const _: () = assert!(MAX_CONTROL_POINTS <= u64::BITS as usize);
@@ -134,7 +134,7 @@ impl ControlPoint {
 }
 
 /// An immutable bind-space position, normal and up to four bone influences.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub struct SnapshotPoint {
     pub position: Vec3,
     pub normal: Vec3,
@@ -153,7 +153,7 @@ impl Default for SnapshotPoint {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct CpSnapshot {
     points: Box<[SnapshotPoint]>,
 }
@@ -232,7 +232,7 @@ impl TryFrom<&heatel::particle::Snapshot> for CpSnapshot {
 }
 
 /// A bind-to-current rigid bone transform in control-point space.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct BonePose {
     pub translation: Vec3,
     pub orientation: Quat,

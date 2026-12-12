@@ -17,7 +17,7 @@
 - Build 6997, `DOTA_DIR` set to game/dota. Ran `cargo test --manifest-path
   crates/gemdota2_particles/Cargo.toml --release --offline --test install` via heavy.sh.
   Three cases passed, including all five §6 tree counts, absent/cyclic children and pause.
-- Next are more stage semantics, GPU storage, complete-tree census and frame cost.
+- Next are more stage semantics, complete-tree census and frame cost.
   No GPU evaluator, dispatcher integration or visual parity claim. Remove the local
   workspace table and point heatel at the shared dependency during integration.
 
@@ -26,3 +26,10 @@ without arguments. Distance/plane/path constraints, path maintenance, axis twist
 angles and sprite-sheet lifetimes now use authored parameters. Two further install cases
 passed (`--test install -- duel_victory chronosphere`), including CP2.x with a Y-only
 negative control, 200 particles at 200 ms and 32 particles at 150 ms.
+
+`gpu::Program::compile(&effect.definition)` emits 16-byte-aligned systems and instructions
+plus 32-bit arguments, using the CPU stage types directly. Stable preorder indexes every
+occurrence. `gpu::State::capture` exports dense attributes, transforms and birth IDs for
+readback comparison. Two further checks passed (`--test install -- gpu_layout hook_checkpoint`)
+including independent decoding of Chronosphere's four-particle root burst and both ends
+of a moving 16-link Hook path after checkpoint replay. No shader dispatch was tested.

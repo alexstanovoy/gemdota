@@ -8,7 +8,7 @@ use crate::{
 use heatel::particle as source;
 use std::collections::BTreeMap;
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub struct Renderer {
     /// Authored orientation, blend, shading, animation and geometry parameters.
     pub class: source::Renderer,

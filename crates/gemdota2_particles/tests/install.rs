@@ -176,3 +176,101 @@ fn chronosphere_keeps_authored_constraints_and_the_delayed_burst() {
         .unwrap();
     assert_eq!(sim.root().counts().emitted, 32);
 }
+
+#[test]
+fn gpu_layout_preserves_declaration_multiplicity_root_burst_and_child_links() {
+    use gemdota2_particles::gpu::{ABSENT, Program, StageKind};
+    let archive = install();
+    let effect = bridge::compile(&archive.hero("faceless_void_chronosphere"), archive).unwrap();
+    let program = Program::compile(&effect.definition).unwrap();
+    assert_eq!(program.systems.len(), 60);
+    assert_eq!(program.capacity, 2910);
+    let root = &program.systems[0];
+    assert_eq!(root.parent, ABSENT);
+    assert_eq!(root.capacity, 4);
+    assert_eq!(
+        program
+            .systems
+            .iter()
+            .filter(|node| node.parent == 0)
+            .count(),
+        24
+    );
+    assert_eq!(
+        program
+            .systems
+            .iter()
+            .filter(|node| node.delay_us != [0, 0])
+            .count(),
+        14
+    );
+    assert_eq!(
+        program
+            .systems
+            .iter()
+            .filter(|node| node.end_cap != 0)
+            .count(),
+        1
+    );
+    let burst = program
+        .stages_for(root)
+        .iter()
+        .find(|s| s.kind == StageKind::Emit as u32)
+        .unwrap();
+    let payload = program.parameters(burst);
+    // Literal start and duration, then the burst. Decode the scalar source
+    // directly from the buffer as a shader would, without a serializer round trip.
+    let mode = payload[1] as usize + payload[payload[1] as usize + 1] as usize;
+    assert_eq!(payload[mode], program.symbols["Mode_Burst"]);
+    let count = mode + 2 + 2; // Mode::Burst header, then ScalarInput header
+    assert_eq!(payload[count], program.symbols["ScalarSource_Literal"]);
+    assert_eq!(f32::from_bits(payload[count + 2]), 4.);
+    let mut slots = 0;
+    for (i, node) in program.systems.iter().enumerate() {
+        assert!(node.parent == ABSENT || (node.parent as usize) < i);
+        assert_eq!(node.particle_base, slots);
+        slots += node.capacity;
+    }
+    assert_eq!(slots, 2910);
+}
+
+#[test]
+fn hook_checkpoint_replays_dense_birth_order_and_moving_control_points() {
+    use gemdota2_particles::gpu::State;
+    let mut points = ControlPoints::default();
+    // The authored chain takes the head from CP3 through CP4.x, with
+    // CP5.x controlling the alternative 128-unit offset. Colour comes from CP60/61.
+    let cp = CpIndex::new(3).unwrap();
+    for index in [1, 2, 4, 5, 7, 60, 61] {
+        points.set_transform(
+            CpIndex::new(index).unwrap(),
+            if index == 4 { Vec3::X } else { Vec3::ZERO },
+            Quat::IDENTITY,
+        );
+    }
+    points.set_transform(cp, Vec3::new(150., 0., 0.), Quat::IDENTITY);
+    let mut sim = spawn("pudge_meathook_chain", &points);
+    assert_eq!(sim.root().counts().emitted, 16);
+    assert_eq!(
+        sim.root().particles().id(),
+        (0..16).collect::<Vec<u64>>(),
+        "counts {:?}, initializers {:?}",
+        sim.root().counts(),
+        sim.root().definition().initializers
+    );
+    let mut checkpoint = sim.clone();
+    let mut state = State::default();
+    let mut restored = State::default();
+    for (time, x) in [(10_000, 300.), (25_000, 450.)] {
+        points.set_transform(cp, Vec3::new(x, 0., 0.), Quat::IDENTITY);
+        sim.advance(GameTime::from_micros(time), &points).unwrap();
+        checkpoint
+            .advance(GameTime::from_micros(time), &points)
+            .unwrap();
+        state.capture(sim.root());
+        restored.capture(checkpoint.root());
+        assert_eq!(state, restored);
+        assert_eq!(state.particles[0].position, [x, 0., 0.]);
+        assert_eq!(state.particles[15].position, [0.; 3]);
+    }
+}

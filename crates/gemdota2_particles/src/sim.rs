@@ -233,7 +233,7 @@ impl CpuParticleSim {
 fn seconds(time: u64) -> f64 {
     time as f64 / 1_000_000.
 }
-fn micros(time: f32) -> u64 {
+pub(crate) fn micros(time: f32) -> u64 {
     (f64::from(time) * 1_000_000.).round() as u64
 }
 
@@ -399,7 +399,17 @@ impl SystemInstance {
             if !stage.enabled(first, age, end.is_some()) {
                 continue;
             }
+            if !stage.gate.is_fed(&self.points) {
+                self.counts.skipped += 1;
+                self.fed = false;
+                continue;
+            }
+            let strength = stage.gate.strength_at(age, &self.points);
+            if strength <= 0. {
+                continue;
+            }
             let mut context = PreContext {
+                strength,
                 system_age: age,
                 end_cap_age: end.unwrap_or_default(),
                 in_end_cap: end.is_some(),
@@ -496,6 +506,11 @@ impl SystemInstance {
                     particle.missing_input = true;
                     break;
                 }
+                let strength = stage.gate.strength_at(birth as f32, &self.points);
+                if strength <= 0. {
+                    continue;
+                }
+                let color = particle.color_rgb;
                 stage.function.apply(
                     &mut particle,
                     &self.points,
@@ -505,6 +520,9 @@ impl SystemInstance {
                     offset as usize,
                     self.seed,
                 );
+                if strength < 1. {
+                    particle.color_rgb = color.lerp(particle.color_rgb, strength);
+                }
                 self.counts.invocations += 1;
             }
             particle.record_birth((end - birth).max(0.) as f32);

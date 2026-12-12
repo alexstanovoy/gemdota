@@ -9,7 +9,7 @@ use crate::{
 };
 use heatel::particle as source;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub struct Path {
     pub start: CpIndex,
     pub mid: Option<CpIndex>,
@@ -85,7 +85,7 @@ pub(crate) fn share(index: u64, count: u32, looped: bool) -> f32 {
     slot as f32 / last as f32
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub enum Constraint {
     Distance {
         center: Option<CpIndex>,

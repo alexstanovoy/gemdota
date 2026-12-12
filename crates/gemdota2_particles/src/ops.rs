@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// A vector that a pre-emission function reads each step.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum PointVector {
     Literal(Vec3),
     /// One input per component, read with the system's age.
@@ -69,7 +69,7 @@ impl PointVector {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum PreEmission {
     /// Positions up to four points in the same frame. `None` selects world space.
     SetControlPointPositions {
@@ -162,6 +162,7 @@ pub(crate) struct PreContext<'a> {
     pub(crate) system_age: f32,
     pub(crate) end_cap_age: f32,
     pub(crate) in_end_cap: bool,
+    pub(crate) strength: f32,
     pub(crate) rng: &'a mut SplitMix64,
 }
 
@@ -293,7 +294,7 @@ impl PreEmission {
                 let position = position.at(points, cx);
                 let world =
                     relative_to.map_or(position, |frame| points[frame].transform_point(position));
-                points.write_position(*cp, world);
+                points.write_position(*cp, lerp_vec(points[*cp].pos, world, cx.strength));
             }
             Self::HsvShiftToCp {
                 color,
@@ -391,7 +392,7 @@ pub(crate) enum Applied {
 }
 
 /// In which phase of a system an operator runs (`m_nOpEndCapState`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EndCapPhase {
     #[default]
     Always,
@@ -412,7 +413,7 @@ impl EndCapPhase {
 }
 
 /// Where a system's particles put the control points they set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CpWriterTarget {
     /// The system's own points, which its children take with theirs.
     Own,
@@ -422,7 +423,7 @@ pub enum CpWriterTarget {
 
 /// A function that sets control points to where the particles of a system are
 /// (`C_OP_SetChildControlPoints`, `C_OP_SetControlPointsToParticle`).
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct CpWriter {
     pub target: CpWriterTarget,
     pub first_cp: CpIndex,
@@ -440,7 +441,7 @@ pub struct CpWriter {
 /// A control point set off from another by how far a third has come along the way between two
 /// more (`C_OP_CPOffsetToPercentageBetweenCPs`): a missile that flies at such a point arcs over
 /// to its target, the arc flattening as it nears.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct CpOffset {
     pub start: CpIndex,
     pub end: CpIndex,
@@ -503,7 +504,7 @@ impl CpOffset {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum Initializer {
     /// Uniform volume within a shell, with optional outward speed in world units per second.
     CreateWithinSphere {
@@ -1376,7 +1377,7 @@ impl Initializer {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub struct NoiseDomain {
     pub offset: f32,
     pub scale: f32,
@@ -1722,7 +1723,7 @@ fn init_set_hitbox(
 }
 
 /// How a sprite sheet sequence is picked among a range.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SequenceOrder {
     Random,
     /// Each in turn, from the lowest, by the particle's number.
@@ -1757,7 +1758,7 @@ impl SequenceOrder {
 }
 
 /// How long a fade lasts. Each particle draws it once, so a fade is the same on every update.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub struct FadeDuration {
     pub range: [f32; 2],
     /// The random draw is raised to this power before it picks within the range.
@@ -1799,7 +1800,7 @@ impl FadeDuration {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub enum TimeRange {
     Seconds([f32; 2]),
     /// Express both endpoints and operator time in fractions of particle lifetime.
@@ -1830,7 +1831,7 @@ impl TimeRange {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarField {
     Alpha,
     /// A second alpha the first is multiplied by.
@@ -1854,7 +1855,7 @@ pub enum ScalarField {
 
 /// The scalar attributes no renderer draws: the scratch floats, which functions use to pass a
 /// value to each other, and the extra data a shader reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScratchField {
     Float,
     Float1,
@@ -1872,7 +1873,7 @@ impl ScratchField {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub enum ParticleField {
     Scalar(ScalarField),
     Position,
@@ -1884,7 +1885,7 @@ pub enum ParticleField {
 }
 
 /// An acceleration of a particle in units per second squared.
-#[derive(Clone, Copy, Debug)]
+#[derive(serde::Serialize, Clone, Copy, Debug)]
 pub enum Force {
     Constant(Vec3),
     Twist {
@@ -1973,7 +1974,7 @@ impl Force {
 }
 
 /// The vector attributes an oscillation may move.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VectorField {
     Position,
     /// Moving it moves the step's travel: the particle has not yet moved by what it is given.
@@ -1986,7 +1987,7 @@ pub enum VectorField {
 }
 
 /// What [`Operator::OscillateVector`] does.
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct VectorOscillation {
     pub field: VectorField,
     /// Each axis's rate is drawn between the corners.
@@ -2009,7 +2010,7 @@ pub struct VectorOscillation {
     pub moves_previous: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum Operator {
     /// Semi-implicit movement with gravity and nonnegative per-second damping.
     BasicMovement {

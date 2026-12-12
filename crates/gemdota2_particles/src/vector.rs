@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// A vector input the runtime reads for each particle.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub enum VectorInput {
     Literal(Vec3),
     /// A draw per axis in the box, that the particle keeps.

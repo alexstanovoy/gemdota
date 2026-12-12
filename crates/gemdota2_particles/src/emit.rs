@@ -12,14 +12,14 @@ use crate::{
 };
 use heatel::particle as source;
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub struct Emitter {
     pub start: ScalarInput,
     pub duration: ScalarInput,
     pub mode: Mode,
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub enum Mode {
     Burst {
         count: ScalarInput,
@@ -34,7 +34,7 @@ pub enum Mode {
     Noise(Box<Noise>),
 }
 
-#[derive(Debug)]
+#[derive(serde::Serialize, Debug)]
 pub struct Noise {
     pub rate: [ScalarInput; 2],
     pub scale: ScalarInput,
