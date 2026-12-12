@@ -1,9 +1,9 @@
 //! Decode the original Source-space streams for every selected mesh. The
 //! model exporter converts to glTF coordinates and selects one LOD.
-use super::fields::{fixed, position};
+use super::fields::{fixed, wide};
 use crate::{
     Error, Result,
-    model::{Attribute, Binding, VertexBuffer, Weights},
+    model::{Attribute, Binding, Positions, VertexBuffer, Weights},
 };
 use heatel::{
     Budget,
@@ -19,7 +19,7 @@ pub(super) fn vertices(
     budget: &mut Budget,
 ) -> Result<VertexBuffer> {
     let mut vertices = VertexBuffer {
-        positions: vec![],
+        positions: Positions::Compact(vec![]),
         normals: vec![],
         tangents: vec![],
         attributes: vec![],
@@ -40,12 +40,27 @@ pub(super) fn vertices(
             budget.charge_slots::<[f32; 8]>(buffer.count)?;
             match field.semantic.as_str() {
                 "POSITION" => {
-                    vertices.positions = buffer
-                        .floats(field)?
-                        .into_iter()
-                        .skip(skip)
-                        .map(|[x, y, z, _]| position([x, y, z]))
-                        .collect::<Result<_>>()?
+                    let values = buffer.floats(field)?;
+                    let values = &values[skip..];
+                    if values
+                        .iter()
+                        .any(|p| p[..3].iter().any(|v| !(-32768.0..32768.0).contains(v)))
+                    {
+                        budget.charge_slots::<[i64; 3]>(values.len())?;
+                        vertices.positions = Positions::Wide(
+                            values
+                                .iter()
+                                .map(|&[x, y, z, _]| Ok([wide(x, 16)?, wide(y, 16)?, wide(z, 16)?]))
+                                .collect::<Result<_>>()?,
+                        );
+                    } else {
+                        vertices.positions = Positions::Compact(
+                            values
+                                .iter()
+                                .map(|&[x, y, z, _]| super::fields::position([x, y, z]))
+                                .collect::<Result<_>>()?,
+                        );
+                    }
                 }
                 "NORMAL" => {
                     let (normals, tangents) = buffer.normals_tangents(field)?;
