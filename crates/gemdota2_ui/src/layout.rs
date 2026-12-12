@@ -187,6 +187,34 @@ impl Ui {
         }
     }
 
+    /// A fixed label can update in place. For fit-children ancestors the
+    /// previous constraint may itself have been set by this label, so also
+    /// compare the natural size before deciding to reuse it.
+    pub(crate) fn text_changed(&mut self, i: usize, work: &mut Work) {
+        self.nodes[i].shape_key = None;
+        let cache = &self.nodes[i].cache;
+        let (Some(query), Some(placement)) = (cache.measured, cache.arranged) else {
+            self.rows[i].label = None;
+            self.invalidate(i, true);
+            return;
+        };
+        let previous = cache.size;
+        let natural = self.rows[i].label.as_ref().map(|label| label.size);
+        self.nodes[i].cache.measured = None;
+        self.measure(i, query, work);
+        let row = &self.rows[i];
+        let next = row.label.as_ref().map(|label| label.size);
+        let unchanged = (0..2).all(|axis| {
+            !matches!(row.style.layout.size[axis], Length::Fit)
+                || natural.map(|v| v[axis]) == next.map(|v| v[axis])
+        });
+        if unchanged && previous == self.nodes[i].cache.size {
+            self.nodes[i].cache.arranged = Some(placement);
+        } else if let Some(parent) = self.rows[i].parent {
+            self.invalidate(parent.index(), true);
+        }
+    }
+
     pub(crate) fn layout(&mut self, work: &mut Work) {
         if self.order_dirty {
             self.order.clear();

@@ -492,7 +492,7 @@ impl Ui {
             if self.rows[i].text != text || self.rows[i].runs != runs {
                 self.rows[i].text = text;
                 self.rows[i].runs = runs;
-                self.invalidate_label(i);
+                self.text_changed(i, work);
                 self.changed.push(self.rows[i].id);
             }
         }
