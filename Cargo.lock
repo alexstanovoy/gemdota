@@ -546,8 +546,11 @@ dependencies = [
 name = "gemdota2_anim"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "glam",
  "heatel",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]

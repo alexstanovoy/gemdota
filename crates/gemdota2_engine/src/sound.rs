@@ -140,6 +140,36 @@ impl Soundtrack {
     pub fn commit_until(&mut self, end: Sample, media: &Media) -> Result<(), Error> {
         self.engine.advance(end, media)
     }
+    /// Sample the logical audio checkpoint shared by world and portrait.
+    /// An absent or revoked speech contributor must also clear the previous pose.
+    pub fn sample_face(
+        &self,
+        subject: audio::Subject,
+        table: &audio::Phonemes,
+        base: Option<&[gemdota2_anim::PoseValue]>,
+        pose: &mut gemdota2_anim::face::FacePose<'_>,
+    ) -> Result<Option<(audio::VoiceId, u64)>, &'static str> {
+        use gemdota2_anim::face::{Channel, Flex};
+        let voice = self.engine.face(subject);
+        pose.sample(base, |emit| {
+            if let Some(voice) = &voice {
+                voice.sample(table, |input| {
+                    emit(Flex {
+                        channel: match input.channel {
+                            audio::Channel::Expression => Channel::Expression,
+                            audio::Channel::Morph => Channel::Morph,
+                            audio::Channel::Viseme => Channel::Viseme,
+                        },
+                        controller: input.controller,
+                        value_millionths: input.value_millionths,
+                        weight_millionths: input.weight_millionths,
+                    })
+                });
+            }
+        })?;
+        Ok(voice.map(|f| (f.voice, f.micros)))
+    }
+
     pub fn commands(&self) -> &[Command] {
         self.engine.commands()
     }

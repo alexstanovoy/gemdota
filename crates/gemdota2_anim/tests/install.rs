@@ -675,7 +675,9 @@ fn phys_cloth_bone_bindings_include_direct_nodes_and_fitted_nodes() {
         assert_eq!(
             [
                 cloth.static_nodes(),
-                cloth.first_position_driven(),
+                cloth
+                    .first_position_driven()
+                    .expect("partition on current hero rigs"),
                 cloth.node_count(),
                 cloth.driven_bones().count(),
                 cloth.rod_count(),
@@ -1172,4 +1174,189 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
         }
     }
     assert_eq!(slots, [1170, 134, 5, 1]);
+}
+
+#[test]
+fn older_phys_without_a_position_partition_keeps_its_nodes_and_bone_simulation() {
+    use heatel::keyvalues::Kv;
+    use std::collections::BTreeSet;
+    let install = install();
+    let units = install.script("scripts/npc/npc_units.txt");
+    let models = units
+        .get("DOTAUnits")
+        .unwrap()
+        .block()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, unit)| unit.get("Model").and_then(Kv::as_str))
+        .filter(|path| path.ends_with(".vmdl"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(models.len(), 194);
+    let mut legacy = 0;
+    let mut beast = false;
+    let mut courier = false;
+    for path in models {
+        let data = install.bytes(&format!("{path}_c"));
+        let resource = heatel::Resource::parse(&data).unwrap();
+        let Some(phys) = resource.kv3(b"PHYS").transpose().unwrap() else {
+            continue;
+        };
+        let Some(model) = phys.root.get("m_pFeModel") else {
+            continue;
+        };
+        let Some(nodes) = model
+            .get("m_nNodeCount")
+            .and_then(heatel::kv3::Value::as_usize)
+        else {
+            continue;
+        };
+        if nodes == 0 || model.get("m_nFirstPositionDrivenNode").is_some() {
+            continue;
+        }
+        legacy += 1;
+        let graph = SequenceGraph::read(&resource).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let cloth = graph.cloth().unwrap();
+        assert_eq!(cloth.first_position_driven(), None);
+        assert_eq!(cloth.node_count(), nodes);
+        if path == "models/creeps/neutral_creeps/n_creep_beast/n_creep_beast.vmdl" {
+            assert_eq!(
+                (cloth.node_count(), cloth.static_nodes(), cloth.rod_count()),
+                (4, 2, 2)
+            );
+            beast = true;
+        }
+        if path == "models/courier/baby_rosh/babyroshan_ti9_flying.vmdl" {
+            assert_eq!(
+                (cloth.node_count(), cloth.static_nodes(), cloth.rod_count()),
+                (11, 3, 19)
+            );
+            courier = true;
+        }
+        let mut mats = BoneMatrices::new(&graph);
+        let mut solver = ClothSim::new(&graph).unwrap();
+        for at in [0, 16_667] {
+            mats.solve(&graph, graph.bind_pose()).unwrap();
+            solver
+                .step(GameTime(at), glam::Mat4::IDENTITY, &mut mats)
+                .unwrap();
+        }
+        assert!(mats.palette().iter().all(|m| m.is_finite()));
+    }
+    assert_eq!((legacy, beast, courier), (18, true, true));
+}
+
+#[test]
+fn cloth_surface_shapes_and_twist_chains_come_from_their_phys_tables() {
+    for (unit, faces, twists) in [
+        ("dark_willow", [26, 15], 0),
+        ("furion", [0, 5], 0),
+        ("spectre", [100, 100], 0),
+        ("gyrocopter", [0, 0], 24),
+        ("life_stealer", [0, 0], 14),
+        ("meepo", [0, 0], 6),
+    ] {
+        let graph = load(install(), unit);
+        let cloth = graph.cloth().unwrap();
+        assert_eq!(cloth.surface_counts(), faces);
+        assert_eq!(cloth.twist_count(), twists);
+        let mut solver = ClothSim::new(&graph).unwrap();
+        let mut mats = BoneMatrices::new(&graph);
+        for n in 0..8 {
+            mats.solve(&graph, graph.bind_pose()).unwrap();
+            solver
+                .step(
+                    GameTime(n * 16667),
+                    glam::Mat4::from_translation(glam::Vec3::X * n as f32),
+                    &mut mats,
+                )
+                .unwrap();
+        }
+        assert!(mats.palette().iter().all(|m| m.is_finite()));
+    }
+}
+
+#[test]
+fn vertex_maps_restrict_collider_targets_in_model_node_space() {
+    let graph = load(install(), "oracle");
+    let cloth = graph.cloth().unwrap();
+    // PHYS first map starts at node 16 with six full entries then three zeroes.
+    assert_eq!(cloth.vertex_map_count(), 2);
+    assert_eq!(cloth.vertex_map_weight(0, 15), Some(0));
+    assert_eq!(cloth.vertex_map_weight(0, 16), Some(255));
+    assert_eq!(cloth.vertex_map_weight(0, 22), Some(0));
+    assert_eq!(cloth.vertex_map_weight(0, 68), Some(0));
+    assert_eq!(cloth.vertex_map_weight(2, 17), None);
+    assert!(cloth.mapped_colliders() > 0);
+    let graph = load(install(), "primal_beast");
+    let cloth = graph.cloth().unwrap();
+    assert_eq!(cloth.vertex_map_count(), 3);
+    assert_eq!(cloth.box_count(), 1);
+}
+
+#[test]
+fn named_cloth_marker_uses_its_own_envelope_and_the_matching_phys_vertex_map() {
+    let graph = load(install(), "dawnbreaker");
+    let (clip_id, clip) = graph
+        .clips()
+        .find(|(_, clip)| clip.name == "battlemaiden_loadout_idle")
+        .unwrap();
+    let marker = clip
+        .markers
+        .iter()
+        .find(|m| m.cloth_cue().is_some())
+        .unwrap();
+    let cue = marker.cloth_cue().unwrap();
+    assert_eq!(cue.name(), Some("loadout_cloth_front_wind"));
+    // Authored peak, tail and end in seconds, quantized to microseconds.
+    assert_eq!(cue.weight(Span(0)), Weight::ZERO);
+    assert_eq!(cue.weight(Span(33333)), Weight::ONE);
+    assert_eq!(cue.weight(Span(2333333)), Weight::ONE);
+    assert_eq!(cue.weight(Span(2500000)), Weight::ZERO);
+    let cloth = graph.cloth().unwrap();
+    let effect = cloth
+        .effects()
+        .iter()
+        .find(|e| Some(e.name.as_str()) == cue.name())
+        .unwrap();
+    assert!(matches!(effect.action, ClothAction::Wind { .. }));
+    assert_eq!(effect.vertex_map, Some(2035036269));
+    assert_eq!(cloth.vertex_map(effect.vertex_map.unwrap()), Some(0));
+    let (seq, _) = graph
+        .sequences()
+        .find(|(_, s)| s.grid.cells().contains(&Source::Clip(clip_id)))
+        .unwrap();
+    let mut animator = Animator::new(&graph);
+    animator
+        .start(
+            Slot::Base,
+            AnimIntent {
+                selection: Selection::Named(seq),
+                phase: Phase::Ambient,
+                key: KEY,
+                timing: Timing {
+                    at: GameTime(0),
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                },
+            },
+        )
+        .unwrap();
+    let mut sim = ClothSim::new(&graph).unwrap();
+    let mut bones = BoneMatrices::new(&graph);
+    for offset in [0, 33_333, 83_333] {
+        let t = GameTime(i64::from(marker.at.0) + offset);
+        let state = animator.state(t).unwrap();
+        let mut seen = false;
+        state.cloth_cues(|c, w| {
+            if c.name() == cue.name() && w == Weight::ONE {
+                seen = true
+            }
+        });
+        assert_eq!(seen, offset != 0);
+        bones.solve(&graph, graph.bind_pose()).unwrap();
+        assert_eq!(
+            sim.step_animated(t, glam::Mat4::IDENTITY, &mut bones, state),
+            Ok(0)
+        );
+    }
 }

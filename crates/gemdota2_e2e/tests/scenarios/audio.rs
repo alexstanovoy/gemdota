@@ -14,9 +14,10 @@ fn install_event(root: &str) -> (Arc<Catalog>, Media) {
         .load(&mut read, "soundevents/soundevents_manifest.vrman")
         .unwrap();
     cooker
-        .load(
+        .npc(
             &mut read,
-            "soundevents/game_sounds_heroes/game_sounds_axe.vsndevts",
+            "scripts/npc/heroes/npc_dota_hero_axe.txt",
+            "npc_dota_hero_axe",
         )
         .unwrap();
     let routing = Routing::read(
@@ -221,6 +222,100 @@ fn live_cast_commit_uses_the_installed_binding_and_a_projected_emitter() {
         Expected::contract(
             "AbilitySound on the specified commit edge for this projected local emitter",
             vec![(sample, occurrence, Source::Follow(follow))],
+        ),
+    );
+}
+
+#[test]
+fn the_committed_voice_controls_the_installed_face_and_loses_it_on_revocation() {
+    use gemdota2_anim::{
+        PoseValue,
+        face::{FacePose, FaceRig},
+    };
+    use gemdota2_audio::{Emitter, Follow, Phonemes, Subject, View};
+    let (catalog, media) = install_event("axe_axe_spawn_01");
+    let event = catalog.event("axe_axe_spawn_01").unwrap();
+    let data = gemdota2_testkit::Install::open();
+    let table = Phonemes::read(&data.read("expressions/heroes/phonemes.txt").unwrap()).unwrap();
+    let bytes = data.read("models/heroes/axe/axe.vmdl_c").unwrap();
+    let rig = FaceRig::read(&heatel::Resource::parse(&bytes).unwrap())
+        .unwrap()
+        .unwrap();
+    let mut pose = FacePose::new(&rig);
+    let mut track = Soundtrack::new(
+        catalog,
+        Epoch::default(),
+        Perspective::Player { seat: 0, team: 0 },
+        Seed {
+            match_id: 1,
+            perspective: 0,
+        },
+        TickRate::synthetic(20).unwrap(),
+        0,
+    );
+    let subject = Subject {
+        name: 1,
+        generation: 7,
+    };
+    let target = Follow {
+        subject,
+        attachment: 0,
+    };
+    let mut view = View::default();
+    view.emitters.insert(
+        target,
+        Emitter {
+            local: true,
+            ..Default::default()
+        },
+    );
+    track.project(view).unwrap();
+    track
+        .schedule(
+            0,
+            0,
+            Marker {
+                event,
+                key: Key::default(),
+                audience: Audience::Player(0),
+                source: Some(Source::Follow(target)),
+            },
+        )
+        .unwrap();
+    track.commit_until(Sample(4608), &media).unwrap();
+    let voice = track
+        .commands()
+        .iter()
+        .find_map(|command| {
+            if let Action::Start(start) = command.action {
+                Some(start.id)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let sample = track.sample_face(subject, &table, None, &mut pose).unwrap();
+    expect(
+        sample,
+        Expected::self_check(
+            "the same voice is 96ms into its first syllable",
+            Some((voice, 96_000)),
+        ),
+    );
+    expect(
+        pose.weights().iter().any(|weight| weight.0 != 0),
+        Expected::contract("first vowel of the installed line moves the rig", true),
+    );
+    track.project(View::default()).unwrap();
+    expect(
+        track.sample_face(subject, &table, None, &mut pose).unwrap(),
+        Expected::contract("revoked follow is no longer audible", None),
+    );
+    expect(
+        pose.weights(),
+        Expected::contract(
+            "no retained speech on the 45 installed flex rules",
+            &[PoseValue(0); 45][..],
         ),
     );
 }

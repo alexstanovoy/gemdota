@@ -1,3 +1,5 @@
+mod filter;
+mod surface;
 use super::*;
 use heatel::{Resource, kv3::Value, model::ModelRig};
 
@@ -96,6 +98,9 @@ impl Reader<'_> {
 
     fn nodes(&self, rig: &ModelRig, pinned: usize, driven: usize) -> Result<Vec<Node>> {
         let names = self.list("m_CtrlName")?;
+        let masks = self.list("m_TreeCollisionMasks")?;
+        let names_by_id = self.list("m_VertexSetNames")?;
+        let ids = self.list("m_DynNodeVertexSet")?;
         let poses = self.list("m_InitPose")?;
         let masses = self.list("m_NodeInvMasses")?;
         let integrators = self.list("m_NodeIntegrator")?;
@@ -123,7 +128,23 @@ impl Reader<'_> {
                 .map(number)
                 .transpose()?
                 .unwrap_or_default();
+            // The collision tree stores its dynamic leaves first.
+            let mask = i
+                .checked_sub(pinned)
+                .and_then(|j| masks.get(j))
+                .map(integer)
+                .transpose()?
+                .unwrap_or(65535);
+            let set = i
+                .checked_sub(pinned)
+                .and_then(|j| ids.get(j))
+                .and_then(Value::as_usize)
+                .and_then(|id| names_by_id.get(id))
+                .and_then(Value::as_i64)
+                .map(|token| token as u32);
             nodes.push(Node {
+                set,
+                collision_mask: u16::try_from(mask).map_err(|_| "invalid collision mask")?,
                 bone,
                 rest,
                 orientation,
@@ -176,7 +197,7 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    fn colliders(&self) -> Result<Vec<Collider>> {
+    fn colliders(&self, map_count: usize) -> Result<Vec<Collider>> {
         let mut out = Vec::new();
         for (key, tapered) in [("m_TaperedCapsuleRigids", true), ("m_SphereRigids", false)] {
             for row in self.list(key)? {
@@ -189,7 +210,14 @@ impl Reader<'_> {
                 } else {
                     [sphere(field(row, "vSphere")?)?; 2]
                 };
-                out.push(Collider { node, a, b, r0, r1 });
+                out.push(Collider {
+                    node,
+                    a,
+                    b,
+                    r0,
+                    r1,
+                    filter: self.filter(row, map_count)?,
+                });
             }
         }
         if self.count * out.len() > 1 << 20 {
@@ -221,11 +249,15 @@ impl Reader<'_> {
 
     fn compile(&self, rig: &ModelRig) -> Result<Cloth> {
         let pinned = integer(field(self.model, "m_nStaticNodes")?)?;
-        let driven = integer(field(self.model, "m_nFirstPositionDrivenNode")?)?;
-        if pinned > driven || driven > self.count {
+        let driven = self
+            .model
+            .get("m_nFirstPositionDrivenNode")
+            .map(integer)
+            .transpose()?;
+        if pinned > self.count || driven.is_some_and(|end| pinned > end || end > self.count) {
             return Err("invalid cloth node partitions".into());
         }
-        let mut nodes = self.nodes(rig, pinned, driven)?;
+        let mut nodes = self.nodes(rig, pinned, driven.unwrap_or(self.count))?;
         let offsets = self.offsets(&mut nodes)?;
         let follows = self
             .list("m_FollowNodes")?
@@ -308,6 +340,7 @@ impl Reader<'_> {
         if extra > 32 {
             return Err("cloth iteration budget exceeded".into());
         }
+        let maps = self.vertex_maps()?;
         Ok(Cloth {
             nodes,
             pinned,
@@ -315,7 +348,12 @@ impl Reader<'_> {
             offsets,
             follows,
             rods,
-            colliders: self.colliders()?,
+            surface: self.surface()?,
+            twists: self.twists()?,
+            colliders: self.colliders(maps.len())?,
+            boxes: self.boxes(maps.len())?,
+            maps,
+            effects: self.effects()?,
             bases,
             reverse,
             fits: self.fits(weights.len())?,
@@ -351,5 +389,40 @@ impl Cloth {
             return Err("cloth node budget exceeded".into());
         }
         Reader { model, count }.compile(rig).map(Some)
+    }
+}
+
+impl Reader<'_> {
+    fn effects(&self) -> Result<Vec<ClothEffect>> {
+        let mut effects = Vec::new();
+        for row in self.list("m_Effects")? {
+            let name = field(row, "sName")?
+                .as_str()
+                .ok_or("invalid cloth effect name")?;
+            let p = field(row, "m_Params")?;
+            let vertex_map = p.get("VertexMap").and_then(Value::as_i64).map(|v| v as u32);
+            let action = match integer(field(row, "nType")?)? {
+                1 => ClothAction::Wind {
+                    strength: vector(array(p, "Strength")?)?,
+                    transfer: scalar(p, "AirToCloth")?,
+                    local: scalar(p, "LocalSpace")? != 0.0,
+                },
+                3 => ClothAction::Stiffen {
+                    strength: scalar(p, "Stiffness")?,
+                    overlay: p
+                        .get("BoneOverlay")
+                        .map(number)
+                        .transpose()?
+                        .unwrap_or_default(),
+                },
+                _ => continue,
+            };
+            effects.push(ClothEffect {
+                name: name.to_owned(),
+                vertex_map,
+                action,
+            });
+        }
+        Ok(effects)
     }
 }

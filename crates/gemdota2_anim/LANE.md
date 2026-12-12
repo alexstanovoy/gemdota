@@ -1,37 +1,69 @@
 # Animation
 
-Standalone until integration. Replace the temporary heatel path with the workspace dependency and drop the nested workspace.
+## Integration
 
-- `Timing` consumes signed presented game microseconds, an unwrapped age with 16 fractional bits and an integer gain ratio. Domain changes, discontinuities and seeks belong to the host. `Cycle::END` is distinct from wrap.
-- `DrawKey` v1 takes only public match, perspective, visible instance, disclosed occurrence, role, semantic path, ordinal and purpose. See draw.rs for encoding and vectors.
-- `AbilityAnimation::read` takes the global DOTAAbilities block, unit block and public key. Preserves cast, channel, gesture omission vs DEFAULT/ABSOLUTE/ATTACK, level points and defaults. `attack_point` reads the unit or base. Meat Hook's scripted cast is absent on the base rig. Its override needs independent binding evidence.
-- `SequenceGraph::read(&Resource)` compiles a model, including typed sequence and clip references, ordered layers, per-bone inherited masks, pose grids and complete marker metadata. Resolve activities and active modifier names once. `candidates` and `select` prefer the most requirements, then earlier active tags, then weight in file order.
-- `PoseInputs` accepts signed Q16.16 drivers. `PoseValue::turn` uses signed brads and effective limit for the same step. Bind the installed parameter by name. There is no velocity or yaw history.
-- Clips store sparse Q16.16 scale and morph keys, i64 translations with 16 fractional bits (two installed clips exceed 47,000 inches), Q2.30 rotations and authored ground speed. `BoneMatrices` builds Source-space model and skin transforms, weighted attachments and wearable remaps in reusable storage.
-- `PoseSampler::layer` samples and combines a sequence and its nested grids, masks and auto-layers. Scratch size derives from validated depth.
-- `Animator::start(slot, AnimIntent)` records a disclosed occurrence. Re-anchor the same handle on phase or gain changes using `ActionProgress::timing` (beats) or `Rate::fit` (effective points). Stop by handle. `state(at)` and `PoseSampler::sample` are read-only on the animator. Clone the animator at a seek cut.
-- One base and nine overlay tracks. `GestureSlots` takes distinct overlay indices from client binding data. The install alone does not establish their order. Transitions are linear over the shorter authored fade, with explicit snap and interruption support.
-- Queue `next_marker()` and call `fire(token)` before forwarding its borrowed payload. Drain markers before a later fact. At equality cancel first, then fire active markers before changing pose drivers. Base wins ties, then overlay order, then authored traversal. A start at nonzero age skips history.
-- `ClothSim::new` borrows the compiled PHYS rig. Step on explicit game-time anchors with a visual copy of the analytic matrices. Clone at seek cuts, reset on loss of disclosure or teleport. The solver uses dynamic nodes, parent anchors, rods, capsules, spheres, ground, stray limits, bases, reverse offsets and polar fits. It does not implement every PHYS constraint or cloth effect.
-- Build 6997 coverage test loads 127 enabled bodies, samples all 13,471 sequences and checks 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments and 9,362 PHYS nodes on 99 bodies.
-- Use `suspend` and `resume` for effective unit suspension, `withdraw` on loss of visibility. The host decides when those facts apply.
-- World-space blends use model-space rotations and local translations. Tests also cover the full-pose tower overlay and six unmodified melee-creep attacks.
-- For free variation schedule `next_variation` and call `vary` with the current tags. A constant overlay uses `Phase::Constant`. The suppression marker's boolean is evaluated at the sampled time, including late reveals.
-- The 1,310 merged script rows retain 1,170 omitted slots, 134 DEFAULT, five ABSOLUTE and one ATTACK. Triangular grids alternate diagonals to join the neutral center.
-- Thirty-six focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
+Drop the nested workspace. Inherit workspace lints and dependencies for heatel and glam 0.33.12 (std, default features off). Use native dev dependencies bytemuck, pollster and wgpu 30 (std, WGSL, Vulkan). Register the native example clock in the reviewed exceptions list with ID `allow:clippy::disallowed_methods` and reason `native animation timing probe only`.
 
-## Native release measurement
+| Step | Contract |
+|---|---|
+| Load | `SequenceGraph::read(&Resource)` compiles one VMDL. Keep its IDs local to that graph. `AbilityAnimation::read` accepts the DOTAAbilities block, unit block and disclosed key. `attack_point` reads the unit or base definition. Resolve activities, modifiers and parameter names once. |
+| Select | `candidates` and `select` prefer most requirements, then earlier active tags, then integer weights in file order. Draw v1 uses public match ID, perspective, visible instance, occurrence, role, semantic path, ordinal and purpose. Encoding and independent vectors live in draw.rs. |
+| Start | `Animator::start(slot, AnimIntent)` consumes a timestamped occurrence. One base and nine ordered overlays are independent of nested model layers. `GestureSlots` maps DEFAULT, ABSOLUTE and ATTACK to distinct client-provided indices. An absent slot stays absent. Use `Phase::Constant` for constant layers with authored suppression. |
+| Time | `GameTime` is signed presented game microseconds. `Age` has 16 fractional bits. `Cycle::END` is distinct from wrap. Re-anchor a continuing handle using `ActionProgress::timing` (elapsed beats, threshold and effective beats/s) or `Rate::fit` (authored and effective points). Use revealed phase immediately. |
+| Motion | `Clip::walk_rate` takes actual speed in Q16.16 inches/s. `PoseValue::turn` takes signed brads and effective limit for one step. Supply the other named drivers in Q16.16. Never reconstruct motion or action edges from snapshots. |
+| Deadlines | Drain `next_marker` before later facts. At equality cancel first, then `fire` active tokens before changing drivers. Base wins ties, then overlay order, then authored traversal. Nonzero initial age skips history. For free variation schedule `next_variation` and call `vary` with current tags. |
+| Lifetime | Stop by handle. Use `suspend` and `resume` on effective unit suspension and `withdraw` on lost disclosure. Clone at seek cuts. |
+| Sample | `state(at)` and `PoseSampler::sample` leave playback unchanged. Local positions use i64 with 16 fractional bits because two clips exceed 47,000 inches. Scale and morph keys use Q16.16, rotations Q2.30. `BoneMatrices` computes floating-point model and skin transforms, attachments and wearable remaps. |
+| Cloth | Pass a visual copy of the matrices to `ClothSim::step_animated` with the sampled state at explicit game-time anchors. Keep the analytic pose for picks. Clone cloth at seek cuts and reset on teleport or loss of disclosure. Repeatability requires identical input history and solver times. |
 
-`cargo run --release --manifest-path crates/gemdota2_anim/Cargo.toml --example measure` with DOTA_DIR. The example alone uses Instant. Register its single documented exception at integration.
+## Voice and face
 
-One CPU thread on Ryzen 9 9950X3D under shared load. 10 walking heroes, 202 idle melee creeps, 8,850 bones and 826 cloth nodes. 64 warmup frames then 1,024 samples at indexed 240 Hz. Process RSS rose from 43,680 KiB with the VPK open to 228,344 KiB (+180.3 MiB, peak 228,344 KiB). Includes all clips for 11 graphs, actor state, palettes, scratch and allocator retention.
+- Audio owns phonemes, expression timing and the audible cursor. Adapt its `Face::sample` callback to `FacePose::sample(base, |emit| ...)`. Forward the ordered `face::Flex` channel, controller token, signed value and weight in millionths. Use an empty stream on lost voice.
+- `FaceRig::read` reads the first embedded MRPH. For each mesh `FaceRig::compile` accepts its flex definitions. Expressions blend in order, visemes add in controller units and normalized morphs map through the controller range. Rules output Q16.16 weights in description order. Share one pose across world and portrait.
+- Pack assets' sparse targets into `gpu::MorphPage` via `Contribution` with original vertex index, flex ID, Q16.16 position and float normal in Source space. Apply the resulting deltas before skinning on the original joints for both shadow and color.
 
-| Work | Median µs | p99 µs |
-|---|---:|---:|
-| 212 activity selections separately | 9.65 | 12.84 |
-| 10 walking hero poses and skin | 74.65 | 114.34 |
-| All 212 poses, markers and skin | 590.19 | 829.95 |
-| Cloth | 60.68 | 75.54 |
-| Complete CPU frame including cloth | 650.95 | 903.60 |
+## Render contract v1
 
-Synthetic CPU workload. No replay, GPU, mobile or whole-client performance claim.
+`gpu::Batch::update` takes the current visible instances after a change. `PaletteBase` is in bones. The host owns epoch, lifetimes and disjoint destination ranges. Keep one page across updates and upload only the appended tail of immutable data. A failed update invalidates submission. Use group 0 with the following four bindings in either pipeline.
+
+| Binding | `gpu::SHADER` entry `animate` | `gpu::MORPH_SHADER` entry `morph` |
+|---|---|---|
+| 0 uniform | `Batch::sample(game_time)` | `MorphPage::dispatch(count).0` after checking the result |
+| 1 storage read | `Batch::assets()` shared bind, ancestor, mask and sparse clip words | `MorphPage::assets()` vertex offsets then seven-word records |
+| 2 storage read | `Batch::instances()` event-rate segments and ordered layer instructions | `write_weights` contiguous per actor |
+| 3 storage read/write | `palette_len()` × 48 B, three signed Q16.16 vec4 rows of model × inverse bind | Two padded Q16.16 rows per actor vertex for position and normal |
+
+Dispatch X from `Batch::workgroups()` (256 lanes per actor) or the second result of `MorphPage::dispatch` (64 lanes). Y and Z equal one. The fixed CPU references are `PoseSampler` → `gpu::Palette::solve` and `MorphPage::delta`. The deterministic-render kernel uses integer normalization. Default verifies a floating estimate with integer products, correcting the residual before accepting the floor.
+
+Limits per actor are 256 bones, 128 clocks, 2,048 instructions and 12 pose registers. Storage pages are limited to 128 MiB. Handle errors before dispatch. Signed Q16.16 palette rows cannot represent two clips with local positions above 47,000 inches. The CPU graph preserves those keys and the GPU packer returns `Range`. Outside the supported blend envelope domain the program returns `Unsupported`.
+
+## Verification on build 6997
+
+50 release tests passed, including three headless Vulkan readbacks. Strict all-target Clippy and wasm32-unknown-unknown library checks passed. With DOTA_DIR pointing at game/dota, use the machine's heavy wrapper with four Cargo jobs from this crate.
+
+- `cargo test --release --all-features -- --include-ignored --test-threads=2`
+- `cargo run --release --example teamfight --features deterministic-render` and the same command without the feature for default
+- `cargo run --release --example measure` for the separate native CPU workload
+
+Sampled 13,471 sequences across all 127 enabled bodies. Verified 13,073 clips, 284 grids, 1,517 automatic layers, 293 masks, 1,112 attachments, 121 embedded facial programs and 9,362 PHYS nodes on 99 bodies. Of 1,310 merged ability rows, 1,170 omit the slot, 134 use DEFAULT, five ABSOLUTE and one ATTACK.
+
+All 18 older PHYS rigs lacking a partition among 194 distinct unit templates passed two solver anchors. `first_position_driven()` preserves None. Inverse masses and locks select dynamic nodes across the non-static range in this case. Checks include exact beast and flying courier counts, triangle/quad shapes, swing and twist chains, mapped colliders and a named wind envelope.
+
+The Vulkan tests compare every output joint across long seeks, masks, interruption, suspension, model-space blends and nested directional grids. The face test compares 3,067 vertices (597 moved under the jaw control) and a silent second actor.
+
+## Measured cost
+
+RTX 5090, 240 independently submitted frames after 24 warmups. Scripted 5v5 action slice plus 105 melee and 105 ranged creeps. 9,590 bones. All 67,130 matrices checked at seven instants matched exactly in each mode. The pass uses 1,428,072 B of rig and selected clip data, 52,560 B of actor state, 460,320 B of palettes and a 16 B time uniform. GPU timestamps exclude upload, readback, host work, cloth, facial deformation and drawing.
+
+| GPU animation | Median µs | p99 µs | Max µs |
+|---|---:|---:|---:|
+| Default with corrected estimates | 67.648 | 82.432 | 928.416 |
+| deterministic-render | 88.480 | 108.768 | 1,052.576 |
+
+Earlier CPU probe at `ceb2d67` on one Ryzen 9 9950X3D thread under shared load. Ten walking heroes, 202 idle creeps, 8,850 bones and 826 cloth nodes. 1,024 frames after 64 warmups. Pose, skin and cloth measured 650.95 µs median and 903.60 µs p99. Process RSS increased 180.3 MiB over VPK open with all clips for 11 graphs. This preceded the additional PHYS constraints.
+
+## Next evidence
+
+- Hook's scripted cast activity is absent from the base graph. Its override is separately selectable. Verify the actual hook, gesture placement order, driver normalization, transition curves and marker overlaps against live observations.
+- The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices, remaining bending operators and exact motion parity need capture evidence.
+- Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.

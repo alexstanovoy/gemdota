@@ -10,6 +10,7 @@ pub struct ClothSim<'a> {
     cloth: &'a Cloth,
     last: Option<GameTime>,
     goals: Vec<Mat4>,
+    controls: Vec<effect::Control>,
     positions: Vec<Vec3>,
     previous: Vec<Vec3>,
     velocity: Vec<Vec3>,
@@ -30,6 +31,7 @@ impl<'a> ClothSim<'a> {
             cloth,
             last: None,
             goals: vec![Mat4::IDENTITY; n],
+            controls: vec![effect::Control::default(); n],
             positions: vec![Vec3::ZERO; n],
             previous: vec![Vec3::ZERO; n],
             velocity: vec![Vec3::ZERO; n],
@@ -52,6 +54,38 @@ impl<'a> ClothSim<'a> {
     /// Pass a fresh visual palette from the analytic pose, never a pick palette.
     /// Identical anchors and input poses give identical results, including on pause.
     pub fn step(
+        &mut self,
+        at: GameTime,
+        entity: Mat4,
+        bones: &mut BoneMatrices,
+    ) -> Result<(), &'static str> {
+        self.controls.fill(effect::Control::default());
+        self.advance(at, entity, bones)
+    }
+
+    /// Evaluate the active ANIM markers against this model's PHYS definitions.
+    /// Returns the number of requests that could not resolve on this part.
+    pub fn step_animated(
+        &mut self,
+        at: GameTime,
+        entity: Mat4,
+        bones: &mut BoneMatrices,
+        state: crate::AnimState<'_>,
+    ) -> Result<usize, &'static str> {
+        self.controls.fill(effect::Control::default());
+        let mut missing = 0;
+        let own = std::ptr::eq(self.graph, state.graph());
+        state.cloth_cues(|cue, weight| {
+            if (own || cue.hierarchy) && !self.cloth.apply(&mut self.controls, cue, weight, entity)
+            {
+                missing += 1
+            }
+        });
+        self.advance(at, entity, bones)?;
+        Ok(missing)
+    }
+
+    fn advance(
         &mut self,
         at: GameTime,
         entity: Mat4,
@@ -104,6 +138,24 @@ impl<'a> ClothSim<'a> {
             }
         }
         self.reconstruct(bones);
+        for (i, c) in self.controls.iter().enumerate() {
+            if c.overlay > 0.0
+                && let Some(bone) = self.cloth.nodes[i].bone
+                && let Some(m) = &mut self.output[bone.index()]
+            {
+                let weight = c.overlay.clamp(0.0, 1.0);
+                let animated = bones.model[bone.index()];
+                if m.determinant() != 0.0 && animated.determinant() != 0.0 {
+                    let (sa, qa, pa) = m.to_scale_rotation_translation();
+                    let (sb, qb, pb) = animated.to_scale_rotation_translation();
+                    *m = Mat4::from_scale_rotation_translation(
+                        sa.lerp(sb, weight),
+                        qa.slerp(qb, weight),
+                        pa.lerp(pb, weight),
+                    );
+                }
+            }
+        }
         self.write(bones)
     }
 
@@ -131,11 +183,16 @@ impl<'a> ClothSim<'a> {
                 continue;
             }
             let damping = (-node.damping.max(0.0) * dt).exp();
-            let acceleration =
-                (goal - self.positions[i]) * node.force - Vec3::Z * (node.gravity * scale);
+            let control = self.controls[i];
+            let force = node.force * (1.0 + control.stiffness).max(0.0);
+            let acceleration = (goal - self.positions[i]) * force
+                - Vec3::Z * (node.gravity * scale)
+                + control.wind;
             let velocity = self.velocity[i] * damping + acceleration * dt;
             let next = self.positions[i] + velocity * dt;
-            self.positions[i] = next.lerp(goal, 1.0 - (-node.attraction.max(0.0) * dt).exp());
+            let attraction = (1.0 - (-node.attraction.max(0.0) * dt).exp())
+                .max(control.stiffness.clamp(0.0, 1.0));
+            self.positions[i] = next.lerp(goal, attraction);
         }
         for follow in &self.cloth.follows {
             let delta = self.positions[follow.parent] - self.previous[follow.parent];
@@ -145,7 +202,7 @@ impl<'a> ClothSim<'a> {
 
     fn relax(&mut self, scale: f32, floor: f32) {
         let cloth = self.cloth;
-        for rod in &cloth.rods {
+        for rod in cloth.rods.iter().chain(&cloth.surface.edges) {
             let a = cloth.nodes[rod.a].dynamic;
             let b = cloth.nodes[rod.b].dynamic;
             let wa = match (a, b) {
@@ -169,8 +226,8 @@ impl<'a> ClothSim<'a> {
             let a = frame.transform_point3(cap.a);
             let ab = frame.transform_point3(cap.b) - a;
             let len2 = ab.length_squared();
-            for i in cloth.pinned..cloth.driven {
-                if !cloth.nodes[i].dynamic {
+            for i in cloth.free_range() {
+                if !cap.filter.eligible(cloth, i) {
                     continue;
                 }
                 let pos = &mut self.positions[i];
@@ -188,6 +245,33 @@ impl<'a> ClothSim<'a> {
                 }
             }
         }
+        for collider in &cloth.boxes {
+            let frame = self.goals[collider.node]
+                * Mat4::from_rotation_translation(collider.rotation, collider.center);
+            if frame.determinant() == 0.0 {
+                continue;
+            }
+            let inverse = frame.inverse();
+            for i in cloth.free_range() {
+                if !collider.filter.eligible(cloth, i) {
+                    continue;
+                }
+                let mut p = inverse.transform_point3(self.positions[i]);
+                let extent = collider.half_size + Vec3::splat(cloth.nodes[i].radius);
+                let d = extent - p.abs();
+                if d.min_element() > 0.0 {
+                    let axis = if d.x <= d.y && d.x <= d.z {
+                        0
+                    } else if d.y <= d.z {
+                        1
+                    } else {
+                        2
+                    };
+                    p[axis] = extent[axis].copysign(p[axis]);
+                    self.positions[i] = frame.transform_point3(p);
+                }
+            }
+        }
         for limit in &cloth.limits {
             let target = self.goals[limit.goal].w_axis.truncate();
             let p = &mut self.positions[limit.node];
@@ -198,7 +282,61 @@ impl<'a> ClothSim<'a> {
             }
         }
         for &node in &cloth.floor_nodes {
-            self.positions[node].z = self.positions[node].z.max(floor)
+            self.positions[node].z = self.positions[node]
+                .z
+                .max(floor + self.controls[node].ground * scale)
+        }
+    }
+
+    // Swing aligns the rest segment with the simulated one. Transfer only the
+    // twist around that axis from the other endpoint, in authored chain order.
+    fn solve_twists(&mut self, bones: &BoneMatrices) {
+        let nodes = &self.cloth.nodes;
+        let initial = |i: usize| {
+            nodes[i]
+                .bone
+                .and_then(|bone| {
+                    let m = bones.model[bone.index()];
+                    (m.determinant() != 0.0).then(|| m.to_scale_rotation_translation().1)
+                })
+                .filter(|q| q.is_finite())
+                .unwrap_or(nodes[i].orientation)
+        };
+        for joint in &self.cloth.twists {
+            let (a, b) = (joint.orient, joint.end);
+            let Some(axis) = (self.local[b] - self.local[a]).try_normalize() else {
+                continue;
+            };
+            let Some(rest) = (nodes[b].rest - nodes[a].rest).try_normalize() else {
+                continue;
+            };
+            let mut q = self.orientations[a].unwrap_or_else(|| initial(a));
+            if joint.swing > 0.0 {
+                let direction = (q * nodes[a].orientation.inverse()) * rest;
+                let swing = Quat::from_rotation_arc(direction.normalize(), axis);
+                q = q.slerp(swing * q, joint.swing.clamp(0., 1.));
+            }
+            if joint.twist > 0.0 {
+                let end = self.orientations[b].unwrap_or_else(|| initial(b));
+                let correction =
+                    end * nodes[b].orientation.inverse() * nodes[a].orientation * q.inverse();
+                let v = axis * axis.dot(correction.xyz());
+                let twist = Quat::from_xyzw(v.x, v.y, v.z, correction.w);
+                if twist.length_squared() > 0.0 {
+                    q = q.slerp(twist.normalize() * q, joint.twist.clamp(0., 1.));
+                }
+            }
+            if q.is_finite() {
+                self.orientations[a] = Some(q.normalize());
+                if a < self.cloth.pinned
+                    && let Some(bone) = nodes[a].bone
+                {
+                    self.output[bone.index()] = Some(Mat4::from_rotation_translation(
+                        q.normalize(),
+                        self.local[a],
+                    ));
+                }
+            }
         }
     }
 
@@ -218,8 +356,9 @@ impl<'a> ClothSim<'a> {
             let q = Quat::from_mat3(&Mat3::from_cols(y.cross(z), y, z)) * basis.adjust;
             self.orientations[basis.node] = Some(q.normalize());
         }
+        self.solve_twists(bones);
         // Some rigs drive the dynamic bones themselves, without a fitted node.
-        for i in cloth.pinned..cloth.driven {
+        for i in cloth.free_range() {
             if let Some(id) = cloth.nodes[i].bone {
                 let mut model = bones.model[id.index()];
                 if let Some(q) = self.orientations[i] {
