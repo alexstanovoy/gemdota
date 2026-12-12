@@ -23,7 +23,7 @@ def exceptions(path, text):
         name, body = match.groups()
         lint, _, reason = body.partition("reason")
         value = re.fullmatch(r'\s*=\s*"([^"]+)"\s*,?\s*', reason)
-        if not value:
+        if not value or not value[1].strip():
             raise SystemExit(f"{path}: {name} needs a literal reason")
         yield path, name + ":" + "".join(lint.split()).rstrip(","), value[1]
     for match in re.finditer(r'\bescape\s*::\s*(\w+)\s*\(\s*"([^"]+)"', text):
@@ -37,10 +37,36 @@ def forbid(path, text, rule, pattern):
         raise SystemExit(f"{path}:{line}: {rule}: {match[0]}")
 
 
+def check_non_rust(path, text):
+    if path.endswith(".wgsl"):
+        forbid(path, text, "G18 unordered shader work", r"\batomic[A-Z]\w*|\bsubgroup\w+")
+    elif path.endswith(".js"):
+        forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
+
+
+def inherited(path, package):
+    for section in [package, *package.get("target", {}).values()]:
+        for group in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for name, spec in section.get(group, {}).items():
+                if not isinstance(spec, dict) or spec.get("workspace") is not True:
+                    raise SystemExit(f"{path}: expected a workspace dependency for {name}")
+
+
 def sources():
+    root = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+    for name, spec in root["dependencies"].items():
+        if spec.get("default-features") is not False:
+            raise SystemExit(f"workspace: default features enabled on {name}")
+    for filename in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
+        if re.search(r"\.(?:vpk|dem(?:\.zst)?|brp|v[a-z0-9]+_c|gempack)$", filename, re.I):
+            raise SystemExit(f"local content cannot be shipped: {filename}")
+        if filename.endswith((".wgsl", ".js")) and "/probe/" not in filename:
+            check_non_rust(filename, (ROOT / filename).read_text())
+
     actual = collections.Counter()
     for manifest in sorted(CRATES.glob("*/Cargo.toml")):
         package = tomllib.loads(manifest.read_text())
+        inherited(manifest, package)
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
@@ -55,6 +81,7 @@ def sources():
             text = re.sub(r"(?m)^[ \t]*//.*", "", file.read_text())
             actual.update(exceptions(path, text))
             if name == "e2e":
+                forbid(path, text, "ambient test input", r"\b(?:Instant|SystemTime)::now|\b(?:rand|getrandom)\s*::")
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
             if name not in PORTS:
                 forbid(path, text, "clock port", r'\bimpl\b[^{};]*\bClockPort\s+for\b')

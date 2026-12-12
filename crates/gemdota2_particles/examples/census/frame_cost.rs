@@ -57,6 +57,10 @@ fn timing(label: &str, mut samples: [u64; FRAMES]) {
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "headless particle timing harness"
+)]
 pub(super) fn run(names: &[String]) {
     assert!(!names.is_empty(), "supply hero system stems for --frames");
     let archive = install();

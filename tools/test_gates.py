@@ -26,6 +26,19 @@ class Gates(unittest.TestCase):
         with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "engine reaches web-sys"):
             gates.graphs()
 
+    def test_unordered_shader_operations_and_ambient_js_clocks_are_rejected(self):
+        for name, source in [("test.wgsl", "atomicAdd(&count, 1u);"),
+                             ("test.wgsl", "subgroupBroadcast(v, 0u)"),
+                             ("test.js", "setInterval(draw, 4)"),
+                             ("test.js", "const t = performance.now()")]:
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                gates.check_non_rust(name, source)
+
+    def test_only_inherited_pinned_dependencies_are_allowed(self):
+        with self.assertRaisesRegex(SystemExit, "workspace dependency"):
+            gates.inherited("local", {"target": {"cfg(unix)": {"dependencies": {"x": "1"}}}})
+        gates.inherited("local", {"dependencies": {"x": {"workspace": True, "features": ["std"]}}})
+
     def test_product_rejects_dependency_features(self):
         def graph(crate, target):
             yield "gemdota2_audio", {"deterministic-render"}
