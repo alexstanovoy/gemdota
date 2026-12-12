@@ -5,6 +5,7 @@ use crate::api::{
     TickContext, TickRate, World, WorldError, WorldFrame,
 };
 use crate::assets::{AssetError, AssetEvent, Resources};
+use crate::ui::ChatLine;
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use bota_proto::{
     Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
@@ -151,7 +152,7 @@ pub struct ClientApp<S> {
     queue: Queue<Work, 256>,
     outbox: VecDeque<Transmission>,
     phase: Phase,
-    chat: VecDeque<Heard>,
+    chat: VecDeque<ChatLine>,
     world: Option<World>,
     selected: Option<EntityId>,
     rejection: Option<(u32, RejectReason)>,
@@ -218,7 +219,7 @@ impl<S: SessionPort> ClientApp<S> {
     pub fn lobby(&self) -> LobbyView<'_> {
         self.session.lobby()
     }
-    pub fn chat(&self) -> &VecDeque<Heard> {
+    pub fn chat(&self) -> &VecDeque<ChatLine> {
         &self.chat
     }
     pub fn next_scene<'a>(
@@ -303,10 +304,12 @@ impl<S: SessionPort> ClientApp<S> {
                 };
             }
             Update::Heard(heard) => {
+                let line = ChatLine::new(at, heard, self.lobby())
+                    .map_err(|_| AppError::World(WorldError::Limit))?;
                 if self.chat.len() == CHAT_HISTORY {
                     self.chat.pop_front();
                 }
-                self.chat.push_back(heard);
+                self.chat.push_back(line);
             }
             Update::Start {
                 match_id,

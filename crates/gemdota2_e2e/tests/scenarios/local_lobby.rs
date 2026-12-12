@@ -70,7 +70,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
     });
     player.until("server chat echo", |app| !app.chat().is_empty());
     expect(
-        player.app().chat().front(),
+        player.app().chat().front().map(|line| &line.heard),
         Expected::owner(
             "lobby contains the server's line",
             Some(&Heard {

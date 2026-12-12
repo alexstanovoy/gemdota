@@ -6,8 +6,8 @@ use crate::api::{
 };
 use alloc::{collections::BTreeMap, vec::Vec};
 use bota_proto::{
-    AbilityId, AbilitySlot, Aim, DamageKind, EntityId, Fixed, ItemView, PlayerView, Target, Team,
-    UnitView,
+    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, EntityId, Fixed, Heard, ItemView,
+    PlayerView, Speaker, Target, Team, UnitView,
 };
 use gemdota2_ui::{
     ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
@@ -43,7 +43,43 @@ struct Button {
     revision: u64,
 }
 
+/// Capture the disclosed speaker at receipt. A replacement in the same seat
+/// cannot become the author of an earlier line.
+pub struct ChatLine {
+    pub at: Instant,
+    pub heard: Heard,
+    message: Option<hud::Message>,
+}
+
+impl ChatLine {
+    pub(crate) fn new(at: Instant, heard: Heard, lobby: LobbyView<'_>) -> Result<Self, Error> {
+        let sender = match &heard.from {
+            Speaker::Seat(slot) => lobby
+                .seats
+                .iter()
+                .find(|row| row.slot == *slot)
+                .map(|row| row.name.as_str()),
+            Speaker::Spectator(name) => Some(name.as_str()),
+        };
+        let message = match (&heard.line.body, sender) {
+            (Body::Text(body), Some(sender)) => Some(hud::Message {
+                channel: match heard.line.to {
+                    Audience::All => hud::Channel::All,
+                    Audience::Team => hud::Channel::Allies,
+                    Audience::Spectators => hud::Channel::Spectator,
+                },
+                body: PlayerText::new(body)?,
+                sender: PlayerText::new(sender)?,
+                expired: false,
+            }),
+            _ => None,
+        };
+        Ok(Self { at, heard, message })
+    }
+}
+
 pub struct MatchHud {
+    messages: Vec<hud::Message>,
     hud: hud::Hud,
     buttons: Vec<Button>,
     abilities: Vec<hud::AbilitySlot>,
@@ -68,6 +104,7 @@ impl MatchHud {
             })
             .collect::<Vec<_>>();
         Self {
+            messages: Vec::with_capacity(hud.chat_capacity()),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
             buttons,
@@ -129,7 +166,22 @@ impl MatchHud {
             Phase::Ended(Outcome::Finished(Team::Dire)) => Some(hud::Winner::Dire),
             _ => None,
         };
+        self.messages.clear();
+        self.messages.extend(
+            app.chat()
+                .iter()
+                .rev()
+                .filter(|line| line.at <= at && line.heard.tick.is_some())
+                .filter_map(|line| line.message.as_ref())
+                .take(self.hud.chat_capacity())
+                .cloned(),
+        );
+        self.messages.reverse();
         let facts = hud::HudFacts {
+            chat: hud::ChatView {
+                messages: &self.messages,
+                ..Default::default()
+            },
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
                 end: winner.map(|winner| hud::GameEnd {

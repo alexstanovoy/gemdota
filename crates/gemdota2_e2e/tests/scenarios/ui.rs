@@ -337,3 +337,42 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
         Expected::contract("closing the roster removes player labels", false),
     );
 }
+
+#[test]
+fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
+    use bota_proto::Audience;
+
+    let server = Server::demo();
+    let [mut local, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let before = local.now();
+    local.act(Input::Chat {
+        audience: Audience::Team,
+        text: "here {s:persona}".into(),
+    });
+    local.until("server hears the line", |app| !app.chat().is_empty());
+    let received = local.now();
+    let stock = real::install().mount(
+        DocumentId::new(3).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        UiTime::ZERO,
+    );
+    let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 2).unwrap());
+    hud.bind(before, local.app()).unwrap();
+    let line = hud.ui().resolve(hud.ui().root(), "ChatLine0").unwrap();
+    expect(
+        hud.ui().panel(line).unwrap().text.as_deref(),
+        Expected::contract("no future echo in a historical bind", None),
+    );
+    hud.bind(received, local.app()).unwrap();
+    expect(
+        hud.ui().panel(line).unwrap().text.as_deref(),
+        Expected::contract(
+            "build 6997 team pattern, foreign braces stay literal",
+            Some("[Allies] left: here {s:persona}"),
+        ),
+    );
+    expect(
+        hud.bind(received, local.app()).unwrap(),
+        Expected::contract("no duplicate or reshaped echo", Work::default()),
+    );
+}
