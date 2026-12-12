@@ -10,6 +10,7 @@ pub enum PullError {
     WrongEpoch,
     LateOrUnordered,
     MissingClip,
+    Stream(&'static str),
     InvalidStart,
     VoiceLimit,
     InvalidMix,
@@ -21,6 +22,7 @@ pub struct Meters {
     pub peak: [f32; 32],
     pub clipped: [u64; 32],
     pub output_clipped: u64,
+    pub stream_starved: u64,
 }
 
 /// A checkpoint includes the cursor, summation order, layer envelopes and VMIX state.
@@ -59,6 +61,15 @@ impl Mixer {
     }
     pub fn bus_gain(&self, id: GroupId) -> f32 {
         self.levels.gain[id.0 as usize]
+    }
+    pub(crate) fn playheads(&self) -> impl Iterator<Item = (Start, Cursor, bool)> + '_ {
+        self.active.iter().map(|v| (v.start, v.cursor, v.game))
+    }
+    pub(crate) fn rate(&self) -> Rate {
+        self.rate
+    }
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
     }
     pub fn meters(&self) -> &Meters {
         &self.meters
@@ -111,14 +122,14 @@ impl Mixer {
                 return Err(PullError::LateOrUnordered);
             }
             let until = offset + (at - self.next.0) as usize;
-            self.render(&mut output[offset..until]);
+            self.render(media, &mut output[offset..until]);
             self.next = Sample(at);
             offset = until;
             self.apply(media, cmd)?;
             self.last_sequence = Some(cmd.header.sequence);
             count += 1;
         }
-        self.render(&mut output[offset..]);
+        self.render(media, &mut output[offset..]);
         self.next = Sample(end);
         Ok(count)
     }
@@ -203,13 +214,20 @@ impl Mixer {
         Ok(())
     }
 
-    fn render(&mut self, output: &mut [[f32; 2]]) {
+    fn render(&mut self, media: &Media, output: &mut [[f32; 2]]) {
         for pair in output {
             let mut buses: Buses = [[0.; 2]; 32];
             let mut activity = [0.; 32];
             // Retain preserves insertion order, including when a voice ends mid-block.
-            self.active
-                .retain_mut(|voice| voice.mix(&mut buses, &mut activity, self.rate));
+            self.active.retain_mut(|voice| {
+                voice.mix(
+                    &mut buses,
+                    &mut activity,
+                    self.rate,
+                    media,
+                    &mut self.meters.stream_starved,
+                )
+            });
             let result = self
                 .levels
                 .output(&self.routing, self.mix, &activity, &mut buses);
@@ -258,7 +276,14 @@ impl Voice {
         self.ramp = u64::from(ramp) * UNIT as u64;
         self.elapsed = 0;
     }
-    fn mix(&mut self, buses: &mut Buses, activity: &mut [f32; 32], speed: Rate) -> bool {
+    fn mix(
+        &mut self,
+        buses: &mut Buses,
+        activity: &mut [f32; 32],
+        speed: Rate,
+        media: &Media,
+        missed: &mut u64,
+    ) -> bool {
         if self.step == 0 {
             if !self.stopping {
                 return true;
@@ -275,15 +300,26 @@ impl Voice {
             _ => (frame + 1).min(self.clip.frames() - 1),
         };
         let t = self.cursor.fraction() as f64 / Cursor::DENOMINATOR as f64;
-        for (channel, dst) in buses[index].iter_mut().enumerate() {
-            let sample = |at: u32| {
-                f64::from(self.clip.samples()[at as usize * channels + channel.min(channels - 1)])
-            };
-            let a = sample(frame);
-            *dst += (a + (sample(next) - a) * t) * (f64::from(gain.stereo[channel]) / UNIT as f64);
-        }
-        if gain.peak() != 0 && self.clip.peak_millionths() != 0 {
-            activity[index] += gain.trigger as f32 / UNIT as f32;
+        let sample = |at: u32| -> Option<[f32; 2]> {
+            if self.clip.streamed() {
+                return media.streams.get(&self.start.clip)?.frame(at);
+            }
+            let i = at as usize * channels;
+            Some([
+                self.clip.samples()[i],
+                self.clip.samples()[i + channels - 1],
+            ])
+        };
+        if let (Some(a), Some(b)) = (sample(frame), sample(next)) {
+            for (channel, dst) in buses[index].iter_mut().enumerate() {
+                let (x, y) = (f64::from(a[channel]), f64::from(b[channel]));
+                *dst += (x + (y - x) * t) * (f64::from(gain.stereo[channel]) / UNIT as f64);
+            }
+            if gain.peak() != 0 && self.clip.peak_millionths() != 0 {
+                activity[index] += gain.trigger as f32 / UNIT as f32;
+            }
+        } else {
+            *missed = missed.saturating_add(1);
         }
         let delta = if self.game && !self.stopping {
             u64::from(speed.0)

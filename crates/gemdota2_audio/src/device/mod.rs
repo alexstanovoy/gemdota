@@ -140,6 +140,36 @@ impl DeviceSupervisor {
         self.skipped = 0;
     }
 
+    /// Prepare source pages on the dedicated producer before mixing one block.
+    pub fn produce_streaming(
+        &mut self,
+        media: &mut Media,
+        commands: &[Command],
+        until: Sample,
+    ) -> Result<Produced, PullError> {
+        let frames = self.available(until);
+        if frames == 0 {
+            return Ok(Produced::default());
+        }
+        media
+            .prepare(&self.mixer, commands, frames)
+            .map_err(PullError::Stream)?;
+        self.render(media, commands, frames)
+    }
+    fn available(&self, until: Sample) -> usize {
+        let at = self.mixer.next_sample();
+        let ceiling = self
+            .output
+            .as_ref()
+            .filter(|r| r.active.load(Acquire))
+            .map_or(until.0, |r| {
+                r.played
+                    .load(Acquire)
+                    .saturating_add(self.capacity as u64)
+                    .min(until.0)
+            });
+        ceiling.saturating_sub(at.0).min(BLOCK as u64) as usize
+    }
     /// Render at most one block, and never beyond the engine's committed horizon.
     /// Drain the returned command prefix even when output is suspended. If the
     /// device ran dry, mix through the gap without putting stale frames on the ring.
@@ -149,13 +179,17 @@ impl DeviceSupervisor {
         commands: &[Command],
         until: Sample,
     ) -> Result<Produced, PullError> {
+        self.render(media, commands, self.available(until))
+    }
+    fn render(
+        &mut self,
+        media: &Media,
+        commands: &[Command],
+        frames: usize,
+    ) -> Result<Produced, PullError> {
         let at = self.mixer.next_sample();
         let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
         let read = output.map(|r| r.played.load(Acquire));
-        let ceiling = read.map_or(until.0, |n| {
-            n.saturating_add(self.capacity as u64).min(until.0)
-        });
-        let frames = ceiling.saturating_sub(at.0).min(BLOCK as u64) as usize;
         if frames == 0 {
             return Ok(Produced::default());
         }

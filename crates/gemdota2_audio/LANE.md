@@ -141,3 +141,14 @@ Feature `native-device` enables CPAL 0.17.3 on native targets only. Call
 `native` or `native_on`, prime the queue and `play`. On route loss call
 `recover` outside the callback, prime and play the new generation. Four
 focused tests passed including 44.1/96 kHz, mono, starvation and ring wrap.
+
+`Media::mobile()` chooses separate 16 MiB PCM and 16 MiB encoded payload
+ceilings. `with_budgets` overrides them. Transport buffers, decoder scratch,
+indexes, lipsync, catalog and device rings are additional. `load` pages MP3s
+larger than 256 KiB decoded. `stream` forces paging. Up to eight simultaneous
+decoders keep eight 4,096-frame pages each, at most 256 KiB stereo each.
+Controlled prefetch happens on the producer in `produce_streaming` or
+`Media::prepare` before an offline pull. Pinned streams resist eviction.
+Real music matched full decode bit for bit at four source offsets including
+seek, wrap and tail. The 8× battle track test pulled 8,192 frames without a
+missing page or device starvation.

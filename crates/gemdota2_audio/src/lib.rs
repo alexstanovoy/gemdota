@@ -7,6 +7,7 @@ mod time;
 pub use time::{Clock, GameTime, Rate, Sample, Time};
 
 mod clip;
+mod stream;
 pub use clip::{Clip, Media};
 
 mod command;
