@@ -57,3 +57,6 @@ pub fn expect<T: Debug + PartialEq>(actual: T, expected: Expected<T>) {
         expected.kind, expected.source
     );
 }
+
+mod server;
+pub use server::{Client, Server};

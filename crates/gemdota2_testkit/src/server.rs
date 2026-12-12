@@ -1,0 +1,226 @@
+//! Real in-process bota listener. Only the wire crosses the test boundary.
+//! TCP arrival time never drives either the simulation or the presentation clock.
+use crate::Manual;
+use bota_proto::{EventKind, FrameReader, RulePreset, ServerMsg, TickMode, encode_frame_to_vec};
+use bota_server::{
+    chat::ChatOpts,
+    game_loop::{self, MatchEnd, ServerOpts},
+    net::DEFAULT_MESSAGES_PER_SEC,
+    outside::{LimitClock, ManualClock, Outside, StopRequest},
+    spectators::Spectators,
+};
+use gemdota2_engine::api::{ClientApp, Clock, Input, Instant, Tick, Transmission, WorldFrame};
+use gemdota2_feed::Session;
+use std::{
+    io::{self, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+const IO_GUARD: Duration = Duration::from_secs(10);
+
+pub struct Server {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    task: Option<JoinHandle<io::Result<MatchEnd>>>,
+}
+
+impl Server {
+    pub fn solo() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("local test listener");
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let outside = Outside::on_clock(
+            None,
+            StopRequest::on(stop.clone()),
+            LimitClock::Manual(ManualClock::new()),
+        );
+        let task = thread::Builder::new()
+            .name("scenario-server".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || game_loop::run_with(listener, solo_options(), outside))
+            .expect("start server");
+        Self {
+            address,
+            stop,
+            task: Some(task),
+        }
+    }
+
+    pub fn connect(&self, name: &str) -> Client {
+        let wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
+        wire.set_read_timeout(Some(IO_GUARD)).unwrap();
+        wire.set_write_timeout(Some(IO_GUARD)).unwrap();
+        wire.set_nodelay(true).unwrap();
+        let mut client = Client {
+            wire,
+            frames: FrameReader::new(),
+            clock: Clock::new(Manual::default()),
+            app: ClientApp::new(Session::default()),
+            events: Vec::new(),
+        };
+        client.act(Input::Connect(name.into()));
+        client
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let result = self.task.take().expect("one server thread").join();
+        if !thread::panicking() {
+            result.expect("server panic").expect("server failure");
+        }
+    }
+}
+
+fn solo_options() -> ServerOpts {
+    let hz = bota_core::rules::TICKS_PER_SECOND;
+    ServerOpts {
+        mode: TickMode::Lockstep,
+        tick_rate: hz as u16,
+        players: 2,
+        seed: Some(5),
+        match_id: Some(1),
+        map: bota_core::DOTA_ID,
+        rules: RulePreset::SoloMid,
+        chat: ChatOpts::DEFAULT,
+        same_heroes: true,
+        pick_time: game_loop::MAX_PICK_TIME,
+        pick_penalty_time: Duration::ZERO,
+        tactical_time: Duration::ZERO,
+        ack_timeout_ticks: hz * 60,
+        idle_timeout: None,
+        order_delays: Vec::new(),
+        messages_per_sec: DEFAULT_MESSAGES_PER_SEC,
+        spectators: Spectators::Off,
+        max_spectators_per_seat: 0,
+        replay: None,
+        replay_max_bytes: None,
+        meta: None,
+        referee_key: None,
+        reserved: vec![],
+        start_after: None,
+        max_connections: Some(2),
+        dummy_seat: false,
+        seated_start: false,
+        cheats: false,
+        lobby_cheats: false,
+        immortal_structures: false,
+        immortal_heroes: false,
+        neutral_items: false,
+        objectives: None,
+        runes: None,
+        heroes: None,
+        abandon_unjoined: false,
+        empty_after: None,
+    }
+}
+
+pub struct Client {
+    wire: TcpStream,
+    frames: FrameReader,
+    clock: Clock<Manual>,
+    app: ClientApp<Session>,
+    events: Vec<EventKind>,
+}
+
+impl Client {
+    pub fn app(&self) -> &ClientApp<Session> {
+        &self.app
+    }
+    pub fn events(&self) -> &[EventKind] {
+        &self.events
+    }
+    pub fn now(&mut self) -> Instant {
+        self.clock.now().unwrap()
+    }
+    pub fn frame(&mut self) -> WorldFrame<'_> {
+        let now = self.now();
+        self.app.sample(now).expect("presented world")
+    }
+
+    pub fn act(&mut self, input: Input) -> Vec<Transmission> {
+        let now = self.now();
+        self.app.input(now, input).unwrap();
+        self.pump(now)
+    }
+
+    fn pump(&mut self, now: Instant) -> Vec<Transmission> {
+        self.app
+            .advance_to(now, |context| {
+                self.events
+                    .extend(context.facts().map(|fact| fact.event().clone()))
+            })
+            .expect("advance client");
+        let mut sent = Vec::new();
+        while let Some(out) = self.app.pop_outgoing() {
+            self.wire
+                .write_all(&encode_frame_to_vec(out.message()).unwrap())
+                .expect("send client frame");
+            sent.push(out);
+        }
+        sent
+    }
+
+    fn receive(&mut self) -> ServerMsg {
+        let mut bytes = [0; 16384];
+        for _ in 0..=bota_proto::MAX_PAYLOAD_LEN + 4 {
+            if let Some(message) = self.frames.next_message().expect("valid server frame") {
+                return message;
+            }
+            let n = self.wire.read(&mut bytes).expect("server read guard");
+            assert!(n > 0, "server closed before the expected event");
+            self.frames.push(&bytes[..n]);
+        }
+        panic!("oversized server message");
+    }
+
+    pub fn until(&mut self, goal: &str, predicate: impl Fn(&ClientApp<Session>) -> bool) {
+        let mut pings = 0;
+        let mut last = None;
+        for _ in 0..128 {
+            if predicate(&self.app) {
+                return;
+            }
+            let message = self.receive();
+            if matches!(message, ServerMsg::Ping) {
+                pings += 1;
+                if pings == 8 {
+                    break;
+                }
+            }
+            last = Some(std::mem::discriminant(&message));
+            // Distinct causal receipts get one ns in the script. Complete ticks
+            // are anchored by index, independent of TCP fragmentation and pings.
+            self.clock.port_mut().nanos = match &message {
+                ServerMsg::Events { tick, .. } => (u64::from(*tick) * 1_000_000_000)
+                    .div_ceil(u64::from(self.app.rate().unwrap().hz())),
+                _ => self.clock.port_mut().nanos + 1,
+            };
+            let now = self.now();
+            self.app.server(now, message).unwrap();
+            self.pump(now);
+        }
+        panic!(
+            "did not reach {goal}, last {last:?}, {:?} at {:?}, refusal {:?}",
+            self.app.phase(),
+            self.app.latest_tick(),
+            self.app.rejection()
+        );
+    }
+
+    pub fn step(a: &mut Client, b: &mut Client) {
+        let next = Tick::from_record(a.app.latest_tick().expect("opening tick").index() + 1);
+        a.act(Input::EndTurn);
+        b.act(Input::EndTurn);
+        for client in [a, b] {
+            client.until("next complete tick", |app| app.latest_tick() == Some(next));
+        }
+    }
+}

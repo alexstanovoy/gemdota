@@ -8,8 +8,9 @@
 | Viewer-scoped history, signed clock, event-only skips, Q16.16 transform brackets | Five `scenarios::world` checks passed. Holding at a missing bracket avoids guessing motion. |
 | Presented input handles, target visibility and binding checks | `scenarios::input` passed for exact aim and invalidated epochs. |
 | One event-driven ClientApp and a pinned Seat adapter. Lobby, filtered chat, complete ticks, command admission, observed order tick and bounded outbox | Two `scenarios::feed` tests and core Clippy passed. The pin warns about an unused replay writer method with the writer disabled. |
+| In-process two-player lockstep server over framed loopback. The last join starts selection. Server picks precede MatchStart on this pin. | `join_chat_start_select_and_play_a_live_solo_match` passed in 0.17 s. Checks lobby, chat echo, hero, selection, movement, attack-move, learn, cast event and leave. |
 
-Next up are the real server scenario and the scene/audio boundaries. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
+Next up are a targeted attack and the scene/audio boundaries. See [integration](INTEGRATION.md) and [simulator needs](BOTA-NEEDS.md).
 
 No lane commits merged yet. No rendered frames or device measurements. Both 240 fps here with deterministic-render and 15 fps in Pixel 10 Chrome remain unverified.
 

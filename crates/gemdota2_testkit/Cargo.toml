@@ -10,3 +10,7 @@ workspace = true
 
 [dependencies]
 gemdota2_engine = { workspace = true, features = ["snapshot"] }
+gemdota2_feed.workspace = true
+bota_proto.workspace = true
+bota_core.workspace = true
+bota_server.workspace = true

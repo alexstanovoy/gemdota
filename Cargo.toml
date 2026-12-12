@@ -9,6 +9,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+bota_server = { path = "../wip/gemdota2-core/bota/crates/bota_server", default-features = false, features = ["server"] }
 bota_client_core = { path = "../wip/gemdota2-core/bota/crates/bota_client_core", default-features = false }
 bota_core = { path = "../wip/gemdota2-core/bota/crates/bota_core", default-features = false }
 gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
