@@ -231,7 +231,7 @@ impl Ui {
             dirty: vec![0],
             input: input::Input::default(),
             pending: Vec::new(),
-            time: UiTime::ZERO,
+            time: document.mount_time,
             active: Vec::new(),
             initialized: false,
             fonts: Arc::default(),

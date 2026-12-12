@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 use heatel::panorama::{Layout, MAX_LAYOUT_DEPTH, MAX_PANELS, Panel as Xml};
 
-use crate::{Error, Node, Panel, PanelId, State, Ui};
+use crate::{Error, Node, Panel, PanelId, State, Ui, UiTime};
 
 /// One VXML tree plus the native templates available to its widgets. The
 /// asset service supplies templates registered by root tag. Sibling instances
 /// share immutable stylesheet data and have separate state and panel handles.
 pub struct Document {
     pub layout: Layout,
+    pub(crate) mount_time: UiTime,
     pub(crate) widgets: Vec<Layout>,
     kinds: BTreeMap<String, usize>,
 }
@@ -17,6 +18,7 @@ impl From<Layout> for Document {
     fn from(layout: Layout) -> Self {
         Self {
             layout,
+            mount_time: UiTime::ZERO,
             widgets: Vec::new(),
             kinds: BTreeMap::new(),
         }
@@ -24,6 +26,13 @@ impl From<Layout> for Document {
 }
 
 impl Document {
+    /// Stamp the start of authored animations on a newly presented document.
+    #[must_use]
+    pub fn at(mut self, instant: UiTime) -> Self {
+        self.mount_time = instant;
+        self
+    }
+
     pub fn register(&mut self, widget: Layout) -> Result<(), Error> {
         let kind = &widget.root.as_ref().ok_or(Error::NoRoot)?.kind;
         if self.kinds.contains_key(kind) {

@@ -359,3 +359,32 @@ fn installed_image_metadata_sizes_a_row_and_same_extent_asset_swaps_skip_layout(
     ui.flush();
     assert_eq!(rect(&ui, "Next").origin[0], U::px(60));
 }
+
+#[test]
+fn a_document_mounted_late_starts_its_animations_at_mount_time() {
+    use gemdota2_ui::{Document, UiTime};
+    let at = UiTime::from_micros;
+    let layout = Layout {
+        root: Some(node("Badge", vec![])),
+        styles: vec![StyleInclude {
+            path: "badge.css".into(),
+        }],
+        ..Layout::default()
+    };
+    let doc = Document::from(layout).at(at(8_000_000));
+    let mut ui=Ui::from_styles(DocumentId::new(1).unwrap(),Viewport::new(1920,1080).unwrap(),doc,|_|{
+        Ok(parse_css("@keyframes 'Fade'{from { opacity:0; } to { opacity:1; }}
+            #Badge{width:20px; height:20px; animation-name: Fade; animation-duration:1s;
+                animation-timing-function:linear; animation-iteration-count:2; animation-direction:alternate;
+                animation-fill-mode:forwards;}").unwrap())
+    }).unwrap();
+    assert_eq!(ui.time(), at(8_000_000));
+    assert_eq!(ui.panels()[0].geometry.opacity.raw(), 0);
+    ui.present(at(8_250_000)).unwrap();
+    assert_eq!(ui.panels()[0].geometry.opacity.raw(), 16384);
+    ui.present(at(9_250_000)).unwrap();
+    assert_eq!(ui.panels()[0].geometry.opacity.raw(), 49152);
+    ui.present(at(10_000_000)).unwrap();
+    assert_eq!(ui.panels()[0].geometry.opacity.raw(), 0);
+    assert!(!ui.has_motion());
+}
