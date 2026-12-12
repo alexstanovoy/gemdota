@@ -349,6 +349,8 @@ impl Reader<'_> {
             follows,
             rods,
             surface: self.surface()?,
+            bends: self.bends()?,
+            axial: self.axial()?,
             twists: self.twists()?,
             colliders: self.colliders(maps.len())?,
             boxes: self.boxes(maps.len())?,
@@ -417,7 +419,32 @@ impl Reader<'_> {
                 },
                 _ => continue,
             };
+            let turbulence = if matches!(action, ClothAction::Wind { .. }) {
+                let layers = p
+                    .get("Vortices")
+                    .and_then(Value::as_array)
+                    .unwrap_or_default();
+                if layers.len() > 256 {
+                    return Err("too many cloth vortex layers".into());
+                }
+                let vortices = layers
+                    .iter()
+                    .map(|v| {
+                        Ok(Vortex {
+                            max_speed: scalar(v, "MaxSpeed")?,
+                            max_cell: scalar(v, "MaxCell")?,
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                Some(Turbulence {
+                    choppiness: scalar(p, "Choppiness")?,
+                    vortices,
+                })
+            } else {
+                None
+            };
             effects.push(ClothEffect {
+                turbulence,
                 name: name.to_owned(),
                 vertex_map,
                 action,

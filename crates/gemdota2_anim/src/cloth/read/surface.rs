@@ -83,3 +83,57 @@ fn shape(corners: &[(usize, Vec3, f32)], slack: f32, out: &mut Vec<Rod>) -> Resu
     }
     Ok(())
 }
+
+impl Reader<'_> {
+    fn indices<const N: usize>(&self, row: &Value) -> Result<[usize; N]> {
+        let raw = array(row, "nNode")?;
+        if raw.len() != N {
+            return Err("cloth bending node count".into());
+        }
+        let mut out = [0; N];
+        for (dst, v) in out.iter_mut().zip(raw) {
+            *dst = self.node(v)?;
+        }
+        Ok(out)
+    }
+
+    fn factors<const N: usize>(&self, row: &Value) -> Result<[f32; N]> {
+        let raw = array(row, "flWeight")?;
+        if raw.len() != N {
+            return Err("cloth bending weight count".into());
+        }
+        let mut out = [0.; N];
+        for (dst, v) in out.iter_mut().zip(raw) {
+            *dst = number(v)?;
+        }
+        Ok(out)
+    }
+
+    pub(super) fn bends(&self) -> Result<Vec<Bend>> {
+        self.list("m_KelagerBends")?
+            .iter()
+            .map(|v| {
+                Ok(Bend {
+                    nodes: self.indices(v)?,
+                    weights: self.factors(v)?,
+                    height: scalar(v, "flHeight0")?,
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn axial(&self) -> Result<Vec<Axial>> {
+        self.list("m_AxialEdges")?
+            .iter()
+            .map(|v| {
+                Ok(Axial {
+                    nodes: self.indices(v)?,
+                    weights: self.factors(v)?,
+                    distance: scalar(v, "flDist")?,
+                    edge: scalar(v, "te")?,
+                    opposite: scalar(v, "tv")?,
+                })
+            })
+            .collect()
+    }
+}

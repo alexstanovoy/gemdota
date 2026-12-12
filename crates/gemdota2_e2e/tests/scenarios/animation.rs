@@ -107,3 +107,66 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
         ),
     );
 }
+
+#[test]
+fn a_live_windup_resolves_only_the_disclosed_script_binding() {
+    use bota_proto::{AbilityId, AbilitySlot, HeroId, SlotId, Target};
+    use gemdota2_anim::{CastBindings, GestureSlot, GestureSlots, Span};
+    use gemdota2_engine::api::{Action, Input, ability_key};
+    use gemdota2_testkit::{Client, Server};
+
+    let install = Install::open();
+    let script = |name: &str| {
+        heatel::keyvalues::parse_kv(heatel::keyvalues::text(&install.read(name).unwrap()).unwrap())
+            .unwrap()
+    };
+    let file = script("scripts/npc/heroes/npc_dota_hero_axe.txt");
+    let unit = file
+        .get("DOTAHeroes")
+        .unwrap()
+        .get("npc_dota_hero_axe")
+        .unwrap();
+    let data = script("scripts/npc/npc_abilities.txt");
+    let bytes = install.read("models/heroes/axe/axe.vmdl_c").unwrap();
+    let graph = SequenceGraph::read(&heatel::Resource::parse(&bytes).unwrap()).unwrap();
+    // Slots are an explicit fixture. Only the symbolic gesture is asserted.
+    let mut book = CastBindings::new(&graph, GestureSlots::new(0, 1, 2).unwrap());
+    book.bind(
+        ability_key(AbilityId::BERSERKERS_CALL),
+        data.get("DOTAAbilities").unwrap(),
+        unit,
+        "axe_berserkers_call",
+    )
+    .unwrap();
+    let server = Server::demo();
+    let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let slot = AbilitySlot(0);
+    let at = player.frame().presented();
+    player.act(Input::Play(at, Action::Learn(slot)));
+    for _ in 0..4 {
+        Client::step(&mut player, &mut other);
+    }
+    let at = player.frame().presented();
+    player.act(Input::Play(at, Action::Cast(slot, Target::None)));
+    let mut observed = None;
+    for _ in 0..player.app().rate().unwrap().hz() {
+        Client::step(&mut player, &mut other);
+        let frame = player.frame();
+        let hero = frame.hero(SlotId(0)).unwrap();
+        if let Some(cast) = hero.cast_binding(&book) {
+            observed = Some((
+                cast.gesture,
+                cast.cast_point(1),
+                hero.channel_binding(&book).is_none(),
+            ));
+            break;
+        }
+    }
+    expect(
+        observed,
+        Expected::contract(
+            "installed gesture and point in axe_berserkers_call, no channel",
+            Some((Some(GestureSlot::Default), Some(Span(300_000)), true)),
+        ),
+    );
+}

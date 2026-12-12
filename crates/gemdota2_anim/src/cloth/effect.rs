@@ -18,7 +18,22 @@ pub enum ClothAction {
     },
 }
 
+/// Wind scales as authored. The asset gives limits but no vortex positions
+/// or time evolution. Preserve the layers independently of directional force.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Vortex {
+    pub max_speed: f32,
+    pub max_cell: f32,
+}
+
+#[derive(Debug)]
+pub struct Turbulence {
+    pub choppiness: f32,
+    pub vortices: Box<[Vortex]>,
+}
+
 pub struct ClothEffect {
+    pub turbulence: Option<Turbulence>,
     pub name: String,
     pub vertex_map: Option<u32>,
     pub action: ClothAction,

@@ -9,7 +9,7 @@ use alloc::{
 };
 use bota_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
-pub use occurrence::{EffectStream, Occurrence};
+pub use occurrence::{EffectStream, Occurrence, ability_key};
 use scene::Scope;
 pub use scene::{SceneBatch, SceneReader};
 

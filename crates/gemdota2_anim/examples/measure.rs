@@ -194,7 +194,13 @@ fn main() {
         for group in &mut groups {
             for actor in &mut group.actors {
                 if let Some(sim) = &mut actor.cloth {
-                    sim.step(at, world, &mut actor.skin).unwrap();
+                    sim.step_animated(
+                        at,
+                        world,
+                        &mut actor.skin,
+                        actor.animator.state(at).unwrap(),
+                    )
+                    .unwrap();
                     black_box(actor.skin.palette());
                 }
             }

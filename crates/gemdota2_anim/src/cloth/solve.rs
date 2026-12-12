@@ -73,6 +73,9 @@ impl<'a> ClothSim<'a> {
         state: crate::AnimState<'_>,
     ) -> Result<usize, &'static str> {
         self.controls.fill(effect::Control::default());
+        let at = state
+            .physics_anchor(at)
+            .ok_or("cloth and animation timestamps differ")?;
         let mut missing = 0;
         let own = std::ptr::eq(self.graph, state.graph());
         state.cloth_cues(|cue, weight| {
@@ -221,6 +224,7 @@ impl<'a> ClothSim<'a> {
             self.positions[rod.a] += correction * wa;
             self.positions[rod.b] -= correction * (1.0 - wa);
         }
+        cloth.bend(&mut self.positions, scale);
         for cap in &cloth.colliders {
             let frame = self.goals[cap.node];
             let a = frame.transform_point3(cap.a);

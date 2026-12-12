@@ -89,3 +89,24 @@ impl EffectStream {
         }))
     }
 }
+
+/// Ability and item registries have separate identities. A cast without
+/// an ability field never aliases another slot or a preceding cast.
+pub fn ability_key(id: bota_proto::AbilityId) -> anim::AbilityKey {
+    anim::AbilityKey(u32::from(id.0))
+}
+
+impl super::UnitSample<'_> {
+    pub fn cast_binding<'a>(
+        &self,
+        bindings: &'a anim::CastBindings<'_>,
+    ) -> Option<&'a anim::BoundAbility> {
+        bindings.get(ability_key(self.unit.cast?.ability?))
+    }
+    pub fn channel_binding<'a>(
+        &self,
+        bindings: &'a anim::CastBindings<'_>,
+    ) -> Option<&'a anim::BoundAbility> {
+        bindings.get(ability_key(self.unit.channel?.ability))
+    }
+}

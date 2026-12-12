@@ -32,7 +32,7 @@ pub mod api {
     pub use super::ui::{AbilityPress, MatchHud};
     pub use super::world::{
         EffectStream, Fact, GameTime, Occurrence, SceneBatch, SceneReader, TickContext, UnitSample,
-        World, WorldError, WorldFrame,
+        World, WorldError, WorldFrame, ability_key,
     };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
