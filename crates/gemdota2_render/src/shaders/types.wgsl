@@ -10,6 +10,7 @@ struct GpuFrame {
     fraction: u32,
     encode_srgb: u32,
     viewport: vec2f,
+    time: vec4f,
 }
 
 struct GpuSlot {
@@ -33,6 +34,10 @@ struct GpuBone {
 }
 
 struct GpuMaterial {
+    uv_transform:array<vec4f,4>,
+    terrain_tint:array<vec4f,4>,
+    indices:vec4u,
+    water:array<vec4f,5>,
     tint: vec4f,
     secondary_cutoff: vec4f,
     specular_exponent: vec4f,
@@ -57,6 +62,8 @@ struct GpuVertex {
     weights: vec4u,
     uv: vec2f,
     padding: vec2u,
+    paint:vec4f,
+    softness:vec4f,
 }
 
 struct GpuQuad {

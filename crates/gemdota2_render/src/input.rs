@@ -192,6 +192,7 @@ pub enum Surface {
     GlobalLit,
     /// Four consecutive layers of the colour page, weighted by vertex blends.
     MultiBlend,
+    Water,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -205,6 +206,8 @@ pub enum Blend {
 /// required texture must stay out of the scene until its page is available.
 #[derive(Clone, Copy, Debug)]
 pub struct Material {
+    pub terrain: Option<[crate::material::Layer;4]>,
+    pub water: Option<crate::material::Water>,
     pub surface: Surface,
     pub color: Image,
     /// Scaled YCoCg in a linear BC3-equivalent image.
@@ -234,6 +237,7 @@ impl Material {
     pub fn unlit(color: Image) -> Self {
         Self {
             surface: Surface::Unlit,
+            terrain:None,water:None,
             color,
             ycocg: false,
             normal: None,
@@ -266,6 +270,8 @@ pub struct Vertex {
     pub joints: [u16; 8],
     pub weights: [u16; 8],
     pub blend: [f32; 4],
+    pub softness: [f32;4],
+    pub paint: [f32;4],
 }
 
 /// Indexed triangles. Parts sharing a model use the same instances and poses.

@@ -29,6 +29,7 @@ pub struct Renderer {
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
     shadows: usize,
+    water:Option<usize>,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident: u64,
@@ -177,11 +178,11 @@ impl Config {
             overlay.validate(scene.pages, &limits)?;
         }
         if limits.max_bind_groups < 3
-            || limits.max_bindings_per_bind_group < 6
+            || limits.max_bindings_per_bind_group < 9
             || limits.max_vertex_buffers < 2
-            || limits.max_vertex_attributes < 8
+            || limits.max_vertex_attributes < 10
             || (limits.max_vertex_buffer_array_stride as usize) < size_of::<GpuVertex>()
-            || limits.max_sampled_textures_per_shader_stage < 8
+            || limits.max_sampled_textures_per_shader_stage < 13
             || limits.max_samplers_per_shader_stage < 3
             || limits.max_storage_buffers_per_shader_stage < 2
             || limits.max_uniform_buffer_binding_size < size_of::<GpuFrame>() as u64
@@ -258,7 +259,7 @@ impl Renderer {
             Usage::TEXTURE_BINDING | Usage::COPY_DST,
         );
         let buffers = Buffers::new(device, &g);
-        let targets = Targets::new(device, config);
+        let targets = Targets::new(device, config,g.water.is_some());
         let inputs = Bindings {
             frame: &buffers.frame,
             slots: &buffers.slots,
@@ -297,6 +298,7 @@ impl Renderer {
             buckets: g.buckets,
             draws: g.draws,
             shadows: g.shadows,
+            water:g.water,
             previous: None,
             frame: 0,
             resident,
@@ -349,7 +351,8 @@ impl Renderer {
             return Err(Error::Invalid("output attachment"));
         }
         let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
-        let frame = view.uniform(self.config.size, encode)?;
+        let mut frame = view.uniform(self.config.size, encode)?;
+        if self.water.is_some() {frame.time[0]=time.get() as f32/1_000_000.;}
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let animated = if let Some(animation) = &mut self.animation {
             animation.sample(&self.queue,&mut encoder,time)?
@@ -398,8 +401,15 @@ impl Renderer {
             }
         }
         let motion=self.particles.as_mut().is_some_and(|p|p.dispatch(&mut encoder,changed));
-        let shadows = self.geometry(&mut encoder, true);
-        let main = self.geometry(&mut encoder, false);
+        let shadows = self.geometry(&mut encoder,true,false,0..self.shadows);
+        let split=self.water.unwrap_or(self.buckets.len());
+        let mut main=self.geometry(&mut encoder,false,false,self.shadows..split);
+        if let Some(water)=self.water{
+            for (source,destination) in [(&self.targets.hdr,&self.targets.background),(&self.targets.depth,&self.targets.floor)]{
+                encoder.copy_texture_to_texture(source.texture().as_image_copy(),destination.texture().as_image_copy(),texture::extent(self.config.size,1));
+            }
+            main+=self.geometry(&mut encoder,false,true,water..self.buckets.len());
+        }
         let final_draws = self.composite(&mut encoder, output);
         let slot = self
             .timer
@@ -417,8 +427,9 @@ impl Renderer {
         })
     }
 
-    fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool) -> u32 {
-        let targets = [Some(color_attachment(&self.targets.hdr)),Some(color_attachment(&self.targets.selection))];
+    fn geometry(&self, encoder: &mut wgpu::CommandEncoder, shadow: bool, resume:bool, range:std::ops::Range<usize>) -> u32 {
+        let mut targets = [Some(color_attachment(&self.targets.hdr)),Some(color_attachment(&self.targets.selection))];
+        if resume {for target in targets.iter_mut().flatten() {target.ops.load=wgpu::LoadOp::Load;}}
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(if shadow { "shadow" } else { "world" }),
             color_attachments: if shadow { &[] } else { &targets },
@@ -429,8 +440,8 @@ impl Renderer {
                     &self.targets.depth
                 },
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.),
-                    store: if shadow || cfg!(feature = "snapshot") {
+                    load: if resume {wgpu::LoadOp::Load}else{wgpu::LoadOp::Clear(1.)},
+                    store: if shadow || self.water.is_some() || cfg!(feature = "snapshot") {
                         wgpu::StoreOp::Store
                     } else {
                         wgpu::StoreOp::Discard
@@ -441,14 +452,9 @@ impl Renderer {
             timestamp_writes: self
                 .timer
                 .as_ref()
-                .map(|t| t.render(if shadow { 1 } else { 2 })),
+                .filter(|_|!resume).map(|t| t.render(if shadow { 1 } else { 2 })),
             ..Default::default()
         });
-        let range = if shadow {
-            0..self.shadows
-        } else {
-            self.shadows..self.buckets.len()
-        };
         pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
         pass.set_index_buffer(self.buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_bind_group(0, &self.surface.scene, &[]);
@@ -490,7 +496,7 @@ impl Renderer {
             }
             calls += 1;
         }
-        if !shadow && let Some(particles)=&self.particles {
+        if !shadow && (resume || self.water.is_none()) && let Some(particles)=&self.particles {
             calls+=particles.draw(&mut pass);
         }
         calls
@@ -532,6 +538,7 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
     let fixed = area(config.size) * 16
+        + if g.water.is_some() { area(config.size)*12 } else {12}
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64

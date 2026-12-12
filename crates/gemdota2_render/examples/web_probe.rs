@@ -177,6 +177,7 @@ fn setup(device: &wgpu::Device, queue: &wgpu::Queue, config: Config) -> Result<R
         joints: [0; 8],
         weights: [4096; 8],
         blend: [1., 0., 0., 0.],
+        softness:[0.5;4], paint:[1.;4],
     });
     let page = Page {
         size: [1, 1],

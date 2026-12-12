@@ -76,6 +76,7 @@ impl View {
             planes: frusta,
             fraction: self.sample.0,
             encode_srgb: u32::from(encode_srgb),
+            time:[0.;4],
             viewport: viewport.map(|n| n as f32),
         })
     }

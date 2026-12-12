@@ -132,3 +132,9 @@ checks both halves of each ID, interpolated Q16.16 positions, radius, coverage,
 and ordering. `Delta::Style` takes resolved tint, opacity, rim and finish
 plus the viewer's outline. A separate silhouette attachment uses surface
 coverage and depth. Stone, clear and invisible pixels passed the first probe.
+
+`material::Surfaces` resolves typed VMAT links and maps distinct terrain
+colour pages with authored per-layer UV scale, rotation, paint and modulation.
+Water reads a preserved opaque colour and depth image before transparency.
+A focused Vulkan test cooked and bound Axe, dire lava and river water via
+the new assets graph and repeated exact image and depth after time changed.

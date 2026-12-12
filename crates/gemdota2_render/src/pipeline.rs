@@ -28,23 +28,29 @@ pub(crate) struct Targets {
     pub hdr: TextureView,
     pub shadow: TextureView,
     pub selection: TextureView,
+    pub background:TextureView,
+    pub floor:TextureView,
 }
 
 impl Targets {
-    pub fn new(device: &Device, config: Config) -> Self {
+    pub fn new(device: &Device, config: Config, water:bool) -> Self {
         let attachment = Usage::RENDER_ATTACHMENT;
         let sampled = attachment | Usage::TEXTURE_BINDING;
         let view = |name, size, format, usage| {
             texture::texture(device, name, size, format, usage).create_view(&Default::default())
         };
-        let depth_usage = if cfg!(feature = "snapshot") {
+        let depth_usage = if water || cfg!(feature = "snapshot") {
             attachment | Usage::COPY_SRC
         } else {
             attachment
         };
+        let extent=if water {config.size} else {[1,1]};
+        let copy=Usage::TEXTURE_BINDING|Usage::COPY_DST;
         Self {
+            background:view("refraction",extent,HDR,copy),
+            floor:view("bed",extent,DEPTH,copy),
             depth: view("depth", config.size, DEPTH, depth_usage),
-            hdr: view("scene color", config.size, HDR, sampled),
+            hdr: view("scene color", config.size, HDR, sampled | Usage::COPY_SRC),
             selection:view("selected silhouette",config.size,wgpu::TextureFormat::Rgba8Unorm,sampled),
             shadow: view("shadow", [config.shadow_size; 2], DEPTH, sampled),
         }
@@ -92,6 +98,7 @@ impl SurfacePass {
             sight: &inputs.fog.create_view(&Default::default()),
             clamp_sampler: &sampler(device, false, false),
             shadow: &inputs.targets.shadow,
+            background:&inputs.targets.background,bed:&inputs.targets.floor,
             compare: &sampler(device, false, true),
         }
         .bind(device, &light_layout);
@@ -105,6 +112,9 @@ impl SurfacePass {
                 };
                 Surface1 {
                     colors: view(Some(m.color)),
+                    layer_one:view(m.terrain.map(|l|l[1].color)),
+                    layer_two:view(m.terrain.map(|l|l[2].color)),
+                    layer_three:view(m.terrain.map(|l|l[3].color)),
                     normals: view(m.normal.map(|n| n.0)),
                     mask_one: view(m.masks[0]),
                     mask_two: view(m.masks[1]),
@@ -193,9 +203,9 @@ pub(crate) fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTar
     }
 }
 
-const VERTEX: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
+const VERTEX: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
     0 => Sint32x4, 1 => Float32x4, 2 => Float32x4, 6 => Float32x4,
-    4 => Uint32x4, 5 => Uint32x4, 3 => Float32x2
+    4 => Uint32x4, 5 => Uint32x4, 3 => Float32x2, 8=>Float32x4,9=>Float32x4
 ];
 
 const _: () = {
@@ -213,11 +223,14 @@ fn surface(
     shadow: bool,
     fixed: bool,
 ) -> RenderPipeline {
+    let mut attributes=VERTEX;
+    attributes[7].offset=std::mem::offset_of!(GpuVertex,paint) as u64;
+    attributes[8].offset=std::mem::offset_of!(GpuVertex,softness) as u64;
     let buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: size_of::<GpuVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &VERTEX,
+            attributes: &attributes,
         }),
         Some(wgpu::VertexBufferLayout {
             array_stride: 8,

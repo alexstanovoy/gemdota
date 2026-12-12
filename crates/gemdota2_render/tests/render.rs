@@ -61,6 +61,7 @@ fn vertex([x, y]: [i32; 2]) -> Vertex {
         joints: [0; 8],
         weights: [4096; 8],
         blend: [1., 0., 0., 0.],
+        softness:[0.5;4], paint:[1.;4],
     }
 }
 
@@ -896,4 +897,50 @@ fn particles_preserve_birth_order_and_match_widened_positions_and_selection() {
     apply(&mut renderer,1,&[Delta::Style(id(0,1),Style{finish:Finish::Invisible,opacity:0.,..style})]).unwrap();
     renderer.draw(view,&target).unwrap();
     assert_eq!(pollster::block_on(renderer.snapshot(&output)).unwrap().color,[0;1024]);
+}
+
+#[test]
+fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
+    use gemdota2_assets as a;
+    use a::{cook::{Plan,Install},texture::Class};
+    let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap().overlay("maps/dota.vpk").unwrap();
+    let mut plan=Plan::new(a::Tier::Bc,0);
+    let links=[
+        plan.material("materials/blends/dire_lava_tint_00.vmat",Class::World).unwrap(),
+        plan.material("materials/water/water_generic_000.vmat",Class::World).unwrap(),
+        plan.material("materials/models/heroes/axe/axe_body_color.vmat",Class::Hero).unwrap(),
+    ];
+    let cooked=plan.cook(&install,[0;32]).unwrap();
+    let pack=a::Pack::open(&cooked.bytes.index,cooked.identity).unwrap();
+    let mut assets=a::Assets::new(&pack,a::Epoch::new(1));
+    for request in pack.requests(assets.epoch()) {
+        assets.publish(pack.decode(request,&cooked.bytes.shards[request.ordinal()]).unwrap()).unwrap();
+    }
+    let mut library=material::Surfaces::new(&pack,&assets);
+    let ids=links.map(|link|library.bind(link).unwrap());
+    let pages=library.pages().collect::<Vec<_>>();
+    let materials=library.materials().collect::<Vec<_>>();
+    assert_eq!(materials.iter().map(|m|m.surface).collect::<Vec<_>>(),[Surface::MultiBlend,Surface::Water,Surface::Hero]);
+    assert_eq!(materials[0].terrain.unwrap().map(|l|l.scale),[4.,6.,4.,6.]);
+    assert_eq!(materials[1].water.unwrap().normal_scale,500.);
+    assert_eq!(materials[2].exponent,20.);
+    let (device,queue)=device_and_queue();
+    let config=gpu::config([32,32],Batching::Indirect);
+    let output=gpu::output(&device,config);
+    let target=output.create_view(&Default::default());
+    let vertices=[[-1,-1],[1,-1],[1,1],[-1,1]].map(vertex);
+    let parts=ids.map(|material|Part{vertices:&vertices,indices:&[0,1,2,0,2,3],material,near:0,far:None});
+    let model=Model{capacity:1,bones:1,parts:&parts};
+    let scene=Scene{epoch:Epoch::new(10),first_sequence:0,pages:&pages,materials:&materials,models:&[model],fog_size:[1,1],overlay:None};
+    let mut renderer=Renderer::new(&device,&queue,config,&scene).unwrap();
+    apply(&mut renderer,0,&[Delta::Spawn(id(0,1),instance(0),&[Bone::IDENTITY]),fog(&[255])]).unwrap();
+    let mut capture=|time|{
+        renderer.draw_at(camera(),GameMicros::new(time),&target).unwrap();
+        pollster::block_on(renderer.snapshot(&output)).unwrap()
+    };
+    let first=capture(123456);
+    assert!(first.color.iter().any(|&b|b>0));
+    assert_eq!(first.draws.last().unwrap().visible,[[0,1]]);
+    let _=capture(654321);
+    assert!(first==capture(123456));
 }

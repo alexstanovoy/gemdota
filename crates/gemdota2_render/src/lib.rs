@@ -10,6 +10,7 @@ compile_error!("product builds cannot enable renderer verification features");
 mod animation;
 mod cull;
 mod geometry;
+pub mod material;
 mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
