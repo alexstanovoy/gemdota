@@ -120,7 +120,7 @@ impl SequenceGraph {
             activities.insert(SequenceId(sequences.len()), &row.activity_entries)?;
             sequences.push(sequence);
         }
-        let depth = validate_graph(&sequences)?;
+        let depth = validate_graph(&sequences, &set.clips)?;
         let mut clips = Vec::with_capacity(set.clips.len());
         let mut budget = crate::clip::MAX_TRACK_BYTES;
         for index in 0..set.clips.len() {
@@ -325,12 +325,13 @@ const MAX_VISITS: usize = 256;
 const MAX_LAYERS: usize = 64;
 
 /// Limit a full expansion including repeated children. Acyclic DAGs can also explode.
-fn validate_graph(sequences: &[Sequence]) -> Result<usize, String> {
+fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Result<usize, String> {
     fn visit(
         sequences: &[Sequence],
+        clips: &[anim::AnimationInfo],
         id: SequenceId,
         stack: &mut Vec<SequenceId>,
-        cost: &mut (usize, usize),
+        cost: &mut (usize, usize, usize),
         depth: &mut usize,
     ) -> Result<(), String> {
         if stack.contains(&id) {
@@ -354,8 +355,14 @@ fn validate_graph(sequences: &[Sequence]) -> Result<usize, String> {
             .copied()
             .chain(seq.layers.iter().map(|l| l.target))
         {
-            if let Source::Sequence(child) = source {
-                visit(sequences, child, stack, cost, depth)?
+            match source {
+                Source::Sequence(child) => visit(sequences, clips, child, stack, cost, depth)?,
+                Source::Clip(id) => {
+                    cost.2 += clips[id.index()].events.len();
+                    if cost.2 > 65536 {
+                        return Err("expanded marker count exceeds budget".into());
+                    }
+                }
             }
         }
         stack.pop();
@@ -366,9 +373,10 @@ fn validate_graph(sequences: &[Sequence]) -> Result<usize, String> {
     for i in 0..sequences.len() {
         visit(
             sequences,
+            clips,
             SequenceId(i),
             &mut stack,
-            &mut (0, 0),
+            &mut (0, 0, 0),
             &mut depth,
         )?;
     }

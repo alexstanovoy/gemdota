@@ -11,5 +11,6 @@ Standalone until integration. Replace the temporary heatel path with the workspa
 - `PoseSampler::layer` samples and combines a sequence and its nested grids, masks and auto-layers. Scratch size derives from validated depth.
 - `Animator::start(slot, AnimIntent)` records a disclosed occurrence. Re-anchor the same handle on phase or gain changes using `ActionProgress::timing` (beats) or `Rate::fit` (effective points). Stop by handle. `state(at)` and `PoseSampler::sample` are read-only on the animator. Clone the animator at a seek cut.
 - One base and nine overlay tracks. `GestureSlots` takes distinct overlay indices from client binding data. The install alone does not establish their order. Transitions are linear over the shorter authored fade, with explicit snap and interruption support.
-- Sixteen focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
-- Next work covers marker decisions, cloth and measured frame cost. No frame or memory result yet.
+- Queue `next_marker()` and call `fire(token)` before forwarding its borrowed payload. Drain markers before a later fact. At equality cancel first, then fire active markers before changing pose drivers. Base wins ties, then overlay order, then authored traversal. A start at nonzero age skips history.
+- Nineteen focused Rust tests pass in release. Use `cargo test --release --manifest-path crates/gemdota2_anim/Cargo.toml` with `DOTA_DIR` set to the directory containing pak01_dir.vpk.
+- Next work covers cloth and measured frame cost. No frame or memory result yet.

@@ -20,6 +20,18 @@ impl Age {
         micros.checked_mul(1 << 16).map(Self)
     }
 
+    pub(crate) fn rescale(self, from: Span, to: Span) -> Option<Self> {
+        if from == to {
+            return Some(self);
+        }
+        if from.0 == 0 {
+            return Some(Self::ZERO);
+        }
+        u64::try_from(u128::from(self.0) * u128::from(to.0) / u128::from(from.0))
+            .ok()
+            .map(Self)
+    }
+
     pub fn micros(self) -> u64 {
         self.0 >> 16
     }

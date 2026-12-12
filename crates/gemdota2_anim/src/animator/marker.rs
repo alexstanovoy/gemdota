@@ -1,0 +1,200 @@
+//! One lazy deadline per active segment. Cursor order is pass, clip time, then
+//! authored traversal order. A loop's last-frame marker precedes the next start.
+use super::{Animator, Handle, Segment, Track};
+use crate::{Age, ClipId, GameTime, Marker, PoseInputs, SequenceGraph, Source, Span, Weight};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Start,
+    End,
+}
+
+/// The host queues this token. Replacement, cancellation and rate changes can
+/// invalidate it. Always confirm via fire before forwarding a cue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Deadline {
+    pub at: GameTime,
+    pub handle: Handle,
+    pub pass: u64,
+    pub clip: ClipId,
+    pub marker: usize,
+    pub edge: Edge,
+    ordinal: usize,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    time: Span,
+    clip: ClipId,
+    marker: usize,
+    edge: Edge,
+}
+
+#[derive(Default, Clone)]
+pub(super) struct Schedule {
+    entries: Vec<Entry>,
+    pass: u64,
+    next: usize,
+}
+
+impl Schedule {
+    pub(super) fn rebuild(
+        &mut self,
+        graph: &SequenceGraph,
+        pose: &PoseInputs,
+        segment: &Segment,
+        include_equal: bool,
+    ) {
+        self.entries.clear();
+        self.pass = 0;
+        self.next = 0;
+        let span = segment.duration.0;
+        self.collect(
+            graph,
+            pose,
+            Source::Sequence(segment.sequence),
+            [0, i64::from(span)],
+            span,
+        );
+        self.entries.sort_by_key(|e| e.time);
+        let mut age = segment.timing.age.micros();
+        if segment.looping && span != 0 {
+            self.pass = age / u64::from(span);
+            age %= u64::from(span);
+        }
+        self.next = self.entries.partition_point(|e| {
+            let time = u64::from(e.time.0);
+            time < age || (!include_equal && time == age)
+        });
+        self.wrap(segment);
+    }
+
+    fn collect(
+        &mut self,
+        graph: &SequenceGraph,
+        pose: &PoseInputs,
+        source: Source,
+        range: [i64; 2],
+        span: u32,
+    ) {
+        match source {
+            Source::Clip(id) => {
+                let clip = graph.clip(id).expect("validated marker clip");
+                let [start, end] = range;
+                for (marker, event) in clip.markers.iter().enumerate() {
+                    let mut push = |time: Span, edge: Edge| {
+                        if time > clip.duration {
+                            return;
+                        }
+                        let length = i128::from(clip.duration.0.max(1));
+                        let offset = ((i128::from(end) - i128::from(start)) * i128::from(time.0)
+                            + length / 2)
+                            / length;
+                        let time = i128::from(start) + offset;
+                        if (0..=i128::from(span)).contains(&time) {
+                            self.entries.push(Entry {
+                                time: Span(time as u32),
+                                clip: id,
+                                marker,
+                                edge,
+                            });
+                        }
+                    };
+                    push(event.at, Edge::Start);
+                    if let Some(end) = event.end {
+                        push(end, Edge::End)
+                    }
+                }
+            }
+            Source::Sequence(id) => {
+                let seq = graph.sequence(id).expect("validated marker sequence");
+                for sample in seq.grid.samples(pose) {
+                    self.collect(graph, pose, sample.source, range, span);
+                }
+                for layer in &seq.layers {
+                    let [a, _, _, d] = layer.envelope.0;
+                    let mut child = range;
+                    if let Some(parameter) = layer.parameter {
+                        if layer
+                            .envelope
+                            .sample(crate::Cycle::ZERO, pose.get(parameter))
+                            .0
+                            == Weight::ZERO
+                        {
+                            continue;
+                        }
+                    } else if a != d {
+                        let [start, end] = range;
+                        let length = i128::from(end) - i128::from(start);
+                        child = [a, d].map(|p| {
+                            let time = i128::from(start) + ((length * i128::from(p.0)) >> 16);
+                            time.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+                        });
+                    }
+                    self.collect(graph, pose, layer.target, child, span);
+                }
+            }
+        }
+    }
+
+    fn wrap(&mut self, segment: &Segment) {
+        if self.next == self.entries.len()
+            && segment.looping
+            && segment.duration.0 != 0
+            && !self.entries.is_empty()
+        {
+            self.pass += 1;
+            self.next = 0;
+        }
+    }
+}
+
+impl Track {
+    fn next_marker(&self) -> Option<Deadline> {
+        let current = self.current()?;
+        let schedule = &self.schedule;
+        let entry = schedule.entries.get(schedule.next)?;
+        let offset = schedule.pass.checked_mul(u64::from(current.duration.0))?;
+        let target = Age::from_micros(offset.checked_add(u64::from(entry.time.0))?)?;
+        let timing = current.timing;
+        // An explicit forward correction can cross pending markers at its own timestamp.
+        let at = if target <= timing.age {
+            timing.at
+        } else {
+            timing.reaches(target)?
+        };
+        Some(Deadline {
+            at,
+            handle: current.handle,
+            pass: schedule.pass,
+            clip: entry.clip,
+            marker: entry.marker,
+            edge: entry.edge,
+            ordinal: schedule.next,
+        })
+    }
+}
+
+impl<'a> Animator<'a> {
+    /// Before a fact at t, dispatch deadlines strictly before t. Apply cancellations
+    /// first at equality. The base wins ties, then lower overlay indices.
+    pub fn next_marker(&self) -> Option<Deadline> {
+        self.tracks
+            .iter()
+            .filter_map(Track::next_marker)
+            .min_by_key(|d| d.at)
+    }
+
+    /// Advances exactly one deadline. A stale or out-of-order token is inert.
+    pub fn fire(&mut self, deadline: Deadline) -> Option<&'a Marker> {
+        if self.next_marker() != Some(deadline) {
+            return None;
+        }
+        let track = &mut self.tracks[deadline.handle.slot.index()];
+        let current = track.segments.last()?;
+        self.latest = deadline.at;
+        track.schedule.next += 1;
+        track.schedule.wrap(current);
+        self.graph.clip(deadline.clip)?.markers.get(deadline.marker)
+    }
+}

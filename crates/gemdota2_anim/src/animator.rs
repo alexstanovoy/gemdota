@@ -5,6 +5,9 @@ use crate::{
     SequenceId, Span, Timing, Weight,
 };
 
+mod marker;
+pub use marker::{Deadline, Edge};
+
 pub const OVERLAYS: usize = 9;
 const TRACKS: usize = OVERLAYS + 1;
 const MAX_TRANSITION_SEGMENTS: usize = 32;
@@ -103,6 +106,7 @@ pub enum Stop {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnimError {
     OutOfOrder,
+    MarkerDue,
     StaleHandle,
     NoSequence,
     WrongGraph,
@@ -194,6 +198,7 @@ impl Segment {
 
 #[derive(Clone, Default)]
 struct Track {
+    schedule: marker::Schedule,
     segments: Vec<Segment>,
 }
 
@@ -250,7 +255,53 @@ impl<'a> Animator<'a> {
         if !drivers.fits(self.graph) {
             return Err(AnimError::WrongGraph);
         }
-        self.drivers.clone_from(drivers);
+        if self.drivers != *drivers {
+            // Resolve a simultaneous crossing on the old bracket before changing the grid.
+            if self.next_marker().is_some_and(|d| d.at == at) {
+                return Err(AnimError::MarkerDue);
+            }
+            let mut updates = [None; TRACKS];
+            for (track, update) in self.tracks.iter().zip(&mut updates) {
+                let Some(current) = track.current() else {
+                    continue;
+                };
+                let duration = self
+                    .graph
+                    .duration(current.sequence, drivers)
+                    .ok_or(AnimError::WrongGraph)?;
+                let age = current
+                    .timing
+                    .age_at(at)
+                    .and_then(|age| age.rescale(current.duration, duration))
+                    .ok_or(AnimError::TimeOverflow)?;
+                *update = Some((duration, age));
+            }
+            for (track, update) in self.tracks.iter_mut().zip(updates) {
+                if let Some((duration, age)) = update
+                    && let Some(segment) = track.segments.last_mut()
+                {
+                    let anchor = Timing {
+                        at,
+                        age,
+                        rate: segment.timing.rate,
+                    };
+                    if segment.duration != duration {
+                        segment.duration = duration;
+                        segment.timing = anchor;
+                    }
+                    track.schedule.rebuild(
+                        self.graph,
+                        drivers,
+                        &Segment {
+                            timing: anchor,
+                            ..*segment
+                        },
+                        false,
+                    );
+                }
+            }
+            self.drivers.clone_from(drivers);
+        }
         self.latest = at;
         Ok(())
     }
@@ -266,6 +317,9 @@ impl<'a> Animator<'a> {
     fn check_time(&self, at: GameTime) -> Result<(), AnimError> {
         if at < self.latest {
             return Err(AnimError::OutOfOrder);
+        }
+        if self.next_marker().is_some_and(|next| next.at < at) {
+            return Err(AnimError::MarkerDue);
         }
         Ok(())
     }
@@ -314,7 +368,7 @@ impl<'a> Animator<'a> {
             return Err(AnimError::TooManyTransitions);
         }
         track.fade_out(at, fade);
-        track.segments.push(Segment {
+        let segment = Segment {
             handle,
             key: intent.key,
             phase: intent.phase,
@@ -329,7 +383,14 @@ impl<'a> Animator<'a> {
                 to: Weight::ONE,
             },
             fade_out: seq.fade_out.unwrap_or_default(),
-        });
+        };
+        track.schedule.rebuild(
+            self.graph,
+            &self.drivers,
+            &segment,
+            intent.timing.age == Age::ZERO,
+        );
+        track.segments.push(segment);
         self.generation = handle.generation;
         self.latest = at;
         Ok(handle)

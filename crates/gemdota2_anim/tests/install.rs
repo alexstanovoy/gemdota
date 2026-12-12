@@ -407,6 +407,7 @@ fn cast_uses_the_authored_fade_and_leaves_the_walk_in_its_own_slot() {
             },
         )
         .unwrap();
+    dispatch_before(&mut animator, 0);
     let placement = GestureSlots::new(2, 5, 8).unwrap();
     let slot = placement.slot(GestureSlot::Default);
     let cast = animator
@@ -436,6 +437,7 @@ fn cast_uses_the_authored_fade_and_leaves_the_walk_in_its_own_slot() {
     sampler.sample(half).unwrap();
     sampler.sample(point).unwrap();
     assert_eq!(sampler.local(), at_point);
+    dispatch_before(&mut animator, 550_000);
     animator
         .stop(cast, GameTime(550_000), Stop::Fade(Span(80_000)))
         .unwrap();
@@ -489,6 +491,7 @@ fn interrupted_crossfade_keeps_both_poses_and_rejects_the_old_stop() {
             .collect::<Vec<_>>(),
         [32768, 32768]
     );
+    dispatch_before(&mut animator, 300_000);
     animator
         .start(Slot::Base, intent(rest, 300_000, 3))
         .unwrap();
@@ -508,4 +511,126 @@ fn interrupted_crossfade_keeps_both_poses_and_rejects_the_old_stop() {
         1
     );
     assert!(animator.state(GameTime(299_999)).is_none());
+}
+
+fn dispatch_before(animator: &mut Animator<'_>, time: i64) {
+    for _ in 0..32 {
+        let Some(next) = animator.next_marker().filter(|d| d.at < GameTime(time)) else {
+            return;
+        };
+        animator.fire(next).unwrap();
+    }
+    panic!("unexpected number of markers before {time}");
+}
+
+#[test]
+fn rate_change_before_a_footstep_then_hold_on_it_and_resume_at_eight_times() {
+    let graph = load(&Install::open(), "pudge");
+    let mut animator = Animator::new(&graph);
+    let activity = graph.activity("ACT_DOTA_RUN").unwrap();
+    let handle = animator.start(Slot::Base, intent(activity, 0, 1)).unwrap();
+    let stale = animator.next_marker().unwrap();
+    assert_eq!(stale.at, GameTime(33_333));
+    let mut timing = animator.current(Slot::Base).unwrap().timing;
+    timing = timing
+        .retime(GameTime(33_331), Rate::fit(Span(2), Span(1)).unwrap())
+        .unwrap();
+    animator.reanchor(handle, Phase::Walk, timing).unwrap();
+    assert!(animator.fire(stale).is_none());
+    let at = GameTime(33_332);
+    timing = timing.retime(at, Rate::HOLD).unwrap();
+    animator.reanchor(handle, Phase::Walk, timing).unwrap();
+    let marker = animator.next_marker().unwrap();
+    assert_eq!(marker.at, at);
+    let fired = animator.fire(marker).unwrap();
+    assert_eq!(fired.event.frame, 1);
+    assert!(matches!(
+        fired.event.data,
+        heatel::anim::EventData::PlaySound { .. }
+    ));
+    assert!(animator.fire(marker).is_none());
+    assert!(animator.next_marker().is_none());
+    timing = timing
+        .retime(GameTime(100_000), Rate::fit(Span(8), Span(1)).unwrap())
+        .unwrap();
+    animator.reanchor(handle, Phase::Walk, timing).unwrap();
+    let cut = animator.clone();
+    let mut times = Vec::new();
+    for _ in 0..4 {
+        let next = animator.next_marker().unwrap();
+        times.push((
+            next.at.0,
+            next.pass,
+            animator.fire(next).unwrap().event.frame,
+        ));
+    }
+    assert_eq!(
+        times,
+        [
+            (116667, 0, 5),
+            (166667, 0, 17),
+            (195834, 0, 24),
+            (225000, 1, 1)
+        ]
+    );
+    let mut seek = cut;
+    for (time, _, frame) in times {
+        let next = seek.next_marker().unwrap();
+        assert_eq!(next.at, GameTime(time));
+        assert_eq!(seek.fire(next).unwrap().event.frame, frame);
+    }
+}
+
+#[test]
+fn start_marker_is_explicit_cancel_wins_at_equality_and_late_reveal_skips_history() {
+    let graph = load(&Install::open(), "pudge");
+    let mut animator = Animator::new(&graph);
+    let activity = graph.activity("ACT_DOTA_OVERRIDE_ABILITY_1").unwrap();
+    let handle = animator.start(Slot::Base, intent(activity, -1, 3)).unwrap();
+    let d = animator.next_marker().unwrap();
+    assert_eq!(d.at, GameTime(-1));
+    assert_eq!(
+        animator.stop(handle, GameTime(1), Stop::Snap),
+        Err(AnimError::MarkerDue)
+    );
+    animator.stop(handle, d.at, Stop::Snap).unwrap();
+    assert!(animator.fire(d).is_none());
+    animator.start(Slot::Base, intent(activity, 0, 4)).unwrap();
+    let start = animator.next_marker().unwrap();
+    assert_eq!(start.at, GameTime(0));
+    assert_eq!(
+        animator.fire(start).unwrap().event.name,
+        "AE_CL_CLOTH_STIFFEN"
+    );
+    assert!(animator.next_marker().is_none());
+    let mut late = intent(graph.activity("ACT_DOTA_RUN").unwrap(), 100, 5);
+    late.timing.age = Age::from_micros(2_220_033_333).unwrap();
+    animator.start(Slot::Base, late).unwrap();
+    let next = animator.next_marker().unwrap();
+    assert_eq!(next.pass, 2220);
+    assert_eq!(next.at, GameTime(133_434));
+    assert_eq!(animator.fire(next).unwrap().event.frame, 5);
+}
+
+#[test]
+fn changing_turn_between_markers_keeps_clip_anchor_and_remaining_footsteps() {
+    let graph = load(&Install::open(), "pudge");
+    let mut animator = Animator::new(&graph);
+    let walk = graph.activity("ACT_DOTA_RUN").unwrap();
+    let handle = animator.start(Slot::Base, intent(walk, 0, 10)).unwrap();
+    let first = animator.next_marker().unwrap();
+    animator.fire(first).unwrap();
+    let next = animator.next_marker().unwrap();
+    let mut drivers = PoseInputs::new(&graph);
+    drivers
+        .set(
+            graph.parameter("turn").unwrap(),
+            PoseValue::turn(-31, 62).unwrap(),
+        )
+        .unwrap();
+    animator.set_drivers(GameTime(40_000), &drivers).unwrap();
+    assert_eq!(animator.current(Slot::Base).unwrap().handle, handle);
+    assert_eq!(animator.current(Slot::Base).unwrap().timing.at, GameTime(0));
+    assert_eq!(animator.next_marker(), Some(next));
+    assert_eq!(animator.fire(next).unwrap().event.frame, 5);
 }
