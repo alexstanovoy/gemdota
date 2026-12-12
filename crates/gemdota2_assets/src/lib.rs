@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub mod appearance;
 mod assets;
+pub mod deform;
 pub use appearance::{Appearance, Selection};
 pub mod material;
 pub mod model;

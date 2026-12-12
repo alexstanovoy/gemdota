@@ -40,6 +40,7 @@ pub(super) fn read(
         primitives: vec![],
         buffers: vec![],
         hitboxes: hitboxes(data)?,
+        face: None,
     };
     let (vertex_buffers, index_buffers) = super::buffers::read(resource, desc, budget)?;
     let index_buffers = index_buffers
@@ -50,11 +51,27 @@ pub(super) fn read(
         })
         .collect::<Result<Vec<_>>>()?;
     let mut slots = BTreeMap::new();
-    for call in data
+    let calls = data
         .rows("m_sceneObjects")
         .iter()
-        .flat_map(|s| s.rows("m_drawCalls"))
+        .flat_map(|s| s.rows("m_drawCalls"));
+    // A morph grid spans buffers in file order, even if draws visit them in a different order.
+    if vertex_buffers
+        .iter()
+        .all(|b| b.field("POSITION", 0).is_some())
+        && calls
+            .clone()
+            .all(|call| matches!(streams(call, &vertex_buffers).as_deref(), Ok([(_, 0)])))
     {
+        for i in 0..vertex_buffers.len() {
+            let key = vec![(i, 0)];
+            let vertices =
+                vertex::vertices(&vertex_buffers, &key, &mesh.bindings, weights, budget)?;
+            slots.insert(key, i as u16);
+            mesh.buffers.push(vertices);
+        }
+    }
+    for call in calls {
         if mesh.primitives.len() >= 8192 {
             return Err(Error::Limit("mesh primitives"));
         }

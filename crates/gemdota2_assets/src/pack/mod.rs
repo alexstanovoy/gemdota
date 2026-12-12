@@ -20,7 +20,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2PACK\0";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const MAX_INDEX: usize = 32 << 20;
 const MAX_ENTRIES: usize = 1 << 18;
 const MAX_SHARD: usize = 64 << 20;

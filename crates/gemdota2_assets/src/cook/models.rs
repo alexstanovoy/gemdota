@@ -127,7 +127,7 @@ pub(super) fn read(
                 .and_then(|i| resource.blocks().get(i))
                 .ok_or(Error::Invalid("MDAT index"))?;
             let mdat = kv3::decode_in(resource.bytes(block)?, &mut budget)?.root;
-            let mesh = mesh::read(
+            let mut mesh = mesh::read(
                 resource,
                 desc,
                 &mdat,
@@ -138,6 +138,7 @@ pub(super) fn read(
                 plan,
                 &mut budget,
             )?;
+            mesh.face = super::deform::face(install, resource, desc, &mdat, &mesh, &mut budget)?;
             meshes.push(mesh);
         }
     }
@@ -152,7 +153,7 @@ pub(super) fn read(
             let desc = resource
                 .data_in(&mut budget)
                 .ok_or(Error::Invalid("mesh DATA"))??;
-            mesh::read(
+            let mut mesh = mesh::read(
                 resource,
                 &desc,
                 &desc,
@@ -162,11 +163,15 @@ pub(super) fn read(
                 },
                 plan,
                 &mut budget,
-            )
+            )?;
+            mesh.face = super::deform::face(install, resource, &desc, &desc, &mesh, &mut budget)?;
+            Ok(mesh)
         })?;
         meshes.push(mesh);
     }
+    let cloth = super::deform::cloth(resource, &bones, &mut budget)?;
     let model = Model {
+        cloth,
         source,
         bones,
         attachments,

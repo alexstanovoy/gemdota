@@ -13,6 +13,7 @@ pub struct Model {
     /// Verbatim model data. The switch values are not known camera distances.
     pub switch_distances: Vec<f32>,
     pub meshes: Vec<Mesh>,
+    pub cloth: Option<crate::deform::Cloth>,
 }
 wire!(Model {
     source,
@@ -22,7 +23,8 @@ wire!(Model {
     default_mask,
     skins,
     switch_distances,
-    meshes
+    meshes,
+    cloth
 });
 
 #[derive(Debug)]
@@ -90,6 +92,7 @@ pub struct Mesh {
     pub buffers: Vec<VertexBuffer>,
     pub primitives: Vec<Primitive>,
     pub hitboxes: Vec<Hitbox>,
+    pub face: Option<crate::deform::Face>,
 }
 wire!(Mesh {
     name,
@@ -98,7 +101,8 @@ wire!(Mesh {
     bindings,
     buffers,
     primitives,
-    hitboxes
+    hitboxes,
+    face
 });
 
 #[derive(Debug)]
@@ -295,6 +299,9 @@ impl Model {
             return Err(Error::Invalid("model table size or LOD switches"));
         }
         let bones = self.bones.len();
+        if let Some(cloth) = &self.cloth {
+            cloth.validate(bones)?;
+        }
         for (i, bone) in self.bones.iter().enumerate() {
             if bone.parent.is_some_and(|p| usize::from(p) >= i)
                 || !finite(&bone.position)
@@ -365,6 +372,9 @@ impl Mesh {
             {
                 return Err(Error::Invalid("mesh primitive"));
             }
+        }
+        if let Some(face) = &self.face {
+            face.validate(self.buffers.iter().map(|b| b.positions.len()).sum())?;
         }
         for hitbox in &self.hitboxes {
             if hitbox.radius < 0 {

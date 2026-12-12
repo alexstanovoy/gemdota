@@ -1,5 +1,6 @@
 //! Native, offline transformations of installed data.
 mod buffers;
+mod deform;
 mod install;
 mod textures;
 pub use install::{Install, install_digest};
