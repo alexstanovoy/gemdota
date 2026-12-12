@@ -87,3 +87,4 @@ CPU probe at `659d4fa` on one Ryzen 9 9950X3D thread under shared load. Ten walk
 - Hook's scripted cast activity is absent from the base graph. Its override is separately selectable. Verify the actual hook, gesture placement order, driver normalization, transition curves and marker overlaps against live observations.
 - The cloth solver uses rest-distance projection, swing/twist transfer, masks and directional wind. Turbulence, vortices and exact motion parity need capture evidence.
 - Connect the render passes and the audio callback in the host. Browser, phone and end-to-end frame timing remain unmeasured.
+- Cast audit batch 1 separates the 76 explicit `ACT_INVALID` rows as `ActivityLink::Disabled`. A disabled request returns `ActionError::Disabled` and preserves an active pose. The 130 missing model references remain distinct. Verification queued.

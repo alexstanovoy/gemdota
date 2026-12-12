@@ -359,9 +359,15 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
                         assert_eq!(result, Err(ActionError::NoMapping));
                         0
                     }
-                    ActivityLink::Unresolved(key) => {
+                    ActivityLink::Disabled => {
+                        assert_eq!(result, Err(ActionError::Disabled));
+                        assert!(actor.current(Slot::Base).is_none());
+                        1
+                    }
+                    ActivityLink::Unresolved(name) => {
+                        assert_ne!(name, "ACT_INVALID");
                         assert_eq!(result, Err(ActionError::MissingActivity));
-                        if key == "ACT_INVALID" { 1 } else { 2 }
+                        2
                     }
                     ActivityLink::Model(activity) => {
                         let variants = graph.variants(*activity).unwrap();
@@ -399,4 +405,43 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
     assert_eq!(attacks, 127);
     assert_eq!(cast, [474, 76, 130, 8, 622]);
     assert_eq!(channel, [1298, 0, 5, 1, 6]);
+}
+
+#[test]
+fn explicit_invalid_cast_blocks_inherited_playback_without_replacing_an_existing_pose() {
+    let file = install().hero("alchemist");
+    let unit = hero(&file, "alchemist");
+    let graph = graph(unit);
+    let mut book = CastBindings::new(&graph, GestureSlots::new(0, 1, 2).unwrap());
+    let key = "alchemist_chemical_rage";
+    let inherited =
+        heatel::keyvalues::parse_kv(r#""ability_base" {"AbilityCastAnimation" "ACT_DOTA_IDLE"}"#)
+            .unwrap();
+    book.bind(AbilityKey(1), &inherited, unit, key).unwrap();
+    assert_eq!(
+        book.get(AbilityKey(1)).unwrap().cast,
+        ActivityLink::Disabled
+    );
+    let mut actor = Animator::new(&graph);
+    let idle = graph.activity("ACT_DOTA_IDLE").unwrap();
+    let original = actor
+        .start(
+            Slot::Base,
+            AnimIntent {
+                selection: Selection::Activity(idle, &[]),
+                phase: Phase::Rest,
+                key: occurrence(),
+                timing: Timing {
+                    at: GameTime(0),
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                },
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        book.start(&mut actor, cast_fact(1)),
+        Err(ActionError::Disabled)
+    );
+    assert_eq!(actor.current(Slot::Base).unwrap().handle, original);
 }

@@ -34,6 +34,7 @@ pub enum ActionError {
     InflictorWithheld,
     UnboundAbility,
     NoMapping,
+    Disabled,
     MissingActivity,
     InvalidLevel,
     DistanceWithheld,
@@ -234,6 +235,8 @@ pub struct CastFact<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActivityLink {
     Unspecified,
+    /// Explicit negative in the script. Never replace it with a parent activity.
+    Disabled,
     Unresolved(String),
     Model(ActivityId),
 }
@@ -242,6 +245,8 @@ impl ActivityLink {
     fn read(graph: &SequenceGraph, name: Option<&str>) -> Self {
         match name {
             None => Self::Unspecified,
+            // The format sentinel has no model reference.
+            Some("ACT_INVALID") => Self::Disabled,
             Some(name) => graph
                 .activity(name)
                 .map_or_else(|| Self::Unresolved(name.to_owned()), Self::Model),
@@ -250,6 +255,7 @@ impl ActivityLink {
     fn resolve(&self) -> Result<ActivityId, ActionError> {
         match self {
             Self::Unspecified => Err(ActionError::NoMapping),
+            Self::Disabled => Err(ActionError::Disabled),
             Self::Unresolved(_) => Err(ActionError::MissingActivity),
             Self::Model(id) => Ok(*id),
         }
