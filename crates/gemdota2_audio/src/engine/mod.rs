@@ -20,7 +20,9 @@ pub use announcer::{
 };
 mod ambient;
 pub use ambient::{Ambience, Scape};
+mod lines;
 mod speech;
+pub use lines::{Talker, VoiceEvent};
 pub use speech::Face;
 
 const MAX_PENDING: usize = 2048;
@@ -34,6 +36,8 @@ pub enum Error {
     TimeReversed,
     WrongBoundary,
     UnknownAsset,
+    DuplicateId,
+    OriginsRequired,
     PendingFull,
     CommandOverflow,
     WorkLimit,
@@ -567,7 +571,8 @@ fn same(a: &Job, b: &Job) -> bool {
     a.request.key == b.request.key && a.path == b.path && a.parent == b.parent && a.cycle == b.cycle
 }
 fn disclosed(view: &View, job: &Job) -> bool {
-    view.resolve(job.source).is_some()
+    view.resolve(job.source)
+        .is_some_and(|source| job.speech.is_none() || !source.fogged)
         && job.group.iter().all(|id| view.emitters.contains_key(id))
         && job.speech.is_none_or(|s| s.speaker.permitted(view))
 }

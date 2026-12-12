@@ -129,7 +129,7 @@ fn a_projected_marker_reaches_the_engine_audio_stream_without_a_render() {
 }
 
 #[test]
-fn live_cast_commit_uses_the_installed_binding_and_a_projected_emitter() {
+fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
     use bota_proto::{AbilityId, AbilitySlot, EventKind, HeroId, SlotId, Target};
     use gemdota2_audio::{Emitter, View};
     use gemdota2_engine::api::{Action as Intent, Input};
@@ -159,7 +159,11 @@ fn live_cast_commit_uses_the_installed_binding_and_a_projected_emitter() {
         rate,
         0,
     );
-    track.bind_commit(AbilityId::BERSERKERS_CALL, &npc).unwrap();
+    let mut bindings = gemdota2_audio::Bindings::read(&mut |p| install.read(p)).unwrap();
+    bindings.resolve(&cooker);
+    track
+        .bind_casts(&bindings, &[AbilityId::BERSERKERS_CALL])
+        .unwrap();
     let frame = player.frame();
     let id = frame.hero(SlotId(0)).unwrap().observation().id;
     let follow = Soundtrack::emitter(id, 0);
@@ -198,7 +202,9 @@ fn live_cast_commit_uses_the_installed_binding_and_a_projected_emitter() {
                     ));
                 }
             }
-            track.commits(context, Audience::Player(0), 0).unwrap();
+            track
+                .commits(context, Audience::Player(0), 0, |_| None)
+                .unwrap();
         });
         if commit.is_some() {
             break;
@@ -316,6 +322,113 @@ fn the_committed_voice_controls_the_installed_face_and_loses_it_on_revocation() 
         Expected::contract(
             "no retained speech on the 45 installed flex rules",
             &[PoseValue(0); 45][..],
+        ),
+    );
+}
+
+#[test]
+fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
+    use bota_proto::{AbilityId, EntityId, EventKind, Team, WorldView};
+    use gemdota2_audio::{Bindings, Emitter, View};
+    use gemdota2_engine::api::{Clock, World};
+    use gemdota2_testkit::{Install, Manual};
+    let install = Install::open();
+    let mut read = |path: &str| install.read(path);
+    let mut bindings = Bindings::read(&mut read).unwrap();
+    let mut cook = Cooker::default();
+    cook.load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    cook.npc(
+        &mut read,
+        "scripts/npc/heroes/npc_dota_hero_bloodseeker.txt",
+        "npc_dota_hero_bloodseeker",
+    )
+    .unwrap();
+    bindings.resolve(&cook);
+    let catalog = Arc::new(
+        Catalog::compile(
+            &cook.graph,
+            Routing::default(),
+            bindings.events(gemdota2_audio::Trigger::AbilityCast, "bloodseeker_rupture"),
+        )
+        .unwrap(),
+    );
+    let mut media = Media::new(16 << 20);
+    for clip in catalog.clips() {
+        media
+            .insert(
+                clip,
+                Clip::decode(&read(catalog.path(clip)).unwrap()).unwrap(),
+            )
+            .unwrap();
+    }
+    let rate = TickRate::synthetic(60).unwrap();
+    let mut audio = Soundtrack::new(
+        catalog.clone(),
+        Epoch::default(),
+        Perspective::Player { seat: 0, team: 0 },
+        Seed {
+            match_id: 1,
+            perspective: 0,
+        },
+        rate,
+        0,
+    );
+    audio.bind_casts(&bindings, &[AbilityId::RUPTURE]).unwrap();
+    let id = |idx| EntityId { idx, generation: 0 };
+    let target = Soundtrack::emitter(id(3), 0);
+    let mut view = View::default();
+    view.emitters.insert(
+        target,
+        Emitter {
+            point: Point([250_000, 0, 0]),
+            ..Emitter::default()
+        },
+    );
+    audio.project(view).unwrap();
+    let mut world = World::new(rate, Team::Radiant, 1);
+    let frame = WorldView {
+        tick: 1,
+        viewer: Some(Team::Radiant),
+        ..WorldView::default()
+    };
+    let edge = EventKind::AbilityCast {
+        caster: id(1),
+        ability: AbilityId::RUPTURE,
+        target: Some(Box::new(id(3))),
+        point: None,
+        level: Some(1),
+        facing: None,
+        audience: None,
+    };
+    world
+        .ingest(
+            Clock::new(Manual::default()).now().unwrap(),
+            Arc::new(frame),
+            &[edge],
+            |context| {
+                audio
+                    .commits(&context, Audience::Player(0), 0, |_| None)
+                    .unwrap();
+            },
+        )
+        .unwrap();
+    audio.commit_until(Sample(1), &media).unwrap();
+    let heard = audio
+        .drain()
+        .filter_map(|c| match c.action {
+            Action::Start(s) => Some((catalog.name(s.event).to_ascii_lowercase(), s.source)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    expect(
+        heard,
+        Expected::contract(
+            "build 6997 replay 9105888027 tick 23262, only the target is granted",
+            vec![(
+                "hero_bloodseeker.rupture".to_string(),
+                Source::Follow(target),
+            )],
         ),
     );
 }

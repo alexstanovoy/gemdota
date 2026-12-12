@@ -20,7 +20,7 @@ pub struct Marker {
 pub struct Soundtrack {
     engine: AudioEngine,
     catalog: Arc<Catalog>,
-    on_commit: BTreeMap<AbilityId, audio::EventId>,
+    casts: Option<(audio::Hooks, audio::RegistryHooks<AbilityId>)>,
     epoch: Epoch,
     hz: NonZeroU32,
 }
@@ -48,20 +48,31 @@ impl Soundtrack {
             epoch,
             hz,
             catalog,
-            on_commit: BTreeMap::new(),
+            casts: None,
         }
     }
 
-    /// The binding program names which abilities use their authored sound
-    /// on commitment. Existence of an event name alone does not grant a cue.
-    pub fn bind_commit(&mut self, id: AbilityId, npc: &audio::Npc) -> Result<(), Error> {
-        let key = bota_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
-        let event = npc
-            .ability_sounds
-            .get(key)
-            .and_then(|name| self.catalog.event(name))
-            .ok_or(Error::UnknownAsset)?;
-        self.on_commit.insert(id, event);
+    /// Join the simulator registry to the installed binding set once at load.
+    pub fn bind_casts(
+        &mut self,
+        bindings: &audio::Bindings,
+        abilities: &[AbilityId],
+    ) -> Result<(), Error> {
+        if abilities.len() > bota_core::ABILITY_COUNT {
+            return Err(Error::WorkLimit);
+        }
+        let mut names = BTreeMap::new();
+        for &id in abilities {
+            let key = bota_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
+            if names.insert(key, id).is_some() {
+                return Err(Error::DuplicateId);
+            }
+        }
+        let hooks = bindings.bind_selected(&self.catalog, |role, key| {
+            role == audio::Trigger::AbilityCast && names.contains_key(key)
+        })?;
+        let index = hooks.registry(names.into_iter().map(|(key, id)| (id, key)))?;
+        self.casts = Some((hooks, index));
         Ok(())
     }
 
@@ -82,33 +93,47 @@ impl Soundtrack {
         context: &crate::api::TickContext<'_>,
         audience: audio::Audience,
         attachment: u16,
+        mut elevation: impl FnMut(bota_proto::Vec2) -> Option<bota_proto::Fixed>,
     ) -> Result<(), Error> {
-        let Some(game_tick) = context.game_tick() else {
+        let (Some((hooks, index)), Some(game_tick)) = (&self.casts, context.game_tick()) else {
             return Ok(());
         };
+        let follow = |id| audio::Source::Follow(Self::emitter(id, attachment));
         for fact in context.facts() {
             let EventKind::AbilityCast {
-                caster, ability, ..
+                caster,
+                ability,
+                target,
+                point,
+                ..
             } = fact.event()
             else {
                 continue;
             };
-            let Some(&event) = self.on_commit.get(ability) else {
+            let Some(hook) = index.hook(ability, audio::Trigger::AbilityCast) else {
                 continue;
             };
-            self.schedule(
-                game_tick,
-                0,
-                Marker {
-                    event,
-                    key: audio::Key {
-                        occurrence: fact.occurrence().id(),
-                        ..audio::Key::default()
-                    },
-                    audience,
-                    source: Some(audio::Source::Follow(Self::emitter(*caster, attachment))),
+            let origins = audio::Origins {
+                caster: Some(follow(*caster)),
+                target: target.as_deref().copied().map(follow),
+                point: point.and_then(|p| {
+                    let z = elevation(p)?;
+                    Some(audio::Point(
+                        [p.x, p.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32),
+                    ))
+                }),
+            };
+            let request = Request {
+                epoch: self.epoch,
+                key: audio::Key {
+                    occurrence: fact.occurrence().id(),
+                    ..audio::Key::default()
                 },
-            )?;
+                at: Time::Game(GameTime::ticks(game_tick, 0, self.hz)),
+                audience,
+                source: origins.caster,
+            };
+            hooks.fire_at(&mut self.engine, hook, request, origins)?;
         }
         Ok(())
     }

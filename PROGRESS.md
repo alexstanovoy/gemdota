@@ -27,7 +27,7 @@
 | Audio hosts | CPAL null-device reopen and stale callback tests passed. Browser worker and AudioWorklet adapter checked for wasm32. No physical output. |
 | Effect inputs | `particles_use_signed` passed. A skipped event without an authorized game time does not start an effect. |
 | Renderer projection | `--test projection` with deterministic-render and snapshot passed. Checks failed upload retry, reuse, stale input, idle suppression and exact XY/yaw. |
-| Server to audio | `live_cast_commit` passed in 0.27 s. Explicit commit policy, installed AbilitySound, authorized follow, exact occurrence and sample. Trigger parity with Dota remains open. |
+| Server to audio | `live_cast_commit` passed in 0.27 s. Typed cast hooks, installed AbilitySound, authorized follow, exact occurrence and sample. Independent caster and target grants passed. Trigger parity with Dota remains open. |
 | Server to assets to animation | `a_disclosed_template` with `cook` passed in 0.83 s including a cold one-body in-memory fixture. Confirms 73 installed sequences, matching rig lengths and wrong-template rejection. |
 | Fixed-point picking | Three new `cook` scenarios passed for a live tower selection, an aimed cast confirmed against the picked enemy, and invalid viewport rejection. Analytic camera, authored box sets and bind poses. Non-box hit shapes are explicitly unsupported. |
 | Headless device path | `live_bracket_and_cooked_skeleton` with `render` passed in 1.08 s. A live transform, cooked material, original rig and palette reached Vulkan. Diffuse warp now uses the same linear lookup role on cook and render. |
@@ -38,7 +38,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 
 | Lane | Merged through | Main adaptation |
 |---|---|---|
-| Audio | `e76958d` → `bf6a648` → `fd1450b` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
+| Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` → `fa397c5` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |

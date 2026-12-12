@@ -516,7 +516,18 @@ impl AudioEngine {
         incoming: Option<&Playing>,
     ) -> Result<bool, Error> {
         let mut remove = BTreeSet::new();
+        let replacing = |live: &Live| {
+            incoming.is_some()
+                && job.request.key != live.job.request.key
+                && job
+                    .speech
+                    .zip(live.job.speech)
+                    .is_some_and(|(new, old)| new.speaker == old.speaker)
+        };
         for live in &self.active {
+            if replacing(live) {
+                remove.insert(live.id);
+            }
             let Some(track) = &live.track else { continue };
             if out.stops.contains(&track.name) {
                 remove.insert(live.id);
@@ -602,9 +613,21 @@ impl AudioEngine {
             self.report(&old, Decision::Stolen);
             self.stop(i, End::Stolen, 0)?;
         }
+        if incoming.is_some()
+            && let Some(speech) = job.speech
+        {
+            self.dialogue
+                .replies
+                .retain(|r| r.from.speaker != speech.speaker);
+        }
         for id in remove {
             if let Some(i) = self.active.iter().position(|v| v.id == id) {
-                self.stop(i, End::Limit, 0)?;
+                let reason = if replacing(&self.active[i]) {
+                    End::Interrupted
+                } else {
+                    End::Limit
+                };
+                self.stop(i, reason, 0)?;
             }
         }
         Ok(true)

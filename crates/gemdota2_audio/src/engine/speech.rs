@@ -120,6 +120,30 @@ impl AudioEngine {
         {
             return Ok(None);
         }
+        if let Speaker::Unit(speaker) = query.speaker {
+            if matches!(source,Source::Follow(f) if self.view.emitters.get(&f).is_some_and(|emitter|emitter.fogged))
+            {
+                return Ok(None);
+            }
+            let owner_only = [
+                "TLK_DOTA_MOVE",
+                "TLK_DOTA_ATTACK",
+                "TLK_DOTA_CAST_ORDER",
+                "TLK_DOTA_PURCHASE",
+            ]
+            .iter()
+            .any(|concept| query.concept.eq_ignore_ascii_case(concept));
+            if owner_only
+                && (!matches!(request.audience, crate::Audience::Player(_))
+                    || !self
+                        .view
+                        .emitters
+                        .iter()
+                        .any(|(f, actor)| f.subject == speaker && actor.local && !actor.fogged))
+            {
+                return Ok(None);
+            }
+        }
         if query.muted
             || !query.speaker.permitted(&self.view)
             || self.cancelled.contains(&request.key)
@@ -227,14 +251,8 @@ impl AudioEngine {
         }
         self.pending
             .retain(|p| !same(&p.job) || (!interrupt && !restart(&p.job)));
-        if interrupt {
-            self.dialogue
-                .replies
-                .retain(|r| r.from.speaker != query.speaker);
-            while let Some(i) = self.active.iter().position(|v| same(&v.job)) {
-                self.stop(i, End::Interrupted, 0)?;
-            }
-        }
+        // Only pending work can be replaced here. An active line stays audible
+        // until its successor has media and has passed admission.
         for job in jobs {
             self.enqueue(job)?;
         }
@@ -286,6 +304,9 @@ impl AudioEngine {
         }
         let mut rule = candidates[select(draw(2), candidates.len() as u64) as usize];
         for depth in 0..8 {
+            if history.cooldown.get(&rule).is_some_and(|t| self.future(*t)) {
+                return Ok(None);
+            }
             let lines = &book.rules[rule.index()].lines;
             let choices: Vec<_> = (0..lines.len()).filter(|&n| available(rule, n)).collect();
             let draw = draw(3 + depth);

@@ -30,7 +30,7 @@ pub use space::{Audience, Cue, Emitter, Listener, Perspective, Request, View};
 mod engine;
 pub use engine::{
     Ambience, Announcement, AudioEngine, Building, Counts, Credit, Decision, Error, Face,
-    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side,
+    KillCredit, KillSummary, Lane, Participant, Receipt, Scape, Side, Talker, VoiceEvent,
 };
 
 mod dialogue;
@@ -41,8 +41,10 @@ pub use face::{Channel, Flex, Phonemes};
 
 mod bindings;
 pub use bindings::{
-    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Trigger,
+    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Origin, Origins,
+    RegistryHooks, Trigger,
 };
 
 pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
+mod panorama;
