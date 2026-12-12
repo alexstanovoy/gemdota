@@ -26,6 +26,7 @@ const MAX_DEPTH: u8 = 16;
 pub enum Error {
     StaleEpoch,
     TimeReversed,
+    WrongBoundary,
     UnknownAsset,
     PendingFull,
     CommandOverflow,
@@ -283,9 +284,30 @@ impl AudioEngine {
         }
         Ok(())
     }
-    pub fn set_control(&mut self, control: Control, millionths: i64) {
+    /// Apply a disclosed score, state or other stack input at the current boundary.
+    pub fn set_control(
+        &mut self,
+        request: Request,
+        control: Control,
+        millionths: i64,
+    ) -> Result<(), Error> {
+        if self.authorize(request)?.is_none() {
+            return Ok(());
+        }
+        if self.logical(request.at) != request.at {
+            return Err(Error::WrongBoundary);
+        }
+        self.emit(
+            request.key,
+            request.at,
+            Action::Control {
+                id: control.id(),
+                millionths,
+            },
+        )?;
         self.variables.insert(control, millionths);
         self.dirty = true;
+        Ok(())
     }
     pub fn set_mix(&mut self, id: MixId) -> Result<(), Error> {
         if id.0 as usize >= self.catalog.routing().mix_count() {

@@ -23,10 +23,11 @@ impl AudioEngine {
                     && live.playing.as_ref().is_none_or(|p| p.fading.is_none())
                 {
                     budget = budget.checked_sub(1).ok_or(Error::WorkLimit)?;
+                    let previous = self.active.len();
                     self.refresh(i)?;
-                } else {
-                    i += 1;
-                    continue;
+                    if self.active.len() < previous {
+                        continue;
+                    }
                 }
                 i += 1;
             }
@@ -148,7 +149,11 @@ impl AudioEngine {
     }
     fn wake(&self, job: &Job, out: &Evaluation, elapsed: i64) -> Option<Time> {
         let us = out.deadline?;
-        let when = job.request.at.offset(frames(us));
+        // A comparison on elapsed time first holds at the sample on or after the threshold.
+        let when = job
+            .request
+            .at
+            .offset((us as u128 * u128::from(SAMPLE_RATE)).div_ceil(UNIT as u128) as u64);
         if us <= elapsed || self.clock.sample(when).is_some_and(|s| s <= self.now) {
             None
         } else {
@@ -264,11 +269,25 @@ impl AudioEngine {
         if voice.pitch == Rate::PAUSED {
             return None;
         }
-        let looping = clip
+        let mut looping = clip
             .loop_range()
             .map(|r| [r.start, r.end])
             .or_else(|| voice.looping.then_some([0, clip.frames()]));
-        let offset = i128::from(voice.start.max(0)) * i128::from(clip.rate()) / i128::from(UNIT);
+        if voice.restart > 0 {
+            let to_frame = |us: i64| {
+                u32::try_from(
+                    (i128::from(us.max(0)) * i128::from(clip.rate()) + i128::from(UNIT) / 2)
+                        / i128::from(UNIT),
+                )
+                .ok()
+            };
+            let a = to_frame(voice.start)?;
+            let b = a.checked_add(to_frame(voice.restart)?)?;
+            if a >= b || b > clip.frames() {
+                return None;
+            }
+            looping = Some([a, b]);
+        }
         let mut start = Start {
             id,
             parent: job.parent,
@@ -278,7 +297,7 @@ impl AudioEngine {
             source: job.source,
             group: voice.group,
             priority: self.catalog.routing().priority(voice.group),
-            cursor: Cursor::at(u32::try_from(offset).ok()?),
+            cursor: Cursor::at(0),
             rate: clip.rate(),
             looping,
             pitch: voice.pitch,
@@ -370,8 +389,20 @@ impl AudioEngine {
         for live in &self.active {
             if let Some(current) = live.track.as_ref().filter(|t| t.name == target.sync) {
                 let elapsed = frames(self.elapsed(live.job.request.at));
-                if let Some(&point) = current.sync_points.iter().find(|&&p| p > elapsed) {
-                    return point - elapsed;
+                let earliest = elapsed.saturating_add(target.lead);
+                let duration = current.end.saturating_sub(current.lead);
+                let offset = if duration == 0 {
+                    0
+                } else {
+                    earliest.saturating_sub(current.lead) / duration * duration
+                };
+                if let Some(sync) = current
+                    .sync_points
+                    .iter()
+                    .map(|v| v.saturating_add(offset))
+                    .find(|&point| point >= earliest)
+                {
+                    return sync - earliest;
                 }
             }
         }

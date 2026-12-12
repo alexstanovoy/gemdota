@@ -385,6 +385,8 @@ impl Catalog {
             for op in ops {
                 if let Some(import) = op.fields.get("import_stack").and_then(Port::text) {
                     pending.push(import);
+                    // Imported operators can take event names as public arguments.
+                    names.extend(op.args.values().filter_map(Port::text));
                 }
                 if &*op.class != "soundevent_start" {
                     continue;

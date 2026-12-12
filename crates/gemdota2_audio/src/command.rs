@@ -30,6 +30,9 @@ pub struct Key {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct VoiceId(pub u64);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ControlId(pub(crate) u64);
+
 /// Side-local handle, never an authoritative entity index.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Subject {
@@ -87,6 +90,7 @@ pub enum Action {
     Start(Start),
     Stop { id: VoiceId, reason: End, fade: u32 },
     Change { id: VoiceId, gain: Gain, ramp: u32 },
+    Control { id: ControlId, millionths: i64 },
     Rate(Rate),
     Mix(MixId),
     Reset(End),

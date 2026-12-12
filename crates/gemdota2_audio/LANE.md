@@ -43,4 +43,9 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   returns authored followups for a fresh authorized target query. Sample `face`
   from the audible checkpoint for portrait and world. The Axe spawn install scenario
   passed rule, keyed draw, delay, first phoneme, PCM cursor, pause and interrupt checks.
-- Next are music, admission stress scenarios, coverage and cost.
+- Bind score inputs once via `Catalog::control` and supply current disclosed values
+  through `set_control` (millionths). The music event runs the same interpreter,
+  including timer deadlines, track priority, sync points and imported child arguments.
+  Install tests passed day/night three-layer request times and actual decoded
+  battle_01 loop bounds, late admission and transition to death music.
+- Next are admission stress scenarios, coverage and cost.

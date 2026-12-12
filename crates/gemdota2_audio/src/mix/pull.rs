@@ -155,6 +155,7 @@ impl Mixer {
                     v.ramp_to(gain, ramp);
                 }
             }
+            Action::Control { .. } => (), // All audible changes have been lowered to voice commands.
             Action::Rate(rate) => {
                 self.rate = rate;
                 for v in &mut self.active {

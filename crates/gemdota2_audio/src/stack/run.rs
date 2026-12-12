@@ -16,6 +16,15 @@ pub struct Control {
     operator: Text,
     field: Text,
 }
+impl Control {
+    pub fn id(&self) -> crate::ControlId {
+        let mut hash = 0xcbf29ce484222325;
+        for text in [&self.stack, &self.operator, &self.field] {
+            hash = extend(extend(hash, text.as_bytes()), &[0]);
+        }
+        crate::ControlId(hash)
+    }
+}
 pub(crate) type Variables = BTreeMap<Control, i64>;
 pub(crate) type Selection = BTreeMap<(EventId, u64), Vec<u16>>;
 
@@ -77,6 +86,7 @@ pub(crate) struct Voice {
     pub group: GroupId,
     pub delay: u64,
     pub start: i64,
+    pub restart: i64,
     pub fade_in: u32,
     pub fade_out: u32,
     pub gain: Gain,
@@ -127,6 +137,8 @@ pub(crate) struct Queue {
     pub override_priority: bool,
     pub sync: Text,
     pub sync_points: Vec<u64>,
+    pub lead: u64,
+    pub end: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -353,6 +365,9 @@ impl Run<'_> {
                             .insert(key.field, Port::Number(value));
                     } else {
                         self.out.writes.insert(key, value);
+                        if once {
+                            self.state.once.insert(address, Fields::new());
+                        }
                     }
                     continue;
                 }
@@ -540,6 +555,16 @@ impl Run<'_> {
                     override_priority: i.yes("priority_override"),
                     sync: i.text("input_sync_track_name").into(),
                     sync_points,
+                    lead: frames(
+                        i.field("public.start_point")
+                            .and_then(Port::number)
+                            .unwrap_or(0),
+                    ),
+                    end: frames(
+                        i.field("public.end_point")
+                            .and_then(Port::number)
+                            .unwrap_or(0),
+                    ),
                 });
             }
             "track_stop" => self.out.stops.push(i.text("input_track_name").into()),
@@ -606,7 +631,12 @@ impl Run<'_> {
             pitch: Rate::from_millionths(i.or("input_pitch", UNIT).clamp(0, u32::MAX.into()) as u32),
             group: self.group.unwrap_or_default(),
             delay: frames(i.num("input_delay")),
-            start: public("public.start_point").max(i.num("input_restart_time")),
+            start: self.catalog.events[self.event.index()]
+                .params
+                .get("start_point")
+                .and_then(Port::number)
+                .unwrap_or(0),
+            restart: i.num("input_restart_time"),
             fade_in: frames(fade).min(u32::MAX.into()) as u32,
             fade_out: frames(i.num("input_fade_out")).min(u32::MAX.into()) as u32,
             gain: Gain {
