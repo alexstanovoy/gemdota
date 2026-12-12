@@ -136,7 +136,7 @@ impl Tooltips {
         if self.current.as_ref() == data {
             return Ok(());
         }
-        if let Some((window, _, _)) = ui.tooltip_anchor.take() {
+        if let Some((window, _, _, _)) = ui.tooltip_anchor.take() {
             ui.set_visible(window, false)?;
         }
         self.current = None;
@@ -204,7 +204,16 @@ impl Tooltips {
                 )?;
             }
         }
-        ui.tooltip_anchor = Some((id, tip.target.panel, tip.side));
+        let arrow = ui.resolve(
+            id,
+            match tip.side {
+                Edge::Right => "LeftArrow",
+                Edge::Left => "RightArrow",
+                Edge::Below => "TopArrow",
+                Edge::Above => "BottomArrow",
+            },
+        )?;
+        ui.tooltip_anchor = Some((id, tip.target.panel, arrow, tip.side));
         ui.invalidate(id.index(), false);
         self.current = Some(tip.clone());
         Ok(())

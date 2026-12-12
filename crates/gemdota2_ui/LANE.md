@@ -71,3 +71,5 @@ Set `HudFacts.tooltip` to a displayed Target, preferred edge and typed ability, 
 See [FACTS.md](FACTS.md) for the pinned simulator fields, missing projected facts and client-owned choices.
 
 ProgressBar instances use their stock left and right child panels. The integrated draw test checks the 412×26 captured health fill, equal halves on update, map-layer order, a balanced command stream and a fresh CPU mirror after removal.
+
+Held tooltips also track the target-centred arrow when the window is edge-clamped. The item, buff, gold, glyph and scan switching test checks separate data and arrow alignment.
