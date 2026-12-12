@@ -17,3 +17,7 @@ thiserror.workspace = true
 unicode-bidi = { workspace = true, features = ["hardcoded-data", "std"] }
 unicode-linebreak.workspace = true
 unicode-segmentation.workspace = true
+unicode-script.workspace = true
+
+[dev-dependencies]
+heatel_dota.workspace = true

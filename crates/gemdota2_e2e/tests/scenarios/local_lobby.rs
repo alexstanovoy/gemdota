@@ -92,15 +92,13 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
         player.app().lobby().seats[1].name.as_str(),
         Expected::owner("second player shown", "march"),
     );
-    player.act(Input::Pick(HeroId::AXE));
-    player.act(Input::Ready(true));
+    player.act(Input::LockIn(HeroId::AXE));
     player.until("server locks pick", |app| app.lobby().seats[0].ready);
     expect(
         player.app().lobby().seats[0].hero,
         Expected::owner("locked hero", Some(HeroId::AXE)),
     );
-    opponent.act(Input::Pick(HeroId::PUDGE));
-    opponent.act(Input::Ready(true));
+    opponent.act(Input::LockIn(HeroId::PUDGE));
     player.until("first complete tick", |app| app.phase() == Phase::Playing);
     opponent.until("first complete tick", |app| app.phase() == Phase::Playing);
     let frame = player.frame();

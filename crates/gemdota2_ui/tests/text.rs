@@ -106,3 +106,85 @@ fn font_fallback_preserves_utf8_clusters_and_visual_rtl_order() {
     // Neither face in this fixture covers Hebrew. Missing glyphs stay observable.
     assert_eq!(run.missing, 2);
 }
+
+#[test]
+fn word_joiner_is_shaping_input_without_its_own_glyph_or_advance() {
+    let mut fonts = Fonts::default();
+    fonts
+        .add("RadianceM", 400, false, font("radiancem-regular"))
+        .unwrap();
+    let text = "0\u{2060}1";
+    assert!(fonts.covers(text));
+    let mut ui = label(text, "font-size:20px;font-family:RadianceM;");
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+    let label = ui.panels()[0].label.as_ref().unwrap();
+    assert_eq!(label.lines[0].width, U::from_raw(1400));
+    assert_eq!(
+        label.glyphs.iter().map(|g| g.glyph).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(label.missing, 0);
+}
+
+#[test]
+fn inline_markup_uses_the_same_cascade_and_keeps_user_content_literal() {
+    use gemdota2_ui::{PlayerText, UiText};
+    use heatel::panorama::{StyleInclude, parse_css};
+    let mut fonts = Fonts::default();
+    let regular = fonts.add_opentype(font("radiance-regular")).unwrap();
+    let bold = fonts.add_opentype(font("radiance-bold")).unwrap();
+    let label = Panel {
+        kind: "Label".into(),
+        attributes: vec![
+            Attribute {
+                name: "html".into(),
+                value: "true".into(),
+            },
+            Attribute {
+                name: "text".into(),
+                value: "A &amp; <span class='Bonus'><b>{s:user}</b></span><br/>B".into(),
+            },
+        ],
+        ..Panel::default()
+    };
+    let xml = Layout {
+        root: Some(label),
+        styles: vec![StyleInclude {
+            path: "example.css".into(),
+        }],
+        ..Layout::default()
+    };
+    let mut ui=Ui::from_styles(DocumentId::new(5).unwrap(),Viewport::new(1920,1080).unwrap(),xml,|_|Ok(parse_css(
+        "Label {font-family:Radiance;font-size:20px;} Label .Bonus {color:#aabbcc; font-size:24px;} .Hot .Bonus {color:red;}").unwrap())).unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.set_text(
+        &ui.text_var(ui.root(), "user").unwrap(),
+        UiText::Player(PlayerText::new("<b>").unwrap()),
+    )
+    .unwrap();
+    ui.flush();
+    let label = ui.panel(ui.root()).unwrap();
+    assert_eq!(label.text.as_deref(), Some("A & <b>\nB"));
+    let shaped = label.label.as_ref().unwrap();
+    assert_eq!(shaped.lines.len(), 2);
+    assert_eq!(shaped.glyphs[0].font, regular);
+    let glyph = shaped.glyphs.iter().find(|g| g.cluster == 4).unwrap();
+    assert_eq!(glyph.font, bold);
+    assert_eq!(glyph.em, [U::px(24); 2]);
+    let run = label.runs.iter().find(|r| r.bytes.contains(&4)).unwrap();
+    assert_eq!(run.style.color, [170, 187, 204, 255]);
+    ui.set_class(ui.root(), &ui.class("Hot").unwrap(), true)
+        .unwrap();
+    ui.flush();
+    assert_eq!(
+        ui.panels()[0]
+            .runs
+            .iter()
+            .find(|r| r.bytes.contains(&4))
+            .unwrap()
+            .style
+            .color,
+        [255, 0, 0, 255]
+    );
+}

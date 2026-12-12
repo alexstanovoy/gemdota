@@ -272,7 +272,7 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
             / 100,
     };
     hud::HeroStats {
-        hero: hud::HeroId::new(u32::from(player.hero.0) + 1).expect("nonzero registry handle"),
+        hero: crate::selection::hero_key(player.hero),
         health: resource(unit.hp, unit.max_hp, unit.hp_regen),
         mana: resource(unit.mana, unit.max_mana, unit.mana_regen),
         level: u16::from(unit.level),
@@ -301,7 +301,7 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
             .checked_add(player.kills)
             .ok_or(Error::Limit("team score"))?;
         let slot = slot.ok_or(Error::Limit("team seats"))?;
-        slot.hero = hud::HeroId::new(u32::from(player.hero.0) + 1);
+        slot.hero = Some(crate::selection::hero_key(player.hero));
         if player.respawn_left > 0 {
             let seconds = player.respawn_left.div_ceil(u32::from(frame.rate().hz()));
             slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);

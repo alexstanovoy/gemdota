@@ -16,6 +16,7 @@
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Negative checks | Four isolated source and graph controls passed. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
+| Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
 | Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. No browser HTTP measurement yet. |
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate draw keys may select the same variant. |
@@ -35,7 +36,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 | Lane | Merged through | Main adaptation |
 |---|---|---|
 | Audio | `e76958d` → `bf6a648` → `fd1450b` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
-| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
+| UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
 | Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
 | Animation | `cc1c855` → `fa397c5` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |

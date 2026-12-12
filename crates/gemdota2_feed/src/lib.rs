@@ -104,6 +104,7 @@ impl SessionPort for Session {
 
     fn lobby(&self) -> LobbyView<'_> {
         LobbyView {
+            same_heroes: self.lobby.same_heroes,
             slot: self.lobby.slot,
             seats: &self.lobby.slots,
             heroes: &self.lobby.heroes,

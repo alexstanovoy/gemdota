@@ -30,8 +30,7 @@ pub enum Phase {
 pub enum Input {
     Connect(String),
     Chat { audience: Audience, text: String },
-    Pick(HeroId),
-    Ready(bool),
+    LockIn(HeroId),
     Select(Presented, EntityId),
     Play(Presented, Action),
     EndTurn,
@@ -44,11 +43,31 @@ enum Work {
     Input(Input),
 }
 
+#[derive(Clone, Copy)]
 pub struct LobbyView<'a> {
+    pub same_heroes: bool,
     pub slot: Option<SlotId>,
     pub seats: &'a [LobbySlot],
     pub heroes: &'a [HeroId],
     pub pick: &'a PickPhase,
+}
+
+impl LobbyView<'_> {
+    pub fn available(self, hero: HeroId) -> bool {
+        self.heroes.contains(&hero)
+            && (self.same_heroes
+                || !self
+                    .seats
+                    .iter()
+                    .any(|s| Some(s.slot) != self.slot && s.hero == Some(hero)))
+    }
+
+    pub fn locked(self) -> bool {
+        self.seats
+            .iter()
+            .find(|s| Some(s.slot) == self.slot)
+            .is_none_or(|s| s.ready)
+    }
 }
 
 pub enum Update {
@@ -306,7 +325,12 @@ impl<S: SessionPort> ClientApp<S> {
         let lobby = matches!(self.phase, Phase::Lobby | Phase::Selecting);
         let playing = self.phase == Phase::Playing;
         // Reserve a local send slot before issuing, since bota records the order immediately.
-        if self.outbox.len() == OUTBOX {
+        let needed = if matches!(input, Input::Connect(_) | Input::LockIn(_)) {
+            2
+        } else {
+            1
+        };
+        if self.outbox.len() + needed > OUTBOX {
             return Err(AppError::Backpressure);
         }
         let msg = match input {
@@ -330,10 +354,14 @@ impl<S: SessionPort> ClientApp<S> {
                     body: Body::Text(text),
                 })
             }
-            Input::Pick(hero) if lobby && self.lobby().heroes.contains(&hero) => {
-                ClientMsg::PickHero { hero }
+            Input::LockIn(hero)
+                if self.phase == Phase::Selecting
+                    && !self.lobby().locked()
+                    && self.lobby().available(hero) =>
+            {
+                self.enqueue(at, ClientMsg::PickHero { hero })?;
+                ClientMsg::SetReady(true)
             }
-            Input::Ready(value) if lobby => ClientMsg::SetReady(value),
             Input::Select(stamp, id) if playing => {
                 self.world
                     .as_ref()

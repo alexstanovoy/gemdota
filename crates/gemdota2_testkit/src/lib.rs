@@ -63,3 +63,7 @@ pub use server::{Client, Server};
 
 mod install;
 pub use install::Install;
+
+// Reuse the installed Panorama index and font fixture for every client path.
+#[path = "../../gemdota2_ui/tests/real/mod.rs"]
+pub mod panorama;

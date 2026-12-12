@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, fmt::Write, marker::PhantomData, sync::Arc};
 
 use heatel::keyvalues::{decode_text, ordered_localization_table};
 
-use crate::{Case, Error, PanelId, Ui, Work};
+use crate::{Case, Error, PanelId, TextStyle, Ui, Work};
 
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 
@@ -12,6 +12,7 @@ const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub struct Locale {
     language: String,
     entries: BTreeMap<String, String>,
+    fallback: Option<Arc<Self>>,
 }
 
 impl Locale {
@@ -20,12 +21,32 @@ impl Locale {
         Self {
             language: language.to_owned(),
             entries: ordered_localization_table(include_str!("menu/english.txt")),
+            fallback: None,
         }
+    }
+    pub fn with_fallback(language: &str, fallback: Arc<Self>) -> Self {
+        Self {
+            language: language.into(),
+            entries: BTreeMap::new(),
+            fallback: Some(fallback),
+        }
+    }
+    fn lookup(&self, key: &str) -> Option<&str> {
+        let mut source = Some(self);
+        while let Some(locale) = source {
+            if let Some(text) = locale.entries.get(key) {
+                return Some(text);
+            }
+            source = locale.fallback.as_deref();
+        }
+        None
     }
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
         let name = name.strip_prefix('#').unwrap_or(name).to_ascii_lowercase();
-        if self.entries.contains_key(&name) {
+        if self.lookup(&name).is_some() {
             Ok(LocKey(name.into()))
+        } else if self.lookup(&format!("{name}:n")).is_some() {
+            Ok(LocKey(format!("{name}:n").into()))
         } else {
             Err(Error::UnknownToken(name))
         }
@@ -35,13 +56,20 @@ impl Locale {
         &self.language
     }
     pub fn extend(&mut self, table: &[u8]) -> Result<(), Error> {
-        self.entries
-            .extend(ordered_localization_table(&decode_text(table)?));
+        for (key, mut value) in ordered_localization_table(&decode_text(table)?) {
+            // Grammatical gender metadata precedes localized entity names.
+            if let Some((gender, _)) = value.strip_prefix("#|").and_then(|s| s.split_once("|#"))
+                && gender.bytes().all(|c| c.is_ascii_alphabetic())
+            {
+                value.drain(..4 + gender.len());
+            }
+            self.entries.insert(key, value);
+        }
         Ok(())
     }
 
     pub fn get(&self, key: &LocKey) -> Option<&str> {
-        self.entries.get(key.0.as_ref()).map(String::as_str)
+        self.lookup(key.0.as_ref())
     }
 }
 
@@ -104,13 +132,28 @@ pub struct DialogVar<T> {
     value: PhantomData<T>,
 }
 
+/// Only ranges with inline styling are stored. Bytes index Panel::text after
+/// locale-aware case conversion, matching the shaped glyph cluster indices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextRun {
+    pub bytes: std::ops::Range<usize>,
+    pub style: TextStyle,
+    pub underline: bool,
+    pub link: Option<Arc<str>>,
+    pub image: Option<Arc<str>>,
+}
+
 enum Part {
+    Open(String),
+    Close,
+    Image(String),
     Literal(String),
     Variable(Field),
 }
 
 #[derive(Default)]
 pub(crate) struct Binding {
+    pub rich: bool,
     native: Option<UiText>,
     token: Option<LocKey>,
     parts: Vec<Part>,
@@ -126,6 +169,35 @@ impl Binding {
 
     fn pattern(&mut self, source: &str, html: bool) {
         self.parts.clear();
+        self.rich = false;
+        let mut rest = source;
+        if html {
+            while let Some((before, tail)) = rest.split_once('<') {
+                let Some((tag, after)) = tail.split_once('>') else {
+                    break;
+                };
+                self.fragments(before, true);
+                self.rich = true;
+                let tag = tag.trim().trim_end_matches('/').trim();
+                match tag
+                    .split_ascii_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "br" => self.parts.push(Part::Literal("\n".into())),
+                    "img" => self.parts.push(Part::Image(tag.into())),
+                    name if name.starts_with('/') => self.parts.push(Part::Close),
+                    _ => self.parts.push(Part::Open(tag.into())),
+                }
+                rest = after;
+            }
+        }
+        self.fragments(rest, html);
+    }
+
+    fn fragments(&mut self, source: &str, html: bool) {
         let mut rest = source;
         while let Some((before, start)) = rest.split_once('{') {
             let Some((slot, after)) = start.split_once('}') else {
@@ -153,25 +225,20 @@ impl Binding {
     }
 
     fn literal(&mut self, source: &str, html: bool) {
-        if source.is_empty() {
-            return;
+        if !source.is_empty() {
+            let text = if html {
+                source
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&nbsp;", "\u{a0}")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&amp;", "&")
+            } else {
+                source.to_owned()
+            };
+            self.parts.push(Part::Literal(text));
         }
-        let mut rest = source;
-        let mut out = String::new();
-        if html {
-            while let Some((before, start)) = rest.split_once('<') {
-                let Some((tag, after)) = start.split_once('>') else {
-                    break;
-                };
-                out.push_str(before);
-                if tag.trim_end_matches([' ', '/']).eq_ignore_ascii_case("br") {
-                    out.push('\n');
-                }
-                rest = after;
-            }
-        }
-        out.push_str(rest);
-        self.parts.push(Part::Literal(out));
     }
 }
 
@@ -234,9 +301,9 @@ impl Ui {
         } else if let Some(text) = row.attr("text") {
             if let Some(key) = text.strip_prefix('#') {
                 self.locale
-                    .entries
-                    .get(&key.to_ascii_lowercase())
-                    .map(String::as_str)
+                    .token(key)
+                    .ok()
+                    .and_then(|t| self.locale.get(&t))
             } else {
                 Some(text)
             }
@@ -326,32 +393,91 @@ impl Ui {
         }
     }
 
-    fn format_label(&self, i: usize) -> Option<String> {
-        let parts = &self.nodes[i].binding.parts;
-        let mut result = String::new();
-        if parts.is_empty() {
-            self.nodes[i]
-                .binding
-                .native
-                .as_ref()?
-                .write_to(&self.locale, &mut result)?;
+    fn format_label(&mut self, i: usize) -> Option<(String, Vec<TextRun>)> {
+        let mut text = String::new();
+        let mut runs = Vec::new();
+        let mut stack = Vec::<TextRun>::new();
+        let binding = &self.nodes[i].binding;
+        let parent = &self.rows[i].style.text;
+        if binding.parts.is_empty() {
+            binding.native.as_ref()?.write_to(&self.locale, &mut text)?;
+            apply_case(&mut text, 0, parent.case, self.locale.language());
         }
-        for part in parts {
+        for part in &binding.parts {
+            let start = text.len();
             match part {
-                Part::Literal(s) => result.push_str(s),
-                Part::Variable(field) => {
-                    self.value(i, field)?.write_to(&self.locale, &mut result)?
+                Part::Literal(literal) => text.push_str(literal),
+                Part::Variable(field) => self.value(i, field)?.write_to(&self.locale, &mut text)?,
+                Part::Open(tag) | Part::Image(tag) => {
+                    if stack.len() >= 64 {
+                        return None;
+                    }
+                    let mut run = stack.last().cloned().unwrap_or_else(|| TextRun {
+                        bytes: 0..0,
+                        style: parent.clone(),
+                        link: None,
+                        underline: false,
+                        image: None,
+                    });
+                    let attr = |name| attribute(tag, name);
+                    if let Some(classes) = attr("class") {
+                        let classes = classes
+                            .split_ascii_whitespace()
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>();
+                        run.style = self.css.inline_text(&self.rows, i, &classes, &run.style);
+                    }
+                    match tag
+                        .split_ascii_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str()
+                    {
+                        "b" | "strong" => run.style.weight = 700,
+                        "i" | "em" => run.style.italic = true,
+                        "a" => run.link = attr("href").map(Arc::from),
+                        "u" => run.underline = true,
+                        "font" => {
+                            if let Some(color) = attr("color").and_then(crate::style::color) {
+                                run.style.color = color;
+                            }
+                            if let Some(name) = attr("face") {
+                                run.style.family = name.into();
+                            }
+                        }
+                        "img" => run.image = attr("src").map(Arc::from),
+                        _ => (),
+                    }
+                    if matches!(part, Part::Image(_)) {
+                        text.push('\u{fffc}');
+                        run.bytes = start..text.len();
+                        runs.push(run);
+                    } else {
+                        stack.push(run);
+                    }
+                    continue;
+                }
+                Part::Close => {
+                    stack.pop();
+                    continue;
                 }
             }
-            if result.len() > MAX_TEXT_BYTES {
+            let case = stack.last().map_or(parent.case, |r| r.style.case);
+            apply_case(&mut text, start, case, self.locale.language());
+            if text.len() > MAX_TEXT_BYTES {
                 return None;
             }
+            if let Some(run) = stack.last()
+                && text.len() > start
+            {
+                runs.push(TextRun {
+                    bytes: start..text.len(),
+                    ..run.clone()
+                });
+            }
         }
-        Some(match self.rows[i].style.text.case {
-            Case::Upper => result.to_uppercase(),
-            Case::Lower => result.to_lowercase(),
-            Case::None => result,
-        })
+        Some((text, runs))
     }
 
     pub(crate) fn update_labels(&mut self, work: &mut Work) {
@@ -359,10 +485,13 @@ impl Ui {
         self.dirty_text.dedup();
         for n in 0..self.dirty_text.len() {
             let i = self.dirty_text[n];
-            let text = self.format_label(i);
+            let (text, runs) = self
+                .format_label(i)
+                .map_or_else(|| (None, Vec::new()), |(s, r)| (Some(s), r));
             work.formatted += 1;
-            if self.rows[i].text != text {
+            if self.rows[i].text != text || self.rows[i].runs != runs {
                 self.rows[i].text = text;
+                self.rows[i].runs = runs;
                 self.invalidate_label(i);
                 self.changed.push(self.rows[i].id);
             }
@@ -463,4 +592,34 @@ impl UiText {
         }
         (out.len() <= MAX_TEXT_BYTES).then_some(())
     }
+}
+
+fn apply_case(s: &mut String, start: usize, case: Case, language: &str) {
+    let part = &s[start..];
+    let turkic = matches!(language.split('-').next(), Some("tr" | "az" | "turkish"));
+    let replacement = match case {
+        Case::None => return,
+        Case::Upper if turkic => part.replace('i', "İ").to_uppercase(),
+        Case::Lower if turkic => part.replace('I', "ı").replace('İ', "i").to_lowercase(),
+        Case::Upper => part.to_uppercase(),
+        Case::Lower => part.to_lowercase(),
+    };
+    s.truncate(start);
+    s.push_str(&replacement);
+}
+
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.split_once(char::is_whitespace)?.1;
+    while let Some((key, tail)) = rest.trim_start().split_once('=') {
+        let value = tail.trim_start();
+        let (value, tail) = match value.chars().next()? {
+            q @ ('\'' | '"') => value[1..].split_once(q)?,
+            _ => value.split_once(char::is_whitespace).unwrap_or((value, "")),
+        };
+        if key.trim().eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+        rest = tail;
+    }
+    None
 }

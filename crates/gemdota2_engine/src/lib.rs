@@ -11,6 +11,7 @@ mod input;
 mod picking;
 mod playout;
 mod queue;
+mod selection;
 mod sound;
 mod ui;
 mod world;
@@ -26,6 +27,7 @@ pub mod api {
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
+    pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{AbilityPress, MatchHud};
     pub use super::world::{

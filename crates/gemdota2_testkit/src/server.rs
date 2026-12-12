@@ -77,8 +77,7 @@ impl Server {
         let mut clients = [left, right];
         for (client, pick) in clients.iter_mut().zip(heroes) {
             client.until("selection", |app| app.phase() == Phase::Selecting);
-            client.act(Input::Pick(pick));
-            client.act(Input::Ready(true));
+            client.act(Input::LockIn(pick));
         }
         for client in &mut clients {
             client.until("opening record", |app| app.phase() == Phase::Playing);
@@ -93,6 +92,7 @@ impl Server {
         wire.set_nodelay(true).unwrap();
         let mut client = Client {
             wire,
+            match_start: 0,
             frames: FrameReader::new(),
             clock: Clock::new(Manual::default()),
             app: ClientApp::new(Session::default()),
@@ -158,6 +158,7 @@ fn solo_options() -> ServerOpts {
 
 pub struct Client {
     wire: TcpStream,
+    match_start: u64,
     frames: FrameReader,
     clock: Clock<Manual>,
     app: ClientApp<Session>,
@@ -173,6 +174,11 @@ impl Client {
     }
     pub fn now(&mut self) -> Instant {
         self.clock.now().unwrap()
+    }
+    pub fn elapse(&mut self, wait: gemdota2_engine::api::Duration) {
+        let now = self.now().after(wait).unwrap();
+        self.clock.port_mut().nanos = now.nanos();
+        self.pump(now, &mut |_| {});
     }
     pub fn frame(&mut self) -> WorldFrame<'_> {
         let now = self.now();
@@ -253,8 +259,15 @@ impl Client {
             // Distinct causal receipts get one ns in the script. Complete ticks
             // are anchored by index, independent of TCP fragmentation and pings.
             self.clock.port_mut().nanos = match &message {
-                ServerMsg::Events { tick, .. } => (u64::from(*tick) * 1_000_000_000)
-                    .div_ceil(u64::from(self.app.rate().unwrap().hz())),
+                ServerMsg::MatchStart { .. } => {
+                    self.match_start = self.clock.port_mut().nanos + 1;
+                    self.match_start
+                }
+                ServerMsg::Events { tick, .. } => {
+                    self.match_start
+                        + (u64::from(*tick) * 1_000_000_000)
+                            .div_ceil(u64::from(self.app.rate().unwrap().hz()))
+                }
                 _ => self.clock.port_mut().nanos + 1,
             };
             let now = self.now();

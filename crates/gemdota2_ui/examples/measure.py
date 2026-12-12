@@ -7,9 +7,9 @@ from pathlib import Path
 
 
 def measure(worker):
-    pid, rows, visible = worker.stdout.readline().split()
+    pid, rows, visible, *cases = worker.stdout.readline().split()
     print(f"{rows} rows, {visible} visible")
-    for case in ("idle", "hit", "number", "class"):
+    for case in cases or ("idle", "hit", "number", "class"):
         durations = []
         for _ in range(21):
             start = time.perf_counter_ns()

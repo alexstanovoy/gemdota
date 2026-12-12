@@ -64,13 +64,26 @@ fn key(p: &Xml) -> Option<&str> {
     p.attr("convar").or_else(|| p.attr("bind"))
 }
 
-fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool) -> bool {
+fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Locale) -> bool {
     if let Some(name) = key(node) {
-        return accept(name);
+        if !accept(name) {
+            return false;
+        }
+        // Native key titles also live in the generated bind-token namespace.
+        if node.attr("bind").is_some() {
+            let token = format!("#dota_settings_bind_{name}");
+            if let Some(title) = node.attributes.iter_mut().find(|a| a.name == "text")
+                && locale.token(&title.value).is_err()
+                && locale.token(&token).is_ok()
+            {
+                title.value = token;
+            }
+        }
+        return true;
     }
     let mut any = false;
     node.children.retain_mut(|child| {
-        let found = supported(child, accept);
+        let found = supported(child, accept, locale);
         any |= found;
         found || (key(child).is_none() && child.attr("subsection").is_none())
     });
@@ -90,8 +103,9 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
     tree.classes.retain(|name| name != "Hidden");
     remove(tree, &["ReloadPageButton"]);
     let body = element(tree, "SettingsBody")?;
-    body.children
-        .retain_mut(|section| section.attr("section").is_some() && supported(section, &accept));
+    body.children.retain_mut(|section| {
+        section.attr("section").is_some() && supported(section, &accept, stock.locale())
+    });
     let mut tabs = Vec::new();
     for (n, section) in body.children.iter().enumerate() {
         let mut tab = button.clone();
