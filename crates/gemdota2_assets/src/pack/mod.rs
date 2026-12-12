@@ -54,6 +54,13 @@ impl Identity {
         }
     }
 
+    pub fn install_digest(self) -> [u8; 32] {
+        self.install
+    }
+    pub fn recipe_digest(self) -> [u8; 32] {
+        self.recipe
+    }
+
     pub fn digest(self) -> [u8; 32] {
         let mut bytes = VERSION.to_le_bytes().to_vec();
         self.write(&mut bytes);

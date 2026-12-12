@@ -12,7 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
 WASM = "wasm32-unknown-unknown"
 PORTS = {"native", "web", "testkit"}
-PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes"}
+PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes", "web-probe", "fixture", "match-data"}
+# Only standalone measurement workers read a JS clock. Count each call.
+PROBE_CLOCKS = {
+    "crates/gemdota2_web/audio/probe/worker.js": 6,
+    "crates/gemdota2_assets/tools/worker.js": 6,
+}
 ESCAPES = ROOT / "tools/gates/escapes.json"
 
 
@@ -41,6 +46,11 @@ def check_non_rust(path, text):
     if path.endswith(".wgsl"):
         forbid(path, text, "G18 unordered shader work", r"\batomic[A-Z]\w*|\bsubgroup\w+")
     elif path.endswith(".js"):
+        if path in PROBE_CLOCKS:
+            clock = r"\bperformance\.now\s*\(\s*\)"
+            if len(re.findall(clock, text)) != PROBE_CLOCKS[path]:
+                raise SystemExit(f"{path}: G1 probe clock count changed")
+            text = re.sub(clock, "", text)
         forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
 
 
@@ -60,7 +70,7 @@ def sources():
     for filename in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
         if re.search(r"\.(?:vpk|dem(?:\.zst)?|brp|v[a-z0-9]+_c|gempack)$", filename, re.I):
             raise SystemExit(f"local content cannot be shipped: {filename}")
-        if filename.endswith((".wgsl", ".js")) and "/probe/" not in filename:
+        if filename.endswith((".wgsl", ".js")):
             check_non_rust(filename, (ROOT / filename).read_text())
 
     actual = collections.Counter()

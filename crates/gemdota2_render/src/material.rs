@@ -40,6 +40,7 @@ pub fn format(texture: &Texture) -> F {
         Format::Bc5 => F::Bc5RgUnorm,
         Format::Bc6h => F::Bc6hRgbUfloat,
         Format::Bc7 => F::Bc7RgbaUnorm,
+        Format::Etc2Rgb => F::Etc2Rgb8Unorm,
         Format::Etc2Rgba => F::Etc2Rgba8Unorm,
         Format::Astc4 | Format::Astc6 => F::Astc {
             block: if texture.format() == Format::Astc4 {

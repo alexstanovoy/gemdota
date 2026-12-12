@@ -16,12 +16,12 @@
 | Snapshot and optional extras are staged until Events. Orders continue against the last complete tick. | `an_input_between_snapshot_and_events` passed using the real server. |
 | Order boundaries | `refusal_receipt_and_settlement` passed. A refused spell used no sequence number. The server acknowledged the next order before tick 2 and reported its settlement in tick 2. |
 | Match end | A real opponent leave produced the winning side and blocked postgame orders. The abort scenario preserved its reason and cleared pending traffic. |
-| Negative checks | Six isolated source and graph controls passed. Six counted clock exceptions, all in the native port or measurement harnesses. Rustc rejected both forbidden product features through the shared guard. |
+| Negative checks | Seven source and graph controls passed individually. Six Rust clock exceptions. Two stand-alone JS probes have six clock reads each. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |
 | Timestamped asset publication | `completion_is_an_event` rejected a replaced mount’s late shard and exposed the new bytes at the scheduled instant. |
-| Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. No browser HTTP measurement yet. |
+| Range file | `range_responses_share` passed with the current schema. Host and engine share one verified index. The [lane delivery probe](crates/gemdota2_assets/DELIVERY.md) measured desktop Chromium loopback loads of 5.429–8.475 s for the full working set. No device upload. |
 | Animation inputs | `disclosed_edges_get` passed against the installed model’s eligible sequence set. Separate keys may select the same variant. `a_live_windup` verified the disclosed spell’s installed gesture and cast point. |
 | Voice to face | `the_committed_voice` passed. Shared cursor at 96 ms. Revoking the emitter clears all 45 flex weights. |
 | Audio hosts | CPAL null-device reopen and stale callback tests passed. Browser worker and AudioWorklet adapter checked for wasm32. No physical output. |
@@ -40,7 +40,7 @@ Next up are scene and FX bindings. The second render merge passed the new combin
 |---|---|---|
 | Audio | `e76958d` → `bf6a648` → `fd1450b` → `327fa3e` | Soundtrack and sample stream. Float Clippy deny scoped to fixed crates so DSP stays in the audio lane. |
 | UI | `68e5e4f` → `1e5aa49` → `9ad7b3a` → `e8f3c6e` | MatchHud now uses the full stock HUD with typed actions and signed clock. Icons, item actions, dead HUD and authoritative team credit remain open. |
-| Assets | `b0f6dcc` → `11c152b` | Mount and worker completion events, epoch cancellation. Native disk cache isolated behind `cache`, enabled by `cook`. |
+| Assets | `b0f6dcc` → `11c152b` → `f03238b` | Mount and worker completion events, epoch cancellation. Cache behind `cook` or `cache`. Opaque ETC2 upload, color/alpha/normal and range isolation checks passed. |
 | Animation | `cc1c855` → `fa397c5` → `c482d52` | Signed game time and distinct occurrence keys. Counted one clock exemption in the standalone CPU measurement example. |
 | Particles | `0bf716f` → `dc1688a` | EffectStream mints public effect IDs only at known game instants. Removed all three argument-count exemptions. Three new hitbox, collision and stop tests passed. |
 | Render | `0599b4e` → `e32c642` | Transactional model slot mapping, epoch and bracket transfer. One clock exemption for the headless measurement example. |

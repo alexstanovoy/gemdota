@@ -61,10 +61,26 @@ fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
             _ => texture2ddecoder::decode_bc3(&bc.levels()[0], 128, 64, &mut reference),
         }
         .unwrap();
+        // Determine opacity independently from all retained source mips.
+        let opaque = bc.levels().iter().enumerate().all(|(i, bytes)| {
+            let [w, h] = bc.extent().map(|v| ((v >> i).max(1)) as usize);
+            let mut pixels = vec![0; w * h];
+            if role == Role::Colour {
+                texture2ddecoder::decode_bc1a(bytes, w, h, &mut pixels).unwrap();
+            } else {
+                texture2ddecoder::decode_bc3(bytes, w, h, &mut pixels).unwrap();
+            }
+            pixels.iter().all(|pixel| pixel >> 24 == 255)
+        });
+        let etc = if opaque {
+            Format::Etc2Rgb
+        } else {
+            Format::Etc2Rgba
+        };
         for (tier, class, format) in [
             (Tier::Astc, Class::Hero, Format::Astc4),
             (Tier::Astc, Class::World, Format::Astc6),
-            (Tier::Etc2, Class::Hero, Format::Etc2Rgba),
+            (Tier::Etc2, Class::Hero, etc),
         ] {
             let mobile = texture(&source, tier, class, role, 2).unwrap();
             assert_eq!(mobile.format(), format);
@@ -83,6 +99,9 @@ fn mobile_tiers_preserve_colour_alpha_and_normal_channels() {
                     block,
                     &mut packed,
                 ),
+                _ if opaque => {
+                    texture2ddecoder::decode_etc2_rgb(&mobile.levels()[0], w, h, &mut packed)
+                }
                 _ => texture2ddecoder::decode_etc2_rgba8(&mobile.levels()[0], w, h, &mut packed),
             }
             .unwrap();

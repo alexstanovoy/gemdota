@@ -11,6 +11,7 @@ workspace = true
 [features]
 default = []
 cache = []
+web-probe = ["dep:wasm-bindgen"]
 match-data = ["cook", "dep:dotadem"]
 cook = ["dep:png", "cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
 
@@ -30,6 +31,9 @@ ruzstd = { workspace = true, features = ["std"], optional = true }
 ctt-astcenc = { workspace = true, optional = true }
 ctt-etcpak = { workspace = true, optional = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { workspace = true, optional = true }
+
 [build-dependencies]
 blake3 = { workspace = true, features = ["std"] }
 serde_json = { workspace = true, features = ["std"] }
@@ -45,3 +49,9 @@ required-features = ["cook"]
 [[example]]
 name = "match_assets"
 required-features = ["match-data"]
+
+
+[[example]]
+name = "web_load"
+crate-type = ["cdylib"]
+required-features = ["web-probe"]

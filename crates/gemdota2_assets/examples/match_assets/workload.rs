@@ -11,6 +11,9 @@ use heatel::{
     sound::read_sound_events,
 };
 use std::{collections::BTreeSet, env, path::PathBuf};
+#[cfg(target_os = "linux")]
+#[path = "measure.rs"]
+mod measure;
 #[path = "trace.rs"]
 mod trace;
 use trace::Trace;
@@ -231,5 +234,9 @@ pub fn run() -> Result<()> {
     let path = env::args_os().nth(1).ok_or("supply .dem.zst path")?;
     let trace = Trace::read(path.as_ref())?;
     let inputs = Inputs::read(game, trace)?;
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = env::args_os().nth(2) {
+        return measure::run(&inputs, &root, dir.as_ref());
+    }
     inspect(&inputs)
 }

@@ -663,6 +663,7 @@ dependencies = [
  "serde_json",
  "texture2ddecoder",
  "thiserror 2.0.21",
+ "wasm-bindgen",
  "zune-jpeg",
 ]
 

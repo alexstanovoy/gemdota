@@ -34,6 +34,13 @@ class Gates(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 gates.check_non_rust(name, source)
 
+    def test_an_extra_probe_clock_fails(self):
+        for path, count in gates.PROBE_CLOCKS.items():
+            source = "performance.now();"
+            gates.check_non_rust(path, source * count)
+            with self.assertRaisesRegex(SystemExit, "probe clock count changed"):
+                gates.check_non_rust(path, source * (count+1))
+
     def test_only_inherited_pinned_dependencies_are_allowed(self):
         with self.assertRaisesRegex(SystemExit, "workspace dependency"):
             gates.inherited("local", {"target": {"cfg(unix)": {"dependencies": {"x": "1"}}}})
