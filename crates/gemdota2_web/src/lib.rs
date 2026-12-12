@@ -39,9 +39,8 @@ impl WebClient {
     }
 }
 
-#[cfg(gemdota_product)]
 const _: () = assert!(
-    gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE,
+    !cfg!(gemdota_product) || (gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE),
     "DotaOSS product cannot contain test features"
 );
 

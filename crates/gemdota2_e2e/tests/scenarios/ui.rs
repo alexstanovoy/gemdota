@@ -39,30 +39,31 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         bar.bind(now, player.app()).unwrap(),
         Expected::owner("no dirty work with identical bindings", Work::default()),
     );
-    let label = |name: &str| {
-        let id = bar.ui().resolve(bar.ui().root(), name).unwrap();
+    let label = |scope: &str, name: &str| {
+        let owner = bar.ui().resolve(bar.ui().root(), scope).unwrap();
+        let id = bar.ui().resolve(owner, name).unwrap();
         bar.ui().panel(id).unwrap().text.as_deref().unwrap()
     };
     let hero = frame.hero(SlotId(0)).unwrap().observation();
     expect(
-        label("HealthLabel"),
+        label("health_mana", "HealthLabel"),
         Expected::self_check(
             "public current and maximum health using the installed pattern",
             format!("{} / {}", hero.hp, hero.max_hp).as_str(),
         ),
     );
     expect(
-        label("GameTime"),
+        label("topbar", "GameTime"),
         Expected::contract("first second since demo horn", "0:00"),
     );
     expect(
-        label("LevelLabel"),
+        label("xp", "LevelLabel"),
         Expected::contract("starting hero level", "1"),
     );
     // Build 6997 HUD dump at 1080p. The list starts at (820, 850).
-    let slot = bar.ui().resolve(bar.ui().root(), "Ability0").unwrap();
-    let image = bar.ui().resolve(slot, "AbilityImage").unwrap();
     let list = bar.ui().resolve(bar.ui().root(), "abilities").unwrap();
+    let slot = bar.ui().resolve(list, "Ability0").unwrap();
+    let image = bar.ui().resolve(slot, "AbilityImage").unwrap();
     let origin = bar.ui().panel(list).unwrap().geometry.rect.origin;
     let rect = bar.ui().panel(image).unwrap().geometry.rect;
     expect(

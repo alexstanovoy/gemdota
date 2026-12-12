@@ -1,5 +1,9 @@
 # DotaOSS client
 
+**Acceptance at `a703452`** One `tools/precheck` run. All 11 gate controls, guard checks, resolved graphs, formatting and workspace Clippy passed. Of 326 distinct Rust cases, 325 passed and the expanded scoreboard made the scenario's unscoped level lookup ambiguous. Scoping each lookup to its own widget fixed the remaining case. Only the broken test ran again, with the existing exact text, geometry and input checks intact. Includes all 55 engine scenarios. Count the isolated ALSA child once. One timing probe was intentionally filtered.
+
+Targeted Clippy on both hosts and the changed test passed after making both product dependency checks visible in all configurations. The final wasm32 web check passed with the pinned replay writer warning. Local logs are `target/acceptance.log`, `target/acceptance-hud.log` and `target/acceptance-wasm.log`. Later lane changes receive targeted checks.
+
 | Implemented | Check |
 |---|---|
 | Rust 2024 workspace, sealed monotonic clock ports, shared scene keys, sourced scenario expectations | Targeted Clippy and `regressing_port_never_rewinds_the_clock` passed. |
