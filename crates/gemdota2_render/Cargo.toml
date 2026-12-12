@@ -15,6 +15,7 @@ snapshot = ["dep:futures-channel"]
 fixture = ["dep:serde", "wgpu/serde"]
 
 [dependencies]
+libm.workspace = true
 gemdota2_gpu_types.workspace = true
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 gemdota2_anim.workspace = true

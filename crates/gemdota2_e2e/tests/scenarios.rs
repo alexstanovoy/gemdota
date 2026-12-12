@@ -8,6 +8,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod device;
     mod feed;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod glyphs;
     mod input;
     mod local_lobby;
     mod network;

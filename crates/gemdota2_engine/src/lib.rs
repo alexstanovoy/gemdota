@@ -7,6 +7,7 @@ extern crate alloc;
 mod app;
 mod assets;
 mod clock;
+mod glyph;
 mod input;
 mod picking;
 mod playout;
@@ -21,6 +22,7 @@ pub mod api {
         AppError, ClientApp, Input, LobbyView, Outcome, Phase, SessionPort, Transmission, Update,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
+    pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::picking::{Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{

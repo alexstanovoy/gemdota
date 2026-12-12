@@ -148,3 +148,47 @@ impl Paint {
         }
     }
 }
+
+impl From<gemdota2_gpu_types::glyph::GlyphQuad> for Quad {
+    fn from(glyph: gemdota2_gpu_types::glyph::GlyphQuad) -> Self {
+        use std::sync::LazyLock;
+        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+            std::array::from_fn(|i| {
+                let s = i as f32 / 255.;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    libm::powf((s + 0.055) / 1.055, 2.4)
+                }
+            })
+        });
+        let [w, h] = glyph.region.page().map(f32::from);
+        let [x, y] = glyph.region.origin().map(|v| v as f32);
+        let [dx, dy] = glyph.region.size().map(|v| v as f32);
+        let [r, g, b, a] = glyph.srgb;
+        Self {
+            corners: glyph.corners,
+            clip: glyph.clip,
+            layer: glyph.region.layer(),
+            uv: [x / w, y / h, (x + dx) / w, (y + dy) / h],
+            tint: [
+                LINEAR[r as usize],
+                LINEAR[g as usize],
+                LINEAR[b as usize],
+                f32::from(a) / 255.,
+            ],
+            mask: true,
+        }
+    }
+}
+
+impl<'a> From<gemdota2_gpu_types::glyph::MaskWrite<'a>> for Delta<'a> {
+    fn from(write: gemdota2_gpu_types::glyph::MaskWrite<'a>) -> Self {
+        Self::Atlas {
+            layer: write.region.layer(),
+            origin: write.region.origin(),
+            size: write.region.size(),
+            bytes: write.bytes,
+        }
+    }
+}

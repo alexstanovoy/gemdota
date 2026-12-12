@@ -766,6 +766,7 @@ dependencies = [
  "glam",
  "heatel",
  "heatel_dota",
+ "libm",
  "naga",
  "png",
  "pollster",

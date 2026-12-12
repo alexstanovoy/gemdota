@@ -21,6 +21,7 @@
 | Negative checks | Ten source and graph controls passed individually. Eight Rust clock exceptions. Two JS workers have six clock reads each and the render probe has two. Both render HTML probes have one animation frame callback. Rustc rejected both forbidden product features through the shared guard. |
 | UI to server | `live_stock_hud` passed. Level and clock text match, health follows the displayed record. The exact list-local rectangle is retained. A click in the captured ability image sends the observed slot through real admission. An unchanged bind has zero dirty work. |
 | Scores and victory | `live_scoreboard_binds` passed in 0.43 s. Both players and heroes, only local gold, no work on rebinding, cleared rows on close and a server-confirmed Radiant victory. |
+| Glyph bindings | `installed_glyphs_share` passed. Exact stock cap bytes, physical bounds, UVs, tint and one upload for two occurrences. Page exhaustion, font-set mismatch and device loss covered. Full HUD composition remains open. |
 | Match chat | `live_team_chat_appears` passed in 0.46 s. Localized channel, sender retained at receipt, literal user text, no line before echo or extra dirty work. |
 | Stock draft | `selecting_and_locking` passed with the full live pool, localized hero names, inspecting a card, lock, ordered pick and ready frames, and the first confirmed hero. |
 | Stock room | `a_live_lobby_binds` passed. Roster on the two sides, local name and remote join after the stock transition. Title and host are caller-supplied. |

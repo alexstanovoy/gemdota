@@ -3,6 +3,7 @@
 #![no_std]
 
 pub mod effects;
+pub mod glyph;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InstanceKey {
