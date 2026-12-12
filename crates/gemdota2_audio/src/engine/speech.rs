@@ -182,6 +182,7 @@ impl AudioEngine {
             request.at = request.at.offset(choice.delay.saturating_add(*offset));
             jobs.push(Job {
                 request,
+                due: None,
                 source,
                 event,
                 path: index as u64,

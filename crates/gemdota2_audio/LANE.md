@@ -52,4 +52,12 @@ Standalone during lane work. Integrator removes the local workspace table and sw
   refusal and then a deterministic steal at voice 65. Exact checks also cover
   duplicate delivery, cancel at equality, stale epoch rejection, projection
   rotation and distance, two simultaneous layers and release times.
-- Next are coverage and cost.
+- Reuse compiled node slots across updates. A late clip keeps its original draw,
+  uses the current authorized position and catches up by elapsed domain time.
+  Two new install scenarios passed late arrival across pause + 2× and paired
+  engine/VMIX checkpoints with a moving listener and unequal pull sizes.
+- First native release cost probe, deterministic-render, 64 followed voices and
+  main VMIX, 200 stereo frames per pull. Mixing averaged 147 µs, changing
+  projection 798 µs (p99 1,133 µs), unchanged advance 0.6 µs. Selected media
+  7,287,260 PCM bytes. This motivated compiled links and node reuse. Final cost
+  and remaining coverage below will supersede this baseline.

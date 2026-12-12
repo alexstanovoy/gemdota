@@ -49,11 +49,11 @@ pub struct Listener {
 }
 impl Listener {
     pub fn new(position: Point, right: [i32; 3]) -> Option<Self> {
-        let vector = right.map(i64::from);
+        let vector = right.map(|v| i64::from(v) * UNIT);
         let norm = length(vector);
         (norm > 0).then(|| Self {
             position,
-            right: vector.map(|v| v * UNIT / norm),
+            right: vector.map(|v| div(v, norm)),
         })
     }
     /// Preserve camera XY. Correct only height toward focus.
@@ -107,7 +107,7 @@ pub struct Emitter {
 }
 
 /// Replace the entire set when visibility changes. A missing attachment revokes its grant.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub listener: Listener,
     pub emitters: std::collections::BTreeMap<Follow, Emitter>,

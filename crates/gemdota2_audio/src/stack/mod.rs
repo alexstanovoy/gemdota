@@ -23,7 +23,7 @@ pub(super) enum Port {
     Empty,
     Number(i64),
     Text(Text),
-    Link(Text, Text),
+    Link(Text, Text, usize),
     List(Arc<[Port]>),
 }
 impl Port {
@@ -52,7 +52,7 @@ fn port(value: &Value, depth: u8) -> Result<Port, String> {
             return Err("operator string too long".into());
         }
         if let Some((op, field)) = s.strip_prefix('@').and_then(|s| s.split_once('.')) {
-            return Ok(Port::Link(op.into(), field.into()));
+            return Ok(Port::Link(op.into(), field.into(), usize::MAX));
         }
         if let Some(vector) = s.trim().strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let parts = vector
@@ -111,6 +111,7 @@ pub(super) struct Operator {
     pub class: Text,
     pub fields: Fields,
     pub args: Fields,
+    pub referenced: bool,
 }
 
 #[derive(Debug)]
@@ -365,7 +366,29 @@ impl Catalog {
                 class: op.kind.into(),
                 fields,
                 args,
+                referenced: false,
             });
+        }
+        // Compile links once. Forward references (including loop counters) are
+        // legal. A missing output retains the operator's own default.
+        let slots: BTreeMap<_, _> = program
+            .iter()
+            .enumerate()
+            .map(|(index, op)| (op.name.clone(), index))
+            .collect();
+        let mut used = vec![false; program.len()];
+        for op in &mut program {
+            for value in op.fields.values_mut().chain(op.args.values_mut()) {
+                if let Port::Link(owner, _, index) = value
+                    && let Some(&slot) = slots.get(owner)
+                {
+                    *index = slot;
+                    used[slot] = true;
+                }
+            }
+        }
+        for (op, used) in program.iter_mut().zip(used) {
+            op.referenced = used;
         }
         chain.pop();
         self.stacks.insert(stack.into(), program);
@@ -392,7 +415,7 @@ impl Catalog {
                     continue;
                 }
                 let target = match op.fields.get("soundevent_name") {
-                    Some(Port::Link(owner, key)) if &**owner == "public" => params
+                    Some(Port::Link(owner, key, _)) if &**owner == "public" => params
                         .get(key)
                         .or_else(|| public?.args.get(key))
                         .and_then(Port::text),

@@ -375,3 +375,206 @@ fn policy_orientation_follow_generation_and_exact_distance_gates() {
     assert!(e.commands().iter().any(|c| c.header.at == Sample(3)
         && matches!(c.action,Action::Stop{id,reason:End::VisibilityLost,..} if id==started.id)));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "cost probe, requires original build 6997 archives"]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "host timing of the scenario only, outside audio logic"
+)]
+fn cost_of_projected_fight_and_full_vmix_at_240_hz() {
+    use std::hint::black_box;
+    use std::time::Instant;
+    fn memory(key: &str) -> usize {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(key)?
+                    .split_whitespace()
+                    .next()?
+                    .parse()
+                    .ok()
+            })
+            .unwrap()
+    }
+    fn stats(times: &mut [u128]) -> (u128, u128, u128) {
+        times.sort_unstable();
+        (
+            times.iter().sum::<u128>() / times.len() as u128,
+            times[times.len() / 2],
+            times[times.len() * 99 / 100],
+        )
+    }
+    let base = memory("VmRSS:");
+    let (bank, media) = stock();
+    let event = bank.event(ROOTS[2]).unwrap();
+    eprintln!(
+        "events={} stacks={} clips={} pcm_bytes={} rss_kib_before={} rss_kib_loaded={} peak_kib={}",
+        bank.event_count(),
+        bank.stack_count(),
+        bank.clips().len(),
+        media.pcm_bytes(),
+        base,
+        memory("VmRSS:"),
+        memory("VmHWM:")
+    );
+    for count in [8, 64] {
+        let mut e = engine(&bank);
+        let mut mixer = Mixer::new(bank.routing().clone(), Epoch::default(), Sample(0));
+        let mut view = View::default();
+        for n in 0..count {
+            let point = Point([
+                ((n % 8) * 140 - 490) * 1000,
+                ((n / 8) * 140 - 490) * 1000,
+                0,
+            ]);
+            view.emitters.insert(
+                follow(n as u64),
+                Emitter {
+                    point,
+                    ..Default::default()
+                },
+            );
+        }
+        e.project(Epoch::default(), view.clone()).unwrap();
+        let before = Instant::now();
+        for n in 0..count {
+            e.submit(cue(event, n as u64, 0, Source::Follow(follow(n as u64))))
+                .unwrap();
+        }
+        e.advance(Sample(200), &media).unwrap();
+        let start = before.elapsed().as_micros();
+        assert_eq!(e.voice_count(), count as usize);
+        let mut out = [[0.; 2]; 200];
+        mixer.pull(&media, e.commands(), &mut out).unwrap();
+        drop(e.drain());
+        let mut mixing = [0; 240];
+        let mut moving = [0; 60];
+        let mut idle = [0; 180];
+        for n in 0..240 {
+            let t = Instant::now();
+            if n % 4 == 0 {
+                view.listener.position.0[0] += 1000;
+                e.project(Epoch::default(), view.clone()).unwrap();
+            }
+            e.advance(Sample(200 * (n as u64 + 2)), &media).unwrap();
+            let ns = t.elapsed().as_nanos();
+            if n % 4 == 0 {
+                moving[n / 4] = ns;
+            } else {
+                idle[n - (n / 4 + 1)] = ns;
+            }
+            let t = Instant::now();
+            let consumed = mixer
+                .pull(&media, e.commands(), black_box(&mut out))
+                .unwrap();
+            mixing[n] = t.elapsed().as_nanos();
+            assert_eq!(consumed, e.commands().len());
+            drop(e.drain());
+        }
+        assert_eq!(mixer.active().count(), count as usize);
+        eprintln!(
+            "{count} voices startup_us={start} mean/median/p99 ns mix={:?} projected={:?} idle={:?} resident_kib={} peak_kib={}",
+            stats(&mut mixing),
+            stats(&mut moving),
+            stats(&mut idle),
+            memory("VmRSS:"),
+            memory("VmHWM:")
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn readiness_rechecks_the_latest_public_position_and_keeps_game_phase_across_rate_changes() {
+    let (bank, installed) = stock();
+    let mut e = engine(&bank);
+    let mut media = Media::new(16 << 20);
+    let mut view = View::default();
+    let mut subject = Emitter {
+        point: Point([650000, 0, 0]),
+        ..Default::default()
+    };
+    view.emitters.insert(follow(1), subject.clone());
+    e.project(Epoch::default(), view).unwrap();
+    let event = bank.event(ROOTS[2]).unwrap();
+    let mut request = cue(event, 1, 0, Source::Follow(follow(1)));
+    request.request.at = Time::Game(GameTime::default());
+    e.submit(request).unwrap();
+    e.advance(Sample(480), &media).unwrap();
+    e.set_rate(Rate::PAUSED).unwrap();
+    e.advance(Sample(2480), &media).unwrap();
+    e.set_rate(Rate::from_millionths(2_000_000)).unwrap();
+    e.advance(Sample(2720), &media).unwrap();
+    let mut view = View::default();
+    subject.point = Point([-650000, 0, 0]);
+    view.emitters.insert(follow(1), subject);
+    e.project(Epoch::default(), view).unwrap();
+    let clip = bank.files(event).next().unwrap();
+    media
+        .insert(clip, installed.get(clip).unwrap().as_ref().clone())
+        .unwrap();
+    e.advance(Sample(2800), &media).unwrap();
+    let (at, start) = starts(e.commands()).next().unwrap();
+    assert_eq!(at, 2720);
+    assert_eq!(start.gain.stereo, [1_000_000, 0]);
+    assert_eq!(start.cursor.micros(start.rate), 20000);
+    assert_eq!(e.receipts().last().unwrap().scheduled, Sample(0));
+}
+
+#[test]
+#[ignore = "requires original build 6997 archives"]
+fn command_and_pcm_streams_match_across_checkpoint_with_camera_and_held_clip() {
+    let (bank, media) = stock();
+    let mut e = engine(&bank);
+    let cast = bank.event(ROOTS[2]).unwrap();
+    let point = Point([900000, 0, 0]);
+    e.submit(cue(cast, 9, 0, Source::WorldPoint(point)))
+        .unwrap();
+    e.advance(Sample(157), &media).unwrap();
+    let mut mixer = Mixer::new(bank.routing().clone(), Epoch::default(), Sample(0));
+    mixer
+        .pull(&media, e.commands(), &mut [[0.; 2]; 157])
+        .unwrap();
+    drop(e.drain());
+    let mut copy = e.clone();
+    let mut reference = mixer.clone();
+    for (index, orientation) in [[1, 1, 0], [-1, -1, 0], [0, 1, 0]].into_iter().enumerate() {
+        let direction = Listener::new(Point::default(), orientation).unwrap();
+        for timeline in [&mut e, &mut copy] {
+            timeline.set_listener(direction);
+        }
+        let end = Sample(157 + 128 * (index as u64 + 1));
+        e.advance(end, &media).unwrap();
+        copy.advance(Sample(end.0 - 79), &media).unwrap();
+        copy.advance(end, &media).unwrap();
+        assert_eq!(e.commands(), copy.commands());
+        let mut a = [[0.; 2]; 128];
+        let mut b = a;
+        mixer.pull(&media, e.commands(), &mut a).unwrap();
+        let used = reference
+            .pull(&media, copy.commands(), &mut b[..49])
+            .unwrap();
+        reference
+            .pull(&media, &copy.commands()[used..], &mut b[49..])
+            .unwrap();
+        assert_eq!(
+            a.map(|p| p.map(f32::to_bits)),
+            b.map(|p| p.map(f32::to_bits))
+        );
+        let Some(Command {
+            action: Action::Change { gain, .. },
+            ..
+        }) = e.commands().last()
+        else {
+            panic!("expected balance change")
+        };
+        if index == 0 {
+            assert!(gain.stereo[0] > 0 && gain.stereo[0] < gain.stereo[1]);
+        }
+        drop(e.drain());
+        drop(copy.drain());
+    }
+}

@@ -120,11 +120,13 @@ impl AudioEngine {
     }
 
     fn refresh(&mut self, i: usize) -> Result<(), Error> {
-        let mut live = self.active.remove(i);
+        let mut live = self.active.swap_remove(i);
         let elapsed = self.elapsed(live.job.request.at);
         let out = self.evaluate(&live.job, &mut live.state, elapsed, false, false)?;
         if out.exit || out.voice.is_none() && live.playing.is_some() {
-            self.active.insert(i, live);
+            let last = self.active.len();
+            self.active.push(live);
+            self.active.swap(i, last);
             self.stop(i, End::OutOfRange, 0)?;
             return Ok(());
         }
@@ -144,7 +146,9 @@ impl AudioEngine {
         }
         live.deadline = self.wake(&live.job, &out, elapsed);
         self.effects(&live.job, live.id, out)?;
-        self.active.insert(i, live);
+        let last = self.active.len();
+        self.active.push(live);
+        self.active.swap(i, last);
         Ok(())
     }
     fn wake(&self, job: &Job, out: &Evaluation, elapsed: i64) -> Option<Time> {
@@ -171,7 +175,20 @@ impl AudioEngine {
             return Ok(());
         }
         let (out, state) = if let Some(prepared) = prepared {
-            *prepared
+            let (mut out, mut state) = *prepared;
+            // Assets may have arrived after the listener, source or bus changed.
+            // Preserve the once-only selection and repeat checks, resample live inputs.
+            if out.voice.is_some() {
+                let fresh =
+                    self.evaluate(&job, &mut state, self.elapsed(job.request.at), false, false)?;
+                if fresh.exit || fresh.voice.is_none() {
+                    self.report(&job, Decision::Expired);
+                    return Ok(());
+                }
+                out.voice = fresh.voice;
+                out.deadline = fresh.deadline;
+            }
+            (out, state)
         } else {
             let mut state = State::default();
             let out = self.evaluate(&job, &mut state, 0, false, false)?;
@@ -201,7 +218,8 @@ impl AudioEngine {
             return Ok(());
         }
         let id = VoiceId(self.next_id);
-        let skipped = self.now.0.saturating_sub(scheduled.expect("due").0);
+        let due = job.due.get_or_insert(scheduled.expect("due"));
+        let skipped = self.now.0.saturating_sub(due.0);
         let playing = if let Some(voice) = &out.voice {
             let Some(clip) = media.get(voice.clip) else {
                 let wanted = voice.clip;
@@ -307,11 +325,15 @@ impl AudioEngine {
             speech: job.speech,
             has_lips: clip.lips().is_some(),
         };
-        start.cursor = start.advance(
-            start.cursor,
-            start.step(speed(self.clock, job.request.at)),
-            skipped,
-        );
+        if skipped > 0 {
+            let elapsed = match job.request.at {
+                Time::Ui(_) => u128::from(skipped) * UNIT as u128,
+                Time::Game(t) => (self.clock.game_at(self.now).0 - t.0).max(0) as u128,
+            };
+            let advance =
+                elapsed.saturating_mul(u128::from(start.rate) * u128::from(start.pitch.0));
+            start.cursor = start.advance(start.cursor, advance, 1);
+        }
         if start.cursor.frame() >= clip.frames() {
             return None;
         }
@@ -357,6 +379,7 @@ impl AudioEngine {
             request.at = self.logical(request.at);
             self.enqueue(Job {
                 request,
+                due: None,
                 source: job.source,
                 event,
                 parent: Some(id),

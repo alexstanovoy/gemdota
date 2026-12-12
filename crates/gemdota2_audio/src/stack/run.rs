@@ -56,7 +56,7 @@ impl Catalog {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
-    once: BTreeMap<u64, Fields>,
+    frames: Vec<(u64, Vec<Node>)>,
     pub(super) scalars: BTreeMap<u64, i64>,
     pub(super) last: i64,
     latched: BTreeSet<u64>,
@@ -167,16 +167,46 @@ impl Evaluation {
     }
 }
 
-type Outputs = BTreeMap<Text, Fields>;
+// A slot is re-used on every evaluation. The common one-output math case
+// needs no per-node map allocations, including on the first evaluation.
+#[derive(Clone, Debug, Default)]
+struct Node {
+    output: Port,
+    extra: Fields,
+    enabled: bool,
+    once: bool,
+}
+impl Node {
+    fn get(&self, key: &str) -> Option<&Port> {
+        if !self.enabled {
+            return None;
+        }
+        if key == "output" {
+            Some(&self.output)
+        } else {
+            self.extra.get(key)
+        }
+    }
+    fn set(&mut self, key: &str, value: Port) {
+        if key == "output" {
+            self.output = value;
+        } else if let Some(slot) = self.extra.get_mut(key) {
+            *slot = value;
+        } else {
+            self.extra.insert(key.into(), value);
+        }
+    }
+}
 pub(super) struct Inputs<'a> {
     fields: &'a Fields,
-    outputs: &'a Outputs,
+    outputs: &'a [Node],
+    program: &'a [Operator],
 }
 impl<'a> Inputs<'a> {
     fn resolve(&self, mut port: &'a Port) -> Option<&'a Port> {
         for _ in 0..16 {
             match port {
-                Port::Link(op, key) => port = self.outputs.get(op)?.get(key)?,
+                Port::Link(_, key, index) => port = self.outputs.get(*index)?.get(key)?,
                 _ => return Some(port),
             }
         }
@@ -187,7 +217,11 @@ impl<'a> Inputs<'a> {
     }
     pub(super) fn field(&self, address: &str) -> Option<&'a Port> {
         let (op, key) = address.split_once('.')?;
-        self.resolve(self.outputs.get(op)?.get(key)?)
+        self.resolve(self.node(op)?.get(key)?)
+    }
+    fn node(&self, op: &str) -> Option<&'a Node> {
+        self.outputs
+            .get(self.program.iter().position(|o| &*o.name == op)?)
     }
     pub(super) fn or(&self, k: &str, default: i64) -> i64 {
         self.get(k).and_then(Port::number).unwrap_or(default)
@@ -268,9 +302,6 @@ impl Catalog {
         state: &mut State,
     ) -> Result<Evaluation, &'static str> {
         let definition = &self.events[event.index()];
-        let mut public = definition.params.clone();
-        public.extend(input.args.clone());
-        public.insert("position".into(), Port::Vector(vector(input.emitter.point)));
         let mut run = Run {
             catalog: self,
             event,
@@ -281,8 +312,7 @@ impl Catalog {
             trigger: None,
             budget: 4096,
         };
-        let vars = run.stack(&definition.stack, public, run.input.path, 0)?;
-        run.out.kind = vars.get("event_type").and_then(Port::number).unwrap_or(0);
+        run.stack(&definition.stack, None, run.input.path, 0)?;
         run.out.duration = self.duration_micros(event).unwrap_or(0);
         run.state.last = run.input.elapsed;
         Ok(run.out)
@@ -293,7 +323,7 @@ impl Run<'_> {
     fn stack(
         &mut self,
         stack: &str,
-        public: Fields,
+        import: Option<(&Operator, &Inputs<'_>)>,
         path: u64,
         depth: u8,
     ) -> Result<Fields, &'static str> {
@@ -301,43 +331,68 @@ impl Run<'_> {
             return Err("stack import depth");
         }
         let program = self.catalog.stacks.get(stack).ok_or("missing stack")?;
-        let mut outputs = Outputs::new();
+        let cache = &mut self.state.frames;
+        let mut nodes = if let Some(slot) = cache.iter().position(|(key, _)| *key == path) {
+            cache.swap_remove(slot).1
+        } else {
+            vec![Node::default(); program.len()]
+        };
         let mut count = 0;
         let mut pc = 0;
         while let Some(op) = program.get(pc) {
             self.budget = self.budget.checked_sub(1).ok_or("operator work bound")?;
+            let index = pc;
             pc += 1;
+            if nodes[index].once {
+                continue;
+            }
             let address = extend(path, &(pc as u64).to_le_bytes());
+            let mut node = std::mem::take(&mut nodes[index]);
             let i = Inputs {
                 fields: &op.fields,
-                outputs: &outputs,
+                outputs: &nodes,
+                program,
             };
-            if let Some(saved) = self.state.once.get(&address) {
-                outputs.insert(op.name.clone(), saved.clone());
-                continue;
-            }
             if i.or("input_execute", UNIT) == 0 {
                 self.state.latched.remove(&address);
-                if &*op.class == "calc_audibility" {
-                    outputs.insert(
-                        op.name.clone(),
-                        Fields::from([("output".into(), Port::Number(UNIT))]),
-                    );
+                node.enabled = &*op.class == "calc_audibility";
+                if node.enabled {
+                    node.output = Port::Number(UNIT);
                 }
+                nodes[index] = node;
                 continue;
             }
-            let once = i.yes("execute_once");
-            let mut out = Fields::new();
+            node.once = i.yes("execute_once");
             match &*op.class {
                 "util_null" => {
-                    out = i.args(op);
+                    if !node.enabled {
+                        node.extra = i.args(op);
+                        if &*op.name == "public" && import.is_none() {
+                            node.extra
+                                .extend(self.catalog.events[self.event.index()].params.clone());
+                            node.extra.extend(self.input.args.clone());
+                        }
+                    }
                     if &*op.name == "public" {
-                        out.extend(public.clone());
+                        if let Some((parent, inputs)) = import {
+                            for (key, port) in &parent.args {
+                                if let Some(v) = inputs.resolve(port) {
+                                    node.set(key, v.clone());
+                                }
+                            }
+                        } else {
+                            node.set("position", Port::Vector(vector(self.input.emitter.point)));
+                            self.out.kind = node
+                                .extra
+                                .get("event_type")
+                                .and_then(Port::number)
+                                .unwrap_or(0);
+                        }
                     }
                 }
                 "sos_import_stack" => {
-                    let args = i.args(op);
-                    out = self.stack(i.text("import_stack"), args, address, depth + 1)?;
+                    node.extra =
+                        self.stack(i.text("import_stack"), Some((op, &i)), address, depth + 1)?;
                     if self.out.exit {
                         break;
                     }
@@ -353,48 +408,57 @@ impl Run<'_> {
                             .position(|op| &*op.name == i.text("input_goto_operator"))
                             .ok_or("unknown jump target")?;
                         count += 1;
+                        node.set("output_goto_count", Port::Number(count * UNIT));
                     }
                 }
                 "opvar_set_float" => {
                     let key = i.address();
                     let value = i.num("input");
                     if key.stack.is_empty() {
-                        outputs
-                            .entry(key.operator)
-                            .or_default()
-                            .insert(key.field, Port::Number(value));
+                        if let Some(slot) = program.iter().position(|o| o.name == key.operator) {
+                            nodes[slot].set(&key.field, Port::Number(value));
+                        }
                     } else {
                         self.out.writes.insert(key, value);
-                        if once {
-                            self.state.once.insert(address, Fields::new());
-                        }
                     }
-                    continue;
                 }
-                _ => self.operator(op, &i, &mut out, address)?,
+                _ => self.operator(op, &i, &mut node, address)?,
             }
-            if once {
-                self.state.once.insert(address, out.clone());
-            }
-            outputs.insert(op.name.clone(), out);
+            node.enabled = true;
+            nodes[index] = node;
         }
-        Ok(outputs.remove("public").unwrap_or_default())
+        let exported = if import.is_some_and(|(op, _)| op.referenced) {
+            program
+                .iter()
+                .position(|op| &*op.name == "public")
+                .map(|i| nodes[i].extra.clone())
+                .unwrap_or_default()
+        } else {
+            Fields::new()
+        };
+        self.state.frames.push((path, nodes));
+        Ok(exported)
     }
 
     fn operator(
         &mut self,
         op: &Operator,
         i: &Inputs<'_>,
-        out: &mut Fields,
+        out: &mut Node,
         id: u64,
     ) -> Result<(), &'static str> {
         use Port::{Number as N, Vector};
         let ctx = &self.input;
         let emitter = ctx.emitter;
-        let draw = ctx.seed.draw(ctx.key, id, 1);
-        let mut set = |name: &str, value: Port| {
-            out.insert(name.into(), value);
+        let draw = if matches!(
+            &*op.class,
+            "opvar_get_vsnd" | "math_random_float" | "math_randomize_float"
+        ) {
+            ctx.seed.draw(ctx.key, id, 1)
+        } else {
+            0
         };
+        let mut set = |name: &str, value: Port| out.set(name, value);
         match &*op.class {
             "get_system_globals" => {
                 for k in [
@@ -452,8 +516,7 @@ impl Run<'_> {
             "opvar_get_float" => {
                 let key = i.address();
                 let value = if key.stack.is_empty() {
-                    i.outputs
-                        .get(&key.operator)
+                    i.node(&key.operator)
                         .and_then(|o| o.get(&key.field))
                         .and_then(Port::number)
                 } else {

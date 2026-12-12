@@ -72,6 +72,7 @@ pub struct Counts {
 #[derive(Clone)]
 struct Job {
     request: Request,
+    due: Option<Sample>,
     source: Source,
     event: EventId,
     parent: Option<VoiceId>,
@@ -241,7 +242,9 @@ impl AudioEngine {
         }
         self.receipts.push(Receipt {
             sample: self.now,
-            scheduled: self.clock.sample(job.request.at).unwrap_or(self.now),
+            scheduled: job
+                .due
+                .unwrap_or_else(|| self.clock.sample(job.request.at).unwrap_or(self.now)),
             event: job.event,
             key: job.request.key,
             decision,
@@ -271,6 +274,9 @@ impl AudioEngine {
         self.dialogue
             .replies
             .retain(|reply| reply.from.speaker.permitted(&view));
+        if self.view == view {
+            return Ok(());
+        }
         self.view = view;
         self.dirty = true;
         self.pending.retain(|p| disclosed(&self.view, &p.job));
@@ -283,6 +289,13 @@ impl AudioEngine {
             }
         }
         Ok(())
+    }
+    /// Move only the camera within the current projection.
+    pub fn set_listener(&mut self, listener: crate::Listener) {
+        if self.view.listener != listener {
+            self.view.listener = listener;
+            self.dirty = true;
+        }
     }
     /// Apply a disclosed score, state or other stack input at the current boundary.
     pub fn set_control(
@@ -346,6 +359,7 @@ impl AudioEngine {
         };
         self.enqueue(Job {
             request: cue.request,
+            due: None,
             event: cue.event,
             source,
             parent: None,
