@@ -32,7 +32,7 @@ pub mod api {
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
-    pub use super::router::{InputRouter, KeyRoute};
+    pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};
     pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{AbilityPress, ChatLine, MatchHud};

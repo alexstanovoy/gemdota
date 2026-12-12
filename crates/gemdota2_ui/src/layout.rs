@@ -467,7 +467,7 @@ impl Ui {
         let opacity = placement.opacity.product(row.style.opacity);
         let visible =
             placement.visible && l.visibility == Visibility::Visible && opacity > Ratio::ZERO;
-        let hit = placement.hit && visible && !row.state.disabled;
+        let hit = placement.hit && visible && !row.state.disabled && self.nodes[i].accepts_pointer;
         self.measure_children(i, room, work);
         let content = self.content_size(i, room, [false; 2]);
         let mut clip = placement.clip;

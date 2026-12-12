@@ -171,6 +171,7 @@ struct Node {
     children: Vec<usize>,
     hit: bool,
     hit_children: bool,
+    accepts_pointer: bool,
     cache: Cache,
     tracks: Vec<motion::Track>,
     animation: Option<Box<motion::Animation>>,

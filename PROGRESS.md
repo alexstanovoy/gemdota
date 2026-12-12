@@ -20,6 +20,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - An armed spell with a changed ID and unchanged revision returned the wrong refusal in a synthetic cut. A shared HUD, keyboard and issue-time binding now checks actor, slot, visibility, ID, aim, alternate action and layout revision. The failing case passed.
 
+- Shared pointer routing checks the displayed frame, physical viewport and primary pointer capture. Inactive stock chat blocked the center ray. Gating hit testing for the inactive subtree fixed it without changing text or styling. Both live pointer and focus-change checks passed.
+
 ## Earlier verification
 
 | Scope | Result |

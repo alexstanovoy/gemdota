@@ -1,11 +1,13 @@
 //! Key and HUD gestures share one pending aim. Commands retain the displayed
 //! observation. Final admission still runs when the app consumes the input.
+mod pointer;
 use crate::api::{
     AbilityKeybind, AbilityPress, Action, Chord, Hotkey, Input, InputError, Keys, Picker,
     Presented, WorldFrame,
 };
 use crate::input::Binding;
 use bota_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
+pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
 #[must_use]
 #[derive(Debug)]
@@ -37,6 +39,7 @@ struct Pending {
 
 pub struct InputRouter {
     keys: Keys,
+    captured: Option<(gemdota2_ui::Pointer, Hover)>,
     pending: Option<Pending>,
     learn: bool,
 }
@@ -45,6 +48,7 @@ impl InputRouter {
     pub fn new(keys: Keys) -> Self {
         Self {
             keys,
+            captured: None,
             pending: None,
             learn: false,
         }

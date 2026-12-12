@@ -394,6 +394,7 @@ impl WorldFrame<'_> {
             epoch: self.header.epoch,
             sequence: self.header.sequence,
             tick: self.header.tick,
+            fraction: self.header.fraction,
         }
     }
 

@@ -19,6 +19,7 @@ mod scenarios {
     mod local_lobby;
     mod network;
     mod playout;
+    mod pointer;
     mod queue;
     mod scene;
     mod ui;

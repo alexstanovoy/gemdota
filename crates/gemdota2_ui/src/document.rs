@@ -99,6 +99,7 @@ impl Ui {
             children: Vec::with_capacity(count),
             hit: flag("hittest", true),
             hit_children: flag("hittestchildren", true),
+            accepts_pointer: true,
             cache: Default::default(),
             tracks: Vec::new(),
             animation: None,

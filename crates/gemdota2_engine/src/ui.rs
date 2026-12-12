@@ -75,7 +75,7 @@ pub struct MatchHud {
     hud: hud::Hud,
     buttons: Vec<Button>,
     abilities: Vec<hud::AbilitySlot>,
-    shown: Option<Presented>,
+    shown: Option<(Presented, bota_proto::SlotId)>,
     scores: Option<hud::Scoreboard>,
     hero_names: BTreeMap<u16, LocKey>,
     flipped: bool,
@@ -107,6 +107,9 @@ impl MatchHud {
         }
     }
 
+    pub(crate) fn displayed(&self) -> Option<(Presented, bota_proto::SlotId)> {
+        self.shown
+    }
     pub fn ui(&self) -> &Ui {
         &self.hud.ui
     }
@@ -195,7 +198,7 @@ impl MatchHud {
             ..Default::default()
         };
         let work = self.hud.bind(now, &facts)?;
-        self.shown = Some(frame.presented());
+        self.shown = Some((frame.presented(), seat));
         Ok(work)
     }
 
@@ -206,7 +209,7 @@ impl MatchHud {
         actor: Option<&UnitView>,
     ) -> Result<(), Error> {
         let stamp = frame.presented();
-        let changed_feed = self.shown.is_some_and(|p| {
+        let changed_feed = self.shown.is_some_and(|(p, _)| {
             (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
         });
         let mut slots = actor.into_iter().flat_map(|unit| {
@@ -277,7 +280,7 @@ impl MatchHud {
         Ok(self
             .shown
             .zip(button.binding)
-            .map(|(stamp, binding)| AbilityPress { stamp, binding }))
+            .map(|((stamp, _), binding)| AbilityPress { stamp, binding }))
     }
 }
 

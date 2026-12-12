@@ -109,6 +109,7 @@ impl Chat {
         Ok(())
     }
     pub fn bind(&mut self, ui: &mut Ui, view: &ChatView<'_>) -> Result<(), Error> {
+        ui.pointer_active(self.host, view.active)?;
         ui.toggle(self.host, "Active", view.active)?;
         if self.target != Some(view.target) {
             ui.string(self.prompt, "target", UiText::Token(view.target.token(ui)?))?;

@@ -330,6 +330,18 @@ pub enum AllyClick {
 }
 
 impl Picker<'_, '_> {
+    pub(crate) fn hud_point(
+        &self,
+        viewport: gemdota2_ui::Viewport,
+    ) -> Option<[gemdota2_ui::LayoutUnit; 2]> {
+        let (origin, size) = viewport.physical_bounds();
+        if self.camera.size != size.map(|x| x as u32) {
+            return None;
+        }
+        let pixel = |i: usize| ((self.point[i] + i64::from(size[i]) * 32) / 64) as i32 + origin[i];
+        Some(viewport.point(pixel(0), pixel(1)))
+    }
+
     pub(crate) fn frame(&self) -> &WorldFrame<'_> {
         self.frame
     }

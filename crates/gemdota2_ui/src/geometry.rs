@@ -127,6 +127,10 @@ impl Viewport {
         Some(inner)
     }
 
+    /// Edges of the device-safe rectangle in physical pixels.
+    pub fn physical_bounds(self) -> ([i32; 2], [i32; 2]) {
+        (self.origin, self.size)
+    }
     pub fn scale(self, v: LayoutUnit) -> PhysicalPx {
         PhysicalPx(v.scaled(self.size[1], DESIGN_HEIGHT).raw())
     }

@@ -65,6 +65,17 @@ impl Ui {
         self.input.capture.map(|(_, t)| t.panel)
     }
 
+    /// Gate a transient surface without changing :disabled styling or the
+    /// descendants' authored hittest / hittestchildren flags.
+    pub(crate) fn pointer_active(&mut self, id: PanelId, active: bool) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if self.nodes[i].accepts_pointer != active {
+            self.nodes[i].accepts_pointer = active;
+            self.invalidate(i, false);
+        }
+        Ok(())
+    }
+
     pub fn set_enabled(&mut self, id: PanelId, enabled: bool) -> Result<(), Error> {
         let i = self.check(id)?;
         if self.rows[i].state.disabled == enabled {

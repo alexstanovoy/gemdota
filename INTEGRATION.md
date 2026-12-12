@@ -47,3 +47,5 @@ For live particle compute, require six storage bindings per shader stage. Keep t
 `Keys::import` takes the original `cfg/dotakeys.lst` bytes and selected template at load. Bind by physical game key name and modifiers. Retain the slot revision from the displayed cut through targeting. Chords with dependency modifiers follow the selected template. Unsupported binders remain outside the action table.
 
 `InputRouter::press` handles keyboard edges. `ability` takes the same displayed binding from the HUD. A pending aim is resolved with `release` against the actually displayed picker and rechecked by the application. A focus change cancels the pending action. Use the simulator's alternate action to distinguish self-cast and autocast.
+
+`InputRouter::pointer` takes one physical cursor through the displayed picker. Bind the HUD to that same cut first. A mismatch in frame fraction, viewport or seat must be resolved before input. Return one hover owner. Call `pointer_lost` on loss of focus or capture. The active chat owns its hit region. Inactive history remains visible without intercepting the world.

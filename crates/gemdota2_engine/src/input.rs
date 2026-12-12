@@ -11,6 +11,7 @@ pub struct Presented {
     pub(crate) epoch: u64,
     pub(crate) sequence: u64,
     pub(crate) tick: u32,
+    pub(crate) fraction: u16,
 }
 
 /// The full displayed identity. A repeated ability ID cannot erase a layout
