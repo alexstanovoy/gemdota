@@ -34,3 +34,8 @@ pub use dialogue::{Book, Choice, Query, Reply, Speaker};
 
 mod face;
 pub use face::{Channel, Flex, Phonemes};
+
+mod bindings;
+pub use bindings::{
+    Binding, Bindings, Definition, Evidence, HookId, Hooks, Inventory, Missing, Trigger,
+};

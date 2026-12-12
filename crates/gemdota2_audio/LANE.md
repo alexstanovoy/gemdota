@@ -87,3 +87,18 @@ Peak test process RSS during the probe was 65,428 KiB including VPK/cook work.
 - Next compare real-client transcripts for gameplay bindings, operator fields,
   speech choices, DSP and replay-speed policy. The client voice limit is 64.
   Device latency, browser PCM, mobile cost and parity with Dota remain unverified.
+
+## Trigger inventory
+
+`Bindings::read` traverses stock NPC includes, item scripts and shared abilities.
+`load` resolves a whole-install audit. For a selected match, add chosen animation
+markers and Panorama sound fields, `resolve` against the mounted graph, include
+`roots` in the catalog and `bind` to get typed hook IDs. The host chooses a hook
+only from a projected edge or local input. `unit` suppresses a table role owned
+by the selected animation. `unbound`, `missing` and `ambiguous` distinguish
+unassigned rows from absent resources and inconclusive observations.
+
+Initial install scan passed 127 enabled heroes, 1,310 distinct hero ability
+definitions, 675 shared ability rows, 566 item rows and 356 units. 543 hero
+definitions and 2 items specify AbilitySound. Coverage by role and missing
+simulator edges are tracked below. Device and announcer integration continue.
