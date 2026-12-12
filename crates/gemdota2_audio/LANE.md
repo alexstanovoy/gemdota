@@ -211,3 +211,18 @@ and transfers must not start a placement sound. The 5,242 Power Treads uses,
 4,798 courier transfer orders, 4,683 Invoker orb casts, 3,412 Morphling
 attribute changes and 1,838 Madstone uses show no unambiguous server sound
 in this audit. Verify local UI/audio with controlled captures before binding.
+
+2. Hit, heal and proc roles. For `Damaged` and `Healed`, use the explicit
+   inflictor and the projected source/target, once per delivered occurrence.
+   The trace ranking includes 5,426 Battle Fury, 4,278 Tormenter reflect,
+   2,651 Great Cleave and 2,161 Quill damage records. These are gameplay counts,
+   not expected sound counts. A Tormenter aura tick alone does not identify
+   a reflection. Repeated targets never manufacture a group pulse.
+
+Additional gaps need a primary reaction ID and direct victim separate from
+secondary physical/magic splash (2,048 gauntlet damage records), an ordered
+chain ID with initial hit versus bounce and current recipient (1,497 Maelstrom
+damage records), single resolved pulse with actual point/actor for each
+Trample step, Shield Crash landing, Pulverize slam, Frost Shield tick and
+Roshan slam, and a disclosed persistent area emitter for Acid Spray. An
+anonymous emitter never inherits the caster or victim position.
