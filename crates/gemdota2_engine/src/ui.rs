@@ -16,6 +16,7 @@ use gemdota2_ui::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Binding {
+    seat: bota_proto::SlotId,
     actor: EntityId,
     layout: u32,
     ability: AbilityId,
@@ -29,6 +30,19 @@ pub struct AbilityPress {
 }
 
 impl AbilityPress {
+    pub(crate) fn parts(
+        self,
+    ) -> (
+        Presented,
+        bota_proto::SlotId,
+        EntityId,
+        u32,
+        AbilitySlot,
+        Aim,
+    ) {
+        let b = self.binding;
+        (self.stamp, b.seat, b.actor, b.layout, b.slot, b.aim)
+    }
     pub fn aim(&self) -> Aim {
         self.binding.aim
     }
@@ -150,7 +164,7 @@ impl MatchHud {
             .gold
             .ok_or(Error::InvalidBinding("withheld local gold"))?;
         let unit = frame.hero(seat).map(|hero| hero.observation());
-        self.slots(frame, unit)?;
+        self.slots(frame, seat, unit)?;
         if let Some(board) = &mut self.scores {
             score_rows(
                 board,
@@ -207,7 +221,12 @@ impl MatchHud {
         Ok(work)
     }
 
-    fn slots(&mut self, frame: &WorldFrame<'_>, actor: Option<&UnitView>) -> Result<(), Error> {
+    fn slots(
+        &mut self,
+        frame: &WorldFrame<'_>,
+        seat: bota_proto::SlotId,
+        actor: Option<&UnitView>,
+    ) -> Result<(), Error> {
         let stamp = frame.presented();
         let changed_feed = self.shown.is_some_and(|p| {
             (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
@@ -223,6 +242,7 @@ impl MatchHud {
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
             let binding = visible.map(|(unit, slot, ability)| Binding {
+                seat,
                 actor: unit.id,
                 layout: unit.ability_layout_epoch,
                 ability: ability.id,

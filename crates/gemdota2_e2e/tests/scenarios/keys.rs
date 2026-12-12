@@ -86,3 +86,131 @@ fn a_literal_backslash_key_does_not_consume_the_next_binding() {
         Expected::contract("independent next binder", Some(Hotkey::Stop)),
     );
 }
+
+fn router() -> gemdota2_engine::api::InputRouter {
+    let data = Install::open().read("cfg/dotakeys.lst").unwrap();
+    gemdota2_engine::api::InputRouter::new(Keys::import(&data, "ARROW").unwrap())
+}
+
+#[test]
+fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
+    use bota_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId};
+    use gemdota2_engine::api::{Action, Input, KeyRoute};
+    use gemdota2_testkit::{Client, Server};
+    let mut router = router();
+    let server = Server::demo();
+    let [mut player, mut opponent] = server.playing([HeroId::VIPER, HeroId::PUDGE]);
+    let stamp = player.frame().presented();
+    player.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+    for _ in 0..4 {
+        Client::step(&mut player, &mut opponent);
+    }
+    let frame = player.frame();
+    let button = &frame.hero(SlotId(0)).unwrap().observation().abilities[0];
+    let before = button.on;
+    let seen = frame.header().tick;
+    expect(
+        button.id,
+        Expected::contract("Viper first slot", AbilityId::POISON_ATTACK),
+    );
+    let KeyRoute::Issue(input) = router
+        .press("Alt+Q".parse().unwrap(), &frame, SlotId(0))
+        .unwrap()
+    else {
+        panic!("expected the advertised autocast action")
+    };
+    let out = player.act(input);
+    expect(
+        out[0].message(),
+        Expected::owner(
+            "S13 Alt+Q toggles autocast",
+            &ClientMsg::Order {
+                seq: 2,
+                unit: None,
+                queue: false,
+                seen: Some(seen),
+                order: Order::ToggleAuto {
+                    slot: AbilitySlot(0),
+                },
+            },
+        ),
+    );
+    for _ in 0..4 {
+        Client::step(&mut player, &mut opponent);
+    }
+    let on = player
+        .frame()
+        .hero(SlotId(0))
+        .unwrap()
+        .observation()
+        .abilities[0]
+        .on;
+    expect(
+        on,
+        Expected::contract("one server-confirmed toggle", !before),
+    );
+}
+
+#[test]
+fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() {
+    use bota_proto::{Aim, Fixed, HeroId, SlotId, Team, Vec2};
+    use gemdota2_engine::api::{Duration, InputError, KeyRoute, World};
+    use gemdota2_testkit::Server;
+    use std::sync::Arc;
+    let mut router = router();
+    let server = Server::demo();
+    let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let rate = player.app().rate().unwrap();
+    let mut view = player.frame().snapshot().clone();
+    let at = player.now();
+    let mut world = World::new(rate, Team::Radiant, 1);
+    world
+        .ingest(at, Arc::new(view.clone()), &[], |_| {})
+        .unwrap();
+    let frame = world.sample(at).unwrap();
+    let start = router
+        .press("W".parse().unwrap(), &frame, SlotId(0))
+        .unwrap();
+    expect(
+        matches!(start, KeyRoute::Aim(Aim::Unit)),
+        Expected::contract("arm a unit-targeted spell", true),
+    );
+    let actor = frame.hero(SlotId(0)).unwrap().observation().id;
+    view.tick += 1;
+    view.units
+        .iter_mut()
+        .find(|u| u.id == actor)
+        .unwrap()
+        .ability_layout_epoch += 2;
+    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    let next = world
+        .sample(at.after(Duration::from_nanos(500_000_000)).unwrap())
+        .unwrap();
+    let camera = super::input::overhead(Vec2::from_ints(7200, 10500));
+    let ray = next
+        .picker(&camera, [960, 540], Fixed::from_int(512))
+        .unwrap();
+    expect(
+        router.release(&ray).err(),
+        Expected::contract(
+            "same spell ID after a rebind is stale",
+            Some(InputError::ChangedBinding),
+        ),
+    );
+    expect(
+        router.release(&ray).unwrap().is_none(),
+        Expected::contract("a stale command cannot leak into another click", true),
+    );
+    let attack = router
+        .press("A".parse().unwrap(), &next, SlotId(0))
+        .unwrap();
+    expect(
+        matches!(attack, KeyRoute::Aim(_)),
+        Expected::owner("attack waits for the pointer", true),
+    );
+    router.cancel();
+    expect(
+        router.release(&ray).unwrap().is_none(),
+        Expected::owner("cancellation consumes the pending intent", true),
+    );
+}

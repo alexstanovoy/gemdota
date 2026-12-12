@@ -13,6 +13,7 @@ mod keys;
 mod picking;
 mod playout;
 mod queue;
+mod router;
 mod selection;
 mod sound;
 mod ui;
@@ -31,6 +32,7 @@ pub mod api {
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
+    pub use super::router::{InputRouter, KeyRoute};
     pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{AbilityPress, ChatLine, MatchHud};

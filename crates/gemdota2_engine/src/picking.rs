@@ -330,6 +330,10 @@ pub enum AllyClick {
 }
 
 impl Picker<'_, '_> {
+    pub(crate) fn frame(&self) -> &WorldFrame<'_> {
+        self.frame
+    }
+
     /// The terrain endpoint for this exact camera and physical cursor.
     pub fn ground(&self) -> Result<Vec2, PickError> {
         let component = |v: i64| {

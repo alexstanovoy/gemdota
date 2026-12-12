@@ -215,6 +215,17 @@ impl Keys {
         Ok(Self(keys))
     }
 
+    pub(crate) fn command(&self, mut chord: Chord) -> Option<(Hotkey, bool)> {
+        if let Some(key) = self.lookup(chord) {
+            return Some((key, false));
+        }
+        if !chord.shift {
+            return None;
+        }
+        chord.shift = false;
+        Some((self.lookup(chord)?, true))
+    }
+
     pub fn lookup(&self, chord: Chord) -> Option<Hotkey> {
         self.0.get(&chord).copied()
     }

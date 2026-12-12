@@ -16,6 +16,8 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 - Installed ARROW and WASD bindings, derived Alt and Shift chords, profile conflicts and the literal backslash binder passed three tests. Only the supported gameplay, score and chat binders are imported. No commands are executed.
 
+- `alt_ability_toggles_autocast` passed against a live Viper seat. Alt+Q sent the exact toggle order and changed the projected state. A second case rejected an aim on a rebound slot, then proved cancellation consumes an attack intent.
+
 ## Earlier verification
 
 | Scope | Result |

@@ -45,3 +45,5 @@ For text ops in [a retained list](crates/gemdota2_ui/DRAW.md), bind `GlyphAtlas`
 For live particle compute, require six storage bindings per shader stage. Keep the CPU evaluator on devices below this threshold. Dispatch the evaluator on the renderer’s device and queue. Pass only authorized system spans and resolved sheet bindings to `Renderer::draw_evaluated`. Identity, count, epoch and draw permission must match. Device buffers alternate. The integrated test compares both swaps with the independent CPU simulation.
 
 `Keys::import` takes the original `cfg/dotakeys.lst` bytes and selected template at load. Bind by physical game key name and modifiers. Retain the slot revision from the displayed cut through targeting. Chords with dependency modifiers follow the selected template. Unsupported binders remain outside the action table.
+
+`InputRouter::press` handles keyboard edges. `ability` takes the same displayed binding from the HUD. A pending aim is resolved with `release` against the actually displayed picker and rechecked by the application. A focus change cancels the pending action. Use the simulator's alternate action to distinguish self-cast and autocast.

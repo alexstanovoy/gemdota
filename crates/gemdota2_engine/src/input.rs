@@ -65,6 +65,7 @@ pub enum InputError {
     NoHero,
     Hidden,
     InvalidSlot,
+    InvalidTarget,
     InvalidText,
 }
 
