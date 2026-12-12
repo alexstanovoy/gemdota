@@ -1,0 +1,47 @@
+//! Immutable, typed assets for the native and browser clients.
+//! Only the native `cook` feature reads the player's mounted installation.
+#![forbid(unsafe_code)]
+mod assets;
+mod pack;
+mod schema;
+mod wire;
+pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
+pub use pack::{Encoded, Identity, Pack, Request, Writer};
+pub use schema::{
+    Asset, Compression, Kind, Link, SourceModel, SourcePanorama, SourceParticle, SourceSound, Tier,
+};
+
+#[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
+pub mod cook;
+
+/// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
+pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("pack schema {0}, expected {version}", version = pack::VERSION)]
+    Version(u16),
+    #[error("pack identity {found}, expected {expected}")]
+    Identity {
+        found: Box<Identity>,
+        expected: Box<Identity>,
+    },
+    #[error("duplicate asset or completion")]
+    Duplicate,
+    #[error("stale epoch or graph")]
+    Stale,
+    #[error("unresolved dependency")]
+    Dependency,
+    #[error("asset I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
+    #[error("installed resource: {0}")]
+    Source(#[from] heatel::Error),
+    #[error("invalid {0}")]
+    Invalid(&'static str),
+    #[error("exceeded {0} limit")]
+    Limit(&'static str),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

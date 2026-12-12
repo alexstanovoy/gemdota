@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "gemdota2_assets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+cook = ["dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
+
+[dependencies]
+blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+thiserror = { version = "2", default-features = false, features = ["std"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+heatel = { path = "../../../../gemdota2-core/heatel", default-features = false, features = ["encode"], optional = true }
+heatel_dota = { path = "../../../../gemdota2-core/heatel/crates/heatel_dota", default-features = false, optional = true }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"], optional = true }
+ctt-astcenc = { version = "0.6.1", default-features = false, optional = true }
+ctt-etcpak = { version = "0.6.1", default-features = false, optional = true }
+
+[build-dependencies]
+blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[lints.clippy]
+all = "deny"
+disallowed_methods = "deny"
+float_arithmetic = "deny"
+iter_over_hash_type = "deny"
+allow_attributes_without_reason = "deny"
