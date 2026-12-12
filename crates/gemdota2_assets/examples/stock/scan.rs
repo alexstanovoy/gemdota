@@ -277,6 +277,11 @@ fn images(install: &Install, report: &mut Coverage) -> Result<()> {
 
 fn sounds(install: &Install, report: &mut Coverage) -> Result<()> {
     let mut wanted = BTreeSet::new();
+    let addons =
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").ok_or(Error::Invalid("DOTA_DIR"))?)
+            .join("../dota_addons");
+    let mut local = Plan::new(Tier::Bc, 0);
+    let mut loose = BTreeSet::new();
     for path in names(install, &["vsnd_c", "vsndevts_c", "vsndstck_c"]) {
         let bytes = install.read(&path)?;
         let mut budget = Budget::new(256 << 20);
@@ -291,14 +296,20 @@ fn sounds(install: &Install, report: &mut Coverage) -> Result<()> {
                 sound::read_sound_stacks(&Resource::parse(&bytes)?, &mut budget).map(|_| ()),
             )
         } else {
-            (
-                "event dictionaries",
-                sound::read_sound_events(&Resource::parse(&bytes)?, &mut budget).map(|events| {
-                    for event in events {
-                        wanted.extend(event.files);
+            ("event dictionaries", {
+                let events = sound::read_sound_events(&Resource::parse(&bytes)?, &mut budget);
+                if let Ok(events) = &events {
+                    for name in events.iter().flat_map(|e| &e.files) {
+                        if !install.contains_resource(name)
+                            && local.addon_sound(&addons, &path, name)?.is_some()
+                        {
+                            loose.insert(name.clone());
+                        }
+                        wanted.insert(name.clone());
                     }
-                }),
-            )
+                }
+                events.map(|_| ())
+            })
         };
         report.observe(class, &path, result.err().map(|e| e.to_string()))?;
     }
@@ -307,7 +318,7 @@ fn sounds(install: &Install, report: &mut Coverage) -> Result<()> {
         report.observe(
             "referenced sounds",
             &path,
-            (!install.contains_resource(&path)).then(|| "absent".into()),
+            (!install.contains_resource(&path) && !loose.contains(&name)).then(|| "absent".into()),
         )?;
     }
     Ok(())

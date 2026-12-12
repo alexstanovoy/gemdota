@@ -40,4 +40,5 @@ fn build_6997_has_the_model_archive_and_embedded_blocks() {
     assert!(install.read("../steam.inf").is_err());
 }
 mod coverage;
+mod sound;
 mod world;

@@ -12,6 +12,7 @@ mod models;
 mod panorama;
 mod particle;
 mod plan;
+mod sound;
 mod textures;
 mod vertex;
 mod world;
