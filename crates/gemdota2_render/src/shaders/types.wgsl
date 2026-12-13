@@ -79,11 +79,18 @@ struct GpuVertex {
 }
 
 struct GpuQuad {
+    filters: vec4f,
     top: vec4i,
     bottom: vec4i,
     clip: vec4i,
     uv: vec4f,
     tint: vec4f,
+    flags: vec4u,
+}
+
+struct GpuClip {
+    origin_radius: vec4f,
+    edges: vec4f,
     flags: vec4u,
 }
 
@@ -130,6 +137,15 @@ fn facing(slot: GpuSlot, alpha: u32) -> i32 {
     let b = slot.end_pos.w >> 16u;
     let delta = ((b - a + 32768) & 65535) - 32768;
     return (a + ((delta * i32(alpha)) >> 16u)) & 65535;
+}
+
+fn decode_color(color: vec4f, ycocg: bool) -> vec4f {
+    if !ycocg { return color; }
+    let scale = floor(color.b * 255.0 / 8.0) + 1.0;
+    let chroma = (color.rg - 128.0 / 255.0) / scale;
+    let rgb = saturate(color.aaa + vec3f(chroma.x - chroma.y, chroma.y, -chroma.x - chroma.y));
+    let linear = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+    return vec4f(linear, 1.0);
 }
 
 fn display(linear: vec3f, encode_srgb: u32) -> vec3f {

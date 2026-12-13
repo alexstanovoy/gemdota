@@ -1,7 +1,8 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
 use crate::{
-    Bone, Epoch, Error, MaterialId, Model, ModelId, Part, Scene, Vertex, material::Surfaces,
+    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, Page, Part, Scene, Vertex,
+    material::Surfaces,
 };
 use gemdota2_assets::{self as asset, Assets, Pack, model::Lod};
 use gemdota2_gpu_types::FrameHeader;
@@ -115,6 +116,15 @@ impl<'a> Upload<'a> {
         })
     }
 
+    /// Resolve a pack texture (such as a stock HUD icon or minimap) onto a
+    /// resident GPU page without repacking or changing surface material order.
+    pub fn image(
+        &mut self,
+        link: asset::Link<asset::Texture>,
+    ) -> Result<(Image, asset::texture::Packing), Error> {
+        self.surfaces.image(link)
+    }
+
     /// The supplied LOD has already been selected by the caller.
     pub fn scene<T>(
         &self,
@@ -122,7 +132,21 @@ impl<'a> Upload<'a> {
         fog_size: [u32; 2],
         build: impl FnOnce(&Scene<'_>) -> T,
     ) -> T {
-        let pages = self.surfaces.pages().collect::<Vec<_>>();
+        self.scene_with_overlay(cut, fog_size, &[], None, build)
+    }
+
+    /// Build a scene including extra overlay pages (e.g. rasterized gradients
+    /// or mutable R8 glyph atlas) and an optional retained Panorama overlay.
+    pub fn scene_with_overlay<T>(
+        &self,
+        cut: FrameHeader,
+        fog_size: [u32; 2],
+        extra_pages: &[Page<'_>],
+        overlay: Option<Overlay>,
+        build: impl FnOnce(&Scene<'_>) -> T,
+    ) -> T {
+        let mut pages = self.surfaces.pages().collect::<Vec<_>>();
+        pages.extend_from_slice(extra_pages);
         let materials = self.surfaces.materials().collect::<Vec<_>>();
         let parts = self
             .pools
@@ -157,8 +181,12 @@ impl<'a> Upload<'a> {
             materials: &materials,
             models: &models,
             fog_size,
-            overlay: None,
+            overlay,
         })
+    }
+
+    pub fn page_count(&self) -> u32 {
+        self.surfaces.pages().count() as u32
     }
 }
 

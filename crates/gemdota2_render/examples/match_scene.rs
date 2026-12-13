@@ -64,7 +64,13 @@ fn main() {
         renderer.resident_bytes()
     );
     match args[1].as_str() {
-        "time" => measure(&device, &mut renderer, scene.views[0], &attachment),
+        "time" => measure(
+            &device,
+            &mut renderer,
+            scene.views[0],
+            &attachment,
+            &scene.hud,
+        ),
         #[cfg(feature = "snapshot")]
         "capture" => {
             use gemdota2_render::GameMicros;
@@ -131,6 +137,7 @@ fn measure(
     renderer: &mut gemdota2_render::Renderer,
     view: gemdota2_render::View,
     target: &wgpu::TextureView,
+    hud: &[gemdota2_render::panorama::Publication],
 ) {
     use std::time::{Duration, Instant};
     const N: u32 = 720;
@@ -145,7 +152,7 @@ fn measure(
     let mut longest = 0;
     for frame in 0..N + WARM {
         let start = Instant::now();
-        let stats = fixture::sample(renderer, view, target, frame).unwrap();
+        let stats = fixture::sample(renderer, view, target, frame, hud).unwrap();
         let submit = start.elapsed().as_nanos() as u64;
         device
             .poll(wgpu::PollType::Wait {

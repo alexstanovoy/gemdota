@@ -1,5 +1,5 @@
 use crate::{
-    Batch, Bone, Delta, Epoch, Error, Instance, InstanceId,
+    Bone, Delta, Epoch, Error, Instance, InstanceId,
     cull::with_w,
     geometry::{Geometry, Pool},
     gpu::*,
@@ -87,12 +87,19 @@ impl State {
         Ok(())
     }
 
-    pub fn apply(&mut self, queue: &wgpu::Queue, batch: Batch<'_>) -> Result<(), Error> {
-        self.check_epoch(batch.epoch)?;
-        if batch.sequence != self.sequence {
+    pub fn apply<'a>(
+        &mut self,
+        queue: &wgpu::Queue,
+        epoch: Epoch,
+        sequence: u64,
+        changes: impl Iterator<Item = Delta<'a>> + Clone,
+        available: usize,
+    ) -> Result<(), Error> {
+        self.check_epoch(epoch)?;
+        if sequence != self.sequence {
             return Err(Error::Sequence {
                 expected: self.sequence,
-                actual: batch.sequence,
+                actual: sequence,
             });
         }
         let next = self
@@ -100,10 +107,15 @@ impl State {
             .checked_add(1)
             .ok_or(Error::Limit("epoch sequence"))?;
         let mut quads = self.paint.as_ref().map_or(0, |p| p.len);
-        let result = batch
-            .changes
-            .iter()
-            .try_for_each(|change| self.validate(*change, &mut quads));
+        let mut clips = self.paint.as_ref().map_or(0, |p| p.clips_len);
+        let result = changes
+            .clone()
+            .try_for_each(|change| self.validate(change, &mut quads, &mut clips))
+            .and_then(|()| {
+                self.paint
+                    .as_mut()
+                    .map_or(Ok(()), |p| p.schedule(changes.clone(), available))
+            });
         for index in self.touched.drain(..) {
             let life = self.pending[index].take().expect("touched slot");
             if result.is_ok() {
@@ -111,18 +123,23 @@ impl State {
             }
         }
         result?;
-        for &change in batch.changes {
+        for change in changes {
             self.update(queue, change);
         }
         self.sequence = next;
         Ok(())
     }
 
-    fn validate(&mut self, change: Delta<'_>, quads: &mut u32) -> Result<(), Error> {
+    fn validate(&mut self, change: Delta<'_>, quads: &mut u32, clips: &mut u32) -> Result<(), Error> {
         let id = match change {
+            Delta::Clips(items) => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                *clips = paint.validate_clips(items)?;
+                return Ok(());
+            }
             Delta::Quads { first, items } => {
                 let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *quads = paint.validate(first.0, items, *quads)?;
+                *quads = paint.validate(first.0, items, *quads, *clips)?;
                 return Ok(());
             }
             Delta::TruncateQuads(len) => {
@@ -220,7 +237,7 @@ impl State {
 
     fn update(&mut self, queue: &wgpu::Queue, change: Delta<'_>) {
         match change {
-            Delta::Quads { .. } | Delta::TruncateQuads(_) => {
+            Delta::Quads { .. } | Delta::TruncateQuads(_) | Delta::Clips(_) => {
                 self.queued_bytes += self
                     .paint
                     .as_mut()

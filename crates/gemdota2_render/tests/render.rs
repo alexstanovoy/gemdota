@@ -250,6 +250,12 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let quad = Quad {
+        ycocg: false,
+        page: None,
+        filters: [1.; 3],
+        radius: 0,
+        progress: None,
+        clip_node: 0,
         corners: [[0, 0], [512, 0], [512, 256], [0, 256]],
         clip: [0, 0, 512, 256],
         uv: [0., 0., 1., 1.],
@@ -324,7 +330,7 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     )
     .unwrap();
     let (changed, last) = capture(&mut renderer);
-    assert_eq!(changed.uploaded_bytes, 96);
+    assert_eq!(changed.uploaded_bytes, 112);
     assert_eq!(last, red.repeat(32));
     apply(&mut renderer, 2, &[Delta::TruncateQuads(0)]).unwrap();
     assert_eq!(capture(&mut renderer).1, vec![0; 128]);
@@ -835,6 +841,12 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let quad = Quad {
+        ycocg: false,
+        page: None,
+        filters: [1.; 3],
+        radius: 0,
+        progress: None,
+        clip_node: 0,
         corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
         clip: [0, 0, 256, 128],
         uv: [0., 0., 1., 1.],
@@ -1116,4 +1128,196 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
     assert_eq!(first.draws.last().unwrap().visible, [[0, 1]]);
     let _ = capture(654321);
     assert!(first == capture(123456));
+}
+
+#[test]
+fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 2], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let mask = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        data: &[255],
+    };
+    let image = Page {
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        data: &[0, 255, 0, 255],
+        ..mask
+    };
+    let overlay = Overlay {
+        atlas: PageId::new(0),
+        capacity: 250,
+    };
+    let mut pages = [mask; 9];
+    pages[8] = image;
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &pages,
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(overlay),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let red = Quad {
+        ycocg: false,
+        page: Some(PageId::new(1)),
+        filters: [1.; 3],
+        radius: 0,
+        progress: None,
+        clip_node: 0,
+        corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
+        clip: [0, 0, 256, 128],
+        uv: [0., 0., 1., 1.],
+        layer: 0,
+        tint: [1., 0., 0., 1.],
+        mask: true,
+    };
+    let right = Quad {
+        page: Some(PageId::new(8)),
+        mask: false,
+        tint: [1.; 4],
+        progress: Some(0.5),
+        ..red
+    };
+    let last = Quad {
+        clip: [192, 0, 256, 128],
+        tint: [0., 0., 1., 1.],
+        ..red
+    };
+    fn quads(items: &[Quad]) -> Delta<'_> {
+        Delta::Quads {
+            first: QuadIndex::new(0),
+            items,
+        }
+    }
+    apply(&mut renderer, 0, &[quads(&[red, right, last])]).unwrap();
+    assert_eq!(renderer.draw(camera(), &target).unwrap().draws, 4);
+    let pixels = [
+        255, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+    ]
+    .repeat(2);
+    assert_eq!(
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .color,
+        pixels
+    );
+    let excess: [Quad; 250] = std::array::from_fn(|i| if i % 2 == 0 { right } else { red });
+    assert_eq!(
+        apply(&mut renderer, 1, &[quads(&excess)]),
+        Err(Error::Limit("overlay draws"))
+    );
+    let idle = renderer.draw(camera(), &target).unwrap();
+    assert_eq!((idle.draws, idle.uploaded_bytes), (4, 0));
+    assert_eq!(
+        pollster::block_on(renderer.snapshot(&output))
+            .unwrap()
+            .color,
+        pixels
+    );
+    apply(&mut renderer, 1, &[quads(&excess), Delta::TruncateQuads(1)]).unwrap();
+    assert_eq!(renderer.draw(camera(), &target).unwrap().draws, 2);
+}
+
+#[test]
+fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Indirect);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let mask = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        data: &[255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[mask],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            atlas: PageId::new(0),
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // 45-degree diamond clip centered at (4, 4) with corners (4,1), (7,4), (4,7), (1,4) in pixels (*64).
+    let diamond = ClipRegion {
+        parent: 0,
+        corners: [[256, 64], [448, 256], [256, 448], [64, 256]],
+        axes: [true, true],
+        radius: 0,
+    };
+    let full = Quad {
+        page: None,
+        filters: [1.; 3],
+        radius: 0,
+        progress: None,
+        clip_node: 1,
+        corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
+        clip: [0, 0, 512, 512],
+        uv: [0., 0., 1., 1.],
+        layer: 0,
+        tint: [1., 0., 0., 1.],
+        mask: true,
+        ycocg: false,
+    };
+    // Invalid clip node rejected before state change.
+    assert_eq!(
+        apply(
+            &mut renderer,
+            0,
+            &[Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[full],
+            }]
+        ),
+        Err(Error::Invalid("atlas layer or quad parameters"))
+    );
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Clips(&[diamond]),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[full],
+            },
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let img = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let px = |x: usize, y: usize| &img.color[(y * 8 + x) * 4..(y * 8 + x + 1) * 4];
+    // Corner pixel (0,0) and (7,7) are outside the rotated diamond; center (4,4) is inside.
+    assert_eq!(px(0, 0), [0, 0, 0, 0]);
+    assert_eq!(px(7, 7), [0, 0, 0, 0]);
+    assert_eq!(px(4, 4), [255, 0, 0, 255]);
+    assert_eq!(px(3, 4), [255, 0, 0, 255]);
+    // Rounded ancestor clip (8x8 circle with radius 4px = 256 Q26.6) masks corners (0,0) while keeping (4,4).
+    let circle = ClipRegion {
+        parent: 0,
+        corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
+        axes: [true, true],
+        radius: 256,
+    };
+    apply(&mut renderer, 1, &[Delta::Clips(&[circle])]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let img2 = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let px2 = |x: usize, y: usize| &img2.color[(y * 8 + x) * 4..(y * 8 + x + 1) * 4];
+    assert_eq!(px2(0, 0), [0, 0, 0, 0]);
+    assert_eq!(px2(7, 0), [0, 0, 0, 0]);
+    assert_eq!(px2(4, 4), [255, 0, 0, 255]);
 }

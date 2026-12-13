@@ -107,8 +107,18 @@ impl Bone {
 
 /// The UI supplies paint order and already sampled transforms. Corners run
 /// clockwise from top left in 1/64 physical pixels. Clip is [left,top,right,bottom).
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Quad {
+    /// None selects the mutable overlay atlas. Some selects a resident
+    /// image page without repacking or changing painter order.
+    pub page: Option<PageId>,
+    /// Linear brightness, saturation and contrast multipliers.
+    pub filters: [f32; 3],
+    /// Corner radius in Q26.6 physical pixels.
+    pub radius: i32,
+    /// Optional clockwise sweep fraction, starting at 12 o'clock.
+    pub progress: Option<f32>,
     pub corners: [[i32; 2]; 4],
     pub clip: [i32; 4],
     pub uv: [f32; 4],
@@ -116,6 +126,21 @@ pub struct Quad {
     pub tint: [f32; 4],
     /// Treat red as glyph coverage in a mask atlas.
     pub mask: bool,
+    /// Decode scaled YCoCg in the colour pass. Exclusive with mask.
+    pub ycocg: bool,
+    /// 1-based index into the overlay's complex clip table, or 0 for scissor only.
+    pub clip_node: u32,
+}
+
+/// One transformed or rounded ancestor clip node in the overlay clip tree.
+/// `parent` is a 1-based index into the same slice, or 0 for root.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClipRegion {
+    pub parent: u32,
+    pub corners: [[i32; 2]; 4],
+    pub axes: [bool; 2],
+    pub radius: i32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,6 +162,8 @@ pub enum Delta<'a> {
         items: &'a [Quad],
     },
     TruncateQuads(u32),
+    /// Replace the overlay's transformed/rounded ancestor clip table.
+    Clips(&'a [ClipRegion]),
     /// Replace a rectangle of a single-mip atlas in its native format. For
     /// compressed pages supply complete blocks and block-aligned coordinates.
     Atlas {

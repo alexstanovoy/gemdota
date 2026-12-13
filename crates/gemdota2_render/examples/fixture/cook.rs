@@ -1,6 +1,7 @@
 //! Resolve actual build-6997 placements and materials for the fixed cameras.
 //! Only the VPK importer runs natively. No pack or image ships in the tree.
 use super::*;
+mod hud;
 #[cfg(feature = "snapshot")]
 pub mod sweep;
 use gemdota2_assets::{
@@ -697,6 +698,11 @@ fn assemble(
     } else {
         effects(install, &mut plan)
     };
+    let dashboard = (!actors.is_empty()).then(|| {
+        let display = hud::Display::new(install);
+        let icons = display.schedule(install, &mut plan);
+        (display, icons)
+    });
     let flow = lighting.zones[0].water_flow_map.as_ref().unwrap();
     assert!(
         lighting
@@ -767,7 +773,10 @@ fn assemble(
         });
         rows.extend_from_slice(bytemuck::cast_slice(&run.data));
     }
-    let pages = surfaces
+    let (hud, extra) = dashboard
+        .map(|(display, icons)| display.record(&icons, &mut surfaces, &pack, &assets))
+        .unwrap_or_default();
+    let mut pages: Vec<_> = surfaces
         .pages()
         .map(|p| Texture {
             format: p.format,
@@ -778,8 +787,21 @@ fn assemble(
             bytes: p.data.to_vec(),
         })
         .collect();
+    pages.extend(extra);
+    if !hud.is_empty() {
+        let size = [hud::ATLAS; 2];
+        pages.push(Texture {
+            size,
+            display: size,
+            mips: 1,
+            layers: 1,
+            format: wgpu::TextureFormat::R8Unorm,
+            bytes: vec![0; (hud::ATLAS * hud::ATLAS) as usize],
+        });
+    }
     let materials = surfaces.materials().collect();
     Fixture {
+        hud,
         world,
         units,
         pages,

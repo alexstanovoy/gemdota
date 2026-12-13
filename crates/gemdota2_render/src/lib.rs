@@ -28,6 +28,7 @@ mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 mod overlay;
+pub mod panorama;
 pub mod particles;
 mod pipeline;
 mod renderer;

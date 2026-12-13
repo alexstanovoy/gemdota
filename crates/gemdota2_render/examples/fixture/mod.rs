@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 pub mod cook;
 
 pub const EPOCH: Epoch = Epoch::new(7);
-const MAGIC: &[u8] = b"GD2FRAME\x02";
+const MAGIC: &[u8] = b"GD2FRAME\x03";
 pub const SIZE: [u32; 2] = [1920, 1080];
 
 #[derive(Serialize, Deserialize)]
@@ -24,6 +24,7 @@ pub struct Fixture {
     #[serde(with = "serde_bytes")]
     pub rows: Vec<u8>,
     pub sprites: Vec<SpriteDraw>,
+    pub hud: Vec<panorama::Publication>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -129,6 +130,7 @@ impl Fixture {
         if !rest.is_empty()
             || fixture.views.is_empty()
             || fixture.units.len() > 256
+            || (!fixture.units.is_empty() && fixture.hud.len() != 240)
             || !fixture.rows.len().is_multiple_of(size_of::<Particle>())
         {
             return Err("invalid fixture shape".into());
@@ -207,7 +209,22 @@ impl Fixture {
                 materials: &self.materials,
                 models: &models,
                 fog_size: [1, 1],
-                overlay: None,
+                overlay: if populated {
+                    Some(Overlay {
+                        atlas: PageId::new(
+                            u32::try_from(self.pages.len().checked_sub(1).ok_or("HUD page")?)
+                                .map_err(|_| "page count")?,
+                        ),
+                        capacity: self
+                            .hud
+                            .iter()
+                            .map(|p| p.length)
+                            .max()
+                            .ok_or("HUD baseline")?,
+                    })
+                } else {
+                    None
+                },
             },
         )
         .map_err(|e| e.to_string())?;
@@ -230,6 +247,9 @@ impl Fixture {
                 visibility: &[255],
             },
         ];
+        if populated {
+            changes.extend(self.hud[0].changes());
+        }
         let mut graphs = Vec::new();
         let identity = [Bone::IDENTITY; anim::gpu::MAX_BONES];
         for (i, u) in units.iter().enumerate() {
@@ -282,10 +302,13 @@ pub fn sample(
     mut view: View,
     target: &wgpu::TextureView,
     index: u32,
+    hud: &[panorama::Publication],
 ) -> Result<FrameStats, Error> {
     // One scripted 1 s bracket at 240 evenly spaced sample instants. The
     // display driver can consume it at a different rate without changing it.
     let position = index % 240;
+    let cut = &hud[position as usize];
+    renderer.apply_ui(EPOCH, u64::from(index) + 1, cut)?;
     view.sample = Sample::from_q16((position * 65536 / 240) as u16);
     renderer.draw_at(
         view,

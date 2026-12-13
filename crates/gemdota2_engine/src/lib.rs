@@ -48,5 +48,7 @@ pub mod api {
     pub use super::clock::{Clock, ClockError, ClockPort, Duration, HostTime, Instant};
     pub use gemdota2_gpu_types::{
         FrameHeader, Instance, InstanceKey, SceneChange, TemplateId, Transform,
+        overlay::{OverlayClip, OverlayMask, OverlayQuad, OverlayRange, PaintRegion, PaintSource},
     };
+    pub use gemdota2_ui::draw::{OverlayCut, Panorama, PanoramaError};
 }

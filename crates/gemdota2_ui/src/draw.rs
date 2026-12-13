@@ -1,5 +1,8 @@
 //! Stable in-memory Panorama draw protocol. See DRAW.md for coordinate,
 //! atlas, clipping, publication and resource lifetime conventions.
+#[path = "panorama.rs"]
+mod retained;
+pub use retained::{OverlayCut, Panorama, PanoramaError};
 use crate::{
     Affine, Color, DocumentId, FontId, Fonts, Glyph, ImageSource, LayoutUnit as U, Overflow, Panel,
     PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport, geometry::div_round,

@@ -4,6 +4,7 @@
 
 pub mod effects;
 pub mod glyph;
+pub mod overlay;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InstanceKey {

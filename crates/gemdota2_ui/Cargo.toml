@@ -10,6 +10,7 @@ license = "BSD-3-Clause"
 workspace = true
 
 [dependencies]
+gemdota2_gpu_types.workspace = true
 heatel.workspace = true
 harfrust = { workspace = true, features = ["std"] }
 read-fonts = { workspace = true, features = ["std"] }

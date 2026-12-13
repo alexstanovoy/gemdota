@@ -274,15 +274,7 @@ impl Renderer {
         let composite = Composite::new(device, &buffers.frame, &targets, config);
         let visibility = Visibility::new(device, config.batching, &buffers, &g);
         let paint = scene.overlay.map(|overlay| {
-            let index = overlay.atlas.0 as usize;
-            Paint::new(
-                device,
-                config,
-                &buffers.frame,
-                overlay,
-                scene.pages[index],
-                &pages[index],
-            )
+            Paint::new(device, config, &buffers.frame, overlay, scene.pages, &pages)
         });
         let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
         Ok(Self {
@@ -319,8 +311,38 @@ impl Renderer {
         })
     }
 
+    fn overlay_budget(&self) -> usize {
+        crate::geometry::MAX_DRAWS
+            - 1
+            - self.buckets.len()
+            - self.particles.as_ref().map_or(0, |p| p.draws())
+    }
+
+    /// Publish a UI-only cut without collecting borrowed deltas. Mixed
+    /// scene batches can instead extend their inputs with `cut.changes()`.
+    pub fn apply_ui(
+        &mut self,
+        epoch: crate::Epoch,
+        sequence: u64,
+        cut: &crate::panorama::Publication,
+    ) -> Result<(), Error> {
+        self.state.apply(
+            &self.queue,
+            epoch,
+            sequence,
+            cut.changes(),
+            self.overlay_budget(),
+        )
+    }
+
     pub fn apply(&mut self, batch: Batch<'_>) -> Result<(), Error> {
-        self.state.apply(&self.queue, batch)?;
+        self.state.apply(
+            &self.queue,
+            batch.epoch,
+            batch.sequence,
+            batch.changes.iter().copied(),
+            self.overlay_budget(),
+        )?;
         if self
             .animation
             .as_ref()
@@ -611,10 +633,7 @@ impl Renderer {
         let Some(paint) = self.state.paint.as_ref().filter(|p| p.len != 0) else {
             return 1;
         };
-        pass.set_pipeline(&paint.pipeline);
-        pass.set_bind_group(0, &paint.bind, &[]);
-        pass.draw(0..6, 0..paint.len);
-        2
+        1 + paint.draw(&mut pass)
     }
 }
 

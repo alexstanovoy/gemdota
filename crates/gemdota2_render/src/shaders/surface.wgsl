@@ -80,15 +80,6 @@ fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
 @vertex fn world_vertex(v: Vertex) -> Interpolants { return vertex(v, frame.camera); }
 @vertex fn shadow_vertex(v: Vertex) -> Interpolants { return vertex(v, frame.light_camera); }
 
-fn decode_color(color: vec4f, ycocg: bool) -> vec4f {
-    if !ycocg { return color; }
-    let scale = floor(color.b * 255.0 / 8.0) + 1.0;
-    let chroma = (color.rg - 128.0 / 255.0) / scale;
-    let rgb = saturate(color.aaa + vec3f(chroma.x - chroma.y, chroma.y, -chroma.x - chroma.y));
-    let linear = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    return vec4f(linear, 1.0);
-}
-
 struct LayerSample {
     color:vec4f,
     normal:vec3f,

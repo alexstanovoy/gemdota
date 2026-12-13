@@ -7,6 +7,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct Match {
     renderer: Renderer,
+    hud: Vec<gemdota2_render::panorama::Publication>,
     view: View,
     surface: wgpu::Surface<'static>,
     queue: wgpu::Queue,
@@ -61,15 +62,17 @@ pub async fn open_match(
         return Err(error.to_string().into());
     }
     let summary = format!(
-        "{w}×{h} {format:?} {tier:?}, {} bodies, {} sprites, {} GPU bytes, timestamp feature {}",
+        "{w}×{h} {format:?} {tier:?}, {} bodies, {} sprites, {} HUD quads, {} GPU bytes, timestamp feature {}",
         scene.units.iter().map(|u| u.slots.len()).sum::<usize>(),
         scene.rows.len() / size_of::<gemdota2_render::particles::Particle>(),
+        scene.hud[0].length,
         renderer.resident_bytes(),
         renderer.timestamps_available()
     );
     Ok(Match {
         renderer,
         view: scene.views[0],
+        hud: scene.hud,
         surface,
         queue,
         format,
@@ -92,7 +95,7 @@ impl Match {
             format: Some(self.format),
             ..Default::default()
         });
-        fixture::sample(&mut self.renderer, self.view, &target, index)
+        fixture::sample(&mut self.renderer, self.view, &target, index, &self.hud)
             .map_err(|e| e.to_string())?;
         self.queue.present(frame);
         Ok(self

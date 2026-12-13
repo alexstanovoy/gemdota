@@ -114,7 +114,10 @@ impl Renderer {
             self.resident -= old;
             return Ok(());
         }
-        if self.buckets.len() + groups.len() + 1 + usize::from(self.state.paint.is_some())
+        if self.buckets.len()
+            + groups.len()
+            + 1
+            + self.state.paint.as_ref().map_or(0, |p| p.draws())
             > crate::geometry::MAX_DRAWS
         {
             return Err(Error::Limit("sprite draws"));
@@ -343,6 +346,10 @@ impl Renderer {
 }
 
 impl Particles {
+    pub fn draws(&self) -> usize {
+        self.groups.len()
+    }
+
     pub fn dispatch(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
