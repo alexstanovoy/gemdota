@@ -19,7 +19,7 @@ pub const PRODUCT_SAFE: bool = !cfg!(any(
 mod projection;
 pub use projection::{Body, Projection};
 mod upload;
-pub use upload::Upload;
+pub use upload::{Upload, UploadedWorld, WorldInstance, WorldUploadStats};
 mod animation;
 mod cull;
 mod geometry;
