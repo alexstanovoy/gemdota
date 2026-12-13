@@ -105,6 +105,66 @@ impl Bone {
     pub const IDENTITY: Self = Self([[65536, 0, 0, 0], [0, 65536, 0, 0], [0, 0, 65536, 0]]);
 }
 
+/// Hardware blend mode for one overlay quad.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayBlend {
+    #[default]
+    Normal,
+    Screen,
+    Overlay,
+}
+
+/// Soft shadow rendering mode for one overlay quad.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OverlayShadow {
+    #[default]
+    None,
+    OuterFill,
+    OuterHollow,
+    Inset,
+}
+
+/// One stop of a parsed CSS gradient, in sRGB `[0, 1]` for perceptual interpolation.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GradientStop {
+    pub offset: f32,
+    pub srgb: [f32; 4],
+}
+
+/// One analytical linear or radial gradient in normalized `[0, 1]` quad coordinates.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Gradient {
+    pub radial: bool,
+    pub points: [f32; 4],
+    pub radii: [f32; 2],
+    pub stop_count: u8,
+    pub stops: [GradientStop; 8],
+}
+
+/// Optional opacity-mask texture bound on `@group(1)` for an overlay quad.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OpacityMask {
+    pub page: PageId,
+    pub layer: u32,
+    pub uv: [f32; 4],
+    pub ycocg: bool,
+    pub strength: f32,
+}
+
+/// Optional radial sector clip (clockwise from 12 o'clock, angles in radians).
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RadialClip {
+    pub center: [f32; 2],
+    pub start: f32,
+    pub sweep: f32,
+}
+
 /// The UI supplies paint order and already sampled transforms. Corners run
 /// clockwise from top left in 1/64 physical pixels. Clip is [left,top,right,bottom).
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -115,10 +175,27 @@ pub struct Quad {
     pub page: Option<PageId>,
     /// Linear brightness, saturation and contrast multipliers.
     pub filters: [f32; 3],
-    /// Corner radius in Q26.6 physical pixels.
+    /// Hue rotation in radians.
+    pub hue: f32,
+    /// Corner radius in Q26.6 physical pixels (used when `radii` is all zero).
     pub radius: i32,
+    /// Per-corner radii `[tl, tr, br, bl]` in Q26.6 physical pixels.
+    pub radii: [i32; 4],
+    /// Hollow border stroke widths `[top, right, bottom, left]` in Q26.6 (`[0; 4]` = filled).
+    pub border: [i32; 4],
     /// Optional clockwise sweep fraction, starting at 12 o'clock.
     pub progress: Option<f32>,
+    /// Optional explicit radial sector clip (overrides `progress` when set).
+    pub radial_clip: Option<RadialClip>,
+    pub shadow_blur: i32,
+    pub shadow_mode: OverlayShadow,
+    pub silhouette: bool,
+    pub blend: OverlayBlend,
+    /// Optional 0-based index into `Delta::Gradients` when rendering a gradient fill.
+    pub gradient: Option<u32>,
+    pub opacity_mask: Option<OpacityMask>,
+    /// Optional 1-based index into `Delta::Gradients` for `opacity-brush`, or 0 for none.
+    pub opacity_brush: u32,
     pub corners: [[i32; 2]; 4],
     pub clip: [i32; 4],
     pub uv: [f32; 4],
@@ -132,6 +209,36 @@ pub struct Quad {
     pub clip_node: u32,
 }
 
+impl Default for Quad {
+    fn default() -> Self {
+        Self {
+            page: None,
+            filters: [1.0; 3],
+            hue: 0.0,
+            radius: 0,
+            radii: [0; 4],
+            border: [0; 4],
+            progress: None,
+            radial_clip: None,
+            shadow_blur: 0,
+            shadow_mode: OverlayShadow::None,
+            silhouette: false,
+            blend: OverlayBlend::Normal,
+            gradient: None,
+            opacity_mask: None,
+            opacity_brush: 0,
+            corners: [[0; 2]; 4],
+            clip: [0; 4],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            layer: 0,
+            tint: [1.0; 4],
+            mask: false,
+            ycocg: false,
+            clip_node: 0,
+        }
+    }
+}
+
 /// One transformed or rounded ancestor clip node in the overlay clip tree.
 /// `parent` is a 1-based index into the same slice, or 0 for root.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -141,6 +248,7 @@ pub struct ClipRegion {
     pub corners: [[i32; 2]; 4],
     pub axes: [bool; 2],
     pub radius: i32,
+    pub radii: [i32; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +272,8 @@ pub enum Delta<'a> {
     TruncateQuads(u32),
     /// Replace the overlay's transformed/rounded ancestor clip table.
     Clips(&'a [ClipRegion]),
+    /// Replace the overlay's analytical CSS gradient table.
+    Gradients(&'a [Gradient]),
     /// Replace a rectangle of a single-mip atlas in its native format. For
     /// compressed pages supply complete blocks and block-aligned coordinates.
     Atlas {

@@ -1,16 +1,19 @@
 //! Retained adapter for Panorama draw protocol v1.
 //! Produces device-independent `gemdota2_gpu_types::overlay` cuts with glyph
-//! atlas packing and nested transformed/rounded ancestor clip tracking.
+//! atlas packing, analytical CSS gradients, opacity masks, and nested ancestor clips.
 use crate::{
-    DocumentId, Fonts, RasterKey,
+    DocumentId, Fonts, ImageSource, RasterKey,
     draw::{self, DrawList, Op, Source},
+    gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
-    OverlayClip, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
+    OverlayClip, OverlayGradient, OverlayMask, OverlayOpacityMask, OverlayQuad, OverlayRange,
+    OverlaySummary, PaintRegion, PaintSource,
 };
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 const _: () = assert!(draw::FORMAT_VERSION == 1);
+const MAX_GRADIENTS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PanoramaError {
@@ -34,6 +37,8 @@ pub struct OverlayCut {
     quads: Vec<OverlayQuad>,
     clips: Vec<OverlayClip>,
     clips_changed: bool,
+    gradients: Vec<OverlayGradient>,
+    gradients_changed: bool,
     pub length: u32,
     pub missing: Vec<u32>,
     pub complex_clips: u32,
@@ -49,6 +54,8 @@ impl OverlayCut {
             missing: &self.missing,
             clips: &self.clips,
             clips_changed: self.clips_changed,
+            gradients: &self.gradients,
+            gradients_changed: self.gradients_changed,
         }
     }
 
@@ -66,6 +73,10 @@ impl OverlayCut {
 
     pub fn clips_changed(&self) -> bool {
         self.clips_changed
+    }
+
+    pub fn gradients(&self) -> &[OverlayGradient] {
+        &self.gradients
     }
 
     pub fn masks(&self) -> impl Iterator<Item = OverlayMask<'_>> + Clone {
@@ -93,6 +104,7 @@ pub struct Panorama {
     glyphs: BTreeMap<RasterKey, ([u32; 2], [u32; 2])>,
     quad_clips: Vec<u32>,
     prev_clips: Vec<OverlayClip>,
+    prev_gradients: Vec<OverlayGradient>,
     clip_stack: Vec<u32>,
     baseline: bool,
 }
@@ -112,6 +124,7 @@ impl Panorama {
             glyphs: BTreeMap::new(),
             quad_clips: Vec::new(),
             prev_clips: Vec::new(),
+            prev_gradients: Vec::new(),
             clip_stack: Vec::new(),
             baseline: true,
         })
@@ -143,6 +156,7 @@ impl Panorama {
         cut.complex_clips = 0;
         cut.quads.clear();
         cut.clips.clear();
+        cut.gradients.clear();
         cut.missing.clear();
         cut.masks.clear();
         cut.ranges.clear();
@@ -163,7 +177,7 @@ impl Panorama {
                         .get(i as usize)
                         .ok_or(PanoramaError::Invalid("Panorama clip index"))?;
                     let [a, b, c, d] = clip.corners;
-                    let complex = clip.radius > 0
+                    let complex = clip.radii.iter().any(|&r| r > 0)
                         || a[1] != b[1]
                         || b[0] != c[0]
                         || c[1] != d[1]
@@ -177,7 +191,7 @@ impl Panorama {
                             parent: active_clip,
                             corners: clip.corners,
                             axes: clip.axes,
-                            radius: clip.radius,
+                            radii: clip.radii,
                         });
                         active_clip = cut.clips.len() as u32;
                     }
@@ -213,9 +227,26 @@ impl Panorama {
             return Err(PanoramaError::Invalid("Panorama quad count"));
         }
 
+        // Collect & deduplicate all active CSS gradients (background, border-brush, opacity-brush).
+        for q in list.quads() {
+            if let Source::Gradient(expr) = &q.source
+                && let Some(grad) = q.gradient.or_else(|| parse_gradient(expr))
+            {
+                intern_gradient(&mut cut.gradients, grad)?;
+            }
+            if let Some(brush) = q.opacity_brush {
+                intern_gradient(&mut cut.gradients, brush)?;
+            }
+        }
+
         cut.clips_changed = self.baseline && !cut.clips.is_empty() || cut.clips != self.prev_clips;
         if cut.clips_changed {
             self.prev_clips.clone_from(&cut.clips);
+        }
+        cut.gradients_changed =
+            self.baseline && !cut.gradients.is_empty() || cut.gradients != self.prev_gradients;
+        if cut.gradients_changed {
+            self.prev_gradients.clone_from(&cut.gradients);
         }
 
         if self.baseline {
@@ -226,7 +257,7 @@ impl Panorama {
             });
         }
         let full = 0..cut.length;
-        let ranges = if self.baseline || cut.clips_changed {
+        let ranges = if self.baseline || cut.clips_changed || cut.gradients_changed {
             std::slice::from_ref(&full)
         } else {
             list.updates()
@@ -242,8 +273,20 @@ impl Panorama {
                         let (origin, size) = self.glyph(*key, cut)?;
                         PaintSource::Glyph { origin, size }
                     }
+                    Source::Gradient(expr) => {
+                        if let Some(grad) = q.gradient.or_else(|| parse_gradient(expr)) {
+                            let idx = intern_gradient(&mut cut.gradients, grad)?;
+                            PaintSource::Gradient(idx)
+                        } else if let Some(region) = resolve(&q.source) {
+                            PaintSource::Image(region.sub_uv(q.uv_q16))
+                        } else {
+                            cut.missing.push(i);
+                            srgb[3] = 0;
+                            PaintSource::Solid
+                        }
+                    }
                     src => match resolve(src) {
-                        Some(region) => PaintSource::Image(region),
+                        Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
                         None => {
                             cut.missing.push(i);
                             srgb[3] = 0;
@@ -251,14 +294,34 @@ impl Panorama {
                         }
                     },
                 };
+                let opacity_mask = q.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
+                    let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+                    let region = resolve(&mask_src)?.sub_uv(*uv);
+                    Some(OverlayOpacityMask {
+                        region,
+                        strength_q16: strength.raw(),
+                    })
+                });
+                let opacity_brush = match q.opacity_brush {
+                    Some(brush) => intern_gradient(&mut cut.gradients, brush)? + 1,
+                    None => 0,
+                };
                 cut.quads.push(OverlayQuad {
                     source,
                     corners: q.corners,
                     clip: q.clip,
                     srgb,
                     filters_q16: [q.brightness.raw(), q.saturation.raw(), q.contrast.raw()],
-                    radius: q.radius,
-                    progress_q16: q.progress.map(crate::Ratio::raw),
+                    hue_turn: q.hue_turn,
+                    radii: q.radii,
+                    border: q.border,
+                    radial_clip: q.radial_clip,
+                    shadow_blur: q.shadow_blur,
+                    shadow_mode: q.shadow_mode,
+                    silhouette: q.silhouette,
+                    blend: q.blend,
+                    opacity_mask,
+                    opacity_brush,
                     clip_node: self.quad_clips[i as usize],
                 });
             }
@@ -309,4 +372,19 @@ impl Panorama {
         self.glyphs.insert(key, placed);
         Ok(placed)
     }
+}
+
+fn intern_gradient(
+    table: &mut Vec<OverlayGradient>,
+    grad: OverlayGradient,
+) -> Result<u32, PanoramaError> {
+    if let Some(pos) = table.iter().position(|g| *g == grad) {
+        return Ok(pos as u32);
+    }
+    if table.len() >= MAX_GRADIENTS {
+        return Err(PanoramaError::Limit("overlay gradient count"));
+    }
+    let idx = table.len() as u32;
+    table.push(grad);
+    Ok(idx)
 }

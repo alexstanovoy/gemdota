@@ -147,6 +147,7 @@ pub struct TextRun {
 enum Part {
     Open(String),
     Close,
+    CloseBlock,
     Image(String),
     Literal(String),
     Variable(Field),
@@ -189,6 +190,7 @@ impl Binding {
                 {
                     "br" => self.parts.push(Part::Literal("\n".into())),
                     "img" => self.parts.push(Part::Image(tag.into())),
+                    "/h1" | "/h2" | "/h3" | "/p" => self.parts.push(Part::CloseBlock),
                     name if name.starts_with('/') => self.parts.push(Part::Close),
                     _ => self.parts.push(Part::Open(tag.into())),
                 }
@@ -427,6 +429,9 @@ impl Ui {
         let mut stack = Vec::<TextRun>::new();
         let binding = &self.nodes[i].binding;
         let parent = &self.rows[i].style.text;
+        let label_html = binding.rich
+            || binding.token.is_some()
+            || matches!(self.rows[i].attr("html"), Some("true" | "1"));
         if binding.parts.is_empty() {
             binding.native.as_ref()?.write_to(&self.locale, &mut text)?;
             apply_case(&mut text, 0, parent.case, self.locale.language());
@@ -435,59 +440,65 @@ impl Ui {
             let start = text.len();
             match part {
                 Part::Literal(literal) => text.push_str(literal),
-                Part::Variable(field) => self.value(i, field)?.write_to(&self.locale, &mut text)?,
-                Part::Open(tag) | Part::Image(tag) => {
-                    if stack.len() >= 64 {
-                        return None;
-                    }
-                    let mut run = stack.last().cloned().unwrap_or_else(|| TextRun {
-                        bytes: 0..0,
-                        style: parent.clone(),
-                        link: None,
-                        underline: false,
-                        image: None,
-                    });
-                    let attr = |name| attribute(tag, name);
-                    if let Some(classes) = attr("class") {
-                        let classes = classes
-                            .split_ascii_whitespace()
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>();
-                        run.style = self.css.inline_text(&self.rows, i, &classes, &run.style);
-                    }
-                    match tag
-                        .split_ascii_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str()
+                Part::Variable(field) => {
+                    let val = self.value(i, field)?;
+                    if label_html
+                        && let UiText::Token(loc_key) = val
+                        && let Some(raw) = self.locale.get(loc_key)
+                        && raw.contains('<')
                     {
-                        "b" | "strong" => run.style.weight = 700,
-                        "i" | "em" => run.style.italic = true,
-                        "a" => run.link = attr("href").map(Arc::from),
-                        "u" => run.underline = true,
-                        "font" => {
-                            if let Some(color) = attr("color").and_then(crate::style::color) {
-                                run.style.color = color;
-                            }
-                            if let Some(name) = attr("face") {
-                                run.style.family = name.into();
-                            }
-                        }
-                        "img" => run.image = attr("src").map(Arc::from),
-                        _ => (),
+                        let mut html = HtmlWriter {
+                            css: &mut self.css,
+                            rows: &self.rows,
+                            locale: &self.locale,
+                            index: i,
+                            parent,
+                            stack: &mut stack,
+                            text: &mut text,
+                            runs: &mut runs,
+                        };
+                        html.push_token(raw)?;
+                        continue;
                     }
-                    if matches!(part, Part::Image(_)) {
-                        text.push('\u{fffc}');
-                        run.bytes = start..text.len();
-                        runs.push(run);
-                    } else {
-                        stack.push(run);
-                    }
+                    val.write_to(&self.locale, &mut text)?;
+                }
+                Part::Open(tag) => {
+                    let mut html = HtmlWriter {
+                        css: &mut self.css,
+                        rows: &self.rows,
+                        locale: &self.locale,
+                        index: i,
+                        parent,
+                        stack: &mut stack,
+                        text: &mut text,
+                        runs: &mut runs,
+                    };
+                    html.open_tag(tag, false)?;
+                    continue;
+                }
+                Part::Image(tag) => {
+                    let mut html = HtmlWriter {
+                        css: &mut self.css,
+                        rows: &self.rows,
+                        locale: &self.locale,
+                        index: i,
+                        parent,
+                        stack: &mut stack,
+                        text: &mut text,
+                        runs: &mut runs,
+                    };
+                    html.open_tag(tag, true)?;
                     continue;
                 }
                 Part::Close => {
                     stack.pop();
+                    continue;
+                }
+                Part::CloseBlock => {
+                    stack.pop();
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
                     continue;
                 }
             }
@@ -645,6 +656,141 @@ fn apply_case(s: &mut String, start: usize, case: Case, language: &str) {
     };
     s.truncate(start);
     s.push_str(&replacement);
+}
+
+struct HtmlWriter<'a> {
+    css: &'a mut crate::cascade::Cascade,
+    rows: &'a [crate::Panel],
+    locale: &'a Locale,
+    index: usize,
+    parent: &'a TextStyle,
+    stack: &'a mut Vec<TextRun>,
+    text: &'a mut String,
+    runs: &'a mut Vec<TextRun>,
+}
+
+impl HtmlWriter<'_> {
+    fn open_tag(&mut self, tag: &str, is_image: bool) -> Option<()> {
+        if self.stack.len() >= 64 {
+            return None;
+        }
+        let start = self.text.len();
+        let mut run = self.stack.last().cloned().unwrap_or_else(|| TextRun {
+            bytes: 0..0,
+            style: self.parent.clone(),
+            link: None,
+            underline: false,
+            image: None,
+        });
+        let attr = |name| attribute(tag, name);
+        if let Some(classes) = attr("class") {
+            let classes = classes
+                .split_ascii_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            run.style = self
+                .css
+                .inline_text(self.rows, self.index, &classes, &run.style);
+        }
+        match tag
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "b" | "strong" | "h1" | "h2" | "h3" => run.style.weight = 700,
+            "i" | "em" => run.style.italic = true,
+            "a" => run.link = attr("href").map(Arc::from),
+            "u" => run.underline = true,
+            "font" => {
+                if let Some(color) = attr("color").and_then(crate::style::color) {
+                    run.style.color = color;
+                }
+                if let Some(name) = attr("face") {
+                    run.style.family = name.into();
+                }
+            }
+            "img" => run.image = attr("src").map(Arc::from),
+            _ => (),
+        }
+        if is_image {
+            self.text.push('\u{fffc}');
+            run.bytes = start..self.text.len();
+            self.runs.push(run);
+        } else {
+            self.stack.push(run);
+        }
+        Some(())
+    }
+
+    fn emit_literal(&mut self, source: &str) -> Option<()> {
+        if source.is_empty() {
+            return Some(());
+        }
+        let start = self.text.len();
+        let decoded = source
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", "\u{a0}")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&");
+        self.text.push_str(&decoded);
+        let case = self.stack.last().map_or(self.parent.case, |r| r.style.case);
+        apply_case(self.text, start, case, self.locale.language());
+        if self.text.len() > MAX_TEXT_BYTES {
+            return None;
+        }
+        if let Some(run) = self.stack.last()
+            && self.text.len() > start
+        {
+            self.runs.push(TextRun {
+                bytes: start..self.text.len(),
+                ..run.clone()
+            });
+        }
+        Some(())
+    }
+
+    fn push_token(&mut self, mut rest: &str) -> Option<()> {
+        let base_depth = self.stack.len();
+        while let Some((before, tail)) = rest.split_once('<') {
+            let Some((raw_tag, after)) = tail.split_once('>') else {
+                break;
+            };
+            self.emit_literal(before)?;
+            let tag = raw_tag.trim().trim_end_matches('/').trim();
+            match tag
+                .split_ascii_whitespace()
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "br" => self.emit_literal("\n")?,
+                "img" => self.open_tag(tag, true)?,
+                "/h1" | "/h2" | "/h3" | "/p" => {
+                    if self.stack.len() > base_depth {
+                        self.stack.pop();
+                    }
+                    if !self.text.is_empty() && !self.text.ends_with('\n') {
+                        self.emit_literal("\n")?;
+                    }
+                }
+                name if name.starts_with('/') => {
+                    if self.stack.len() > base_depth {
+                        self.stack.pop();
+                    }
+                }
+                _ => self.open_tag(tag, false)?,
+            }
+            rest = after;
+        }
+        self.emit_literal(rest)?;
+        self.stack.truncate(base_depth);
+        Some(())
+    }
 }
 
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {

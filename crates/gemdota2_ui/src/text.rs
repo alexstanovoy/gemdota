@@ -371,6 +371,62 @@ impl Shaper<'_> {
         out.size[0] = out.size[0].max(width);
         out.size[1] += ascent + descent;
     }
+
+    fn apply_ellipsis(&mut self, max_width: U, out: &mut Label) {
+        if out.lines.iter().all(|line| line.width <= max_width) {
+            return;
+        }
+        let mut dots = Vec::new();
+        let dot_str = if self.fonts.0[usize::from(self.order[0].0)].supports("\u{2026}") {
+            "\u{2026}"
+        } else {
+            "..."
+        };
+        self.shape_range(dot_str, 0, false, &mut dots);
+        let dot_width = dots.iter().fold(U::ZERO, |w, g| w + g.advance);
+        let budget = (max_width - dot_width).max(U::ZERO);
+
+        let mut new_glyphs = Vec::with_capacity(out.glyphs.len());
+        let mut new_width = U::ZERO;
+        for line in &mut out.lines {
+            let start = new_glyphs.len();
+            if line.width <= max_width {
+                new_glyphs.extend_from_slice(&out.glyphs[line.glyphs.clone()]);
+                line.glyphs = start..new_glyphs.len();
+                new_width = new_width.max(line.width);
+                continue;
+            }
+            let mut used = U::ZERO;
+            let mut last_cluster = 0u32;
+            for g in &out.glyphs[line.glyphs.clone()] {
+                if used + g.advance > budget && new_glyphs.len() > start {
+                    break;
+                }
+                if used + g.advance <= budget {
+                    last_cluster = g.cluster;
+                    new_glyphs.push(*g);
+                    used += g.advance;
+                }
+            }
+            if used + dot_width <= max_width {
+                let mut cursor = used;
+                for d in &dots {
+                    let mut dg = *d;
+                    dg.cluster = last_cluster;
+                    dg.origin[0] += cursor;
+                    dg.origin[1] += line.baseline;
+                    cursor += dg.advance;
+                    new_glyphs.push(dg);
+                }
+                used = cursor;
+            }
+            line.glyphs = start..new_glyphs.len();
+            line.width = used;
+            new_width = new_width.max(used);
+        }
+        out.glyphs = new_glyphs;
+        out.size[0] = new_width;
+    }
 }
 
 impl Label {
@@ -483,10 +539,17 @@ impl Ui {
             ..Label::default()
         };
         let mut offset = 0;
-        for line in text.split('\n') {
-            let width = (style.wrap && !style.shrink).then_some(room[0]);
+        let paragraph_spacing = style.paragraph_spacing.max(U::ZERO);
+        for (idx, line) in text.split('\n').enumerate() {
+            if idx > 0 && paragraph_spacing > U::ZERO {
+                out.size[1] += paragraph_spacing;
+            }
+            let width = (style.wrap && !style.shrink && !style.ellipsis).then_some(room[0]);
             shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
             offset += line.len() + 1;
+        }
+        if style.ellipsis && room[0] > U::ZERO {
+            shaper.apply_ellipsis(room[0], &mut out);
         }
         out.fit(style, room, fixed_width);
         out.measure_ink(&self.fonts, &mut self.metrics);

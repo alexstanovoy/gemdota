@@ -64,6 +64,9 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTATooltipGlyph",
     "DOTATooltipRadar",
     "DOTAAbilityDetails",
+    "DOTAPortrait",
+    "DOTABuffList",
+    "DOTABuff",
     "DOTAHeroGridNew",
     "DOTAHudPreGame",
     "DOTAHeroInspect",
@@ -114,6 +117,7 @@ pub struct CookOptions {
     pub heroes: HeroSelection,
     pub extra_templates: BTreeSet<String>,
     pub extra_abilities: BTreeSet<String>,
+    pub extra_items: BTreeSet<String>,
     pub include_all_units: bool,
     pub include_world: bool,
     pub include_hud: bool,
@@ -131,6 +135,7 @@ impl CookOptions {
             heroes,
             extra_templates: BTreeSet::new(),
             extra_abilities: BTreeSet::new(),
+            extra_items: BTreeSet::new(),
             include_all_units: true,
             include_world: true,
             include_hud: true,
@@ -147,6 +152,7 @@ pub struct ReplaySummary {
     pub heroes: Vec<String>,
     pub templates: BTreeSet<String>,
     pub abilities: BTreeSet<String>,
+    pub items: BTreeSet<String>,
     pub ticks: u32,
 }
 
@@ -186,6 +192,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
     let mut heroes = BTreeSet::new();
     let mut templates = BTreeSet::new();
     let mut abilities = BTreeSet::new();
+    let mut items = BTreeSet::new();
     let mut ticks = 0_u32;
 
     for _ in 0..65_536 {
@@ -233,6 +240,25 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                                 abilities.insert(def.key.to_owned());
                             }
                         }
+                        for item in unit.items.iter().flatten().chain(&unit.town_portal) {
+                            if let Some(def) = bota_core::item_def(item.id) {
+                                items.insert(def.key.to_owned());
+                            }
+                        }
+                        if let Some(neutral) = &unit.neutral
+                            && let Some(def) = bota_core::item_def(neutral.artifact)
+                        {
+                            items.insert(def.key.to_owned());
+                        }
+                    }
+                    for player in &view.players {
+                        if let Some(stash) = &player.stash {
+                            for item in stash.iter().flatten() {
+                                if let Some(def) = bota_core::item_def(item.id) {
+                                    items.insert(def.key.to_owned());
+                                }
+                            }
+                        }
                     }
                 }
                 _ => {}
@@ -249,6 +275,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
         heroes: heroes.into_iter().collect(),
         templates,
         abilities,
+        items,
         ticks,
     })
 }
@@ -263,6 +290,7 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
         heroes: HeroSelection::List(summary.heroes.clone()),
         extra_templates: summary.templates.clone(),
         extra_abilities: summary.abilities.clone(),
+        extra_items: summary.items.clone(),
         include_all_units: false,
         include_world: true,
         include_hud: true,
@@ -452,15 +480,38 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         // Minimap overview texture.
         minimap = schedule_minimap(&install, &mut plan)?;
 
-        // Portraits & spell icons for the selected heroes and abilities.
+        // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons.
         for hero_name in &selected_heroes {
-            let portrait = format!("panorama/images/heroes/{hero_name}_png.vtex_c");
-            if install.contains(&portrait) {
-                plan.texture(&portrait, Class::Interface, Role::Colour)?;
+            for portrait in [
+                format!("panorama/images/heroes/{hero_name}_png.vtex_c"),
+                format!("panorama/images/heroes/selection/{hero_name}_png.vtex_c"),
+                format!("panorama/images/heroes/icons/{hero_name}_png.vtex_c"),
+            ] {
+                if install.contains(&portrait) {
+                    plan.texture(&portrait, Class::Interface, Role::Colour)?;
+                }
             }
         }
         for ab_key in &abilities {
             let icon = format!("panorama/images/spellicons/{ab_key}_png.vtex_c");
+            if install.contains(&icon) {
+                plan.texture(&icon, Class::Interface, Role::Colour)?;
+            }
+        }
+        let mut item_keys = options.extra_items.clone();
+        for id in [bota_core::SCEPTER_ITEM, bota_core::SHARD_ITEM] {
+            if let Some(def) = bota_core::item_def(id) {
+                item_keys.insert(def.key.to_owned());
+            }
+        }
+        if matches!(options.heroes, HeroSelection::All) || options.extra_items.is_empty() {
+            for def in &bota_core::ITEMS {
+                item_keys.insert(def.key.to_owned());
+            }
+        }
+        for item_key in &item_keys {
+            let short = item_key.strip_prefix("item_").unwrap_or(item_key);
+            let icon = format!("panorama/images/items/{short}_png.vtex_c");
             if install.contains(&icon) {
                 plan.texture(&icon, Class::Interface, Role::Colour)?;
             }

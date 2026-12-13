@@ -1,6 +1,6 @@
 //! Runtime hydration of terrain, Panorama HUD, audio, and particles directly from
 //! a mounted `gemdota2_assets::Pack` + `Assets` + verified `Descriptor` (zero disk I/O).
-use bota_proto::{AbilityId, Fixed, HeroId, Vec2};
+use bota_proto::{AbilityId, Fixed, HeroId, ItemId, Vec2};
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch, Link,
     Material, Pack, Request, SourcePanorama, SourceParticle, SourceSound, TemplateId, Texture,
@@ -655,12 +655,26 @@ pub(crate) fn build_hud_from_pack(
     };
 
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    let mut hud_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    let mut minimap_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     for def in &bota_core::HEROES {
         let p = format!("panorama/images/heroes/{}_png.vtex_c", def.key);
         if let Ok(link) = Link::<Texture>::interface_texture(&p)
             && let Some(img) = register_texture(p, link)
         {
             hero_portraits.insert(def.id, img);
+        }
+        let sel = format!("panorama/images/heroes/selection/{}_png.vtex_c", def.key);
+        if let Ok(link) = Link::<Texture>::interface_texture(&sel)
+            && let Some(img) = register_texture(sel, link)
+        {
+            hud_portraits.insert(def.id, img);
+        }
+        let icon = format!("panorama/images/heroes/icons/{}_png.vtex_c", def.key);
+        if let Ok(link) = Link::<Texture>::interface_texture(&icon)
+            && let Some(img) = register_texture(icon, link)
+        {
+            minimap_icons.insert(def.id, img);
         }
     }
 
@@ -681,13 +695,39 @@ pub(crate) fn build_hud_from_pack(
         }
     }
 
+    let mut item_icons: BTreeMap<ItemId, UiImage> = BTreeMap::new();
+    for def in &bota_core::ITEMS {
+        if def.retired || def.key.is_empty() || item_icons.contains_key(&def.id) {
+            continue;
+        }
+        let short = def.key.strip_prefix("item_").unwrap_or(def.key);
+        let p = format!("panorama/images/items/{short}_png.vtex_c");
+        if let Ok(link) = Link::<Texture>::interface_texture(&p)
+            && let Some(img) = register_texture(p, link)
+        {
+            item_icons.insert(def.id, img);
+        }
+    }
+
     let minimap = desc
         .minimap
         .and_then(|link| register_texture("panorama/images/minimap/overview_vtex_c".into(), link));
+    let map_bounds = desc.fog_bounds.unwrap_or([-8192, -8192, 16384, 16384]);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
+    match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
 
-    // Also record every Stock(...) image referenced by the mounted Panorama draw list.
-    collect_stock_image_links(pack, assets, &match_hud.ui().draw_list(), &mut image_links);
+    // Record every Stock(...) image referenced by layouts, CSS, opacity masks, and hidden tooltips,
+    // and register each texture's natural display dimensions for aspect-preserving CSS sizing.
+    for raw in match_hud.stock_image_paths() {
+        register_stock_image_link(pack, assets, &raw, &mut image_links, &mut match_hud);
+    }
+    collect_stock_image_links(
+        pack,
+        assets,
+        &match_hud.ui().draw_list(),
+        &mut image_links,
+        Some(&mut match_hud),
+    );
 
     Some(BuiltHud {
         hud: match_hud,
@@ -696,22 +736,56 @@ pub(crate) fn build_hud_from_pack(
     })
 }
 
+fn register_stock_image_link(
+    pack: &Pack,
+    assets: &Assets,
+    raw: &str,
+    out: &mut BTreeMap<String, Link<Texture>>,
+    hud: &mut MatchHud,
+) {
+    let norm = panorama_image_path(raw);
+    if let Ok(link) = Link::<Texture>::interface_texture(&norm)
+        && let Some(key) = pack.key(link)
+        && let AssetState::Ready(tex) = assets.get(key)
+    {
+        let display = tex
+            .display()
+            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+        hud.register_image_size(raw, display);
+        hud.register_image_size(&norm, display);
+        out.entry(norm).or_insert(link);
+    }
+}
+
 pub(crate) fn collect_stock_image_links(
     pack: &Pack,
     assets: &Assets,
     list: &DrawList,
     out: &mut BTreeMap<String, Link<Texture>>,
+    mut hud: Option<&mut MatchHud>,
 ) {
+    let mut record = |raw: &str| {
+        let norm = panorama_image_path(raw);
+        if let Ok(link) = Link::<Texture>::interface_texture(&norm)
+            && let Some(key) = pack.key(link)
+            && let AssetState::Ready(tex) = assets.get(key)
+        {
+            if let Some(h) = hud.as_deref_mut() {
+                let display = tex
+                    .display()
+                    .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+                h.register_image_size(raw, display);
+                h.register_image_size(&norm, display);
+            }
+            out.entry(norm).or_insert(link);
+        }
+    };
     for quad in list.quads() {
         if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source {
-            let norm = panorama_image_path(raw);
-            if !out.contains_key(&norm)
-                && let Ok(link) = Link::<Texture>::interface_texture(&norm)
-                && let Some(key) = pack.key(link)
-                && matches!(assets.get(key), AssetState::Ready(_))
-            {
-                out.insert(norm, link);
-            }
+            record(raw);
+        }
+        if let Some((mask_path, _, _)) = &quad.opacity_mask {
+            record(mask_path);
         }
     }
 }

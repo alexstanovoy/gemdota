@@ -8,9 +8,10 @@ mod document;
 pub mod draw;
 pub use document::Document;
 mod geometry;
+pub mod gradient;
 pub mod hud;
 mod image;
-pub use image::{Image, ImageSource, TextureId};
+pub use image::{Image, ImageScaling, ImageSource, TextureId};
 mod input;
 mod layout;
 pub mod menu;
@@ -39,7 +40,9 @@ pub use layout::Geometry;
 
 pub use geometry::{LayoutUnit, PhysicalPx, Rect, Viewport};
 pub use style::{
-    Align, Case, Color, Flow, LayoutStyle, Length, Overflow, Ratio, Style, TextStyle, Visibility,
+    Align, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, BoxShadow, Brush, Case,
+    Color, CssClip, DropShadow, Flow, LayoutStyle, Length, OpacityMask, Overflow, Ratio, Style,
+    TextStyle, Visibility,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -467,7 +470,9 @@ impl Ui {
                     || old.pre_scale != style.pre_scale
                     || old.pre_rotate != style.pre_rotate
                     || old.transform_origin != style.transform_origin
-                    || old.radius != style.radius;
+                    || old.radius != style.radius
+                    || old.radii != style.radii
+                    || old.opacity_mask != style.opacity_mask;
                 self.rows[i].style = style;
                 self.changed.push(self.rows[i].id);
                 if arrange {

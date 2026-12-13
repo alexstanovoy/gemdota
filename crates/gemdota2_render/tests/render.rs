@@ -250,18 +250,11 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let quad = Quad {
-        ycocg: false,
-        page: None,
-        filters: [1.; 3],
-        radius: 0,
-        progress: None,
-        clip_node: 0,
         corners: [[0, 0], [512, 0], [512, 256], [0, 256]],
         clip: [0, 0, 512, 256],
         uv: [0., 0., 1., 1.],
         tint: [1., 0., 0., 1.],
-        layer: 0,
-        mask: false,
+        ..Quad::default()
     };
     let blue = Quad {
         clip: [128, 64, 384, 192],
@@ -330,7 +323,7 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     )
     .unwrap();
     let (changed, last) = capture(&mut renderer);
-    assert_eq!(changed.uploaded_bytes, 112);
+    assert_eq!(changed.uploaded_bytes, 192);
     assert_eq!(last, red.repeat(32));
     apply(&mut renderer, 2, &[Delta::TruncateQuads(0)]).unwrap();
     assert_eq!(capture(&mut renderer).1, vec![0; 128]);
@@ -841,18 +834,13 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let quad = Quad {
-        ycocg: false,
-        page: None,
-        filters: [1.; 3],
-        radius: 0,
-        progress: None,
-        clip_node: 0,
         corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
         clip: [0, 0, 256, 128],
         uv: [0., 0., 1., 1.],
         layer: 1,
         tint: [1.; 4],
         mask: true,
+        ..Quad::default()
     };
     apply(
         &mut renderer,
@@ -1166,18 +1154,13 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let red = Quad {
-        ycocg: false,
         page: Some(PageId::new(1)),
-        filters: [1.; 3],
-        radius: 0,
-        progress: None,
-        clip_node: 0,
         corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
         clip: [0, 0, 256, 128],
         uv: [0., 0., 1., 1.],
-        layer: 0,
         tint: [1., 0., 0., 1.],
         mask: true,
+        ..Quad::default()
     };
     let right = Quad {
         page: Some(PageId::new(8)),
@@ -1259,20 +1242,16 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
         corners: [[256, 64], [448, 256], [256, 448], [64, 256]],
         axes: [true, true],
         radius: 0,
+        radii: [0; 4],
     };
     let full = Quad {
-        page: None,
-        filters: [1.; 3],
-        radius: 0,
-        progress: None,
         clip_node: 1,
         corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
         clip: [0, 0, 512, 512],
         uv: [0., 0., 1., 1.],
-        layer: 0,
         tint: [1., 0., 0., 1.],
         mask: true,
-        ycocg: false,
+        ..Quad::default()
     };
     // Invalid clip node rejected before state change.
     assert_eq!(
@@ -1312,6 +1291,7 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
         corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
         axes: [true, true],
         radius: 256,
+        radii: [256; 4],
     };
     apply(&mut renderer, 1, &[Delta::Clips(&[circle])]).unwrap();
     renderer.draw(camera(), &target).unwrap();
@@ -1320,4 +1300,139 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
     assert_eq!(px2(0, 0), [0, 0, 0, 0]);
     assert_eq!(px2(7, 0), [0, 0, 0, 0]);
     assert_eq!(px2(4, 4), [255, 0, 0, 255]);
+}
+
+#[test]
+fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurately() {
+    use gemdota2_render::{Gradient, GradientStop, OpacityMask, RadialClip};
+
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        data: &[255],
+    };
+    // 2x1 luminance-only opacity mask (left black RGB=0 A=255, right white RGB=255 A=255).
+    let mask_tex = Page {
+        size: [2, 1],
+        display: [2, 1],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        data: &[0, 0, 0, 255, 255, 255, 255, 255],
+    };
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[atlas, mask_tex],
+        materials: &[],
+        models: &[],
+        fog_size: [1; 2],
+        overlay: Some(Overlay {
+            atlas: PageId::new(0),
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mut stops = [GradientStop::default(); 8];
+    stops[0] = GradientStop {
+        offset: 0.0,
+        srgb: [0.0, 1.0, 0.0, 1.0],
+    };
+    stops[1] = GradientStop {
+        offset: 1.0,
+        srgb: [0.0, 0.0, 1.0, 1.0],
+    };
+    let linear_grad = Gradient {
+        radial: false,
+        points: [0.0, 0.0, 1.0, 0.0],
+        radii: [0.0, 0.0],
+        stop_count: 2,
+        stops,
+    };
+
+    // 1. Horizontal green -> blue analytical linear gradient across 8x8.
+    let grad_quad = Quad {
+        gradient: Some(0),
+        corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
+        clip: [0, 0, 512, 512],
+        uv: [0., 0., 1., 1.],
+        tint: [1.; 4],
+        ..Quad::default()
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Gradients(&[linear_grad]),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[grad_quad],
+            },
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let img = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    fn px(buf: &[u8], x: usize, y: usize) -> &[u8] {
+        &buf[(y * 8 + x) * 4..(y * 8 + x + 1) * 4]
+    }
+    let left = px(&img.color, 0, 4);
+    let right = px(&img.color, 7, 4);
+    assert!(
+        left[1] > 200 && left[2] < 60,
+        "left should be green: {left:?}"
+    );
+    assert!(
+        right[2] > 200 && right[1] < 60,
+        "right should be blue: {right:?}"
+    );
+
+    // 2. Hollow border + radial clip (top-right quadrant 0..pi/2) + luminance mask (right half only).
+    let border_quad = Quad {
+        corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
+        clip: [0, 0, 512, 512],
+        uv: [0., 0., 1., 1.],
+        tint: [1., 0., 0., 1.],
+        mask: true,
+        border: [128; 4], // 2px border on all sides -> center (4,4) hollow!
+        radial_clip: Some(RadialClip {
+            center: [0.5, 0.5],
+            start: 0.0,
+            sweep: std::f32::consts::FRAC_PI_2,
+        }),
+        opacity_mask: Some(OpacityMask {
+            page: PageId::new(1),
+            layer: 0,
+            ycocg: false,
+            uv: [0., 0., 1., 1.],
+            strength: 1.0,
+        }),
+        ..Quad::default()
+    };
+    apply(
+        &mut renderer,
+        1,
+        &[Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &[border_quad],
+        }],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let img2 = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    // Top-right border pixel (7, 0) is inside border, inside 0..90deg quadrant, and in white half of mask.
+    assert_eq!(px(&img2.color, 7, 0), [255, 0, 0, 255]);
+    // Center (4, 4) is carved out by hollow border.
+    assert_eq!(px(&img2.color, 4, 4), [0, 0, 0, 0]);
+    // Top-left (0, 0) is excluded by both radial clip and black half of luminance mask.
+    assert_eq!(px(&img2.color, 0, 0), [0, 0, 0, 0]);
+    // Bottom-right (7, 7) is outside 0..90deg radial clip.
+    assert_eq!(px(&img2.color, 7, 7), [0, 0, 0, 0]);
 }

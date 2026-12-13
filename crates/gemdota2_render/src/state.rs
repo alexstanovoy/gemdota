@@ -108,9 +108,10 @@ impl State {
             .ok_or(Error::Limit("epoch sequence"))?;
         let mut quads = self.paint.as_ref().map_or(0, |p| p.len);
         let mut clips = self.paint.as_ref().map_or(0, |p| p.clips_len);
+        let mut gradients = self.paint.as_ref().map_or(0, |p| p.gradients_len);
         let result = changes
             .clone()
-            .try_for_each(|change| self.validate(change, &mut quads, &mut clips))
+            .try_for_each(|change| self.validate(change, &mut quads, &mut clips, &mut gradients))
             .and_then(|()| {
                 self.paint
                     .as_mut()
@@ -135,6 +136,7 @@ impl State {
         change: Delta<'_>,
         quads: &mut u32,
         clips: &mut u32,
+        gradients: &mut u32,
     ) -> Result<(), Error> {
         let id = match change {
             Delta::Clips(items) => {
@@ -142,9 +144,14 @@ impl State {
                 *clips = paint.validate_clips(items)?;
                 return Ok(());
             }
+            Delta::Gradients(items) => {
+                let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
+                *gradients = paint.validate_gradients(items)?;
+                return Ok(());
+            }
             Delta::Quads { first, items } => {
                 let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *quads = paint.validate(first.0, items, *quads, *clips)?;
+                *quads = paint.validate(first.0, items, *quads, *clips, *gradients)?;
                 return Ok(());
             }
             Delta::TruncateQuads(len) => {
@@ -242,7 +249,10 @@ impl State {
 
     fn update(&mut self, queue: &wgpu::Queue, change: Delta<'_>) {
         match change {
-            Delta::Quads { .. } | Delta::TruncateQuads(_) | Delta::Clips(_) => {
+            Delta::Quads { .. }
+            | Delta::TruncateQuads(_)
+            | Delta::Clips(_)
+            | Delta::Gradients(_) => {
                 self.queued_bytes += self
                     .paint
                     .as_mut()

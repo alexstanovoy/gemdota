@@ -23,7 +23,7 @@ use crate::{
 };
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
-pub use status::{HeroStats, Resource, Stats, TopBar, TopPlayer};
+pub use status::{BuffSlot, HeroStats, Resource, Stats, TopBar, TopPlayer};
 pub use tooltip::{Details, Edge, Tooltip, TooltipBody};
 
 macro_rules! id {
@@ -57,6 +57,11 @@ pub struct HudFacts<'a> {
     pub abilities: &'a [AbilitySlot],
     pub inventory: Inventory,
     pub hero: Option<HeroStats>,
+    pub portrait: Option<crate::Image>,
+    pub hero_class: Option<&'a str>,
+    pub scepter: bool,
+    pub shard: bool,
+    pub buffs: &'a [BuffSlot],
     pub top: TopBar,
     pub gold: i32,
     pub flipped: bool,
@@ -189,6 +194,45 @@ impl Hud {
     pub fn ability_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.slots.buttons()
     }
+    pub fn ability_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.slots.hosts()
+    }
+    pub fn item_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.slots.item_buttons()
+    }
+    pub fn item_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.slots.item_hosts()
+    }
+    pub fn top_player_panels(&self) -> &[PanelId] {
+        self.status.top_players()
+    }
+    pub fn gold_panel(&self) -> PanelId {
+        self.buttons.shop_panel()
+    }
+    pub fn glyph_panel(&self) -> PanelId {
+        self.buttons.glyph_panel()
+    }
+    pub fn scan_panel(&self) -> PanelId {
+        self.buttons.scan_panel()
+    }
+    pub fn aghs_panel(&self) -> Option<PanelId> {
+        self.status.aghs_panel()
+    }
+    pub fn aghs_shard_panel(&self) -> Option<PanelId> {
+        self.status.aghs_shard_panel()
+    }
+    pub fn innate_panel(&self) -> Option<PanelId> {
+        self.status.innate_panel()
+    }
+    pub fn portrait_panel(&self) -> Option<PanelId> {
+        self.status.portrait_panel()
+    }
+    pub fn buff_panels(&self) -> &[PanelId] {
+        self.status.buff_panels()
+    }
+    pub fn debuff_panels(&self) -> &[PanelId] {
+        self.status.debuff_panels()
+    }
 
     pub fn bind(&mut self, at: UiTime, facts: &HudFacts<'_>) -> Result<Work, Error> {
         if at < self.ui.time() {
@@ -211,8 +255,7 @@ impl Hud {
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
-        self.status
-            .bind(&mut self.ui, facts.hero.as_ref(), &facts.top)?;
+        self.status.bind(&mut self.ui, facts)?;
         if self.last_gold != Some(facts.gold) {
             self.ui.number(self.coin, "gold", facts.gold)?;
             self.last_gold = Some(facts.gold);

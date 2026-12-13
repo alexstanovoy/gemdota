@@ -3,14 +3,20 @@
 #[path = "panorama.rs"]
 mod retained;
 use crate::{
-    Affine, Color, DocumentId, FontId, Fonts, Glyph, ImageSource, LayoutUnit as U, Overflow, Panel,
-    PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport, geometry::div_round,
+    Affine, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, Brush, Color, CssClip,
+    DocumentId, DropShadow, FontId, Fonts, Glyph, ImageScaling, ImageSource, LayoutUnit as U,
+    Overflow, Panel, PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport,
+    geometry::div_round, gradient::parse_gradient,
+};
+use gemdota2_gpu_types::overlay::{
+    BlendMode, OverlayGradient, PaintRegion, RadialClip, ShadowMode,
 };
 pub use retained::{OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub type Corners = [[i32; 2]; 4];
+const MAX_REPEAT_TILES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -26,12 +32,24 @@ pub struct Quad {
     pub source: Source,
     pub corners: Corners,
     pub clip: [i32; 4],
+    pub uv_q16: [u32; 4],
     pub tint: Color,
     pub brightness: Ratio,
     pub saturation: Ratio,
     pub contrast: Ratio,
+    pub hue_turn: i32,
     pub radius: i32,
+    pub radii: [i32; 4],
+    pub border: [i32; 4],
     pub progress: Option<Ratio>,
+    pub radial_clip: Option<RadialClip>,
+    pub shadow_blur: i32,
+    pub shadow_mode: ShadowMode,
+    pub silhouette: bool,
+    pub blend: BlendMode,
+    pub gradient: Option<OverlayGradient>,
+    pub opacity_mask: Option<(Arc<str>, [u32; 4], Ratio)>,
+    pub opacity_brush: Option<OverlayGradient>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +68,7 @@ pub struct Clip {
     pub corners: Corners,
     pub axes: [bool; 2],
     pub radius: i32,
+    pub radii: [i32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -187,7 +206,7 @@ impl DrawList {
             let i = id.index();
             let (start, len) = self.ranges[i];
             self.scratch.clear();
-            emit(&mut self.scratch, &ui.rows[i], self.viewport, start);
+            emit(&mut self.scratch, ui, &ui.rows[i], self.viewport, start);
             if self.scratch.end() != len {
                 self.rebuild(ui);
                 return;
@@ -233,7 +252,13 @@ impl DrawList {
                 self.data.ops.push(Op::PopClip);
             }
             let start = self.data.end();
-            emit(&mut self.data, &ui.rows[i], ui.viewport, Offset::default());
+            emit(
+                &mut self.data,
+                ui,
+                &ui.rows[i],
+                ui.viewport,
+                Offset::default(),
+            );
             let len = self.data.span(start);
             if len.clip > 0 {
                 self.stack.push(i);
@@ -294,62 +319,395 @@ fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Op
     }))
 }
 
+fn div_round_i128(n: i128, d: i128) -> i32 {
+    if d == 0 {
+        return 0;
+    }
+    let half = d.abs() / 2;
+    let signed = if (n >= 0) == (d >= 0) {
+        (n + half) / d
+    } else {
+        (n - half) / d
+    };
+    signed.clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32
+}
+
+fn clip_rect_and_uv(draw: Rect, bounds: Rect) -> Option<(Rect, [u32; 4])> {
+    if draw.size[0] <= U::ZERO || draw.size[1] <= U::ZERO {
+        return None;
+    }
+    let x0 = draw.origin[0].max(bounds.origin[0]);
+    let y0 = draw.origin[1].max(bounds.origin[1]);
+    let x1 = draw.end(0).min(bounds.end(0));
+    let y1 = draw.end(1).min(bounds.end(1));
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    let frac = |offset: U, total: U| -> u32 {
+        div_round(i64::from(offset.raw()) * 65536, i64::from(total.raw())).clamp(0, 65536) as u32
+    };
+    let uv = [
+        frac(x0 - draw.origin[0], draw.size[0]),
+        frac(y0 - draw.origin[1], draw.size[1]),
+        frac(x1 - draw.origin[0], draw.size[0]),
+        frac(y1 - draw.origin[1], draw.size[1]),
+    ];
+    Some((
+        Rect {
+            origin: [x0, y0],
+            size: [x1 - x0, y1 - y0],
+        },
+        uv,
+    ))
+}
+
+fn aspect_fit(box_size: [U; 2], nat: [U; 2], cover: bool) -> [U; 2] {
+    let lhs = i128::from(nat[0].raw()) * i128::from(box_size[1].raw());
+    let rhs = i128::from(box_size[0].raw()) * i128::from(nat[1].raw());
+    let wider = lhs >= rhs;
+    if wider == cover {
+        [
+            U::from_raw(div_round_i128(lhs, i128::from(nat[1].raw()))),
+            box_size[1],
+        ]
+    } else {
+        [
+            box_size[0],
+            U::from_raw(div_round_i128(rhs, i128::from(nat[0].raw()))),
+        ]
+    }
+}
+
+fn resolve_background_size(
+    box_size: [U; 2],
+    nat: Option<[U; 2]>,
+    mode: BackgroundSize,
+) -> Option<[U; 2]> {
+    let size = match mode {
+        BackgroundSize::Stretch => box_size,
+        BackgroundSize::Contain => match nat {
+            Some(n) => aspect_fit(box_size, n, false),
+            None => box_size,
+        },
+        BackgroundSize::Cover => match nat {
+            Some(n) => aspect_fit(box_size, n, true),
+            None => box_size,
+        },
+        BackgroundSize::Explicit(axes) => {
+            let resolved: [Option<U>; 2] = std::array::from_fn(|a| match axes[a] {
+                BackgroundAxis::Auto => None,
+                BackgroundAxis::Px(p) => Some(p),
+                BackgroundAxis::Percent(r) => Some(r.apply(box_size[a])),
+            });
+            match (resolved[0], resolved[1], nat) {
+                (Some(w), Some(h), _) => [w, h],
+                (Some(w), None, Some(n)) => [
+                    w,
+                    U::from_raw(div_round_i128(
+                        i128::from(w.raw()) * i128::from(n[1].raw()),
+                        i128::from(n[0].raw()),
+                    )),
+                ],
+                (None, Some(h), Some(n)) => [
+                    U::from_raw(div_round_i128(
+                        i128::from(h.raw()) * i128::from(n[0].raw()),
+                        i128::from(n[1].raw()),
+                    )),
+                    h,
+                ],
+                (Some(w), None, None) => [w, box_size[1]],
+                (None, Some(h), None) => [box_size[0], h],
+                (None, None, Some(n)) => n,
+                (None, None, None) => box_size,
+            }
+        }
+    };
+    (size[0] > U::ZERO && size[1] > U::ZERO).then_some(size)
+}
+
+fn resolve_bg_offset(box_size: U, draw_size: U, pos: BackgroundPos) -> U {
+    match pos {
+        BackgroundPos::Percent(p) => p.apply(box_size - draw_size),
+        BackgroundPos::Px(p) => p,
+        BackgroundPos::FromEnd(p) => box_size - draw_size - p,
+    }
+}
+
+fn fit_image_scaling(
+    bounds: Rect,
+    nat: Option<[U; 2]>,
+    scaling: ImageScaling,
+) -> Option<(Rect, [u32; 4])> {
+    let box_size = bounds.size;
+    let draw_size = match (scaling, nat) {
+        (ImageScaling::Stretch, _) | (_, None) => box_size,
+        (ImageScaling::Contain, Some(n)) => aspect_fit(box_size, n, false),
+        (ImageScaling::Cover, Some(n)) => aspect_fit(box_size, n, true),
+        (ImageScaling::FitX, Some(n)) => [
+            box_size[0],
+            U::from_raw(div_round_i128(
+                i128::from(box_size[0].raw()) * i128::from(n[1].raw()),
+                i128::from(n[0].raw()),
+            )),
+        ],
+        (ImageScaling::FitY, Some(n)) => [
+            U::from_raw(div_round_i128(
+                i128::from(box_size[1].raw()) * i128::from(n[0].raw()),
+                i128::from(n[1].raw()),
+            )),
+            box_size[1],
+        ],
+        (ImageScaling::None, Some(n)) => n,
+    };
+    let draw = Rect {
+        origin: std::array::from_fn(|a| {
+            bounds.origin[a] + (box_size[a] - draw_size[a]).scaled(1, 2)
+        }),
+        size: draw_size,
+    };
+    clip_rect_and_uv(draw, bounds)
+}
+
+fn mask_uv_for(quad_rect: Rect, mask_rect: Rect) -> [u32; 4] {
+    if mask_rect.size[0] <= U::ZERO || mask_rect.size[1] <= U::ZERO {
+        return PaintRegion::FULL_UV;
+    }
+    let frac = |off: U, total: U| -> u32 {
+        div_round(i64::from(off.raw()) * 65536, i64::from(total.raw())).clamp(0, 65536) as u32
+    };
+    [
+        frac(quad_rect.origin[0] - mask_rect.origin[0], mask_rect.size[0]),
+        frac(quad_rect.origin[1] - mask_rect.origin[1], mask_rect.size[1]),
+        frac(quad_rect.end(0) - mask_rect.origin[0], mask_rect.size[0]),
+        frac(quad_rect.end(1) - mask_rect.origin[1], mask_rect.size[1]),
+    ]
+}
+
+fn resolve_radial_clip(panel: &Panel) -> Option<RadialClip> {
+    if let Some(value) = panel.value
+        && !matches!(panel.kind.as_str(), "ProgressBar" | "CircularProgressBar")
+    {
+        return Some(RadialClip {
+            center_q16: [32768, 32768],
+            start_turn: 0,
+            sweep_turn: value.raw().clamp(0, 65536),
+        });
+    }
+    if let Some(CssClip::Radial {
+        center,
+        start_turn,
+        sweep_turn,
+    }) = panel.style.clip
+    {
+        let size = panel.geometry.rect.size;
+        let center_q16 = std::array::from_fn(|a| {
+            let basis = size[a];
+            if basis <= U::ZERO {
+                32768
+            } else {
+                let c = center[a].scaled(panel.style.scale[a]).resolve(basis);
+                div_round(i64::from(c.raw()) * 65536, i64::from(basis.raw()))
+            }
+        });
+        return Some(RadialClip {
+            center_q16,
+            start_turn,
+            sweep_turn,
+        });
+    }
+    None
+}
+
+#[derive(Clone)]
+struct QuadSpec {
+    uv_q16: [u32; 4],
+    radii: [i32; 4],
+    border: [i32; 4],
+    shadow_blur: i32,
+    shadow_mode: ShadowMode,
+    silhouette: bool,
+    gradient: Option<OverlayGradient>,
+    mask_rect: Rect,
+}
+
 struct Writer<'a> {
     stream: &'a mut Stream,
     panel: &'a Panel,
     viewport: Viewport,
     base: Offset,
     clip: [i32; 4],
+    radial_clip: Option<RadialClip>,
+    active_mask: Option<(Arc<str>, Rect, Ratio)>,
 }
 
-fn emit(stream: &mut Stream, panel: &Panel, viewport: Viewport, base: Offset) {
+fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: Offset) {
     let g = panel.geometry;
     if !g.visible {
         return;
     }
-    let clip = scissor(viewport, g.clip);
+    let mut clip = scissor(viewport, g.clip);
+    if let Some(CssClip::Rect([top, right, bottom, left])) = panel.style.clip {
+        let s = panel.style.scale;
+        let t = top.scaled(s[1]).resolve(g.rect.size[1]);
+        let r = right.scaled(s[0]).resolve(g.rect.size[0]);
+        let b = bottom.scaled(s[1]).resolve(g.rect.size[1]);
+        let l = left.scaled(s[0]).resolve(g.rect.size[0]);
+        let css_rect = Rect {
+            origin: [g.rect.origin[0] + l, g.rect.origin[1] + t],
+            size: [(r - l).max(U::ZERO), (b - t).max(U::ZERO)],
+        };
+        let css_clip = scissor(viewport, g.transform.bounds(css_rect));
+        clip = [
+            clip[0].max(css_clip[0]),
+            clip[1].max(css_clip[1]),
+            clip[2].min(css_clip[2]),
+            clip[3].min(css_clip[3]),
+        ];
+    }
+    let active_mask = g.mask_panel.and_then(|mp| {
+        let owner = &ui.rows[mp.index()];
+        let mask = owner.style.opacity_mask.as_ref()?;
+        Some((mask.path.clone(), owner.geometry.rect, mask.strength))
+    });
+    let radial_clip = resolve_radial_clip(panel);
     let mut w = Writer {
         stream,
         panel,
         viewport,
         base,
         clip,
+        radial_clip,
+        active_mask,
     };
-    let radius = viewport.scale(g.radius).raw();
+    let radii = g.radii.map(|r| viewport.scale(r).raw());
+    let radius = radii[0];
     if g.rect.size.iter().all(|&u| u > U::ZERO) && clip[0] < clip[2] && clip[1] < clip[3] {
         let style = &panel.style;
+
+        // 1. Outer CSS box-shadow (drawn behind background).
+        if let Some(shadow) = style.box_shadow
+            && shadow.mode != ShadowMode::Inset
+        {
+            let expand = shadow.spread + shadow.blur;
+            let srect = Rect {
+                origin: [
+                    g.rect.origin[0] + shadow.offset[0] - expand,
+                    g.rect.origin[1] + shadow.offset[1] - expand,
+                ],
+                size: [
+                    (g.rect.size[0] + expand + expand).max(U::ZERO),
+                    (g.rect.size[1] + expand + expand).max(U::ZERO),
+                ],
+            };
+            if srect.size[0] > U::ZERO && srect.size[1] > U::ZERO {
+                let spread_q6 = viewport.scale(shadow.spread).raw();
+                let sradii = radii.map(|r| (r + spread_q6).max(0));
+                w.emit_rect(
+                    srect,
+                    Source::Solid,
+                    shadow.color,
+                    QuadSpec {
+                        uv_q16: PaintRegion::FULL_UV,
+                        radii: sradii,
+                        border: [0; 4],
+                        shadow_blur: viewport.scale(shadow.blur).raw(),
+                        shadow_mode: shadow.mode,
+                        silhouette: false,
+                        gradient: None,
+                        mask_rect: g.rect,
+                    },
+                );
+            }
+        }
+
+        // 2. Background color or gradient.
         if let Some(color) = style.background {
-            w.rect(g.rect, Source::Solid, color, radius);
+            w.rect(g.rect, Source::Solid, color, radii);
         } else if let Some(value) = style
             .property("background-color")
             .filter(|s| s.starts_with("gradient("))
         {
-            w.rect(g.rect, Source::Gradient(value.into()), [255; 4], radius);
+            let grad = style.background_gradient.or_else(|| parse_gradient(value));
+            w.emit_rect(
+                g.rect,
+                Source::Gradient(value.into()),
+                [255; 4],
+                QuadSpec {
+                    uv_q16: PaintRegion::FULL_UV,
+                    radii,
+                    border: [0; 4],
+                    shadow_blur: 0,
+                    shadow_mode: ShadowMode::None,
+                    silhouette: false,
+                    gradient: grad,
+                    mask_rect: g.rect,
+                },
+            );
         }
+
+        // 3. CSS background-image with background-size, background-position, background-repeat, background-img-opacity.
         let tint = style.wash.unwrap_or([255; 4]);
         if let Some(path) = style.property("background-image").and_then(url) {
-            w.rect(
-                g.rect,
-                Source::Image(ImageSource::Stock(path.into())),
-                tint,
-                radius,
-            );
+            let mut bg_tint = tint;
+            bg_tint[3] = div_round(
+                i64::from(bg_tint[3]) * i64::from(style.background_img_opacity.raw()),
+                65536,
+            ) as u8;
+            let nat = style.background_texture_size.or_else(|| {
+                ui.image_dimensions(path)
+                    .map(|d| std::array::from_fn(|a| style.scale[a].apply(U::px(i32::from(d[a])))))
+            });
+            w.emit_background_image(path, g.rect, nat, bg_tint, radii);
         }
+
+        // 4. Panel image (<Image>, DOTAPortrait, DOTAAbilityImage, DOTAItemImage, DOTAHeroImage).
         if let Some(image) = &panel.image {
-            w.rect(
-                g.content_box,
-                Source::Image(image.source().clone()),
-                tint,
-                radius,
-            );
+            let scaling = ImageScaling::parse(panel.attr("scaling"), &panel.kind);
+            let nat = image.size(style.scale).or_else(|| {
+                if let ImageSource::Stock(p) = image.source() {
+                    ui.image_dimensions(p).map(|d| {
+                        std::array::from_fn(|a| style.scale[a].apply(U::px(i32::from(d[a]))))
+                    })
+                } else {
+                    None
+                }
+            });
+            if let Some((draw_rect, uv_q16)) = fit_image_scaling(g.content_box, nat, scaling) {
+                if let Some(sh) = style.img_shadow {
+                    w.emit_img_shadow(
+                        draw_rect,
+                        uv_q16,
+                        Source::Image(image.source().clone()),
+                        sh,
+                        radii,
+                    );
+                }
+                w.emit_rect(
+                    draw_rect,
+                    Source::Image(image.source().clone()),
+                    tint,
+                    QuadSpec {
+                        uv_q16,
+                        radii,
+                        border: [0; 4],
+                        shadow_blur: 0,
+                        shadow_mode: ShadowMode::None,
+                        silhouette: false,
+                        gradient: None,
+                        mask_rect: draw_rect,
+                    },
+                );
+            }
         }
+
+        // 5. Minimap sight & markers.
         if let Some(map) = &panel.map {
             if let Some(sight) = &map.sight {
                 w.rect(
                     g.content_box,
                     Source::Image(sight.source().clone()),
                     [255; 4],
-                    0,
+                    [0; 4],
                 );
             }
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
@@ -359,12 +717,38 @@ fn emit(stream: &mut Stream, panel: &Panel, viewport: Viewport, base: Offset) {
                         rect,
                         Source::Image(marker.image.source().clone()),
                         [255; 4],
-                        0,
+                        [0; 4],
                     );
                 }
             }
             w.clip = clip;
         }
+
+        // 6. Inset CSS box-shadow.
+        if let Some(shadow) = style.box_shadow
+            && shadow.mode == ShadowMode::Inset
+        {
+            w.emit_rect(
+                g.rect,
+                Source::Solid,
+                shadow.color,
+                QuadSpec {
+                    uv_q16: PaintRegion::FULL_UV,
+                    radii,
+                    border: [0; 4],
+                    shadow_blur: viewport.scale(shadow.blur).raw().max(64),
+                    shadow_mode: ShadowMode::Inset,
+                    silhouette: false,
+                    gradient: None,
+                    mask_rect: g.rect,
+                },
+            );
+        }
+
+        // 7. Hollow rounded/per-side borders & border-brush.
+        w.emit_borders(g.rect, radii);
+
+        // 8. Text (with optional text-shadow and underline).
         w.text();
     }
     let axes = panel
@@ -380,6 +764,7 @@ fn emit(stream: &mut Stream, panel: &Panel, viewport: Viewport, base: Offset) {
             corners: corners(viewport, g.transform, g.rect),
             axes,
             radius,
+            radii,
         });
     }
 }
@@ -395,32 +780,326 @@ fn url(s: &str) -> Option<&str> {
 }
 
 impl Writer<'_> {
-    fn quad(&mut self, points: Corners, source: Source, mut tint: Color, radius: i32) {
+    fn emit_background_image(
+        &mut self,
+        path: &str,
+        bounds: Rect,
+        nat: Option<[U; 2]>,
+        tint: Color,
+        radii: [i32; 4],
+    ) {
         let style = &self.panel.style;
+        let Some(tile_size) = resolve_background_size(bounds.size, nat, style.background_size)
+        else {
+            return;
+        };
+        let offset: [U; 2] = std::array::from_fn(|a| {
+            resolve_bg_offset(bounds.size[a], tile_size[a], style.background_position[a])
+        });
+        let source = Source::Image(ImageSource::Stock(path.into()));
+        let repeat = style.background_repeat;
+        if !repeat[0] && !repeat[1] {
+            let draw = Rect {
+                origin: [bounds.origin[0] + offset[0], bounds.origin[1] + offset[1]],
+                size: tile_size,
+            };
+            if let Some((clipped, uv_q16)) = clip_rect_and_uv(draw, bounds) {
+                if let Some(sh) = style.img_shadow
+                    && self.panel.image.is_none()
+                {
+                    self.emit_img_shadow(clipped, uv_q16, source.clone(), sh, radii);
+                }
+                self.emit_rect(
+                    clipped,
+                    source,
+                    tint,
+                    QuadSpec {
+                        uv_q16,
+                        radii,
+                        border: [0; 4],
+                        shadow_blur: 0,
+                        shadow_mode: ShadowMode::None,
+                        silhouette: false,
+                        gradient: None,
+                        mask_rect: clipped,
+                    },
+                );
+            }
+            return;
+        }
+        // Tiled repeat within `bounds`, strictly bounded to `MAX_REPEAT_TILES`.
+        let start: [U; 2] = std::array::from_fn(|a| {
+            if !repeat[a] {
+                bounds.origin[a] + offset[a]
+            } else {
+                let mut pos = bounds.origin[a] + offset[a];
+                while pos > bounds.origin[a] {
+                    pos -= tile_size[a];
+                }
+                pos
+            }
+        });
+        let mut emitted = 0usize;
+        let mut y = start[1];
+        loop {
+            let mut x = start[0];
+            loop {
+                let draw = Rect {
+                    origin: [x, y],
+                    size: tile_size,
+                };
+                if let Some((clipped, uv_q16)) = clip_rect_and_uv(draw, bounds) {
+                    self.emit_rect(
+                        clipped,
+                        source.clone(),
+                        tint,
+                        QuadSpec {
+                            uv_q16,
+                            radii,
+                            border: [0; 4],
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: None,
+                            mask_rect: clipped,
+                        },
+                    );
+                    emitted += 1;
+                    if emitted >= MAX_REPEAT_TILES {
+                        return;
+                    }
+                }
+                if !repeat[0] {
+                    break;
+                }
+                x += tile_size[0];
+                if x >= bounds.end(0) {
+                    break;
+                }
+            }
+            if !repeat[1] {
+                break;
+            }
+            y += tile_size[1];
+            if y >= bounds.end(1) {
+                break;
+            }
+        }
+    }
+
+    fn emit_img_shadow(
+        &mut self,
+        draw_rect: Rect,
+        uv_q16: [u32; 4],
+        source: Source,
+        sh: DropShadow,
+        radii: [i32; 4],
+    ) {
+        let mut color = sh.color;
+        color[3] = div_round(i64::from(color[3]) * i64::from(sh.strength.raw()), 65536)
+            .clamp(0, 255) as u8;
+        if color[3] == 0 {
+            return;
+        }
+        let off_y = if sh.offset == [U::ZERO; 2] && sh.blur > U::ZERO {
+            U::px(1)
+        } else {
+            sh.offset[1]
+        };
+        let shifted = Rect {
+            origin: [
+                draw_rect.origin[0] + sh.offset[0],
+                draw_rect.origin[1] + off_y,
+            ],
+            size: draw_rect.size,
+        };
+        self.emit_rect(
+            shifted,
+            source,
+            color,
+            QuadSpec {
+                uv_q16,
+                radii,
+                border: [0; 4],
+                shadow_blur: 0,
+                shadow_mode: ShadowMode::None,
+                silhouette: true,
+                gradient: None,
+                mask_rect: draw_rect,
+            },
+        );
+    }
+
+    fn emit_borders(&mut self, rect: Rect, radii: [i32; 4]) {
+        let style = &self.panel.style;
+        let widths: [i32; 4] = std::array::from_fn(|s| {
+            if style.border_style[s] == BorderStyle::None {
+                0
+            } else {
+                self.viewport.scale(style.layout.border[s]).raw().max(0)
+            }
+        });
+        if widths == [0; 4] {
+            return;
+        }
+        if let Some(brush) = style.border_brush {
+            let base = style.border_color[0].unwrap_or([255; 4]);
+            if base[3] == 0 {
+                return;
+            }
+            match brush {
+                Brush::Gradient(grad) => {
+                    let expr = style
+                        .property("border-brush")
+                        .unwrap_or("gradient(linear, 0% 0%, 0% 100%, from(white), to(white))");
+                    self.emit_rect(
+                        rect,
+                        Source::Gradient(expr.into()),
+                        base,
+                        QuadSpec {
+                            uv_q16: PaintRegion::FULL_UV,
+                            radii,
+                            border: widths,
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: Some(grad),
+                            mask_rect: rect,
+                        },
+                    );
+                }
+                Brush::Solid(c) if c[3] > 0 => {
+                    let tint = std::array::from_fn(|ch| {
+                        div_round(i64::from(c[ch]) * i64::from(base[ch]), 255) as u8
+                    });
+                    if tint[3] > 0 {
+                        self.emit_rect(
+                            rect,
+                            Source::Solid,
+                            tint,
+                            QuadSpec {
+                                uv_q16: PaintRegion::FULL_UV,
+                                radii,
+                                border: widths,
+                                shadow_blur: 0,
+                                shadow_mode: ShadowMode::None,
+                                silhouette: false,
+                                gradient: None,
+                                mask_rect: rect,
+                            },
+                        );
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        // Group visible sides by color so uniform borders emit a single hollow rounded ring.
+        let mut emitted = [false; 4];
+        for s in 0..4 {
+            if emitted[s] || widths[s] == 0 {
+                continue;
+            }
+            let Some(col) = style.border_color[s] else {
+                continue;
+            };
+            if col[3] == 0 {
+                continue;
+            }
+            let mut group = [0; 4];
+            for k in s..4 {
+                if !emitted[k] && widths[k] > 0 && style.border_color[k] == Some(col) {
+                    group[k] = widths[k];
+                    emitted[k] = true;
+                }
+            }
+            self.emit_rect(
+                rect,
+                Source::Solid,
+                col,
+                QuadSpec {
+                    uv_q16: PaintRegion::FULL_UV,
+                    radii,
+                    border: group,
+                    shadow_blur: 0,
+                    shadow_mode: ShadowMode::None,
+                    silhouette: false,
+                    gradient: None,
+                    mask_rect: rect,
+                },
+            );
+        }
+    }
+
+    fn quad(&mut self, points: Corners, source: Source, mut tint: Color, spec: QuadSpec) {
+        let style = &self.panel.style;
+        let opacity_brush = match style.opacity_brush {
+            Some(Brush::Solid(c)) => {
+                for ch in 0..4 {
+                    tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
+                }
+                None
+            }
+            Some(Brush::Gradient(g)) => Some(g),
+            None => None,
+        };
         tint[3] = div_round(
             i64::from(tint[3]) * i64::from(self.panel.geometry.opacity.raw()),
             65536,
         ) as u8;
+        let opacity_mask = self.active_mask.as_ref().map(|(path, mrect, strength)| {
+            (path.clone(), mask_uv_for(spec.mask_rect, *mrect), *strength)
+        });
         self.stream.quads.push(Quad {
             panel: self.panel.id,
             source,
             corners: points,
             clip: self.clip,
+            uv_q16: spec.uv_q16,
             tint,
             brightness: style.brightness,
             saturation: style.saturation,
             contrast: style.contrast,
-            radius,
+            hue_turn: style.hue_rotation,
+            radius: spec.radii[0],
+            radii: spec.radii,
+            border: spec.border,
             progress: self.panel.value,
+            radial_clip: self.radial_clip,
+            shadow_blur: spec.shadow_blur,
+            shadow_mode: spec.shadow_mode,
+            silhouette: spec.silhouette,
+            blend: style.blend,
+            gradient: spec.gradient,
+            opacity_mask,
+            opacity_brush,
         });
     }
 
-    fn rect(&mut self, rect: Rect, source: Source, tint: Color, radius: i32) {
+    fn emit_rect(&mut self, rect: Rect, source: Source, tint: Color, spec: QuadSpec) {
         let points = corners(self.viewport, self.panel.geometry.transform, rect);
         self.stream
             .ops
             .push(Op::Quad(self.base.quad + self.stream.quads.len() as u32));
-        self.quad(points, source, tint, radius);
+        self.quad(points, source, tint, spec);
+    }
+
+    fn rect(&mut self, rect: Rect, source: Source, tint: Color, radii: [i32; 4]) {
+        self.emit_rect(
+            rect,
+            source,
+            tint,
+            QuadSpec {
+                uv_q16: PaintRegion::FULL_UV,
+                radii,
+                border: [0; 4],
+                shadow_blur: 0,
+                shadow_mode: ShadowMode::None,
+                silhouette: false,
+                gradient: None,
+                mask_rect: rect,
+            },
+        );
     }
 
     fn text(&mut self) {
@@ -429,8 +1108,75 @@ impl Writer<'_> {
             return;
         };
         let g = p.geometry;
+        let text_shadow = p.style.text.shadow.filter(|sh| sh.color[3] > 0);
+        let shadow_delta = text_shadow.map(|sh| {
+            let off_y = if sh.offset == [U::ZERO; 2] && sh.blur > U::ZERO {
+                U::px(1)
+            } else {
+                sh.offset[1]
+            };
+            let dx = U::from_raw(self.viewport.scale(sh.offset[0]).raw());
+            let dy = U::from_raw(self.viewport.scale(off_y).raw());
+            let shifted: [i32; 2] = std::array::from_fn(|a| {
+                let [u, v] = g.transform.linear[a];
+                (u.apply(dx) + v.apply(dy)).raw()
+            });
+            let mut col = sh.color;
+            col[3] = div_round(i64::from(col[3]) * i64::from(sh.strength.raw()), 65536)
+                .clamp(0, 255) as u8;
+            (shifted, col)
+        });
+
+        // Emit text-shadow glyph quads first so foreground text renders crisply on top.
+        if let Some((delta, sh_color)) = shadow_delta
+            && sh_color[3] > 0
+        {
+            for line in &label.lines {
+                for glyph in &label.glyphs[line.glyphs.clone()] {
+                    if glyph.inline_image {
+                        continue;
+                    }
+                    let Some(key) = glyph.raster_key(self.viewport) else {
+                        continue;
+                    };
+                    let Some(mut points) =
+                        glyph_corners(self.viewport, g.transform, g.content_box.origin, glyph)
+                    else {
+                        continue;
+                    };
+                    for pt in &mut points {
+                        pt[0] = pt[0].saturating_add(delta[0]);
+                        pt[1] = pt[1].saturating_add(delta[1]);
+                    }
+                    self.stream
+                        .ops
+                        .push(Op::Quad(self.base.quad + self.stream.quads.len() as u32));
+                    self.quad(
+                        points,
+                        Source::Glyph {
+                            key,
+                            cluster: glyph.cluster,
+                        },
+                        sh_color,
+                        QuadSpec {
+                            uv_q16: PaintRegion::FULL_UV,
+                            radii: [0; 4],
+                            border: [0; 4],
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: None,
+                            mask_rect: g.content_box,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut underlines: Vec<(Rect, Color)> = Vec::new();
         for line in &label.lines {
             let mut current = None;
+            let mut line_ul: Option<(U, U, Color)> = None;
             for glyph in &label.glyphs[line.glyphs.clone()] {
                 let cluster = glyph.cluster;
                 let run = p
@@ -448,11 +1194,32 @@ impl Writer<'_> {
                             rect,
                             Source::Image(ImageSource::Stock(path.clone())),
                             [255; 4],
-                            0,
+                            [0; 4],
                         );
+                        current = None;
                     }
-                    current = None;
                     continue;
+                }
+                let color = run.map_or(p.style.text.color, |r| r.style.color);
+                let underline = p.style.text.underline || run.is_some_and(|r| r.underline);
+                if underline {
+                    let x0 = g.content_box.origin[0] + glyph.origin[0];
+                    let x1 = x0 + glyph.advance;
+                    match &mut line_ul {
+                        Some((_, end, c)) if *c == color => *end = (*end).max(x1),
+                        Some((start, end, c)) => {
+                            let y = g.content_box.origin[1] + line.baseline + U::px(2);
+                            underlines.push((
+                                Rect {
+                                    origin: [*start, y],
+                                    size: [(*end - *start).max(U::ZERO), U::px(1)],
+                                },
+                                *c,
+                            ));
+                            line_ul = Some((x0, x1, color));
+                        }
+                        None => line_ul = Some((x0, x1, color)),
+                    }
                 }
                 let Some(key) = glyph.raster_key(self.viewport) else {
                     continue;
@@ -462,26 +1229,62 @@ impl Writer<'_> {
                 else {
                     continue;
                 };
-                let color = run.map_or(p.style.text.color, |s| s.style.color);
-                let underline = run.is_some_and(|s| s.underline);
-                let group = (key.font, key.em, color, underline);
-                if current != Some(group) {
-                    let first = self.base.quad + self.stream.quads.len() as u32;
+                let quad_index = self.base.quad + self.stream.quads.len() as u32;
+                let extend = current.and_then(|index| {
+                    let span: &mut Text = &mut self.stream.text[index];
+                    (span.font == key.font
+                        && span.em == key.em
+                        && span.color == color
+                        && span.underline == underline)
+                        .then_some(span)
+                });
+                if let Some(span) = extend {
+                    span.quads.end = quad_index + 1;
+                } else {
+                    let index = self.stream.text.len();
                     self.stream
                         .ops
-                        .push(Op::Text(self.base.text + self.stream.text.len() as u32));
+                        .push(Op::Text(self.base.text + index as u32));
                     self.stream.text.push(Text {
                         panel: p.id,
-                        quads: first..first,
+                        quads: quad_index..quad_index + 1,
                         font: key.font,
                         em: key.em,
                         color,
                         underline,
                     });
-                    current = Some(group);
+                    current = Some(index);
                 }
-                self.quad(points, Source::Glyph { key, cluster }, color, 0);
-                self.stream.text.last_mut().expect("current run").quads.end += 1;
+                self.quad(
+                    points,
+                    Source::Glyph { key, cluster },
+                    color,
+                    QuadSpec {
+                        uv_q16: PaintRegion::FULL_UV,
+                        radii: [0; 4],
+                        border: [0; 4],
+                        shadow_blur: 0,
+                        shadow_mode: ShadowMode::None,
+                        silhouette: false,
+                        gradient: None,
+                        mask_rect: g.content_box,
+                    },
+                );
+            }
+            if let Some((start, end, c)) = line_ul {
+                let y = g.content_box.origin[1] + line.baseline + U::px(2);
+                underlines.push((
+                    Rect {
+                        origin: [start, y],
+                        size: [(end - start).max(U::ZERO), U::px(1)],
+                    },
+                    c,
+                ));
+            }
+        }
+        for (rect, col) in underlines {
+            if rect.size[0] > U::ZERO {
+                self.rect(rect, Source::Solid, col, [0; 4]);
             }
         }
     }

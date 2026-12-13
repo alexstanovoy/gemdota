@@ -156,7 +156,10 @@ impl Ui {
         let i = self.check(id)?;
         if self.rows[i].value != value {
             self.rows[i].value = value;
-            if self.rows[i].kind == "ProgressBar" {
+            if matches!(
+                self.rows[i].kind.as_str(),
+                "ProgressBar" | "CircularProgressBar"
+            ) {
                 self.invalidate(i, false);
             }
             self.pending.push(id);

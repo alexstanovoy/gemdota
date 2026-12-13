@@ -486,6 +486,9 @@ impl<'a> WorldFrame<'a> {
     }
     pub fn glyph(&self) -> Option<bota_proto::GlyphView> {
         let team = self.scope.viewer?;
+        self.glyph_for(team)
+    }
+    pub fn glyph_for(&self, team: Team) -> Option<bota_proto::GlyphView> {
         self.earlier.glyphs.iter().find(|g| g.team == team).copied()
     }
     pub fn night(&self) -> bool {

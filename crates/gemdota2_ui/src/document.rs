@@ -127,6 +127,13 @@ impl Ui {
                     .cloned(),
             );
         }
+        let explicit_size =
+            crate::image::parse_xml_texture_size(attr("texturewidth"), attr("textureheight"));
+        let initial_value = if matches!(xml.kind.as_str(), "ProgressBar" | "CircularProgressBar") {
+            parse_progress_attr(attr("min"), attr("max"), attr("value"))
+        } else {
+            None
+        };
         self.rows.push(Panel {
             id,
             parent,
@@ -134,7 +141,7 @@ impl Ui {
             state,
             scope,
             action: None,
-            value: None,
+            value: initial_value,
             map: None,
             tag: xml.kind.to_ascii_lowercase(),
             kind: xml.kind.clone(),
@@ -148,7 +155,7 @@ impl Ui {
             text: None,
             runs: Vec::new(),
             label: None,
-            image: crate::Image::stock(&self.css, attr("src")),
+            image: crate::Image::stock_with_size(&self.css, attr("src"), explicit_size),
             geometry: Default::default(),
         });
         if attr("text").is_some() {
@@ -186,7 +193,55 @@ impl Ui {
                 self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
             }
         }
+        if xml.kind == "CircularProgressBar" {
+            for suffix in ["BG", "FG"] {
+                let class = format!("CircularProgressBar{suffix}");
+                if self.nodes[slot]
+                    .children
+                    .iter()
+                    .any(|&c| self.rows[c].classes.contains(&class))
+                {
+                    continue;
+                }
+                let piece = Xml {
+                    kind: "Panel".into(),
+                    id: self.rows[slot]
+                        .name
+                        .as_ref()
+                        .map(|name| format!("{name}_{suffix}")),
+                    classes: vec![class],
+                    attributes: vec![heatel::panorama::Attribute {
+                        name: "hittest".into(),
+                        value: "false".into(),
+                    }],
+                    ..Default::default()
+                };
+                let n = self.nodes[slot].children.len();
+                self.nodes[slot].children.push(self.rows.len());
+                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+            }
+        }
         self.nodes[slot].end = self.rows.len();
         Ok(())
     }
+}
+
+fn parse_progress_attr(
+    min_raw: Option<&str>,
+    max_raw: Option<&str>,
+    val_raw: Option<&str>,
+) -> Option<crate::Ratio> {
+    let val = crate::style::decimal(val_raw?, 1000, 1)?;
+    let min = min_raw
+        .and_then(|s| crate::style::decimal(s, 1000, 1))
+        .unwrap_or(0);
+    let max = max_raw
+        .and_then(|s| crate::style::decimal(s, 1000, 1))
+        .unwrap_or(1000);
+    let span = max.checked_sub(min)?;
+    if span <= 0 {
+        return None;
+    }
+    let clamped = val.clamp(min, max) - min;
+    crate::Ratio::fraction(clamped as u32, span as u32)
 }

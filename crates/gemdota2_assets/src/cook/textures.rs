@@ -16,6 +16,15 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
     if source.starts_with(b"\x89PNG\r\n\x1a\n") {
         return png(source, tier, class, role);
     }
+    if let Ok(file) = heatel::Resource::parse(source)
+        && let Ok(vector) = heatel::panorama::source_from_resource(
+            &file,
+            heatel::panorama::SourceKind::Svg,
+            &mut heatel::Budget::new(4 << 20),
+        )
+    {
+        return svg(vector.text, tier, class, role);
+    }
     if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded_image(source)? {
         return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
     }
@@ -136,6 +145,33 @@ fn embedded_jpeg(
     let info = decoder.info().ok_or(Error::Invalid("JPEG dimensions"))?;
     let extent = [u32::from(info.width), u32::from(info.height)];
     single_image(rgba, extent, Some(&meta), tier, class, role)
+}
+
+fn svg(source: &str, tier: Tier, class: Class, role: Role) -> Result<Texture> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_str(source, &usvg::Options::default())
+        .map_err(|_| Error::Invalid("SVG document"))?;
+    let int = tree.size().to_int_size();
+    let size = [int.width(), int.height()];
+    if size.iter().any(|&v| v == 0 || v > 2048) {
+        return Err(Error::Limit("SVG dimensions"));
+    }
+    let mut pixmap =
+        tiny_skia::Pixmap::new(size[0], size[1]).ok_or(Error::Invalid("SVG pixmap"))?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::identity(),
+        &mut pixmap.as_mut(),
+    );
+    let rgba: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    single_image(rgba, size, None, tier, class, role)
 }
 
 fn png(source: &[u8], tier: Tier, class: Class, role: Role) -> Result<Texture> {

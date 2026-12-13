@@ -41,6 +41,15 @@ pub struct HeroStats {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuffSlot {
+    pub icon: Option<Image>,
+    pub harmful: bool,
+    pub stacks: Option<u32>,
+    pub duration: Option<Ratio>,
+    pub undispellable: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TopPlayer {
     pub hero: Option<HeroId>,
     pub portrait: Option<Image>,
@@ -86,21 +95,45 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     doc.register(stock.layout("DOTAHealthMana")?)?;
     doc.register(stock.layout("DOTAInnateDisplay")?)?;
     doc.register(stock.layout("DOTAAghsStatusDisplay")?)?;
-    doc.register(stock.layout("DOTAHudTalentDisplay")?)
+    doc.register(stock.layout("DOTAHudTalentDisplay")?)?;
+    if let Ok(portrait) = stock.layout("DOTAPortrait") {
+        let _ = doc.register(portrait);
+    }
+    if let Ok(list) = stock.layout("DOTABuffList") {
+        let _ = doc.register(list);
+    }
+    if let Ok(buff) = stock.layout("DOTABuff") {
+        let _ = doc.register(buff);
+    }
+    Ok(())
 }
 
 pub(super) struct Status {
+    center_block: PanelId,
+    xp: PanelId,
     health: PanelId,
     stats: PanelId,
     attrs: PanelId,
     top: PanelId,
+    portrait: Option<PanelId>,
+    aghs: Option<PanelId>,
+    aghs_shard: Option<PanelId>,
+    innate: Option<PanelId>,
+    buff_panels: Vec<PanelId>,
+    debuff_panels: Vec<PanelId>,
     players: Vec<PanelId>,
     previous: Option<TopBar>,
     last_hero: Option<Option<HeroStats>>,
+    last_portrait: Option<Image>,
+    last_hero_class: Option<String>,
+    last_aghs: Option<(bool, bool)>,
+    last_buffs: Vec<BuffSlot>,
 }
 
 impl Status {
     pub fn new(ui: &mut Ui) -> Result<Self, Error> {
+        let center_block = ui.named("center_block")?;
+        let xp = ui.named("xp")?;
         let health = ui.named("health_mana")?;
         for (label, token) in [
             ("HealthLabel", "#DOTA_Hud_Health"),
@@ -116,34 +149,101 @@ impl Status {
             .filter(|p| p.kind == "DOTATopBarPlayer")
             .map(|p| p.id)
             .collect();
+        let portrait = ui.resolve(center_block, "portraitHUD").ok();
+        let invoker_aghs = ui.resolve(center_block, "InvokerAghsStatusContainer").ok();
+        let aghs = ui.descendants(center_block)?.iter().find_map(|p| {
+            (p.name.as_deref() == Some("AghsStatusContainer") && p.parent != invoker_aghs)
+                .then_some(p.id)
+        });
+        let aghs_shard = aghs.and_then(|id| ui.resolve(id, "AghsStatusShard").ok());
+        let innate = ui
+            .descendants(center_block)?
+            .iter()
+            .find_map(|p| (p.kind == "DOTAInnateDisplay").then_some(p.id));
+        if let Ok(branch) = ui.resolve(center_block, "StatBranch") {
+            let _ = ui.toggle(branch, "HideAttributePips", true);
+        }
+        let mut collect_buffs = |list_name: &str| -> Vec<PanelId> {
+            let Ok(list_id) = ui.named(list_name) else {
+                return Vec::new();
+            };
+            let ids: Vec<PanelId> = ui
+                .descendants(list_id)
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|p| p.kind == "DOTABuff")
+                        .map(|p| p.id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for &id in &ids {
+                let _ = ui.set_visible(id, false);
+            }
+            ids
+        };
+        let buff_panels = collect_buffs("buffs");
+        let debuff_panels = collect_buffs("debuffs");
         Ok(Self {
+            center_block,
+            xp,
             health,
             stats: ui.named("stats")?,
             attrs: ui.named("stragiint")?,
             top,
+            portrait,
+            aghs,
+            aghs_shard,
+            innate,
+            buff_panels,
+            debuff_panels,
             players,
             previous: None,
             last_hero: None,
+            last_portrait: None,
+            last_hero_class: None,
+            last_aghs: None,
+            last_buffs: Vec::new(),
         })
+    }
+
+    pub fn top_players(&self) -> &[PanelId] {
+        &self.players
+    }
+    pub fn aghs_panel(&self) -> Option<PanelId> {
+        self.aghs
+    }
+    pub fn aghs_shard_panel(&self) -> Option<PanelId> {
+        self.aghs_shard
+    }
+    pub fn innate_panel(&self) -> Option<PanelId> {
+        self.innate
+    }
+    pub fn portrait_panel(&self) -> Option<PanelId> {
+        self.portrait
+    }
+    pub fn buff_panels(&self) -> &[PanelId] {
+        &self.buff_panels
+    }
+    pub fn debuff_panels(&self) -> &[PanelId] {
+        &self.debuff_panels
     }
 
     fn hero(&self, ui: &mut Ui, hero: Option<&HeroStats>) -> Result<(), Error> {
         ui.toggle(self.health, "ValidUnit", hero.is_some())?;
         ui.toggle(self.stats, "ShowDamageArmorMovement", hero.is_some())?;
         ui.set_visible(self.attrs, hero.is_some())?;
-        ui.set_visible(ui.named("xp")?, hero.is_some())?;
+        ui.set_visible(self.xp, hero.is_some())?;
+        let show_xp = hero.is_some_and(|h| h.experience.is_some());
+        let _ = ui.toggle(self.xp, "ShowXPBar", show_xp);
         let Some(hero) = hero else { return Ok(()) };
         ui.toggle(self.health, "ShowMana", hero.mana.maximum > 0)?;
         ui.toggle(self.health, "Dead", hero.dead)?;
         ui.number(
-            ui.resolve(ui.named("xp")?, "LevelLabel")?,
+            ui.resolve(self.xp, "LevelLabel")?,
             "level",
             i32::from(hero.level),
         )?;
-        ui.set_progress(
-            ui.resolve(ui.named("xp")?, "CircularXPProgress")?,
-            hero.experience,
-        )?;
+        ui.set_progress(ui.resolve(self.xp, "CircularXPProgress")?, hero.experience)?;
         for (key, bar, resource) in [
             ("health", "HealthProgress", hero.health),
             ("mana", "ManaProgress", hero.mana),
@@ -195,16 +295,77 @@ impl Status {
         Ok(())
     }
 
-    pub fn bind(
-        &mut self,
-        ui: &mut Ui,
-        hero: Option<&HeroStats>,
-        board: &TopBar,
-    ) -> Result<(), Error> {
+    fn bind_buffs(&mut self, ui: &mut Ui, buffs: &[BuffSlot]) -> Result<(), Error> {
+        if self.last_buffs == buffs {
+            return Ok(());
+        }
+        for (panels, harmful) in [(&self.buff_panels, false), (&self.debuff_panels, true)] {
+            let mut entries = buffs.iter().filter(|b| b.harmful == harmful);
+            for &id in panels {
+                if let Some(buff) = entries.next() {
+                    ui.set_visible(id, true)?;
+                    let _ = ui.toggle(id, "Hidden", false);
+                    let _ = ui.toggle(id, "is_debuff", harmful);
+                    let _ = ui.toggle(id, "has_stacks", buff.stacks.is_some());
+                    let _ = ui.toggle(id, "is_undispellable", buff.undispellable);
+                    if let Ok(img) = ui.resolve(id, "BuffImage") {
+                        let _ = ui.bind_image(img, buff.icon.clone());
+                    }
+                    if let Ok(ring) = ui.resolve(id, "CircularDuration") {
+                        let _ = ui.set_progress(ring, buff.duration);
+                    }
+                    if let Some(stacks) = buff.stacks {
+                        let _ = ui.number(id, "stack_count", stacks as i32);
+                    }
+                } else {
+                    ui.set_visible(id, false)?;
+                }
+            }
+        }
+        self.last_buffs.clear();
+        self.last_buffs.extend_from_slice(buffs);
+        Ok(())
+    }
+
+    pub fn bind(&mut self, ui: &mut Ui, facts: &super::HudFacts<'_>) -> Result<(), Error> {
+        let hero = facts.hero.as_ref();
+        let portrait = facts.portrait.as_ref();
+        let hero_class = facts.hero_class;
+        let scepter = facts.scepter;
+        let shard = facts.shard;
+        let buffs = facts.buffs;
+        let board = &facts.top;
         if self.last_hero.as_ref().map(Option::as_ref) != Some(hero) {
             self.hero(ui, hero)?;
             self.last_hero = Some(hero.cloned());
         }
+        if let Some(pid) = self.portrait
+            && self.last_portrait.as_ref() != portrait
+        {
+            ui.bind_image(pid, portrait.cloned())?;
+            self.last_portrait = portrait.cloned();
+        }
+        if self.last_hero_class.as_deref() != hero_class {
+            if let Some(old) = self.last_hero_class.take()
+                && let Ok(cls) = ui.class(&old)
+            {
+                let _ = ui.set_class(self.center_block, &cls, false);
+            }
+            if let Some(new) = hero_class {
+                if let Ok(cls) = ui.class(new) {
+                    let _ = ui.set_class(self.center_block, &cls, true);
+                }
+                self.last_hero_class = Some(new.to_owned());
+            }
+        }
+        if let Some(aghs_id) = self.aghs
+            && self.last_aghs != Some((scepter, shard))
+        {
+            let _ = ui.toggle(aghs_id, "HasScepter", scepter);
+            let _ = ui.toggle(aghs_id, "HasShard", shard);
+            self.last_aghs = Some((scepter, shard));
+        }
+        self.bind_buffs(ui, buffs)?;
         let previous = self.previous.as_ref();
         if previous == Some(board) {
             return Ok(());
