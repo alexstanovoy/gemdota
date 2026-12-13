@@ -466,3 +466,16 @@ const _: () = assert!(
 mod audio;
 #[cfg(target_arch = "wasm32")]
 pub use audio::BrowserDevice;
+
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "snapshot",
+    feature = "deterministic-render"
+))]
+mod capture;
+#[cfg(all(
+    target_arch = "wasm32",
+    feature = "snapshot",
+    feature = "deterministic-render"
+))]
+pub use capture::{CaptureOutput, WebCaptureRunner, capture_frame};
