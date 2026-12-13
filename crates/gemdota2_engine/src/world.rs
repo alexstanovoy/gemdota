@@ -489,17 +489,28 @@ impl<'a> WorldFrame<'a> {
         self.earlier.glyphs.iter().find(|g| g.team == team).copied()
     }
     pub fn night(&self) -> bool {
+        self.time_of_day().0
+    }
+
+    /// Current day/night state and remaining ticks until the next natural turn
+    /// (`None` when a temporary day/night override is active).
+    pub fn time_of_day(&self) -> (bool, Option<u32>) {
         match self.earlier.time_of_day_override {
-            Some(bota_proto::TimeOfDayOverride::Night) => true,
-            Some(bota_proto::TimeOfDayOverride::Day) => false,
+            Some(bota_proto::TimeOfDayOverride::Night) => (true, None),
+            Some(bota_proto::TimeOfDayOverride::Day) => (false, None),
             None => {
-                bota_core::time_of_day(
+                let tod = bota_core::time_of_day(
                     self.earlier.day_tick(),
                     bota_core::rules::Schedule::of(self.pregame),
-                )
-                .night
+                );
+                (tod.night, Some(tod.ticks_left))
             }
         }
+    }
+
+    /// Whether global all-vision is active for this frame (e.g. demo or cheat switch).
+    pub fn all_vision(&self) -> bool {
+        self.earlier.cheats.is_some_and(|cheats| cheats.all_vision)
     }
 
     #[cfg(feature = "snapshot")]

@@ -6,14 +6,31 @@ use bota_proto::{Angle, Fixed, Vec2};
 
 const Q16: i64 = 1 << 16;
 const NS_PER_SEC: i128 = 1_000_000_000;
+// Binary client camera ConVar defaults verified against Dota 2 7.42a (build 7029):
+//   dota_camera_speed = 3000.0
+//   dota_camera_distance = 1200.0
+//   dota_camera_distance_min = 1134.0
+//   dota_camera_distance_teamspec = 2600.0
+//   dota_camera_yaw = 90.0 deg (+Y north = 16384 brads)
+//   dota_camera_pitch_max = 60.0 deg (-60 deg downward = 54613 brads)
+//   dota_camera_pitch_min = 38.0 deg (-38 deg downward = 58618 brads)
+//   dota_camera_fov_max = 70.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(35 deg)) = 55.414 deg)
+//   dota_camera_fov_min = 45.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(22.5 deg)) = 34.497 deg)
+//   dota_camera_fov_min_teamspec = 55.0 deg (4:3 Hor+ -> vFOV = 2*atan(0.75*tan(27.5 deg)) = 44.844 deg)
 const DEFAULT_PAN_SPEED_Q16: i64 = 3000 * Q16;
-const DEFAULT_DISTANCE_Q16: i64 = 1134 * Q16;
-const MIN_DISTANCE_Q16: i64 = 600 * Q16;
-const MAX_DISTANCE_Q16: i64 = 2200 * Q16;
-const ZOOM_STEP_Q16: i64 = 80 * Q16;
-// Default Dota 2 camera: facing north (+Y, +90 deg) pitched -60 deg downward.
+const DEFAULT_DISTANCE_Q16: i64 = 1200 * Q16;
+const MIN_DISTANCE_Q16: i64 = 1134 * Q16;
+const MAX_DISTANCE_Q16: i64 = 2600 * Q16;
+const DEFAULT_ZOOM_Q16: i64 = Q16 / 2;
+const ZOOM_STEP_Q16: i64 = Q16 / 16;
 const DEFAULT_YAW: Angle = Angle { brads: 16384 };
 const DEFAULT_PITCH: Angle = Angle { brads: 54613 };
+const MIN_PITCH: Angle = Angle { brads: 58618 };
+// Focal-length-to-viewport-height ratios: 1 / (2 * 0.75 * tan(fov_4_3 / 2)), scaled by 1_000_000.
+const FOCAL_SCALE: u64 = 1_000_000;
+const FOCAL_RATIO_DEFAULT: i64 = 952_099;
+const FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
+const FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
 const DEFAULT_BOUND: i64 = 8192 * Q16;
 
 /// Pure fixed-point heightfield supplying terrain elevation and ray-terrain depth.
@@ -184,9 +201,9 @@ pub struct CameraRig {
     key_pan: [i8; 2],
     edge_pan: [i8; 2],
     pan_speed_q16: i64,
-    distance_q16: i64,
+    zoom_q16: i64,
     yaw: Angle,
-    pitch: Angle,
+    pitch_override: Option<Angle>,
     follow: bool,
 }
 
@@ -203,9 +220,9 @@ impl CameraRig {
             key_pan: [0, 0],
             edge_pan: [0, 0],
             pan_speed_q16: DEFAULT_PAN_SPEED_Q16,
-            distance_q16: DEFAULT_DISTANCE_Q16,
+            zoom_q16: DEFAULT_ZOOM_Q16,
             yaw: DEFAULT_YAW,
-            pitch: DEFAULT_PITCH,
+            pitch_override: None,
             follow: false,
         }
     }
@@ -220,7 +237,7 @@ impl CameraRig {
 
     pub fn set_angles(&mut self, yaw: Angle, pitch: Angle) {
         self.yaw = yaw;
-        self.pitch = pitch;
+        self.pitch_override = Some(pitch);
     }
 
     pub fn set_pan_speed(&mut self, at: Instant, units_per_second: Fixed) {
@@ -228,10 +245,52 @@ impl CameraRig {
         self.pan_speed_q16 = i64::from(units_per_second.raw.max(0));
     }
 
+    fn distance_q16(&self) -> i64 {
+        if self.zoom_q16 <= DEFAULT_ZOOM_Q16 {
+            let u = self.zoom_q16 * 2;
+            MIN_DISTANCE_Q16 + (((DEFAULT_DISTANCE_Q16 - MIN_DISTANCE_Q16) * u) >> 16)
+        } else {
+            let u = (self.zoom_q16 - DEFAULT_ZOOM_Q16) * 2;
+            DEFAULT_DISTANCE_Q16 + (((MAX_DISTANCE_Q16 - DEFAULT_DISTANCE_Q16) * u) >> 16)
+        }
+    }
+
+    #[must_use]
+    pub fn pitch(&self) -> Angle {
+        if let Some(pitch) = self.pitch_override {
+            return pitch;
+        }
+        if self.zoom_q16 >= DEFAULT_ZOOM_Q16 {
+            return DEFAULT_PITCH;
+        }
+        let u = self.zoom_q16 * 2;
+        let min_b = i64::from(MIN_PITCH.brads);
+        let max_b = i64::from(DEFAULT_PITCH.brads);
+        let brads = min_b + (((max_b - min_b) * u) >> 16);
+        Angle {
+            brads: brads as u16,
+        }
+    }
+
+    fn focal_ratio(&self) -> u64 {
+        // Match client camera smoothstep on normalized zoom z in [0, 1]: s = z^2 * (3 - 2z).
+        let z = self.zoom_q16.clamp(0, Q16);
+        let z2 = (z * z) >> 16;
+        let s = (z2 * (3 * Q16 - 2 * z)) >> 16;
+        let ratio = if z <= DEFAULT_ZOOM_Q16 {
+            let u = (s * 2).clamp(0, Q16);
+            FOCAL_RATIO_ZOOM_IN + (((FOCAL_RATIO_DEFAULT - FOCAL_RATIO_ZOOM_IN) * u) >> 16)
+        } else {
+            let u = ((s - DEFAULT_ZOOM_Q16) * 2).clamp(0, Q16);
+            FOCAL_RATIO_DEFAULT + (((FOCAL_RATIO_TEAMSPEC - FOCAL_RATIO_DEFAULT) * u) >> 16)
+        };
+        ratio.max(1) as u64
+    }
+
     #[must_use]
     pub fn distance(&self) -> Fixed {
         Fixed {
-            raw: self.distance_q16 as i32,
+            raw: self.distance_q16() as i32,
         }
     }
 
@@ -334,10 +393,7 @@ impl CameraRig {
 
     pub fn zoom(&mut self, steps: i32) {
         let change = i64::from(steps).saturating_mul(ZOOM_STEP_Q16);
-        self.distance_q16 = self
-            .distance_q16
-            .saturating_sub(change)
-            .clamp(MIN_DISTANCE_Q16, MAX_DISTANCE_Q16);
+        self.zoom_q16 = self.zoom_q16.saturating_sub(change).clamp(0, Q16);
     }
 
     pub fn center_on(&mut self, at: Instant, target: Vec2) {
@@ -356,6 +412,22 @@ impl CameraRig {
         self.follow = follow;
     }
 
+    /// Evaluate the active ground focus point (including terrain height) at `at`.
+    #[must_use]
+    pub fn focus_point(
+        &self,
+        at: Instant,
+        terrain: &TerrainGrid,
+        hero_pos: Option<Vec2>,
+    ) -> WorldPoint {
+        let focus = if self.follow {
+            hero_pos.unwrap_or_else(|| self.focus_at(at))
+        } else {
+            self.focus_at(at)
+        };
+        WorldPoint::at(focus, terrain.height_at(focus))
+    }
+
     /// Construct the exact fixed-point `picking::Camera` at `at` over `terrain`.
     pub fn camera(
         &self,
@@ -364,12 +436,9 @@ impl CameraRig {
         terrain: &TerrainGrid,
         hero_pos: Option<Vec2>,
     ) -> Result<Camera, PickError> {
-        let focus = if self.follow {
-            hero_pos.unwrap_or_else(|| self.focus_at(at))
-        } else {
-            self.focus_at(at)
-        };
-        let ground_z = terrain.height_at(focus);
+        let target = self.focus_point(at, terrain, hero_pos).raw();
+        let distance_q16 = self.distance_q16();
+        let pitch = self.pitch();
         // Compute unit forward vector in Q2.30 to step backward by `distance_q16`.
         let unit_dir = |angle: Angle| -> [i64; 2] {
             let v = bota_core::heading_of(angle);
@@ -378,22 +447,20 @@ impl CameraRig {
             [(x << 30) / len, (y << 30) / len]
         };
         let [yx, yy] = unit_dir(self.yaw);
-        let [cos_p, sin_p] = unit_dir(self.pitch);
+        let [cos_p, sin_p] = unit_dir(pitch);
         let fwd = [(yx * cos_p) >> 30, (yy * cos_p) >> 30, sin_p];
         let eye = [
-            i64::from(focus.x.raw)
-                - ((i128::from(fwd[0]) * i128::from(self.distance_q16)) >> 30) as i64,
-            i64::from(focus.y.raw)
-                - ((i128::from(fwd[1]) * i128::from(self.distance_q16)) >> 30) as i64,
-            i64::from(ground_z.raw)
-                - ((i128::from(fwd[2]) * i128::from(self.distance_q16)) >> 30) as i64,
+            target[0] - ((i128::from(fwd[0]) * i128::from(distance_q16)) >> 30) as i64,
+            target[1] - ((i128::from(fwd[1]) * i128::from(distance_q16)) >> 30) as i64,
+            target[2] - ((i128::from(fwd[2]) * i128::from(distance_q16)) >> 30) as i64,
         ];
-        // ~26.5 deg vertical FOV: 1 / (2 * tan(13.25 deg)) ≈ 2.123.
-        let focal_pixels = (u64::from(viewport[1]) * 2123 / 1000).max(1) as u32;
+        let focal_pixels = ((u64::from(viewport[1]) * self.focal_ratio() + FOCAL_SCALE / 2)
+            / FOCAL_SCALE)
+            .max(1) as u32;
         Camera::new(
             WorldPoint::from_raw(eye),
             self.yaw,
-            self.pitch,
+            pitch,
             viewport,
             focal_pixels,
         )
