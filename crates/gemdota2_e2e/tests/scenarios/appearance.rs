@@ -37,7 +37,7 @@ fn a_disclosed_template_resolves_its_actual_model_and_animation_source() {
     .unwrap();
     expect(
         graph.sequence_count(),
-        Expected::contract("7.42a build 6997 Axe ASEQ", 73),
+        Expected::contract("7.42a build 7029 Axe ASEQ", 75),
     );
     expect(
         resident.model.bones.len(),

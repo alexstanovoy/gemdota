@@ -215,5 +215,5 @@ fn hero_models_author_resolved_sockets_and_no_sequence_ik_locks() {
             counts[4] += 1;
         }
     }
-    assert_eq!(counts, [127, 1112, 1, 0, 13471]);
+    assert_eq!(counts, [128, 1126, 1, 0, 13573]);
 }

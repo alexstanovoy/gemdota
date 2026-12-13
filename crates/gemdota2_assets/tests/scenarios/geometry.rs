@@ -70,7 +70,7 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
 }
 
 #[test]
-fn enabled_hero_geometry_agrees_with_build_6997_mdat_counts() {
+fn enabled_hero_geometry_agrees_with_build_7029_mdat_counts() {
     use heatel::keyvalues::{parse_ordered, text};
     let install = super::install();
     let mut models = 0;
@@ -120,9 +120,9 @@ fn enabled_hero_geometry_agrees_with_build_6997_mdat_counts() {
         errors.len(),
         &errors[..errors.len().min(8)]
     );
-    assert_eq!((models, sockets, switches), (127, 1112, 117));
-    assert_eq!(triangles, [531687, 335170]);
-    assert_eq!((cloth, nodes), (99, 9362));
+    assert_eq!((models, sockets, switches), (128, 1126, 118));
+    assert_eq!(triangles, [601969, 364608]);
+    assert_eq!((cloth, nodes), (100, 9900));
     assert_eq!(faces, 121);
 }
 

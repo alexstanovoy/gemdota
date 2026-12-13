@@ -152,8 +152,8 @@ fn axe_attack_eligibility_and_upper_body_weights_follow_aseq() {
     assert_eq!(mask.weights[25], Weight::ZERO);
     assert_eq!(mask.weights[26], Weight::ZERO);
     assert_eq!(graph.mask_count(), 2);
-    assert_eq!(graph.clip_count(), 72);
-    assert_eq!(graph.sequence_count(), 73);
+    assert_eq!(graph.clip_count(), 74);
+    assert_eq!(graph.sequence_count(), 75);
 }
 
 #[test]
@@ -838,14 +838,14 @@ fn enabled_roster_retains_every_graph_and_replays_each_phys_rig_from_a_checkpoin
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(models, 127);
-    assert_eq!(tables, [13471, 13073, 293, 1112, 113]);
-    assert_eq!(physics, [99, 9362, 25919, 755, 603, 1553]);
-    assert_eq!(events, [6614, 2226, 675, 448]);
-    assert_eq!(shape, [126, 120, 440, 389, 44, 147]);
-    assert_eq!(wind_layers, [1, 30, 46, 13, 9]);
-    assert_eq!(cloth_events, [675, 214, 62]);
-    assert_eq!(bindings, [1517, 284, 15, 42]);
+    assert_eq!(models, 128);
+    assert_eq!(tables, [13573, 13169, 294, 1126, 114]);
+    assert_eq!(physics, [100, 9900, 27146, 917, 603, 1696]);
+    assert_eq!(events, [6633, 2234, 713, 449]);
+    assert_eq!(shape, [126, 121, 440, 389, 44, 161]);
+    assert_eq!(wind_layers, [1, 30, 49, 16, 10]);
+    assert_eq!(cloth_events, [713, 214, 62]);
+    assert_eq!(bindings, [1521, 289, 15, 42]);
 }
 
 #[test]
@@ -1221,8 +1221,8 @@ fn all_enabled_ability_scripts_preserve_omissions_and_slot_distribution() {
             }] += 1;
         }
     }
-    assert_eq!(local_slots, [1170, 134, 5, 1]);
-    assert_eq!(slots, [1167, 137, 5, 1]);
+    assert_eq!(local_slots, [1181, 136, 5, 1]);
+    assert_eq!(slots, [1178, 139, 5, 1]);
 }
 
 #[test]
@@ -1240,7 +1240,7 @@ fn older_phys_without_a_position_partition_keeps_its_nodes_and_bone_simulation()
         .filter_map(|(_, unit)| unit.get("Model").and_then(Kv::as_str))
         .filter(|path| path.ends_with(".vmdl"))
         .collect::<BTreeSet<_>>();
-    assert_eq!(models.len(), 194);
+    assert_eq!(models.len(), 197);
     let mut legacy = 0;
     let mut beast = false;
     let mut courier = false;

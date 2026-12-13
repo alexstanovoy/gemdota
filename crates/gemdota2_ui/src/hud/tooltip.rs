@@ -224,7 +224,9 @@ impl Tooltips {
         ui.set_visible(ui.resolve(window, "AbilityDetailsV2")?, false)?;
         ui.toggle(window, "IsItem", item)?;
         ui.toggle(id, "Item", item)?;
-        ui.toggle(id, "IsAbility", !item)?;
+        if let Ok(class) = ui.class("IsAbility") {
+            ui.set_class(id, &class, !item)?;
+        }
         ui.toggle(id, "HideLore", d.lore.is_none())?;
         let name = d
             .name

@@ -28,10 +28,10 @@ fn cosmetics() -> &'static Cosmetics {
 }
 
 #[test]
-fn build_6997_has_the_model_archive_and_embedded_blocks() {
+fn build_7029_has_the_model_archive_and_embedded_blocks() {
     let install = install();
     let models = install.entries().filter(|entry| entry.ext() == "vmdl_c");
-    assert_eq!(models.count(), 18_683);
+    assert_eq!(models.count(), 19_170);
     let bytes = install.read("models/heroes/axe/axe.vmdl_c").unwrap();
     let resource = heatel::Resource::parse(&bytes).unwrap();
     for kind in [b"DATA", b"CTRL", b"MDAT", b"ASEQ", b"ANIM"] {

@@ -734,13 +734,14 @@ fn installed_hero_grid_fits_the_full_authorized_roster_and_shapes_every_hero_in_
     };
     let data = install();
     let roster = data.heroes();
-    assert_eq!(roster.len(), 127);
+    assert_eq!(roster.len(), 128);
     let mut screen = HeroPick::mount(mount(22), &roster).unwrap();
+    let availability = vec![Availability::Available; roster.len()];
     screen
         .bind(
             UiTime::ZERO,
             PickView {
-                availability: &[Availability::Available; 127],
+                availability: &availability,
                 inspected: Some(roster[0].id),
                 can_lock: true,
                 locked: false,

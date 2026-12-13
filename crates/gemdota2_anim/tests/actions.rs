@@ -468,12 +468,12 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
         }
     }
     // Raw KV activity names joined to all ASEQ activity rows, independent of draws.
-    assert_eq!(attacks, 127);
+    assert_eq!(attacks, 128);
     // Include the 15 explicit _base links above as well as verifying the
-    // original 1,310 local rows independently of the resolver.
+    // original 1,323 local rows independently of the resolver (build 7029).
     assert_eq!(inherited, [10, 3, 2]);
-    assert_eq!(missing, [52, 9, 69]);
-    assert_eq!(cast, [459, 86, 130, 10, 625]);
+    assert_eq!(missing, [52, 9, 70]);
+    assert_eq!(cast, [464, 87, 131, 9, 632]);
     assert_eq!(
         [
             cast[0] + 15,
@@ -482,10 +482,10 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
             cast[3] - 2,
             cast[4] - 3
         ],
-        [474, 76, 130, 8, 622]
+        [479, 77, 131, 7, 629]
     );
     assert_eq!(inherited_channels, 1);
-    assert_eq!(channel, [1297, 0, 5, 1, 7]);
+    assert_eq!(channel, [1310, 0, 5, 1, 7]);
     assert_eq!(
         [
             channel[0] + inherited_channels,
@@ -494,7 +494,7 @@ fn every_enabled_hero_selects_an_attack_and_every_ability_reports_its_exact_rout
             channel[3],
             channel[4] - inherited_channels
         ],
-        [1298, 0, 5, 1, 6]
+        [1311, 0, 5, 1, 6]
     );
 }
 

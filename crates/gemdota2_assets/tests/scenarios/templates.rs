@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
     let install = super::install();
     let templates = super::catalog();
-    assert_eq!(templates.iter().filter(|v| v.hero.is_some()).count(), 127);
+    assert_eq!(templates.iter().filter(|v| v.hero.is_some()).count(), 128);
     for (id, scale) in [
         (2, 65536),
         (14, 64225),
@@ -25,7 +25,7 @@ fn enabled_heroes_and_unit_templates_resolve_declared_scales_models_and_rigs() {
         .filter(|v| v.hero.is_none())
         .filter_map(|v| v.model.as_deref())
         .collect::<BTreeSet<_>>();
-    assert_eq!(paths.len(), 194);
+    assert_eq!(paths.len(), 197);
     let mut failures = Vec::new();
     for path in paths {
         match model(install, path, Class::World) {

@@ -5,7 +5,7 @@ use heatel::panorama::read_layout;
 
 #[test]
 fn ability_header_inherits_dotastyles_and_the_detail_sheet_overrides_label_defaults() {
-    // Build 6997, panorama/styles/{dotastyles,ability_details}.vcss_c.
+    // Build 7029, panorama/styles/{dotastyles,ability_details}.vcss_c.
     let mut ui = stock_with("ability_details", |_, _, _| {});
     let header = ui.resolve(ui.root(), "AbilityHeader").unwrap();
     let name = ui.resolve(header, "AbilityName").unwrap();
@@ -17,20 +17,14 @@ fn ability_header_inherits_dotastyles_and_the_detail_sheet_overrides_label_defau
     assert_eq!(label.style.text.size, U::px(18));
     assert_eq!(label.style.text.family.split(',').next(), Some("Reaver"));
     assert_eq!(label.style.text.spacing, U::from_raw(32));
-    assert_eq!(label.style.layout.padding[3], Length::Px(U::px(4)));
+    assert_eq!(label.style.layout.padding[3], Length::Px(U::px(0)));
     let value = ui.panel(level).unwrap();
     assert_eq!(value.attr("text"), Some("#DOTA_AbilityTooltip_Level"));
     assert_eq!(value.style.layout.align, [Align::End, Align::Center]);
     assert_eq!(value.style.text.size, U::px(15));
-    let ability = ui.class("IsAbility").unwrap();
     let fake = ui.class("IsFakeItem").unwrap();
-    ui.set_class(ui.root(), &ability, true).unwrap();
     ui.set_class(ui.root(), &fake, true).unwrap();
     ui.flush();
-    assert_eq!(
-        ui.panel(name).unwrap().style.layout.padding[3],
-        Length::Px(U::px(8))
-    );
     assert_eq!(
         ui.panel(level).unwrap().style.layout.visibility,
         Visibility::Collapse
