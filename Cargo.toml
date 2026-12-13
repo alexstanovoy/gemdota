@@ -32,7 +32,7 @@ gemdota2_particles = { path = "crates/gemdota2_particles", default-features = fa
 bytemuck = { version = "1.25.2", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 gemdota2_anim = { path = "crates/gemdota2_anim", default-features = false }
-glam = { version = "0.33.12", default-features = false, features = ["libm"] }
+glam = { version = "0.33.12", default-features = false, features = ["libm", "scalar-math"] }
 gemdota2_assets = { path = "crates/gemdota2_assets", default-features = false }
 blake3 = { version = "1.8.7", default-features = false }
 miniz_oxide = { version = "0.9.1", default-features = false }
@@ -62,6 +62,8 @@ bota_core = { path = "../bota/crates/bota_core", default-features = false }
 gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
 bota_proto = { path = "../bota/crates/bota_proto", default-features = false }
 gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
+gemdota2_draw = { path = "crates/gemdota2_draw", default-features = false }
+gemdota2_client = { path = "crates/gemdota2_client", default-features = false }
 gemdota2_present = { path = "crates/gemdota2_present", default-features = false }
 gemdota2_web = { path = "crates/gemdota2_web", default-features = false }
 gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = false }

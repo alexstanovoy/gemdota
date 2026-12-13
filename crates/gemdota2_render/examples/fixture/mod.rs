@@ -30,7 +30,7 @@ pub struct Fixture {
 
 #[derive(Serialize, Deserialize)]
 pub struct Texture {
-    format: wgpu::TextureFormat,
+    format: PageFormat,
     size: [u32; 2],
     display: [u32; 2],
     mips: u32,
@@ -143,7 +143,7 @@ impl Fixture {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
+        format: PageFormat,
         populated: bool,
     ) -> Result<Renderer, String> {
         self.build_size(device, queue, format, populated, SIZE)
@@ -153,7 +153,7 @@ impl Fixture {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
+        format: PageFormat,
         populated: bool,
         size: [u32; 2],
     ) -> Result<Renderer, String> {

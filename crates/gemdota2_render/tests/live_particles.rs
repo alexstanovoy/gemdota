@@ -89,7 +89,7 @@ fn evaluated_spell_spans_survive_both_buffer_swaps_and_match_all_cpu_words() {
     let page = Page {
         size: [1, 1],
         display: [1, 1],
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         layers: 1,
         mips: 1,
         data: &[255; 4],

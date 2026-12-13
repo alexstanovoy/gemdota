@@ -56,7 +56,7 @@ pub async fn probe(canvas: HtmlCanvasElement, indirect: bool) -> Result<Probe, J
     };
     let config = Config {
         size: [width, height],
-        format,
+        format: from_wgpu_format(format).map_err(|e| e.to_string())?,
         shadow_size: 256,
         batching,
         timestamps: true,
@@ -186,7 +186,7 @@ fn setup(device: &wgpu::Device, queue: &wgpu::Queue, config: Config) -> Result<R
         display: [1, 1],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[255, 0, 0, 255],
     };
     let material = Material {

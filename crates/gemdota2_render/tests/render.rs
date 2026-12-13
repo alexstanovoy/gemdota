@@ -41,7 +41,7 @@ fn white() -> Page<'static> {
         display: [1, 1],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[255; 4],
     }
 }
@@ -115,7 +115,7 @@ fn ordered_compaction_depth_skin_fog_and_transactional_slot_reuse() {
         display: [1, 1],
         layers: 2,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[0, 255, 0, 255, 255, 0, 0, 255],
     };
     let mat = Material {
@@ -232,7 +232,7 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
         display: [1, 1],
         layers: 2,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[255, 255, 255, 255, 0, 0, 255, 255],
     };
     let overlay = Overlay {
@@ -373,7 +373,7 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
         display: [width, height],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        format: PageFormat::Bc1RgbaUnormSrgb,
         data: level.data(),
     };
     let texture = Image {
@@ -683,7 +683,7 @@ fn malformed_scene_data_is_rejected_before_gpu_work_or_advancing_the_epoch() {
         display: [4, 4],
         layers: 1,
         mips: 2,
-        format: wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+        format: PageFormat::Bc1RgbaUnormSrgb,
         data: &[0; 8],
     };
     let load = |scene: &Scene<'_>| Renderer::new(&device, &queue, config, scene).err();
@@ -816,7 +816,7 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
         display: [4, 2],
         layers: 2,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: PageFormat::R8Unorm,
         data: &[0; 16],
     };
     let overlay = Overlay {
@@ -1129,11 +1129,11 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
         display: [1; 2],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: PageFormat::R8Unorm,
         data: &[255],
     };
     let image = Page {
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[0, 255, 0, 255],
         ..mask
     };
@@ -1220,7 +1220,7 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
         display: [1; 2],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: PageFormat::R8Unorm,
         data: &[255],
     };
     let scene = Scene {
@@ -1315,7 +1315,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
         display: [1; 2],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: PageFormat::R8Unorm,
         data: &[255],
     };
     // 2x1 luminance-only opacity mask (left black RGB=0 A=255, right white RGB=255 A=255).
@@ -1324,7 +1324,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
         display: [2, 1],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         data: &[0, 0, 0, 255, 255, 255, 255, 255],
     };
     let scene = Scene {
@@ -1451,7 +1451,7 @@ fn particle_pipelines_compiled_once() {
         display: [1; 2],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: PageFormat::R8Unorm,
         data: &[255],
     };
     let epoch = Epoch::new(10);

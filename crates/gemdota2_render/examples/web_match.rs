@@ -57,7 +57,9 @@ pub async fn open_match(
     surface.configure(&device, &config);
     let guard = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let scene = fixture::Fixture::decode(bytes)?;
-    let renderer = scene.build(&device, &queue, format, true)?;
+    let page_format =
+        gemdota2_render::from_wgpu_format(format).ok_or("unsupported surface format")?;
+    let renderer = scene.build(&device, &queue, page_format, true)?;
     if let Some(error) = guard.pop().await {
         return Err(error.to_string().into());
     }

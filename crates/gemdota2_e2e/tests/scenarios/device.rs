@@ -94,7 +94,7 @@ pub(super) fn verify_actor(
     let (device, queue) = device();
     let config = gpu::Config {
         size: [128, 128],
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: gpu::PageFormat::Rgba8UnormSrgb,
         shadow_size: 128,
         batching: gpu::Batching::Direct,
         timestamps: false,
@@ -145,7 +145,7 @@ pub(super) fn verify_actor(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: config.format,
+        format: gpu::to_wgpu_format(config.format),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     });

@@ -3,8 +3,8 @@
 //! `engine`, `feed`, `render`, `ui`, `audio`, `anim`, or `particles`.
 
 pub use crate::{
-    HostEvent, Modifiers, MountStats, OwnedPage, PRODUCT_SAFE, PresentError, Presenter,
-    TransportStatus, feed_all_shards,
+    Client, ClientError, DrawFrame, FrameDigest, HostEvent, Modifiers, MountStats, OwnedPage,
+    PRODUCT_SAFE, PageFormat, PresentError, Presenter, TransportStatus, feed_all_shards,
     gpu::{self, GpuContext, GpuError, SurfaceState},
 };
 

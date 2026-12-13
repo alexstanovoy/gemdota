@@ -78,6 +78,11 @@ impl<T> Link<T> {
     pub const fn from_digest(name: [u8; 16]) -> Self {
         Self(name, PhantomData)
     }
+
+    #[must_use]
+    pub const fn digest(self) -> [u8; 16] {
+        self.0
+    }
 }
 impl<T: Asset> Link<T> {
     pub(crate) fn id(self) -> Id {

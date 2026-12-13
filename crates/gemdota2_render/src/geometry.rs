@@ -1,4 +1,7 @@
-use crate::{Blend, Error, Material, Model, Page, Scene, Surface, Vertex, cull::with_w, gpu::*};
+use crate::{
+    Blend, Error, Material, Model, Page, Scene, Surface, Vertex, cull::with_w, device::Limits,
+    gpu::*,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
@@ -44,14 +47,12 @@ pub(crate) fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u
 }
 
 impl Geometry {
-    pub fn new(scene: &Scene<'_>, limits: &wgpu::Limits) -> Result<Self, Error> {
+    pub fn new(scene: &Scene<'_>, limits: &Limits) -> Result<Self, Error> {
         let mut g = Self::default();
-        let storage = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
+        let storage = limits.storage_cap();
         bounded::<GpuMaterial>(scene.materials.len() as u64, storage, "material table")?;
         for material in scene.materials {
-            g.materials.push(material.pack(scene.pages)?);
+            g.materials.push(pack_material(*material, scene.pages)?);
         }
         for model in scene.models {
             g.add_model(model, scene.materials, limits, storage)?;
@@ -114,7 +115,7 @@ impl Geometry {
         &mut self,
         model: &Model<'_>,
         materials: &[Material],
-        limits: &wgpu::Limits,
+        limits: &Limits,
         storage: u64,
     ) -> Result<(), Error> {
         if model.capacity == 0 || model.parts.is_empty() || model.bones > 65536 {
@@ -140,7 +141,7 @@ impl Geometry {
             "bone table",
         )?;
         for part in model.parts {
-            if part.material.0 as usize >= materials.len()
+            if part.material.get() as usize >= materials.len()
                 || part.near > 32768
                 || part.far.is_some_and(|far| far <= part.near || far > 32768)
             {
@@ -157,31 +158,31 @@ impl Geometry {
             }
             bounded::<GpuVertex>(
                 self.vertices.len() as u64 + part.vertices.len() as u64,
-                limits.max_buffer_size,
+                limits.buffer_cap(),
                 "vertex buffer",
             )?;
             bounded::<u32>(
                 self.indices.len() as u64 + part.indices.len() as u64,
-                limits.max_buffer_size,
+                limits.buffer_cap(),
                 "index buffer",
             )?;
             let base = self.vertices.len() as u32;
             let first_index = self.indices.len() as u32;
             for vertex in part.vertices {
-                self.vertices.push(vertex.pack(&mut pool)?);
+                self.vertices.push(pack_vertex(*vertex, &mut pool)?);
             }
             self.indices
                 .extend(part.indices.iter().map(|index| index + base));
             let bucket = GpuBucket {
                 first: pool.first,
                 count: pool.count,
-                material: part.material.0,
+                material: part.material.get(),
                 near_squared: u32::from(part.near).pow(2),
                 far_squared: part.far.map_or(u32::MAX, |far| u32::from(far).pow(2)),
                 ..Default::default()
             };
             let index_count = part.indices.len() as u32;
-            if materials[part.material.0 as usize].blend == Blend::Opaque
+            if materials[part.material.get() as usize].blend == Blend::Opaque
                 && self.buckets.last() == Some(&bucket)
             {
                 self.draws.last_mut().expect("paired draw").index_count += index_count;
@@ -206,241 +207,237 @@ impl Geometry {
     }
 }
 
-impl Vertex {
-    fn pack(self, pool: &mut Pool) -> Result<GpuVertex, Error> {
-        let weight: u32 = self.weights.into_iter().map(u32::from).sum();
-        if !matches!(weight, 0 | 32768)
-            || self
-                .joints
-                .into_iter()
-                .zip(self.weights)
-                .any(|(joint, weight)| weight > 0 && u32::from(joint) >= pool.bones)
-        {
-            return Err(Error::Invalid("vertex skin weights or joint"));
-        }
-        if self
-            .normal
-            .iter()
-            .chain(&self.tangent)
-            .chain(&self.uv)
-            .chain(&self.blend)
-            .chain(&self.paint)
-            .chain(&self.softness)
-            .any(|x| !x.is_finite())
-        {
-            return Err(Error::Invalid("non-finite vertex"));
-        }
-        if weight != 0 {
-            for (extent, position) in pool.extent.iter_mut().zip(self.position) {
-                *extent = (*extent).max(position.unsigned_abs());
-            }
-        }
-        Ok(GpuVertex {
-            position: with_w(self.position, 0),
-            normal: with_w(self.normal, 0.),
-            tangent: self.tangent,
-            uv: self.uv,
-            blend: self.blend,
-            paint: self.paint,
-            softness: self.softness,
-            joints: bytemuck::cast(self.joints),
-            weights: bytemuck::cast(self.weights),
-            padding: [0; 2],
-        })
+fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, Error> {
+    let weight: u32 = vertex.weights.into_iter().map(u32::from).sum();
+    if !matches!(weight, 0 | 32768)
+        || vertex
+            .joints
+            .into_iter()
+            .zip(vertex.weights)
+            .any(|(joint, weight)| weight > 0 && u32::from(joint) >= pool.bones)
+    {
+        return Err(Error::Invalid("vertex skin weights or joint"));
     }
+    if vertex
+        .normal
+        .iter()
+        .chain(&vertex.tangent)
+        .chain(&vertex.uv)
+        .chain(&vertex.blend)
+        .chain(&vertex.paint)
+        .chain(&vertex.softness)
+        .any(|x| !x.is_finite())
+    {
+        return Err(Error::Invalid("non-finite vertex"));
+    }
+    if weight != 0 {
+        for (extent, position) in pool.extent.iter_mut().zip(vertex.position) {
+            *extent = (*extent).max(position.unsigned_abs());
+        }
+    }
+    Ok(GpuVertex {
+        position: with_w(vertex.position, 0),
+        normal: with_w(vertex.normal, 0.),
+        tangent: vertex.tangent,
+        uv: vertex.uv,
+        blend: vertex.blend,
+        paint: vertex.paint,
+        softness: vertex.softness,
+        joints: bytemuck::cast(vertex.joints),
+        weights: bytemuck::cast(vertex.weights),
+        padding: [0; 2],
+    })
 }
 
-impl Material {
-    fn pack(self, pages: &[Page<'_>]) -> Result<GpuMaterial, Error> {
-        let images = [
-            Some(self.color),
-            self.normal.map(|n| n.0),
-            self.masks[0],
-            self.masks[1],
-            self.fresnel,
-            self.diffuse_warp,
-        ];
-        let mut scales = [[1.; 2]; 6];
-        for (i, image) in images.iter().enumerate() {
-            let Some(image) = image else { continue };
-            let page = pages
-                .get(image.page.0 as usize)
-                .ok_or(Error::Page(image.page, "missing page"))?;
-            let layers = if i == 0 && self.surface == Surface::MultiBlend && self.terrain.is_none()
-            {
+fn pack_material(material: Material, pages: &[Page<'_>]) -> Result<GpuMaterial, Error> {
+    let images = [
+        Some(material.color),
+        material.normal.map(|n| n.0),
+        material.masks[0],
+        material.masks[1],
+        material.fresnel,
+        material.diffuse_warp,
+    ];
+    let mut scales = [[1.; 2]; 6];
+    for (i, image) in images.iter().enumerate() {
+        let Some(image) = image else { continue };
+        let page = pages
+            .get(image.page.get() as usize)
+            .ok_or(Error::Page(image.page, "missing page"))?;
+        let layers =
+            if i == 0 && material.surface == Surface::MultiBlend && material.terrain.is_none() {
                 4
             } else {
                 1
             };
-            if image
-                .layer
-                .checked_add(layers)
-                .is_none_or(|end| end > page.layers)
-            {
-                return Err(Error::Page(image.page, "layer range"));
-            }
-            scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
-            if (i != 0 && i != 5 || self.ycocg) && page.format.is_srgb() {
-                return Err(Error::Page(image.page, "sRGB data map"));
-            }
-        }
-        if !(0.0..=1.0).contains(&self.cutoff)
-            || !self.ambient_scale.is_finite()
-            || self.floors.iter().any(|x| !(0.0..=1.0).contains(x))
-            || self
-                .tint
-                .iter()
-                .chain(&self.specular)
-                .chain(&self.secondary_tint)
-                .chain(&self.rim)
-                .chain(&self.emission)
-                .chain([&self.exponent])
-                .any(|v| !v.is_finite())
-            || self.blend != Blend::Opaque && self.casts_shadow
+        if image
+            .layer
+            .checked_add(layers)
+            .is_none_or(|end| end > page.layers)
         {
-            return Err(Error::Invalid("material parameters or translucent caster"));
+            return Err(Error::Page(image.page, "layer range"));
         }
-        let pair = |i: usize| {
-            [
-                scales[i][0],
-                scales[i][1],
-                scales[i + 1][0],
-                scales[i + 1][1],
-            ]
-        };
-        let [warp, metal, glow, specular, exponent] = self.floors;
-        let mut uv_transform = [[0.; 4]; 4];
-        let mut terrain_tint = [[1.; 4]; 4];
-        let mut indices = [0; 4];
-        let mut terrain_secondary = [[0.; 4]; 4];
-        let mut terrain_scroll = [[0.; 4]; 4];
-        let mut terrain_normal = [[0.; 4]; 4];
-        if let Some(layers) = self.terrain {
-            if self.surface != Surface::MultiBlend || layers[0].color != self.color {
-                return Err(Error::Invalid("terrain family"));
-            }
-            for (i, layer) in layers.iter().enumerate() {
-                let page = pages
-                    .get(layer.color.page.get() as usize)
-                    .ok_or(Error::Invalid("terrain page"))?;
-                if layer.color.layer >= page.layers
-                    || layer.scale <= 0.
-                    || !layer.scale.is_finite()
-                    || !layer.rotation_degrees.is_finite()
-                    || layer.tint.iter().any(|x| !x.is_finite())
-                    || (page.format.is_srgb() && layer.ycocg)
-                {
-                    return Err(Error::Invalid("terrain layer"));
-                }
-                let (s, c) = libm::sincosf(layer.rotation_degrees.to_radians());
-                uv_transform[i] = [
-                    c / layer.scale,
-                    s / layer.scale,
-                    page.display[0] as f32 / page.size[0] as f32,
-                    page.display[1] as f32 / page.size[1] as f32,
-                ];
-                terrain_tint[i] = with_w(layer.tint, if layer.ycocg { 1. } else { 0. });
-                terrain_secondary[i] = with_w(layer.secondary, 0.);
-                terrain_scroll[i] = [
-                    layer.offset[0],
-                    layer.offset[1],
-                    layer.scroll[0],
-                    layer.scroll[1],
-                ];
-                if let Some((image, packing)) = layer.normal {
-                    let normal = pages
-                        .get(image.page.get() as usize)
-                        .ok_or(Error::Invalid("terrain normal page"))?;
-                    if normal.format.is_srgb() || image.layer >= normal.layers {
-                        return Err(Error::Invalid("terrain normal layer"));
-                    }
-                    terrain_normal[i] = [
-                        normal.display[0] as f32 / normal.size[0] as f32,
-                        normal.display[1] as f32 / normal.size[1] as f32,
-                        packing as u32 as f32,
-                        image.layer as f32,
-                    ];
-                }
-                indices[i] = layer.color.layer;
-            }
+        scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
+        if (i != 0 && i != 5 || material.ycocg) && page.format.is_srgb() {
+            return Err(Error::Page(image.page, "sRGB data map"));
         }
-        let mut water = [[0.; 4]; 8];
-        if self.water.is_some() != (self.surface == Surface::Water) {
-            return Err(Error::Invalid("water family"));
-        }
-        if let Some(w) = self.water {
-            water = [
-                [w.normal_scale, w.interval, w.scroll, w.bump],
-                [w.noise_scale, w.noise_strength, w.reflectance, 0.],
-                w.reflection,
-                w.refraction,
-                w.fog,
-                [
-                    w.world_scale,
-                    w.time_scale,
-                    w.flow_exponent,
-                    w.shadow_factor,
-                ],
-                w.glint,
-                with_w(w.reflection_tint, f32::from(w.shade_fog)),
-            ];
-            if water.iter().flatten().any(|v| !v.is_finite())
-                || w.interval <= 0.
-                || w.normal_scale <= 0.
-                || w.fog[3] <= 0.
-                || self.normal.is_none()
-                || self.masks[0].is_none()
-            {
-                return Err(Error::Invalid("water parameters"));
-            }
-        }
-        let hero = [
-            self.specular_scale,
-            self.rim_floor,
-            f32::from(self.warp_rows),
-            f32::from(self.warp_after_shadow),
-        ];
-        if terrain_scroll
-            .iter()
-            .flatten()
-            .chain(terrain_secondary.iter().flatten())
-            .chain(&hero)
-            .any(|n| !n.is_finite())
-        {
-            return Err(Error::Invalid("material response"));
-        }
-        Ok(GpuMaterial {
-            hero,
-            terrain_secondary,
-            terrain_scroll,
-            terrain_normal,
-            uv_transform,
-            terrain_tint,
-            indices,
-            water,
-            tint: self.tint,
-            secondary_cutoff: with_w(self.secondary_tint, self.cutoff),
-            specular_exponent: with_w(self.specular, self.exponent),
-            rim: with_w(self.rim, 0.),
-            emission: with_w(self.emission, 0.),
-            floors: [metal, glow, specular, exponent],
-            factors: [warp, self.ambient_scale, 0., 0.],
-            uv_main: pair(0),
-            uv_masks: pair(2),
-            uv_warps: pair(4),
-            lookups: [
-                self.fresnel.map_or(u32::MAX, |i| i.layer),
-                self.diffuse_warp.map_or(u32::MAX, |i| i.layer),
-                u32::from(self.ycocg),
-                u32::from(self.blend == Blend::Opaque),
-            ],
-            layers: std::array::from_fn(|k| images[k].map_or(0, |i| i.layer)),
-            flags: [
-                self.surface as u32,
-                self.normal.map_or(0, |(_, p)| p as u32),
-                u32::from(self.masks[0].is_some()),
-                u32::from(self.masks[1].is_some()),
-            ],
-        })
     }
+    if !(0.0..=1.0).contains(&material.cutoff)
+        || !material.ambient_scale.is_finite()
+        || material.floors.iter().any(|x| !(0.0..=1.0).contains(x))
+        || material
+            .tint
+            .iter()
+            .chain(&material.specular)
+            .chain(&material.secondary_tint)
+            .chain(&material.rim)
+            .chain(&material.emission)
+            .chain([&material.exponent])
+            .any(|v| !v.is_finite())
+        || material.blend != Blend::Opaque && material.casts_shadow
+    {
+        return Err(Error::Invalid("material parameters or translucent caster"));
+    }
+    let pair = |i: usize| {
+        [
+            scales[i][0],
+            scales[i][1],
+            scales[i + 1][0],
+            scales[i + 1][1],
+        ]
+    };
+    let [warp, metal, glow, specular, exponent] = material.floors;
+    let mut uv_transform = [[0.; 4]; 4];
+    let mut terrain_tint = [[1.; 4]; 4];
+    let mut indices = [0; 4];
+    let mut terrain_secondary = [[0.; 4]; 4];
+    let mut terrain_scroll = [[0.; 4]; 4];
+    let mut terrain_normal = [[0.; 4]; 4];
+    if let Some(layers) = material.terrain {
+        if material.surface != Surface::MultiBlend || layers[0].color != material.color {
+            return Err(Error::Invalid("terrain family"));
+        }
+        for (i, layer) in layers.iter().enumerate() {
+            let page = pages
+                .get(layer.color.page.get() as usize)
+                .ok_or(Error::Invalid("terrain page"))?;
+            if layer.color.layer >= page.layers
+                || layer.scale <= 0.
+                || !layer.scale.is_finite()
+                || !layer.rotation_degrees.is_finite()
+                || layer.tint.iter().any(|x| !x.is_finite())
+                || (page.format.is_srgb() && layer.ycocg)
+            {
+                return Err(Error::Invalid("terrain layer"));
+            }
+            let (s, c) = libm::sincosf(layer.rotation_degrees.to_radians());
+            uv_transform[i] = [
+                c / layer.scale,
+                s / layer.scale,
+                page.display[0] as f32 / page.size[0] as f32,
+                page.display[1] as f32 / page.size[1] as f32,
+            ];
+            terrain_tint[i] = with_w(layer.tint, if layer.ycocg { 1. } else { 0. });
+            terrain_secondary[i] = with_w(layer.secondary, 0.);
+            terrain_scroll[i] = [
+                layer.offset[0],
+                layer.offset[1],
+                layer.scroll[0],
+                layer.scroll[1],
+            ];
+            if let Some((image, packing)) = layer.normal {
+                let normal = pages
+                    .get(image.page.get() as usize)
+                    .ok_or(Error::Invalid("terrain normal page"))?;
+                if normal.format.is_srgb() || image.layer >= normal.layers {
+                    return Err(Error::Invalid("terrain normal layer"));
+                }
+                terrain_normal[i] = [
+                    normal.display[0] as f32 / normal.size[0] as f32,
+                    normal.display[1] as f32 / normal.size[1] as f32,
+                    packing as u32 as f32,
+                    image.layer as f32,
+                ];
+            }
+            indices[i] = layer.color.layer;
+        }
+    }
+    let mut water = [[0.; 4]; 8];
+    if material.water.is_some() != (material.surface == Surface::Water) {
+        return Err(Error::Invalid("water family"));
+    }
+    if let Some(w) = material.water {
+        water = [
+            [w.normal_scale, w.interval, w.scroll, w.bump],
+            [w.noise_scale, w.noise_strength, w.reflectance, 0.],
+            w.reflection,
+            w.refraction,
+            w.fog,
+            [
+                w.world_scale,
+                w.time_scale,
+                w.flow_exponent,
+                w.shadow_factor,
+            ],
+            w.glint,
+            with_w(w.reflection_tint, f32::from(w.shade_fog)),
+        ];
+        if water.iter().flatten().any(|v| !v.is_finite())
+            || w.interval <= 0.
+            || w.normal_scale <= 0.
+            || w.fog[3] <= 0.
+            || material.normal.is_none()
+            || material.masks[0].is_none()
+        {
+            return Err(Error::Invalid("water parameters"));
+        }
+    }
+    let hero = [
+        material.specular_scale,
+        material.rim_floor,
+        f32::from(material.warp_rows),
+        f32::from(material.warp_after_shadow),
+    ];
+    if terrain_scroll
+        .iter()
+        .flatten()
+        .chain(terrain_secondary.iter().flatten())
+        .chain(&hero)
+        .any(|n| !n.is_finite())
+    {
+        return Err(Error::Invalid("material response"));
+    }
+    Ok(GpuMaterial {
+        hero,
+        terrain_secondary,
+        terrain_scroll,
+        terrain_normal,
+        uv_transform,
+        terrain_tint,
+        indices,
+        water,
+        tint: material.tint,
+        secondary_cutoff: with_w(material.secondary_tint, material.cutoff),
+        specular_exponent: with_w(material.specular, material.exponent),
+        rim: with_w(material.rim, 0.),
+        emission: with_w(material.emission, 0.),
+        floors: [metal, glow, specular, exponent],
+        factors: [warp, material.ambient_scale, 0., 0.],
+        uv_main: pair(0),
+        uv_masks: pair(2),
+        uv_warps: pair(4),
+        lookups: [
+            material.fresnel.map_or(u32::MAX, |i| i.layer),
+            material.diffuse_warp.map_or(u32::MAX, |i| i.layer),
+            u32::from(material.ycocg),
+            u32::from(material.blend == Blend::Opaque),
+        ],
+        layers: std::array::from_fn(|k| images[k].map_or(0, |i| i.layer)),
+        flags: [
+            material.surface as u32,
+            material.normal.map_or(0, |(_, p)| p as u32),
+            u32::from(material.masks[0].is_some()),
+            u32::from(material.masks[1].is_some()),
+        ],
+    })
 }

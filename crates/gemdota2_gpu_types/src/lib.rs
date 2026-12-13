@@ -6,7 +6,7 @@ pub mod effects;
 pub mod glyph;
 pub mod overlay;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InstanceKey {
     pub slot: u32,
     pub generation: u32,

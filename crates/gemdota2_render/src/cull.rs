@@ -33,80 +33,82 @@ pub(crate) fn with_w<T>([x, y, z]: [T; 3], w: T) -> [T; 4] {
     [x, y, z, w]
 }
 
-impl View {
-    pub(crate) fn uniform(self, viewport: [u32; 2], encode_srgb: bool) -> Result<GpuFrame, Error> {
-        let norm = self
-            .light_direction
+pub(crate) fn view_uniform(
+    view: View,
+    viewport: [u32; 2],
+    encode_srgb: bool,
+) -> Result<GpuFrame, Error> {
+    let norm = view
+        .light_direction
+        .iter()
+        .map(|f| f * f)
+        .sum::<f32>()
+        .sqrt();
+    if view.sample.raw() > 65536
+        || !norm.is_finite()
+        || norm == 0.
+        || view
+            .view_projection
             .iter()
-            .map(|f| f * f)
-            .sum::<f32>()
-            .sqrt();
-        if self.sample.0 > 65536
-            || !norm.is_finite()
-            || norm == 0.
-            || self
-                .view_projection
-                .iter()
-                .chain(&self.light_projection)
-                .flatten()
-                .any(|f| !f.is_finite())
-            || !self.fog_bounds.iter().all(|n| n.is_finite())
-            || self.fog_bounds[2] <= 0.
-            || self.fog_bounds[3] <= 0.
-            || !(0.0..=1.0).contains(&self.fog_light)
-            || self
-                .sun
-                .iter()
-                .chain(&self.ambient)
-                .chain([&self.exposure])
-                .any(|n| !n.is_finite() || *n < 0.)
-        {
-            return Err(Error::Invalid("view or lighting"));
-        }
-        let mut frusta = [[0; 4]; 12];
-        frusta[..6].copy_from_slice(&planes(self.view_projection));
-        frusta[6..].copy_from_slice(&planes(self.light_projection));
-        let e = self.environment.unwrap_or_default();
-        if self.environment.is_some()
-            && (e.fog_end <= e.fog_start
-                || e.fog_exponent <= 0.0
-                || e.shade
-                    .iter()
-                    .chain(&e.ground)
-                    .chain(&e.sky_tint)
-                    .chain(&e.ambient_direction)
-                    .chain(&e.specular)
-                    .chain(&e.specular_direction)
-                    .chain(&e.distance_fog)
-                    .chain(&e.veil_tint)
-                    .chain([&e.fog_start, &e.fog_end, &e.fog_exponent])
-                    .any(|x| !x.is_finite()))
-        {
-            return Err(Error::Invalid("environment"));
-        }
-        Ok(GpuFrame {
-            sky: with_w(e.sky_tint, 0.),
-            ambient_direction: with_w(e.ambient_direction, 0.),
-            shade: with_w(e.shade, f32::from(self.environment.is_some())),
-            ground: with_w(e.ground, 0.),
-            specular: with_w(e.specular, 0.),
-            specular_direction: with_w(e.specular_direction, e.fog_exponent),
-            fog: with_w(e.distance_fog, e.fog_start),
-            veil: with_w(e.veil_tint, e.fog_end),
-            camera: self.view_projection,
-            light_camera: self.light_projection,
-            eye: with_w(self.eye, 0),
-            light: with_w(self.light_direction.map(|n| n / norm), 0.),
-            sun_exposure: with_w(self.sun, self.exposure),
-            ambient_fog: with_w(self.ambient, self.fog_light),
-            fog_bounds: self.fog_bounds,
-            planes: frusta,
-            fraction: self.sample.0,
-            encode_srgb: u32::from(encode_srgb),
-            time: [0.; 4],
-            viewport: viewport.map(|n| n as f32),
-        })
+            .chain(&view.light_projection)
+            .flatten()
+            .any(|f| !f.is_finite())
+        || !view.fog_bounds.iter().all(|n| n.is_finite())
+        || view.fog_bounds[2] <= 0.
+        || view.fog_bounds[3] <= 0.
+        || !(0.0..=1.0).contains(&view.fog_light)
+        || view
+            .sun
+            .iter()
+            .chain(&view.ambient)
+            .chain([&view.exposure])
+            .any(|n| !n.is_finite() || *n < 0.)
+    {
+        return Err(Error::Invalid("view or lighting"));
     }
+    let mut frusta = [[0; 4]; 12];
+    frusta[..6].copy_from_slice(&planes(view.view_projection));
+    frusta[6..].copy_from_slice(&planes(view.light_projection));
+    let e = view.environment.unwrap_or_default();
+    if view.environment.is_some()
+        && (e.fog_end <= e.fog_start
+            || e.fog_exponent <= 0.0
+            || e.shade
+                .iter()
+                .chain(&e.ground)
+                .chain(&e.sky_tint)
+                .chain(&e.ambient_direction)
+                .chain(&e.specular)
+                .chain(&e.specular_direction)
+                .chain(&e.distance_fog)
+                .chain(&e.veil_tint)
+                .chain([&e.fog_start, &e.fog_end, &e.fog_exponent])
+                .any(|x| !x.is_finite()))
+    {
+        return Err(Error::Invalid("environment"));
+    }
+    Ok(GpuFrame {
+        sky: with_w(e.sky_tint, 0.),
+        ambient_direction: with_w(e.ambient_direction, 0.),
+        shade: with_w(e.shade, f32::from(view.environment.is_some())),
+        ground: with_w(e.ground, 0.),
+        specular: with_w(e.specular, 0.),
+        specular_direction: with_w(e.specular_direction, e.fog_exponent),
+        fog: with_w(e.distance_fog, e.fog_start),
+        veil: with_w(e.veil_tint, e.fog_end),
+        camera: view.view_projection,
+        light_camera: view.light_projection,
+        eye: with_w(view.eye, 0),
+        light: with_w(view.light_direction.map(|n| n / norm), 0.),
+        sun_exposure: with_w(view.sun, view.exposure),
+        ambient_fog: with_w(view.ambient, view.fog_light),
+        fog_bounds: view.fog_bounds,
+        planes: frusta,
+        fraction: view.sample.raw(),
+        encode_srgb: u32::from(encode_srgb),
+        time: [0.; 4],
+        viewport: viewport.map(|n| n as f32),
+    })
 }
 
 pub(crate) fn origin(slot: &GpuSlot, fraction: u32) -> [i32; 3] {
@@ -176,7 +178,10 @@ mod tests {
             exposure: 1.,
             environment: None,
         };
-        assert_eq!(view.uniform([1, 1], false).unwrap().shade[3], 0.);
+        assert_eq!(
+            super::view_uniform(view, [1, 1], false).unwrap().shade[3],
+            0.
+        );
         let zone = Environment {
             shade: [0.25, 0.5, 0.75],
             distance_fog: [0., 0.25, 0.5],
@@ -187,7 +192,7 @@ mod tests {
             ..Default::default()
         };
         view.environment = Some(zone);
-        let frame = view.uniform([1, 1], false).unwrap();
+        let frame = super::view_uniform(view, [1, 1], false).unwrap();
         assert_eq!(frame.shade, [0.25, 0.5, 0.75, 1.]);
         assert_eq!(frame.fog, [0., 0.25, 0.5, 16.]);
         assert_eq!(frame.veil, [0.5, 0.25, 0., 128.]);
@@ -208,7 +213,7 @@ mod tests {
         ] {
             view.environment = Some(invalid);
             assert_eq!(
-                view.uniform([1, 1], false).err(),
+                super::view_uniform(view, [1, 1], false).err(),
                 Some(Error::Invalid("environment"))
             );
         }

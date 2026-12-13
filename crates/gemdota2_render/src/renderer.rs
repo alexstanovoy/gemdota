@@ -1,8 +1,9 @@
 use crate::{
     Batch, Batching, Config, Error, FrameStats, Scene, Timing, View, cull,
+    device::Limits,
     geometry::Geometry,
     gpu::*,
-    overlay::Paint,
+    overlay::{self, Paint},
     pipeline::{self, Bindings, Composite, SurfacePass, Targets},
     state::State,
     texture,
@@ -157,59 +158,29 @@ impl Visibility {
     }
 }
 
-impl Config {
-    fn validate(self, device: &Device, scene: &Scene<'_>) -> Result<wgpu::Limits, Error> {
-        let mut limits = device.limits();
-        if !texture::dimensions(self.size, &limits)
-            || !texture::dimensions([self.shadow_size; 2], &limits)
-            || !texture::dimensions(scene.fog_size, &limits)
-        {
-            return Err(Error::Invalid("target, shadow or fog size"));
-        }
-        use wgpu::TextureFormat as F;
-        if !matches!(
-            self.format,
-            F::Bgra8Unorm | F::Bgra8UnormSrgb | F::Rgba8Unorm | F::Rgba8UnormSrgb | F::Rgba16Float
-        ) {
-            return Err(Error::Invalid("output format"));
-        }
-        for (i, page) in scene.pages.iter().enumerate() {
-            page.validate(crate::PageId::new(i as u32), device)?;
-        }
-        if let Some(overlay) = scene.overlay {
-            overlay.validate(device, &limits)?;
-        }
-        if limits.max_bind_groups < 3
-            || limits.max_bindings_per_bind_group < 9
-            || limits.max_vertex_buffers < 2
-            || limits.max_vertex_attributes < 10
-            || (limits.max_vertex_buffer_array_stride as usize) < size_of::<GpuVertex>()
-            || limits.max_sampled_textures_per_shader_stage < 13
-            || limits.max_samplers_per_shader_stage < 3
-            || limits.max_storage_buffers_per_shader_stage < 2
-            || limits.max_uniform_buffer_binding_size < size_of::<GpuFrame>() as u64
-            || limits.max_storage_buffer_binding_size < size_of::<GpuMaterial>() as u64
-            || limits.max_buffer_size < size_of::<GpuFrame>() as u64
-        {
-            return Err(Error::Limit("WebGPU surface pipeline limits"));
-        }
-        if self.batching == Batching::Indirect
-            && (limits.max_compute_workgroup_size_x < 64
-                || limits.max_compute_invocations_per_workgroup < 64
-                || limits.max_compute_workgroup_storage_size < 260
-                || limits.max_storage_buffers_per_shader_stage < 4)
-        {
-            return Err(Error::Limit(
-                "indirect compaction workgroup or storage bindings",
-            ));
-        }
-        if payload(self, scene, &Geometry::default()) > self.max_bytes {
-            return Err(Error::Limit("GPU payload"));
-        }
-        // Bound the host staging buffers before assembling shared input slices.
-        limits.max_buffer_size = limits.max_buffer_size.min(self.max_bytes);
-        Ok(limits)
+fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result<Limits, Error> {
+    let limits = Limits::from_device(device);
+    if !texture::dimensions(config.size, &limits)
+        || !texture::dimensions([config.shadow_size; 2], &limits)
+        || !texture::dimensions(scene.fog_size, &limits)
+    {
+        return Err(Error::Invalid("target, shadow or fog size"));
     }
+    if !config.format.is_output_format() {
+        return Err(Error::Invalid("output format"));
+    }
+    for (i, page) in scene.pages.iter().enumerate() {
+        texture::validate_page(page, crate::PageId::new(i as u32), device, &limits)?;
+    }
+    if let Some(overlay) = scene.overlay {
+        overlay::validate_overlay(&overlay, device, &limits)?;
+    }
+    limits.validate_pipelines(config.batching)?;
+    if payload(config, scene, &Geometry::default()) > config.max_bytes {
+        return Err(Error::Limit("GPU payload"));
+    }
+    // Bound the host staging buffers before assembling shared input slices.
+    Ok(limits.with_max_bytes(config.max_bytes))
 }
 
 impl Renderer {
@@ -235,12 +206,11 @@ impl Renderer {
         scene: &Scene<'_>,
         fixed: bool,
     ) -> Result<Self, Error> {
-        let limits = config.validate(device, scene)?;
+        let limits = validate_config(config, device, scene)?;
         let mut g = Geometry::new(scene, &limits)?;
         if config.batching == Batching::Indirect
-            && (g.buckets.len() > limits.max_compute_workgroups_per_dimension as usize
-                || size_of_val(g.buckets.as_slice()) as u64
-                    > limits.max_storage_buffer_binding_size)
+            && (g.buckets.len() > limits.max_workgroups_per_dim() as usize
+                || size_of_val(g.buckets.as_slice()) as u64 > limits.max_storage_binding())
         {
             return Err(Error::Limit("indirect bucket table"));
         }
@@ -251,7 +221,7 @@ impl Renderer {
         let pages: Vec<_> = scene
             .pages
             .iter()
-            .map(|p| p.upload(device, queue))
+            .map(|p| texture::upload_page(p, device, queue))
             .collect();
         let fog = texture::texture(
             device,
@@ -363,7 +333,7 @@ impl Renderer {
         if size == self.config.size {
             return Ok(());
         }
-        let limits = self.device.limits();
+        let limits = Limits::from_device(&self.device);
         if !texture::dimensions(size, &limits) {
             return Err(Error::Invalid("target, shadow or fog size"));
         }
@@ -458,15 +428,16 @@ impl Renderer {
         live: Option<crate::particles::LiveParticles<'_>>,
     ) -> Result<FrameStats, Error> {
         let target = output.texture();
+        let config_wgpu = texture::to_wgpu_format(self.config.format);
         if [target.width(), target.height()] != self.config.size
             || target.sample_count() != 1
-            || target.format().remove_srgb_suffix() != self.config.format.remove_srgb_suffix()
+            || target.format().remove_srgb_suffix() != config_wgpu.remove_srgb_suffix()
             || !target.usage().contains(Usage::RENDER_ATTACHMENT)
         {
             return Err(Error::Invalid("output attachment"));
         }
-        let encode = !self.config.format.is_srgb() && self.config.format != texture::HDR;
-        let mut frame = view.uniform(self.config.size, encode)?;
+        let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
+        let mut frame = cull::view_uniform(view, self.config.size, encode)?;
         if self.water.is_some() || self.scrolling {
             frame.time[0] = time.get() as f32 / 1_000_000.;
         }
@@ -716,7 +687,7 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
-        + scene.overlay.map_or(0, |o| o.bytes())
+        + scene.overlay.map_or(0, |o| overlay::overlay_bytes(&o))
         + table(g.slots, size_of::<GpuSlot>())
         + table(g.bones, size_of::<GpuBone>())
         + table(g.vertices.len() as u32, size_of::<GpuVertex>())

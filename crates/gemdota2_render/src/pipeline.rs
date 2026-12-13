@@ -146,7 +146,7 @@ impl SurfacePass {
                 // An absent optional input is never sampled. Alias the bound colour
                 // view so the layout is common without allocating stand-in textures.
                 let view = |image: Option<crate::Image>| {
-                    &inputs.pages[image.unwrap_or(m.color).page.0 as usize]
+                    &inputs.pages[image.unwrap_or(m.color).page.get() as usize]
                 };
                 // Terrain spends the hero family's unused lookup bindings on
                 // layer normals to stay below the core sampled texture limit.
@@ -391,7 +391,10 @@ impl Composite {
                 module: &module,
                 entry_point: Some("composite"),
                 compilation_options: Default::default(),
-                targets: &[Some(color(config.format, Blend::Opaque))],
+                targets: &[Some(color(
+                    texture::to_wgpu_format(config.format),
+                    Blend::Opaque,
+                ))],
             }),
             primitive: Default::default(),
             depth_stencil: None,

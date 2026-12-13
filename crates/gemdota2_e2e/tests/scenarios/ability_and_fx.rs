@@ -206,7 +206,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         display: [1, 1],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: gpu::PageFormat::Rgba8UnormSrgb,
         data: &[255, 255, 255, 255],
     };
     let atlas_bytes = vec![0u8; 512 * 512];
@@ -215,13 +215,13 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         display: [512, 512],
         layers: 1,
         mips: 1,
-        format: wgpu::TextureFormat::R8Unorm,
+        format: gpu::PageFormat::R8Unorm,
         data: &atlas_bytes,
     };
     let epoch = Epoch::new(frame.header().epoch);
     let config = Config {
         size: [128, 128],
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: gpu::PageFormat::Rgba8UnormSrgb,
         shadow_size: 128,
         batching: Batching::Indirect,
         timestamps: false,
@@ -269,7 +269,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: config.format,
+        format: gpu::to_wgpu_format(config.format),
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });

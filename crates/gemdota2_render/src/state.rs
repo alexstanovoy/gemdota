@@ -151,7 +151,7 @@ impl State {
             }
             Delta::Quads { first, items } => {
                 let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;
-                *quads = paint.validate(first.0, items, *quads, *clips, *gradients)?;
+                *quads = paint.validate(first.get(), items, *quads, *clips, *gradients)?;
                 return Ok(());
             }
             Delta::TruncateQuads(len) => {
@@ -192,7 +192,7 @@ impl State {
                 .validate("fog rectangle");
             }
             Delta::Spawn(id, instance, _) | Delta::Keyframe(id, instance) => {
-                instance.validate()?;
+                validate_instance(instance)?;
                 id
             }
             Delta::Style(id, s) => {
@@ -214,7 +214,7 @@ impl State {
         };
         let pool = self
             .pools
-            .get(id.model.0 as usize)
+            .get(id.model.get() as usize)
             .filter(|pool| id.slot < pool.count)
             .ok_or(Error::Instance(id))?;
         let index = (pool.first + id.slot) as usize;
@@ -275,7 +275,7 @@ impl State {
             Delta::Keyframe(id, instance) => self.set_slot(id, instance),
             Delta::Palette(id, palette) => self.set_palette(id, palette),
             Delta::Despawn(id) => {
-                let index = (self.pools[id.model.0 as usize].first + id.slot) as usize;
+                let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
                 self.slots[index] = GpuSlot::default();
                 self.dirty_slots[index] = true;
                 self.dirty = true;
@@ -314,9 +314,13 @@ impl State {
     }
 
     fn set_slot(&mut self, id: InstanceId, instance: Instance) {
-        let pool = self.pools[id.model.0 as usize];
+        let pool = self.pools[id.model.get() as usize];
         let index = (pool.first + id.slot) as usize;
-        let slot = instance.record(pool.palette + pool.bones * id.slot, self.slots[index]);
+        let slot = record_instance(
+            instance,
+            pool.palette + pool.bones * id.slot,
+            self.slots[index],
+        );
         if self.slots[index] != slot {
             self.slots[index] = slot;
             self.dirty_slots[index] = true;
@@ -325,7 +329,7 @@ impl State {
     }
 
     fn set_palette(&mut self, id: InstanceId, palette: &[Bone]) {
-        let pool = self.pools[id.model.0 as usize];
+        let pool = self.pools[id.model.get() as usize];
         let start = (pool.palette + pool.bones * id.slot) as usize;
         let mut changed = false;
         for (row, &Bone([x, y, z])) in self.bones[start..].iter_mut().zip(palette) {
@@ -343,7 +347,7 @@ impl State {
     pub(crate) fn request(&self, id: InstanceId) -> Result<[u32; 4], Error> {
         let pool = self
             .pools
-            .get(id.model.0 as usize)
+            .get(id.model.get() as usize)
             .filter(|pool| id.slot < pool.count)
             .ok_or(Error::Instance(id))?;
         let index = pool.first + id.slot;
@@ -425,49 +429,47 @@ fn validate_palette(pool: &Pool, palette: &[Bone]) -> Result<(), Error> {
     Ok(())
 }
 
-impl Instance {
-    fn validate(self) -> Result<(), Error> {
-        for transform in [self.from, self.to] {
-            let norm = transform.rotation.map(|x| x * x).into_iter().sum::<f32>();
-            if !norm.is_finite()
-                || norm <= f32::MIN_POSITIVE
-                || !transform.scale.is_finite()
-                || transform.scale <= 0.
-            {
-                return Err(Error::Invalid("instance transform"));
-            }
-        }
-        if self.tint.iter().any(|n| !n.is_finite()) {
-            return Err(Error::Invalid("instance tint"));
-        }
-        Ok(())
-    }
-
-    fn record(self, palette: u32, previous: GpuSlot) -> GpuSlot {
-        let rotation_from = self.from.rotation;
-        let mut rotation_to = self.to.rotation;
-        if rotation_from
-            .iter()
-            .zip(rotation_to)
-            .map(|(a, b)| a * b)
-            .sum::<f32>()
-            < 0.
+fn validate_instance(instance: Instance) -> Result<(), Error> {
+    for transform in [instance.from, instance.to] {
+        let norm = transform.rotation.map(|x| x * x).into_iter().sum::<f32>();
+        if !norm.is_finite()
+            || norm <= f32::MIN_POSITIVE
+            || !transform.scale.is_finite()
+            || transform.scale <= 0.
         {
-            rotation_to = rotation_to.map(|x| -x);
+            return Err(Error::Invalid("instance transform"));
         }
-        GpuSlot {
-            start_pos: with_w(self.from.origin, i32::from(self.radius)),
-            end_pos: with_w(
-                self.to.origin,
-                i32::from(self.from.facing) | (i32::from(self.to.facing) << 16),
-            ),
-            rotation_from,
-            rotation_to,
-            scale: [self.from.scale, self.to.scale],
-            palette,
-            live: 1,
-            tint: self.tint,
-            ..previous
-        }
+    }
+    if instance.tint.iter().any(|n| !n.is_finite()) {
+        return Err(Error::Invalid("instance tint"));
+    }
+    Ok(())
+}
+
+fn record_instance(instance: Instance, palette: u32, previous: GpuSlot) -> GpuSlot {
+    let rotation_from = instance.from.rotation;
+    let mut rotation_to = instance.to.rotation;
+    if rotation_from
+        .iter()
+        .zip(rotation_to)
+        .map(|(a, b)| a * b)
+        .sum::<f32>()
+        < 0.
+    {
+        rotation_to = rotation_to.map(|x| -x);
+    }
+    GpuSlot {
+        start_pos: with_w(instance.from.origin, i32::from(instance.radius)),
+        end_pos: with_w(
+            instance.to.origin,
+            i32::from(instance.from.facing) | (i32::from(instance.to.facing) << 16),
+        ),
+        rotation_from,
+        rotation_to,
+        scale: [instance.from.scale, instance.to.scale],
+        palette,
+        live: 1,
+        tint: instance.tint,
+        ..previous
     }
 }

@@ -299,7 +299,7 @@ impl Display {
             display: size,
             mips: 1,
             layers: 1,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: PageFormat::R8Unorm,
             bytes: vec![0; (ATLAS * ATLAS) as usize],
         }];
         pages.extend(overlay_surfaces.pages().map(|p| Texture {

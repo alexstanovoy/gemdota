@@ -1,82 +1,18 @@
 //! Cold conversion of validated assets-lane VMATs. All render passes share
 //! these records. Absent dependencies and unsupported shader families fail
 //! explicitly so the loader can suppress and report the affected draw.
-use crate::{Blend, Error, Image, Material, NormalPacking, Page, PageId, Surface};
+use crate::{Blend, Error, Image, Material, NormalPacking, Page, PageFormat, PageId, Surface};
 use gemdota2_assets::{
-    self as assets, AssetState, Link, Texture,
-    material::Value,
-    texture::{Format, Packing},
+    self as assets, AssetState, Link, Texture, material::Value, texture::Packing,
 };
-use wgpu::TextureFormat as F;
+pub use gemdota2_draw::{Layer, Water};
 
-#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
-pub struct Layer {
-    pub color: Image,
-    pub scale: f32,
-    pub rotation_degrees: f32,
-    pub tint: [f32; 3],
-    pub secondary: [f32; 3],
-    pub offset: [f32; 2],
-    pub scroll: [f32; 2],
-    pub normal: Option<(Image, NormalPacking)>,
-    pub ycocg: bool,
-}
-
-#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
-pub struct Water {
-    pub normal_scale: f32,
-    pub interval: f32,
-    pub scroll: f32,
-    pub bump: f32,
-    pub noise_scale: f32,
-    pub noise_strength: f32,
-    pub reflectance: f32,
-    pub reflection: [f32; 4],
-    pub refraction: [f32; 4],
-    pub fog: [f32; 4],
-    pub shade_fog: bool,
-    pub shadow_factor: f32,
-    pub world_scale: f32,
-    pub time_scale: f32,
-    pub flow_exponent: f32,
-    pub glint: [f32; 4],
-    pub reflection_tint: [f32; 3],
-}
-
-pub fn format(texture: &Texture) -> F {
-    let linear = match texture.format() {
-        Format::Bc1 => F::Bc1RgbaUnorm,
-        Format::Bc3 => F::Bc3RgbaUnorm,
-        Format::Bc4 => F::Bc4RUnorm,
-        Format::Bc5 => F::Bc5RgUnorm,
-        Format::Bc6h => F::Bc6hRgbUfloat,
-        Format::Bc7 => F::Bc7RgbaUnorm,
-        Format::Etc2Rgb => F::Etc2Rgb8Unorm,
-        Format::Etc2Rgba => F::Etc2Rgba8Unorm,
-        Format::Astc4 | Format::Astc6 => F::Astc {
-            block: if texture.format() == Format::Astc4 {
-                wgpu::AstcBlock::B4x4
-            } else {
-                wgpu::AstcBlock::B6x6
-            },
-            channel: wgpu::AstcChannel::Unorm,
-        },
-    };
-    if texture.srgb() {
-        linear.add_srgb_suffix()
-    } else {
-        linear
-    }
+pub fn format(texture: &Texture) -> PageFormat {
+    PageFormat::from_asset(texture.format(), texture.srgb())
 }
 
 pub(crate) fn linear(value: f32) -> f32 {
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        libm::powf((value + 0.055) / 1.055, 2.4)
-    }
+    gemdota2_draw::overlay::srgb_to_linear(value)
 }
 fn normal((image, packing): (Image, Packing)) -> (Image, NormalPacking) {
     (
@@ -196,7 +132,7 @@ impl<'a> Surfaces<'a> {
                 display: [1; 2],
                 layers: 1,
                 mips: 1,
-                format: F::Rgba8UnormSrgb,
+                format: PageFormat::Rgba8UnormSrgb,
                 data,
             },
             Input::Texture(_, t, data) => Page {

@@ -1,0 +1,39 @@
+[package]
+name = "gemdota2_client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+snapshot = [
+    "gemdota2_engine/snapshot",
+    "gemdota2_draw/snapshot",
+]
+deterministic-render = [
+    "gemdota2_engine/deterministic-render",
+    "gemdota2_draw/deterministic-render",
+    "gemdota2_anim/deterministic-render",
+    "gemdota2_particles/deterministic-render",
+]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+bota_core.workspace = true
+bota_proto.workspace = true
+gemdota2_anim.workspace = true
+gemdota2_assets.workspace = true
+gemdota2_audio.workspace = true
+gemdota2_draw.workspace = true
+gemdota2_engine.workspace = true
+gemdota2_feed.workspace = true
+gemdota2_gpu_types.workspace = true
+gemdota2_particles.workspace = true
+gemdota2_ui.workspace = true
+glam = { workspace = true, features = ["std"] }
+heatel.workspace = true
+libm.workspace = true

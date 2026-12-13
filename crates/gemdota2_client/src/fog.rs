@@ -16,7 +16,7 @@ pub struct SightSource {
     pub radius: f32,
 }
 
-/// Dirty sub-rectangle patch ready for `gemdota2_render::Delta::Fog`.
+/// Dirty sub-rectangle patch ready for `gemdota2_draw::Delta::Fog`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FogPatch {
     pub origin: [u32; 2],
@@ -24,7 +24,7 @@ pub struct FogPatch {
     pub bytes: Vec<u8>,
 }
 
-/// Retained CPU copy of the GPU fog-of-war R8 mask with dirty-region diffing.
+/// Retained CPU copy of the fog-of-war R8 mask with dirty-region diffing.
 pub struct FogGrid {
     size: u32,
     current: Vec<u8>,
@@ -42,6 +42,11 @@ impl FogGrid {
             scratch: vec![0; len],
             initialized: false,
         }
+    }
+
+    /// Force the next `update` to emit a full-grid dirty patch (e.g. after a GPU scene rebuild).
+    pub fn invalidate(&mut self) {
+        self.initialized = false;
     }
 
     #[must_use]

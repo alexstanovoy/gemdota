@@ -1,0 +1,757 @@
+//! Canonical `DrawFrame`, `DrawKey`, `ResidencyKey`, and deterministic `FrameDigest`
+//! (`blake3` over canonical little-endian serialization, rejecting NaN and
+//! normalizing `-0.0 -> +0.0`).
+use crate::{
+    Blend, Bone, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, ParticleRow,
+    Quad, View,
+};
+use gemdota2_assets::{Asset, Link, Model, Texture};
+use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
+
+const DIGEST_DOMAIN: &[u8] = b"gemdota2.draw_frame.v1";
+
+/// Content-addressed 256-bit BLAKE3 key identifying a resident mesh, material, world,
+/// texture, or UI draw list independently of GPU backend handles.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ResidencyKey(pub [u8; 32]);
+
+impl ResidencyKey {
+    pub const ZERO: Self = Self([0; 32]);
+
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self(*blake3::hash(bytes).as_bytes())
+    }
+
+    #[must_use]
+    pub fn from_tagged(tag: &[u8], bytes: &[u8]) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(tag);
+        h.update(bytes);
+        Self(*h.finalize().as_bytes())
+    }
+
+    #[must_use]
+    pub fn from_link<T: Asset>(link: Link<T>) -> Self {
+        let mut h = blake3::Hasher::new();
+        h.update(&[T::KIND as u8]);
+        h.update(&link.digest());
+        Self(*h.finalize().as_bytes())
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        blake3::Hash::from_bytes(self.0).to_hex().to_string()
+    }
+}
+
+/// Canonical pass ordering for `DrawKey`.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum DrawPass {
+    Shadow = 0,
+    Opaque = 1,
+    Water = 2,
+    Transparent = 3,
+    Particles = 4,
+    Overlay = 5,
+}
+
+/// Canonical total-order draw sort key independent of GPU backend IDs.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct DrawKey {
+    pub pass: DrawPass,
+    pub variant: u16,
+    pub material_key: ResidencyKey,
+    pub mesh_key: ResidencyKey,
+    pub instance_key: InstanceKey,
+    pub part: u32,
+}
+
+/// One posed entity model or attached wearable in a canonical `DrawFrame`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActorDraw {
+    pub draw_key: DrawKey,
+    pub model: Link<Model>,
+    pub skin: u16,
+    pub bracket: [BracketTransform; 2],
+    pub instance: Instance,
+    pub palette: Vec<Bone>,
+}
+
+/// One GPU-independent particle sprite draw span keyed by pack texture `Link<Texture>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParticleDraw {
+    pub texture: Link<Texture>,
+    pub texture_key: ResidencyKey,
+    pub count: u32,
+    pub blend: Blend,
+    pub uv: [f32; 4],
+}
+
+/// Complete particle frame emitted by the CPU particle stage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticleFrame {
+    pub rows: Vec<ParticleRow>,
+    pub draws: Vec<ParticleDraw>,
+}
+
+/// Complete retained Panorama overlay frame emitted by the UI stage.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OverlayFrame {
+    /// Canonical BLAKE3 digest of the UI `DrawList` (ops, clips, glyph keys, quads, text).
+    pub draw_list_digest: ResidencyKey,
+    /// Full retained paint-ordered quads currently on screen.
+    pub quads: Vec<Quad>,
+    /// Full active complex ancestor clip table.
+    pub clips: Vec<ClipRegion>,
+    /// Full active analytical CSS gradient table.
+    pub gradients: Vec<Gradient>,
+}
+
+/// Complete, deterministic, GPU-independent CPU→GPU frame description.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrawFrame {
+    pub viewport: [u32; 2],
+    pub game_micros: GameMicros,
+    pub view: View,
+    pub world_key: Option<ResidencyKey>,
+    pub sim_offset_q16: [i32; 2],
+    /// Sorted strictly by `ActorDraw::draw_key`.
+    pub actors: Vec<ActorDraw>,
+    pub fog_size: [u32; 2],
+    /// Complete row-major R8 visibility grid (`fog_size[0] * fog_size[1]` bytes).
+    pub fog_visibility: Vec<u8>,
+    pub particles: ParticleFrame,
+    pub overlay: OverlayFrame,
+}
+
+/// Canonical 256-bit BLAKE3 digest over a `DrawFrame`.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct FrameDigest(pub [u8; 32]);
+
+impl FrameDigest {
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn to_hex(&self) -> String {
+        blake3::Hash::from_bytes(self.0).to_hex().to_string()
+    }
+}
+
+struct CanonicalHasher {
+    hasher: blake3::Hasher,
+}
+
+impl CanonicalHasher {
+    fn new() -> Self {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(DIGEST_DOMAIN);
+        Self { hasher }
+    }
+
+    fn u8(&mut self, value: u8) {
+        self.hasher.update(&[value]);
+    }
+
+    fn bool(&mut self, value: bool) {
+        self.u8(u8::from(value));
+    }
+
+    fn u16(&mut self, value: u16) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    fn i32(&mut self, value: i32) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    fn i64(&mut self, value: i64) {
+        self.hasher.update(&value.to_le_bytes());
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.u64(bytes.len() as u64);
+        self.hasher.update(bytes);
+    }
+
+    fn fixed_bytes(&mut self, bytes: &[u8]) {
+        self.hasher.update(bytes);
+    }
+
+    /// Hash one `f32` in canonical little-endian IEEE-754 encoding:
+    /// rejects NaN and non-finite values, and normalizes `-0.0` to `+0.0`.
+    fn f32(&mut self, field: &'static str, value: f32) -> Result<(), DrawError> {
+        if value.is_nan() {
+            return Err(DrawError::NaN(field));
+        }
+        if !value.is_finite() {
+            return Err(DrawError::NonFinite(field));
+        }
+        let bits = if value == 0.0 {
+            0.0_f32.to_bits()
+        } else {
+            value.to_bits()
+        };
+        self.hasher.update(&bits.to_le_bytes());
+        Ok(())
+    }
+
+    fn f32_slice(&mut self, field: &'static str, values: &[f32]) -> Result<(), DrawError> {
+        for &v in values {
+            self.f32(field, v)?;
+        }
+        Ok(())
+    }
+
+    fn mat4(&mut self, field: &'static str, m: &[[f32; 4]; 4]) -> Result<(), DrawError> {
+        for col in m {
+            self.f32_slice(field, col)?;
+        }
+        Ok(())
+    }
+
+    fn residency_key(&mut self, key: ResidencyKey) {
+        self.fixed_bytes(key.as_bytes());
+    }
+
+    fn draw_key(&mut self, key: DrawKey) {
+        self.u8(key.pass as u8);
+        self.u16(key.variant);
+        self.residency_key(key.material_key);
+        self.residency_key(key.mesh_key);
+        self.u32(key.instance_key.slot);
+        self.u32(key.instance_key.generation);
+        self.u32(key.part);
+    }
+
+    fn environment(&mut self, env: &Environment) -> Result<(), DrawError> {
+        self.f32_slice("environment.sky_tint", &env.sky_tint)?;
+        self.f32_slice("environment.ambient_direction", &env.ambient_direction)?;
+        self.f32_slice("environment.shade", &env.shade)?;
+        self.f32_slice("environment.ground", &env.ground)?;
+        self.f32_slice("environment.specular", &env.specular)?;
+        self.f32_slice("environment.specular_direction", &env.specular_direction)?;
+        self.f32_slice("environment.distance_fog", &env.distance_fog)?;
+        self.f32("environment.fog_start", env.fog_start)?;
+        self.f32("environment.fog_end", env.fog_end)?;
+        self.f32("environment.fog_exponent", env.fog_exponent)?;
+        self.f32_slice("environment.veil_tint", &env.veil_tint)?;
+        Ok(())
+    }
+
+    fn view(&mut self, view: &View) -> Result<(), DrawError> {
+        match &view.environment {
+            Some(env) => {
+                self.u8(1);
+                self.environment(env)?;
+            }
+            None => self.u8(0),
+        }
+        self.u32(view.sample.raw());
+        self.mat4("view.view_projection", &view.view_projection)?;
+        self.mat4("view.light_projection", &view.light_projection)?;
+        for v in view.eye {
+            self.i32(v);
+        }
+        self.f32_slice("view.light_direction", &view.light_direction)?;
+        self.f32_slice("view.sun", &view.sun)?;
+        self.f32_slice("view.ambient", &view.ambient)?;
+        self.f32_slice("view.fog_bounds", &view.fog_bounds)?;
+        self.f32("view.fog_light", view.fog_light)?;
+        self.f32("view.exposure", view.exposure)?;
+        Ok(())
+    }
+
+    fn transform(&mut self, field: &'static str, t: &crate::Transform) -> Result<(), DrawError> {
+        for v in t.origin {
+            self.i32(v);
+        }
+        self.u16(t.facing);
+        self.f32_slice(field, &t.rotation)?;
+        self.f32(field, t.scale)?;
+        Ok(())
+    }
+
+    fn actor(&mut self, actor: &ActorDraw) -> Result<(), DrawError> {
+        self.draw_key(actor.draw_key);
+        self.fixed_bytes(&actor.model.digest());
+        self.u16(actor.skin);
+        for end in actor.bracket {
+            self.i32(end.xy[0]);
+            self.i32(end.xy[1]);
+            self.u16(end.facing);
+        }
+        self.transform("actor.instance.from", &actor.instance.from)?;
+        self.transform("actor.instance.to", &actor.instance.to)?;
+        self.u16(actor.instance.radius);
+        self.f32_slice("actor.instance.tint", &actor.instance.tint)?;
+        self.u64(actor.palette.len() as u64);
+        for bone in &actor.palette {
+            for row in bone.0 {
+                for v in row {
+                    self.i32(v);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn particle_row(&mut self, row: &ParticleRow) -> Result<(), DrawError> {
+        self.u32(row.id[0]);
+        self.u32(row.id[1]);
+        self.u32(row.parent[0]);
+        self.u32(row.parent[1]);
+        self.f32_slice("particle.position", &row.position)?;
+        self.f32("particle.radius", row.radius)?;
+        self.f32_slice("particle.previous", &row.previous)?;
+        self.f32("particle.trail_length", row.trail_length)?;
+        self.f32_slice("particle.velocity", &row.velocity)?;
+        self.f32("particle.age", row.age)?;
+        self.f32_slice("particle.color", &row.color)?;
+        self.f32("particle.alpha", row.alpha)?;
+        self.f32_slice("particle.normal", &row.normal)?;
+        self.f32("particle.alpha2", row.alpha2)?;
+        self.f32("particle.rotation", row.rotation)?;
+        self.f32("particle.roll_speed", row.roll_speed)?;
+        self.f32("particle.yaw", row.yaw)?;
+        self.f32("particle.pitch", row.pitch)?;
+        self.u32(row.sequence);
+        self.u32(row.second_sequence);
+        self.f32("particle.lifetime", row.lifetime)?;
+        self.f32("particle.specular", row.specular)?;
+        Ok(())
+    }
+
+    fn gradient(&mut self, grad: &Gradient) -> Result<(), DrawError> {
+        self.bool(grad.radial);
+        self.f32_slice("gradient.points", &grad.points)?;
+        self.f32_slice("gradient.radii", &grad.radii)?;
+        self.u8(grad.stop_count);
+        for stop in grad.stops.iter().take(usize::from(grad.stop_count).min(8)) {
+            self.f32("gradient.stop.offset", stop.offset)?;
+            self.f32_slice("gradient.stop.srgb", &stop.srgb)?;
+        }
+        Ok(())
+    }
+
+    fn quad(&mut self, quad: &Quad) -> Result<(), DrawError> {
+        match quad.page {
+            Some(p) => {
+                self.u8(1);
+                self.u32(p.get());
+            }
+            None => self.u8(0),
+        }
+        self.f32_slice("quad.filters", &quad.filters)?;
+        self.f32("quad.hue", quad.hue)?;
+        self.i32(quad.radius);
+        for r in quad.radii {
+            self.i32(r);
+        }
+        for b in quad.border {
+            self.i32(b);
+        }
+        match quad.progress {
+            Some(p) => {
+                self.u8(1);
+                self.f32("quad.progress", p)?;
+            }
+            None => self.u8(0),
+        }
+        match quad.radial_clip {
+            Some(rc) => {
+                self.u8(1);
+                self.f32_slice("quad.radial_clip.center", &rc.center)?;
+                self.f32("quad.radial_clip.start", rc.start)?;
+                self.f32("quad.radial_clip.sweep", rc.sweep)?;
+            }
+            None => self.u8(0),
+        }
+        self.i32(quad.shadow_blur);
+        self.u8(quad.shadow_mode as u8);
+        self.bool(quad.silhouette);
+        self.u8(quad.blend as u8);
+        match quad.gradient {
+            Some(g) => {
+                self.u8(1);
+                self.u32(g);
+            }
+            None => self.u8(0),
+        }
+        match quad.opacity_mask {
+            Some(m) => {
+                self.u8(1);
+                self.u32(m.page.get());
+                self.u32(m.layer);
+                self.f32_slice("quad.opacity_mask.uv", &m.uv)?;
+                self.bool(m.ycocg);
+                self.f32("quad.opacity_mask.strength", m.strength)?;
+            }
+            None => self.u8(0),
+        }
+        self.u32(quad.opacity_brush);
+        for corner in quad.corners {
+            self.i32(corner[0]);
+            self.i32(corner[1]);
+        }
+        for c in quad.clip {
+            self.i32(c);
+        }
+        // Validate every UV float for NaN/non-finite first. For glyph/solid atlas quads
+        // (`mask && page.is_none()`), hash normalized glyph dimensions (u1-u0, v1-v0) so the
+        // digest is invariant to mutable shelf-packing history while `draw_list_digest`
+        // pins exact glyph identity `(font, glyph_id, em)`.
+        for &u in &quad.uv {
+            if u.is_nan() {
+                return Err(DrawError::NaN("quad.uv"));
+            }
+            if !u.is_finite() {
+                return Err(DrawError::NonFinite("quad.uv"));
+            }
+        }
+        if quad.mask && quad.page.is_none() {
+            self.f32("quad.uv.width", quad.uv[2] - quad.uv[0])?;
+            self.f32("quad.uv.height", quad.uv[3] - quad.uv[1])?;
+        } else {
+            self.f32_slice("quad.uv", &quad.uv)?;
+        }
+        self.u32(quad.layer);
+        self.f32_slice("quad.tint", &quad.tint)?;
+        self.bool(quad.mask);
+        self.bool(quad.ycocg);
+        self.u32(quad.clip_node);
+        Ok(())
+    }
+
+    fn finish(self) -> FrameDigest {
+        FrameDigest(*self.hasher.finalize().as_bytes())
+    }
+}
+
+impl DrawFrame {
+    /// Compute the deterministic canonical BLAKE3 digest of this frame.
+    /// Rejects any NaN or non-finite floating-point value and normalizes `-0.0` to `+0.0`.
+    pub fn digest(&self) -> Result<FrameDigest, DrawError> {
+        let mut h = CanonicalHasher::new();
+        h.u32(self.viewport[0]);
+        h.u32(self.viewport[1]);
+        h.i64(self.game_micros.get());
+        h.view(&self.view)?;
+        match self.world_key {
+            Some(key) => {
+                h.u8(1);
+                h.residency_key(key);
+            }
+            None => h.u8(0),
+        }
+        h.i32(self.sim_offset_q16[0]);
+        h.i32(self.sim_offset_q16[1]);
+
+        h.u64(self.actors.len() as u64);
+        for actor in &self.actors {
+            h.actor(actor)?;
+        }
+
+        h.u32(self.fog_size[0]);
+        h.u32(self.fog_size[1]);
+        h.bytes(&self.fog_visibility);
+
+        h.u64(self.particles.rows.len() as u64);
+        for row in &self.particles.rows {
+            h.particle_row(row)?;
+        }
+        h.u64(self.particles.draws.len() as u64);
+        for draw in &self.particles.draws {
+            h.fixed_bytes(&draw.texture.digest());
+            h.residency_key(draw.texture_key);
+            h.u32(draw.count);
+            h.u8(draw.blend as u8);
+            h.f32_slice("particle.draw.uv", &draw.uv)?;
+        }
+
+        h.residency_key(self.overlay.draw_list_digest);
+        h.u64(self.overlay.clips.len() as u64);
+        for clip in &self.overlay.clips {
+            h.u32(clip.parent);
+            for c in clip.corners {
+                h.i32(c[0]);
+                h.i32(c[1]);
+            }
+            h.bool(clip.axes[0]);
+            h.bool(clip.axes[1]);
+            h.i32(clip.radius);
+            for r in clip.radii {
+                h.i32(r);
+            }
+        }
+        h.u64(self.overlay.gradients.len() as u64);
+        for grad in &self.overlay.gradients {
+            h.gradient(grad)?;
+        }
+        h.u64(self.overlay.quads.len() as u64);
+        for quad in &self.overlay.quads {
+            h.quad(quad)?;
+        }
+
+        Ok(h.finish())
+    }
+
+    /// Compute per-section canonical BLAKE3 digests (`view`, `world`, `actors`, `fog`,
+    /// `particles`, `overlay_meta`, `overlay_quads`) to localize any cross-target divergence.
+    pub fn section_digests(&self) -> Result<[(&'static str, FrameDigest); 7], DrawError> {
+        let mut hv = CanonicalHasher::new();
+        hv.u32(self.viewport[0]);
+        hv.u32(self.viewport[1]);
+        hv.i64(self.game_micros.get());
+        hv.view(&self.view)?;
+
+        let mut hw = CanonicalHasher::new();
+        match self.world_key {
+            Some(key) => {
+                hw.u8(1);
+                hw.residency_key(key);
+            }
+            None => hw.u8(0),
+        }
+        hw.i32(self.sim_offset_q16[0]);
+        hw.i32(self.sim_offset_q16[1]);
+
+        let mut ha = CanonicalHasher::new();
+        ha.u64(self.actors.len() as u64);
+        for actor in &self.actors {
+            ha.actor(actor)?;
+        }
+
+        let mut hf = CanonicalHasher::new();
+        hf.u32(self.fog_size[0]);
+        hf.u32(self.fog_size[1]);
+        hf.bytes(&self.fog_visibility);
+
+        let mut hp = CanonicalHasher::new();
+        hp.u64(self.particles.rows.len() as u64);
+        for row in &self.particles.rows {
+            hp.particle_row(row)?;
+        }
+        hp.u64(self.particles.draws.len() as u64);
+        for draw in &self.particles.draws {
+            hp.fixed_bytes(&draw.texture.digest());
+            hp.residency_key(draw.texture_key);
+            hp.u32(draw.count);
+            hp.u8(draw.blend as u8);
+            hp.f32_slice("particle.draw.uv", &draw.uv)?;
+        }
+
+        let mut hom = CanonicalHasher::new();
+        hom.residency_key(self.overlay.draw_list_digest);
+        hom.u64(self.overlay.clips.len() as u64);
+        for clip in &self.overlay.clips {
+            hom.u32(clip.parent);
+            for c in clip.corners {
+                hom.i32(c[0]);
+                hom.i32(c[1]);
+            }
+            hom.bool(clip.axes[0]);
+            hom.bool(clip.axes[1]);
+            hom.i32(clip.radius);
+            for r in clip.radii {
+                hom.i32(r);
+            }
+        }
+        hom.u64(self.overlay.gradients.len() as u64);
+        for grad in &self.overlay.gradients {
+            hom.gradient(grad)?;
+        }
+
+        let mut hoq = CanonicalHasher::new();
+        hoq.u64(self.overlay.quads.len() as u64);
+        for quad in &self.overlay.quads {
+            hoq.quad(quad)?;
+        }
+
+        Ok([
+            ("view", hv.finish()),
+            ("world", hw.finish()),
+            ("actors", ha.finish()),
+            ("fog", hf.finish()),
+            ("particles", hp.finish()),
+            ("overlay_meta", hom.finish()),
+            ("overlay_quads", hoq.finish()),
+        ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Sample, Transform};
+
+    fn sample_frame() -> DrawFrame {
+        DrawFrame {
+            viewport: [1280, 720],
+            game_micros: GameMicros::new(36_000_000),
+            view: View {
+                environment: Some(Environment {
+                    sky_tint: [1.0, 1.0, 1.0],
+                    ambient_direction: [0.0, 0.0, 1.0],
+                    shade: [0.1, 0.1, 0.2],
+                    ground: [0.05, 0.05, 0.08],
+                    specular: [1.0, 0.9, 0.8],
+                    specular_direction: [0.0, 0.0, 1.0],
+                    distance_fog: [0.2, 0.3, 0.4],
+                    fog_start: 1200.0,
+                    fog_end: 4500.0,
+                    fog_exponent: 2.0,
+                    veil_tint: [0.01, 0.02, 0.03],
+                }),
+                sample: Sample::from_q16(0),
+                view_projection: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                light_projection: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                eye: [0, 0, 65536 * 1000],
+                light_direction: [0.0, 0.0, 1.0],
+                sun: [2.0, 1.8, 1.5],
+                ambient: [0.3, 0.4, 0.5],
+                fog_bounds: [-256.0, -256.0, 18944.0, 18944.0],
+                fog_light: 0.35,
+                exposure: 1.0,
+            },
+            world_key: Some(ResidencyKey::from_bytes(b"dota_world")),
+            sim_offset_q16: [9216 << 16, 9216 << 16],
+            actors: vec![ActorDraw {
+                draw_key: DrawKey {
+                    pass: DrawPass::Opaque,
+                    variant: 0,
+                    material_key: ResidencyKey::ZERO,
+                    mesh_key: ResidencyKey::from_bytes(b"axe"),
+                    instance_key: InstanceKey {
+                        slot: 7,
+                        generation: 1,
+                    },
+                    part: 0,
+                },
+                model: Link::from_digest([3; 16]),
+                skin: 0,
+                bracket: [
+                    BracketTransform {
+                        xy: [100, 200],
+                        facing: 16384,
+                    },
+                    BracketTransform {
+                        xy: [100, 200],
+                        facing: 16384,
+                    },
+                ],
+                instance: Instance {
+                    from: Transform::IDENTITY,
+                    to: Transform::IDENTITY,
+                    radius: 256,
+                    tint: [1.0, 1.0, 1.0, 1.0],
+                },
+                palette: vec![Bone::IDENTITY],
+            }],
+            fog_size: [2, 2],
+            fog_visibility: vec![255, 128, 64, 0],
+            particles: ParticleFrame::default(),
+            overlay: OverlayFrame {
+                draw_list_digest: ResidencyKey::from_bytes(b"hud_v1"),
+                quads: vec![Quad::default()],
+                clips: Vec::new(),
+                gradients: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn frame_digest_canonical_and_nan_safe() {
+        let base = sample_frame();
+        let d1 = base.digest().expect("valid frame digests cleanly");
+        let d2 = base.digest().expect("digest is repeatable");
+        assert_eq!(d1, d2);
+        assert_eq!(d1.to_hex().len(), 64);
+
+        // -0.0 must normalize identically to +0.0 everywhere (view, actor, overlay, particles).
+        let mut neg_zero = base.clone();
+        neg_zero.view.view_projection[0][1] = -0.0;
+        neg_zero.view.light_direction[0] = -0.0;
+        neg_zero
+            .view
+            .environment
+            .as_mut()
+            .unwrap()
+            .ambient_direction[0] = -0.0;
+        neg_zero.actors[0].instance.from.rotation[0] = -0.0;
+        neg_zero.overlay.quads[0].hue = -0.0;
+        neg_zero.overlay.quads[0].uv[0] = -0.0;
+        assert_eq!(
+            neg_zero.digest().expect("-0.0 normalizes cleanly"),
+            d1,
+            "-0.0 must hash identically to +0.0"
+        );
+
+        // Distinct non-zero values must produce distinct digests.
+        let mut perturbed = base.clone();
+        perturbed.view.exposure = 1.0001;
+        assert_ne!(perturbed.digest().unwrap(), d1);
+
+        let mut fog_changed = base.clone();
+        fog_changed.fog_visibility[3] = 1;
+        assert_ne!(fog_changed.digest().unwrap(), d1);
+
+        // NaN in any float field must be rejected with DrawError::NaN.
+        let mut nan_view = base.clone();
+        nan_view.view.exposure = f32::NAN;
+        assert_eq!(nan_view.digest(), Err(DrawError::NaN("view.exposure")));
+
+        let mut nan_actor = base.clone();
+        nan_actor.actors[0].instance.tint[2] = f32::NAN;
+        assert_eq!(
+            nan_actor.digest(),
+            Err(DrawError::NaN("actor.instance.tint"))
+        );
+
+        let mut nan_quad = base.clone();
+        nan_quad.overlay.quads[0].filters[1] = f32::NAN;
+        assert_eq!(nan_quad.digest(), Err(DrawError::NaN("quad.filters")));
+
+        let mut nan_uv = base.clone();
+        nan_uv.overlay.quads[0].uv[3] = f32::NAN;
+        assert_eq!(nan_uv.digest(), Err(DrawError::NaN("quad.uv")));
+
+        // Infinities are also rejected cleanly with DrawError::NonFinite.
+        let mut inf_view = base.clone();
+        inf_view.view.fog_light = f32::INFINITY;
+        assert_eq!(
+            inf_view.digest(),
+            Err(DrawError::NonFinite("view.fog_light"))
+        );
+    }
+}

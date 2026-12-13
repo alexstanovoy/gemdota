@@ -1,0 +1,1393 @@
+//! Pure-CPU, `wgpu`-free Dota 2 client presentation pipeline shared identically by
+//! native Vulkan, browser WebGPU, headless servers/tests, and deterministic capture.
+//!
+//! Emits canonical `gemdota2_draw::DrawFrame` and deterministic `FrameDigest` without
+//! any GPU, windowing, OS audio-device, or browser DOM dependencies.
+include!("../../../tools/product_guard.rs");
+
+pub mod audio;
+pub mod cast;
+pub mod effects;
+pub mod fog;
+pub mod hud;
+pub mod hydrate;
+pub mod input;
+pub mod menu;
+pub mod view;
+
+pub use input::{HostEvent, Modifiers, TransportStatus};
+
+use bota_proto::{ClientMsg, EntityId, ServerMsg, SlotId, Vec2};
+use gemdota2_assets::{
+    Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Pack, Request, Texture,
+};
+use gemdota2_audio::{
+    DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
+};
+use gemdota2_draw::{
+    Bone, DrawError, DrawFrame, FrameDigest, GameMicros, OverlayFrame, OwnedPage, ResidencyKey,
+    Sample, overlay::Publication,
+};
+use gemdota2_engine::api::{
+    AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, FrameHeader, Gesture, Hover, Input,
+    InputRouter, Instant, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase,
+    PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid, TickContext, WorldError,
+    WorldFrame,
+};
+use gemdota2_feed::{Fault, Match, MatchError};
+use gemdota2_ui::{Pointer, Viewport};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
+
+const EDGE_PAN_MARGIN_PX: u32 = 24;
+
+/// Diagnostic summary of subsystems hydrated from the mounted pack.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MountStats {
+    pub has_pack: bool,
+    pub census: Census,
+    pub has_world: bool,
+    pub has_terrain_grid: bool,
+    pub actor_count: usize,
+    pub has_hud: bool,
+    pub has_audio: bool,
+    pub particle_defs: usize,
+    pub active_particles: usize,
+}
+
+#[derive(Debug)]
+pub enum ClientError {
+    Match(MatchError),
+    App(AppError<Fault>),
+    World(WorldError),
+    Draw(DrawError),
+    Assets(gemdota2_assets::Error),
+    Audio(String),
+    Ui(String),
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Match(e) => write!(f, "match: {e}"),
+            Self::App(e) => write!(f, "app: {e:?}"),
+            Self::World(e) => write!(f, "world: {e:?}"),
+            Self::Draw(e) => write!(f, "draw: {e}"),
+            Self::Assets(e) => write!(f, "assets: {e}"),
+            Self::Audio(e) => write!(f, "audio: {e}"),
+            Self::Ui(e) => write!(f, "ui: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl From<MatchError> for ClientError {
+    fn from(e: MatchError) -> Self {
+        Self::Match(e)
+    }
+}
+
+impl From<DrawError> for ClientError {
+    fn from(e: DrawError) -> Self {
+        Self::Draw(e)
+    }
+}
+
+impl From<gemdota2_assets::Error> for ClientError {
+    fn from(e: gemdota2_assets::Error) -> Self {
+        Self::Assets(e)
+    }
+}
+
+/// Complete output of one pure-CPU client presentation frame:
+/// canonical `DrawFrame` + deterministic `FrameDigest` plus incremental upload deltas.
+pub struct PreparedFrame {
+    pub draw: DrawFrame,
+    pub digest: FrameDigest,
+    pub cut: FrameHeader,
+    pub phase: Phase,
+    pub fog_patch: Option<fog::FogPatch>,
+    pub ui_ready: bool,
+    pub camera: Camera,
+}
+
+/// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
+/// pack hydration, animation rigs/poses, particle sims, FoW grid, Panorama HUD, and audio.
+pub struct Client {
+    session: Match,
+    camera: CameraRig,
+    terrain: TerrainGrid,
+    router: InputRouter,
+    keymap_template: Option<String>,
+    custom_keys: bool,
+    hud: hud::HudStage,
+    menu: menu::MenuStage,
+    cast: cast::Cast,
+    effects: effects::EffectStage,
+    fog: fog::FogGrid,
+    scene_reader: SceneReader,
+    audio: audio::AudioStage,
+    hydrated: hydrate::Hydrated,
+    extra_pages: Vec<OwnedPage>,
+    viewport: [u32; 2],
+    cursor: [u32; 2],
+    pan_keys: [bool; 4],
+    ally_click: AllyClick,
+    last_epoch: Option<u64>,
+    initial_camera_framed: bool,
+    scene_revision: u64,
+    last_digest: Option<FrameDigest>,
+}
+
+impl Client {
+    #[must_use]
+    pub fn new(session: Match, at: Instant, viewport: [u32; 2]) -> Self {
+        let clamped = [viewport[0].max(1), viewport[1].max(1)];
+        Self {
+            session,
+            camera: CameraRig::new(at, Vec2::ZERO),
+            terrain: TerrainGrid::default(),
+            router: InputRouter::new(Keys::default()),
+            keymap_template: None,
+            custom_keys: false,
+            hud: hud::HudStage::default(),
+            menu: menu::MenuStage::default(),
+            cast: cast::Cast::default(),
+            effects: effects::EffectStage::default(),
+            fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
+            scene_reader: SceneReader::default(),
+            audio: audio::AudioStage::silent(at),
+            hydrated: hydrate::Hydrated::default(),
+            extra_pages: Vec::new(),
+            viewport: clamped,
+            cursor: [clamped[0] / 2, clamped[1] / 2],
+            pan_keys: [false; 4],
+            ally_click: AllyClick::Follow,
+            last_epoch: None,
+            initial_camera_framed: false,
+            scene_revision: 1,
+            last_digest: None,
+        }
+    }
+
+    fn bump_scene_revision(&mut self) {
+        self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+    }
+
+    /// Mount a validated asset pack (and optional `Descriptor`) into `ClientApp`'s
+    /// single `Resources` residency owner. Returns the allocated `AssetEpoch`.
+    pub fn mount_pack(
+        &mut self,
+        at: Instant,
+        pack: Arc<Pack>,
+        descriptor: Option<Descriptor>,
+    ) -> Result<AssetEpoch, ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session.asset_with(
+            at,
+            AssetEvent::Mount {
+                pack,
+                descriptor: descriptor.map(Box::new),
+            },
+            |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            },
+        )?;
+        self.hydrated = hydrate::Hydrated::default();
+        self.cast.reset();
+        self.effects.reset_compiled();
+        self.fog.invalidate();
+        self.bump_scene_revision();
+        let epoch = self
+            .session
+            .app()
+            .assets()
+            .ok_or_else(|| ClientError::Ui("pack mount did not activate residency".into()))?
+            .epoch();
+        Ok(epoch)
+    }
+
+    /// Publish one verified decoded shard completion into `ClientApp`'s causally ordered queue.
+    /// Stale completions are ignored without error.
+    pub fn on_pack_ready(
+        &mut self,
+        at: Instant,
+        completion: Completion,
+    ) -> Result<(), ClientError> {
+        let before = self.session.app().residency_version();
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session
+            .asset_with(at, AssetEvent::Ready(completion), |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })?;
+        if self.session.app().residency_version() != before {
+            self.bump_scene_revision();
+        }
+        Ok(())
+    }
+
+    /// Mark one shard request as failed or rejected in `ClientApp`'s causally ordered queue.
+    pub fn on_pack_failed(
+        &mut self,
+        at: Instant,
+        request: Request,
+        rejected: bool,
+    ) -> Result<(), ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        let event = if rejected {
+            AssetEvent::Rejected(request)
+        } else {
+            AssetEvent::FetchFailed(request)
+        };
+        self.session.asset_with(at, event, |ctx| {
+            observe_tick(audio, effects, terrain, &ctx);
+        })?;
+        Ok(())
+    }
+
+    /// Current asset residency summary for the mounted pack.
+    #[must_use]
+    pub fn pack_census(&self) -> Option<Census> {
+        self.session
+            .app()
+            .assets()
+            .map(gemdota2_assets::Assets::census)
+    }
+
+    /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).
+    #[must_use]
+    pub fn mount_stats(&self) -> MountStats {
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return MountStats {
+                has_hud: self.hud.is_mounted(),
+                has_audio: self.audio.soundtrack.is_some(),
+                has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
+                ..MountStats::default()
+            };
+        };
+        MountStats {
+            has_pack: true,
+            census: assets.census(),
+            has_world: hydrate::ready_world(pack, assets, app.descriptor()).is_some(),
+            has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
+            actor_count: self.cast.rig_count(),
+            has_hud: self.hud.is_mounted(),
+            has_audio: self.audio.soundtrack.is_some(),
+            particle_defs: self.effects.def_count(),
+            active_particles: self.effects.active_particle_count(),
+        }
+    }
+
+    /// Unified read-only match snapshot at `at`.
+    #[must_use]
+    pub fn match_snapshot(&self, at: Instant) -> MatchSnapshot<'_> {
+        self.session.snapshot(at)
+    }
+
+    /// Current transportable playback status (or `None` when the timeline has no playback controls).
+    #[must_use]
+    pub fn transport_status(&self, at: Instant) -> Option<TransportStatus> {
+        let snap = self.session.snapshot(at);
+        let pb = snap.playback?;
+        let frame = snap.frame?;
+        Some(TransportStatus {
+            tick: frame.header().tick,
+            first_tick: pb.first_tick.index(),
+            last_keyframe_tick: pb.last_keyframe.index(),
+            rate_hz: frame.rate().hz(),
+            game_micros: frame.game_time().micros(),
+            paused: pb.paused,
+            speed_quarters: pb.speed.quarters(),
+            perspective: snap.viewpoint.perspective,
+            focus_seat: snap.viewpoint.focus,
+            selected_unit: snap.selected_unit,
+            finished: pb.finished,
+        })
+    }
+
+    /// Hydrate keys, terrain, Panorama HUD, audio, and particles from newly-ready pack shards.
+    pub fn hydrate_pack(&mut self, at: Instant) {
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return;
+        };
+        let version = app.residency_version();
+        let all_hydrated = self.hydrated.keys_hydrated
+            && self.hydrated.terrain_hydrated
+            && self.hydrated.hud_hydrated
+            && self.hydrated.particles_hydrated
+            && self.hydrated.audio_hydrated;
+        if all_hydrated && self.hydrated.last_residency_version == version {
+            return;
+        }
+        let desc = app.descriptor();
+
+        // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).
+        if !self.hydrated.keys_hydrated && !self.custom_keys {
+            if let Some(desc) = desc
+                && !desc.default_keymap.templates.is_empty()
+                && let Ok(keys) =
+                    Keys::from_keymap(&desc.default_keymap, self.keymap_template.as_deref())
+            {
+                self.router = InputRouter::new(keys.with_playback_defaults());
+                self.hydrated.keys_hydrated = true;
+            } else if desc.is_some() {
+                self.hydrated.keys_hydrated = true;
+            }
+        }
+
+        // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
+        if !self.hydrated.terrain_hydrated {
+            if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc) {
+                self.camera.set_map_frame(frame);
+            }
+            if let Some(hf) = hydrate::ready_heightfield(pack, assets, desc)
+                && let Ok(grid) = TerrainGrid::from_heightfield(hf)
+            {
+                self.terrain = grid;
+                self.hydrated.terrain_hydrated = true;
+            } else if hydrate::ready_world(pack, assets, desc).is_some() {
+                self.hydrated.terrain_hydrated = true;
+            }
+        }
+
+        // 2. Stock Panorama HUD from cooked layouts/CSS/fonts/locales/ShopCatalog/HudArt.
+        let mut hud_mounted = false;
+        if !self.hydrated.hud_hydrated
+            && !self.hud.is_mounted()
+            && let Some(desc) = desc
+            && let Some(built) = hydrate::build_hud_from_pack(pack, assets, desc, self.viewport, at)
+        {
+            let table = hydrate::build_overlay_table(
+                pack,
+                assets,
+                &built.texture_links,
+                &built.image_links,
+            );
+            self.hydrated.hud_texture_links = built.texture_links;
+            self.hydrated.hud_image_links = built.image_links;
+            self.hydrated.overlay_links = table.links;
+            if self.hud.mount(built.hud, Vec::new(), table.regions).is_ok() {
+                if let Some((_, surface)) = &mut self.hud.hud {
+                    surface.texture_regions = table.texture_regions;
+                }
+                self.hydrated.hud_hydrated = true;
+                hud_mounted = true;
+            }
+        }
+
+        // 3. Particle definitions from cooked ParticleSets.
+        let mut particles_changed = false;
+        if !self.hydrated.particles_hydrated
+            && let Some(desc) = desc
+        {
+            let before_tex = self.hydrated.particle_textures.len();
+            self.effects
+                .hydrate(pack, assets, desc, &mut self.hydrated.particle_textures);
+            if assets.census().pending == 0
+                || self.effects.def_count() >= desc.ability_particles.len()
+            {
+                self.hydrated.particles_hydrated = true;
+            }
+            particles_changed = self.hydrated.particle_textures.len() != before_tex;
+        }
+
+        // 4. Audio (Routing + Catalog + Media + Soundtrack) initialized from real authority/viewpoint.
+        let mut mounted_audio = None;
+        if !self.hydrated.audio_hydrated
+            && self.audio.soundtrack.is_none()
+            && let Some(desc) = desc
+            && let Some(rate) = app.rate()
+        {
+            let snap = self.session.snapshot(at);
+            let perspective = snap.viewpoint.perspective;
+            let seat = snap.authority.seat;
+            let match_id = snap.match_id;
+            let game_tick = snap.frame.as_ref().map_or(0, WorldFrame::game_tick);
+            let world_epoch = snap.frame.as_ref().map(|f| f.header().epoch);
+            let (audio_view, seed, _) = audio::audio_identity(perspective, seat, match_id);
+            let audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
+            if let Some((routing, media, mut track)) = hydrate::build_audio_from_pack(
+                pack,
+                assets,
+                desc,
+                hydrate::AudioInit {
+                    rate,
+                    epoch: audio_epoch,
+                    perspective: audio_view,
+                    seed,
+                    game_tick,
+                },
+            ) {
+                if let Some(pb) = snap.playback {
+                    let speed = (!pb.paused).then_some(pb.speed);
+                    if track.speed(speed).is_err() {
+                        // Rate clamped or unavailable during initial hydration.
+                    }
+                }
+                mounted_audio = Some((routing, media, track, audio_epoch, world_epoch, seat));
+                self.hydrated.audio_hydrated = true;
+            } else if assets.census().pending == 0 {
+                self.hydrated.audio_hydrated = true;
+            }
+        }
+        self.hydrated.last_residency_version = version;
+        if hud_mounted || particles_changed {
+            self.bump_scene_revision();
+        }
+        if let Some((routing, media, track, audio_epoch, world_epoch, seat)) = mounted_audio {
+            self.audio
+                .install(routing, media, track, audio_epoch, world_epoch, seat);
+        }
+    }
+
+    /// Non-destructively resize CPU viewport targets and UI layouts in place.
+    pub fn resize(&mut self, size: [u32; 2]) {
+        let clamped = [size[0].max(1), size[1].max(1)];
+        if self.viewport == clamped {
+            return;
+        }
+        self.viewport = clamped;
+        self.cursor = [
+            self.cursor[0].min(clamped[0].saturating_sub(1)),
+            self.cursor[1].min(clamped[1].saturating_sub(1)),
+        ];
+        if let Some(vp) = Viewport::new(clamped[0] as i32, clamped[1] as i32) {
+            self.hud.resize(vp);
+            self.menu.resize(vp);
+        }
+    }
+
+    #[must_use]
+    pub fn viewport(&self) -> [u32; 2] {
+        self.viewport
+    }
+
+    #[must_use]
+    pub fn scene_revision(&self) -> u64 {
+        self.scene_revision
+    }
+
+    #[must_use]
+    pub fn last_frame_digest(&self) -> Option<FrameDigest> {
+        self.last_digest
+    }
+
+    #[must_use]
+    pub fn has_overlay(&self) -> bool {
+        self.hud.is_mounted() || self.menu.has_selection()
+    }
+
+    #[must_use]
+    pub fn overlay_texture_links(&self) -> &[Link<Texture>] {
+        &self.hydrated.overlay_links
+    }
+
+    #[must_use]
+    pub fn extra_overlay_pages(&self) -> &[OwnedPage] {
+        &self.extra_pages
+    }
+
+    #[must_use]
+    pub fn particle_texture_links(&self) -> &BTreeSet<Link<Texture>> {
+        &self.hydrated.particle_textures
+    }
+
+    #[must_use]
+    pub fn active_publication(&self, phase: Phase) -> Option<&Publication> {
+        if phase == Phase::Selecting {
+            self.menu.publication()
+        } else {
+            self.hud.publication()
+        }
+    }
+
+    #[must_use]
+    pub fn cast(&self) -> &cast::Cast {
+        &self.cast
+    }
+
+    #[must_use]
+    pub fn scores_open(&self) -> bool {
+        self.hud.scores_open()
+    }
+
+    #[must_use]
+    pub fn active_effect_count(&self) -> usize {
+        self.effects.active_effect_count()
+    }
+
+    #[must_use]
+    pub fn audio_perspective(&self) -> Option<AudioPerspective> {
+        self.audio.soundtrack.as_ref().map(Soundtrack::perspective)
+    }
+
+    #[must_use]
+    pub fn audio_epoch(&self) -> Option<AudioEpoch> {
+        self.audio.soundtrack.as_ref().map(Soundtrack::epoch)
+    }
+
+    #[must_use]
+    pub fn audio_pending_commands(&self) -> usize {
+        self.audio
+            .soundtrack
+            .as_ref()
+            .map_or(0, |t| t.commands().len())
+    }
+
+    #[must_use]
+    pub fn audio_frames_produced(&self) -> u64 {
+        self.audio.frames_produced
+    }
+
+    #[must_use]
+    pub fn audio_commands_drained(&self) -> u64 {
+        self.audio.commands_drained
+    }
+
+    #[must_use]
+    pub fn actor_rig_count(&self) -> usize {
+        self.cast.rig_count()
+    }
+
+    #[must_use]
+    pub fn actor_pose_count(&self) -> usize {
+        self.cast.pose_count()
+    }
+
+    #[must_use]
+    pub fn actor_pose_palette(&self, id: EntityId) -> Option<&[Bone]> {
+        self.cast.pose_palette(id)
+    }
+
+    #[must_use]
+    pub fn camera(&self) -> &CameraRig {
+        &self.camera
+    }
+
+    pub fn camera_mut(&mut self) -> &mut CameraRig {
+        &mut self.camera
+    }
+
+    #[must_use]
+    pub fn terrain(&self) -> &TerrainGrid {
+        &self.terrain
+    }
+
+    pub fn mount_terrain(&mut self, terrain: TerrainGrid) {
+        self.terrain = terrain;
+    }
+
+    pub fn mount_keys(&mut self, keys: Keys) {
+        self.custom_keys = true;
+        self.router = InputRouter::new(keys.with_playback_defaults());
+    }
+
+    /// Select a named keymap preset from the mounted pack's cooked `DefaultKeymap`
+    /// (for example `"ARROW"` or `"WASD"`).
+    pub fn select_keymap(&mut self, template: &str) -> Result<(), ClientError> {
+        self.keymap_template = Some(template.to_owned());
+        self.custom_keys = false;
+        if let Some(desc) = self.session.app().descriptor()
+            && !desc.default_keymap.templates.is_empty()
+        {
+            let keys = Keys::from_keymap(&desc.default_keymap, Some(template))
+                .map_err(|e| ClientError::Ui(format!("keymap {template}: {e:?}")))?;
+            self.router = InputRouter::new(keys.with_playback_defaults());
+            self.hydrated.keys_hydrated = true;
+        }
+        Ok(())
+    }
+
+    pub fn set_ally_click(&mut self, policy: AllyClick) {
+        self.ally_click = policy;
+    }
+
+    pub fn mount_overlay_pages(&mut self, pages: Vec<OwnedPage>) {
+        self.extra_pages = pages;
+        self.bump_scene_revision();
+    }
+
+    pub fn mount_hud(
+        &mut self,
+        hud: MatchHud,
+        image_paths: Vec<String>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        self.hud.mount(hud, image_paths, regions)?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn hud_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.hud.ui()
+    }
+
+    pub fn mount_selection(
+        &mut self,
+        screen: SelectionScreen,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        self.menu.mount_selection(screen, regions)?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
+    pub fn mount_audio(&mut self, routing: Arc<Routing>, media: Media, soundtrack: Soundtrack) {
+        let epoch = soundtrack.epoch();
+        self.audio.epoch_gen = self.audio.epoch_gen.max(epoch.playout);
+        let seat = self.session.app().authority().seat;
+        self.audio
+            .install(routing, media, soundtrack, epoch, None, seat);
+    }
+
+    pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
+        &mut self.audio.supervisor
+    }
+
+    #[must_use]
+    pub fn session(&self) -> &Match {
+        &self.session
+    }
+
+    pub fn session_mut(&mut self) -> &mut Match {
+        &mut self.session
+    }
+
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.session.app().phase()
+    }
+
+    fn sync_epoch_and_audio(&mut self, at: Instant) -> Result<(), ClientError> {
+        let snap = self.session.snapshot(at);
+        let perspective = snap.viewpoint.perspective;
+        let seat = snap.authority.seat;
+        let match_id = snap.match_id;
+        let frame_info = snap
+            .frame
+            .as_ref()
+            .map(|f| (f.header().epoch, f.game_tick()));
+        let playback = snap.playback;
+        self.audio.seat = seat;
+
+        if let Some((epoch, game_tick)) = frame_info {
+            if self.last_epoch.is_some_and(|prev| prev != epoch) {
+                self.effects.clear_active();
+                self.scene_reader.invalidate();
+                self.bump_scene_revision();
+            }
+            self.last_epoch = Some(epoch);
+            self.audio
+                .reproject_if_needed(epoch, perspective, seat, match_id, game_tick)?;
+        }
+        if let (Some(pb), Some(track)) = (playback, &mut self.audio.soundtrack) {
+            let speed = (!pb.paused).then_some(pb.speed);
+            if self.audio.last_speed != Some(speed) {
+                track
+                    .speed(speed)
+                    .map_err(|e| ClientError::Audio(format!("speed: {e:?}")))?;
+                self.audio.last_speed = Some(speed);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn input(&mut self, at: Instant, input: Input) -> Result<(), ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session.input_with(at, input, |ctx| {
+            observe_tick(audio, effects, terrain, &ctx);
+        })?;
+        self.sync_epoch_and_audio(at)
+    }
+
+    pub fn asset_event(&mut self, at: Instant, event: AssetEvent) -> Result<(), ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session.asset_with(at, event, |ctx| {
+            observe_tick(audio, effects, terrain, &ctx);
+        })?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
+    pub fn on_server_frame(&mut self, at: Instant, frame: &[u8]) -> Result<(), ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session.receive_frame(at, frame, |ctx| {
+            observe_tick(audio, effects, terrain, &ctx);
+        })?;
+        self.sync_epoch_and_audio(at)
+    }
+
+    pub fn on_server_msg(&mut self, at: Instant, msg: ServerMsg) -> Result<(), ClientError> {
+        self.audio.seat = self.session.app().authority().seat;
+        let audio = &mut self.audio;
+        let effects = &mut self.effects;
+        let terrain = &self.terrain;
+        self.session.receive_msg(at, msg, |ctx| {
+            observe_tick(audio, effects, terrain, &ctx);
+        })?;
+        self.sync_epoch_and_audio(at)
+    }
+
+    pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
+        self.session.next_outgoing_frame()
+    }
+
+    pub fn send_all<E>(&mut self, write: impl FnMut(&ClientMsg) -> Result<(), E>) -> Result<(), E> {
+        self.session.send_all(write)
+    }
+
+    /// Center the camera on the focused or owned hero (falling back to the first visible hero).
+    pub fn center_on_hero(&mut self, at: Instant) {
+        let snap = self.session.snapshot(at);
+        let hero_pos = snap.frame.as_ref().and_then(|frame| {
+            snap.viewpoint
+                .focus
+                .or(snap.authority.seat)
+                .and_then(|s| frame.hero(s))
+                .or_else(|| frame.players().iter().find_map(|p| frame.hero(p.slot)))
+                .map(|h| h.observation().pos)
+        });
+        if let Some(pos) = hero_pos {
+            self.camera.center_on(at, pos);
+            self.initial_camera_framed = true;
+        }
+    }
+
+    /// Center the camera on an explicit world coordinate and disable initial auto-framing.
+    pub fn focus_point(&mut self, at: Instant, pos: Vec2) {
+        self.camera.center_on(at, pos);
+        self.initial_camera_framed = true;
+    }
+
+    /// Clone the displayed `WorldView` at `at` for structured capture inspection.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn world_view(&self, at: Instant) -> Option<bota_proto::WorldView> {
+        self.session
+            .snapshot(at)
+            .frame
+            .map(|f| f.snapshot().clone())
+    }
+
+    pub fn on_wheel(&mut self, _at: Instant, steps: i32) {
+        self.camera.zoom(steps);
+    }
+
+    pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), ClientError> {
+        self.camera.clear_edge_pan(at);
+        if let Some((hud, _)) = &mut self.hud.hud {
+            self.router
+                .pointer_lost(hud, at, source)
+                .map_err(|e| ClientError::Ui(format!("pointer lost: {e:?}")))?;
+        }
+        Ok(())
+    }
+
+    /// Route one platform-neutral host event through the unified input pipeline.
+    pub fn on_event(
+        &mut self,
+        at: Instant,
+        event: HostEvent<'_>,
+    ) -> Result<Option<Hover>, ClientError> {
+        match event {
+            HostEvent::Key {
+                code,
+                modifiers,
+                down,
+            } => {
+                self.on_key(at, code, modifiers, down)?;
+                Ok(None)
+            }
+            HostEvent::Pointer {
+                source,
+                gesture,
+                pixel,
+                shift,
+            } => self.on_pointer(at, source, gesture, pixel, shift),
+            HostEvent::PointerLost { source } => {
+                self.on_pointer_lost(at, source)?;
+                Ok(None)
+            }
+            HostEvent::Wheel { steps } => {
+                self.on_wheel(at, steps);
+                Ok(None)
+            }
+            HostEvent::Resize { size } => {
+                self.resize(size);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Route a physical W3C `KeyboardEvent.code` edge through ONE unified `Keys` / `InputRouter` path.
+    pub fn on_key(
+        &mut self,
+        at: Instant,
+        code: &str,
+        modifiers: Modifiers,
+        down: bool,
+    ) -> Result<(), ClientError> {
+        let (auth, hero_pos, route) = {
+            let snap = self.session.snapshot(at);
+            let auth = snap.authority;
+            if let Some(slot) = input::pan_key_slot(code, modifiers, auth) {
+                self.pan_keys[slot] = down;
+                self.initial_camera_framed = true;
+                let dx = i8::from(self.pan_keys[1]) - i8::from(self.pan_keys[0]);
+                let dy = i8::from(self.pan_keys[2]) - i8::from(self.pan_keys[3]);
+                self.camera.set_key_pan(at, [dx, dy]);
+                return Ok(());
+            }
+
+            let Some(chord) =
+                Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
+            else {
+                return Ok(());
+            };
+            if !down {
+                if let KeyRoute::Scoreboard(show) = self.router.key_up(chord) {
+                    self.hud.show_scores(show);
+                }
+                return Ok(());
+            }
+            let hero_pos = auth
+                .seat
+                .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
+                .map(|h| h.observation().pos);
+            let route = match self.router.press_snapshot(chord, &snap) {
+                Ok(route) => route,
+                Err(_) => KeyRoute::Ignored,
+            };
+            (auth, hero_pos, route)
+        };
+
+        match route {
+            KeyRoute::Scoreboard(show) => self.hud.show_scores(show),
+            KeyRoute::CenterHero => self.center_on_hero(at),
+            KeyRoute::Issue(input) => {
+                let recenter_focus = matches!(input, Input::Focus(Some(_)));
+                if let Input::Select(_, _) = input
+                    && let Some(pos) = hero_pos
+                {
+                    self.camera.center_on(at, pos);
+                }
+                self.input(at, input)?;
+                if recenter_focus {
+                    self.center_on_hero(at);
+                }
+            }
+            KeyRoute::Quick(_) if auth.seat.is_some() => {
+                if let Some(cmd) = self.resolve_quick_cast(at) {
+                    self.input(at, cmd)?;
+                }
+            }
+            KeyRoute::Quick(_)
+            | KeyRoute::Ignored
+            | KeyRoute::Cancelled
+            | KeyRoute::Chat(_)
+            | KeyRoute::Learn
+            | KeyRoute::Aim(_) => {}
+        }
+        Ok(())
+    }
+
+    fn resolve_quick_cast(&mut self, at: Instant) -> Option<Input> {
+        let snap = self.session.snapshot(at);
+        let seat = snap.authority.seat?;
+        let frame = snap.frame?;
+        let hero_pos = frame.hero(seat).map(|h| h.observation().pos);
+        let cam = self
+            .camera
+            .camera(at, self.viewport, &self.terrain, hero_pos)
+            .ok()?;
+        let depth = self.terrain.ray_depth(&cam, self.cursor).ok()?;
+        let mut picker = frame.picker(&cam, self.cursor, depth).ok()?;
+        self.cast
+            .consider_posed_units(&mut picker, &frame, &self.terrain);
+        self.router.release(&picker).ok().flatten()
+    }
+
+    /// Route physical pointer input through ONE mode-blind SelectionScreen or MatchHud + posed Picker path.
+    pub fn on_pointer(
+        &mut self,
+        at: Instant,
+        source: Pointer,
+        gesture: Gesture,
+        pixel: [u32; 2],
+        shift: bool,
+    ) -> Result<Option<Hover>, ClientError> {
+        self.cursor = [
+            pixel[0].min(self.viewport[0].saturating_sub(1)),
+            pixel[1].min(self.viewport[1].saturating_sub(1)),
+        ];
+        let phase = self.phase();
+        if phase == Phase::Selecting {
+            let submitted =
+                self.menu
+                    .pointer(at, self.session.app().lobby(), source, gesture, self.cursor);
+            if let Some(input) = submitted {
+                self.input(at, input)?;
+            }
+            return Ok(None);
+        }
+        if phase != Phase::Playing {
+            return Ok(None);
+        }
+        let gesture = match gesture {
+            Gesture::Context(_) => Gesture::Context(self.ally_click),
+            other => other,
+        };
+
+        let mut follow_focus: Option<SlotId> = None;
+        let outcome = {
+            let snap = self.session.snapshot(at);
+            let Some(frame) = &snap.frame else {
+                return Ok(None);
+            };
+            let hero_pos = snap
+                .viewpoint
+                .focus
+                .or(snap.authority.seat)
+                .and_then(|s| frame.hero(s))
+                .map(|h| h.observation().pos);
+            let Ok(cam) = self
+                .camera
+                .camera(at, self.viewport, &self.terrain, hero_pos)
+            else {
+                return Ok(None);
+            };
+            let Ok(depth) = self.terrain.ray_depth(&cam, self.cursor) else {
+                return Ok(None);
+            };
+            let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
+                return Ok(None);
+            };
+            self.cast
+                .consider_posed_units(&mut picker, frame, &self.terrain);
+
+            if let Some((hud, _)) = &mut self.hud.hud {
+                if hud.displayed_stamp() != Some(frame.presented())
+                    || hud.ui().paint_order().is_empty()
+                {
+                    hud::bind_hud_snapshot(hud, self.session.app(), &snap)?;
+                }
+                match self.router.pointer(
+                    hud,
+                    PointerInput {
+                        at,
+                        source,
+                        gesture,
+                        shift,
+                    },
+                    &picker,
+                ) {
+                    Ok((hover, route)) => {
+                        if let KeyRoute::Issue(Input::Select(_, id)) = route
+                            && snap.authority.seat.is_none()
+                        {
+                            follow_focus = frame
+                                .players()
+                                .iter()
+                                .find(|p| {
+                                    frame.hero(p.slot).is_some_and(|h| h.observation().id == id)
+                                })
+                                .map(|p| p.slot);
+                        }
+                        if !matches!(route, KeyRoute::Issue(_)) {
+                            hud::bind_hud_snapshot(hud, self.session.app(), &snap)?;
+                        }
+                        Some((hover, route))
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                let route = match gesture {
+                    Gesture::Context(allies) => snap
+                        .authority
+                        .seat
+                        .and_then(|seat| picker.context(seat, allies).ok())
+                        .map(|cmd| KeyRoute::Issue(if shift { cmd.with_shift() } else { cmd }))
+                        .unwrap_or(KeyRoute::Ignored),
+                    Gesture::Up => {
+                        if let Some(hit) = picker.hit() {
+                            if snap.authority.seat.is_none() {
+                                follow_focus = frame
+                                    .players()
+                                    .iter()
+                                    .find(|p| {
+                                        frame
+                                            .hero(p.slot)
+                                            .is_some_and(|h| h.observation().id == hit.id())
+                                    })
+                                    .map(|p| p.slot);
+                            }
+                            KeyRoute::Issue(hit.select())
+                        } else {
+                            KeyRoute::Ignored
+                        }
+                    }
+                    _ => KeyRoute::Ignored,
+                };
+                Some((
+                    Some(picker.hit().map_or(Hover::Ground, |h| Hover::Unit(h.id()))),
+                    route,
+                ))
+            }
+        };
+
+        if matches!(gesture, Gesture::Move) {
+            let over_hud = outcome
+                .as_ref()
+                .is_some_and(|(hover, _)| matches!(hover, Some(Hover::Panel(_))));
+            if over_hud {
+                self.camera.clear_edge_pan(at);
+            } else {
+                self.camera
+                    .set_edge_pan(at, self.cursor, self.viewport, EDGE_PAN_MARGIN_PX);
+            }
+        }
+        if let Some((hover, KeyRoute::Issue(input))) = outcome {
+            let recenter_focus = matches!(input, Input::Focus(Some(_)));
+            self.input(at, input)?;
+            if let Some(slot) = follow_focus {
+                self.input(at, Input::Focus(Some(slot)))?;
+            }
+            if recenter_focus {
+                self.center_on_hero(at);
+            }
+            let next_snap = self.session.snapshot(at);
+            self.hud.bind_snapshot(self.session.app(), &next_snap)?;
+            return Ok(hover);
+        }
+        Ok(outcome.and_then(|(hover, _)| hover))
+    }
+
+    fn update_audio_listener(&mut self, at: Instant) {
+        let snap = self.session.snapshot(at);
+        if !self.initial_camera_framed
+            && let Some(frame) = &snap.frame
+            && let Some(pos) = snap
+                .viewpoint
+                .focus
+                .or(snap.authority.seat)
+                .and_then(|s| frame.hero(s))
+                .or_else(|| frame.players().iter().find_map(|p| frame.hero(p.slot)))
+                .map(|h| h.observation().pos)
+        {
+            self.camera.center_on(at, pos);
+            self.initial_camera_framed = true;
+        }
+        let hero_pos = snap.frame.as_ref().and_then(|frame| {
+            snap.viewpoint
+                .focus
+                .or(snap.authority.seat)
+                .and_then(|s| frame.hero(s).map(|h| h.observation().pos))
+        });
+        let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
+        let point = Point(focus.raw().map(|v| ((v * 1000) >> 16) as i32));
+        if let Some(listener) = gemdota2_audio::Listener::new(point, [1, 0, 0]) {
+            self.audio.listener = listener;
+        }
+    }
+
+    /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
+    pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        self.hydrate_pack(at);
+        self.update_audio_listener(at);
+        if self.audio.soundtrack.is_some() && self.audio.world_epoch.is_none() {
+            self.sync_epoch_and_audio(at)?;
+        }
+
+        self.audio.seat = self.session.app().authority().seat;
+        {
+            let audio = &mut self.audio;
+            let effects = &mut self.effects;
+            let terrain = &self.terrain;
+            self.session.advance(at, |ctx| {
+                observe_tick(audio, effects, terrain, &ctx);
+            })?;
+        }
+
+        self.update_audio_listener(at);
+        self.audio.advance_horizon(at);
+        self.sync_epoch_and_audio(at)
+    }
+
+    /// Synchronize visible CPU actor rigs and HUD stock image links prior to GPU scene staging.
+    /// Returns `Ok(None)` when a seekable timeline has not yet produced a displayed frame.
+    pub fn sync_scene_state(&mut self, at: Instant) -> Result<Option<FrameHeader>, ClientError> {
+        let mut revision_bumped = false;
+        let cut = {
+            let snap = self.session.snapshot(at);
+            if snap.frame.is_none() && snap.authority.seek.is_some() {
+                return Ok(None);
+            }
+            let app = self.session.app();
+            if let Some(frame) = &snap.frame
+                && self.cast.sync_rigs(&mut self.hydrated, app, frame)
+            {
+                revision_bumped = true;
+            }
+            if snap.phase != Phase::Selecting
+                && snap.frame.is_some()
+                && self.hud.bind_snapshot(app, &snap)?
+                && self.hydrated.hud_hydrated
+                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
+                && let Some((hud, _)) = &mut self.hud.hud
+            {
+                let list = hud.ui().draw_list();
+                if hydrate::collect_stock_image_links(
+                    pack,
+                    assets,
+                    &list,
+                    &mut self.hydrated.hud_image_links,
+                    Some(hud),
+                ) {
+                    let table = hydrate::build_overlay_table(
+                        pack,
+                        assets,
+                        &self.hydrated.hud_texture_links,
+                        &self.hydrated.hud_image_links,
+                    );
+                    self.hydrated.overlay_links = table.links;
+                    self.hud.set_regions(table.texture_regions, table.regions)?;
+                    revision_bumped = true;
+                }
+            }
+            snap.frame.as_ref().map_or(
+                FrameHeader {
+                    epoch: 0,
+                    sequence: 0,
+                    tick: 0,
+                    fraction: 0,
+                },
+                WorldFrame::header,
+            )
+        };
+        if revision_bumped {
+            self.bump_scene_revision();
+        }
+        Ok(Some(cut))
+    }
+
+    /// Invalidate incremental GPU delta trackers (FoW dirty rect and retained UI surface)
+    /// right after a GPU scene rebuild so the next frame uploads full baseline state.
+    pub fn reset_incremental_gpu_state(&mut self) -> Result<(), ClientError> {
+        self.fog.invalidate();
+        self.hud.invalidate()?;
+        self.menu.invalidate()?;
+        Ok(())
+    }
+
+    /// Evaluate all CPU presentation stages for `at`, returning canonical `DrawFrame`,
+    /// deterministic `FrameDigest`, and incremental FoW/UI deltas.
+    pub fn build_draw_frame(
+        &mut self,
+        at: Instant,
+        bind_hud: bool,
+    ) -> Result<Option<PreparedFrame>, ClientError> {
+        let snap = self.session.snapshot(at);
+        let phase = snap.phase;
+        if snap.frame.is_none() && snap.authority.seek.is_some() {
+            return Ok(None);
+        }
+
+        let (cut, game_micros, hero_pos) = match &snap.frame {
+            Some(frame) => {
+                self.effects.retire_before(frame.game_time());
+                let hero = snap
+                    .viewpoint
+                    .focus
+                    .or(snap.authority.seat)
+                    .and_then(|s| frame.hero(s).map(|h| h.observation().pos));
+                (frame.header(), frame.game_time().micros(), hero)
+            }
+            None => (
+                FrameHeader {
+                    epoch: 0,
+                    sequence: 0,
+                    tick: 0,
+                    fraction: 0,
+                },
+                0,
+                None,
+            ),
+        };
+
+        let (ui_ready, overlay) = if phase == Phase::Selecting {
+            match self.menu.bind_and_refresh(at, snap.lobby)? {
+                Some(frame) => (true, frame),
+                None => (false, OverlayFrame::default()),
+            }
+        } else if snap.frame.is_some() {
+            let refreshed = if bind_hud {
+                self.hud.bind_and_refresh(self.session.app(), &snap)?
+            } else {
+                self.hud.refresh_surface()?
+            };
+            match refreshed {
+                Some(frame) => (true, frame),
+                None => (false, OverlayFrame::default()),
+            }
+        } else {
+            (false, OverlayFrame::default())
+        };
+
+        if let Some(frame) = &snap.frame {
+            self.audio.project_frame(frame, &self.terrain)?;
+            self.audio.pump()?;
+        }
+
+        let app = self.session.app();
+        let map_frame = app
+            .pack()
+            .zip(app.assets())
+            .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()));
+        let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
+        let world_key = app
+            .pack()
+            .zip(app.assets())
+            .and_then(|(pack, assets)| hydrate::ready_world_link(pack, assets, app.descriptor()))
+            .map(ResidencyKey::from_link);
+
+        let actors = match &snap.frame {
+            Some(frame) => self.cast.stage_actors(frame, &self.terrain),
+            None => Vec::new(),
+        };
+        let particles = self.effects.collect(
+            game_micros,
+            app.pack(),
+            app.assets(),
+            &self.hydrated.particle_textures,
+        );
+
+        let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
+        let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
+        let fog_size = self.fog.dimensions();
+        let fog_visibility = self.fog.texels().to_vec();
+
+        let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
+        let lighting = app
+            .pack()
+            .zip(app.assets())
+            .and_then(|(pack, assets)| hydrate::ready_lighting(pack, assets, app.descriptor()));
+        let camera = self
+            .camera
+            .camera(at, self.viewport, &self.terrain, hero_pos)
+            .map_err(|e| ClientError::Ui(format!("camera: {e:?}")))?;
+        let lighting_origin =
+            map_frame.map_or([0.0, 0.0], gemdota2_assets::MapFrame::sim_offset_f32);
+        let render_view = view::camera_view(
+            &camera,
+            focus,
+            snap.frame.as_ref(),
+            lighting,
+            lighting_origin,
+            Sample::from_q16(cut.fraction),
+            fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+        );
+
+        let draw = DrawFrame {
+            viewport: self.viewport,
+            game_micros: GameMicros::new(game_micros),
+            view: render_view,
+            world_key,
+            sim_offset_q16,
+            actors,
+            fog_size,
+            fog_visibility,
+            particles,
+            overlay,
+        };
+        let digest = draw.digest()?;
+        self.last_digest = Some(digest);
+
+        Ok(Some(PreparedFrame {
+            draw,
+            digest,
+            cut,
+            phase,
+            fog_patch,
+            ui_ready,
+            camera,
+        }))
+    }
+
+    /// Run one full pure-CPU presentation frame (advance + rig/HUD sync + `DrawFrame` + `FrameDigest`)
+    /// with zero GPU dependency.
+    pub fn prepare_frame(&mut self, at: Instant) -> Result<Option<PreparedFrame>, ClientError> {
+        self.advance_frame(at)?;
+        if self.sync_scene_state(at)?.is_none() {
+            return Ok(None);
+        }
+        self.build_draw_frame(at, false)
+    }
+
+    /// Advance match state, retire expired effects, project audio emitters, and pump audio blocks
+    /// without building a full `DrawFrame` or requiring a GPU target.
+    pub fn step_headless(&mut self, at: Instant) -> Result<(), ClientError> {
+        self.advance_frame(at)?;
+        let snap = self.session.snapshot(at);
+        if let Some(frame) = &snap.frame {
+            self.effects.retire_before(frame.game_time());
+            self.audio.project_frame(frame, &self.terrain)?;
+            self.audio.pump()?;
+        }
+        Ok(())
+    }
+}
+
+fn observe_tick(
+    audio: &mut audio::AudioStage,
+    effects: &mut effects::EffectStage,
+    terrain: &TerrainGrid,
+    ctx: &TickContext<'_>,
+) {
+    effects.observe_tick(terrain, ctx);
+    audio.observe_tick(terrain, ctx);
+}
+
+/// Read a `Pack` + `Descriptor` into a `Client` (or `Presenter`) from an already-decoded shard source.
+pub fn feed_all_shards(
+    client: &mut Client,
+    at: Instant,
+    pack: Arc<Pack>,
+    descriptor: Option<Descriptor>,
+    mut load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
+) -> Result<AssetEpoch, ClientError> {
+    let epoch = client.mount_pack(at, pack.clone(), descriptor)?;
+    let requests: Vec<Request> = pack.requests(epoch).collect();
+    for request in requests {
+        match load_shard(&pack, request) {
+            Ok(completion) => client.on_pack_ready(at, completion)?,
+            Err(_) => client.on_pack_failed(at, request, false)?,
+        }
+    }
+    Ok(epoch)
+}

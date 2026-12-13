@@ -1,20 +1,19 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
-use crate::{PresentError, Presenter};
+use crate::{FrameDigest, PresentError, Presenter};
 use bota_proto::{SlotId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{
     AllyClick, Camera, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant,
     Perspective, Tick,
 };
-use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 use gemdota2_render::{
     Batching, Environment, FrameStats, View,
     snapshot::{Draw, Snapshot},
 };
 use gemdota2_ui::{
     ImageSource, PanelId, Pointer, Ui,
-    draw::{DrawList, Op, Source as DrawSource},
+    draw::{DrawList, Source as DrawSource},
     hud::Edge,
 };
 use serde::{Deserialize, Serialize};
@@ -174,17 +173,20 @@ pub struct CaptureSpec {
 
 impl CaptureSpec {
     pub fn from_json(json: &str) -> Result<Self, PresentError> {
-        serde_json::from_str(json).map_err(|e| PresentError::Ui(format!("capture spec json: {e}")))
+        serde_json::from_str(json)
+            .map_err(|e| PresentError::Capture(format!("capture spec json: {e}")))
     }
 
     pub fn to_json(&self) -> Result<String, PresentError> {
-        serde_json::to_string(self).map_err(|e| PresentError::Ui(format!("capture spec json: {e}")))
+        serde_json::to_string(self)
+            .map_err(|e| PresentError::Capture(format!("capture spec json: {e}")))
     }
 }
 
 /// Metadata recorded by `Presenter::present` on the most recently emitted frame.
 #[derive(Clone, Debug)]
 pub struct LastPresent {
+    pub frame_digest_blake3: String,
     pub camera: CameraSnapshot,
     pub view: ViewSnapshot,
     pub frame_stats: FrameStatsSnapshot,
@@ -201,6 +203,7 @@ impl LastPresent {
         stats: FrameStats,
         cut: FrameHeader,
         game_micros: i64,
+        digest: FrameDigest,
     ) -> Self {
         let eye_raw = camera.eye().raw();
         let eye_q16 = [
@@ -220,6 +223,7 @@ impl LastPresent {
         let distance = rig.distance().raw as f32 * Q16_INV;
 
         Self {
+            frame_digest_blake3: digest.to_hex(),
             camera: CameraSnapshot {
                 eye,
                 eye_q16,
@@ -459,6 +463,7 @@ pub struct ImageMeta {
 /// Complete structured + pixel frame capture emitted by Native or Web deterministic harnesses.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameCapture {
+    pub frame_digest_blake3: String,
     pub meta: CaptureMeta,
     pub camera: CameraSnapshot,
     pub view: ViewSnapshot,
@@ -473,17 +478,17 @@ pub struct FrameCapture {
 impl FrameCapture {
     pub fn to_json(&self) -> Result<String, PresentError> {
         serde_json::to_string(self)
-            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))
+            .map_err(|e| PresentError::Capture(format!("frame capture json: {e}")))
     }
 
     pub fn to_json_pretty(&self) -> Result<String, PresentError> {
         serde_json::to_string_pretty(self)
-            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))
+            .map_err(|e| PresentError::Capture(format!("frame capture json: {e}")))
     }
 
     pub fn from_json(json: &str, rgba8: Vec<u8>) -> Result<Self, PresentError> {
         let mut capture: Self = serde_json::from_str(json)
-            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))?;
+            .map_err(|e| PresentError::Capture(format!("frame capture json: {e}")))?;
         capture.rgba8 = rgba8;
         Ok(capture)
     }
@@ -491,11 +496,12 @@ impl FrameCapture {
 
 fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
     at.after(Duration::from_nanos(nanos))
-        .map_err(|e| PresentError::Ui(format!("capture clock: {e:?}")))
+        .map_err(|e| PresentError::Capture(format!("capture clock: {e:?}")))
 }
 
-/// Execute `spec` on an already-mounted `Presenter` (with pack shards loaded)
-/// and read back canonical RGBA8 pixels, depth hash, draws, UI draw list, and WorldView.
+/// Execute `spec` on an already-mounted `Presenter` (either live `bota_server` or `.brp` recording,
+/// with pack shards loaded) and read back canonical `FrameDigest`, RGBA8 pixels, depth hash,
+/// draws, UI draw list, and WorldView through ONE unified presentation pipeline.
 pub async fn execute_capture(
     presenter: &mut Presenter,
     base: Instant,
@@ -515,26 +521,31 @@ pub async fn execute_capture(
     );
     presenter.hydrate_pack(base);
 
-    let mut at = advance_ns(base, BASE_NANOS)?;
-    presenter.input(
-        at,
-        Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
-    )?;
-    if spec.fraction_q16 > 0 {
-        let rate_hz = presenter
-            .match_snapshot(at)
-            .frame
-            .map(|f| f.rate().hz())
-            .ok_or_else(|| PresentError::Ui("missing frame after seek".into()))?;
-        let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
-        let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
-            .div_ceil(65536 * u128::from(rate_hz.max(1)))
-            .min(tick_span_ns.saturating_sub(1)) as u64;
-        at = advance_ns(at, advance)?;
-    }
-    presenter.input(at, Input::Transport(Control::Pause))?;
+    let auth = presenter.match_snapshot(base).authority;
+    let mut at = if auth.seek.is_some() {
+        let mut t = advance_ns(base, BASE_NANOS)?;
+        presenter.input(
+            t,
+            Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
+        )?;
+        if spec.fraction_q16 > 0 {
+            let rate_hz = presenter
+                .match_snapshot(t)
+                .frame
+                .map(|f| f.rate().hz())
+                .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
+            let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
+            let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
+                .div_ceil(65536 * u128::from(rate_hz.max(1)))
+                .min(tick_span_ns.saturating_sub(1)) as u64;
+            t = advance_ns(t, advance)?;
+        }
+        presenter.input(t, Input::Transport(Control::Pause))?;
+        advance_ns(t, 1_000_000)?
+    } else {
+        base
+    };
 
-    at = advance_ns(at, 1_000_000)?;
     match spec.camera {
         CameraTarget::FocusSeat(seat) => {
             presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
@@ -568,7 +579,7 @@ pub async fn execute_capture(
     if !spec.pointer_steps.is_empty() {
         let initial = presenter.present(at, &target_view)?;
         if initial.is_none() {
-            return Err(PresentError::Ui(
+            return Err(PresentError::Capture(
                 "initial layout present returned None".into(),
             ));
         }
@@ -582,7 +593,7 @@ pub async fn execute_capture(
                     px
                 } else {
                     let ui = presenter.hud_ui().ok_or_else(|| {
-                        PresentError::Ui("HUD not mounted for panel pointer step".into())
+                        PresentError::Capture("HUD not mounted for panel pointer step".into())
                     })?;
                     resolve_panel_center(ui, &step.panel_path)?
                 };
@@ -607,20 +618,22 @@ pub async fn execute_capture(
 
     let final_stats = presenter.present(at, &target_view)?;
     if final_stats.is_none() {
-        return Err(PresentError::Ui("final present returned None".into()));
+        return Err(PresentError::Capture("final present returned None".into()));
     }
     let snap = presenter.snapshot(&texture).await?;
     let last = presenter
         .last_capture_meta()
         .cloned()
-        .ok_or_else(|| PresentError::Ui("missing last capture metadata".into()))?;
+        .ok_or_else(|| PresentError::Capture("missing last capture metadata".into()))?;
     let world_view = presenter
         .world_view(at)
-        .ok_or_else(|| PresentError::Ui("missing world view for capture".into()))?;
+        .ok_or_else(|| PresentError::Capture("missing world view for capture".into()))?;
     let ui_snapshot = presenter
         .hud_ui()
         .map(snapshot_ui)
         .unwrap_or_else(empty_ui_snapshot);
+    let actual_perspective =
+        CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
 
     let depth_blake3 = Some(hash_depth(&snap.depth));
     let gpu = snapshot_gpu(&snap, last.frame_stats);
@@ -629,6 +642,7 @@ pub async fn execute_capture(
     let world = snapshot_world(&world_view);
 
     Ok(FrameCapture {
+        frame_digest_blake3: last.frame_digest_blake3,
         meta: CaptureMeta {
             id: spec.id.clone(),
             backend: backend.to_owned(),
@@ -636,7 +650,7 @@ pub async fn execute_capture(
             tick: last.tick,
             fraction_q16: last.fraction_q16,
             game_micros: last.game_micros,
-            perspective: spec.perspective,
+            perspective: actual_perspective,
             viewport,
             resolved_pointer_pixels,
         },
@@ -657,19 +671,19 @@ pub async fn execute_capture(
 
 fn resolve_panel_center(ui: &Ui, path: &[String]) -> Result<[u32; 2], PresentError> {
     if path.is_empty() {
-        return Err(PresentError::Ui(
+        return Err(PresentError::Capture(
             "pointer step needs either pixel or non-empty panel_path".into(),
         ));
     }
     let mut cur = ui.root();
     for seg in path {
-        cur = ui
-            .resolve(cur, seg)
-            .map_err(|e| PresentError::Ui(format!("resolve panel {path:?} at {seg:?}: {e}")))?;
+        cur = ui.resolve(cur, seg).map_err(|e| {
+            PresentError::Capture(format!("resolve panel {path:?} at {seg:?}: {e}"))
+        })?;
     }
     let bounds = ui
         .panel(cur)
-        .map_err(|e| PresentError::Ui(format!("panel {path:?}: {e}")))?
+        .map_err(|e| PresentError::Capture(format!("panel {path:?}: {e}")))?
         .geometry
         .bounds();
     let phys = ui.viewport().physical(bounds);
@@ -802,7 +816,7 @@ fn empty_ui_snapshot() -> UiSnapshot {
 
 fn snapshot_ui(ui: &Ui) -> UiSnapshot {
     let list = ui.draw_list();
-    let draw_list_blake3 = hash_draw_list(&list);
+    let draw_list_blake3 = gemdota2_client::hud::hash_draw_list(&list).to_hex();
 
     let mut image_quad_sizes: BTreeMap<u32, [i32; 2]> = BTreeMap::new();
     let mut gradient_panels: BTreeSet<u32> = BTreeSet::new();
@@ -963,173 +977,6 @@ fn extract_css_url(value: &str) -> Option<&str> {
         .trim()
         .trim_matches(['\'', '"']);
     Some(path.strip_prefix("s2r://").unwrap_or(path))
-}
-
-fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {
-    hasher.update(&[u8::from(grad.radial), grad.stop_count]);
-    for v in grad.points_q16 {
-        hasher.update(&v.to_le_bytes());
-    }
-    for v in grad.radii_q16 {
-        hasher.update(&v.to_le_bytes());
-    }
-    for stop in grad.stops.iter().take(usize::from(grad.stop_count)) {
-        hasher.update(&stop.offset_q16.to_le_bytes());
-        hasher.update(&stop.srgb);
-    }
-}
-
-fn hash_draw_list(list: &DrawList) -> String {
-    let mut h = blake3::Hasher::new();
-    h.update(&(list.ops().len() as u64).to_le_bytes());
-    for &op in list.ops() {
-        match op {
-            Op::PushClip(i) => {
-                h.update(&[1]);
-                h.update(&i.to_le_bytes());
-            }
-            Op::Quad(i) => {
-                h.update(&[2]);
-                h.update(&i.to_le_bytes());
-            }
-            Op::Text(i) => {
-                h.update(&[3]);
-                h.update(&i.to_le_bytes());
-            }
-            Op::PopClip => {
-                h.update(&[4]);
-            }
-        }
-    }
-    h.update(&(list.clips().len() as u64).to_le_bytes());
-    for clip in list.clips() {
-        h.update(&clip.panel.slot().to_le_bytes());
-        for pt in clip.corners {
-            h.update(&pt[0].to_le_bytes());
-            h.update(&pt[1].to_le_bytes());
-        }
-        h.update(&[u8::from(clip.axes[0]), u8::from(clip.axes[1])]);
-        h.update(&clip.radius.to_le_bytes());
-        for r in clip.radii {
-            h.update(&r.to_le_bytes());
-        }
-    }
-    h.update(&(list.quads().len() as u64).to_le_bytes());
-    for q in list.quads() {
-        h.update(&q.panel.slot().to_le_bytes());
-        match &q.source {
-            DrawSource::Solid => {
-                h.update(&[0]);
-            }
-            DrawSource::Image(ImageSource::Stock(s)) => {
-                h.update(&[1]);
-                h.update(&(s.len() as u64).to_le_bytes());
-                h.update(s.as_bytes());
-            }
-            DrawSource::Image(ImageSource::Texture(id)) => {
-                h.update(&[2]);
-                h.update(&id.get().to_le_bytes());
-            }
-            DrawSource::Gradient(s) => {
-                h.update(&[3]);
-                h.update(&(s.len() as u64).to_le_bytes());
-                h.update(s.as_bytes());
-            }
-            DrawSource::Glyph { key, cluster } => {
-                h.update(&[4]);
-                h.update(&key.font.index().to_le_bytes());
-                h.update(&key.glyph.to_le_bytes());
-                h.update(&key.em[0].to_le_bytes());
-                h.update(&key.em[1].to_le_bytes());
-                h.update(&cluster.to_le_bytes());
-            }
-        };
-        for pt in q.corners {
-            h.update(&pt[0].to_le_bytes());
-            h.update(&pt[1].to_le_bytes());
-        }
-        for c in q.clip {
-            h.update(&c.to_le_bytes());
-        }
-        for u in q.uv_q16 {
-            h.update(&u.to_le_bytes());
-        }
-        h.update(&q.tint);
-        h.update(&q.brightness.raw().to_le_bytes());
-        h.update(&q.saturation.raw().to_le_bytes());
-        h.update(&q.contrast.raw().to_le_bytes());
-        h.update(&q.hue_turn.to_le_bytes());
-        h.update(&q.radius.to_le_bytes());
-        for r in q.radii {
-            h.update(&r.to_le_bytes());
-        }
-        for b in q.border {
-            h.update(&b.to_le_bytes());
-        }
-        if let Some(p) = q.progress {
-            h.update(&[1]);
-            h.update(&p.raw().to_le_bytes());
-        } else {
-            h.update(&[0]);
-        }
-        if let Some(rc) = q.radial_clip {
-            h.update(&[1]);
-            h.update(&rc.center_q16[0].to_le_bytes());
-            h.update(&rc.center_q16[1].to_le_bytes());
-            h.update(&rc.start_turn.to_le_bytes());
-            h.update(&rc.sweep_turn.to_le_bytes());
-        } else {
-            h.update(&[0]);
-        }
-        h.update(&q.shadow_blur.to_le_bytes());
-        let sm = match q.shadow_mode {
-            ShadowMode::None => 0_u8,
-            ShadowMode::OuterFill => 1,
-            ShadowMode::OuterHollow => 2,
-            ShadowMode::Inset => 3,
-        };
-        let bm = match q.blend {
-            BlendMode::Normal => 0_u8,
-            BlendMode::Screen => 1,
-            BlendMode::Overlay => 2,
-        };
-        h.update(&[sm, u8::from(q.silhouette), bm]);
-        if let Some(grad) = &q.gradient {
-            h.update(&[1]);
-            hash_gradient(&mut h, grad);
-        } else {
-            h.update(&[0]);
-        }
-        if let Some((path, uv, strength)) = &q.opacity_mask {
-            h.update(&[1]);
-            h.update(&(path.len() as u64).to_le_bytes());
-            h.update(path.as_bytes());
-            for u in uv {
-                h.update(&u.to_le_bytes());
-            }
-            h.update(&strength.raw().to_le_bytes());
-        } else {
-            h.update(&[0]);
-        }
-        if let Some(brush) = &q.opacity_brush {
-            h.update(&[1]);
-            hash_gradient(&mut h, brush);
-        } else {
-            h.update(&[0]);
-        }
-    }
-    h.update(&(list.text().len() as u64).to_le_bytes());
-    for t in list.text() {
-        h.update(&t.panel.slot().to_le_bytes());
-        h.update(&t.quads.start.to_le_bytes());
-        h.update(&t.quads.end.to_le_bytes());
-        h.update(&t.font.index().to_le_bytes());
-        h.update(&t.em[0].to_le_bytes());
-        h.update(&t.em[1].to_le_bytes());
-        h.update(&t.color);
-        h.update(&[u8::from(t.underline)]);
-    }
-    h.finalize().to_hex().to_string()
 }
 
 fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot {

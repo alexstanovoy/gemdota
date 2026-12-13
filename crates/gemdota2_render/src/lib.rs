@@ -11,38 +11,47 @@
 ))]
 compile_error!("product builds cannot enable renderer verification features");
 
-pub const PRODUCT_SAFE: bool = !cfg!(any(
-    feature = "snapshot",
-    feature = "fixture",
-    feature = "deterministic-render"
-));
-mod projection;
-pub use projection::{Body, Projection};
-mod upload;
-pub use upload::{Upload, UploadedWorld, WorldInstance, WorldUploadStats};
+pub const PRODUCT_SAFE: bool = gemdota2_draw::PRODUCT_SAFE
+    && !cfg!(any(
+        feature = "snapshot",
+        feature = "fixture",
+        feature = "deterministic-render"
+    ));
+
 mod animation;
 mod cull;
+mod device;
 mod geometry;
-pub mod material;
 mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
+pub mod material;
 mod overlay;
-pub mod panorama;
 pub mod particles;
 mod pipeline;
+mod projection;
 mod renderer;
 #[cfg(feature = "snapshot")]
 pub mod snapshot;
 mod state;
 mod texture;
 mod timer;
+mod upload;
 
+pub use gemdota2_draw::{
+    ActorDraw, Batch, Batching, Blend, Bone, ClipRegion, Config, Delta, DrawError, DrawFrame,
+    DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats, GameMicros, Gradient,
+    GradientStop, Image, Instance, InstanceId, Layer, Material, MaterialId, Model, ModelId,
+    NormalPacking, OpacityMask, Overlay, OverlayBlend, OverlayFrame, OverlayImage, OverlayPageId,
+    OverlayShadow, OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, PageId, Part,
+    ParticleDraw, ParticleFrame, ParticleRow, Quad, QuadIndex, RadialClip, ResidencyKey, Sample,
+    Scene, SpriteDraw, Style, Surface, Transform, Vertex, View, Water, overlay as panorama,
+};
+pub use projection::{Body, Projection};
 pub use renderer::Renderer;
-pub use texture::Tier;
+pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
-mod input;
-pub use input::*;
+pub use upload::{Upload, UploadedWorld, WorldInstance, WorldUploadStats};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -70,4 +79,16 @@ pub enum Error {
     #[cfg(feature = "snapshot")]
     #[error("readback failed: {0}")]
     Readback(&'static str),
+}
+
+impl From<DrawError> for Error {
+    fn from(err: DrawError) -> Self {
+        match err {
+            DrawError::Time => Self::Time,
+            DrawError::Invalid(msg) | DrawError::NaN(msg) | DrawError::NonFinite(msg) => {
+                Self::Invalid(msg)
+            }
+            _ => Self::Invalid("draw error"),
+        }
+    }
 }

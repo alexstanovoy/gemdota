@@ -1,0 +1,426 @@
+//! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed live poses.
+//! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph decoding strictly to `hydrate`).
+use crate::hydrate::{self, Hydrated};
+use bota_proto::{EntityId, Fixed, UnitTemplateId};
+use gemdota2_anim::{Age, BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGraph};
+use gemdota2_assets::{Appearance, AssetState, Assets, Link, Model, Pack};
+use gemdota2_draw::{
+    ActorDraw, Bone, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
+};
+use gemdota2_engine::api::{ClientApp, PickMesh, Picker, TerrainGrid, UnitSample, WorldFrame};
+use gemdota2_feed::Session;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+/// One bone-merged wearable equipment specification attached to a base `ActorRig`.
+pub struct WearableSpec {
+    pub model: Link<Model>,
+    pub skin: u16,
+    pub bone_merge: Vec<Option<u16>>,
+}
+
+/// Shared, immutable-topology CPU animation rig + pick hitboxes per `UnitTemplateId`.
+pub struct ActorRig {
+    pub model: Link<Model>,
+    pub skin: u16,
+    pub is_hero: bool,
+    pub scale: f32,
+    pub graph: Arc<SequenceGraph>,
+    pub bone_count: usize,
+    pub pick_mesh: Option<PickMesh>,
+    pub wearables: Vec<WearableSpec>,
+}
+
+/// Per-entity live pose and skinning palette over a shared `ActorRig`.
+/// Keyed by `EntityId` so creeps, illusions, and same-hero units never clobber each other.
+pub struct ActorPose {
+    pub template: UnitTemplateId,
+    pub local: Vec<BonePose>,
+    pub matrices: BoneMatrices,
+    pub palette: Vec<Bone>,
+    pub wearable_palettes: Vec<Vec<Bone>>,
+}
+
+impl ActorPose {
+    #[must_use]
+    pub fn new(template: UnitTemplateId, rig: &ActorRig) -> Self {
+        let local = rig.graph.bind_pose().to_vec();
+        let matrices = BoneMatrices::new(&rig.graph);
+        let palette = vec![Bone::IDENTITY; rig.bone_count];
+        let wearable_palettes = rig
+            .wearables
+            .iter()
+            .map(|w| vec![Bone::IDENTITY; w.bone_merge.len()])
+            .collect();
+        Self {
+            template,
+            local,
+            matrices,
+            palette,
+            wearable_palettes,
+        }
+    }
+
+    pub fn evaluate(
+        &mut self,
+        rig: &ActorRig,
+        unit: &UnitSample<'_>,
+        frame: &WorldFrame<'_>,
+    ) -> &[BonePose] {
+        let mut sampler = PoseSampler::new(&rig.graph);
+        let inputs = PoseInputs::new(&rig.graph);
+        let bracket = unit.bracket();
+        let moving = bracket[0].xy != bracket[1].xy;
+
+        let chosen = if let Some(windup) = frame.windup(unit.observation().id) {
+            pick_activity(&rig.graph, &["ACT_DOTA_CAST_ABILITY_1", "ACT_DOTA_ATTACK"])
+                .map(|seq| (seq, windup.age, false))
+        } else {
+            let age_micros = frame.game_time().micros().unsigned_abs();
+            let names: &[&str] = if moving {
+                &["ACT_DOTA_RUN", "ACT_DOTA_IDLE"]
+            } else {
+                &["ACT_DOTA_IDLE"]
+            };
+            Age::from_micros(age_micros)
+                .and_then(|age| pick_activity(&rig.graph, names).map(|seq| (seq, age, true)))
+        };
+
+        if let Some((seq, span, looping)) = chosen
+            && let Some(duration) = rig.graph.duration(seq, &inputs)
+        {
+            let cycle = span.cycle(duration, looping);
+            if sampler
+                .layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs)
+                .is_err()
+            {
+                // Fall back to bind pose if sequence layering fails for this graph.
+            }
+        }
+        self.local.clear();
+        self.local.extend_from_slice(sampler.local());
+        &self.local
+    }
+
+    pub fn update_palette(&mut self, rig: &ActorRig) {
+        if self.matrices.solve(&rig.graph, &self.local).is_ok() {
+            self.palette.clear();
+            for m in self.matrices.palette() {
+                if let Ok(bone) = Bone::from_columns(m.to_cols_array_2d()) {
+                    self.palette.push(bone);
+                } else {
+                    self.palette.push(Bone::IDENTITY);
+                }
+            }
+            for (wearable, palette) in rig.wearables.iter().zip(&mut self.wearable_palettes) {
+                palette.clear();
+                for mapped in &wearable.bone_merge {
+                    let bone = mapped
+                        .and_then(|idx| self.palette.get(usize::from(idx)).copied())
+                        .unwrap_or(Bone::IDENTITY);
+                    palette.push(bone);
+                }
+            }
+        }
+    }
+}
+
+fn pick_activity(graph: &SequenceGraph, names: &[&str]) -> Option<gemdota2_anim::SequenceId> {
+    for &name in names {
+        if let Some(act) = graph.activity(name)
+            && let Some(variants) = graph.variants(act)
+            && let Some(first) = variants
+                .iter()
+                .find(|v| v.required.is_empty())
+                .or_else(|| variants.first())
+        {
+            return Some(first.sequence);
+        }
+    }
+    None
+}
+
+/// CPU actor stage owning shared per-template `ActorRig`s and `EntityId`-keyed `ActorPose`s.
+#[derive(Default)]
+pub struct Cast {
+    rigs: BTreeMap<UnitTemplateId, ActorRig>,
+    poses: BTreeMap<EntityId, ActorPose>,
+    attempted_templates: BTreeSet<UnitTemplateId>,
+    last_residency_version: u64,
+}
+
+impl Cast {
+    pub fn reset(&mut self) {
+        self.rigs.clear();
+        self.poses.clear();
+        self.attempted_templates.clear();
+        self.last_residency_version = 0;
+    }
+
+    #[must_use]
+    pub fn rig_count(&self) -> usize {
+        self.rigs.len()
+    }
+
+    #[must_use]
+    pub fn pose_count(&self) -> usize {
+        self.poses.len()
+    }
+
+    #[must_use]
+    pub fn pose_palette(&self, id: EntityId) -> Option<&[Bone]> {
+        self.poses.get(&id).map(|p| p.palette.as_slice())
+    }
+
+    /// Iterate resident rigs in canonical, history-independent heroes-first order
+    /// for deterministic GPU model staging.
+    pub fn ordered_rigs(&self) -> impl Iterator<Item = (UnitTemplateId, &ActorRig)> {
+        self.rigs
+            .iter()
+            .filter(|(_, rig)| rig.is_hero)
+            .chain(self.rigs.iter().filter(|(_, rig)| !rig.is_hero))
+            .map(|(&tpl, rig)| (tpl, rig))
+    }
+
+    /// Ensure CPU `ActorRig`s exist for all currently visible unit templates whose pack
+    /// models and sequence graphs are resident. Returns `true` if any new rig was built.
+    pub fn sync_rigs(
+        &mut self,
+        hydrated: &mut Hydrated,
+        app: &ClientApp<Session>,
+        frame: &WorldFrame<'_>,
+    ) -> bool {
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return false;
+        };
+        let version = app.residency_version();
+        if version != self.last_residency_version {
+            self.attempted_templates.clear();
+            self.last_residency_version = version;
+        }
+        let mut added = false;
+        // Stage hero templates first so heroes (and wearables) always come before creeps/structures.
+        for heroes_only in [true, false] {
+            for unit in frame.units() {
+                if unit.observation().hero.is_some() != heroes_only {
+                    continue;
+                }
+                let Some(template) = unit.observation().template else {
+                    continue;
+                };
+                if self.rigs.contains_key(&template) || self.attempted_templates.contains(&template)
+                {
+                    continue;
+                }
+                let appearance = template
+                    .key()
+                    .and_then(|key| app.appearance_by_name(key))
+                    .or_else(|| app.appearance(&unit).ok().map(|art| art.appearance));
+                let Some(appearance) = appearance else {
+                    continue;
+                };
+                self.attempted_templates.insert(template);
+                if let Some(rig) = build_single_rig(hydrated, pack, assets, template, appearance) {
+                    self.rigs.insert(template, rig);
+                    added = true;
+                }
+            }
+        }
+        added
+    }
+
+    /// Evaluate live poses for every visible rigged unit and emit canonical `ActorDraw`s
+    /// sorted strictly by `DrawKey`.
+    pub fn stage_actors(
+        &mut self,
+        frame: &WorldFrame<'_>,
+        terrain: &TerrainGrid,
+    ) -> Vec<ActorDraw> {
+        let mut active_entities = BTreeSet::new();
+        let mut actors = Vec::new();
+        for unit in frame.units() {
+            let obs = unit.observation();
+            let Some(template) = obs.template else {
+                continue;
+            };
+            let Some(rig) = self.rigs.get(&template) else {
+                continue;
+            };
+            active_entities.insert(obs.id);
+            let pose = self
+                .poses
+                .entry(obs.id)
+                .or_insert_with(|| ActorPose::new(template, rig));
+            if pose.template != template {
+                *pose = ActorPose::new(template, rig);
+            }
+            pose.evaluate(rig, &unit, frame);
+            pose.update_palette(rig);
+
+            let z: Fixed = terrain.height_at(obs.pos);
+            let mut transform = DrawTransform::IDENTITY;
+            transform.origin[2] = z.raw;
+            transform.scale = rig.scale;
+            let instance = Instance {
+                from: transform,
+                to: transform,
+                radius: 256,
+                tint: [1.0; 4],
+            };
+            let key = unit.key();
+            let bracket = unit.bracket();
+
+            actors.push(ActorDraw {
+                draw_key: DrawKey {
+                    pass: DrawPass::Opaque,
+                    variant: rig.skin,
+                    material_key: ResidencyKey::ZERO,
+                    mesh_key: ResidencyKey::from_link(rig.model),
+                    instance_key: key,
+                    part: 0,
+                },
+                model: rig.model,
+                skin: rig.skin,
+                bracket,
+                instance,
+                palette: pose.palette.clone(),
+            });
+            for (idx, (wearable, palette)) in rig
+                .wearables
+                .iter()
+                .zip(&pose.wearable_palettes)
+                .enumerate()
+            {
+                actors.push(ActorDraw {
+                    draw_key: DrawKey {
+                        pass: DrawPass::Opaque,
+                        variant: wearable.skin,
+                        material_key: ResidencyKey::ZERO,
+                        mesh_key: ResidencyKey::from_link(wearable.model),
+                        instance_key: key,
+                        part: (idx + 1) as u32,
+                    },
+                    model: wearable.model,
+                    skin: wearable.skin,
+                    bracket,
+                    instance,
+                    palette: palette.clone(),
+                });
+            }
+        }
+        self.poses.retain(|id, _| active_entities.contains(id));
+        actors.sort_by_key(|a| a.draw_key);
+        actors
+    }
+
+    /// Feed posed pick meshes for all visible units into `picker`.
+    pub fn consider_posed_units(
+        &mut self,
+        picker: &mut Picker<'_, '_>,
+        frame: &WorldFrame<'_>,
+        terrain: &TerrainGrid,
+    ) {
+        let rigs = &mut self.rigs;
+        let poses = &mut self.poses;
+        for unit in frame.units() {
+            let obs = unit.observation();
+            let Some(template) = obs.template else {
+                continue;
+            };
+            let Some(rig) = rigs.get_mut(&template) else {
+                continue;
+            };
+            let pose_entry = poses
+                .entry(obs.id)
+                .or_insert_with(|| ActorPose::new(template, rig));
+            if pose_entry.template != template {
+                *pose_entry = ActorPose::new(template, rig);
+            }
+            let local_pose = pose_entry.evaluate(rig, &unit, frame);
+            if let Some(mesh) = &mut rig.pick_mesh {
+                let z: Fixed = terrain.height_at(obs.pos);
+                if picker.consider(obs.id, mesh, local_pose, z, 0).is_err() {
+                    // Skip unit if its posed pick mesh cannot be sampled on this frame.
+                }
+            }
+        }
+    }
+}
+
+fn build_single_rig(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    template: UnitTemplateId,
+    appearance: &Appearance,
+) -> Option<ActorRig> {
+    let model_key = pack.key(appearance.base.model)?;
+    let AssetState::Ready(model) = assets.get(model_key) else {
+        return None;
+    };
+    let source = model.source?;
+    let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
+    let lod = model.levels().next()?;
+    let scale_q16 = appearance.scale.q16();
+    let pick_mesh = PickMesh::from_model(
+        template,
+        scale_q16,
+        model,
+        &graph,
+        lod,
+        model.default_mask,
+        "default",
+    )
+    .or_else(|_| {
+        PickMesh::from_model(
+            template,
+            scale_q16,
+            model,
+            &graph,
+            lod,
+            model.default_mask,
+            "select_low",
+        )
+    })
+    .ok();
+
+    let mut wearables = Vec::new();
+    if appearance.hero.is_some() {
+        for item in &appearance.equipment {
+            for part in item.wearable.iter().chain(&item.additional) {
+                let Some(w_key) = pack.key(part.model) else {
+                    continue;
+                };
+                let AssetState::Ready(w_model) = assets.get(w_key) else {
+                    continue;
+                };
+                if w_model.levels().next().is_none() {
+                    continue;
+                }
+                let merge = if part.bone_merge.is_empty() {
+                    vec![None; w_model.bones.len()]
+                } else {
+                    part.bone_merge.clone()
+                };
+                wearables.push(WearableSpec {
+                    model: part.model,
+                    skin: part.skin,
+                    bone_merge: merge,
+                });
+            }
+        }
+    }
+
+    Some(ActorRig {
+        model: appearance.base.model,
+        skin: appearance.base.skin,
+        is_hero: appearance.hero.is_some(),
+        scale: appearance.scale.q16() as f32 / 65536.0,
+        graph,
+        bone_count: model.bones.len(),
+        pick_mesh,
+        wearables,
+    })
+}

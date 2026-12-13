@@ -1,4 +1,4 @@
-use gemdota2_render::{Batching, Config, Tier};
+use gemdota2_render::{Batching, Config, PageFormat, Tier, to_wgpu_format};
 
 pub async fn device() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -24,7 +24,7 @@ pub async fn device() -> (wgpu::Device, wgpu::Queue) {
 pub fn config(size: [u32; 2], batching: Batching) -> Config {
     Config {
         size,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         shadow_size: size[1].next_power_of_two(),
         batching,
         timestamps: true,
@@ -40,7 +40,7 @@ pub fn output(device: &wgpu::Device, config: Config) -> wgpu::Texture {
             height: config.size[1],
             depth_or_array_layers: 1,
         },
-        format: config.format,
+        format: to_wgpu_format(config.format),
         usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
         dimension: wgpu::TextureDimension::D2,
         sample_count: 1,

@@ -1,8 +1,12 @@
-//! Runtime hydration of terrain, Panorama HUD, audio, and particles directly from
-//! a mounted `gemdota2_assets::Pack` + `Assets` + verified `Descriptor` (zero disk I/O).
+//! Isolated pack-payload decoding and derived presentation caches watching
+//! `ClientApp::residency_version()`.
+//!
+//! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
+//! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 use bota_proto::{AbilityId, HeroId, ItemId};
+use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    AssetState, Assets, Census, Descriptor, HeightField, Link, MapFrame, Pack, SourcePanorama,
+    AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Pack, SourceModel, SourcePanorama,
     SourceParticle, SourceSound, Texture, World,
     texture::{Class, Packing, Role},
     world::WorldLighting,
@@ -11,14 +15,9 @@ use gemdota2_audio::{
     Bindings, Catalog, Clip, Cooker, Epoch as AudioEpoch, Media, Perspective as AudioPerspective,
     Routing, Seed,
 };
+use gemdota2_draw::{Blend, OverlayPageId};
 use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TickRate};
-use gemdota2_particles::{
-    ControlPoints, CpIndex, CpuParticleSim, GameTime as FxTime, Quat, Start as FxStart,
-    Vec3 as FxVec3,
-    bridge::{self, AssetId, AssetKind, Decoded, Resources},
-    gpu::{Particle, State as FxGpuState},
-};
-use gemdota2_render::{Blend, PageId, Upload, particles::SpriteDraw};
+use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
     DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, UiTime, Viewport,
     draw::{DrawList, Source as DrawSource},
@@ -26,42 +25,84 @@ use gemdota2_ui::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-const MAX_ACTIVE_EFFECTS: usize = 48;
-
-/// Diagnostic summary of subsystems hydrated from the mounted pack.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct MountStats {
-    pub has_pack: bool,
-    pub census: Census,
-    pub has_world: bool,
-    pub has_terrain_grid: bool,
-    pub actor_count: usize,
-    pub has_hud: bool,
-    pub has_audio: bool,
-    pub particle_defs: usize,
-    pub active_particles: usize,
-}
-
-/// Derived presentation caches watching `ClientApp::residency_version()`.
+/// Derived CPU presentation caches watching `ClientApp::residency_version()`.
 /// Pack/asset residency itself lives exclusively in `engine::assets::Resources`.
 #[derive(Default)]
-pub(crate) struct Hydrated {
+pub struct Hydrated {
     pub last_residency_version: u64,
     pub keys_hydrated: bool,
     pub terrain_hydrated: bool,
     pub hud_hydrated: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
+    pub sequence_graphs: BTreeMap<Link<SourceModel>, Arc<SequenceGraph>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
+    pub overlay_links: Vec<Link<Texture>>,
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
 
-pub(crate) fn ready_world<'a>(
+/// Deterministic overlay page table mapped onto `OverlayPageId(1..)` (0 is the pinned glyph atlas).
+pub struct OverlayTable {
+    pub links: Vec<Link<Texture>>,
+    pub texture_regions: Vec<Option<PaintRegion>>,
+    pub regions: BTreeMap<String, PaintRegion>,
+}
+
+/// Decode and cache a `SequenceGraph` by its content-addressed `Link<SourceModel>`.
+pub fn sequence_graph(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    source: Link<SourceModel>,
+) -> Option<Arc<SequenceGraph>> {
+    if let Some(cached) = hydrated.sequence_graphs.get(&source) {
+        return Some(Arc::clone(cached));
+    }
+    let key = pack.key(source)?;
+    let AssetState::Ready(raw) = assets.get(key) else {
+        return None;
+    };
+    let resource = heatel::Resource::parse(&raw.bytes).ok()?;
+    let graph = Arc::new(SequenceGraph::read(&resource).ok()?);
+    hydrated.sequence_graphs.insert(source, Arc::clone(&graph));
+    Some(graph)
+}
+
+/// Extract sprite texture path and draw blend mode from a particle renderer node.
+pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<(&str, Blend)> {
+    let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
+        return None;
+    };
+    let path = sprite.look.texture.as_deref()?;
+    let blend = match sprite.look.blend {
+        heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
+        _ => Blend::Alpha,
+    };
+    Some((path, blend))
+}
+
+#[must_use]
+pub fn ready_world_link(
+    pack: &Pack,
+    assets: &Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<Link<World>> {
+    if let Some(link) = descriptor.and_then(|d| d.map_world)
+        && let Some(key) = pack.key(link)
+        && matches!(assets.get(key), AssetState::Ready(_))
+    {
+        return Some(link);
+    }
+    None
+}
+
+#[must_use]
+pub fn ready_world<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
@@ -76,7 +117,8 @@ pub(crate) fn ready_world<'a>(
     }
 }
 
-pub(crate) fn ready_water_flow(
+#[must_use]
+pub fn ready_water_flow(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
@@ -86,7 +128,8 @@ pub(crate) fn ready_water_flow(
     matches!(assets.get(key), AssetState::Ready(_)).then_some(link)
 }
 
-pub(crate) fn ready_lighting<'a>(
+#[must_use]
+pub fn ready_lighting<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
@@ -94,7 +137,8 @@ pub(crate) fn ready_lighting<'a>(
     ready_world(pack, assets, descriptor)?.lighting.as_ref()
 }
 
-pub(crate) fn ready_map_frame(
+#[must_use]
+pub fn ready_map_frame(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
@@ -104,7 +148,8 @@ pub(crate) fn ready_map_frame(
         .or_else(|| ready_world(pack, assets, descriptor)?.map_frame)
 }
 
-pub(crate) fn ready_heightfield<'a>(
+#[must_use]
+pub fn ready_heightfield<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
     descriptor: Option<&Descriptor>,
@@ -113,7 +158,8 @@ pub(crate) fn ready_heightfield<'a>(
 }
 
 /// Normalize a Panorama image URI (`s2r://`, `file://`, `{images}/...png`) to its cooked `.vtex_c` path.
-pub(crate) fn panorama_image_path(path: &str) -> String {
+#[must_use]
+pub fn panorama_image_path(path: &str) -> String {
     let path = path
         .strip_prefix("s2r://")
         .or_else(|| path.strip_prefix("file://"))
@@ -161,7 +207,7 @@ fn read_sound_entry(pack: &Pack, assets: &Assets, path: &str) -> Result<Vec<u8>,
 }
 
 /// Mounted Panorama HUD plus its resolved texture link tables.
-pub(crate) struct BuiltHud {
+pub struct BuiltHud {
     pub hud: MatchHud,
     pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
@@ -169,7 +215,7 @@ pub(crate) struct BuiltHud {
 
 /// Mount the stock Panorama HUD from cooked pack entries (layouts, stylesheets,
 /// OpenType fonts, localization tables, cooked `ShopCatalog`, and `HudArt`).
-pub(crate) fn build_hud_from_pack(
+pub fn build_hud_from_pack(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
@@ -179,7 +225,6 @@ pub(crate) fn build_hud_from_pack(
     if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
         return None;
     }
-    // Wait until all descriptor layouts & fonts are resident (or explicitly Missing).
     let mut index = LayoutIndex::default();
     let mut observed = 0usize;
     for path in &desc.hud_layouts {
@@ -245,7 +290,6 @@ pub(crate) fn build_hud_from_pack(
         // Partial or malformed localization tables fall back to token keys.
     }
 
-    // Resolve resident portraits, icons, and minimap texture directly from the cooked `HudArt` index.
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| -> Option<UiImage> {
@@ -332,8 +376,6 @@ pub(crate) fn build_hud_from_pack(
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
 
-    // Record every Stock(...) image referenced by layouts, CSS, opacity masks, and hidden tooltips,
-    // and register each texture's natural display dimensions for aspect-preserving CSS sizing.
     let mut image_links = BTreeMap::new();
     for raw in match_hud.stock_image_paths() {
         register_stock_image_link(pack, assets, &raw, &mut image_links, &mut match_hud);
@@ -374,13 +416,14 @@ fn register_stock_image_link(
     }
 }
 
-pub(crate) fn collect_stock_image_links(
+pub fn collect_stock_image_links(
     pack: &Pack,
     assets: &Assets,
     list: &DrawList,
     out: &mut BTreeMap<String, Link<Texture>>,
     mut hud: Option<&mut MatchHud>,
-) {
+) -> bool {
+    let before = out.len();
     let mut record = |raw: &str| {
         let norm = panorama_image_path(raw);
         if let Ok(link) = Link::<Texture>::interface_texture(&norm)
@@ -405,45 +448,53 @@ pub(crate) fn collect_stock_image_links(
             record(mask_path);
         }
     }
+    out.len() != before
 }
 
-/// Bind indexed `HudArt` texture links onto isolated overlay pages (`OverlayPageId(1..)`)
-/// preserving 1-based `TextureId` order.
-pub(crate) fn bind_hud_texture_regions(
-    upload: &mut Upload<'_>,
-    links: &[Link<Texture>],
-) -> Vec<Option<PaintRegion>> {
-    links
-        .iter()
-        .map(|&link| {
-            upload.overlay_image(link).ok().map(|(image, packing)| {
-                let ycocg = matches!(packing, Packing::YCoCg);
-                PaintRegion::full(image.page.get(), image.layer, ycocg)
-            })
-        })
-        .collect()
-}
+/// Build the canonical deterministic overlay texture page table (`OverlayPageId(1..)`)
+/// matching `Upload::overlay_image` insertion order with zero GPU dependency.
+#[must_use]
+pub fn build_overlay_table(
+    pack: &Pack,
+    assets: &Assets,
+    hud_texture_links: &[Link<Texture>],
+    hud_image_links: &BTreeMap<String, Link<Texture>>,
+) -> OverlayTable {
+    let mut links: Vec<Link<Texture>> = Vec::new();
+    let mut seen: BTreeMap<Link<Texture>, (OverlayPageId, bool)> = BTreeMap::new();
+    let mut intern = |link: Link<Texture>| -> Option<PaintRegion> {
+        if let Some(&(page, ycocg)) = seen.get(&link) {
+            return Some(PaintRegion::full(page.get(), 0, ycocg));
+        }
+        let key = pack.key(link)?;
+        let AssetState::Ready(tex) = assets.get(key) else {
+            return None;
+        };
+        if tex.cube() || tex.volume() {
+            return None;
+        }
+        let page = OverlayPageId::new(1 + links.len() as u32);
+        let ycocg = matches!(tex.packing(), Packing::YCoCg);
+        links.push(link);
+        seen.insert(link, (page, ycocg));
+        Some(PaintRegion::full(page.get(), 0, ycocg))
+    };
 
-/// Bind resident stock HUD texture links onto isolated overlay pages (`OverlayPageId(1..)`)
-/// and return `PaintRegion`s.
-pub(crate) fn bind_hud_regions(
-    upload: &mut Upload<'_>,
-    image_links: &BTreeMap<String, Link<Texture>>,
-) -> BTreeMap<String, PaintRegion> {
+    let texture_regions = hud_texture_links.iter().map(|&link| intern(link)).collect();
     let mut regions = BTreeMap::new();
-    for (path, &link) in image_links {
-        if let Ok((image, packing)) = upload.overlay_image(link) {
-            let ycocg = matches!(packing, Packing::YCoCg);
-            regions.insert(
-                path.clone(),
-                PaintRegion::full(image.page.get(), image.layer, ycocg),
-            );
+    for (path, &link) in hud_image_links {
+        if let Some(region) = intern(link) {
+            regions.insert(path.clone(), region);
         }
     }
-    regions
+    OverlayTable {
+        links,
+        texture_regions,
+        regions,
+    }
 }
 
-pub(crate) struct AudioInit {
+pub struct AudioInit {
     pub rate: TickRate,
     pub epoch: AudioEpoch,
     pub perspective: AudioPerspective,
@@ -452,7 +503,7 @@ pub(crate) struct AudioInit {
 }
 
 /// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack` strictly from a mounted pack.
-pub(crate) fn build_audio_from_pack(
+pub fn build_audio_from_pack(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
@@ -483,7 +534,6 @@ pub(crate) fn build_audio_from_pack(
     bindings.resolve(&cooker);
 
     let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
-    // Collect ability cast events that resolved in this pack's sound graph.
     let mut bound_abilities = Vec::new();
     let mut event_names = BTreeSet::new();
     for def in &bota_core::HEROES {
@@ -531,7 +581,6 @@ pub(crate) fn build_audio_from_pack(
     Some((shared_routing, media, soundtrack))
 }
 
-/// Particle resource bridge reading strictly from a mounted `Pack` + `Assets`.
 struct PackParticleResources<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
@@ -581,231 +630,59 @@ impl Resources for PackParticleResources<'_> {
     }
 }
 
-struct CompiledParticle {
-    definition: Arc<gemdota2_particles::bridge::SystemDefinition>,
-}
-
-struct ActiveParticle {
-    sim: CpuParticleSim,
-    points: ControlPoints,
-}
-
-/// CPU-evaluated particle stage wired to cooked `ParticleSet`s in the mounted pack.
-#[derive(Default)]
-pub(crate) struct ParticleStage {
-    compiled: BTreeMap<AbilityId, CompiledParticle>,
-    active: VecDeque<ActiveParticle>,
-    birth_index: Vec<(u64, usize)>,
-}
-
-impl ParticleStage {
-    pub fn clear_active(&mut self) {
-        self.active.clear();
-    }
-
-    pub fn def_count(&self) -> usize {
-        self.compiled.len()
-    }
-
-    pub fn active_count(&self) -> usize {
-        self.active.len()
-    }
-
-    /// Compile resident ability `ParticleSet`s from the mounted pack and collect
-    /// sprite texture `Link<Texture>`s needed on GPU pages.
-    pub fn hydrate(
-        &mut self,
-        pack: &Pack,
-        assets: &Assets,
-        desc: &Descriptor,
-        textures_out: &mut BTreeSet<Link<Texture>>,
-    ) {
-        let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
-        for def in &bota_core::HEROES {
-            for &ab in def.abilities.iter().chain(&def.innate) {
-                if let Some(ab_def) = bota_core::ability_def(ab) {
-                    ability_by_key.insert(ab_def.key, ab);
-                }
-            }
-        }
-        let bridge_res = PackParticleResources {
-            pack,
-            assets,
-            table: RefCell::new(Vec::new()),
-        };
-        for binding in &desc.ability_particles {
-            let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
-                continue;
-            };
-            if self.compiled.contains_key(&ab_id) {
-                continue;
-            }
-            let Some(set_key) = pack.key(binding.set) else {
-                continue;
-            };
-            let AssetState::Ready(set) = assets.get(set_key) else {
-                continue;
-            };
-            let root_path = binding.path.trim_end_matches("_c");
-            if let Ok(program) = bridge::compile(root_path, &bridge_res) {
-                for &tex_link in &set.textures {
-                    if let Some(key) = pack.key(tex_link)
-                        && matches!(assets.get(key), AssetState::Ready(_))
-                    {
-                        textures_out.insert(tex_link);
-                    }
-                }
-                self.compiled.insert(
-                    ab_id,
-                    CompiledParticle {
-                        definition: program.definition,
-                    },
-                );
-            }
-        }
-        // Also ensure any sprite texture resolved during bridge::compile is tracked.
-        for path in bridge_res.table.borrow().iter() {
-            if let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
-                && let Some(key) = pack.key(link)
-                && matches!(assets.get(key), AssetState::Ready(_))
-            {
-                textures_out.insert(link);
-            }
-        }
-    }
-
-    pub fn spawn_ability(&mut self, ability: AbilityId, start: FxStart, origin: [f32; 3]) {
-        let Some(entry) = self.compiled.get(&ability) else {
-            return;
-        };
-        if self.active.len() >= MAX_ACTIVE_EFFECTS {
-            self.active.pop_front();
-        }
-        let mut points = ControlPoints::default();
-        points.set_transform(
-            CpIndex::ORIGIN,
-            FxVec3::new(origin[0], origin[1], origin[2]),
-            Quat::IDENTITY,
-        );
-        if let Some(cp1) = CpIndex::new(1) {
-            points.set_transform(cp1, FxVec3::splat(300.0), Quat::IDENTITY);
-        }
-        let sim = CpuParticleSim::new(entry.definition.clone(), start, &points);
-        self.active.push_back(ActiveParticle { sim, points });
-    }
-
-    pub fn collect(
-        &mut self,
-        game_micros: i64,
-        pages: &BTreeMap<Link<Texture>, (PageId, [f32; 4])>,
-    ) -> (Vec<Particle>, Vec<SpriteDraw>) {
-        let now = FxTime::from_micros(game_micros);
-        let mut rows = Vec::new();
-        let mut draws = Vec::new();
-        let mut state = FxGpuState::default();
-        let birth_index = &mut self.birth_index;
-        self.active.retain_mut(|item| {
-            if item.sim.advance(now, &item.points).is_err() {
-                return false;
-            }
-            let live = item.sim.metrics().live;
-            if live == 0 {
-                return false;
-            }
-            item.sim.root().render(|batch| {
-                let heatel::particle::Renderer::Sprites(sprite) = &batch.renderer.class else {
-                    return;
-                };
-                let Some(path) = &sprite.look.texture else {
-                    return;
-                };
-                let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour) else {
-                    return;
-                };
-                let Some(&(page, uv)) = pages.get(&link) else {
-                    return;
-                };
-                state.capture(batch.system);
-                let captured = &state.particles[..batch.particles.len().min(state.particles.len())];
-                birth_index.clear();
-                birth_index.extend(
-                    captured
-                        .iter()
-                        .enumerate()
-                        .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
-                );
-                birth_index.sort_unstable_by_key(|&(birth, _)| birth);
-                let start_len = rows.len();
-                for sample in batch.samples() {
-                    let Ok(pos) = birth_index.binary_search_by_key(&sample.birth, |&(b, _)| b)
-                    else {
-                        continue;
-                    };
-                    let mut row = captured[birth_index[pos].1];
-                    row.position = sample.position.to_array();
-                    row.radius = sample.radius.clamp(0.0, 16384.0);
-                    row.color = sample
-                        .color
-                        .to_array()
-                        .map(|x| x * sample.paint.map_or(1.0, |p| p.overbright));
-                    row.alpha = sample.alpha;
-                    row.alpha2 = 1.0;
-                    row.rotation = sample.roll;
-                    if row
-                        .position
-                        .iter()
-                        .chain(&row.previous)
-                        .all(|x| (-32768.0..32768.0).contains(x))
-                    {
-                        rows.push(row);
-                    }
-                }
-                let added = (rows.len() - start_len) as u32;
-                if added > 0 {
-                    let blend = match sprite.look.blend {
-                        heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => {
-                            Blend::Additive
-                        }
-                        _ => Blend::Alpha,
-                    };
-                    draws.push(SpriteDraw {
-                        page,
-                        count: added,
-                        blend,
-                        uv,
-                    });
-                }
-            });
-            true
-        });
-        (rows, draws)
-    }
-}
-
-/// Bind particle sprite textures onto GPU pages, preserving sheet UV crop rectangles.
-pub(crate) fn bind_particle_pages(
-    upload: &mut Upload<'_>,
+/// Compile any newly-ready ability `ParticleSet`s from the mounted pack and track
+/// sprite textures needed for rendering.
+pub fn compile_ability_particles(
     pack: &Pack,
     assets: &Assets,
-    links: &BTreeSet<Link<Texture>>,
-) -> BTreeMap<Link<Texture>, (PageId, [f32; 4])> {
-    let mut out = BTreeMap::new();
-    for &link in links {
-        if let Ok((image, _)) = upload.image(link) {
-            let uv = pack
-                .key(link)
-                .and_then(|key| match assets.get(key) {
-                    AssetState::Ready(tex) => tex
-                        .sequences()
-                        .first()
-                        .and_then(|s| s.frames.first())
-                        .and_then(|f| f.images.first())
-                        .map(|i| i.cropped),
-                    _ => None,
-                })
-                .unwrap_or([0.0, 0.0, 1.0, 1.0]);
-            out.insert(link, (image.page, uv));
+    desc: &Descriptor,
+    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) {
+    let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
+    for def in &bota_core::HEROES {
+        for &ab in def.abilities.iter().chain(&def.innate) {
+            if let Some(ab_def) = bota_core::ability_def(ab) {
+                ability_by_key.insert(ab_def.key, ab);
+            }
         }
     }
-    out
+    let bridge_res = PackParticleResources {
+        pack,
+        assets,
+        table: RefCell::new(Vec::new()),
+    };
+    for binding in &desc.ability_particles {
+        let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
+            continue;
+        };
+        if compiled.contains_key(&ab_id) {
+            continue;
+        }
+        let Some(set_key) = pack.key(binding.set) else {
+            continue;
+        };
+        let AssetState::Ready(set) = assets.get(set_key) else {
+            continue;
+        };
+        let root_path = binding.path.trim_end_matches("_c");
+        if let Ok(program) = bridge::compile(root_path, &bridge_res) {
+            for &tex_link in &set.textures {
+                if let Some(key) = pack.key(tex_link)
+                    && matches!(assets.get(key), AssetState::Ready(_))
+                {
+                    textures_out.insert(tex_link);
+                }
+            }
+            compiled.insert(ab_id, program.definition);
+        }
+    }
+    for path in bridge_res.table.borrow().iter() {
+        if let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
+            && let Some(key) = pack.key(link)
+            && matches!(assets.get(key), AssetState::Ready(_))
+        {
+            textures_out.insert(link);
+        }
+    }
 }

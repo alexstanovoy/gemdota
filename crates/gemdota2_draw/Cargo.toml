@@ -1,0 +1,23 @@
+[package]
+name = "gemdota2_draw"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+snapshot = []
+deterministic-render = []
+fixture = ["dep:serde"]
+
+[dependencies]
+blake3 = { workspace = true, features = ["std"] }
+gemdota2_assets.workspace = true
+gemdota2_gpu_types.workspace = true
+libm.workspace = true
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+thiserror = { workspace = true, features = ["std"] }

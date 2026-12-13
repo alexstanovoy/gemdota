@@ -1,9 +1,9 @@
 //! Exact projection and asset-driven regional lighting matching
 //! `gemdota2_engine::api::Camera` and cooked `gemdota2_assets::WorldLighting`
-//! to `gemdota2_render::View`.
+//! to `gemdota2_draw::View`.
 use gemdota2_assets::world::{LightZone, WorldLighting, ZoneShade};
+use gemdota2_draw::{Environment, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
-use gemdota2_render::{Environment, Sample, View};
 use glam::{Mat4, Vec3, Vec4};
 
 const Q16_INV: f32 = 1.0 / 65536.0;
@@ -54,7 +54,6 @@ pub fn projection_matrix(camera: &Camera) -> Mat4 {
     let a = FAR / (FAR - NEAR);
     let b = -FAR * NEAR / (FAR - NEAR);
 
-    // Camera space: (dot(right, p - eye), dot(up, p - eye), dot(forward, p - eye))
     let view = Mat4::from_cols(
         Vec4::new(right.x, up.x, forward.x, 0.0),
         Vec4::new(right.y, up.y, forward.y, 0.0),
@@ -280,7 +279,7 @@ pub fn night_blend(frame: Option<&WorldFrame<'_>>, turn_secs: f32) -> f32 {
     if is_night { 1.0 - progress } else { progress }
 }
 
-/// Construct a complete `gemdota2_render::View` aligned with `camera`, ground `focus`,
+/// Construct a complete `gemdota2_draw::View` aligned with `camera`, ground `focus`,
 /// `frame`, and cooked map `lighting`. `lighting_origin` is the Source 2 map origin `(0, 0)`
 /// expressed in the active render/simulation coordinate frame (`MapFrame::sim_offset_f32`).
 #[must_use]
@@ -428,8 +427,6 @@ mod tests {
     #[test]
     fn projection_matches_engine_camera_ray_pixel_exactly() {
         let terrain = TerrainGrid::flat(Fixed::ZERO);
-        // Build 7029 default camera: distance 1200, pitch -60 deg, yaw +90 deg (+Y north),
-        // Hor+ 4:3 FOV 70 deg -> focal_pixels = round(H * 0.952099).
         let eye = WorldPoint::at(Vec2::from_ints(512, -1423), Fixed::from_int(1039));
         for (viewport, focal) in [([1280, 720], 686), ([1920, 1080], 1028)] {
             let cam = Camera::new(
@@ -531,7 +528,6 @@ mod tests {
         assert!(rad_day.fog_light > 0.0 && rad_day.fog_light <= 1.0);
         assert!(rad_day.environment.fog_end > rad_day.environment.fog_start);
 
-        // Verify explicit angle override path too (camera_view projection still exact).
         let cam = Camera::new(
             WorldPoint::at(Vec2::from_ints(0, -600), Fixed::from_int(1039)),
             Angle { brads: 16384 },

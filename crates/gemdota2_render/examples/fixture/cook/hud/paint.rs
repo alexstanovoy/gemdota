@@ -5,7 +5,7 @@ use resvg::{tiny_skia, usvg};
 
 fn rgba(size: [u32; 2], bytes: Vec<u8>) -> Texture {
     Texture {
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: PageFormat::Rgba8UnormSrgb,
         size,
         display: size,
         mips: 1,

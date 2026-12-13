@@ -1,6 +1,9 @@
 //! GPU rendering of birth-ordered particle-lane records. The caller owns
 //! emission, authored forces and CP history. Only approved rows reach the GPU.
-use crate::{Blend, Epoch, Error, PageId, Renderer, gpu::*, pipeline, texture};
+use crate::{
+    Blend, Epoch, Error, ParticleRow, Renderer, device::Limits, gpu::*, pipeline, texture,
+};
+pub use gemdota2_draw::SpriteDraw;
 pub use gemdota2_particles::gpu::Particle;
 use gemdota2_particles::{EffectId, gpu::compute::Evaluator};
 use wgpu::{BufferUsages as U, util::DeviceExt};
@@ -24,17 +27,6 @@ const _: () = {
     );
     assert!(std::mem::offset_of!(Particle, rotation) == std::mem::offset_of!(GpuParticle, angles));
 };
-
-/// A contiguous span in renderer declaration order. UVs are physical page
-/// coordinates for the selected sheet frame. Spans must cover the input once.
-#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpriteDraw {
-    pub page: PageId,
-    pub count: u32,
-    pub blend: Blend,
-    pub uv: [f32; 4],
-}
 
 /// One authorized and gated renderer run. The count must agree with
 /// the evaluator's current occurrence and preorder system span.
@@ -185,6 +177,42 @@ impl Renderer {
         self.install_particles(Some(rows), groups)
     }
 
+    /// Upload pure `gemdota2_draw::ParticleRow`s without requiring callers to depend
+    /// directly on `gemdota2_particles`.
+    pub fn set_particle_rows(
+        &mut self,
+        epoch: Epoch,
+        rows: &[ParticleRow],
+        groups: &[SpriteDraw],
+    ) -> Result<(), Error> {
+        let converted: Vec<Particle> = rows
+            .iter()
+            .map(|r| Particle {
+                id: r.id,
+                parent: r.parent,
+                position: r.position,
+                radius: r.radius,
+                previous: r.previous,
+                trail_length: r.trail_length,
+                velocity: r.velocity,
+                age: r.age,
+                color: r.color,
+                alpha: r.alpha,
+                normal: r.normal,
+                alpha2: r.alpha2,
+                rotation: r.rotation,
+                roll_speed: r.roll_speed,
+                yaw: r.yaw,
+                pitch: r.pitch,
+                sequence: r.sequence,
+                second_sequence: r.second_sequence,
+                lifetime: r.lifetime,
+                specular: r.specular,
+            })
+            .collect();
+        self.set_particles(epoch, &converted, groups)
+    }
+
     fn install_particles(
         &mut self,
         rows: Option<&[Particle]>,
@@ -222,12 +250,9 @@ impl Renderer {
         let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
         let bytes = input_bytes + output_bytes + 16 * groups.len() as u64;
-        let limits = self.device.limits();
-        if count.div_ceil(64) > limits.max_compute_workgroups_per_dimension
-            || input_bytes
-                > limits
-                    .max_storage_buffer_binding_size
-                    .min(limits.max_buffer_size)
+        let limits = Limits::from_device(&self.device);
+        if count.div_ceil(64) > limits.max_workgroups_per_dim()
+            || input_bytes > limits.storage_cap()
             || self.resident - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("GPU particle storage"));

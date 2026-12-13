@@ -46,7 +46,8 @@ impl Renderer {
             || !output.usage().contains(wgpu::TextureUsages::COPY_SRC)
             || [output.width(), output.height()] != self.config.size
             || output.sample_count() != 1
-            || output.format().remove_srgb_suffix() != self.config.format.remove_srgb_suffix()
+            || output.format().remove_srgb_suffix()
+                != crate::texture::to_wgpu_format(self.config.format).remove_srgb_suffix()
         {
             return Err(Error::Readback(
                 "expected matching copyable RGBA8 or BGRA8 target",
@@ -165,7 +166,7 @@ impl Renderer {
     }
 
     fn staging(&self, size: u64) -> Result<Buffer, Error> {
-        if size > self.device.limits().max_buffer_size {
+        if size > crate::device::Limits::from_device(&self.device).buffer_cap() {
             return Err(Error::Limit("snapshot buffer"));
         }
         Ok(self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -230,10 +231,10 @@ impl Renderer {
         }
         let request = self.state.request(id)?;
         let bytes = (u64::from(request[2]) + 1) * 16;
-        let limits = self.device.limits();
+        let limits = crate::device::Limits::from_device(&self.device);
         let groups = request[2].div_ceil(64);
-        if bytes.max(self.buffers.vertices.size()) > limits.max_storage_buffer_binding_size
-            || groups > limits.max_compute_workgroups_per_dimension
+        if bytes.max(self.buffers.vertices.size()) > limits.max_storage_binding()
+            || groups > limits.max_workgroups_per_dim()
         {
             return Err(Error::Limit("vertex probe"));
         }

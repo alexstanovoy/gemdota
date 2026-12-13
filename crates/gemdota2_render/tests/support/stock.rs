@@ -34,7 +34,7 @@ struct Texture {
     data: Vec<u8>,
     size: [u32; 2],
     mips: u32,
-    format: wgpu::TextureFormat,
+    format: PageFormat,
 }
 
 fn source([y, z, x]: [f32; 3]) -> [f32; 3] {
@@ -181,7 +181,7 @@ impl Stock {
                 let texture = install.texture(path);
                 let meta = texture.meta();
                 let page = PageId::new(out.textures.len() as u32);
-                use wgpu::TextureFormat as F;
+                use PageFormat as F;
                 let format = match (texture.pixel_format(), name) {
                     (PixelFormat::Rgba8, _) => F::Rgba8Unorm,
                     (PixelFormat::Bc1, "g_tColor") => F::Bc1RgbaUnormSrgb,

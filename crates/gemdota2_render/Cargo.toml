@@ -10,12 +10,17 @@ workspace = true
 
 [features]
 default = []
-deterministic-render = ["gemdota2_anim/deterministic-render", "gemdota2_particles/deterministic-render"]
-snapshot = ["dep:futures-channel"]
-fixture = ["dep:serde", "wgpu/serde"]
+deterministic-render = [
+    "gemdota2_draw/deterministic-render",
+    "gemdota2_anim/deterministic-render",
+    "gemdota2_particles/deterministic-render",
+]
+snapshot = ["gemdota2_draw/snapshot", "dep:futures-channel"]
+fixture = ["gemdota2_draw/fixture", "dep:serde", "wgpu/serde"]
 
 [dependencies]
 libm.workspace = true
+gemdota2_draw.workspace = true
 gemdota2_gpu_types.workspace = true
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 gemdota2_anim.workspace = true

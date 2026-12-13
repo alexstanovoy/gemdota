@@ -1,8 +1,10 @@
 use crate::{
     ClipRegion, Config, Delta, Error, Gradient, Overlay, OverlayBlend, OverlayPageId,
     OverlayShadow, Quad,
+    device::Limits,
     gpu::*,
     pipeline::{layout, sampler, shader},
+    texture,
 };
 use std::f32::consts::TAU;
 use wgpu::{Buffer, Device, Queue};
@@ -58,39 +60,39 @@ pub(crate) struct Paint {
     gradient_scratch: Vec<GpuGradient>,
 }
 
-impl Overlay<'_> {
-    pub(crate) fn buffer_bytes(&self) -> u64 {
-        u64::from(self.capacity) * size_of::<GpuQuad>() as u64
-            + (MAX_CLIPS as u64) * size_of::<GpuClip>() as u64
-            + (MAX_GRADIENTS as u64) * size_of::<GpuGradient>() as u64
-    }
+pub(crate) fn buffer_bytes(overlay: &Overlay<'_>) -> u64 {
+    u64::from(overlay.capacity) * size_of::<GpuQuad>() as u64
+        + (MAX_CLIPS as u64) * size_of::<GpuClip>() as u64
+        + (MAX_GRADIENTS as u64) * size_of::<GpuGradient>() as u64
+}
 
-    pub(crate) fn bytes(&self) -> u64 {
-        self.pages.iter().fold(self.buffer_bytes(), |acc, page| {
+pub(crate) fn overlay_bytes(overlay: &Overlay<'_>) -> u64 {
+    overlay
+        .pages
+        .iter()
+        .fold(buffer_bytes(overlay), |acc, page| {
             acc.saturating_add(page.data.len() as u64)
         })
-    }
+}
 
-    pub(crate) fn validate(&self, device: &Device, limits: &wgpu::Limits) -> Result<(), Error> {
-        if self.pages.is_empty() {
-            return Err(Error::OverlayPage(
-                OverlayPageId::ATLAS,
-                "missing overlay atlas",
-            ));
-        }
-        for (i, page) in self.pages.iter().enumerate() {
-            page.validate_overlay(OverlayPageId::new(i as u32), device)?;
-        }
-        if self.capacity == 0
-            || self.buffer_bytes()
-                > limits
-                    .max_storage_buffer_binding_size
-                    .min(limits.max_buffer_size)
-        {
-            return Err(Error::Limit("overlay capacity"));
-        }
-        Ok(())
+pub(crate) fn validate_overlay(
+    overlay: &Overlay<'_>,
+    device: &Device,
+    limits: &Limits,
+) -> Result<(), Error> {
+    if overlay.pages.is_empty() {
+        return Err(Error::OverlayPage(
+            OverlayPageId::ATLAS,
+            "missing overlay atlas",
+        ));
     }
+    for (i, page) in overlay.pages.iter().enumerate() {
+        texture::validate_overlay_page(page, OverlayPageId::new(i as u32), device, limits)?;
+    }
+    if overlay.capacity == 0 || buffer_bytes(overlay) > limits.storage_cap() {
+        return Err(Error::Limit("overlay capacity"));
+    }
+    Ok(())
 }
 
 impl Paint {
@@ -105,7 +107,14 @@ impl Paint {
             .pages
             .iter()
             .enumerate()
-            .map(|(i, p)| p.upload_overlay(device, queue, i == OverlayPageId::ATLAS.0 as usize))
+            .map(|(i, p)| {
+                texture::upload_overlay_page(
+                    p,
+                    device,
+                    queue,
+                    i == OverlayPageId::ATLAS.get() as usize,
+                )
+            })
             .collect();
         let module = shader(
             device,
@@ -133,7 +142,7 @@ impl Paint {
             mapped_at_creation: false,
         });
         let atlas_sampler = sampler(device, false, false);
-        let atlas = &views[OverlayPageId::ATLAS.0 as usize];
+        let atlas = &views[OverlayPageId::ATLAS.get() as usize];
         let groups = views
             .chunks(GROUP)
             .map(|v| {
@@ -185,7 +194,7 @@ impl Paint {
                     entry_point: Some("overlay_fragment"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: config.format,
+                        format: texture::to_wgpu_format(config.format),
                         blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -222,7 +231,7 @@ impl Paint {
             clips_buffer,
             gradients_buffer,
             capacity: overlay.capacity,
-            atlas: views[OverlayPageId::ATLAS.0 as usize].texture().clone(),
+            atlas: views[OverlayPageId::ATLAS.get() as usize].texture().clone(),
             len: 0,
             clips_len: 0,
             gradients_len: 0,
@@ -281,12 +290,12 @@ impl Paint {
             let page = q.page.unwrap_or(self.default);
             let sheet = self
                 .pages
-                .get(page.0 as usize)
+                .get(page.get() as usize)
                 .ok_or(Error::OverlayPage(page, "missing overlay image"))?;
             if let Some(m) = q.opacity_mask {
                 let msheet = self
                     .pages
-                    .get(m.page.0 as usize)
+                    .get(m.page.get() as usize)
                     .ok_or(Error::OverlayPage(m.page, "missing overlay mask image"))?;
                 if m.layer >= msheet.layers
                     || !m.strength.is_finite()
@@ -347,10 +356,13 @@ impl Paint {
         for delta in changes {
             match delta {
                 Delta::Quads { first, items } => {
-                    let end = first.0 as usize + items.len();
+                    let end = first.get() as usize + items.len();
                     self.pending
                         .resize(end.max(self.pending.len()), default_slot);
-                    for (slot, q) in self.pending[first.0 as usize..end].iter_mut().zip(items) {
+                    for (slot, q) in self.pending[first.get() as usize..end]
+                        .iter_mut()
+                        .zip(items)
+                    {
                         *slot = SlotOrder {
                             page: if q.gradient.is_some() {
                                 self.default
@@ -378,9 +390,9 @@ impl Paint {
             let group = if slot.page == self.default {
                 None
             } else {
-                Some(slot.page.0 as usize / GROUP)
+                Some(slot.page.get() as usize / GROUP)
             };
-            let mask = slot.mask_page.map(|p| p.0 as usize);
+            let mask = slot.mask_page.map(|p| p.get() as usize);
             let group_conflict =
                 group.is_some() && current_group.is_some() && group != current_group;
             let mask_conflict = mask.is_some() && current_mask.is_some() && mask != current_mask;
@@ -391,7 +403,7 @@ impl Paint {
                 }
                 self.next_runs.push(Run {
                     group: current_group.unwrap_or(0),
-                    mask_page: current_mask.unwrap_or(self.default.0 as usize),
+                    mask_page: current_mask.unwrap_or(self.default.get() as usize),
                     screen: current_screen.unwrap_or(false),
                     start: first,
                     end: i as u32,
@@ -416,7 +428,7 @@ impl Paint {
             }
             self.next_runs.push(Run {
                 group: current_group.unwrap_or(0),
-                mask_page: current_mask.unwrap_or(self.default.0 as usize),
+                mask_page: current_mask.unwrap_or(self.default.get() as usize),
                 screen: current_screen.unwrap_or(false),
                 start: first,
                 end: self.pending.len() as u32,
@@ -517,14 +529,14 @@ impl Paint {
             }
             Delta::Quads { first, items } if !items.is_empty() => {
                 self.scratch.clear();
-                self.len = self.len.max(first.0 + items.len() as u32);
+                self.len = self.len.max(first.get() + items.len() as u32);
                 self.scratch.extend(items.iter().map(|q| {
                     let id = if q.gradient.is_some() {
                         self.default
                     } else {
                         q.page.unwrap_or(self.default)
                     };
-                    let sheet = &self.pages[id.0 as usize];
+                    let sheet = &self.pages[id.get() as usize];
                     let [[x, y], [a, b], [c, d], [e, f]] = q.corners;
                     let mode = if q.gradient.is_some() {
                         3u32
@@ -566,7 +578,7 @@ impl Paint {
                         [0.5, 0.5, 0.0, 100.0]
                     };
                     let (mask_uv, mask_flags, mask_strength) = if let Some(m) = q.opacity_mask {
-                        let msheet = &self.pages[m.page.0 as usize];
+                        let msheet = &self.pages[m.page.get() as usize];
                         let muv = std::array::from_fn(|i| m.uv[i] * msheet.scale[i % 2]);
                         let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17);
                         (muv, z, m.strength)
@@ -592,7 +604,7 @@ impl Paint {
                             if id == self.default {
                                 0
                             } else {
-                                1 + id.0 % GROUP as u32
+                                1 + id.get() % GROUP as u32
                             },
                         ],
                     }
@@ -600,7 +612,7 @@ impl Paint {
                 let data = bytemuck::cast_slice(&self.scratch);
                 queue.write_buffer(
                     &self.buffer,
-                    u64::from(first.0) * size_of::<GpuQuad>() as u64,
+                    u64::from(first.get()) * size_of::<GpuQuad>() as u64,
                     data,
                 );
                 data.len() as u64
@@ -610,51 +622,6 @@ impl Paint {
                 0
             }
             _ => 0,
-        }
-    }
-}
-
-impl From<gemdota2_gpu_types::glyph::GlyphQuad> for Quad {
-    fn from(glyph: gemdota2_gpu_types::glyph::GlyphQuad) -> Self {
-        use std::sync::LazyLock;
-        static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
-            std::array::from_fn(|i| {
-                let s = i as f32 / 255.;
-                if s <= 0.04045 {
-                    s / 12.92
-                } else {
-                    libm::powf((s + 0.055) / 1.055, 2.4)
-                }
-            })
-        });
-        let [w, h] = glyph.region.page().map(f32::from);
-        let [x, y] = glyph.region.origin().map(|v| v as f32);
-        let [dx, dy] = glyph.region.size().map(|v| v as f32);
-        let [r, g, b, a] = glyph.srgb;
-        Self {
-            corners: glyph.corners,
-            clip: glyph.clip,
-            layer: glyph.region.layer(),
-            uv: [x / w, y / h, (x + dx) / w, (y + dy) / h],
-            tint: [
-                LINEAR[r as usize],
-                LINEAR[g as usize],
-                LINEAR[b as usize],
-                f32::from(a) / 255.,
-            ],
-            mask: true,
-            ..Self::default()
-        }
-    }
-}
-
-impl<'a> From<gemdota2_gpu_types::glyph::MaskWrite<'a>> for Delta<'a> {
-    fn from(write: gemdota2_gpu_types::glyph::MaskWrite<'a>) -> Self {
-        Self::Atlas {
-            layer: write.region.layer(),
-            origin: write.region.origin(),
-            size: write.region.size(),
-            bytes: write.bytes,
         }
     }
 }

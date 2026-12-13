@@ -32,8 +32,8 @@ impl Renderer {
             self.clear_animation();
             return Ok(());
         }
-        let limits = self.device.limits();
-        if actors.len() > limits.max_compute_workgroups_per_dimension as usize {
+        let limits = crate::device::Limits::from_device(&self.device);
+        if actors.len() > limits.max_workgroups_per_dim() as usize {
             return Err(Error::Limit("animation workgroups"));
         }
         let mut inputs = Vec::with_capacity(actors.len());
@@ -79,10 +79,7 @@ impl Renderer {
         let state = bytemuck::cast_slice(batch.instances());
         let bytes = (data.len() + state.len() + 16) as u64;
         let old = self.animation.as_ref().map_or(0, |a| a.bytes);
-        if data.len().max(state.len()) as u64
-            > limits
-                .max_storage_buffer_binding_size
-                .min(limits.max_buffer_size)
+        if data.len().max(state.len()) as u64 > limits.storage_cap()
             || self.resident - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("animation pages"));

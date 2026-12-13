@@ -52,6 +52,7 @@ pub struct Projection {
 
 impl Projection {
     pub fn new(scene: &Scene<'_>, limits: &wgpu::Limits) -> Result<Self, Error> {
+        let caps = crate::device::Limits::from_wgpu(limits);
         let mut size = 0usize;
         let mut pools = Vec::new();
         let mut live = Vec::new();
@@ -61,9 +62,7 @@ impl Projection {
                 .ok_or(Error::Limit("projection slots"))?;
             crate::geometry::bounded::<crate::gpu::GpuSlot>(
                 end as u64,
-                limits
-                    .max_buffer_size
-                    .min(limits.max_storage_buffer_binding_size),
+                caps.storage_cap(),
                 "projection slots",
             )?;
             pools.push(size..end);

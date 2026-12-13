@@ -1,12 +1,12 @@
-//! Scene records, independent of any particular engine or cook format.
-
-use crate::Error;
+//! Pure, `wgpu`-free scene, surface, overlay, and particle draw records.
+use crate::DrawError;
+use gemdota2_assets::texture::Format as AssetTextureFormat;
 
 macro_rules! id {
     ($name:ident, $base:ty) => {
         #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub struct $name(pub(crate) $base);
+        pub struct $name($base);
 
         impl $name {
             #[must_use]
@@ -38,7 +38,7 @@ impl OverlayPageId {
 /// Endpoints are exact. A discontinuity uses the new observation twice.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Sample(pub(crate) u32);
+pub struct Sample(u32);
 
 impl Sample {
     pub const START: Self = Self(0);
@@ -50,12 +50,17 @@ impl Sample {
         Self(fraction as u32)
     }
 
-    pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, Error> {
+    #[must_use]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    pub fn at(time: GameMicros, from: GameMicros, to: GameMicros) -> Result<Self, DrawError> {
         if from >= to {
-            return Err(Error::Time);
+            return Err(DrawError::Time);
         }
-        let elapsed = time.0.clamp(from.0, to.0).abs_diff(from.0);
-        let duration = to.0.abs_diff(from.0);
+        let elapsed = time.get().clamp(from.get(), to.get()).abs_diff(from.get());
+        let duration = to.get().abs_diff(from.get());
         let fraction = match elapsed.checked_mul(65536) {
             Some(n) => (n / duration) as u32,
             None => ((u128::from(elapsed) << 16) / u128::from(duration)) as u32,
@@ -109,27 +114,44 @@ pub struct Bone(pub [[i32; 4]; 3]);
 
 impl Bone {
     pub const IDENTITY: Self = Self([[65536, 0, 0, 0], [0, 65536, 0, 0], [0, 0, 65536, 0]]);
+
+    /// Model × inverse-bind, column-major input to row-major Q16.16 storage.
+    pub fn from_columns(matrix: [[f32; 4]; 4]) -> Result<Self, DrawError> {
+        let mut rows = [[0; 4]; 3];
+        for (i, column) in matrix.into_iter().enumerate() {
+            for (row, v) in rows.iter_mut().zip(column) {
+                let value = (v * 65536.).round();
+                if !(-2147483648.0..2147483648.0).contains(&value) {
+                    return Err(DrawError::Invalid("skin matrix range"));
+                }
+                row[i] = value as i32;
+            }
+        }
+        Ok(Self(rows))
+    }
 }
 
 /// Hardware blend mode for one overlay quad.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum OverlayBlend {
     #[default]
-    Normal,
-    Screen,
-    Overlay,
+    Normal = 0,
+    Screen = 1,
+    Overlay = 2,
 }
 
 /// Soft shadow rendering mode for one overlay quad.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
 pub enum OverlayShadow {
     #[default]
-    None,
-    OuterFill,
-    OuterHollow,
-    Inset,
+    None = 0,
+    OuterFill = 1,
+    OuterHollow = 2,
+    Inset = 3,
 }
 
 /// One stop of a parsed CSS gradient, in sRGB `[0, 1]` for perceptual interpolation.
@@ -174,7 +196,7 @@ pub struct RadialClip {
 /// The UI supplies paint order and already sampled transforms. Corners run
 /// clockwise from top left in 1/64 physical pixels. Clip is [left,top,right,bottom).
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quad {
     /// None selects the mutable overlay atlas (`OverlayPageId::ATLAS`). Some selects
     /// a resident overlay image page without repacking or changing painter order.
@@ -306,6 +328,95 @@ pub struct Batch<'a> {
     pub changes: &'a [Delta<'a>],
 }
 
+/// Pure, `wgpu`-free texture page and render-target format vocabulary.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum PageFormat {
+    R8Unorm = 0,
+    Rg8Unorm = 1,
+    Rgba8Unorm = 2,
+    Rgba8UnormSrgb = 3,
+    Bgra8Unorm = 4,
+    Bgra8UnormSrgb = 5,
+    Rgba16Float = 6,
+    Bc1RgbaUnorm = 7,
+    Bc1RgbaUnormSrgb = 8,
+    Bc3RgbaUnorm = 9,
+    Bc3RgbaUnormSrgb = 10,
+    Bc4RUnorm = 11,
+    Bc5RgUnorm = 12,
+    Bc6hRgbUfloat = 13,
+    Bc7RgbaUnorm = 14,
+    Bc7RgbaUnormSrgb = 15,
+    Etc2Rgb8Unorm = 16,
+    Etc2Rgb8UnormSrgb = 17,
+    Etc2Rgba8Unorm = 18,
+    Etc2Rgba8UnormSrgb = 19,
+    Astc4x4Unorm = 20,
+    Astc4x4UnormSrgb = 21,
+    Astc6x6Unorm = 22,
+    Astc6x6UnormSrgb = 23,
+}
+
+impl PageFormat {
+    #[must_use]
+    pub const fn from_asset(format: AssetTextureFormat, srgb: bool) -> Self {
+        match (format, srgb) {
+            (AssetTextureFormat::Bc1, false) => Self::Bc1RgbaUnorm,
+            (AssetTextureFormat::Bc1, true) => Self::Bc1RgbaUnormSrgb,
+            (AssetTextureFormat::Bc3, false) => Self::Bc3RgbaUnorm,
+            (AssetTextureFormat::Bc3, true) => Self::Bc3RgbaUnormSrgb,
+            (AssetTextureFormat::Bc4, _) => Self::Bc4RUnorm,
+            (AssetTextureFormat::Bc5, _) => Self::Bc5RgUnorm,
+            (AssetTextureFormat::Bc6h, _) => Self::Bc6hRgbUfloat,
+            (AssetTextureFormat::Bc7, false) => Self::Bc7RgbaUnorm,
+            (AssetTextureFormat::Bc7, true) => Self::Bc7RgbaUnormSrgb,
+            (AssetTextureFormat::Etc2Rgb, false) => Self::Etc2Rgb8Unorm,
+            (AssetTextureFormat::Etc2Rgb, true) => Self::Etc2Rgb8UnormSrgb,
+            (AssetTextureFormat::Etc2Rgba, false) => Self::Etc2Rgba8Unorm,
+            (AssetTextureFormat::Etc2Rgba, true) => Self::Etc2Rgba8UnormSrgb,
+            (AssetTextureFormat::Astc4, false) => Self::Astc4x4Unorm,
+            (AssetTextureFormat::Astc4, true) => Self::Astc4x4UnormSrgb,
+            (AssetTextureFormat::Astc6, false) => Self::Astc6x6Unorm,
+            (AssetTextureFormat::Astc6, true) => Self::Astc6x6UnormSrgb,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_output_format(self) -> bool {
+        matches!(
+            self,
+            Self::Bgra8Unorm
+                | Self::Bgra8UnormSrgb
+                | Self::Rgba8Unorm
+                | Self::Rgba8UnormSrgb
+                | Self::Rgba16Float
+        )
+    }
+
+    #[must_use]
+    pub const fn is_bgra(self) -> bool {
+        matches!(self, Self::Bgra8Unorm | Self::Bgra8UnormSrgb)
+    }
+
+    #[must_use]
+    pub const fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            Self::Rgba8UnormSrgb
+                | Self::Bgra8UnormSrgb
+                | Self::Bc1RgbaUnormSrgb
+                | Self::Bc3RgbaUnormSrgb
+                | Self::Bc7RgbaUnormSrgb
+                | Self::Etc2Rgb8UnormSrgb
+                | Self::Etc2Rgba8UnormSrgb
+                | Self::Astc4x4UnormSrgb
+                | Self::Astc6x6UnormSrgb
+        )
+    }
+}
+
 /// All layers have identical format, mip count and dimensions. Tight rows,
 /// mip-major, largest mip first. Compression is chosen before fetching the pack.
 #[derive(Clone, Copy, Debug)]
@@ -316,8 +427,33 @@ pub struct Page<'a> {
     pub display: [u32; 2],
     pub layers: u32,
     pub mips: u32,
-    pub format: wgpu::TextureFormat,
+    pub format: PageFormat,
     pub data: &'a [u8],
+}
+
+/// Host-supplied owned overlay texture page (e.g. rasterized UI gradients or stock icons).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedPage {
+    pub size: [u32; 2],
+    pub display: [u32; 2],
+    pub layers: u32,
+    pub mips: u32,
+    pub format: PageFormat,
+    pub data: Vec<u8>,
+}
+
+impl OwnedPage {
+    #[must_use]
+    pub fn as_page(&self) -> Page<'_> {
+        Page {
+            size: self.size,
+            display: self.display,
+            layers: self.layers,
+            mips: self.mips,
+            format: self.format,
+            data: &self.data,
+        }
+    }
 }
 
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
@@ -356,19 +492,56 @@ pub enum Surface {
 
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Blend {
-    Opaque,
-    Alpha,
-    Additive,
+    Opaque = 0,
+    Alpha = 1,
+    Additive = 2,
+}
+
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layer {
+    pub color: Image,
+    pub scale: f32,
+    pub rotation_degrees: f32,
+    pub tint: [f32; 3],
+    pub secondary: [f32; 3],
+    pub offset: [f32; 2],
+    pub scroll: [f32; 2],
+    pub normal: Option<(Image, NormalPacking)>,
+    pub ycocg: bool,
+}
+
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Water {
+    pub normal_scale: f32,
+    pub interval: f32,
+    pub scroll: f32,
+    pub bump: f32,
+    pub noise_scale: f32,
+    pub noise_strength: f32,
+    pub reflectance: f32,
+    pub reflection: [f32; 4],
+    pub refraction: [f32; 4],
+    pub fog: [f32; 4],
+    pub shade_fog: bool,
+    pub shadow_factor: f32,
+    pub world_scale: f32,
+    pub time_scale: f32,
+    pub flow_exponent: f32,
+    pub glint: [f32; 4],
+    pub reflection_tint: [f32; 3],
 }
 
 /// Cooked linear parameters. None means the VMAT has no such input. A missing
 /// required texture must stay out of the scene until its page is available.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
-    pub terrain: Option<[crate::material::Layer; 4]>,
-    pub water: Option<crate::material::Water>,
+    pub terrain: Option<[Layer; 4]>,
+    pub water: Option<Water>,
     pub surface: Surface,
     pub color: Image,
     /// Scaled YCoCg in a linear BC3-equivalent image.
@@ -432,7 +605,7 @@ impl Material {
 
 /// Model space. Up to eight weights sum to 32768 or all vanish for an unskinned vertex.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub position: [i32; 3],
     pub normal: [f32; 3],
@@ -487,7 +660,7 @@ pub enum Batching {
 
 /// Both matrices are column-major, right-handed world to WebGPU clip (depth 0..1).
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
     /// Region and day/night sample at the camera focus, when supplied by the map.
     pub environment: Option<Environment>,
@@ -510,7 +683,7 @@ pub struct View {
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     pub size: [u32; 2],
-    pub format: wgpu::TextureFormat,
+    pub format: PageFormat,
     pub shadow_size: u32,
     pub batching: Batching,
     pub timestamps: bool,
@@ -542,7 +715,7 @@ pub enum Finish {
 }
 
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Style {
     pub finish: Finish,
     /// Linear RGB and effect weight.
@@ -559,7 +732,7 @@ pub struct Style {
 /// Linear regional lighting and atmospheric input. Sight itself is always
 /// the independently projected Delta::Fog mask.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Environment {
     pub sky_tint: [f32; 3],
     pub ambient_direction: [f32; 3],
@@ -572,4 +745,39 @@ pub struct Environment {
     pub fog_end: f32,
     pub fog_exponent: f32,
     pub veil_tint: [f32; 3],
+}
+
+/// A contiguous span of sprite particles in renderer declaration order.
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpriteDraw {
+    pub page: PageId,
+    pub count: u32,
+    pub blend: Blend,
+    pub uv: [f32; 4],
+}
+
+/// Pure CPU→GPU particle row matching `gemdota2_particles::gpu::Particle` field-for-field.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ParticleRow {
+    pub id: [u32; 2],
+    pub parent: [u32; 2],
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub previous: [f32; 3],
+    pub trail_length: f32,
+    pub velocity: [f32; 3],
+    pub age: f32,
+    pub color: [f32; 3],
+    pub alpha: f32,
+    pub normal: [f32; 3],
+    pub alpha2: f32,
+    pub rotation: f32,
+    pub roll_speed: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sequence: u32,
+    pub second_sequence: u32,
+    pub lifetime: f32,
+    pub specular: f32,
 }

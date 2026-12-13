@@ -1,14 +1,24 @@
-//! Renderer-side retained Panorama publication consuming pure
-//! `gemdota2_gpu_types::overlay` records with zero UI crate dependency.
+//! Retained Panorama overlay publication consuming pure
+//! `gemdota2_gpu_types::overlay` records with zero UI or `wgpu` dependency.
 use crate::{
-    ClipRegion, Delta, Gradient, GradientStop, OpacityMask, OverlayBlend, OverlayImage,
-    OverlayPageId, OverlayShadow, Quad, QuadIndex, RadialClip, material::linear,
+    ClipRegion, Delta, Gradient, GradientStop, OpacityMask, OverlayBlend, OverlayFrame,
+    OverlayImage, OverlayPageId, OverlayShadow, Quad, QuadIndex, RadialClip, ResidencyKey,
 };
 use gemdota2_gpu_types::overlay::{
     BlendMode, OverlayGradient, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary,
     PaintRegion, PaintSource, ShadowMode,
 };
 use std::f32::consts::TAU;
+
+/// Portable sRGB to linear conversion using `libm::powf`.
+#[must_use]
+pub fn srgb_to_linear(value: f32) -> f32 {
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        libm::powf((value + 0.055) / 1.055, 2.4)
+    }
+}
 
 /// A resolved stock resource, bound texture or gradient. Coordinates
 /// are normalized to the visible rectangle of a resident image.
@@ -58,6 +68,8 @@ struct Mask {
 pub struct Publication {
     ranges: Vec<(QuadIndex, std::ops::Range<usize>)>,
     quads: Vec<Quad>,
+    #[cfg_attr(feature = "fixture", serde(skip))]
+    retained_quads: Vec<Quad>,
     clips: Vec<ClipRegion>,
     clips_changed: bool,
     gradients: Vec<Gradient>,
@@ -70,16 +82,35 @@ pub struct Publication {
 }
 
 impl Publication {
+    #[must_use]
     pub fn updated_quads(&self) -> usize {
         self.quads.len()
     }
 
+    #[must_use]
+    pub fn retained_quads(&self) -> &[Quad] {
+        &self.retained_quads
+    }
+
+    #[must_use]
     pub fn clips(&self) -> &[ClipRegion] {
         &self.clips
     }
 
+    #[must_use]
     pub fn gradients(&self) -> &[Gradient] {
         &self.gradients
+    }
+
+    /// Snapshot the full retained overlay state for inclusion in a canonical `DrawFrame`.
+    #[must_use]
+    pub fn overlay_frame(&self, draw_list_digest: ResidencyKey) -> OverlayFrame {
+        OverlayFrame {
+            draw_list_digest,
+            quads: self.retained_quads.clone(),
+            clips: self.clips.clone(),
+            gradients: self.gradients.clone(),
+        }
     }
 
     /// Populate this publication from pure `gemdota2_gpu_types::overlay` records.
@@ -128,6 +159,20 @@ impl Publication {
                     .push((QuadIndex::new(range.first), start..self.quads.len()));
             }
         }
+        let target_len = summary.length as usize;
+        if self.retained_quads.len() < target_len {
+            self.retained_quads.resize(target_len, Quad::default());
+        }
+        for (first, span) in &self.ranges {
+            let start = first.get() as usize;
+            let items = &self.quads[span.clone()];
+            let end = start.saturating_add(items.len());
+            if self.retained_quads.len() < end {
+                self.retained_quads.resize(end, Quad::default());
+            }
+            self.retained_quads[start..end].copy_from_slice(items);
+        }
+        self.retained_quads.truncate(target_len);
     }
 
     pub fn changes(&self) -> impl Iterator<Item = Delta<'_>> + Clone {
@@ -169,7 +214,7 @@ fn convert_gradient(g: OverlayGradient) -> Gradient {
 fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
     let mut tint = q.srgb.map(|x| f32::from(x) / 255.);
     for c in &mut tint[..3] {
-        *c = linear(*c);
+        *c = srgb_to_linear(*c);
     }
     let center = 0.5 * inv_side;
     let (page, layer, uv, ycocg, gradient, mask) = match q.source {
@@ -249,5 +294,39 @@ fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
         mask,
         ycocg,
         clip_node: q.clip_node,
+    }
+}
+
+impl From<gemdota2_gpu_types::glyph::GlyphQuad> for Quad {
+    fn from(glyph: gemdota2_gpu_types::glyph::GlyphQuad) -> Self {
+        let [w, h] = glyph.region.page().map(f32::from);
+        let [x, y] = glyph.region.origin().map(|v| v as f32);
+        let [dx, dy] = glyph.region.size().map(|v| v as f32);
+        let [r, g, b, a] = glyph.srgb;
+        Self {
+            corners: glyph.corners,
+            clip: glyph.clip,
+            layer: glyph.region.layer(),
+            uv: [x / w, y / h, (x + dx) / w, (y + dy) / h],
+            tint: [
+                srgb_to_linear(f32::from(r) / 255.0),
+                srgb_to_linear(f32::from(g) / 255.0),
+                srgb_to_linear(f32::from(b) / 255.0),
+                f32::from(a) / 255.0,
+            ],
+            mask: true,
+            ..Self::default()
+        }
+    }
+}
+
+impl<'a> From<gemdota2_gpu_types::glyph::MaskWrite<'a>> for Delta<'a> {
+    fn from(write: gemdota2_gpu_types::glyph::MaskWrite<'a>) -> Self {
+        Self::Atlas {
+            layer: write.region.layer(),
+            origin: write.region.origin(),
+            size: write.region.size(),
+            bytes: write.bytes,
+        }
     }
 }

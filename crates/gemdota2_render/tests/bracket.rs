@@ -1,4 +1,4 @@
-use gemdota2_render::{Error, GameMicros as T, Sample};
+use gemdota2_render::{DrawError, GameMicros as T, Sample};
 
 #[test]
 fn samples_clamp_at_both_edges_and_cross_the_horn() {
@@ -16,6 +16,6 @@ fn samples_clamp_at_both_edges_and_cross_the_horn() {
     );
     assert_eq!(
         Sample::at(T::new(1), T::new(1), T::new(1)),
-        Err(Error::Time)
+        Err(DrawError::Time)
     );
 }

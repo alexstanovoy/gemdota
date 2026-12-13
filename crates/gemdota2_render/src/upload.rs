@@ -1,29 +1,12 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
 use crate::{
-    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, OverlayImage, OverlayPageId,
-    Page, Part, Scene, Vertex, material::Surfaces,
+    Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, OverlayImage, OverlayPageId, Page,
+    Part, Scene, Vertex, material::Surfaces,
 };
 use gemdota2_assets::{self as asset, AssetState, Assets, Link, Pack, model::Lod};
 use gemdota2_gpu_types::FrameHeader;
 use std::{borrow::Cow, collections::BTreeMap};
-
-impl Bone {
-    /// Model × inverse-bind, column-major input to row-major Q16.16 storage.
-    pub fn from_columns(matrix: [[f32; 4]; 4]) -> Result<Self, Error> {
-        let mut rows = [[0; 4]; 3];
-        for (i, column) in matrix.into_iter().enumerate() {
-            for (row, v) in rows.iter_mut().zip(column) {
-                let value = (v * 65536.).round();
-                if !(-2147483648.0..2147483648.0).contains(&value) {
-                    return Err(Error::Invalid("skin matrix range"));
-                }
-                row[i] = value as i32;
-            }
-        }
-        Ok(Self(rows))
-    }
-}
 
 struct Indexed<'a> {
     vertices: Vec<Vertex>,
