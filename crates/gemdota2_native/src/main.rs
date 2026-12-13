@@ -2,12 +2,13 @@ include!("../../../tools/product_guard.rs");
 
 use bota_client_core::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use bota_proto::Team;
+use gemdota2_assets::Cache;
 use gemdota2_engine::api::{
     AllyClick, Clock, Gesture, HostTime, Input, Instant as EngineInstant, Keys, Perspective,
 };
 use gemdota2_feed::{ReplayFeed, Wire};
 use gemdota2_native::NativeDevice;
-use gemdota2_present::Presenter;
+use gemdota2_present::{Presenter, ReplayStatus};
 use gemdota2_render::{Batching, Tier};
 use gemdota2_ui::Pointer;
 use std::{io, sync::Arc, time::Instant};
@@ -41,44 +42,82 @@ enum Launch {
         address: String,
         name: String,
         keys: Option<(String, String)>,
+        pack: Option<String>,
     },
     Replay {
         path: String,
         perspective: Perspective,
+        pack: Option<String>,
     },
 }
 
+const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keys FILE TEMPLATE] | --replay FILE [--pack DIR] [--perspective radiant|dire|spectator]";
+
 fn parse_args() -> io::Result<Launch> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [flag, address, name] if flag == "--probe" => Ok(Launch::Probe {
-            address: address.clone(),
-            name: name.clone(),
-        }),
-        [flag, path] if flag == "--replay" => Ok(Launch::Replay {
-            path: path.clone(),
-            perspective: Perspective::Spectator,
-        }),
-        [flag, path, pflag, side] if flag == "--replay" && pflag == "--perspective" => {
-            Ok(Launch::Replay {
-                path: path.clone(),
-                perspective: parse_perspective(side)?,
-            })
+    let mut i = 0;
+    let mut probe = false;
+    let mut replay: Option<String> = None;
+    let mut pack: Option<String> = None;
+    let mut perspective = Perspective::Spectator;
+    let mut keys: Option<(String, String)> = None;
+    let mut positional: Vec<String> = Vec::new();
+    while i < args.len() {
+        match args[i].as_str() {
+            "--probe" => {
+                probe = true;
+                i += 1;
+            }
+            "--replay" if i + 1 < args.len() => {
+                replay = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--pack" if i + 1 < args.len() => {
+                pack = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--perspective" if i + 1 < args.len() => {
+                perspective = parse_perspective(&args[i + 1])?;
+                i += 2;
+            }
+            "--keys" if i + 2 < args.len() => {
+                keys = Some((args[i + 1].clone(), args[i + 2].clone()));
+                i += 3;
+            }
+            other if other.starts_with("--") => return Err(io::Error::other(USAGE)),
+            _ => {
+                positional.push(args[i].clone());
+                i += 1;
+            }
         }
-        [address, name] => Ok(Launch::Live {
-            address: address.clone(),
-            name: name.clone(),
-            keys: None,
-        }),
-        [address, name, kflag, keys_path, template] if kflag == "--keys" => Ok(Launch::Live {
-            address: address.clone(),
-            name: name.clone(),
-            keys: Some((keys_path.clone(), template.clone())),
-        }),
-        _ => Err(io::Error::other(
-            "usage: gemdota2_native [--probe] ADDRESS NAME [--keys FILE TEMPLATE] | --replay FILE [--perspective radiant|dire|spectator]",
-        )),
     }
+    if let Some(path) = replay {
+        if probe || keys.is_some() || !positional.is_empty() {
+            return Err(io::Error::other(USAGE));
+        }
+        return Ok(Launch::Replay {
+            path,
+            perspective,
+            pack,
+        });
+    }
+    if positional.len() != 2 {
+        return Err(io::Error::other(USAGE));
+    }
+    let address = positional.remove(0);
+    let name = positional.remove(0);
+    if probe {
+        if keys.is_some() || pack.is_some() {
+            return Err(io::Error::other(USAGE));
+        }
+        return Ok(Launch::Probe { address, name });
+    }
+    Ok(Launch::Live {
+        address,
+        name,
+        keys,
+        pack,
+    })
 }
 
 fn parse_perspective(name: &str) -> io::Result<Perspective> {
@@ -133,6 +172,7 @@ struct WindowHost {
     format: wgpu::TextureFormat,
     modifiers: ModifiersState,
     cursor: [u32; 2],
+    last_title: String,
 }
 
 impl WindowHost {
@@ -159,6 +199,51 @@ impl WindowHost {
             let _ = self.presenter.send_all(|msg| net.send(msg));
         }
     }
+
+    fn update_title(&mut self, at: EngineInstant) {
+        let Some(window) = &self.window else { return };
+        let Some(status) = self.presenter.replay_status(at) else {
+            return;
+        };
+        let title = format_replay_title(status);
+        if title != self.last_title {
+            window.set_title(&title);
+            self.last_title = title;
+        }
+    }
+}
+
+fn format_replay_title(status: ReplayStatus) -> String {
+    let secs = status.game_micros / 1_000_000;
+    let sign = if secs < 0 { "-" } else { "" };
+    let abs = secs.unsigned_abs();
+    let speed = match status.speed_quarters {
+        1 => "0.25x",
+        2 => "0.5x",
+        4 => "1x",
+        8 => "2x",
+        16 => "4x",
+        32 => "8x",
+        _ => "1x",
+    };
+    let state = if status.finished {
+        "END"
+    } else if status.paused {
+        "PAUSED"
+    } else {
+        "PLAY"
+    };
+    let side = match status.perspective {
+        Perspective::Spectator => "Spectator",
+        Perspective::Team(Team::Radiant) => "Radiant",
+        Perspective::Team(Team::Dire) => "Dire",
+        Perspective::Team(_) => "Team",
+    };
+    format!(
+        "DotaOSS Replay | {sign}{:02}:{:02} | {speed} {state} | {side}",
+        abs / 60,
+        abs % 60
+    )
 }
 
 impl ApplicationHandler for WindowHost {
@@ -339,6 +424,7 @@ impl ApplicationHandler for WindowHost {
                 if let Some(audio) = &mut self.audio {
                     let _ = audio.recover(self.presenter.supervisor_mut());
                 }
+                self.update_title(at);
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -402,6 +488,7 @@ fn key_name(code: KeyCode) -> Option<&'static str> {
         KeyCode::ArrowRight => "RIGHT",
         KeyCode::ArrowUp => "UP",
         KeyCode::ArrowDown => "DOWN",
+        KeyCode::Home => "HOME",
         KeyCode::Space => "SPACE",
         KeyCode::Escape => "ESCAPE",
         KeyCode::Tab => "TAB",
@@ -413,6 +500,36 @@ fn key_name(code: KeyCode) -> Option<&'static str> {
         KeyCode::Backslash => "\\",
         _ => return None,
     })
+}
+
+fn mount_pack_dir(
+    presenter: &mut Presenter<HostTime>,
+    dir: &str,
+    at: EngineInstant,
+) -> io::Result<()> {
+    let cache = Cache::new(dir);
+    let (desc, pack) = cache
+        .open_descriptor()
+        .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
+    gemdota2_present::feed_all_shards(presenter, Arc::new(pack), Some(desc), |pack, req| {
+        cache.load(pack, req)
+    })
+    .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
+    presenter.hydrate_pack(at);
+    if let Some(census) = presenter.pack_census() {
+        let stats = presenter.mount_stats();
+        eprintln!(
+            "DotaOSS pack mounted: {} ready / {} missing assets (world={} terrain={} hud={} audio={} particles={})",
+            census.ready,
+            census.missing,
+            stats.has_world,
+            stats.has_terrain_grid,
+            stats.has_hud,
+            stats.has_audio,
+            stats.particle_defs,
+        );
+    }
+    Ok(())
 }
 
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
@@ -427,6 +544,7 @@ fn main() -> io::Result<()> {
             address,
             name,
             keys,
+            pack,
         } => {
             let net = Net::connect_with(&address, Redial::OFF)?;
             let mut wire = Wire::new(stamp(origin));
@@ -439,13 +557,24 @@ fn main() -> io::Result<()> {
                     .map_err(|e| io::Error::other(format!("keys import failed: {e:?}")))?;
                 presenter.mount_keys(loaded);
             }
+            if let Some(dir) = pack {
+                mount_pack_dir(&mut presenter, &dir, start)?;
+            }
             (presenter, Some(net))
         }
-        Launch::Replay { path, perspective } => {
+        Launch::Replay {
+            path,
+            perspective,
+            pack,
+        } => {
             let bytes = std::fs::read(&path)?;
             let feed = ReplayFeed::open(bytes, start, perspective)
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            (Presenter::replay(feed, start, INITIAL_SIZE), None)
+            let mut presenter = Presenter::replay(feed, start, INITIAL_SIZE);
+            if let Some(dir) = pack {
+                mount_pack_dir(&mut presenter, &dir, start)?;
+            }
+            (presenter, None)
         }
     };
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
@@ -463,6 +592,7 @@ fn main() -> io::Result<()> {
         format: wgpu::TextureFormat::Bgra8UnormSrgb,
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
+        last_title: String::new(),
     };
     event_loop
         .run_app(&mut host)

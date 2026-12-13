@@ -3,6 +3,10 @@
 include!("../../../tools/product_guard.rs");
 
 use bota_proto::Team;
+use gemdota2_assets::{
+    Descriptor, Request,
+    web::{Budget, Manifest, WebPack},
+};
 use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Speed, Tick,
 };
@@ -14,6 +18,17 @@ use std::time::Duration;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 const DEFAULT_SIZE: [u32; 2] = [1280, 720];
+
+enum PackStage {
+    Pending {
+        desc: Box<Descriptor>,
+        manifest: Manifest,
+    },
+    Mounted {
+        web_pack: WebPack,
+        requests: Vec<Request>,
+    },
+}
 
 #[cfg(target_arch = "wasm32")]
 struct WebCanvas {
@@ -28,6 +43,7 @@ struct WebCanvas {
 pub struct WebClient {
     clock: Clock<HostTime>,
     presenter: Presenter<HostTime>,
+    pack: Option<PackStage>,
     #[cfg(target_arch = "wasm32")]
     canvas: Option<WebCanvas>,
 }
@@ -56,6 +72,7 @@ impl WebClient {
         Ok(WebClient {
             clock,
             presenter: Presenter::live(wire, at, DEFAULT_SIZE),
+            pack: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
         })
@@ -71,6 +88,7 @@ impl WebClient {
         Ok(WebClient {
             clock,
             presenter: Presenter::replay(feed, at, DEFAULT_SIZE),
+            pack: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
         })
@@ -201,6 +219,150 @@ impl WebClient {
         self.presenter
             .replay_perspective(at, parse_perspective(perspective)?)
             .map_err(|e| e.to_string())
+    }
+
+    pub fn replay_center_hero(&mut self, micros: u64) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        self.presenter.center_on_hero(at);
+        Ok(())
+    }
+
+    /// Verify a cooked descriptor + HTTP range manifest and return `[offset, len, total]`
+    /// for fetching the pack index via HTTP 206.
+    pub fn begin_pack(
+        &mut self,
+        desc_bytes: &[u8],
+        manifest_bytes: &[u8],
+    ) -> Result<Vec<u64>, String> {
+        let desc = Descriptor::decode(desc_bytes).map_err(|e| format!("descriptor: {e}"))?;
+        let manifest = Manifest::decode(manifest_bytes, desc.identity, Budget::MATCH)
+            .map_err(|e| format!("manifest: {e}"))?;
+        let range = manifest.index();
+        let out = vec![range.offset(), range.byte_len() as u64, manifest.byte_len()];
+        self.pack = Some(PackStage::Pending {
+            desc: Box::new(desc),
+            manifest,
+        });
+        Ok(out)
+    }
+
+    /// Verify the HTTP 206 index response, mount the pack into the presenter, and return
+    /// flattened `[ordinal, offset, len, ...]` byte ranges for every shard.
+    pub fn mount_pack_index(
+        &mut self,
+        status: u16,
+        content_range: &str,
+        index_bytes: &[u8],
+    ) -> Result<Vec<u64>, String> {
+        let Some(PackStage::Pending { desc, manifest }) = self.pack.take() else {
+            return Err("begin_pack must be called before mount_pack_index".into());
+        };
+        let web_pack = manifest
+            .open(status, content_range, index_bytes)
+            .map_err(|e| format!("pack index: {e}"))?;
+        if web_pack.pack().graph() != desc.graph {
+            return Err("pack graph mismatch with descriptor".into());
+        }
+        let epoch = self
+            .presenter
+            .mount_pack(web_pack.shared(), Some(*desc))
+            .map_err(|e| format!("mount pack: {e}"))?;
+        let requests: Vec<Request> = web_pack.pack().requests(epoch).collect();
+        let mut ranges = Vec::with_capacity(requests.len() * 3);
+        for (ordinal, &req) in requests.iter().enumerate() {
+            let range = web_pack
+                .range(req)
+                .map_err(|e| format!("shard range: {e}"))?;
+            ranges.push(ordinal as u64);
+            ranges.push(range.offset());
+            ranges.push(range.byte_len() as u64);
+        }
+        self.pack = Some(PackStage::Mounted { web_pack, requests });
+        Ok(ranges)
+    }
+
+    /// Verify and publish one HTTP 206 shard response. Returns true when no pending assets remain.
+    pub fn push_pack_shard(
+        &mut self,
+        ordinal: u32,
+        status: u16,
+        content_range: &str,
+        bytes: &[u8],
+    ) -> Result<bool, String> {
+        let Some(PackStage::Mounted { web_pack, requests }) = &self.pack else {
+            return Err("pack index not mounted".into());
+        };
+        let req = *requests
+            .get(ordinal as usize)
+            .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
+        let completion = web_pack
+            .decode(req, status, content_range, bytes)
+            .map_err(|e| format!("shard {ordinal}: {e}"))?;
+        self.presenter
+            .on_pack_ready(completion)
+            .map_err(|e| format!("publish shard {ordinal}: {e}"))?;
+        Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
+    }
+
+    pub fn pack_shard_failed(&mut self, ordinal: u32, rejected: bool) -> Result<(), String> {
+        let Some(PackStage::Mounted { requests, .. }) = &self.pack else {
+            return Err("pack index not mounted".into());
+        };
+        let req = *requests
+            .get(ordinal as usize)
+            .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
+        self.presenter
+            .on_pack_failed(req, rejected)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn hydrate_pack(&mut self, micros: u64) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        self.presenter.hydrate_pack(at);
+        Ok(())
+    }
+
+    /// Compact JSON snapshot of replay playback state, or `None` in live mode.
+    pub fn replay_status(&mut self, micros: u64) -> Result<Option<String>, String> {
+        let at = self.stamp(micros)?;
+        let Some(status) = self.presenter.replay_status(at) else {
+            return Ok(None);
+        };
+        let side = match status.perspective {
+            Perspective::Spectator => "spectator",
+            Perspective::Team(Team::Radiant) => "radiant",
+            Perspective::Team(Team::Dire) => "dire",
+            Perspective::Team(_) => "team",
+        };
+        Ok(Some(format!(
+            "{{\"tick\":{},\"first_tick\":{},\"last_keyframe_tick\":{},\"rate_hz\":{},\"game_micros\":{},\"paused\":{},\"speed_quarters\":{},\"perspective\":\"{side}\",\"finished\":{}}}",
+            status.tick,
+            status.first_tick,
+            status.last_keyframe_tick,
+            status.rate_hz,
+            status.game_micros,
+            status.paused,
+            status.speed_quarters,
+            status.finished,
+        )))
+    }
+
+    /// Compact JSON snapshot of mounted pack hydration state.
+    pub fn pack_status(&self) -> String {
+        let stats = self.presenter.mount_stats();
+        format!(
+            "{{\"mounted\":{},\"ready\":{},\"missing\":{},\"pending\":{},\"world\":{},\"terrain\":{},\"hud\":{},\"audio\":{},\"actors\":{},\"particles\":{}}}",
+            stats.has_pack,
+            stats.census.ready,
+            stats.census.missing,
+            stats.census.pending,
+            stats.has_world,
+            stats.has_terrain_grid,
+            stats.has_hud,
+            stats.has_audio,
+            stats.actor_count,
+            stats.particle_defs,
+        )
     }
 }
 

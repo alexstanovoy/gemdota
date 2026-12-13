@@ -14,6 +14,7 @@ deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render
 
 [dependencies]
 bota_proto.workspace = true
+gemdota2_assets.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_feed.workspace = true
 gemdota2_present.workspace = true

@@ -979,6 +979,7 @@ dependencies = [
  "bota_client_core",
  "bota_proto",
  "cpal",
+ "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",
@@ -1093,6 +1094,7 @@ name = "gemdota2_web"
 version = "0.1.0"
 dependencies = [
  "bota_proto",
+ "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",

@@ -16,6 +16,7 @@ deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render
 bota_client_core.workspace = true
 bota_proto.workspace = true
 cpal.workspace = true
+gemdota2_assets = { workspace = true, features = ["cache"] }
 gemdota2_audio.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_feed.workspace = true
