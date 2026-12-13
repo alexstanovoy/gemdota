@@ -234,6 +234,45 @@ impl MatchHud {
         Ok(work)
     }
 
+    /// Bind a replay or spectator frame without live command admission or shop quotes.
+    pub fn bind_spectator(
+        &mut self,
+        at: Instant,
+        frame: &WorldFrame<'_>,
+        focus: Option<bota_proto::SlotId>,
+    ) -> Result<Work, Error> {
+        let now = ui_time(at);
+        if now < self.hud.ui.time() {
+            return Err(Error::TimeRegression);
+        }
+        self.controls.clear();
+        self.close_shop();
+        let player = focus
+            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
+            .or_else(|| frame.players().first());
+        let unit = player.and_then(|p| frame.hero(p.slot).map(|h| h.observation()));
+        if let Some(p) = player {
+            self.slots(frame, p.slot, unit)?;
+        } else {
+            self.abilities.clear();
+        }
+        let facts = hud::HudFacts {
+            gold: player.and_then(|p| p.gold).unwrap_or(0),
+            flipped: self.flipped,
+            abilities: &self.abilities,
+            inventory: unit
+                .map(|actor| inventory(actor, frame.rate()))
+                .transpose()?
+                .unwrap_or_default(),
+            hero: player.zip(unit).map(|(p, u)| stats(u, p)),
+            top: scoreboard(frame)?,
+            ..Default::default()
+        };
+        let work = self.hud.bind(now, &facts)?;
+        self.shown = player.map(|p| (frame.presented(), p.slot));
+        Ok(work)
+    }
+
     fn slots(
         &mut self,
         frame: &WorldFrame<'_>,

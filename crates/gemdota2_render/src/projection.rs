@@ -92,6 +92,19 @@ impl Projection {
         out: &mut Vec<Delta<'a>>,
         accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
     ) -> Result<Sample, Error> {
+        self.publish_with(cut, bodies, std::iter::empty(), out, accept)
+    }
+
+    /// Atomically publish visible body updates together with extra scene deltas
+    /// (such as retained Panorama UI cuts or fog updates) on one renderer sequence.
+    pub fn publish_with<'a>(
+        &mut self,
+        cut: FrameHeader,
+        bodies: &[Body<'a>],
+        extra: impl IntoIterator<Item = Delta<'a>>,
+        out: &mut Vec<Delta<'a>>,
+        accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
+    ) -> Result<Sample, Error> {
         if cut.epoch != self.epoch.get() {
             return Err(Error::Epoch {
                 expected: self.epoch,
@@ -122,6 +135,7 @@ impl Projection {
         for body in bodies {
             self.place(body, out)?;
         }
+        out.extend(extra);
         if !out.is_empty() {
             let next = self
                 .next

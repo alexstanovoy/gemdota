@@ -50,11 +50,12 @@ fn owned(unit: &UnitView, team: Team, seat: SlotId) -> bool {
 
 impl<'a> WorldFrame<'a> {
     pub fn courier(&self, seat: SlotId) -> Option<UnitSample<'a>> {
+        let team = self.scope.viewer?;
         let unit = self
             .earlier
             .units
             .iter()
-            .find(|unit| owned(unit, self.scope.viewer, seat))?;
+            .find(|unit| owned(unit, team, seat))?;
         self.unit(unit.id)
     }
 }
@@ -66,16 +67,17 @@ impl World {
         seat: SlotId,
         command: CourierCommand,
     ) -> Result<RoutedOrder, InputError> {
+        let team = self.scope.viewer.ok_or(InputError::WrongPhase)?;
         let observed = &self.records[self.displayed(stamp)?].view;
         let body = observed
             .units
             .iter()
-            .find(|unit| owned(unit, self.scope.viewer, seat))
+            .find(|unit| owned(unit, team, seat))
             .ok_or(InputError::NoCourier)?;
         self.confirm_target(stamp, body.id)?;
         let binding = |view: &WorldView| {
             let actor = view.unit(body.id)?;
-            if !owned(actor, self.scope.viewer, seat) {
+            if !owned(actor, team, seat) {
                 return None;
             }
             let (slot, button) = command.button(actor)?;

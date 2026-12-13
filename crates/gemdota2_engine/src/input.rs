@@ -7,7 +7,7 @@ use bota_proto::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Presented {
     pub(crate) match_id: u64,
-    pub(crate) viewer: bota_proto::Team,
+    pub(crate) viewer: Option<bota_proto::Team>,
     pub(crate) epoch: u64,
     pub(crate) sequence: u64,
     pub(crate) tick: u32,

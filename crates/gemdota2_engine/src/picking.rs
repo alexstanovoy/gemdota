@@ -28,6 +28,14 @@ impl WorldPoint {
     pub fn at(position: Vec2, height: Fixed) -> Self {
         Self([position.x.raw, position.y.raw, height.raw].map(i64::from))
     }
+
+    pub fn from_raw(xyz: [i64; 3]) -> Self {
+        Self(xyz)
+    }
+
+    pub fn raw(self) -> [i64; 3] {
+        self.0
+    }
 }
 
 fn heading(angle: Angle) -> [i64; 2] {
@@ -91,6 +99,38 @@ impl Camera {
             size,
             focal: i64::from(focal_pixels) * 64,
         })
+    }
+
+    pub fn eye(&self) -> WorldPoint {
+        self.eye
+    }
+
+    pub fn axes(&self) -> [[i64; 3]; 3] {
+        self.axes
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        self.size
+    }
+
+    pub fn focal_q6(&self) -> i64 {
+        self.focal
+    }
+
+    /// World-space point (Q16.16) along the pixel ray at positive forward depth.
+    pub fn world_point_at(&self, pixel: [u32; 2], depth: Fixed) -> Result<[i64; 3], PickError> {
+        if depth.raw <= 0 || pixel.iter().zip(self.size).any(|(&p, limit)| p >= limit) {
+            return Err(PickError::Camera);
+        }
+        let point: [i64; 2] =
+            from_fn(|i| i64::from(pixel[i]) * 64 - i64::from(self.size[i]) * 32);
+        let depth = i64::from(depth.raw);
+        let offset = |v: i64| {
+            i64::try_from(i128::from(v) * i128::from(depth) / i128::from(self.focal))
+                .map_err(|_| PickError::Range)
+        };
+        let ray = [offset(point[0])?, offset(-point[1])?, depth];
+        Ok(add(self.eye.0, world(self.axes, ray)))
     }
 
     fn project(&self, point: Vector) -> Option<[i64; 2]> {

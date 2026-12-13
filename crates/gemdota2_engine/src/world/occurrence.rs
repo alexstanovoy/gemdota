@@ -1,8 +1,10 @@
 //! Standalone edges use public tick and ordinal. Ongoing actions require
 //! separate disclosed lifetimes. A release never synthesizes a windup.
-use super::{Fact, GameTime, Scope};
+use super::{Fact, GameTime, Scope, WorldError, WorldFrame};
+use alloc::vec::Vec;
 use bota_proto::{EntityId, Team};
 use gemdota2_anim as anim;
+use gemdota2_gpu_types::{Transform, effects as particles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Occurrence {
@@ -25,10 +27,11 @@ impl Occurrence {
     }
     pub fn animation(self, subject: EntityId, role: u32, path: u64, ordinal: u32) -> anim::DrawKey {
         let viewer = match self.scope.viewer {
-            Team::Radiant => 0,
-            Team::Dire => 1,
-            Team::Neutral => 2,
-            Team::Demo => 3,
+            Some(Team::Radiant) => 0,
+            Some(Team::Dire) => 1,
+            Some(Team::Neutral) => 2,
+            Some(Team::Demo) => 3,
+            None => 4,
         };
         anim::DrawKey {
             match_id: anim::MatchId(self.scope.match_id),
@@ -50,13 +53,21 @@ impl GameTime {
     }
 }
 
-use super::WorldError;
-use gemdota2_gpu_types::effects as particles;
-
 impl GameTime {
     pub fn particles(self) -> particles::GameTime {
         particles::GameTime::from_micros(self.micros())
     }
+}
+
+/// One active root particle lifetime tracked by the engine independently of GPU pools.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveEffect {
+    pub id: particles::EffectId,
+    pub occurrence: Occurrence,
+    pub subject: EntityId,
+    pub role: u32,
+    pub start: GameTime,
+    pub end: Option<GameTime>,
 }
 
 /// Allocated only for a disclosed root with known event time. Its children
@@ -64,6 +75,7 @@ impl GameTime {
 #[derive(Default)]
 pub struct EffectStream {
     next: u64,
+    active: Vec<ActiveEffect>,
 }
 
 impl EffectStream {
@@ -87,6 +99,62 @@ impl EffectStream {
             variation,
             held,
         }))
+    }
+
+    /// Start and retain a root effect lifetime so overlapping casts keep distinct
+    /// identities, variations, and expiry bounds without clobbering one another.
+    pub fn begin(
+        &mut self,
+        fact: &Fact<'_>,
+        subject: EntityId,
+        role: u32,
+        duration_micros: Option<i64>,
+        held: bool,
+    ) -> Result<Option<particles::Start>, WorldError> {
+        let Some(start) = self.start(fact, subject, role, held)? else {
+            return Ok(None);
+        };
+        let at = fact.at.expect("start succeeded with event game time");
+        let end = duration_micros.map(|d| GameTime(at.micros().saturating_add(d)));
+        self.active.push(ActiveEffect {
+            id: start.id,
+            occurrence: fact.occurrence(),
+            subject,
+            role,
+            start: at,
+            end,
+        });
+        Ok(Some(start))
+    }
+
+    /// Retire effects whose declared lifetime has ended at or before `now`,
+    /// preserving all overlapping effects that remain live.
+    pub fn retire_before(&mut self, now: GameTime) -> Vec<particles::EffectId> {
+        let mut retired = Vec::new();
+        self.active.retain(|entry| {
+            if entry.end.is_some_and(|end| now.micros() >= end.micros()) {
+                retired.push(entry.id);
+                false
+            } else {
+                true
+            }
+        });
+        retired
+    }
+
+    pub fn active(&self) -> &[ActiveEffect] {
+        &self.active
+    }
+
+    pub fn clear(&mut self) {
+        self.active.clear();
+    }
+
+    /// Resolve a control point transform ONLY when `source` is currently authorized
+    /// and visible in `frame`. A concealed or fogged source never supplies a position.
+    #[must_use]
+    pub fn authorized_origin(frame: &WorldFrame<'_>, source: EntityId) -> Option<Transform> {
+        Some(frame.unit(source)?.transform())
     }
 }
 

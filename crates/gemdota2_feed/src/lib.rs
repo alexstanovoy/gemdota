@@ -272,5 +272,7 @@ impl SessionPort for Session {
     }
 }
 
+mod replay;
 mod wire;
+pub use replay::{ReplayError, ReplayFeed};
 pub use wire::{Wire, WireError};

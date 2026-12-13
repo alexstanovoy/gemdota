@@ -8,14 +8,14 @@ use gemdota2_gpu_types::{FrameHeader, Instance, InstanceKey, SceneChange, Templa
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
     pub match_id: u64,
-    pub viewer: Team,
+    pub viewer: Option<Team>,
     pub epoch: u64,
 }
 
 /// The view and time mapping agree on one immutable cut. Present it only
 /// at its delayed tick and apply all later visibility revocations immediately.
 pub struct SceneBatch<'a> {
-    playout: crate::api::PlayoutMap,
+    playout: Option<crate::api::PlayoutMap>,
     baseline: bool,
     cut: FrameHeader,
     game_tick: i64,
@@ -24,6 +24,10 @@ pub struct SceneBatch<'a> {
 
 impl SceneBatch<'_> {
     pub fn playout(&self) -> crate::api::PlayoutMap {
+        self.playout
+            .expect("live scene batches always carry a transport playout map")
+    }
+    pub fn live_playout(&self) -> Option<crate::api::PlayoutMap> {
         self.playout
     }
     pub fn baseline(&self) -> bool {

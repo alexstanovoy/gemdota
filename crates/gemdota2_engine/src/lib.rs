@@ -6,6 +6,7 @@ include!("../../../tools/product_guard.rs");
 extern crate alloc;
 mod app;
 mod assets;
+mod camera;
 mod clock;
 mod glyph;
 mod input;
@@ -24,6 +25,7 @@ pub mod api {
         AppError, ClientApp, Input, LobbyView, Outcome, Phase, SessionPort, Transmission, Update,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
+    pub use super::camera::{CameraRig, TerrainGrid};
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
     pub use super::keys::{AbilityKeybind, Chord, Hotkey, KeyError, Keys};
@@ -37,9 +39,9 @@ pub mod api {
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{AbilityPress, ChatLine, HudPress, MatchHud, Purchase, Quote};
     pub use super::world::{
-        CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence, ScanState,
-        SceneBatch, SceneReader, TickContext, UnitSample, Windup, World, WorldError, WorldFrame,
-        ability_key,
+        ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
+        Perspective, ScanState, SceneBatch, SceneReader, TickContext, UnitSample, Windup, World,
+        WorldError, WorldFrame, ability_key,
     };
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
