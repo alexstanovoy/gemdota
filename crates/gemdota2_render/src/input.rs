@@ -24,9 +24,15 @@ macro_rules! id {
 id!(ModelId, u32);
 id!(MaterialId, u32);
 id!(PageId, u32);
+id!(OverlayPageId, u32);
 id!(Epoch, u64);
 id!(QuadIndex, u32);
 id!(GameMicros, i64);
+
+impl OverlayPageId {
+    /// Pinned mutable glyph/mask atlas slot in the isolated overlay page table.
+    pub const ATLAS: Self = Self(0);
+}
 
 /// Presentation fraction in the current pair of published observations.
 /// Endpoints are exact. A discontinuity uses the new observation twice.
@@ -149,7 +155,7 @@ pub struct Gradient {
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OpacityMask {
-    pub page: PageId,
+    pub page: OverlayPageId,
     pub layer: u32,
     pub uv: [f32; 4],
     pub ycocg: bool,
@@ -170,9 +176,9 @@ pub struct RadialClip {
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug)]
 pub struct Quad {
-    /// None selects the mutable overlay atlas. Some selects a resident
-    /// image page without repacking or changing painter order.
-    pub page: Option<PageId>,
+    /// None selects the mutable overlay atlas (`OverlayPageId::ATLAS`). Some selects
+    /// a resident overlay image page without repacking or changing painter order.
+    pub page: Option<OverlayPageId>,
     /// Linear brightness, saturation and contrast multipliers.
     pub filters: [f32; 3],
     /// Hue rotation in radians.
@@ -252,8 +258,10 @@ pub struct ClipRegion {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Overlay {
-    pub atlas: PageId,
+pub struct Overlay<'a> {
+    /// Dedicated UI/overlay texture pages, completely isolated from 3D `Scene::pages`.
+    /// `pages[0]` (`OverlayPageId::ATLAS`) is the pinned mutable glyph/mask atlas.
+    pub pages: &'a [Page<'a>],
     pub capacity: u32,
 }
 
@@ -316,6 +324,13 @@ pub struct Page<'a> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Image {
     pub page: PageId,
+    pub layer: u32,
+}
+
+#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OverlayImage {
+    pub page: OverlayPageId,
     pub layer: u32,
 }
 
@@ -459,7 +474,7 @@ pub struct Scene<'a> {
     pub models: &'a [Model<'a>],
     /// R8, initially dark. The first row is at the minimum world Y.
     pub fog_size: [u32; 2],
-    pub overlay: Option<Overlay>,
+    pub overlay: Option<Overlay<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

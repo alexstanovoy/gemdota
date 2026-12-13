@@ -21,6 +21,7 @@ pub struct Renderer {
     pub(crate) state: State,
     pub(crate) buffers: Buffers,
     pub(crate) targets: Targets,
+    pub(crate) particle_pipelines: crate::particles::ParticlePipelines,
     pub(crate) particles: Option<crate::particles::Particles>,
     pub(crate) pages: Vec<TextureView>,
     surface: SurfacePass,
@@ -176,7 +177,7 @@ impl Config {
             page.validate(crate::PageId::new(i as u32), device)?;
         }
         if let Some(overlay) = scene.overlay {
-            overlay.validate(scene.pages, &limits)?;
+            overlay.validate(device, &limits)?;
         }
         if limits.max_bind_groups < 3
             || limits.max_bindings_per_bind_group < 9
@@ -273,9 +274,10 @@ impl Renderer {
         let surface = SurfacePass::new(device, inputs, scene.materials, &g.buckets, fixed);
         let composite = Composite::new(device, &buffers.frame, &targets, config);
         let visibility = Visibility::new(device, config.batching, &buffers, &g);
-        let paint = scene.overlay.map(|overlay| {
-            Paint::new(device, config, &buffers.frame, overlay, scene.pages, &pages)
-        });
+        let particle_pipelines = crate::particles::ParticlePipelines::new(device);
+        let paint = scene
+            .overlay
+            .map(|overlay| Paint::new(device, queue, config, &buffers.frame, overlay));
         let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
         Ok(Self {
             device: device.clone(),
@@ -284,6 +286,7 @@ impl Renderer {
             state,
             buffers,
             targets,
+            particle_pipelines,
             particles: None,
             pages,
             surface,
@@ -351,6 +354,57 @@ impl Renderer {
             self.clear_animation();
         }
         Ok(())
+    }
+
+    /// Recreate only viewport-dependent render targets and bind groups while
+    /// preserving all geometry, pages, pipelines, animations, particles, and the
+    /// retained overlay / mutable glyph atlas.
+    pub fn resize(&mut self, size: [u32; 2]) -> Result<(), Error> {
+        if size == self.config.size {
+            return Ok(());
+        }
+        let limits = self.device.limits();
+        if !texture::dimensions(size, &limits) {
+            return Err(Error::Invalid("target, shadow or fog size"));
+        }
+        let has_water = self.water.is_some();
+        let old_bytes = viewport_bytes(self.config.size, has_water);
+        let new_bytes = viewport_bytes(size, has_water);
+        let next_resident = self.resident - old_bytes + new_bytes;
+        if next_resident > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        self.config.size = size;
+        self.resident = next_resident;
+        self.targets.resize(&self.device, self.config, has_water);
+        if has_water {
+            self.surface
+                .rebind_targets(&self.device, &self.state.fog, &self.targets);
+        }
+        self.composite
+            .rebind_targets(&self.device, &self.buffers.frame, &self.targets);
+        self.previous = None;
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn size(&self) -> [u32; 2] {
+        self.config.size
+    }
+
+    #[must_use]
+    pub fn particle_pipeline_compiles(&self) -> u64 {
+        self.particle_pipelines.compiles()
+    }
+
+    #[must_use]
+    pub fn world_page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    #[must_use]
+    pub fn overlay_page_count(&self) -> usize {
+        self.state.paint.as_ref().map_or(0, Paint::page_count)
     }
 
     #[must_use]
@@ -479,6 +533,7 @@ impl Renderer {
         }
         let motion = self.particles.as_mut().is_some_and(|p| {
             p.dispatch(
+                &self.particle_pipelines,
                 &mut encoder,
                 changed,
                 self.timer.as_ref().map(|t| t.compute(2)),
@@ -615,7 +670,7 @@ impl Renderer {
             && (resume || self.water.is_none())
             && let Some(particles) = &self.particles
         {
-            calls += particles.draw(&mut pass);
+            calls += particles.draw(&self.particle_pipelines, &mut pass);
         }
         calls
     }
@@ -649,15 +704,15 @@ fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
     }
 }
 
+fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
+    let area = u64::from(size[0]) * u64::from(size[1]);
+    area * 16 + if water { area * 12 } else { 12 }
+}
+
 fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
-    let fixed = area(config.size) * 16
-        + if g.water.is_some() {
-            area(config.size) * 12
-        } else {
-            12
-        }
+    let fixed = viewport_bytes(config.size, g.water.is_some())
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64

@@ -1,8 +1,8 @@
 //! Renderer-side retained Panorama publication consuming pure
 //! `gemdota2_gpu_types::overlay` records with zero UI crate dependency.
 use crate::{
-    ClipRegion, Delta, Gradient, GradientStop, Image, OpacityMask, OverlayBlend, OverlayShadow,
-    PageId, Quad, QuadIndex, RadialClip, material::linear,
+    ClipRegion, Delta, Gradient, GradientStop, OpacityMask, OverlayBlend, OverlayImage,
+    OverlayPageId, OverlayShadow, Quad, QuadIndex, RadialClip, material::linear,
 };
 use gemdota2_gpu_types::overlay::{
     BlendMode, OverlayGradient, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary,
@@ -14,13 +14,13 @@ use std::f32::consts::TAU;
 /// are normalized to the visible rectangle of a resident image.
 #[derive(Debug, Clone, Copy)]
 pub struct Region {
-    pub image: Image,
+    pub image: OverlayImage,
     pub ycocg: bool,
     pub uv: [f32; 4],
 }
 
-impl From<Image> for Region {
-    fn from(image: Image) -> Self {
+impl From<OverlayImage> for Region {
+    fn from(image: OverlayImage) -> Self {
         Self {
             image,
             ycocg: false,
@@ -191,7 +191,7 @@ fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
             }
         }
         PaintSource::Image(region) => (
-            Some(PageId::new(region.page)),
+            Some(OverlayPageId::new(region.page)),
             region.layer,
             region.uv_q16.map(|v| v as f32 / 65536.0),
             region.ycocg,
@@ -203,7 +203,7 @@ fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
     let factor = |raw: i32| raw as f32 / 65536.0;
     let turn_rad = |turn: i32| (turn as f32 / 65536.0) * TAU;
     let opacity_mask = q.opacity_mask.map(|m| OpacityMask {
-        page: PageId::new(m.region.page),
+        page: OverlayPageId::new(m.region.page),
         layer: m.region.layer,
         uv: m.region.uv_q16.map(|v| v as f32 / 65536.0),
         ycocg: m.region.ycocg,

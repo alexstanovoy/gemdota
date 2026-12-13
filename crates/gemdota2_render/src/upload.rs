@@ -1,8 +1,8 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
 use crate::{
-    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, Page, Part, Scene, Vertex,
-    material::Surfaces,
+    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, OverlayImage, OverlayPageId,
+    Page, Part, Scene, Vertex, material::Surfaces,
 };
 use gemdota2_assets::{self as asset, AssetState, Assets, Link, Pack, model::Lod};
 use gemdota2_gpu_types::FrameHeader;
@@ -83,6 +83,7 @@ pub struct WorldUploadStats {
 /// A host-owned staging plan. Release after device admission.
 pub struct Upload<'a> {
     surfaces: Surfaces<'a>,
+    overlay_surfaces: Surfaces<'a>,
     pools: Vec<Pool<'a>>,
 }
 
@@ -90,8 +91,11 @@ impl<'a> Upload<'a> {
     pub fn new(pack: &'a Pack, assets: &'a Assets, max_bytes: usize) -> Self {
         let mut surfaces = Surfaces::new(pack, assets);
         surfaces.remaining = max_bytes;
+        let mut overlay_surfaces = Surfaces::new(pack, assets);
+        overlay_surfaces.remaining = max_bytes;
         Self {
             surfaces,
+            overlay_surfaces,
             pools: Vec::new(),
         }
     }
@@ -944,13 +948,32 @@ impl<'a> Upload<'a> {
         })
     }
 
-    /// Resolve a pack texture (such as a stock HUD icon or minimap) onto a
-    /// resident GPU page without repacking or changing surface material order.
+    /// Resolve a pack texture onto a 3D scene GPU page (e.g. particle sheets)
+    /// without repacking or changing surface material order.
     pub fn image(
         &mut self,
         link: asset::Link<asset::Texture>,
     ) -> Result<(Image, asset::texture::Packing), Error> {
         self.surfaces.image(link)
+    }
+
+    /// Resolve a UI/HUD pack texture onto the isolated overlay page table.
+    /// `OverlayPageId::ATLAS` (`0`) is permanently reserved for the mutable glyph
+    /// atlas, so staged pack UI textures start at `OverlayPageId(1)`.
+    pub fn overlay_image(
+        &mut self,
+        link: asset::Link<asset::Texture>,
+    ) -> Result<(OverlayImage, asset::texture::Packing), Error> {
+        self.overlay_surfaces.remaining = self.surfaces.remaining;
+        let (image, packing) = self.overlay_surfaces.image(link)?;
+        self.surfaces.remaining = self.overlay_surfaces.remaining;
+        Ok((
+            OverlayImage {
+                page: OverlayPageId::new(1 + image.page.get()),
+                layer: image.layer,
+            },
+            packing,
+        ))
     }
 
     /// The supplied LOD has already been selected by the caller.
@@ -960,21 +983,32 @@ impl<'a> Upload<'a> {
         fog_size: [u32; 2],
         build: impl FnOnce(&Scene<'_>) -> T,
     ) -> T {
-        self.scene_with_overlay(cut, fog_size, &[], None, build)
+        self.scene_with_overlay(cut, fog_size, None, &[], build)
     }
 
-    /// Build a scene including extra overlay pages (e.g. rasterized gradients
-    /// or mutable R8 glyph atlas) and an optional retained Panorama overlay.
+    /// Build a scene with an optional isolated Panorama overlay.
+    /// 3D `Scene::pages` never contains overlay pages, and `Overlay::pages`
+    /// never contains 3D world pages (`Overlay::pages[0]` is always the mutable
+    /// glyph atlas, followed by staged pack UI textures and `extra_overlay_pages`).
     pub fn scene_with_overlay<T>(
         &self,
         cut: FrameHeader,
         fog_size: [u32; 2],
-        extra_pages: &[Page<'_>],
-        overlay: Option<Overlay>,
+        overlay_atlas: Option<(Page<'_>, u32)>,
+        extra_overlay_pages: &[Page<'_>],
         build: impl FnOnce(&Scene<'_>) -> T,
     ) -> T {
-        let mut pages = self.surfaces.pages().collect::<Vec<_>>();
-        pages.extend_from_slice(extra_pages);
+        let pages = self.surfaces.pages().collect::<Vec<_>>();
+        let mut overlay_pages = Vec::new();
+        let overlay = overlay_atlas.map(|(atlas, capacity)| {
+            overlay_pages.push(atlas);
+            overlay_pages.extend(self.overlay_surfaces.pages());
+            overlay_pages.extend_from_slice(extra_overlay_pages);
+            Overlay {
+                pages: &overlay_pages,
+                capacity,
+            }
+        });
         let materials = self.surfaces.materials().collect::<Vec<_>>();
         let parts = self
             .pools
@@ -1015,6 +1049,10 @@ impl<'a> Upload<'a> {
 
     pub fn page_count(&self) -> u32 {
         self.surfaces.pages().count() as u32
+    }
+
+    pub fn overlay_page_count(&self) -> u32 {
+        1 + self.overlay_surfaces.pages().count() as u32
     }
 }
 

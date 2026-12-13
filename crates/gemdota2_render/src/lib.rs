@@ -63,6 +63,8 @@ pub enum Error {
     Limit(&'static str),
     #[error("invalid texture page {0:?}: {1}")]
     Page(PageId, &'static str),
+    #[error("invalid overlay texture page {0:?}: {1}")]
+    OverlayPage(OverlayPageId, &'static str),
     #[error("no supported block compression tier")]
     Compression,
     #[cfg(feature = "snapshot")]

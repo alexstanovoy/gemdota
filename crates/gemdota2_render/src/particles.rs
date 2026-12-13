@@ -53,11 +53,93 @@ pub struct LiveParticles<'a> {
     pub sprites: &'a [LiveSprite],
 }
 
-pub(crate) struct Particles {
+/// Particle compute & sprite render pipelines compiled ONCE at `Renderer` init.
+pub(crate) struct ParticlePipelines {
+    motion_layout: wgpu::BindGroupLayout,
     motion: wgpu::ComputePipeline,
-    motion_bind: wgpu::BindGroup,
+    scene_layout: wgpu::BindGroupLayout,
+    sheet_layout: wgpu::BindGroupLayout,
+    clamp_sampler: wgpu::Sampler,
     alpha: wgpu::RenderPipeline,
     additive: wgpu::RenderPipeline,
+    compiles: u64,
+}
+
+impl ParticlePipelines {
+    pub(crate) fn new(device: &wgpu::Device) -> Self {
+        let motion_layout = Motion0::layout(device);
+        let motion = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("particle motion"),
+            layout: Some(&pipeline::layout(device, &[Some(&motion_layout)])),
+            module: &pipeline::shader(
+                device,
+                "particle motion",
+                include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
+            ),
+            entry_point: Some("motion"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let scene_layout = Sprite0::layout(device);
+        let sheet_layout = Sprite1::layout(device);
+        let clamp_sampler = pipeline::sampler(device, false, false);
+        let layout = pipeline::layout(device, &[Some(&scene_layout), Some(&sheet_layout)]);
+        let module = pipeline::shader(
+            device,
+            "sprites",
+            include_str!(concat!(env!("OUT_DIR"), "/sprite.wgsl")),
+        );
+        let variant = |blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("billboard"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("billboard"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("paint"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(pipeline::color(texture::HDR, blend)),
+                        Some(pipeline::mask(false)),
+                    ],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: texture::DEPTH,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self {
+            motion_layout,
+            motion,
+            scene_layout,
+            sheet_layout,
+            clamp_sampler,
+            alpha: variant(Blend::Alpha),
+            additive: variant(Blend::Additive),
+            compiles: 3,
+        }
+    }
+
+    pub(crate) fn compiles(&self) -> u64 {
+        self.compiles
+    }
+}
+
+pub(crate) struct Particles {
+    motion_bind: wgpu::BindGroup,
     draw_bind: wgpu::BindGroup,
     groups: Vec<(SpriteDraw, wgpu::BindGroup)>,
     pub input: wgpu::Buffer,
@@ -150,10 +232,51 @@ impl Renderer {
         {
             return Err(Error::Limit("GPU particle storage"));
         }
+        if let Some(rows) = rows {
+            validate(rows)?;
+        }
         let device = &self.device;
+        let pipelines = &self.particle_pipelines;
+        let build_groups = |groups: &[SpriteDraw]| -> Vec<(SpriteDraw, wgpu::BindGroup)> {
+            groups
+                .iter()
+                .map(|&draw| {
+                    let bind = Sprite1 {
+                        image: &self.pages[draw.page.get() as usize],
+                        rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sheet rect"),
+                            contents: bytemuck::bytes_of(&draw.uv),
+                            usage: U::UNIFORM,
+                        }),
+                    }
+                    .bind(device, &pipelines.sheet_layout);
+                    (draw, bind)
+                })
+                .collect()
+        };
+        if let Some(existing) = &mut self.particles
+            && existing.count == count
+        {
+            if let Some(rows) = rows {
+                self.queue
+                    .write_buffer(&existing.input, 0, bytemuck::cast_slice(rows));
+            }
+            if !existing
+                .groups
+                .iter()
+                .map(|g| g.0)
+                .eq(groups.iter().copied())
+            {
+                existing.groups = build_groups(groups);
+            }
+            existing.bytes = bytes;
+            existing.live = rows.is_none();
+            existing.dirty = true;
+            self.resident = self.resident - old + bytes;
+            return Ok(());
+        }
         let usage = U::STORAGE | U::COPY_DST | super::renderer::readback();
         let input = if let Some(rows) = rows {
-            validate(rows)?;
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("particle lane rows"),
                 contents: bytemuck::cast_slice(rows),
@@ -173,96 +296,26 @@ impl Renderer {
             mapped_at_creation: false,
             usage: U::STORAGE | super::renderer::readback(),
         });
-        let compute = Motion0::layout(device);
         let motion_bind = Motion0 {
             frame: &self.buffers.frame,
             rows: &input,
             sampled: &sampled,
         }
-        .bind(device, &compute);
-        let motion = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("particle motion"),
-            layout: Some(&pipeline::layout(device, &[Some(&compute)])),
-            module: &pipeline::shader(
-                device,
-                "particle motion",
-                include_str!(concat!(env!("OUT_DIR"), "/motion.wgsl")),
-            ),
-            entry_point: Some("motion"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let scene = Sprite0::layout(device);
-        let sheet = Sprite1::layout(device);
+        .bind(device, &pipelines.motion_layout);
         let draw_bind = Sprite0 {
             frame: &self.buffers.frame,
             rows: &input,
             sampled: &sampled,
-            clamp_sampler: &pipeline::sampler(device, false, false),
+            clamp_sampler: &pipelines.clamp_sampler,
             sight: &self.state.fog.create_view(&Default::default()),
         }
-        .bind(device, &scene);
-        let groups = groups
-            .iter()
-            .map(|&draw| {
-                let bind = Sprite1 {
-                    image: &self.pages[draw.page.get() as usize],
-                    rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("sheet rect"),
-                        contents: bytemuck::bytes_of(&draw.uv),
-                        usage: U::UNIFORM,
-                    }),
-                }
-                .bind(device, &sheet);
-                (draw, bind)
-            })
-            .collect();
-        let layout = pipeline::layout(device, &[Some(&scene), Some(&sheet)]);
-        let module = pipeline::shader(
-            device,
-            "sprites",
-            include_str!(concat!(env!("OUT_DIR"), "/sprite.wgsl")),
-        );
-        let variant = |blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("billboard"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("billboard"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("paint"),
-                    compilation_options: Default::default(),
-                    targets: &[
-                        Some(pipeline::color(texture::HDR, blend)),
-                        Some(pipeline::mask(false)),
-                    ],
-                }),
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: texture::DEPTH,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        .bind(device, &pipelines.scene_layout);
+        let groups = build_groups(groups);
         self.particles = Some(Particles {
-            motion,
             motion_bind,
             draw_bind,
             groups,
             input,
-            alpha: variant(Blend::Alpha),
-            additive: variant(Blend::Additive),
             count,
             bytes,
             live: rows.is_none(),
@@ -352,6 +405,7 @@ impl Particles {
 
     pub fn dispatch(
         &mut self,
+        pipelines: &ParticlePipelines,
         encoder: &mut wgpu::CommandEncoder,
         changed: bool,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
@@ -363,21 +417,21 @@ impl Particles {
             label: Some("particle motion"),
             timestamp_writes,
         });
-        pass.set_pipeline(&self.motion);
+        pass.set_pipeline(&pipelines.motion);
         pass.set_bind_group(0, &self.motion_bind, &[]);
         pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
         self.dirty = false;
         true
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+    pub fn draw(&self, pipelines: &ParticlePipelines, pass: &mut wgpu::RenderPass<'_>) -> u32 {
         pass.set_bind_group(0, &self.draw_bind, &[]);
         let mut first = 0;
         for (group, bind) in &self.groups {
             pass.set_pipeline(if group.blend == Blend::Alpha {
-                &self.alpha
+                &pipelines.alpha
             } else {
-                &self.additive
+                &pipelines.additive
             });
             pass.set_bind_group(1, bind, &[]);
             pass.draw(0..6, first..first + group.count);

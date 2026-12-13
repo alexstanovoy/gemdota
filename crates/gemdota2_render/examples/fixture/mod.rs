@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 pub mod cook;
 
 pub const EPOCH: Epoch = Epoch::new(7);
-const MAGIC: &[u8] = b"GD2FRAME\x03";
+const MAGIC: &[u8] = b"GD2FRAME\x04";
 pub const SIZE: [u32; 2] = [1920, 1080];
 
 #[derive(Serialize, Deserialize)]
 pub struct Fixture {
     pub pages: Vec<Texture>,
+    pub overlay_pages: Vec<Texture>,
     pub materials: Vec<Material>,
     pub world: Vec<Geometry>,
     pub units: Vec<Unit>,
@@ -176,6 +177,18 @@ impl Fixture {
                 layers: p.layers,
             })
             .collect();
+        let overlay_pages: Vec<_> = self
+            .overlay_pages
+            .iter()
+            .map(|p| Page {
+                size: p.size,
+                display: p.display,
+                format: p.format,
+                data: &p.bytes,
+                mips: p.mips,
+                layers: p.layers,
+            })
+            .collect();
         let units = if populated {
             self.units.as_slice()
         } else {
@@ -210,11 +223,11 @@ impl Fixture {
                 models: &models,
                 fog_size: [1, 1],
                 overlay: if populated {
+                    if overlay_pages.is_empty() {
+                        return Err("HUD page".into());
+                    }
                     Some(Overlay {
-                        atlas: PageId::new(
-                            u32::try_from(self.pages.len().checked_sub(1).ok_or("HUD page")?)
-                                .map_err(|_| "page count")?,
-                        ),
+                        pages: &overlay_pages,
                         capacity: self
                             .hud
                             .iter()

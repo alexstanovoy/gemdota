@@ -1,4 +1,4 @@
-use crate::{Error, Page, PageId};
+use crate::{Error, OverlayPageId, Page, PageId};
 use wgpu::{Features, TextureFormat as Format, TextureUsages as Usage, util::DeviceExt};
 
 /// Choose a pack before requesting a device. Only the selected compression
@@ -42,6 +42,22 @@ pub(crate) fn dimensions([x, y]: [u32; 2], limits: &wgpu::Limits) -> bool {
 
 impl Page<'_> {
     pub(crate) fn validate(&self, id: PageId, device: &wgpu::Device) -> Result<(), Error> {
+        self.validate_with(device, |msg| Error::Page(id, msg))
+    }
+
+    pub(crate) fn validate_overlay(
+        &self,
+        id: OverlayPageId,
+        device: &wgpu::Device,
+    ) -> Result<(), Error> {
+        self.validate_with(device, |msg| Error::OverlayPage(id, msg))
+    }
+
+    fn validate_with(
+        &self,
+        device: &wgpu::Device,
+        err: impl Fn(&'static str) -> Error,
+    ) -> Result<(), Error> {
         let limits = device.limits();
         let [x, y] = self.size;
         let (bw, bh) = self.format.block_dimensions();
@@ -53,7 +69,7 @@ impl Page<'_> {
                 Format::R8Unorm | Format::Rg8Unorm | Format::Rgba8Unorm | Format::Rgba8UnormSrgb
             );
         if !allowed || !device.features().contains(self.format.required_features()) {
-            return Err(Error::Page(id, "unsupported texture format or device tier"));
+            return Err(err("unsupported texture format or device tier"));
         }
         if self
             .display
@@ -66,12 +82,12 @@ impl Page<'_> {
             || !(1..=limits.max_texture_array_layers).contains(&self.layers)
             || !(1..=x.max(y).ilog2() + 1).contains(&self.mips)
         {
-            return Err(Error::Page(id, "invalid layer, mip or block dimensions"));
+            return Err(err("invalid layer, mip or block dimensions"));
         }
         let block = self
             .format
             .block_copy_size(None)
-            .ok_or(Error::Page(id, "unknown block size"))?;
+            .ok_or_else(|| err("unknown block size"))?;
         let mut bytes = 0_u64;
         for level in 0..self.mips {
             let width = (x >> level).max(1).div_ceil(bw);
@@ -79,26 +95,55 @@ impl Page<'_> {
             let level_size = width
                 .checked_mul(height)
                 .and_then(|n| n.checked_mul(block))
-                .ok_or(Error::Page(id, "mip size overflow"))?;
+                .ok_or_else(|| err("mip size overflow"))?;
             bytes += u64::from(level_size) * u64::from(self.layers);
         }
         if self.data.len() as u64 != bytes {
-            return Err(Error::Page(id, "wrong byte length for mip chain"));
+            return Err(err("wrong byte length for mip chain"));
         }
         Ok(())
     }
 
     pub(crate) fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+        self.upload_labeled(device, queue, "material page", Usage::TEXTURE_BINDING)
+    }
+
+    pub(crate) fn upload_overlay(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        mutable: bool,
+    ) -> wgpu::TextureView {
+        let usage = if mutable {
+            Usage::TEXTURE_BINDING | Usage::COPY_DST
+        } else {
+            Usage::TEXTURE_BINDING
+        };
+        let label = if mutable {
+            "overlay atlas"
+        } else {
+            "overlay page"
+        };
+        self.upload_labeled(device, queue, label, usage)
+    }
+
+    fn upload_labeled(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        label: &'static str,
+        usage: Usage,
+    ) -> wgpu::TextureView {
         let texture = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
-                label: Some("material page"),
+                label: Some(label),
                 size: extent(self.size, self.layers),
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
                 mip_level_count: self.mips,
                 sample_count: 1,
-                usage: Usage::TEXTURE_BINDING,
+                usage,
                 view_formats: &[],
             },
             wgpu::util::TextureDataOrder::MipMajor,

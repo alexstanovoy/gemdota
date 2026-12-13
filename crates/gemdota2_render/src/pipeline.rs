@@ -60,11 +60,41 @@ impl Targets {
             shadow: view("shadow", [config.shadow_size; 2], DEPTH, sampled),
         }
     }
+
+    /// Recreate only viewport-sized attachments while keeping the shadow map intact.
+    pub fn resize(&mut self, device: &Device, config: Config, water: bool) {
+        let attachment = Usage::RENDER_ATTACHMENT;
+        let sampled = attachment | Usage::TEXTURE_BINDING;
+        let view = |name, size, format, usage| {
+            texture::texture(device, name, size, format, usage).create_view(&Default::default())
+        };
+        let depth_usage = if water || cfg!(feature = "snapshot") {
+            attachment | Usage::COPY_SRC
+        } else {
+            attachment
+        };
+        if water {
+            let copy = Usage::TEXTURE_BINDING | Usage::COPY_DST;
+            self.background = view("refraction", config.size, HDR, copy);
+            self.floor = view("bed", config.size, DEPTH, copy);
+        }
+        self.depth = view("depth", config.size, DEPTH, depth_usage);
+        self.hdr = view("scene color", config.size, HDR, sampled | Usage::COPY_SRC);
+        self.selection = view(
+            "selected silhouette",
+            config.size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            sampled,
+        );
+    }
 }
 
 pub(crate) struct SurfacePass {
     pub scene: BindGroup,
     pub lighting: BindGroup,
+    light_layout: BindGroupLayout,
+    clamp_sampler: wgpu::Sampler,
+    compare_sampler: wgpu::Sampler,
     pub pages: Vec<BindGroup>,
     pub variants: Vec<RenderPipeline>,
     pub per_draw: Vec<usize>,
@@ -99,13 +129,15 @@ impl SurfacePass {
             repeat_sampler: &sampler(device, true, false),
         }
         .bind(device, &scene_layout);
+        let clamp_sampler = sampler(device, false, false);
+        let compare_sampler = sampler(device, false, true);
         let lighting = Surface2 {
             sight: &inputs.fog.create_view(&Default::default()),
-            clamp_sampler: &sampler(device, false, false),
+            clamp_sampler: &clamp_sampler,
             shadow: &inputs.targets.shadow,
             background: &inputs.targets.background,
             bed: &inputs.targets.floor,
-            compare: &sampler(device, false, true),
+            compare: &compare_sampler,
         }
         .bind(device, &light_layout);
         let pages = materials
@@ -163,10 +195,25 @@ impl SurfacePass {
         Self {
             scene,
             lighting,
+            light_layout,
+            clamp_sampler,
+            compare_sampler,
             pages,
             variants,
             per_draw,
         }
+    }
+
+    pub fn rebind_targets(&mut self, device: &Device, fog: &wgpu::Texture, targets: &Targets) {
+        self.lighting = Surface2 {
+            sight: &fog.create_view(&Default::default()),
+            clamp_sampler: &self.clamp_sampler,
+            shadow: &targets.shadow,
+            background: &targets.background,
+            bed: &targets.floor,
+            compare: &self.compare_sampler,
+        }
+        .bind(device, &self.light_layout);
     }
 }
 
@@ -314,6 +361,7 @@ fn surface(
 pub(crate) struct Composite {
     pub pipeline: RenderPipeline,
     pub bind: BindGroup,
+    group_layout: BindGroupLayout,
 }
 
 impl Composite {
@@ -351,6 +399,19 @@ impl Composite {
             multiview_mask: None,
             cache: None,
         });
-        Self { pipeline, bind }
+        Self {
+            pipeline,
+            bind,
+            group_layout: group,
+        }
+    }
+
+    pub fn rebind_targets(&mut self, device: &Device, frame: &wgpu::Buffer, targets: &Targets) {
+        self.bind = Post0 {
+            frame,
+            hdr: &targets.hdr,
+            selection: &targets.selection,
+        }
+        .bind(device, &self.group_layout);
     }
 }

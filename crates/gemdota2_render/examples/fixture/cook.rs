@@ -773,10 +773,10 @@ fn assemble(
         });
         rows.extend_from_slice(bytemuck::cast_slice(&run.data));
     }
-    let (hud, extra) = dashboard
-        .map(|(display, icons)| display.record(&icons, &mut surfaces, &pack, &assets))
+    let (hud, overlay_pages) = dashboard
+        .map(|(display, icons)| display.record(&icons, &pack, &assets))
         .unwrap_or_default();
-    let mut pages: Vec<_> = surfaces
+    let pages: Vec<_> = surfaces
         .pages()
         .map(|p| Texture {
             format: p.format,
@@ -787,24 +787,13 @@ fn assemble(
             bytes: p.data.to_vec(),
         })
         .collect();
-    pages.extend(extra);
-    if !hud.is_empty() {
-        let size = [hud::ATLAS; 2];
-        pages.push(Texture {
-            size,
-            display: size,
-            mips: 1,
-            layers: 1,
-            format: wgpu::TextureFormat::R8Unorm,
-            bytes: vec![0; (hud::ATLAS * hud::ATLAS) as usize],
-        });
-    }
     let materials = surfaces.materials().collect();
     Fixture {
         hud,
         world,
         units,
         pages,
+        overlay_pages,
         materials,
         views,
         rows,

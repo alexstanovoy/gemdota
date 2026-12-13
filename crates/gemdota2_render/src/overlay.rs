@@ -1,11 +1,11 @@
 use crate::{
-    ClipRegion, Config, Delta, Error, Gradient, Overlay, OverlayBlend, OverlayShadow, Page, PageId,
-    Quad,
+    ClipRegion, Config, Delta, Error, Gradient, Overlay, OverlayBlend, OverlayPageId,
+    OverlayShadow, Quad,
     gpu::*,
     pipeline::{layout, sampler, shader},
 };
 use std::f32::consts::TAU;
-use wgpu::{Buffer, Device, TextureView};
+use wgpu::{Buffer, Device, Queue};
 
 // Eight regular page bindings plus the permanent mask atlas. Core
 // WebGPU needs neither descriptor arrays nor non-uniform indexing.
@@ -20,8 +20,8 @@ struct Sheet {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SlotOrder {
-    page: PageId,
-    mask_page: Option<PageId>,
+    page: OverlayPageId,
+    mask_page: Option<OverlayPageId>,
     screen: bool,
 }
 
@@ -40,7 +40,7 @@ pub(crate) struct Paint {
     pages: Vec<Sheet>,
     groups: Vec<wgpu::BindGroup>,
     mask_groups: Vec<wgpu::BindGroup>,
-    default: PageId,
+    default: OverlayPageId,
     order: Vec<SlotOrder>,
     pending: Vec<SlotOrder>,
     runs: Vec<Run>,
@@ -58,19 +58,31 @@ pub(crate) struct Paint {
     gradient_scratch: Vec<GpuGradient>,
 }
 
-impl Overlay {
-    pub(crate) fn bytes(self) -> u64 {
+impl Overlay<'_> {
+    pub(crate) fn buffer_bytes(&self) -> u64 {
         u64::from(self.capacity) * size_of::<GpuQuad>() as u64
             + (MAX_CLIPS as u64) * size_of::<GpuClip>() as u64
             + (MAX_GRADIENTS as u64) * size_of::<GpuGradient>() as u64
     }
 
-    pub(crate) fn validate(self, pages: &[Page<'_>], limits: &wgpu::Limits) -> Result<(), Error> {
-        if self.atlas.0 as usize >= pages.len() {
-            return Err(Error::Page(self.atlas, "missing overlay atlas"));
+    pub(crate) fn bytes(&self) -> u64 {
+        self.pages.iter().fold(self.buffer_bytes(), |acc, page| {
+            acc.saturating_add(page.data.len() as u64)
+        })
+    }
+
+    pub(crate) fn validate(&self, device: &Device, limits: &wgpu::Limits) -> Result<(), Error> {
+        if self.pages.is_empty() {
+            return Err(Error::OverlayPage(
+                OverlayPageId::ATLAS,
+                "missing overlay atlas",
+            ));
+        }
+        for (i, page) in self.pages.iter().enumerate() {
+            page.validate_overlay(OverlayPageId::new(i as u32), device)?;
         }
         if self.capacity == 0
-            || self.bytes()
+            || self.buffer_bytes()
                 > limits
                     .max_storage_buffer_binding_size
                     .min(limits.max_buffer_size)
@@ -84,12 +96,17 @@ impl Overlay {
 impl Paint {
     pub fn new(
         device: &Device,
+        queue: &Queue,
         config: Config,
         frame: &Buffer,
-        overlay: Overlay,
-        pages: &[Page<'_>],
-        views: &[TextureView],
+        overlay: Overlay<'_>,
     ) -> Self {
+        let views: Vec<_> = overlay
+            .pages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| p.upload_overlay(device, queue, i == OverlayPageId::ATLAS.0 as usize))
+            .collect();
         let module = shader(
             device,
             "overlay",
@@ -116,7 +133,7 @@ impl Paint {
             mapped_at_creation: false,
         });
         let atlas_sampler = sampler(device, false, false);
-        let atlas = &views[overlay.atlas.0 as usize];
+        let atlas = &views[OverlayPageId::ATLAS.0 as usize];
         let groups = views
             .chunks(GROUP)
             .map(|v| {
@@ -144,7 +161,8 @@ impl Paint {
             .iter()
             .map(|view| Overlay1 { mask_page: view }.bind(device, &group1))
             .collect();
-        let pages = pages
+        let pages = overlay
+            .pages
             .iter()
             .map(|page| Sheet {
                 scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
@@ -195,7 +213,7 @@ impl Paint {
             pages,
             groups,
             mask_groups,
-            default: overlay.atlas,
+            default: OverlayPageId::ATLAS,
             order: Vec::with_capacity(overlay.capacity as usize),
             pending: Vec::with_capacity(overlay.capacity as usize),
             runs: Vec::with_capacity(crate::geometry::MAX_DRAWS),
@@ -204,7 +222,7 @@ impl Paint {
             clips_buffer,
             gradients_buffer,
             capacity: overlay.capacity,
-            atlas: views[overlay.atlas.0 as usize].texture().clone(),
+            atlas: views[OverlayPageId::ATLAS.0 as usize].texture().clone(),
             len: 0,
             clips_len: 0,
             gradients_len: 0,
@@ -212,6 +230,10 @@ impl Paint {
             clip_scratch: Vec::with_capacity(MAX_CLIPS),
             gradient_scratch: Vec::with_capacity(MAX_GRADIENTS),
         }
+    }
+
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
     }
 
     pub fn validate_clips(&self, items: &[ClipRegion]) -> Result<u32, Error> {
@@ -260,12 +282,12 @@ impl Paint {
             let sheet = self
                 .pages
                 .get(page.0 as usize)
-                .ok_or(Error::Page(page, "missing overlay image"))?;
+                .ok_or(Error::OverlayPage(page, "missing overlay image"))?;
             if let Some(m) = q.opacity_mask {
                 let msheet = self
                     .pages
                     .get(m.page.0 as usize)
-                    .ok_or(Error::Page(m.page, "missing overlay mask image"))?;
+                    .ok_or(Error::OverlayPage(m.page, "missing overlay mask image"))?;
                 if m.layer >= msheet.layers
                     || !m.strength.is_finite()
                     || m.uv.iter().any(|n| !n.is_finite())

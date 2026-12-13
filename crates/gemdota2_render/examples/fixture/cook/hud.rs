@@ -272,15 +272,16 @@ impl Display {
     pub fn record(
         mut self,
         icons: &Icons,
-        surfaces: &mut material::Surfaces<'_>,
         pack: &a::Pack,
         assets: &a::Assets,
     ) -> (Vec<panorama::Publication>, Vec<Texture>) {
+        // Isolated overlay pages: slot 0 is the pinned mutable R8 glyph atlas.
+        let mut overlay_surfaces = material::Surfaces::new(pack, assets);
         let mut images = icons
             .textures
             .iter()
             .map(|(path, &link)| {
-                let (image, packing) = surfaces.image(link).unwrap();
+                let (image, packing) = overlay_surfaces.image(link).unwrap();
                 let ycocg = match packing {
                     a::texture::Packing::Plain => false,
                     a::texture::Packing::YCoCg => true,
@@ -288,15 +289,30 @@ impl Display {
                 };
                 (
                     path.clone(),
-                    PaintRegion::full(image.page.get(), image.layer, ycocg),
+                    PaintRegion::full(1 + image.page.get(), image.layer, ycocg),
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let first = surfaces.pages().count();
-        let mut pages = Vec::new();
+        let size = [ATLAS; 2];
+        let mut pages = vec![Texture {
+            size,
+            display: size,
+            mips: 1,
+            layers: 1,
+            format: wgpu::TextureFormat::R8Unorm,
+            bytes: vec![0; (ATLAS * ATLAS) as usize],
+        }];
+        pages.extend(overlay_surfaces.pages().map(|p| Texture {
+            format: p.format,
+            size: p.size,
+            display: p.display,
+            mips: p.mips,
+            layers: p.layers,
+            bytes: p.data.to_vec(),
+        }));
         let mut add = |key: &str, image: Option<Texture>| {
             if let Some(texture) = image {
-                let page = (first + pages.len()) as u32;
+                let page = pages.len() as u32;
                 pages.push(texture);
                 images.insert(key.to_owned(), PaintRegion::full(page, 0, false));
             }

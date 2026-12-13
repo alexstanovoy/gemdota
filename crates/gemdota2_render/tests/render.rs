@@ -236,13 +236,13 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
         data: &[255, 255, 255, 255, 0, 0, 255, 255],
     };
     let overlay = Overlay {
-        atlas: PageId::new(0),
+        pages: &[page],
         capacity: 3,
     };
     let scene = Scene {
         first_sequence: 0,
         epoch: Epoch::new(10),
-        pages: &[page],
+        pages: &[],
         materials: &[],
         models: &[],
         fog_size: [1, 1],
@@ -820,13 +820,13 @@ fn glyph_upload_changes_only_the_requested_atlas_rectangle() {
         data: &[0; 16],
     };
     let overlay = Overlay {
-        atlas: PageId::new(0),
+        pages: &[page],
         capacity: 1,
     };
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
-        pages: &[page],
+        pages: &[],
         materials: &[],
         models: &[],
         fog_size: [1, 1],
@@ -1114,7 +1114,7 @@ fn installed_multiblend_water_and_hero_use_cooked_pages_in_one_surface_pass() {
     let first = capture(123456);
     assert!(first.color.iter().any(|&b| b > 0));
     assert_eq!(first.draws.last().unwrap().visible, [[0, 1]]);
-    let _ = capture(654321);
+    assert!(!capture(654321).color.is_empty());
     assert!(first == capture(123456));
 }
 
@@ -1137,16 +1137,16 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
         data: &[0, 255, 0, 255],
         ..mask
     };
-    let overlay = Overlay {
-        atlas: PageId::new(0),
-        capacity: 250,
-    };
     let mut pages = [mask; 9];
     pages[8] = image;
+    let overlay = Overlay {
+        pages: &pages,
+        capacity: 250,
+    };
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
-        pages: &pages,
+        pages: &[],
         materials: &[],
         models: &[],
         fog_size: [1; 2],
@@ -1154,7 +1154,7 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let red = Quad {
-        page: Some(PageId::new(1)),
+        page: Some(OverlayPageId::new(1)),
         corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
         clip: [0, 0, 256, 128],
         uv: [0., 0., 1., 1.],
@@ -1163,7 +1163,7 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
         ..Quad::default()
     };
     let right = Quad {
-        page: Some(PageId::new(8)),
+        page: Some(OverlayPageId::new(8)),
         mask: false,
         tint: [1.; 4],
         progress: Some(0.5),
@@ -1226,12 +1226,12 @@ fn transformed_and_rounded_ancestor_clips_mask_descendant_quads() {
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
-        pages: &[mask],
+        pages: &[],
         materials: &[],
         models: &[],
         fog_size: [1; 2],
         overlay: Some(Overlay {
-            atlas: PageId::new(0),
+            pages: &[mask],
             capacity: 4,
         }),
     };
@@ -1330,12 +1330,12 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
-        pages: &[atlas, mask_tex],
+        pages: &[],
         materials: &[],
         models: &[],
         fog_size: [1; 2],
         overlay: Some(Overlay {
-            atlas: PageId::new(0),
+            pages: &[atlas, mask_tex],
             capacity: 4,
         }),
     };
@@ -1408,7 +1408,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
             sweep: std::f32::consts::FRAC_PI_2,
         }),
         opacity_mask: Some(OpacityMask {
-            page: PageId::new(1),
+            page: OverlayPageId::new(1),
             layer: 0,
             ycocg: false,
             uv: [0., 0., 1., 1.],
@@ -1435,4 +1435,117 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
     assert_eq!(px(&img2.color, 0, 0), [0, 0, 0, 0]);
     // Bottom-right (7, 7) is outside 0..90deg radial clip.
     assert_eq!(px(&img2.color, 7, 7), [0, 0, 0, 0]);
+}
+
+#[test]
+fn particle_pipelines_compiled_once() {
+    use bytemuck::Zeroable;
+    use gemdota2_render::particles::{Particle, SpriteDraw};
+
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let atlas = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        data: &[255],
+    };
+    let epoch = Epoch::new(10);
+    let scene = Scene {
+        epoch,
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &[atlas],
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.world_page_count(), 1);
+    assert_eq!(renderer.overlay_page_count(), 1);
+    apply(&mut renderer, 0, &[fog(&[255])]).unwrap();
+
+    let make_rows = |n: usize| -> Vec<Particle> {
+        (0..n)
+            .map(|i| {
+                let mut p = Particle::zeroed();
+                p.id = [i as u32, 1];
+                p.position = [0.0, 0.0, 0.125];
+                p.previous = [0.0, 0.0, 0.125];
+                p.radius = 0.5;
+                p.alpha = 1.0;
+                p.alpha2 = 1.0;
+                p.color = [1.0, 0.5, 0.0];
+                p
+            })
+            .collect()
+    };
+
+    for (count, blend) in [
+        (1, Blend::Alpha),
+        (4, Blend::Additive),
+        (8, Blend::Alpha),
+        (4, Blend::Alpha),
+        (0, Blend::Alpha),
+        (12, Blend::Additive),
+    ] {
+        let rows = make_rows(count);
+        let draws = if count > 0 {
+            vec![SpriteDraw {
+                page: PageId::new(0),
+                count: count as u32,
+                blend,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }]
+        } else {
+            Vec::new()
+        };
+        renderer.set_particles(epoch, &rows, &draws).unwrap();
+        renderer.draw(camera(), &target).unwrap();
+        assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    }
+    let before_resize = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert!(
+        before_resize.color.iter().any(|&b| b > 0),
+        "particle draw should produce visible pixels before resize"
+    );
+
+    // Non-destructive resize preserves compiled particle pipelines, world/overlay pages, and renders cleanly.
+    renderer.resize([32, 32]).unwrap();
+    assert_eq!(renderer.size(), [32, 32]);
+    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    assert_eq!(renderer.world_page_count(), 1);
+    assert_eq!(renderer.overlay_page_count(), 1);
+    let resized_cfg = gpu::config([32, 32], Batching::Direct);
+    let resized_output = gpu::output(&device, resized_cfg);
+    let resized_target = resized_output.create_view(&Default::default());
+    let rows = make_rows(6);
+    renderer
+        .set_particles(
+            epoch,
+            &rows,
+            &[SpriteDraw {
+                page: PageId::new(0),
+                count: 6,
+                blend: Blend::Alpha,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            }],
+        )
+        .unwrap();
+    renderer.draw(camera(), &resized_target).unwrap();
+    assert_eq!(renderer.particle_pipeline_compiles(), 3);
+    let after_resize = pollster::block_on(renderer.snapshot(&resized_output)).unwrap();
+    assert_eq!(after_resize.color.len(), 32 * 32 * 4);
+    assert!(
+        after_resize.color.iter().any(|&b| b > 0),
+        "particle draw should produce visible pixels after targets-only resize"
+    );
 }
