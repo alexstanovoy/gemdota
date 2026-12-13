@@ -1,6 +1,6 @@
 //! Wasm-facing adapter for the producer worker. The application owns the
 //! supervisor, media and committed commands in that worker.
-use gemdota2_audio::{DeviceReader, DeviceSupervisor};
+use gemdota2_present::api::audio::{DeviceReader, DeviceSupervisor};
 use js_sys::Float32Array;
 use wasm_bindgen::prelude::*;
 

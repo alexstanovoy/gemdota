@@ -1,12 +1,14 @@
-//! Resident actor pose/pick cache (base body + bone-merged wearables) and retained
-//! Panorama UI publication bridge.
-use crate::pack::{MountedPack, panorama_image_path};
+//! Resident actor rigs (shared per `UnitTemplateId`) and independent per-entity
+//! live poses (keyed by `EntityId`), plus the retained Panorama UI publication bridge.
+use crate::pack::panorama_image_path;
 use bota_proto::{Fixed, UnitTemplateId};
 use gemdota2_anim::{Age, BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGraph};
 use gemdota2_assets::{Appearance, AssetState, Assets, Pack};
 use gemdota2_engine::api::{
-    MatchHud, OverlayCut, PaintRegion, Panorama, PickMesh, SelectionScreen, UnitSample, WorldFrame,
+    ClientApp, MatchHud, OverlayCut, PaintRegion, Panorama, PickMesh, SelectionScreen, UnitSample,
+    WorldFrame,
 };
+use gemdota2_feed::Session;
 use gemdota2_render::{Bone, ModelId, Upload, panorama::Publication};
 use gemdota2_ui::{
     ImageSource,
@@ -17,34 +19,64 @@ use std::collections::BTreeMap;
 pub(crate) const GLYPH_ATLAS_SIDE: u32 = 512;
 pub(crate) const DEFAULT_OVERLAY_CAPACITY: u32 = 4096;
 
-/// One bone-merged wearable equipment model attached to a base actor.
-pub(crate) struct WearablePart {
+/// One bone-merged wearable equipment rig attached to a base `ActorRig`.
+pub(crate) struct WearableRig {
     pub model_id: ModelId,
     pub bone_merge: Vec<Option<u16>>,
-    pub palette: Vec<Bone>,
 }
 
-/// Resident CPU animation rig + pick hitboxes + GPU model pool (base + wearables).
-pub(crate) struct ActorEntry {
+/// Shared, immutable-topology animation rig + pick hitboxes + GPU model pool per `UnitTemplateId`.
+pub(crate) struct ActorRig {
     pub model_id: ModelId,
     pub scale: f32,
     pub graph: SequenceGraph,
-    pub local: Vec<BonePose>,
-    pub matrices: BoneMatrices,
+    pub bone_count: usize,
     pub pick_mesh: Option<PickMesh>,
-    pub palette: Vec<Bone>,
-    pub wearables: Vec<WearablePart>,
+    pub wearables: Vec<WearableRig>,
 }
 
-impl ActorEntry {
-    pub fn evaluate_pose(&mut self, unit: &UnitSample<'_>, frame: &WorldFrame<'_>) -> &[BonePose] {
-        let mut sampler = PoseSampler::new(&self.graph);
-        let inputs = PoseInputs::new(&self.graph);
+/// Per-entity live pose and skinning palette over a shared `ActorRig`.
+/// Keyed by `EntityId` so creeps, illusions, and same-hero units never clobber each other.
+pub(crate) struct ActorPose {
+    pub template: UnitTemplateId,
+    pub local: Vec<BonePose>,
+    pub matrices: BoneMatrices,
+    pub palette: Vec<Bone>,
+    pub wearable_palettes: Vec<Vec<Bone>>,
+}
+
+impl ActorPose {
+    pub fn new(template: UnitTemplateId, rig: &ActorRig) -> Self {
+        let local = rig.graph.bind_pose().to_vec();
+        let matrices = BoneMatrices::new(&rig.graph);
+        let palette = vec![Bone::IDENTITY; rig.bone_count];
+        let wearable_palettes = rig
+            .wearables
+            .iter()
+            .map(|w| vec![Bone::IDENTITY; w.bone_merge.len()])
+            .collect();
+        Self {
+            template,
+            local,
+            matrices,
+            palette,
+            wearable_palettes,
+        }
+    }
+
+    pub fn evaluate(
+        &mut self,
+        rig: &ActorRig,
+        unit: &UnitSample<'_>,
+        frame: &WorldFrame<'_>,
+    ) -> &[BonePose] {
+        let mut sampler = PoseSampler::new(&rig.graph);
+        let inputs = PoseInputs::new(&rig.graph);
         let bracket = unit.bracket();
         let moving = bracket[0].xy != bracket[1].xy;
 
         let chosen = if let Some(windup) = frame.windup(unit.observation().id) {
-            pick_activity(&self.graph, &["ACT_DOTA_CAST_ABILITY_1", "ACT_DOTA_ATTACK"])
+            pick_activity(&rig.graph, &["ACT_DOTA_CAST_ABILITY_1", "ACT_DOTA_ATTACK"])
                 .map(|seq| (seq, windup.age, false))
         } else {
             let age_micros = frame.game_time().micros().unsigned_abs();
@@ -54,22 +86,27 @@ impl ActorEntry {
                 &["ACT_DOTA_IDLE"]
             };
             Age::from_micros(age_micros)
-                .and_then(|age| pick_activity(&self.graph, names).map(|seq| (seq, age, true)))
+                .and_then(|age| pick_activity(&rig.graph, names).map(|seq| (seq, age, true)))
         };
 
         if let Some((seq, span, looping)) = chosen
-            && let Some(duration) = self.graph.duration(seq, &inputs)
+            && let Some(duration) = rig.graph.duration(seq, &inputs)
         {
             let cycle = span.cycle(duration, looping);
-            let _ = sampler.layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs);
+            if sampler
+                .layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs)
+                .is_err()
+            {
+                // Fall back to bind pose if sequence layering fails for this graph.
+            }
         }
         self.local.clear();
         self.local.extend_from_slice(sampler.local());
         &self.local
     }
 
-    pub fn update_palette(&mut self) {
-        if self.matrices.solve(&self.graph, &self.local).is_ok() {
+    pub fn update_palette(&mut self, rig: &ActorRig) {
+        if self.matrices.solve(&rig.graph, &self.local).is_ok() {
             self.palette.clear();
             for m in self.matrices.palette() {
                 if let Ok(bone) = Bone::from_columns(m.to_cols_array_2d()) {
@@ -78,13 +115,13 @@ impl ActorEntry {
                     self.palette.push(Bone::IDENTITY);
                 }
             }
-            for wearable in &mut self.wearables {
-                wearable.palette.clear();
+            for (wearable, palette) in rig.wearables.iter().zip(&mut self.wearable_palettes) {
+                palette.clear();
                 for mapped in &wearable.bone_merge {
                     let bone = mapped
                         .and_then(|idx| self.palette.get(usize::from(idx)).copied())
                         .unwrap_or(Bone::IDENTITY);
-                    wearable.palette.push(bone);
+                    palette.push(bone);
                 }
             }
         }
@@ -106,15 +143,18 @@ fn pick_activity(graph: &SequenceGraph, names: &[&str]) -> Option<gemdota2_anim:
     None
 }
 
-/// Builds resident actor pools from a `MountedPack` for all visible unit templates
-/// (works identically for Live and Replay sessions, respecting `max_buckets`).
-pub(crate) fn build_actors_from_pack<'a>(
+/// Build shared `ActorRig` pools directly from `ClientApp`'s single resident pack
+/// for all visible unit templates, respecting `max_buckets`.
+pub(crate) fn build_actor_rigs<'a>(
     upload: &mut Upload<'a>,
-    mounted: &'a MountedPack,
+    app: &'a ClientApp<Session>,
     frame: &WorldFrame<'_>,
     max_buckets: usize,
-) -> BTreeMap<UnitTemplateId, ActorEntry> {
-    let mut actors = BTreeMap::new();
+) -> BTreeMap<UnitTemplateId, ActorRig> {
+    let mut rigs = BTreeMap::new();
+    let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+        return rigs;
+    };
     // Stage hero templates first so heroes (and wearables) always fit before creeps/structures.
     for heroes_only in [true, false] {
         for unit in frame.units() {
@@ -124,74 +164,37 @@ pub(crate) fn build_actors_from_pack<'a>(
             let Some(template) = unit.observation().template else {
                 continue;
             };
-            if actors.contains_key(&template) {
+            if rigs.contains_key(&template) {
                 continue;
             }
             if upload.bucket_count() >= max_buckets {
                 break;
             }
-            let Some(key_name) = template.key() else {
+            let appearance = template
+                .key()
+                .and_then(|key| app.appearance_by_name(key))
+                .or_else(|| app.appearance(&unit).ok().map(|art| art.appearance));
+            let Some(appearance) = appearance else {
                 continue;
             };
-            let Some(appearance) = mounted.appearance_for(key_name) else {
-                continue;
-            };
-            if let Some(entry) = build_single_actor(
-                upload,
-                &mounted.pack,
-                &mounted.assets,
-                template,
-                appearance,
-                max_buckets,
-            ) {
-                actors.insert(template, entry);
+            if let Some(rig) =
+                build_single_rig(upload, pack, assets, template, appearance, max_buckets)
+            {
+                rigs.insert(template, rig);
             }
         }
     }
-    actors
+    rigs
 }
 
-/// Builds resident actor pools from `ClientApp`'s mounted pack (legacy live path).
-pub(crate) fn build_actors_from_app<'a>(
-    upload: &mut Upload<'a>,
-    app: &'a gemdota2_engine::api::ClientApp<gemdota2_feed::Session>,
-    frame: &WorldFrame<'_>,
-    max_buckets: usize,
-) -> BTreeMap<UnitTemplateId, ActorEntry> {
-    let mut actors = BTreeMap::new();
-    let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
-        return actors;
-    };
-    for unit in frame.units() {
-        let Some(template) = unit.observation().template else {
-            continue;
-        };
-        if actors.contains_key(&template) {
-            continue;
-        }
-        if upload.bucket_count() >= max_buckets {
-            break;
-        }
-        let Ok(art) = app.appearance(&unit) else {
-            continue;
-        };
-        if let Some(entry) =
-            build_single_actor(upload, pack, assets, template, art.appearance, max_buckets)
-        {
-            actors.insert(template, entry);
-        }
-    }
-    actors
-}
-
-fn build_single_actor<'a>(
+fn build_single_rig<'a>(
     upload: &mut Upload<'a>,
     pack: &'a Pack,
     assets: &'a Assets,
     template: UnitTemplateId,
     appearance: &'a Appearance,
     max_buckets: usize,
-) -> Option<ActorEntry> {
+) -> Option<ActorRig> {
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
         return None;
@@ -201,7 +204,7 @@ fn build_single_actor<'a>(
         return None;
     };
     let lod = model.levels().next()?;
-    let capacity = if appearance.hero.is_some() { 4 } else { 32 };
+    let capacity = if appearance.hero.is_some() { 8 } else { 64 };
     let model_id = upload
         .model(
             model,
@@ -235,9 +238,6 @@ fn build_single_actor<'a>(
         )
     })
     .ok();
-    let local = graph.bind_pose().to_vec();
-    let matrices = BoneMatrices::new(&graph);
-    let palette = vec![Bone::IDENTITY; model.bones.len()];
 
     let mut wearables = Vec::new();
     if appearance.hero.is_some() {
@@ -267,25 +267,21 @@ fn build_single_actor<'a>(
                     } else {
                         part.bone_merge.clone()
                     };
-                    let w_palette = vec![Bone::IDENTITY; w_model.bones.len()];
-                    wearables.push(WearablePart {
+                    wearables.push(WearableRig {
                         model_id: w_id,
                         bone_merge: merge,
-                        palette: w_palette,
                     });
                 }
             }
         }
     }
 
-    Some(ActorEntry {
+    Some(ActorRig {
         model_id,
         scale: appearance.scale.q16() as f32 / 65536.0,
         graph,
-        local,
-        matrices,
+        bone_count: model.bones.len(),
         pick_mesh,
-        palette,
         wearables,
     })
 }

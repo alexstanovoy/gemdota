@@ -2,17 +2,19 @@
 //! in microseconds relative to performance.timeOrigin. No polling timer.
 include!("../../../tools/product_guard.rs");
 
-use bota_proto::{Role, Team};
 use gemdota2_assets::{
     Descriptor, Request,
     web::{Budget, Manifest, WebPack},
 };
-use gemdota2_engine::api::{
-    AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Speed, Tick,
+use gemdota2_present::api::{
+    AllyClick, Clock, Control, Gesture, HostEvent, HostTime, Input, Instant, Keys, Match,
+    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Speed, Tick,
 };
-use gemdota2_feed::Match;
-use gemdota2_present::Presenter;
-use gemdota2_ui::Pointer;
+#[cfg(target_arch = "wasm32")]
+use gemdota2_present::api::{
+    Batching,
+    gpu::{self, SurfaceState},
+};
 use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -30,22 +32,13 @@ enum PackStage {
     },
 }
 
-#[cfg(target_arch = "wasm32")]
-struct WebCanvas {
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    format: wgpu::TextureFormat,
-}
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WebClient {
     clock: Clock<HostTime>,
     presenter: Presenter,
     pack: Option<PackStage>,
     #[cfg(target_arch = "wasm32")]
-    canvas: Option<WebCanvas>,
+    surface: Option<SurfaceState<'static>>,
 }
 
 impl WebClient {
@@ -78,23 +71,27 @@ impl WebClient {
             presenter: Presenter::new(session, at, DEFAULT_SIZE),
             pack: None,
             #[cfg(target_arch = "wasm32")]
-            canvas: None,
+            surface: None,
         })
     }
 
-    /// Open an in-memory `.brp` replay in `"radiant"`, `"dire"`, or `"spectator"` perspective.
-    pub fn open_replay(bytes: &[u8], micros: u64, perspective: &str) -> Result<WebClient, String> {
+    /// Open an in-memory `.brp` recording in `"radiant"`, `"dire"`, or `"spectator"` perspective.
+    pub fn open_recording(
+        bytes: &[u8],
+        micros: u64,
+        perspective: &str,
+    ) -> Result<WebClient, String> {
         let host = HostTime::measured(Duration::from_micros(micros));
         let mut clock = Clock::new(host);
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let view = parse_perspective(perspective)?;
+        let view: Perspective = perspective.parse().map_err(str::to_owned)?;
         let session = Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())?;
         Ok(WebClient {
             clock,
             presenter: Presenter::new(session, at, DEFAULT_SIZE),
             pack: None,
             #[cfg(target_arch = "wasm32")]
-            canvas: None,
+            surface: None,
         })
     }
 
@@ -121,21 +118,20 @@ impl WebClient {
         Ok(())
     }
 
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let dims = [width.max(1), height.max(1)];
-        self.presenter.resize(dims);
         #[cfg(target_arch = "wasm32")]
-        if let Some(surface) = &mut self.canvas {
-            surface.config.width = dims[0];
-            surface.config.height = dims[1];
-            surface.surface.configure(&surface.device, &surface.config);
+        if let Some(surface) = &mut self.surface {
+            surface.resize(dims);
         }
+        self.presenter.resize(dims).map_err(|e| e.to_string())
     }
 
+    /// Pass physical W3C `KeyboardEvent.code` directly through the unified key router.
     pub fn key_event(
         &mut self,
         micros: u64,
-        key: &str,
+        code: &str,
         alt: bool,
         ctrl: bool,
         shift: bool,
@@ -143,7 +139,15 @@ impl WebClient {
     ) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .on_key(at, key, alt, ctrl, shift, down)
+            .on_event(
+                at,
+                HostEvent::Key {
+                    code,
+                    modifiers: Modifiers { alt, ctrl, shift },
+                    down,
+                },
+            )
+            .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
@@ -158,8 +162,16 @@ impl WebClient {
     ) -> Result<(), String> {
         let at = self.stamp(micros)?;
         if kind == 4 {
-            self.presenter.on_pointer_lost(at, Pointer::Mouse);
-            return Ok(());
+            return self
+                .presenter
+                .on_event(
+                    at,
+                    HostEvent::PointerLost {
+                        source: Pointer::Mouse,
+                    },
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string());
         }
         let gesture = match kind {
             0 => Gesture::Move,
@@ -169,25 +181,35 @@ impl WebClient {
             _ => return Err("unknown pointer gesture".into()),
         };
         self.presenter
-            .on_pointer(at, Pointer::Mouse, gesture, [x, y], shift)
+            .on_event(
+                at,
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel: [x, y],
+                    shift,
+                },
+            )
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
 
     pub fn wheel_event(&mut self, micros: u64, steps: i32) -> Result<(), String> {
         let at = self.stamp(micros)?;
-        self.presenter.on_wheel(at, steps);
-        Ok(())
+        self.presenter
+            .on_event(at, HostEvent::Wheel { steps })
+            .map(|_| ())
+            .map_err(|e| e.to_string())
     }
 
-    pub fn replay_pause(&mut self, micros: u64) -> Result<(), String> {
+    pub fn transport_pause(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
             .input(at, Input::Transport(Control::Pause))
             .map_err(|e| e.to_string())
     }
 
-    pub fn replay_resume(&mut self, micros: u64) -> Result<(), String> {
+    pub fn transport_resume(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
             .input(at, Input::Transport(Control::Resume))
@@ -195,37 +217,31 @@ impl WebClient {
     }
 
     /// `quarters`: 1 = 0.25x, 2 = 0.5x, 4 = 1x, 8 = 2x, 16 = 4x, 32 = 8x.
-    pub fn replay_speed(&mut self, micros: u64, quarters: u8) -> Result<(), String> {
-        let speed = match quarters {
-            1 => Speed::Quarter,
-            2 => Speed::Half,
-            4 => Speed::Normal,
-            8 => Speed::Double,
-            16 => Speed::Four,
-            32 => Speed::Eight,
-            _ => return Err("unsupported replay speed".into()),
-        };
+    pub fn transport_speed(&mut self, micros: u64, quarters: u8) -> Result<(), String> {
+        let speed = Speed::from_quarters(quarters)
+            .ok_or_else(|| "unsupported transport speed".to_owned())?;
         let at = self.stamp(micros)?;
         self.presenter
             .input(at, Input::Transport(Control::Rate(speed)))
             .map_err(|e| e.to_string())
     }
 
-    pub fn replay_seek(&mut self, micros: u64, tick: u32) -> Result<(), String> {
+    pub fn transport_seek(&mut self, micros: u64, tick: u32) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
             .input(at, Input::Transport(Control::Seek(Tick::from_record(tick))))
             .map_err(|e| e.to_string())
     }
 
-    pub fn replay_perspective(&mut self, micros: u64, perspective: &str) -> Result<(), String> {
+    pub fn set_perspective(&mut self, micros: u64, perspective: &str) -> Result<(), String> {
         let at = self.stamp(micros)?;
+        let view: Perspective = perspective.parse().map_err(str::to_owned)?;
         self.presenter
-            .input(at, Input::Perspective(parse_perspective(perspective)?))
+            .input(at, Input::Perspective(view))
             .map_err(|e| e.to_string())
     }
 
-    pub fn replay_center_hero(&mut self, micros: u64) -> Result<(), String> {
+    pub fn center_hero(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter.center_on_hero(at);
         Ok(())
@@ -303,8 +319,9 @@ impl WebClient {
         let completion = web_pack
             .decode(req, status, content_range, bytes)
             .map_err(|e| format!("shard {ordinal}: {e}"))?;
+        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         self.presenter
-            .on_pack_ready(completion)
+            .on_pack_ready(at, completion)
             .map_err(|e| format!("publish shard {ordinal}: {e}"))?;
         Ok(self.presenter.pack_census().is_some_and(|c| c.pending == 0))
     }
@@ -316,8 +333,9 @@ impl WebClient {
         let req = *requests
             .get(ordinal as usize)
             .ok_or_else(|| format!("shard ordinal {ordinal} out of range"))?;
+        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         self.presenter
-            .on_pack_failed(req, rejected)
+            .on_pack_failed(at, req, rejected)
             .map_err(|e| e.to_string())
     }
 
@@ -327,29 +345,10 @@ impl WebClient {
         Ok(())
     }
 
-    /// Compact JSON snapshot of replay playback state, or `None` in live mode.
-    pub fn replay_status(&mut self, micros: u64) -> Result<Option<String>, String> {
+    /// Compact JSON snapshot of transportable playback state, or `None` when none applies.
+    pub fn transport_status(&mut self, micros: u64) -> Result<Option<String>, String> {
         let at = self.stamp(micros)?;
-        let Some(status) = self.presenter.replay_status(at) else {
-            return Ok(None);
-        };
-        let side = match status.perspective {
-            Perspective::Spectator => "spectator",
-            Perspective::Team(Team::Radiant) => "radiant",
-            Perspective::Team(Team::Dire) => "dire",
-            Perspective::Team(_) => "team",
-        };
-        Ok(Some(format!(
-            "{{\"tick\":{},\"first_tick\":{},\"last_keyframe_tick\":{},\"rate_hz\":{},\"game_micros\":{},\"paused\":{},\"speed_quarters\":{},\"perspective\":\"{side}\",\"finished\":{}}}",
-            status.tick,
-            status.first_tick,
-            status.last_keyframe_tick,
-            status.rate_hz,
-            status.game_micros,
-            status.paused,
-            status.speed_quarters,
-            status.finished,
-        )))
+        Ok(self.presenter.transport_status(at).map(|s| s.to_json()))
     }
 
     /// Compact JSON snapshot of mounted pack hydration state.
@@ -383,69 +382,32 @@ impl WebClient {
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(|e| e.to_string())?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&surface),
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
+        let ctx = gpu::request_for_surface(&instance, &surface, Some("gemdota2-web"))
             .await
             .map_err(|e| e.to_string())?;
-        let required_features = gemdota2_render::Tier::choose(adapter.features())
-            .map_or(wgpu::Features::empty(), gemdota2_render::Tier::feature);
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut config = surface
-            .get_default_config(&adapter, dims[0], dims[1])
-            .ok_or("unsupported WebGPU canvas")?;
-        let format = config.format.add_srgb_suffix();
-        if config.format != format {
-            config.view_formats.push(format);
-        }
-        surface.configure(&device, &config);
+        let state = SurfaceState::new(surface, ctx, dims).map_err(|e| e.to_string())?;
         self.presenter.attach_gpu(
-            device.clone(),
-            queue.clone(),
-            format,
+            state.device().clone(),
+            state.queue().clone(),
+            state.format(),
             dims,
-            gemdota2_render::Batching::Indirect,
+            Batching::Indirect,
         );
-        self.canvas = Some(WebCanvas {
-            surface,
-            device,
-            queue,
-            config,
-            format,
-        });
+        self.surface = Some(state);
         Ok(())
     }
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
-        let Some(web) = &self.canvas else {
+        let Some(surface) = &self.surface else {
             return Ok(false);
         };
-        use wgpu::CurrentSurfaceTexture as Status;
-        let frame = match web.surface.get_current_texture() {
-            Status::Success(frame) | Status::Suboptimal(frame) => frame,
-            _ => return Ok(false),
-        };
-        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(web.format),
-            ..Default::default()
-        });
-        let drew = self
-            .presenter
-            .present(at, &target)
-            .map_err(|e| e.to_string())?
-            .is_some();
-        web.queue.present(frame);
-        Ok(drew)
+        surface.present_with(|target| {
+            self.presenter
+                .present(at, target)
+                .map(|stats| stats.is_some())
+                .map_err(|e| e.to_string())
+        })
     }
 
     pub fn attach_audio(&mut self, rate: u32) -> Result<BrowserDevice, String> {
@@ -453,17 +415,8 @@ impl WebClient {
     }
 }
 
-fn parse_perspective(name: &str) -> Result<Perspective, String> {
-    match name {
-        "radiant" => Ok(Perspective::Team(Team::Radiant)),
-        "dire" => Ok(Perspective::Team(Team::Dire)),
-        "spectator" => Ok(Perspective::Spectator),
-        _ => Err("perspective must be radiant, dire, or spectator".into()),
-    }
-}
-
 const _: () = assert!(
-    !cfg!(gemdota_product) || (gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE),
+    !cfg!(gemdota_product) || PRODUCT_SAFE,
     "DotaOSS product cannot contain test features"
 );
 
@@ -478,9 +431,3 @@ pub use audio::BrowserDevice;
     feature = "deterministic-render"
 ))]
 mod capture;
-#[cfg(all(
-    target_arch = "wasm32",
-    feature = "snapshot",
-    feature = "deterministic-render"
-))]
-pub use capture::{CaptureOutput, WebCaptureRunner, capture_frame};

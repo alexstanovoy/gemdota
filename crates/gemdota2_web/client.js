@@ -1,29 +1,6 @@
 // Browser host glue over WebClient. Timestamps come strictly from DOM events
 // and the embedding page's display callback (microseconds from timeOrigin).
-const KEY_MAP = {
-    ArrowLeft: "LEFT",
-    ArrowRight: "RIGHT",
-    ArrowUp: "UP",
-    ArrowDown: "DOWN",
-    Home: "HOME",
-    Space: "SPACE",
-    Escape: "ESCAPE",
-    Tab: "TAB",
-    Enter: "ENTER",
-    BracketLeft: "[",
-    BracketRight: "]",
-    Minus: "MINUS",
-    Equal: "EQUALS",
-    Backslash: "\\",
-};
-
-function dotaKey(code) {
-    if (KEY_MAP[code]) return KEY_MAP[code];
-    if (code.startsWith("Key") && code.length === 4) return code.slice(3);
-    if (code.startsWith("Digit") && code.length === 6) return code.slice(5);
-    if (/^F(?:[1-9]|1[0-2])$/.test(code)) return code;
-    return null;
-}
+// Physical W3C KeyboardEvent.code strings pass directly to Presenter without translation.
 
 export function toMicros(ms) {
     return BigInt(Math.max(0, Math.round(ms * 1000)));
@@ -162,9 +139,8 @@ export function bindWebClient({ client, canvas, socket = null }) {
     }, { signal, passive: false });
 
     const handleKey = down => event => {
-        const key = dotaKey(event.code);
-        if (!key) return;
-        client.key_event(stamp(event.timeStamp), key, event.altKey, event.ctrlKey, event.shiftKey, down);
+        if (!event.code) return;
+        client.key_event(stamp(event.timeStamp), event.code, event.altKey, event.ctrlKey, event.shiftKey, down);
         flush();
     };
     window.addEventListener("keydown", handleKey(true), { signal });

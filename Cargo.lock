@@ -988,15 +988,10 @@ name = "gemdota2_native"
 version = "0.1.0"
 dependencies = [
  "bota_client_core",
- "bota_proto",
  "cpal",
  "gemdota2_assets",
  "gemdota2_audio",
- "gemdota2_engine",
- "gemdota2_feed",
  "gemdota2_present",
- "gemdota2_render",
- "gemdota2_ui",
  "pollster",
  "wgpu",
  "winit",
@@ -1119,14 +1114,9 @@ dependencies = [
 name = "gemdota2_web"
 version = "0.1.0"
 dependencies = [
- "bota_proto",
  "gemdota2_assets",
  "gemdota2_audio",
- "gemdota2_engine",
- "gemdota2_feed",
  "gemdota2_present",
- "gemdota2_render",
- "gemdota2_ui",
  "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",

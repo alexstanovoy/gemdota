@@ -1,0 +1,30 @@
+//! Thin host-facing facade re-exported for `gemdota2_native` and `gemdota2_web`.
+//! Hosts import strictly from `gemdota2_present::api` instead of reaching into
+//! `engine`, `feed`, `render`, `ui`, `audio`, `anim`, or `particles`.
+
+pub use crate::{
+    HostEvent, Modifiers, MountStats, OwnedPage, PRODUCT_SAFE, PresentError, Presenter,
+    TransportStatus, feed_all_shards,
+    gpu::{self, GpuContext, GpuError, SurfaceState},
+};
+
+#[cfg(feature = "snapshot")]
+pub use crate::capture::{self, CaptureSpec, FrameCapture, execute_capture};
+
+pub use bota_proto::{Role, SlotId, Team};
+
+pub use gemdota2_engine::api::{
+    AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Phase, Speed,
+    Tick,
+};
+
+#[cfg(feature = "snapshot")]
+pub use gemdota2_engine::api::Manual;
+
+pub use gemdota2_feed::{Match, MatchError};
+pub use gemdota2_render::Batching;
+pub use gemdota2_ui::Pointer;
+
+pub mod audio {
+    pub use gemdota2_audio::{DeviceReader, DeviceSupervisor, SAMPLE_RATE, device::OutputFault};
+}

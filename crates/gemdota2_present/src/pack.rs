@@ -2,17 +2,16 @@
 //! a mounted `gemdota2_assets::Pack` + `Assets` + verified `Descriptor` (zero disk I/O).
 use bota_proto::{AbilityId, Fixed, HeroId, ItemId, Vec2};
 use gemdota2_assets::{
-    Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch, Link,
-    Material, Pack, Request, SourcePanorama, SourceParticle, SourceSound, TemplateId, Texture,
-    World,
+    AssetState, Assets, Census, Descriptor, Link, Material, Pack, SourcePanorama, SourceParticle,
+    SourceSound, Texture, World,
     texture::{Class, Packing, Role},
+    world::WorldLighting,
 };
 use gemdota2_audio::{
-    Bindings, Catalog, Clip, Cooker, Media, Perspective as AudioPerspective, Routing, Seed,
+    Bindings, Catalog, Clip, Cooker, Epoch as AudioEpoch, Media, Perspective as AudioPerspective,
+    Routing, Seed,
 };
-use gemdota2_engine::api::{
-    Instant, MatchHud, PaintRegion, Perspective, Soundtrack, TerrainGrid, TickRate,
-};
+use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TerrainGrid, TickRate};
 use gemdota2_particles::{
     ControlPoints, CpIndex, CpuParticleSim, GameTime as FxTime, Quat, Start as FxStart,
     Vec3 as FxVec3,
@@ -27,7 +26,7 @@ use gemdota2_ui::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
 
@@ -51,12 +50,11 @@ pub struct MountStats {
     pub active_particles: usize,
 }
 
-/// Pack residency owned by `Presenter` for both Live and Replay sessions.
-pub(crate) struct MountedPack {
-    pub pack: Arc<Pack>,
-    pub assets: Assets,
-    pub descriptor: Option<Descriptor>,
-    pub appearances: BTreeMap<TemplateId, AssetKey<Appearance>>,
+/// Derived presentation caches watching `ClientApp::residency_version()`.
+/// Pack/asset residency itself lives exclusively in `engine::assets::Resources`.
+#[derive(Default)]
+pub(crate) struct Hydrated {
+    pub last_residency_version: u64,
     pub terrain_hydrated: bool,
     pub hud_hydrated: bool,
     pub audio_hydrated: bool,
@@ -66,92 +64,56 @@ pub(crate) struct MountedPack {
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
 
-impl MountedPack {
-    pub fn new(pack: Arc<Pack>, descriptor: Option<Descriptor>, epoch: Epoch) -> Self {
-        let assets = Assets::new(&pack, epoch);
-        Self {
-            pack,
-            assets,
-            descriptor,
-            appearances: BTreeMap::new(),
-            terrain_hydrated: false,
-            hud_hydrated: false,
-            audio_hydrated: false,
-            particles_hydrated: false,
-            hud_image_links: BTreeMap::new(),
-            hud_paths: Vec::new(),
-            particle_textures: BTreeSet::new(),
-        }
+pub(crate) fn ready_world<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<&'a World> {
+    let key = descriptor
+        .and_then(|d| d.map_world)
+        .and_then(|link| pack.key(link))
+        .or_else(|| pack.keys::<World>().next())?;
+    match assets.get(key) {
+        AssetState::Ready(world) => Some(world),
+        _ => None,
     }
+}
 
-    pub fn publish(&mut self, completion: Completion) -> Result<(), gemdota2_assets::Error> {
-        self.assets.publish(completion)?;
-        self.index_ready_appearances();
-        Ok(())
-    }
+pub(crate) fn ready_water_flow(
+    pack: &Pack,
+    assets: &Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<Link<Texture>> {
+    let link = descriptor?.water_flow?;
+    let key = pack.key(link)?;
+    matches!(assets.get(key), AssetState::Ready(_)).then_some(link)
+}
 
-    pub fn failed(
-        &mut self,
-        request: Request,
-        rejected: bool,
-    ) -> Result<(), gemdota2_assets::Error> {
-        self.assets.failed(&self.pack, request, rejected)
-    }
+pub(crate) fn ready_lighting<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<&'a WorldLighting> {
+    ready_world(pack, assets, descriptor)?.lighting.as_ref()
+}
 
-    pub fn index_ready_appearances(&mut self) {
-        for key in self.pack.keys::<Appearance>() {
-            if let AssetState::Ready(appearance) = self.assets.get(key) {
-                self.appearances.entry(appearance.template).or_insert(key);
-            }
-        }
+pub(crate) fn ready_fog_bounds(
+    pack: &Pack,
+    assets: &Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<[f32; 4]> {
+    let offset = WORLD_OFFSET as f32;
+    if let Some(b) = descriptor.and_then(|d| d.fog_bounds) {
+        return Some([
+            b[0] as f32 + offset,
+            b[1] as f32 + offset,
+            b[2] as f32,
+            b[3] as f32,
+        ]);
     }
-
-    pub fn world(&self) -> Option<&World> {
-        let key = self
-            .descriptor
-            .as_ref()
-            .and_then(|d| d.map_world)
-            .and_then(|link| self.pack.key(link))
-            .or_else(|| self.pack.keys::<World>().next())?;
-        match self.assets.get(key) {
-            AssetState::Ready(world) => Some(world),
-            _ => None,
-        }
-    }
-
-    pub fn water_flow(&self) -> Option<Link<Texture>> {
-        let link = self.descriptor.as_ref()?.water_flow?;
-        let key = self.pack.key(link)?;
-        matches!(self.assets.get(key), AssetState::Ready(_)).then_some(link)
-    }
-
-    pub fn lighting(&self) -> Option<&gemdota2_assets::world::WorldLighting> {
-        self.world()?.lighting.as_ref()
-    }
-
-    pub fn fog_bounds(&self) -> Option<[f32; 4]> {
-        let offset = WORLD_OFFSET as f32;
-        if let Some(b) = self.descriptor.as_ref().and_then(|d| d.fog_bounds) {
-            return Some([
-                b[0] as f32 + offset,
-                b[1] as f32 + offset,
-                b[2] as f32,
-                b[3] as f32,
-            ]);
-        }
-        self.world()
-            .and_then(|w| w.fog_bounds)
-            .map(|[lo, hi]| [lo[0] + offset, lo[1] + offset, hi[0] - lo[0], hi[1] - lo[1]])
-    }
-
-    pub fn appearance_for(&self, key: &str) -> Option<&Appearance> {
-        let id = TemplateId::named(key);
-        let asset_key = *self.appearances.get(&id)?;
-        match self.assets.get(asset_key) {
-            AssetState::Ready(app) => Some(app),
-            _ => None,
-        }
-    }
+    ready_world(pack, assets, descriptor)
+        .and_then(|w| w.fog_bounds)
+        .map(|[lo, hi]| [lo[0] + offset, lo[1] + offset, hi[0] - lo[0], hi[1] - lo[1]])
 }
 
 /// Extract a fixed-point `TerrainGrid` and camera bounds directly from the cooked
@@ -618,10 +580,14 @@ pub(crate) fn build_hud_from_pack(
             }
         }
     }
-    if !loc_ready.is_empty() {
-        let _ = locale.load_tables("english", loc_ready, |p| {
-            read_panorama_entry(pack, assets, p)
-        });
+    if !loc_ready.is_empty()
+        && locale
+            .load_tables("english", loc_ready, |p| {
+                read_panorama_entry(pack, assets, p)
+            })
+            .is_err()
+    {
+        // Partial or malformed localization tables fall back to token keys.
     }
 
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
@@ -790,14 +756,15 @@ pub(crate) fn collect_stock_image_links(
     }
 }
 
-/// Bind resident HUD texture links onto `Upload` pages and return `PaintRegion`s.
+/// Bind resident HUD texture links onto isolated overlay pages (`OverlayPageId(1..)`)
+/// and return `PaintRegion`s.
 pub(crate) fn bind_hud_regions(
     upload: &mut Upload<'_>,
     image_links: &BTreeMap<String, Link<Texture>>,
 ) -> BTreeMap<String, PaintRegion> {
     let mut regions = BTreeMap::new();
     for (path, &link) in image_links {
-        if let Ok((image, packing)) = upload.image(link) {
+        if let Ok((image, packing)) = upload.overlay_image(link) {
             let ycocg = matches!(packing, Packing::YCoCg);
             regions.insert(
                 path.clone(),
@@ -808,14 +775,20 @@ pub(crate) fn bind_hud_regions(
     regions
 }
 
+pub(crate) struct AudioInit {
+    pub rate: TickRate,
+    pub epoch: AudioEpoch,
+    pub perspective: AudioPerspective,
+    pub seed: Seed,
+    pub game_tick: i64,
+}
+
 /// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack` strictly from a mounted pack.
 pub(crate) fn build_audio_from_pack(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
-    rate: TickRate,
-    perspective: Perspective,
-    match_id: u64,
+    init: AudioInit,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
     let mixers_path = desc.sound_mixers.as_deref()?;
     let mixers_bytes = read_sound_entry(pack, assets, mixers_path).ok()?;
@@ -828,10 +801,14 @@ pub(crate) fn build_audio_from_pack(
     let mut read = |path: &str| read_sound_entry(pack, assets, path);
     let mut cooker = Cooker::default();
     for manifest in &desc.sound_manifests {
-        let _ = cooker.load(&mut read, manifest);
+        if cooker.load(&mut read, manifest).is_err() {
+            continue;
+        }
     }
     for hero in &desc.hero_scripts {
-        let _ = cooker.npc(&mut read, &hero.path, &hero.name);
+        if cooker.npc(&mut read, &hero.path, &hero.name).is_err() {
+            continue;
+        }
     }
 
     let mut bindings = Bindings::read(&mut read).ok()?;
@@ -868,34 +845,21 @@ pub(crate) fn build_audio_from_pack(
     for clip_id in catalog.clips() {
         if let Ok(bytes) = read_sound_entry(pack, assets, catalog.path(clip_id))
             && let Ok(clip) = Clip::decode(&bytes)
+            && media.insert(clip_id, clip).is_err()
         {
-            let _ = media.insert(clip_id, clip);
+            break;
         }
     }
 
-    let audio_view = match perspective {
-        Perspective::Spectator => AudioPerspective::Spectator,
-        Perspective::Team(team) => AudioPerspective::Player {
-            seat: 0,
-            team: u16::from(team == bota_proto::Team::Dire),
-        },
-    };
     let mut soundtrack = Soundtrack::new(
         catalog,
-        gemdota2_audio::Epoch::default(),
-        audio_view,
-        Seed {
-            match_id,
-            perspective: match perspective {
-                Perspective::Team(bota_proto::Team::Radiant) => 0,
-                Perspective::Team(bota_proto::Team::Dire) => 1,
-                _ => 2,
-            },
-        },
-        rate,
-        0,
+        init.epoch,
+        init.perspective,
+        init.seed,
+        init.rate,
+        init.game_tick,
     );
-    let _ = soundtrack.bind_casts(&bindings, &bound_abilities);
+    soundtrack.bind_casts(&bindings, &bound_abilities).ok()?;
     Some((shared_routing, media, soundtrack))
 }
 
@@ -962,7 +926,8 @@ struct ActiveParticle {
 #[derive(Default)]
 pub(crate) struct ParticleStage {
     compiled: BTreeMap<AbilityId, CompiledParticle>,
-    active: Vec<ActiveParticle>,
+    active: VecDeque<ActiveParticle>,
+    birth_index: Vec<(u64, usize)>,
 }
 
 impl ParticleStage {
@@ -1046,7 +1011,7 @@ impl ParticleStage {
             return;
         };
         if self.active.len() >= MAX_ACTIVE_EFFECTS {
-            self.active.remove(0);
+            self.active.pop_front();
         }
         let mut points = ControlPoints::default();
         points.set_transform(
@@ -1058,7 +1023,7 @@ impl ParticleStage {
             points.set_transform(cp1, FxVec3::splat(300.0), Quat::IDENTITY);
         }
         let sim = CpuParticleSim::new(entry.definition.clone(), start, &points);
-        self.active.push(ActiveParticle { sim, points });
+        self.active.push_back(ActiveParticle { sim, points });
     }
 
     pub fn collect(
@@ -1070,8 +1035,11 @@ impl ParticleStage {
         let mut rows = Vec::new();
         let mut draws = Vec::new();
         let mut state = FxGpuState::default();
+        let birth_index = &mut self.birth_index;
         self.active.retain_mut(|item| {
-            let _ = item.sim.advance(now, &item.points);
+            if item.sim.advance(now, &item.points).is_err() {
+                return false;
+            }
             let live = item.sim.metrics().live;
             if live == 0 {
                 return false;
@@ -1090,17 +1058,22 @@ impl ParticleStage {
                     return;
                 };
                 state.capture(batch.system);
+                let captured = &state.particles[..batch.particles.len().min(state.particles.len())];
+                birth_index.clear();
+                birth_index.extend(
+                    captured
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
+                );
+                birth_index.sort_unstable_by_key(|&(birth, _)| birth);
                 let start_len = rows.len();
                 for sample in batch.samples() {
-                    let Some(original) = state
-                        .particles
-                        .iter()
-                        .take(batch.particles.len())
-                        .find(|p| u64::from(p.id[0]) | (u64::from(p.id[1]) << 32) == sample.birth)
+                    let Ok(pos) = birth_index.binary_search_by_key(&sample.birth, |&(b, _)| b)
                     else {
                         continue;
                     };
-                    let mut row = *original;
+                    let mut row = captured[birth_index[pos].1];
                     row.position = sample.position.to_array();
                     row.radius = sample.radius.clamp(0.0, 16384.0);
                     row.color = sample

@@ -123,7 +123,7 @@ async function openReplayBytes(bytes, packBase, perspective, eventMs) {
     }
     syncCanvasSize();
     statusEl.textContent = "Opening replay...";
-    client = WebClient.open_replay(bytes, stamp(eventMs), perspective);
+    client = WebClient.open_recording(bytes, stamp(eventMs), perspective);
     await client.attach_canvas(canvas);
     client.resize(canvas.width, canvas.height);
     host = bindWebClient({ client, canvas });
@@ -135,7 +135,7 @@ async function openReplayBytes(bytes, packBase, perspective, eventMs) {
         client.hydrate_pack(host.stamp(lastMs));
         statusEl.textContent = `Pack ready: ${summary.loaded}/${summary.shards} shards`;
     }
-    const raw = client.replay_status(host.stamp(lastMs));
+    const raw = client.transport_status(host.stamp(lastMs));
     if (raw) updateControls(JSON.parse(raw));
 }
 
@@ -171,45 +171,45 @@ $("loadBtn").addEventListener("click", async event => {
 playPauseEl.addEventListener("click", event => {
     if (!client || !host) return;
     const t = host.stamp(event.timeStamp);
-    if (lastStatus?.paused) client.replay_resume(t);
-    else client.replay_pause(t);
+    if (lastStatus?.paused) client.transport_resume(t);
+    else client.transport_pause(t);
 });
 
 speedEl.addEventListener("change", event => {
     if (!client || !host) return;
-    client.replay_speed(host.stamp(event.timeStamp), Number(speedEl.value));
+    client.transport_speed(host.stamp(event.timeStamp), Number(speedEl.value));
 });
 
 $("seekBack").addEventListener("click", event => {
     if (!client || !host || !lastStatus) return;
     const step = Math.max(1, lastStatus.rate_hz * 5);
     const target = Math.max(lastStatus.first_tick, lastStatus.tick - step);
-    client.replay_seek(host.stamp(event.timeStamp), target);
+    client.transport_seek(host.stamp(event.timeStamp), target);
 });
 
 $("seekFwd").addEventListener("click", event => {
     if (!client || !host || !lastStatus) return;
     const step = Math.max(1, lastStatus.rate_hz * 5);
-    client.replay_seek(host.stamp(event.timeStamp), lastStatus.tick + step);
+    client.transport_seek(host.stamp(event.timeStamp), lastStatus.tick + step);
 });
 
 seekEl.addEventListener("pointerdown", () => { seeking = true; });
 seekEl.addEventListener("change", event => {
     seeking = false;
     if (!client || !host) return;
-    client.replay_seek(host.stamp(event.timeStamp), Number(seekEl.value));
+    client.transport_seek(host.stamp(event.timeStamp), Number(seekEl.value));
 });
 
 for (const btn of sideButtons) {
     btn.addEventListener("click", event => {
         if (!client || !host) return;
-        client.replay_perspective(host.stamp(event.timeStamp), btn.dataset.side);
+        client.set_perspective(host.stamp(event.timeStamp), btn.dataset.side);
     });
 }
 
 $("centerHero").addEventListener("click", event => {
     if (!client || !host) return;
-    client.replay_center_hero(host.stamp(event.timeStamp));
+    client.center_hero(host.stamp(event.timeStamp));
 });
 
 window.addEventListener("resize", syncCanvasSize);
@@ -218,7 +218,7 @@ $("pump").addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         host.present(event.timeStamp);
-        const raw = client.replay_status(host.stamp(event.timeStamp));
+        const raw = client.transport_status(host.stamp(event.timeStamp));
         if (raw) updateControls(JSON.parse(raw));
     } catch (err) {
         statusEl.textContent = `Render error: ${err}`;

@@ -1,23 +1,20 @@
 include!("../../../tools/product_guard.rs");
 
 use bota_client_core::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use bota_proto::{Role, Team};
 use gemdota2_assets::Cache;
-use gemdota2_engine::api::{
-    AllyClick, Clock, Gesture, HostTime, Input, Instant as EngineInstant, Keys, Perspective,
-};
-use gemdota2_feed::Match;
 use gemdota2_native::NativeDevice;
-use gemdota2_present::{Presenter, ReplayStatus};
-use gemdota2_render::{Batching, Tier};
-use gemdota2_ui::Pointer;
+use gemdota2_present::api::{
+    AllyClick, Batching, Clock, Gesture, HostEvent, HostTime, Input, Instant as EngineInstant,
+    Keys, Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, feed_all_shards,
+    gpu::{self, SurfaceState},
+};
 use std::{io, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
-    keyboard::{KeyCode, ModifiersState, PhysicalKey},
+    keyboard::{ModifiersState, PhysicalKey},
     window::{Window, WindowId},
 };
 
@@ -44,7 +41,7 @@ enum Launch {
         keys: Option<(String, String)>,
         pack: Option<String>,
     },
-    Replay {
+    Recording {
         path: String,
         perspective: Perspective,
         pack: Option<String>,
@@ -57,7 +54,7 @@ fn parse_args() -> io::Result<Launch> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     let mut probe = false;
-    let mut replay: Option<String> = None;
+    let mut recording: Option<String> = None;
     let mut pack: Option<String> = None;
     let mut perspective = Perspective::Spectator;
     let mut keys: Option<(String, String)> = None;
@@ -69,7 +66,7 @@ fn parse_args() -> io::Result<Launch> {
                 i += 1;
             }
             "--replay" if i + 1 < args.len() => {
-                replay = Some(args[i + 1].clone());
+                recording = Some(args[i + 1].clone());
                 i += 2;
             }
             "--pack" if i + 1 < args.len() => {
@@ -77,7 +74,7 @@ fn parse_args() -> io::Result<Launch> {
                 i += 2;
             }
             "--perspective" if i + 1 < args.len() => {
-                perspective = parse_perspective(&args[i + 1])?;
+                perspective = args[i + 1].parse().map_err(io::Error::other)?;
                 i += 2;
             }
             "--keys" if i + 2 < args.len() => {
@@ -91,11 +88,11 @@ fn parse_args() -> io::Result<Launch> {
             }
         }
     }
-    if let Some(path) = replay {
+    if let Some(path) = recording {
         if probe || keys.is_some() || !positional.is_empty() {
             return Err(io::Error::other(USAGE));
         }
-        return Ok(Launch::Replay {
+        return Ok(Launch::Recording {
             path,
             perspective,
             pack,
@@ -118,17 +115,6 @@ fn parse_args() -> io::Result<Launch> {
         keys,
         pack,
     })
-}
-
-fn parse_perspective(name: &str) -> io::Result<Perspective> {
-    match name {
-        "radiant" => Ok(Perspective::Team(Team::Radiant)),
-        "dire" => Ok(Perspective::Team(Team::Dire)),
-        "spectator" => Ok(Perspective::Spectator),
-        _ => Err(io::Error::other(
-            "perspective must be radiant, dire, or spectator",
-        )),
-    }
 }
 
 fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
@@ -175,11 +161,7 @@ struct WindowHost {
     net: Option<Net>,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
-    surface: Option<wgpu::Surface<'static>>,
-    surface_config: Option<wgpu::SurfaceConfiguration>,
-    device: Option<wgpu::Device>,
-    queue: Option<wgpu::Queue>,
-    format: wgpu::TextureFormat,
+    surface: Option<SurfaceState<'static>>,
     modifiers: ModifiersState,
     cursor: [u32; 2],
     last_title: String,
@@ -202,61 +184,28 @@ impl WindowHost {
                 break;
             }
         }
-        if let Some(net) = &mut self.net {
-            let _ = self.presenter.send_all(|msg| net.send(msg));
-        }
+        self.flush_net();
     }
 
     fn flush_net(&mut self) {
-        if let Some(net) = &mut self.net {
-            let _ = self.presenter.send_all(|msg| net.send(msg));
+        if let Some(net) = &mut self.net
+            && let Err(err) = self.presenter.send_all(|msg| net.send(msg))
+        {
+            eprintln!("network send error: {err}");
         }
     }
 
     fn update_title(&mut self, at: EngineInstant) {
         let Some(window) = &self.window else { return };
-        let Some(status) = self.presenter.replay_status(at) else {
+        let Some(status) = self.presenter.transport_status(at) else {
             return;
         };
-        let title = format_replay_title(status);
+        let title = status.title();
         if title != self.last_title {
             window.set_title(&title);
             self.last_title = title;
         }
     }
-}
-
-fn format_replay_title(status: ReplayStatus) -> String {
-    let secs = status.game_micros / 1_000_000;
-    let sign = if secs < 0 { "-" } else { "" };
-    let abs = secs.unsigned_abs();
-    let speed = match status.speed_quarters {
-        1 => "0.25x",
-        2 => "0.5x",
-        4 => "1x",
-        8 => "2x",
-        16 => "4x",
-        32 => "8x",
-        _ => "1x",
-    };
-    let state = if status.finished {
-        "END"
-    } else if status.paused {
-        "PAUSED"
-    } else {
-        "PLAY"
-    };
-    let side = match status.perspective {
-        Perspective::Spectator => "Spectator",
-        Perspective::Team(Team::Radiant) => "Radiant",
-        Perspective::Team(Team::Dire) => "Dire",
-        Perspective::Team(_) => "Team",
-    };
-    format!(
-        "DotaOSS Replay | {sign}{:02}:{:02} | {speed} {state} | {side}",
-        abs / 60,
-        abs % 60
-    )
 }
 
 impl ApplicationHandler for WindowHost {
@@ -274,51 +223,31 @@ impl ApplicationHandler for WindowHost {
         let surface = instance
             .create_surface(window.clone())
             .expect("create wgpu surface");
-        let (adapter, device, queue) = pollster::block_on(async {
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await
-                .expect("GPU adapter");
-            let tier = Tier::choose(adapter.features()).ok();
-            let required_features = tier.map_or(wgpu::Features::empty(), Tier::feature);
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    required_features,
-                    ..Default::default()
-                })
-                .await
-                .expect("GPU device");
-            (adapter, device, queue)
-        });
-        let mut config = surface
-            .get_default_config(&adapter, dims[0], dims[1])
-            .expect("surface config");
-        let format = config.format.add_srgb_suffix();
-        if config.format != format {
-            config.view_formats.push(format);
-        }
-        surface.configure(&device, &config);
+        let ctx = pollster::block_on(gpu::request_for_surface(
+            &instance,
+            &surface,
+            Some("gemdota2-native"),
+        ))
+        .expect("GPU device");
+        let state = SurfaceState::new(surface, ctx, dims).expect("surface config");
         self.presenter.attach_gpu(
-            device.clone(),
-            queue.clone(),
-            format,
+            state.device().clone(),
+            state.queue().clone(),
+            state.format(),
             dims,
             Batching::Indirect,
         );
-        if let Ok(audio) = NativeDevice::open(self.presenter.supervisor_mut()) {
-            let _ = audio.play();
-            self.audio = Some(audio);
+        match NativeDevice::open(self.presenter.supervisor_mut()) {
+            Ok(audio) => {
+                if let Err(err) = audio.play() {
+                    eprintln!("audio play error: {err}");
+                }
+                self.audio = Some(audio);
+            }
+            Err(err) => eprintln!("audio unavailable: {err}"),
         }
         self.window = Some(window.clone());
-        self.surface = Some(surface);
-        self.surface_config = Some(config);
-        self.device = Some(device);
-        self.queue = Some(queue);
-        self.format = format;
+        self.surface = Some(state);
         self.flush_net();
         window.request_redraw();
     }
@@ -327,34 +256,48 @@ impl ApplicationHandler for WindowHost {
         let at = self.now();
         match event {
             WindowEvent::CloseRequested => {
-                let _ = self.presenter.input(at, Input::Leave);
+                if let Err(err) = self.presenter.input(at, Input::Leave) {
+                    eprintln!("leave error: {err}");
+                }
                 self.flush_net();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
                 let dims = [size.width.max(1), size.height.max(1)];
-                if let (Some(surface), Some(device), Some(config)) =
-                    (&self.surface, &self.device, &mut self.surface_config)
-                {
-                    config.width = dims[0];
-                    config.height = dims[1];
-                    surface.configure(device, config);
+                if let Some(surface) = &mut self.surface {
+                    surface.resize(dims);
                 }
-                self.presenter.resize(dims);
+                if let Err(err) = self
+                    .presenter
+                    .on_event(at, HostEvent::Resize { size: dims })
+                {
+                    eprintln!("resize error: {err}");
+                }
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x.max(0.0) as u32, position.y.max(0.0) as u32];
-                let _ = self.presenter.on_pointer(
+                if let Err(err) = self.presenter.on_event(
                     at,
-                    Pointer::Mouse,
-                    Gesture::Move,
-                    self.cursor,
-                    self.modifiers.shift_key(),
-                );
+                    HostEvent::Pointer {
+                        source: Pointer::Mouse,
+                        gesture: Gesture::Move,
+                        pixel: self.cursor,
+                        shift: self.modifiers.shift_key(),
+                    },
+                ) {
+                    eprintln!("pointer move error: {err}");
+                }
             }
             WindowEvent::CursorLeft { .. } => {
-                self.presenter.on_pointer_lost(at, Pointer::Mouse);
+                if let Err(err) = self.presenter.on_event(
+                    at,
+                    HostEvent::PointerLost {
+                        source: Pointer::Mouse,
+                    },
+                ) {
+                    eprintln!("pointer lost error: {err}");
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let gesture = match (button, state) {
@@ -366,13 +309,17 @@ impl ApplicationHandler for WindowHost {
                     _ => None,
                 };
                 if let Some(gesture) = gesture {
-                    let _ = self.presenter.on_pointer(
+                    if let Err(err) = self.presenter.on_event(
                         at,
-                        Pointer::Mouse,
-                        gesture,
-                        self.cursor,
-                        self.modifiers.shift_key(),
-                    );
+                        HostEvent::Pointer {
+                            source: Pointer::Mouse,
+                            gesture,
+                            pixel: self.cursor,
+                            shift: self.modifiers.shift_key(),
+                        },
+                    ) {
+                        eprintln!("pointer input error: {err}");
+                    }
                     self.flush_net();
                 }
             }
@@ -381,52 +328,47 @@ impl ApplicationHandler for WindowHost {
                     MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 32.0).round() as i32,
                 };
-                if steps != 0 {
-                    self.presenter.on_wheel(at, steps);
+                if steps != 0
+                    && let Err(err) = self.presenter.on_event(at, HostEvent::Wheel { steps })
+                {
+                    eprintln!("wheel error: {err}");
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key
-                    && let Some(name) = key_name(code)
-                {
-                    let _ = self.presenter.on_key(
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let w3c_code = format!("{code:?}");
+                    if let Err(err) = self.presenter.on_event(
                         at,
-                        name,
-                        self.modifiers.alt_key(),
-                        self.modifiers.control_key(),
-                        self.modifiers.shift_key(),
-                        event.state == ElementState::Pressed,
-                    );
+                        HostEvent::Key {
+                            code: &w3c_code,
+                            modifiers: Modifiers {
+                                alt: self.modifiers.alt_key(),
+                                ctrl: self.modifiers.control_key(),
+                                shift: self.modifiers.shift_key(),
+                            },
+                            down: event.state == ElementState::Pressed,
+                        },
+                    ) {
+                        eprintln!("key input error: {err}");
+                    }
                     self.flush_net();
                 }
             }
             WindowEvent::RedrawRequested => {
                 self.sync_net();
-                if let (Some(surface), Some(queue)) = (&self.surface, &self.queue) {
-                    use wgpu::CurrentSurfaceTexture as Status;
-                    match surface.get_current_texture() {
-                        Status::Success(frame) | Status::Suboptimal(frame) => {
-                            let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-                                format: Some(self.format),
-                                ..Default::default()
-                            });
-                            if let Err(err) = self.presenter.present(at, &view) {
-                                eprintln!("present error: {err}");
-                            }
-                            queue.present(frame);
-                        }
-                        Status::Lost | Status::Outdated => {
-                            if let (Some(device), Some(config)) =
-                                (&self.device, &self.surface_config)
-                            {
-                                surface.configure(device, config);
-                            }
-                        }
-                        _ => {}
-                    }
+                if let Some(surface) = &self.surface
+                    && let Err(err) = surface.present_with(|view| {
+                        self.presenter
+                            .present(at, view)
+                            .map(|stats| stats.is_some())
+                    })
+                {
+                    eprintln!("present error: {err}");
                 }
-                if let Some(audio) = &mut self.audio {
-                    let _ = audio.recover(self.presenter.supervisor_mut());
+                if let Some(audio) = &mut self.audio
+                    && let Err(err) = audio.recover(self.presenter.supervisor_mut())
+                {
+                    eprintln!("audio recover error: {err}");
                 }
                 self.update_title(at);
                 if let Some(window) = &self.window {
@@ -438,80 +380,12 @@ impl ApplicationHandler for WindowHost {
     }
 }
 
-fn key_name(code: KeyCode) -> Option<&'static str> {
-    Some(match code {
-        KeyCode::KeyA => "A",
-        KeyCode::KeyB => "B",
-        KeyCode::KeyC => "C",
-        KeyCode::KeyD => "D",
-        KeyCode::KeyE => "E",
-        KeyCode::KeyF => "F",
-        KeyCode::KeyG => "G",
-        KeyCode::KeyH => "H",
-        KeyCode::KeyI => "I",
-        KeyCode::KeyJ => "J",
-        KeyCode::KeyK => "K",
-        KeyCode::KeyL => "L",
-        KeyCode::KeyM => "M",
-        KeyCode::KeyN => "N",
-        KeyCode::KeyO => "O",
-        KeyCode::KeyP => "P",
-        KeyCode::KeyQ => "Q",
-        KeyCode::KeyR => "R",
-        KeyCode::KeyS => "S",
-        KeyCode::KeyT => "T",
-        KeyCode::KeyU => "U",
-        KeyCode::KeyV => "V",
-        KeyCode::KeyW => "W",
-        KeyCode::KeyX => "X",
-        KeyCode::KeyY => "Y",
-        KeyCode::KeyZ => "Z",
-        KeyCode::Digit0 => "0",
-        KeyCode::Digit1 => "1",
-        KeyCode::Digit2 => "2",
-        KeyCode::Digit3 => "3",
-        KeyCode::Digit4 => "4",
-        KeyCode::Digit5 => "5",
-        KeyCode::Digit6 => "6",
-        KeyCode::Digit7 => "7",
-        KeyCode::Digit8 => "8",
-        KeyCode::Digit9 => "9",
-        KeyCode::F1 => "F1",
-        KeyCode::F2 => "F2",
-        KeyCode::F3 => "F3",
-        KeyCode::F4 => "F4",
-        KeyCode::F5 => "F5",
-        KeyCode::F6 => "F6",
-        KeyCode::F7 => "F7",
-        KeyCode::F8 => "F8",
-        KeyCode::F9 => "F9",
-        KeyCode::F10 => "F10",
-        KeyCode::F11 => "F11",
-        KeyCode::F12 => "F12",
-        KeyCode::ArrowLeft => "LEFT",
-        KeyCode::ArrowRight => "RIGHT",
-        KeyCode::ArrowUp => "UP",
-        KeyCode::ArrowDown => "DOWN",
-        KeyCode::Home => "HOME",
-        KeyCode::Space => "SPACE",
-        KeyCode::Escape => "ESCAPE",
-        KeyCode::Tab => "TAB",
-        KeyCode::Enter => "ENTER",
-        KeyCode::BracketLeft => "[",
-        KeyCode::BracketRight => "]",
-        KeyCode::Minus => "MINUS",
-        KeyCode::Equal => "EQUALS",
-        KeyCode::Backslash => "\\",
-        _ => return None,
-    })
-}
-
 fn mount_pack_dir(presenter: &mut Presenter, dir: &str, at: EngineInstant) -> io::Result<()> {
     let cache = Cache::new(dir);
     let (desc, pack) = cache
         .open_descriptor()
         .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
-    gemdota2_present::feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |pack, req| {
+    feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |pack, req| {
         cache.load(pack, req)
     })
     .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
@@ -569,7 +443,7 @@ fn main() -> io::Result<()> {
             }
             (presenter, Some(net))
         }
-        Launch::Replay {
+        Launch::Recording {
             path,
             perspective,
             pack,
@@ -593,10 +467,6 @@ fn main() -> io::Result<()> {
         audio: None,
         window: None,
         surface: None,
-        surface_config: None,
-        device: None,
-        queue: None,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
         last_title: String::new(),
@@ -607,6 +477,6 @@ fn main() -> io::Result<()> {
 }
 
 const _: () = assert!(
-    !cfg!(gemdota_product) || (gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE),
+    !cfg!(gemdota_product) || PRODUCT_SAFE,
     "DotaOSS product cannot contain test features"
 );

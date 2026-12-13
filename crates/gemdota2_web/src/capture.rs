@@ -5,12 +5,7 @@ use gemdota2_assets::{
     Descriptor, Request,
     web::{Budget, Manifest, WebPack},
 };
-use gemdota2_engine::api::{Clock, Manual};
-use gemdota2_feed::Match;
-use gemdota2_present::{
-    Presenter,
-    capture::{CaptureSpec, execute_capture},
-};
+use gemdota2_present::api::{CaptureSpec, Clock, Manual, Match, Presenter, execute_capture, gpu};
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -62,44 +57,18 @@ pub struct WebCaptureRunner {
 #[wasm_bindgen]
 impl WebCaptureRunner {
     pub async fn init() -> Result<WebCaptureRunner, JsValue> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let mut adapter = None;
-        let mut last_err = String::new();
-        for _ in 0..6 {
-            match instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await
-            {
-                Ok(found) => {
-                    adapter = Some(found);
-                    break;
-                }
-                Err(err) => {
-                    last_err = err.to_string();
-                }
-            }
-        }
-        let adapter = adapter
-            .ok_or_else(|| JsValue::from_str(&format!("WebGPU adapter unavailable: {last_err}")))?;
-        let info = adapter.get_info();
-        let tier = gemdota2_render::Tier::choose(adapter.features())
-            .map_err(|e| JsValue::from_str(&format!("WebGPU texture tier: {e}")))?;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("gemdota2-web-capture"),
-                required_features: tier.feature(),
-                required_limits: wgpu::Limits::default(),
-                ..Default::default()
-            })
+        let ctx = gpu::request_headless(Some("gemdota2-web-capture"), true)
             .await
-            .map_err(|e| JsValue::from_str(&format!("WebGPU device: {e}")))?;
-        let adapter_label = format!("{:?} ({:?}, {tier:?})", info.name, info.backend);
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        let adapter_label = format!(
+            "{:?} ({:?}, {:?})",
+            ctx.info.name,
+            ctx.info.backend,
+            ctx.tier.expect("compression tier required")
+        );
         Ok(WebCaptureRunner {
-            device,
-            queue,
+            device: ctx.device,
+            queue: ctx.queue,
             adapter_label,
             pack: None,
         })
@@ -191,7 +160,7 @@ impl WebCaptureRunner {
             .and_then(|r| r.check_headers(status, content_range, bytes.len()))
             .map_err(|e| JsValue::from_str(&format!("shard {ordinal} headers: {e}")))?;
         // Verify BLAKE3 shard digest at ingest while keeping compressed shard bytes in memory.
-        let _ = web_pack
+        web_pack
             .pack()
             .decode(req, bytes)
             .map_err(|e| JsValue::from_str(&format!("shard {ordinal} verify: {e}")))?;
@@ -202,7 +171,7 @@ impl WebCaptureRunner {
     pub async fn capture(
         &self,
         spec_json: &str,
-        replay_bytes: &[u8],
+        recording_bytes: &[u8],
     ) -> Result<CaptureOutput, JsValue> {
         let spec = CaptureSpec::from_json(spec_json)
             .map_err(|e| JsValue::from_str(&format!("spec: {e}")))?;
@@ -219,8 +188,9 @@ impl WebCaptureRunner {
         let base = clock
             .now()
             .map_err(|e| JsValue::from_str(&format!("clock: {e:?}")))?;
-        let session = Match::recording(replay_bytes.to_vec(), base, spec.perspective.to_engine())
-            .map_err(|e| JsValue::from_str(&format!("open replay: {e}")))?;
+        let session =
+            Match::recording(recording_bytes.to_vec(), base, spec.perspective.to_engine())
+                .map_err(|e| JsValue::from_str(&format!("open recording: {e}")))?;
         let mut presenter = Presenter::new(session, base, spec.viewport);
         let epoch = presenter
             .mount_pack(base, web_pack.shared(), Some((**desc).clone()))
@@ -233,11 +203,11 @@ impl WebCaptureRunner {
                     .decode(req, bytes)
                     .map_err(|e| JsValue::from_str(&format!("decode shard {idx}: {e}")))?;
                 presenter
-                    .on_pack_ready(completion)
+                    .on_pack_ready(base, completion)
                     .map_err(|e| JsValue::from_str(&format!("publish shard {idx}: {e}")))?;
             } else {
                 presenter
-                    .on_pack_failed(req, false)
+                    .on_pack_failed(base, req, false)
                     .map_err(|e| JsValue::from_str(&format!("missing shard {idx}: {e}")))?;
             }
         }
@@ -268,7 +238,7 @@ impl WebCaptureRunner {
 #[wasm_bindgen]
 pub async fn capture_frame(
     spec_json: &str,
-    replay_bytes: &[u8],
+    recording_bytes: &[u8],
     pack_base_url: &str,
 ) -> Result<CaptureOutput, JsValue> {
     let mut runner = WebCaptureRunner::init().await?;
@@ -287,7 +257,7 @@ pub async fn capture_frame(
         let (status, range, bytes) = fetch_bytes(&bin_url, Some((offset, len))).await?;
         runner.push_pack_shard(ordinal, status, &range, &bytes)?;
     }
-    runner.capture(spec_json, replay_bytes).await
+    runner.capture(spec_json, recording_bytes).await
 }
 
 async fn fetch_bytes(

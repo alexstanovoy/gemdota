@@ -573,7 +573,7 @@ pub async fn execute_capture(
         for (idx, step) in spec.pointer_steps.iter().enumerate() {
             at = advance_ns(at, STEP_GAP_NANOS)?;
             if step.gesture == PointerGesture::Lost {
-                presenter.on_pointer_lost(at, Pointer::Mouse);
+                presenter.on_pointer_lost(at, Pointer::Mouse)?;
                 resolved_pointer_pixels.push(None);
             } else {
                 let pixel = if let Some(px) = step.pixel {
@@ -591,13 +591,13 @@ pub async fn execute_capture(
                     PointerGesture::Context => Gesture::Context(AllyClick::Follow),
                     PointerGesture::Lost => unreachable!(),
                 };
-                let _ = presenter.on_pointer(at, Pointer::Mouse, gesture, pixel, step.shift)?;
+                presenter.on_pointer(at, Pointer::Mouse, gesture, pixel, step.shift)?;
                 resolved_pointer_pixels.push(Some(pixel));
             }
             if step.settle_ns > 0 {
                 at = advance_ns(at, step.settle_ns)?;
                 if idx + 1 < spec.pointer_steps.len() {
-                    let _ = presenter.present(at, &target_view)?;
+                    presenter.present(at, &target_view)?;
                 }
             }
         }

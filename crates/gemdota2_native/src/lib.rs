@@ -4,7 +4,7 @@ use cpal::{
     FromSample, SampleFormat, SizedSample, StreamError, SupportedStreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use gemdota2_audio::{DeviceReader, DeviceSupervisor, SAMPLE_RATE, device::OutputFault};
+use gemdota2_present::api::audio::{DeviceReader, DeviceSupervisor, OutputFault, SAMPLE_RATE};
 
 pub struct NativeDevice {
     stream: cpal::Stream,
