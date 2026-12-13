@@ -43,6 +43,32 @@ impl Perspective {
             None => Self::Spectator,
         }
     }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Spectator => "spectator",
+            Self::Team(Team::Radiant) => "radiant",
+            Self::Team(Team::Dire) => "dire",
+            Self::Team(_) => "team",
+        }
+    }
+}
+
+impl core::str::FromStr for Perspective {
+    type Err = &'static str;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        if name.eq_ignore_ascii_case("radiant") {
+            Ok(Self::Team(Team::Radiant))
+        } else if name.eq_ignore_ascii_case("dire") {
+            Ok(Self::Team(Team::Dire))
+        } else if name.eq_ignore_ascii_case("spectator") {
+            Ok(Self::Spectator)
+        } else {
+            Err("perspective must be radiant, dire, or spectator")
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,8 +98,21 @@ pub struct TickContext<'a> {
 }
 
 impl<'a> TickContext<'a> {
+    pub fn epoch(&self) -> u64 {
+        self.scope.epoch
+    }
+    pub fn match_id(&self) -> u64 {
+        self.scope.match_id
+    }
+    pub fn perspective(&self) -> Perspective {
+        Perspective::from_viewer(self.scope.viewer)
+    }
     pub fn game_tick(&self) -> Option<i64> {
         self.game_tick
+    }
+    pub fn game_time(&self) -> Option<GameTime> {
+        self.game_tick
+            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.hz()))))
     }
     pub fn tick(&self) -> Tick {
         self.tick
@@ -561,6 +600,9 @@ impl<'a> WorldFrame<'a> {
 
     pub fn header(&self) -> FrameHeader {
         self.header
+    }
+    pub fn game_tick(&self) -> i64 {
+        i64::from(self.earlier.game_tick()) - i64::from(self.pregame)
     }
     pub fn game_time(&self) -> GameTime {
         self.game_time

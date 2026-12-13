@@ -97,13 +97,13 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     doc.register(stock.layout("DOTAAghsStatusDisplay")?)?;
     doc.register(stock.layout("DOTAHudTalentDisplay")?)?;
     if let Ok(portrait) = stock.layout("DOTAPortrait") {
-        let _ = doc.register(portrait);
+        doc.register(portrait)?;
     }
     if let Ok(list) = stock.layout("DOTABuffList") {
-        let _ = doc.register(list);
+        doc.register(list)?;
     }
     if let Ok(buff) = stock.layout("DOTABuff") {
-        let _ = doc.register(buff);
+        doc.register(buff)?;
     }
     Ok(())
 }
@@ -161,28 +161,25 @@ impl Status {
             .iter()
             .find_map(|p| (p.kind == "DOTAInnateDisplay").then_some(p.id));
         if let Ok(branch) = ui.resolve(center_block, "StatBranch") {
-            let _ = ui.toggle(branch, "HideAttributePips", true);
+            ui.toggle(branch, "HideAttributePips", true)?;
         }
-        let mut collect_buffs = |list_name: &str| -> Vec<PanelId> {
+        let mut collect_buffs = |list_name: &str| -> Result<Vec<PanelId>, Error> {
             let Ok(list_id) = ui.named(list_name) else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             let ids: Vec<PanelId> = ui
-                .descendants(list_id)
-                .map(|rows| {
-                    rows.iter()
-                        .filter(|p| p.kind == "DOTABuff")
-                        .map(|p| p.id)
-                        .collect()
-                })
-                .unwrap_or_default();
+                .descendants(list_id)?
+                .iter()
+                .filter(|p| p.kind == "DOTABuff")
+                .map(|p| p.id)
+                .collect();
             for &id in &ids {
-                let _ = ui.set_visible(id, false);
+                ui.set_visible(id, false)?;
             }
-            ids
+            Ok(ids)
         };
-        let buff_panels = collect_buffs("buffs");
-        let debuff_panels = collect_buffs("debuffs");
+        let buff_panels = collect_buffs("buffs")?;
+        let debuff_panels = collect_buffs("debuffs")?;
         Ok(Self {
             center_block,
             xp,
@@ -234,7 +231,7 @@ impl Status {
         ui.set_visible(self.attrs, hero.is_some())?;
         ui.set_visible(self.xp, hero.is_some())?;
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
-        let _ = ui.toggle(self.xp, "ShowXPBar", show_xp);
+        ui.toggle(self.xp, "ShowXPBar", show_xp)?;
         let Some(hero) = hero else { return Ok(()) };
         ui.toggle(self.health, "ShowMana", hero.mana.maximum > 0)?;
         ui.toggle(self.health, "Dead", hero.dead)?;
@@ -304,18 +301,18 @@ impl Status {
             for &id in panels {
                 if let Some(buff) = entries.next() {
                     ui.set_visible(id, true)?;
-                    let _ = ui.toggle(id, "Hidden", false);
-                    let _ = ui.toggle(id, "is_debuff", harmful);
-                    let _ = ui.toggle(id, "has_stacks", buff.stacks.is_some());
-                    let _ = ui.toggle(id, "is_undispellable", buff.undispellable);
+                    ui.toggle(id, "Hidden", false)?;
+                    ui.toggle(id, "is_debuff", harmful)?;
+                    ui.toggle(id, "has_stacks", buff.stacks.is_some())?;
+                    ui.toggle(id, "is_undispellable", buff.undispellable)?;
                     if let Ok(img) = ui.resolve(id, "BuffImage") {
-                        let _ = ui.bind_image(img, buff.icon.clone());
+                        ui.bind_image(img, buff.icon.clone())?;
                     }
                     if let Ok(ring) = ui.resolve(id, "CircularDuration") {
-                        let _ = ui.set_progress(ring, buff.duration);
+                        ui.set_progress(ring, buff.duration)?;
                     }
                     if let Some(stacks) = buff.stacks {
-                        let _ = ui.number(id, "stack_count", stacks as i32);
+                        ui.number(id, "stack_count", stacks as i32)?;
                     }
                 } else {
                     ui.set_visible(id, false)?;
@@ -349,11 +346,11 @@ impl Status {
             if let Some(old) = self.last_hero_class.take()
                 && let Ok(cls) = ui.class(&old)
             {
-                let _ = ui.set_class(self.center_block, &cls, false);
+                ui.set_class(self.center_block, &cls, false)?;
             }
             if let Some(new) = hero_class {
                 if let Ok(cls) = ui.class(new) {
-                    let _ = ui.set_class(self.center_block, &cls, true);
+                    ui.set_class(self.center_block, &cls, true)?;
                 }
                 self.last_hero_class = Some(new.to_owned());
             }
@@ -361,8 +358,8 @@ impl Status {
         if let Some(aghs_id) = self.aghs
             && self.last_aghs != Some((scepter, shard))
         {
-            let _ = ui.toggle(aghs_id, "HasScepter", scepter);
-            let _ = ui.toggle(aghs_id, "HasShard", shard);
+            ui.toggle(aghs_id, "HasScepter", scepter)?;
+            ui.toggle(aghs_id, "HasShard", shard)?;
             self.last_aghs = Some((scepter, shard));
         }
         self.bind_buffs(ui, buffs)?;

@@ -66,8 +66,8 @@ impl InputRouter {
         {
             return Ok((Some(hover), KeyRoute::Ignored));
         }
-        let (stamp, seat) = hud.displayed().ok_or(PointerError::StaleFrame)?;
-        if stamp != ray.frame().presented() {
+        let displayed = hud.displayed().ok_or(PointerError::StaleFrame)?;
+        if displayed.stamp != ray.frame().presented() {
             return Err(PointerError::StaleFrame);
         }
         let point = ray
@@ -130,10 +130,12 @@ impl InputRouter {
                 if self.pending.is_some() || self.learn {
                     self.cancel();
                     KeyRoute::Cancelled
-                } else {
+                } else if let Some(seat) = displayed.command_seat {
                     KeyRoute::Issue(shift(
                         ray.context(seat, allies).map_err(PointerError::Pick)?,
                     ))
+                } else {
+                    KeyRoute::Ignored
                 }
             }
             _ => KeyRoute::Ignored,

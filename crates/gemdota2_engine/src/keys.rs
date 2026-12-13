@@ -1,6 +1,8 @@
 //! Resolve a shipped DOTAKeys template once at load. Interpret binder names
 //! as data. In particular no console command in a profile is executed.
+use crate::api::Perspective;
 use alloc::collections::BTreeMap;
+use bota_proto::Team;
 use core::str::FromStr;
 use heatel::keyvalues::{Kv, decode_text, parse_ordered};
 
@@ -47,6 +49,18 @@ impl FromStr for Chord {
 }
 
 impl Chord {
+    /// Convert a standardized W3C `KeyboardEvent.code` string and modifier state
+    /// into a canonical `Chord` without platform-specific host lookup tables.
+    #[must_use]
+    pub fn from_w3c_code(code: &str, alt: bool, ctrl: bool, shift: bool) -> Option<Self> {
+        let token = w3c_code_token(code)?;
+        let mut chord = Self::from_str(token).ok()?;
+        chord.alt = alt;
+        chord.ctrl = ctrl;
+        chord.shift = shift;
+        Some(chord)
+    }
+
     fn add(&mut self, modifier: &str) -> Result<(), KeyError> {
         let flag = if modifier.eq_ignore_ascii_case("ALT") {
             &mut self.alt
@@ -66,10 +80,66 @@ impl Chord {
     }
 }
 
+fn w3c_code_token(code: &str) -> Option<&str> {
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
+        && letter.as_bytes()[0].is_ascii_alphabetic()
+    {
+        return Some(letter);
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && digit.len() == 1
+        && digit.as_bytes()[0].is_ascii_digit()
+    {
+        return Some(digit);
+    }
+    if let Some(fnum) = code.strip_prefix('F')
+        && let Ok(n) = fnum.parse::<u8>()
+        && (1..=12).contains(&n)
+    {
+        return Some(code);
+    }
+    Some(match code {
+        "ArrowLeft" => "LEFT",
+        "ArrowRight" => "RIGHT",
+        "ArrowUp" => "UP",
+        "ArrowDown" => "DOWN",
+        "Home" => "HOME",
+        "Space" => "SPACE",
+        "Escape" => "ESCAPE",
+        "Tab" => "TAB",
+        "Enter" | "NumpadEnter" => "ENTER",
+        "BracketLeft" => "[",
+        "BracketRight" => "]",
+        "Minus" => "MINUS",
+        "Equal" => "EQUALS",
+        "Backslash" => "\\",
+        "Backquote" => "`",
+        "Comma" => ",",
+        "Period" => ".",
+        "Slash" => "/",
+        "Semicolon" => ";",
+        "Quote" => "'",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbilityKeybind {
     Slot(u8),
     Ultimate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaybackKey {
+    TogglePause,
+    Slower,
+    Faster,
+    SeekBack,
+    SeekForward,
+    Perspective(Perspective),
+    FocusSeat(u8),
+    CenterHero,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +161,7 @@ pub enum Hotkey {
     TeamChat,
     AllChat,
     Cancel,
+    Playback(PlaybackKey),
 }
 
 fn action(name: &str) -> Option<Hotkey> {
@@ -155,7 +226,20 @@ fn binding(row: &Kv) -> Result<Option<Chord>, KeyError> {
     Ok(Some(chord))
 }
 
-pub struct Keys(BTreeMap<Chord, Hotkey>);
+pub struct Keys {
+    bindings: BTreeMap<Chord, Hotkey>,
+    playback: BTreeMap<Chord, PlaybackKey>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self {
+            bindings: BTreeMap::new(),
+            playback: BTreeMap::new(),
+        }
+        .with_playback_defaults()
+    }
+}
 
 impl Keys {
     pub fn import(bytes: &[u8], template: &str) -> Result<Self, KeyError> {
@@ -224,7 +308,63 @@ impl Keys {
                 insert(chord, intent)?;
             }
         }
-        Ok(Self(keys))
+        Ok(Self {
+            bindings: keys,
+            playback: BTreeMap::new(),
+        })
+    }
+
+    /// Install standard TAB scoreboard, HOME hero-center, 1-0 focus, and
+    /// playback transport bindings without overriding imported profile keys.
+    #[must_use]
+    pub fn with_playback_defaults(mut self) -> Self {
+        let mut bind = |name: &str, hotkey: Hotkey| {
+            if let Ok(chord) = name.parse::<Chord>() {
+                self.bindings.entry(chord).or_insert(hotkey);
+                if let Hotkey::Playback(pb) = hotkey {
+                    self.playback.entry(chord).or_insert(pb);
+                }
+            }
+        };
+        bind("TAB", Hotkey::Scoreboard);
+        bind("ESCAPE", Hotkey::Cancel);
+        bind("HOME", Hotkey::Playback(PlaybackKey::CenterHero));
+        bind("SPACE", Hotkey::Playback(PlaybackKey::TogglePause));
+        bind("[", Hotkey::Playback(PlaybackKey::Slower));
+        bind("MINUS", Hotkey::Playback(PlaybackKey::Slower));
+        bind("]", Hotkey::Playback(PlaybackKey::Faster));
+        bind("EQUALS", Hotkey::Playback(PlaybackKey::Faster));
+        bind("LEFT", Hotkey::Playback(PlaybackKey::SeekBack));
+        bind("LEFTARROW", Hotkey::Playback(PlaybackKey::SeekBack));
+        bind("RIGHT", Hotkey::Playback(PlaybackKey::SeekForward));
+        bind("RIGHTARROW", Hotkey::Playback(PlaybackKey::SeekForward));
+        bind(
+            "F1",
+            Hotkey::Playback(PlaybackKey::Perspective(Perspective::Team(Team::Radiant))),
+        );
+        bind(
+            "F2",
+            Hotkey::Playback(PlaybackKey::Perspective(Perspective::Team(Team::Dire))),
+        );
+        bind(
+            "F3",
+            Hotkey::Playback(PlaybackKey::Perspective(Perspective::Spectator)),
+        );
+        for (name, seat) in [
+            ("1", 0),
+            ("2", 1),
+            ("3", 2),
+            ("4", 3),
+            ("5", 4),
+            ("6", 5),
+            ("7", 6),
+            ("8", 7),
+            ("9", 8),
+            ("0", 9),
+        ] {
+            bind(name, Hotkey::Playback(PlaybackKey::FocusSeat(seat)));
+        }
+        self
     }
 
     pub(crate) fn command(&self, mut chord: Chord) -> Option<(Hotkey, bool)> {
@@ -239,6 +379,13 @@ impl Keys {
     }
 
     pub fn lookup(&self, chord: Chord) -> Option<Hotkey> {
-        self.0.get(&chord).copied()
+        self.bindings.get(&chord).copied()
+    }
+
+    pub fn lookup_playback(&self, chord: Chord) -> Option<PlaybackKey> {
+        if let Some(Hotkey::Playback(pb)) = self.bindings.get(&chord).copied() {
+            return Some(pb);
+        }
+        self.playback.get(&chord).copied()
     }
 }

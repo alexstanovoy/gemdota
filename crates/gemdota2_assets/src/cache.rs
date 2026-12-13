@@ -117,7 +117,11 @@ fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
         let result = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         if let Err(e) = result.and_then(|()| fs::rename(&staging, path)) {
-            let _ = fs::remove_file(staging);
+            if let Err(cleanup_err) = fs::remove_file(&staging)
+                && cleanup_err.kind() != ErrorKind::NotFound
+            {
+                return Err(cleanup_err.into());
+            }
             return Err(e.into());
         }
         return Ok(());

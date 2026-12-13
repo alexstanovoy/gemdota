@@ -2,8 +2,8 @@
 //! observation. Final admission still runs when the app consumes the input.
 mod pointer;
 use crate::api::{
-    AbilityKeybind, AbilityPress, Action, Chord, Hotkey, Input, InputError, Keys, Picker,
-    Presented, WorldFrame,
+    AbilityKeybind, AbilityPress, Action, Chord, Control, Hotkey, Input, InputError, Keys,
+    MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick, WorldFrame,
 };
 use crate::input::Binding;
 use bota_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
@@ -16,6 +16,7 @@ pub enum KeyRoute {
     Cancelled,
     Chat(Audience),
     Scoreboard(bool),
+    CenterHero,
     Learn,
     Aim(Aim),
     Quick(Aim),
@@ -60,6 +61,87 @@ impl InputRouter {
         self.learn = false;
     }
 
+    /// Mode-blind physical down edge routed through one `Keys` table and `MatchSnapshot`.
+    pub fn press_snapshot(
+        &mut self,
+        chord: Chord,
+        snap: &MatchSnapshot<'_>,
+    ) -> Result<KeyRoute, InputError> {
+        let Some((key, shift)) = self.keys.command(chord) else {
+            return Ok(KeyRoute::Ignored);
+        };
+        match key {
+            Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
+            Hotkey::Cancel => {
+                self.cancel();
+                return Ok(KeyRoute::Cancelled);
+            }
+            Hotkey::Playback(pb) => return Ok(self.route_playback(pb, snap)),
+            _ => {}
+        }
+        let Some(seat) = snap.authority.seat else {
+            // Observer / recording: if an imported profile shadowed a playback key (e.g. F1),
+            // allow the fallback playback keybinding when unseated.
+            if let Some(pb) = self.keys.lookup_playback(chord) {
+                return Ok(self.route_playback(pb, snap));
+            }
+            return Ok(KeyRoute::Ignored);
+        };
+        let Some(frame) = snap.frame.as_ref() else {
+            return Ok(KeyRoute::Ignored);
+        };
+        self.route_seated_key(key, shift, frame, seat)
+    }
+
+    fn route_playback(&mut self, key: PlaybackKey, snap: &MatchSnapshot<'_>) -> KeyRoute {
+        let auth = snap.authority;
+        match key {
+            PlaybackKey::CenterHero => KeyRoute::CenterHero,
+            PlaybackKey::FocusSeat(idx) => {
+                if snap.frame.is_some() {
+                    KeyRoute::Issue(Input::Focus(Some(SlotId(idx))))
+                } else {
+                    KeyRoute::Ignored
+                }
+            }
+            PlaybackKey::TogglePause if auth.pause == PauseRight::Local => {
+                let paused = snap.playback.is_some_and(|p| p.paused);
+                let ctl = if paused {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                };
+                KeyRoute::Issue(Input::Transport(ctl))
+            }
+            PlaybackKey::Slower if auth.rate => snap.playback.map_or(KeyRoute::Ignored, |pb| {
+                KeyRoute::Issue(Input::Transport(Control::Rate(pb.speed.slower())))
+            }),
+            PlaybackKey::Faster if auth.rate => snap.playback.map_or(KeyRoute::Ignored, |pb| {
+                KeyRoute::Issue(Input::Transport(Control::Rate(pb.speed.faster())))
+            }),
+            PlaybackKey::SeekBack => {
+                let (Some((first, _)), Some(frame)) = (auth.seek, snap.frame.as_ref()) else {
+                    return KeyRoute::Ignored;
+                };
+                let step = u32::from(frame.rate().hz()) * 5;
+                let target = frame.header().tick.saturating_sub(step).max(first.index());
+                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::from_record(target))))
+            }
+            PlaybackKey::SeekForward => {
+                let (Some(_), Some(frame)) = (auth.seek, snap.frame.as_ref()) else {
+                    return KeyRoute::Ignored;
+                };
+                let step = u32::from(frame.rate().hz()) * 5;
+                let target = frame.header().tick.saturating_add(step);
+                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::from_record(target))))
+            }
+            PlaybackKey::Perspective(perspective) if auth.perspectives.contains(perspective) => {
+                KeyRoute::Issue(Input::Perspective(perspective))
+            }
+            _ => KeyRoute::Ignored,
+        }
+    }
+
     /// Physical down edge. A press with an explicit modified binding wins
     /// over the generic queue modifier.
     pub fn press(
@@ -71,12 +153,23 @@ impl InputRouter {
         let Some((key, shift)) = self.keys.command(chord) else {
             return Ok(KeyRoute::Ignored);
         };
+        self.route_seated_key(key, shift, frame, seat)
+    }
+
+    fn route_seated_key(
+        &mut self,
+        key: Hotkey,
+        shift: bool,
+        frame: &WorldFrame<'_>,
+        seat: SlotId,
+    ) -> Result<KeyRoute, InputError> {
         match key {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
             Hotkey::Cancel => {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
+            Hotkey::Playback(_) => return Ok(KeyRoute::Ignored),
             Hotkey::TeamChat | Hotkey::AllChat => {
                 self.cancel();
                 return Ok(KeyRoute::Chat(if key == Hotkey::TeamChat {

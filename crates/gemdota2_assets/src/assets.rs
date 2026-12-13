@@ -124,16 +124,18 @@ impl Assets {
     }
 
     /// Call in the engine's event handler, after the recorded completion instant.
-    pub fn publish(&mut self, completion: Completion) -> Result<()> {
+    /// Returns the newly published slot range `[start..end)` for O(shard) indexing.
+    pub fn publish(&mut self, completion: Completion) -> Result<std::ops::Range<usize>> {
+        let start = completion.start;
         let count = completion.pages.len();
-        let slots = self.pending(completion.request, completion.start, count)?;
+        let slots = self.pending(completion.request, start, count)?;
         for (slot, page) in slots.iter_mut().zip(completion.pages) {
             *slot = Slot::Ready(page);
         }
         self.census.pending -= count;
         self.census.ready += count;
         self.census.resident_bytes += completion.heap_bytes as u64;
-        Ok(())
+        Ok(start..start + count)
     }
 
     pub fn failed(&mut self, pack: &Pack, request: Request, rejected: bool) -> Result<()> {

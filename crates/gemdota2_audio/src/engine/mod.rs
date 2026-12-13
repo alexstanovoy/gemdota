@@ -214,6 +214,9 @@ impl AudioEngine {
     pub fn sample(&self) -> Sample {
         self.now
     }
+    pub fn perspective(&self) -> Perspective {
+        self.perspective
+    }
     pub fn clock(&self) -> Clock {
         self.clock
     }
@@ -222,6 +225,11 @@ impl AudioEngine {
     }
     pub fn drain(&mut self) -> impl Iterator<Item = Command> + '_ {
         self.commands.drain(..)
+    }
+    /// Remove the first `count` commands already consumed by `Mixer::pull` / `DeviceSupervisor::produce`.
+    pub fn drain_prefix(&mut self, count: usize) {
+        let n = count.min(self.commands.len());
+        self.commands.drain(..n);
     }
     pub fn receipts(&self) -> &[Receipt] {
         &self.receipts

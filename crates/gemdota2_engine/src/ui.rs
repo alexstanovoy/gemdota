@@ -4,7 +4,7 @@ mod controls;
 mod shop;
 mod tooltip;
 use crate::api::{
-    Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
+    Action, Input, Instant, LobbyView, MatchSnapshot, Outcome, Phase, Presented, TickRate,
     WorldFrame,
 };
 use crate::input::Binding;
@@ -15,9 +15,19 @@ use bota_proto::{
 };
 use gemdota2_ui::{
     ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
-    Work, hud,
+    Viewport, Work, hud,
 };
 pub use shop::{Purchase, Quote};
+
+// Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
+// shop products use 1<<16 + item, and native controls use u32::MAX - idx.
+const TOP_FOCUS_BASE: u32 = 1 << 15;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DisplayedHud {
+    pub stamp: Presented,
+    pub command_seat: Option<SlotId>,
+}
 
 pub enum HudPress {
     Scan(Presented, bota_proto::SlotId),
@@ -92,7 +102,9 @@ pub struct MatchHud {
     item_buttons: Vec<PanelId>,
     abilities: Vec<hud::AbilitySlot>,
     buffs: Vec<hud::BuffSlot>,
-    shown: Option<(Presented, SlotId)>,
+    shown: Option<DisplayedHud>,
+    top_slots: [Option<SlotId>; 10],
+    top_revision: u64,
     scores: Option<hud::Scoreboard>,
     hero_names: BTreeMap<u16, LocKey>,
     hero_portraits: BTreeMap<HeroId, Image>,
@@ -137,6 +149,8 @@ impl MatchHud {
             item_hosts,
             item_buttons,
             shown: None,
+            top_slots: [None; 10],
+            top_revision: 0,
             scores: None,
             hero_names: BTreeMap::new(),
             hero_portraits: BTreeMap::new(),
@@ -186,12 +200,25 @@ impl MatchHud {
         self.hud.ui.stock_image_paths()
     }
 
-    pub(crate) fn displayed(&self) -> Option<(Presented, bota_proto::SlotId)> {
+    /// Convenience constant for `MatchHud::bind` when no live shop quotes apply.
+    pub const NO_QUOTES: Option<fn(ItemId) -> Quote> = None;
+
+    pub(crate) fn displayed(&self) -> Option<DisplayedHud> {
         self.shown
     }
+
+    pub fn displayed_stamp(&self) -> Option<Presented> {
+        self.shown.map(|d| d.stamp)
+    }
+
     pub fn ui(&self) -> &Ui {
         &self.hud.ui
     }
+
+    pub fn resize(&mut self, viewport: Viewport) {
+        self.hud.resize(viewport);
+    }
+
     pub fn flip(&mut self, right: bool) {
         self.flipped = right;
     }
@@ -204,84 +231,131 @@ impl MatchHud {
         }
     }
 
-    /// Take the roster, result and displayed seat from the same session.
-    pub fn bind<S: SessionPort>(&mut self, at: Instant, app: &ClientApp<S>) -> Result<Work, Error> {
-        let frame = &app
-            .sample(at)
-            .map_err(|_| Error::InvalidBinding("no displayed match"))?;
-        let lobby = app.lobby();
-        let seat = lobby.slot.ok_or(Error::InvalidBinding("no local seat"))?;
-        let now = ui_time(at);
+    #[must_use]
+    pub fn scores_open(&self) -> bool {
+        self.scores.is_some()
+    }
+
+    /// Mode-blind HUD binding over one `MatchSnapshot` (Live Player, Live Spectator, or Recording).
+    /// Displays `inspected_seat = snap.viewpoint.focus.or(snap.authority.seat).or(first_player)`;
+    /// command buttons are active iff `snap.phase == Phase::Playing && snap.authority.seat == inspected_seat`.
+    pub fn bind<F>(&mut self, snap: &MatchSnapshot<'_>, quotes: Option<F>) -> Result<Work, Error>
+    where
+        F: Fn(ItemId) -> Quote,
+    {
+        let frame = snap
+            .frame
+            .as_ref()
+            .ok_or(Error::InvalidBinding("no displayed match"))?;
+        let now = ui_time(snap.at);
         if now < self.hud.ui.time() {
             return Err(Error::TimeRegression);
         }
-        let player = frame
-            .players()
-            .iter()
-            .find(|p| p.slot == seat)
-            .ok_or(Error::InvalidBinding("unknown local seat"))?;
-        let gold = player
-            .gold
-            .ok_or(Error::InvalidBinding("withheld local gold"))?;
-        let unit = frame.hero(seat).map(|hero| hero.observation());
-        self.slots(frame, seat, unit)?;
+        let inspected_seat = snap
+            .viewpoint
+            .focus
+            .or(snap.authority.seat)
+            .or_else(|| frame.players().first().map(|p| p.slot));
+        let player =
+            inspected_seat.and_then(|slot| frame.players().iter().find(|p| p.slot == slot));
+        if snap.authority.seat.is_some() && snap.authority.seat == inspected_seat {
+            let local = player.ok_or(Error::InvalidBinding("unknown local seat"))?;
+            if local.gold.is_none() {
+                return Err(Error::InvalidBinding("withheld local gold"));
+            }
+        }
+        let can_command = snap.phase == Phase::Playing
+            && snap.authority.seat.is_some()
+            && snap.authority.seat == inspected_seat;
+        let gold = player.and_then(|p| p.gold).unwrap_or(0);
+        let unit = inspected_seat
+            .and_then(|slot| frame.hero(slot))
+            .map(|hero| hero.observation());
+        if let Some(seat) = inspected_seat {
+            self.slots(frame, seat, unit, can_command)?;
+        } else {
+            self.controls.clear();
+            self.abilities.clear();
+        }
         if let Some(board) = &mut self.scores {
             score_rows(
                 board,
                 &self.hud.ui,
                 &mut self.hero_names,
                 frame,
-                lobby,
+                snap.lobby,
                 player,
             )?;
         }
-        let winner = match app.phase() {
+        let winner = match snap.phase {
             Phase::Ended(Outcome::Finished(Team::Radiant)) => Some(hud::Winner::Radiant),
             Phase::Ended(Outcome::Finished(Team::Dire)) => Some(hud::Winner::Dire),
             _ => None,
         };
         self.messages.clear();
         self.messages.extend(
-            app.chat()
+            snap.chat
                 .iter()
                 .rev()
-                .filter(|line| line.at <= at && line.heard.tick.is_some())
+                .filter(|line| line.at <= snap.at && line.heard.tick.is_some())
                 .filter_map(|line| line.message.as_ref())
                 .take(self.hud.chat_capacity())
                 .cloned(),
         );
         self.messages.reverse();
-        let (courier, death, glyph, scan) = if app.phase() == Phase::Playing {
+        let (courier, death, glyph, scan) = if can_command && let Some(active_player) = player {
             (
-                self.controls.courier(frame, player)?,
-                self.controls.death(frame, player)?,
+                self.controls.courier(frame, active_player)?,
+                self.controls.death(frame, active_player)?,
                 self.controls.glyph(frame)?,
-                self.controls.scan(frame, player)?,
+                self.controls.scan(frame, active_player)?,
             )
         } else {
             self.controls.clear();
-            (None, None, None, None)
+            let glyph = player
+                .and_then(|p| frame.glyph_for(p.team))
+                .map(|g| hud::TeamAbility {
+                    action: None,
+                    charges: g.charges.map(u16::from),
+                    active: g.active_for > 0,
+                    recharging: None,
+                });
+            let scan = frame.scan().map(|s| hud::TeamAbility {
+                action: None,
+                charges: Some(u16::from(s.charges)),
+                ..Default::default()
+            });
+            (None, None, glyph, scan)
         };
-        if app.phase() != Phase::Playing {
+        if !can_command {
             self.close_shop();
         }
         let mut top = scoreboard(frame)?;
-        self.apply_portraits(&mut top, frame);
+        self.bind_topbar_slots(&mut top, frame)?;
         self.collect_buffs(unit);
-        let tip = self.resolve_tooltip(frame, Some(player), unit);
-        let portrait = self
-            .hud_portraits
-            .get(&player.hero)
-            .or_else(|| self.hero_portraits.get(&player.hero))
-            .cloned();
-        let hero_class = bota_core::hero_def(player.hero).map(|d| d.key);
-        let scepter = player.scepter_active.unwrap_or(false)
-            || player.upgrades.is_some_and(|u| u.scepter_blessing);
-        let shard = player.upgrades.is_some_and(|u| u.shard);
+        let tip = self.resolve_tooltip(frame, player, unit);
+        let portrait = player.and_then(|p| {
+            self.hud_portraits
+                .get(&p.hero)
+                .or_else(|| self.hero_portraits.get(&p.hero))
+                .cloned()
+        });
+        let hero_class = player
+            .and_then(|p| bota_core::hero_def(p.hero))
+            .map(|d| d.key);
+        let scepter = player.is_some_and(|p| {
+            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
+        });
+        let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
         let map = self.build_minimap(frame);
+        let shop = if can_command && let Some(seat) = snap.authority.seat {
+            self.shop.bind(frame, seat, quotes)?
+        } else {
+            hud::ShopView::default()
+        };
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
-            shop: self.shop.bind(app, frame, seat)?,
+            shop,
             chat: hud::ChatView {
                 messages: &self.messages,
                 ..Default::default()
@@ -307,7 +381,7 @@ impl MatchHud {
                 .map(|actor| inventory(actor, frame.rate(), &self.item_icons))
                 .transpose()?
                 .unwrap_or_default(),
-            hero: unit.map(|actor| stats(actor, player)),
+            hero: player.zip(unit).map(|(p, actor)| stats(actor, p)),
             portrait,
             hero_class,
             scepter,
@@ -317,88 +391,12 @@ impl MatchHud {
             ..Default::default()
         };
         let work = self.hud.bind(now, &facts)?;
-        self.shown = Some((frame.presented(), seat));
-        Ok(work)
-    }
-
-    /// Bind a replay or spectator frame without live command admission or shop quotes.
-    pub fn bind_spectator(
-        &mut self,
-        at: Instant,
-        frame: &WorldFrame<'_>,
-        focus: Option<SlotId>,
-    ) -> Result<Work, Error> {
-        let now = ui_time(at);
-        if now < self.hud.ui.time() {
-            return Err(Error::TimeRegression);
-        }
-        self.controls.clear();
-        self.close_shop();
-        let player = focus
-            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
-            .or_else(|| frame.players().first());
-        let unit = player.and_then(|p| frame.hero(p.slot).map(|h| h.observation()));
-        if let Some(p) = player {
-            self.slots(frame, p.slot, unit)?;
-        } else {
-            self.abilities.clear();
-        }
-        let mut top = scoreboard(frame)?;
-        self.apply_portraits(&mut top, frame);
-        self.collect_buffs(unit);
-        let tip = self.resolve_tooltip(frame, player, unit);
-        let portrait = player.and_then(|p| {
-            self.hud_portraits
-                .get(&p.hero)
-                .or_else(|| self.hero_portraits.get(&p.hero))
-                .cloned()
+        self.shown = Some(DisplayedHud {
+            stamp: frame.presented(),
+            command_seat: (snap.phase == Phase::Playing)
+                .then_some(snap.authority.seat)
+                .flatten(),
         });
-        let hero_class = player
-            .and_then(|p| bota_core::hero_def(p.hero))
-            .map(|d| d.key);
-        let scepter = player.is_some_and(|p| {
-            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
-        });
-        let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
-        let glyph = player
-            .and_then(|p| frame.glyph_for(p.team))
-            .map(|g| hud::TeamAbility {
-                action: None,
-                charges: g.charges.map(u16::from),
-                active: g.active_for > 0,
-                recharging: None,
-            });
-        let scan = frame.scan().map(|s| hud::TeamAbility {
-            action: None,
-            charges: Some(u16::from(s.charges)),
-            ..Default::default()
-        });
-        let facts = hud::HudFacts {
-            tooltip: tip.as_ref(),
-            gold: player.and_then(|p| p.gold).unwrap_or(0),
-            flipped: self.flipped,
-            map: self.build_minimap(frame),
-            controls: hud::HudControls {
-                glyph,
-                scan,
-                ..Default::default()
-            },
-            abilities: &self.abilities,
-            inventory: unit
-                .map(|actor| inventory(actor, frame.rate(), &self.item_icons))
-                .transpose()?
-                .unwrap_or_default(),
-            hero: player.zip(unit).map(|(p, u)| stats(u, p)),
-            portrait,
-            hero_class,
-            scepter,
-            shard,
-            buffs: &self.buffs,
-            top,
-            ..Default::default()
-        };
-        let work = self.hud.bind(now, &facts)?;
-        self.shown = player.map(|p| (frame.presented(), p.slot));
         Ok(work)
     }
 
@@ -490,9 +488,11 @@ impl MatchHud {
         frame: &WorldFrame<'_>,
         seat: bota_proto::SlotId,
         actor: Option<&UnitView>,
+        can_command: bool,
     ) -> Result<(), Error> {
         let stamp = frame.presented();
-        let changed_feed = self.shown.is_some_and(|(p, _)| {
+        let changed_feed = self.shown.is_some_and(|d| {
+            let p = d.stamp;
             (p.match_id, p.viewer, p.epoch) != (stamp.match_id, stamp.viewer, stamp.epoch)
         });
         if changed_feed {
@@ -508,8 +508,11 @@ impl MatchHud {
         self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
-            let binding = visible
-                .and_then(|(unit, slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)));
+            let binding = if can_command {
+                visible.and_then(|(unit, slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)))
+            } else {
+                None
+            };
             if changed_feed || button.binding != binding {
                 button.revision = button
                     .revision
@@ -532,7 +535,7 @@ impl MatchHud {
                     charges: (a.charges > 0 || a.charge_restore_left > 0)
                         .then_some(u16::from(a.charges)),
                     icon: self.ability_icons.get(&a.id).cloned(),
-                    action: Some(ActionId::new(index as u32, button.revision)),
+                    action: can_command.then(|| ActionId::new(index as u32, button.revision)),
                     ..Default::default()
                 });
             }
@@ -543,14 +546,42 @@ impl MatchHud {
         Ok(())
     }
 
-    fn apply_portraits(&self, top: &mut hud::TopBar, frame: &WorldFrame<'_>) {
-        if self.hero_portraits.is_empty() {
-            return;
+    fn bind_topbar_slots(
+        &mut self,
+        top: &mut hud::TopBar,
+        frame: &WorldFrame<'_>,
+    ) -> Result<(), Error> {
+        let mut next_slots = [None; 10];
+        let mut rad = 0usize;
+        let mut dire = 0usize;
+        for player in frame.players() {
+            match player.team {
+                Team::Radiant if rad < 5 => {
+                    next_slots[rad] = Some(player.slot);
+                    rad += 1;
+                }
+                Team::Dire if dire < 5 => {
+                    next_slots[5 + dire] = Some(player.slot);
+                    dire += 1;
+                }
+                _ => {}
+            }
+        }
+        if self.top_revision == 0 || next_slots != self.top_slots {
+            self.top_revision = self
+                .top_revision
+                .checked_add(1)
+                .ok_or(Error::Limit("topbar focus revision"))?;
+            self.top_slots = next_slots;
         }
         let mut rad = 0usize;
         let mut dire = 0usize;
         for player in frame.players() {
             let portrait = self.hero_portraits.get(&player.hero).cloned();
+            let action = Some(ActionId::new(
+                TOP_FOCUS_BASE + u32::from(player.slot.0),
+                self.top_revision,
+            ));
             let slot = match player.team {
                 Team::Radiant => {
                     let s = top.radiant.get_mut(rad);
@@ -566,43 +597,10 @@ impl MatchHud {
             };
             if let Some(entry) = slot {
                 entry.portrait = portrait;
+                entry.action = action;
             }
         }
-    }
-
-    /// Route pointer events during replay/spectator playback without live command admission.
-    /// Returns the hovered HUD panel (if any) and an activated topbar hero seat (if clicked).
-    pub fn pointer_spectator(
-        &mut self,
-        at: Instant,
-        source: Pointer,
-        event: PointerEvent,
-        frame: &WorldFrame<'_>,
-    ) -> Result<(Option<PanelId>, Option<SlotId>), Error> {
-        let result = self.hud.ui.pointer(ui_time(at), source, event)?;
-        let hovered = self.hud.ui.hovered();
-        let clicked_seat = result.activate.and_then(|target| {
-            let top = self.hud.top_player_panels();
-            let mut cursor = Some(target.panel);
-            while let Some(id) = cursor {
-                if let Some(index) = top.iter().position(|&panel| panel == id) {
-                    let (side, offset) = if index < 5 {
-                        (Team::Radiant, index)
-                    } else {
-                        (Team::Dire, index - 5)
-                    };
-                    return frame
-                        .players()
-                        .iter()
-                        .filter(|p| p.team == side)
-                        .nth(offset)
-                        .map(|p| p.slot);
-                }
-                cursor = self.hud.ui.panel(id).ok()?.parent;
-            }
-            None
-        });
-        Ok((hovered, clicked_seat))
+        Ok(())
     }
 
     pub fn pointer(
@@ -614,26 +612,53 @@ impl MatchHud {
         let Some(target) = self.hud.ui.pointer(ui_time(at), source, event)?.activate else {
             return Ok(None);
         };
-        let Some(action) = target.action else {
-            return Ok(None);
-        };
-        if !self.hud.ui.is_current(target) {
-            return Ok(None);
-        }
-        let Some(button) = self.buttons.get(action.key() as usize) else {
-            return Ok(self.shown.and_then(|(stamp, seat)| {
-                self.shop
-                    .resolve(action, stamp, seat)
-                    .or_else(|| self.controls.resolve(action, stamp))
+        if let Some(action) = target.action {
+            if !self.hud.ui.is_current(target) {
+                return Ok(None);
+            }
+            if let Some(offset) = action.key().checked_sub(TOP_FOCUS_BASE)
+                && offset < 256
+            {
+                if action.revision() != self.top_revision {
+                    return Ok(None);
+                }
+                return Ok(Some(HudPress::Command(Input::Focus(Some(SlotId(
+                    offset as u8,
+                ))))));
+            }
+            let Some(button) = self.buttons.get(action.key() as usize) else {
+                return Ok(self.shown.and_then(|displayed| {
+                    let seat = displayed.command_seat?;
+                    self.shop
+                        .resolve(action, displayed.stamp, seat)
+                        .or_else(|| self.controls.resolve(action, displayed.stamp))
+                }));
+            };
+            if button.panel != target.panel || action.revision() != button.revision {
+                return Ok(None);
+            }
+            return Ok(self.shown.zip(button.binding).map(|(displayed, binding)| {
+                HudPress::Ability(AbilityPress {
+                    stamp: displayed.stamp,
+                    binding,
+                })
             }));
-        };
-        if button.panel != target.panel || action.revision() != button.revision {
-            return Ok(None);
         }
-        Ok(self
-            .shown
-            .zip(button.binding)
-            .map(|((stamp, _), binding)| HudPress::Ability(AbilityPress { stamp, binding })))
+        // Fallback: clicking any non-action child inside a topbar hero frame still focuses that slot.
+        let top = self.hud.top_player_panels();
+        let mut cursor = Some(target.panel);
+        while let Some(id) = cursor {
+            if let Some(index) = top.iter().position(|&panel| panel == id) {
+                return Ok(self
+                    .top_slots
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .map(|slot| HudPress::Command(Input::Focus(Some(slot)))));
+            }
+            cursor = self.hud.ui.panel(id).ok().and_then(|p| p.parent);
+        }
+        Ok(None)
     }
 }
 
@@ -770,7 +795,7 @@ fn score_rows(
     names: &mut BTreeMap<u16, LocKey>,
     frame: &WorldFrame<'_>,
     lobby: LobbyView<'_>,
-    local: &PlayerView,
+    local: Option<&PlayerView>,
 ) -> Result<(), Error> {
     for (side, rows) in [
         (Team::Radiant, &mut board.radiant),
@@ -800,8 +825,8 @@ fn score_rows(
                 }
             };
             row.hero_name = Some(token.clone());
-            row.local = player.slot == local.slot;
-            row.enemy = player.team != local.team;
+            row.local = local.is_some_and(|l| player.slot == l.slot);
+            row.enemy = local.is_some_and(|l| player.team != l.team);
             row.level = Some(u16::from(player.level));
             row.kills = player.kills;
             row.deaths = player.deaths;

@@ -710,7 +710,9 @@ fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
         }
     }
     let mut name = Name(String::new());
-    let _ = write!(&mut name, "{class:?}");
+    if write!(&mut name, "{class:?}").is_err() {
+        // Intentional early stop after the enum variant identifier.
+    }
     *unsupported.entry(name.0).or_default() += 1;
 }
 

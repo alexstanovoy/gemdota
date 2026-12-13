@@ -104,7 +104,8 @@ impl Loader {
             .get(ordinal - 1)
             .ok_or_else(|| JsError::new("unknown request"))?;
         let completion = mount.web.decode(*req, status, range, bytes)?;
-        Ok(mount.assets.publish(completion)?)
+        mount.assets.publish(completion)?;
+        Ok(())
     }
 
     pub fn shards(&self) -> usize {

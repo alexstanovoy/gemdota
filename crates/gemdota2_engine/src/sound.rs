@@ -185,10 +185,49 @@ impl Soundtrack {
         Ok(voice.map(|f| (f.voice, f.micros)))
     }
 
+    pub fn epoch(&self) -> Epoch {
+        self.epoch
+    }
+
+    pub fn perspective(&self) -> Perspective {
+        self.engine.perspective()
+    }
+
+    pub fn routing(&self) -> &Arc<audio::Routing> {
+        self.catalog.routing()
+    }
+
+    /// Re-project the soundtrack onto a fresh epoch and listener perspective
+    /// (e.g., perspective switch, seek, or reconnect), preserving bound casts.
+    pub fn reset(
+        &mut self,
+        epoch: Epoch,
+        perspective: Perspective,
+        seed: Seed,
+        at: Sample,
+        game_tick: i64,
+        reason: audio::End,
+    ) -> Result<(), Error> {
+        self.engine.reset(
+            epoch,
+            perspective,
+            seed,
+            at,
+            GameTime::ticks(game_tick, 0, self.hz),
+            reason,
+        )?;
+        self.epoch = epoch;
+        Ok(())
+    }
+
     pub fn commands(&self) -> &[Command] {
         self.engine.commands()
     }
     pub fn drain(&mut self) -> impl Iterator<Item = Command> + '_ {
         self.engine.drain()
+    }
+    /// Drain exactly the prefix consumed by `Mixer::pull` / `DeviceSupervisor::produce`.
+    pub fn drain_consumed(&mut self, count: usize) {
+        self.engine.drain_prefix(count);
     }
 }

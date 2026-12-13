@@ -1,10 +1,15 @@
-use alloc::{collections::BTreeMap, sync::Arc};
+use alloc::{boxed::Box, collections::BTreeMap, sync::Arc};
 use bota_proto::UnitTemplateId;
-use gemdota2_assets::{Appearance, AssetKey, AssetState, Model, SourceModel};
-use gemdota2_assets::{Assets, Completion, Epoch, Error, Pack, Request};
+use gemdota2_assets::{
+    Appearance, AssetKey, AssetState, Assets, Completion, Descriptor, Epoch, Error, Model, Pack,
+    Request, SourceModel, TemplateId,
+};
 
 pub enum AssetEvent {
-    Mount(Arc<Pack>),
+    Mount {
+        pack: Arc<Pack>,
+        descriptor: Option<Box<Descriptor>>,
+    },
     Bind {
         epoch: Epoch,
         template: UnitTemplateId,
@@ -47,21 +52,47 @@ fn require<T>(state: AssetState<'_, T>) -> Result<&T, AssetError> {
     }
 }
 
+struct Mounted {
+    pack: Arc<Pack>,
+    assets: Assets,
+    descriptor: Option<Box<Descriptor>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Resources {
     generation: u64,
+    residency_version: u64,
     bindings: BTreeMap<UnitTemplateId, AssetKey<Appearance>>,
-    mount: Option<(Arc<Pack>, Assets)>,
+    appearances: BTreeMap<TemplateId, AssetKey<Appearance>>,
+    mount: Option<Mounted>,
     pub stale: u64,
 }
 
 impl Resources {
     pub fn pack(&self) -> Option<&Pack> {
-        Some(&self.mount.as_ref()?.0)
+        Some(&self.mount.as_ref()?.pack)
     }
 
     pub fn active(&self) -> Option<&Assets> {
-        Some(&self.mount.as_ref()?.1)
+        Some(&self.mount.as_ref()?.assets)
+    }
+
+    pub fn descriptor(&self) -> Option<&Descriptor> {
+        self.mount.as_ref()?.descriptor.as_deref()
+    }
+
+    pub fn residency_version(&self) -> u64 {
+        self.residency_version
+    }
+
+    pub fn appearance_by_name(&self, key: &str) -> Option<&Appearance> {
+        let mounted = self.mount.as_ref()?;
+        let id = TemplateId::named(key);
+        let asset_key = *self.appearances.get(&id)?;
+        match mounted.assets.get(asset_key) {
+            AssetState::Ready(app) => Some(app),
+            _ => None,
+        }
     }
 
     pub fn resolve(
@@ -69,12 +100,22 @@ impl Resources {
         body: &crate::api::UnitSample<'_>,
     ) -> Result<ResidentAppearance<'_>, AssetError> {
         let template = body.observation().template.ok_or(AssetError::Missing)?;
-        let (pack, assets) = self.mount.as_ref().ok_or(AssetError::NoMount)?;
+        let mounted = self.mount.as_ref().ok_or(AssetError::NoMount)?;
         let key = *self.bindings.get(&template).ok_or(AssetError::Missing)?;
-        let appearance = require(assets.get(key))?;
-        let model =
-            require(assets.get(pack.key(appearance.base.model).ok_or(AssetError::Missing)?))?;
-        let source = require(assets.get(pack.key(model.source).ok_or(AssetError::Missing)?))?;
+        let appearance = require(mounted.assets.get(key))?;
+        let model = require(
+            mounted.assets.get(
+                mounted
+                    .pack
+                    .key(appearance.base.model)
+                    .ok_or(AssetError::Missing)?,
+            ),
+        )?;
+        let source = require(
+            mounted
+                .assets
+                .get(mounted.pack.key(model.source).ok_or(AssetError::Missing)?),
+        )?;
         Ok(ResidentAppearance {
             template,
             appearance,
@@ -84,27 +125,33 @@ impl Resources {
     }
 
     pub fn apply(&mut self, event: AssetEvent) -> Result<(), AssetError> {
-        if let AssetEvent::Mount(pack) = event {
+        if let AssetEvent::Mount { pack, descriptor } = event {
             self.generation = self
                 .generation
                 .checked_add(1)
                 .ok_or(AssetError::EpochExhausted)?;
             let assets = Assets::new(&pack, Epoch::new(self.generation));
             self.bindings.clear();
-            self.mount = Some((pack, assets));
+            self.appearances.clear();
+            self.mount = Some(Mounted {
+                pack,
+                assets,
+                descriptor,
+            });
+            self.residency_version = self.residency_version.saturating_add(1);
             return Ok(());
         }
-        let (pack, assets) = self.mount.as_mut().ok_or(AssetError::NoMount)?;
+        let mounted = self.mount.as_mut().ok_or(AssetError::NoMount)?;
         let result = match event {
             AssetEvent::Bind {
                 epoch,
                 template,
                 key,
             } => {
-                if epoch != assets.epoch() {
+                if epoch != mounted.assets.epoch() {
                     Err(Error::Stale)
                 } else {
-                    let appearance = require(assets.get(key))?;
+                    let appearance = require(mounted.assets.get(key))?;
                     if !template
                         .key()
                         .is_some_and(|name| appearance.template.matches(name))
@@ -112,16 +159,35 @@ impl Resources {
                         return Err(AssetError::WrongTemplate);
                     }
                     self.bindings.insert(template, key);
-                    Ok(())
+                    Ok(false)
                 }
             }
-            AssetEvent::Ready(completion) => assets.publish(completion),
-            AssetEvent::FetchFailed(request) => assets.failed(pack, request, false),
-            AssetEvent::Rejected(request) => assets.failed(pack, request, true),
-            AssetEvent::Mount(_) => unreachable!("mount handled above"),
+            AssetEvent::Ready(completion) => mounted.assets.publish(completion).map(|range| {
+                // O(shard entries) incremental appearance indexing.
+                for key in mounted.pack.keys_in::<Appearance>(range) {
+                    if let AssetState::Ready(appearance) = mounted.assets.get(key) {
+                        self.appearances.entry(appearance.template).or_insert(key);
+                    }
+                }
+                true
+            }),
+            AssetEvent::FetchFailed(request) => mounted
+                .assets
+                .failed(&mounted.pack, request, false)
+                .map(|()| true),
+            AssetEvent::Rejected(request) => mounted
+                .assets
+                .failed(&mounted.pack, request, true)
+                .map(|()| true),
+            AssetEvent::Mount { .. } => unreachable!("mount handled above"),
         };
         match result {
-            Ok(()) => Ok(()),
+            Ok(changed) => {
+                if changed {
+                    self.residency_version = self.residency_version.saturating_add(1);
+                }
+                Ok(())
+            }
             Err(Error::Stale) => {
                 self.stale = self.stale.saturating_add(1);
                 Ok(())

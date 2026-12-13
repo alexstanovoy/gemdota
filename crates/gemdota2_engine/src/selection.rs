@@ -73,6 +73,10 @@ impl SelectionScreen {
         &self.screen.ui
     }
 
+    pub fn resize(&mut self, viewport: gemdota2_ui::Viewport) {
+        self.screen.ui.resize(viewport);
+    }
+
     pub fn bind(&mut self, at: Instant, lobby: LobbyView<'_>) -> Result<Work, Error> {
         let (left, selecting) = match lobby.pick {
             PickPhase::Selecting { left_ms } | PickPhase::Late { left_ms } => (*left_ms, true),

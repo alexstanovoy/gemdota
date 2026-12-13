@@ -234,6 +234,10 @@ impl Hud {
         self.status.debuff_panels()
     }
 
+    pub fn resize(&mut self, viewport: crate::Viewport) {
+        self.ui.resize(viewport);
+    }
+
     pub fn bind(&mut self, at: UiTime, facts: &HudFacts<'_>) -> Result<Work, Error> {
         if at < self.ui.time() {
             return Err(Error::TimeRegression);

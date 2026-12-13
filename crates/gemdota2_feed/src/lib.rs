@@ -577,8 +577,17 @@ impl Match {
     }
 
     pub fn asset(&mut self, at: Instant, event: AssetEvent) -> Result<(), MatchError> {
+        self.asset_with(at, event, |_| {})
+    }
+
+    pub fn asset_with(
+        &mut self,
+        at: Instant,
+        event: AssetEvent,
+        on_tick: impl FnMut(TickContext<'_>),
+    ) -> Result<(), MatchError> {
         self.app.push_asset(at, event)?;
-        self.app.advance_to(at, |_| {})?;
+        self.app.advance_to(at, on_tick)?;
         Ok(())
     }
 

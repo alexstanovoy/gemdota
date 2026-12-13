@@ -266,6 +266,17 @@ impl Pack {
             .map(|(slot, _)| AssetKey::new(self.graph, slot))
     }
 
+    /// Yield only keys of type `T` within the slot slice `range` (O(range.len())).
+    pub fn keys_in<T: Asset>(&self, range: Range<usize>) -> impl Iterator<Item = AssetKey<T>> + '_ {
+        let end = range.end.min(self.entries.len());
+        let start = range.start.min(end);
+        self.entries[start..end]
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.id.kind == T::KIND)
+            .map(move |(offset, _)| AssetKey::new(self.graph, start + offset))
+    }
+
     pub fn identity(&self) -> Identity {
         self.identity
     }

@@ -559,29 +559,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                     precached_particles.insert(norm);
                 }
             }
-            let _ = block.walk_blocks(|key, rows| {
-                if key == "precache" {
-                    for (field, value) in rows.children() {
-                        let Some(val) = value.as_str() else {
-                            continue;
-                        };
-                        if options.include_audio && field == "soundfile" {
-                            hero_sound_banks.insert(compiled(val));
-                        } else if options.include_particles && field == "particle" {
-                            precached_particles.insert(val.to_owned());
-                        } else if options.include_particles && field == "particle_folder" {
-                            let mut dir = val.replace('\\', "/").to_ascii_lowercase();
-                            if !dir.ends_with('/') {
-                                dir.push('/');
-                            }
-                            particle_folders.insert(dir);
-                        }
-                    }
-                }
-                Ok(())
-            });
-            for (ab_name, ab_block) in block.children_of("AbilityDefinitions") {
-                let _ = ab_block.walk_blocks(|key, rows| {
+            block
+                .walk_blocks(|key, rows| {
                     if key == "precache" {
                         for (field, value) in rows.children() {
                             let Some(val) = value.as_str() else {
@@ -591,10 +570,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                                 hero_sound_banks.insert(compiled(val));
                             } else if options.include_particles && field == "particle" {
                                 precached_particles.insert(val.to_owned());
-                                ability_particle_map
-                                    .entry(ab_name.clone())
-                                    .or_default()
-                                    .push(val.to_owned());
                             } else if options.include_particles && field == "particle_folder" {
                                 let mut dir = val.replace('\\', "/").to_ascii_lowercase();
                                 if !dir.ends_with('/') {
@@ -605,7 +580,36 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                         }
                     }
                     Ok(())
-                });
+                })
+                .map_err(|_| Error::Invalid("hero KV depth limit"))?;
+            for (ab_name, ab_block) in block.children_of("AbilityDefinitions") {
+                ab_block
+                    .walk_blocks(|key, rows| {
+                        if key == "precache" {
+                            for (field, value) in rows.children() {
+                                let Some(val) = value.as_str() else {
+                                    continue;
+                                };
+                                if options.include_audio && field == "soundfile" {
+                                    hero_sound_banks.insert(compiled(val));
+                                } else if options.include_particles && field == "particle" {
+                                    precached_particles.insert(val.to_owned());
+                                    ability_particle_map
+                                        .entry(ab_name.clone())
+                                        .or_default()
+                                        .push(val.to_owned());
+                                } else if options.include_particles && field == "particle_folder" {
+                                    let mut dir = val.replace('\\', "/").to_ascii_lowercase();
+                                    if !dir.ends_with('/') {
+                                        dir.push('/');
+                                    }
+                                    particle_folders.insert(dir);
+                                }
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(|_| Error::Invalid("ability KV depth limit"))?;
             }
         }
         if options.include_audio || options.include_particles {

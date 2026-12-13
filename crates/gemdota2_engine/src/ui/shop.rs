@@ -120,12 +120,15 @@ fn handle(item: ItemId) -> hud::ItemId {
 }
 
 impl Shop {
-    pub fn bind<S: crate::api::SessionPort>(
+    pub fn bind<F>(
         &mut self,
-        app: &crate::api::ClientApp<S>,
         frame: &WorldFrame<'_>,
         seat: SlotId,
-    ) -> Result<hud::ShopView<'_>, Error> {
+        quotes: Option<F>,
+    ) -> Result<hud::ShopView<'_>, Error>
+    where
+        F: Fn(ItemId) -> Quote,
+    {
         if !self.open {
             return Ok(hud::ShopView::default());
         }
@@ -141,9 +144,7 @@ impl Shop {
                 .last
                 .is_none_or(|(old, _)| old.sequence != stamp.sequence)
         {
-            let quote = app
-                .quotes(frame, seat)
-                .ok_or(Error::InvalidBinding("missing buyer"))?;
+            let quote = quotes.ok_or(Error::InvalidBinding("missing buyer"))?;
             for (index, &id) in self.ids.iter().enumerate() {
                 let terms = quote(id);
                 let item = handle(id);

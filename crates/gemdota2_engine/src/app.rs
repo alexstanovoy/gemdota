@@ -320,11 +320,20 @@ impl<S: SessionPort> ClientApp<S> {
         }
     }
 
-    pub(crate) fn quotes<'a>(
+    pub fn quotes<'a>(
         &'a self,
         frame: &'a WorldFrame<'_>,
         seat: SlotId,
     ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a> {
+        self.session.quotes(frame.shop_view(), seat)
+    }
+
+    pub fn quotes_for<'a>(
+        &'a self,
+        snap: &'a MatchSnapshot<'a>,
+    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a> {
+        let seat = snap.authority.seat?;
+        let frame = snap.frame.as_ref()?;
         self.session.quotes(frame.shop_view(), seat)
     }
 
@@ -377,7 +386,7 @@ impl<S: SessionPort> ClientApp<S> {
     }
 
     pub fn push_asset(&mut self, at: Instant, event: AssetEvent) -> Result<(), AppError<S::Error>> {
-        let rank = if matches!(event, AssetEvent::Mount(_)) {
+        let rank = if matches!(event, AssetEvent::Mount { .. }) {
             Source::Control
         } else {
             Source::Asset
@@ -394,6 +403,18 @@ impl<S: SessionPort> ClientApp<S> {
 
     pub fn assets(&self) -> Option<&gemdota2_assets::Assets> {
         self.resources.active()
+    }
+
+    pub fn descriptor(&self) -> Option<&gemdota2_assets::Descriptor> {
+        self.resources.descriptor()
+    }
+
+    pub fn residency_version(&self) -> u64 {
+        self.resources.residency_version()
+    }
+
+    pub fn appearance_by_name(&self, key: &str) -> Option<&gemdota2_assets::Appearance> {
+        self.resources.appearance_by_name(key)
     }
 
     pub fn appearance(

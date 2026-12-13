@@ -284,6 +284,15 @@ pub enum Speed {
 }
 
 impl Speed {
+    pub const ALL: [Self; 6] = [
+        Self::Quarter,
+        Self::Half,
+        Self::Normal,
+        Self::Double,
+        Self::Four,
+        Self::Eight,
+    ];
+
     #[must_use]
     pub const fn quarters(self) -> u8 {
         match self {
@@ -293,6 +302,53 @@ impl Speed {
             Self::Double => 8,
             Self::Four => 16,
             Self::Eight => 32,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_quarters(quarters: u8) -> Option<Self> {
+        match quarters {
+            1 => Some(Self::Quarter),
+            2 => Some(Self::Half),
+            4 => Some(Self::Normal),
+            8 => Some(Self::Double),
+            16 => Some(Self::Four),
+            32 => Some(Self::Eight),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn slower(self) -> Self {
+        match self {
+            Self::Quarter | Self::Half => Self::Quarter,
+            Self::Normal => Self::Half,
+            Self::Double => Self::Normal,
+            Self::Four => Self::Double,
+            Self::Eight => Self::Four,
+        }
+    }
+
+    #[must_use]
+    pub const fn faster(self) -> Self {
+        match self {
+            Self::Quarter => Self::Half,
+            Self::Half => Self::Normal,
+            Self::Normal => Self::Double,
+            Self::Double => Self::Four,
+            Self::Four | Self::Eight => Self::Eight,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Quarter => "0.25x",
+            Self::Half => "0.5x",
+            Self::Normal => "1x",
+            Self::Double => "2x",
+            Self::Four => "4x",
+            Self::Eight => "8x",
         }
     }
 }
