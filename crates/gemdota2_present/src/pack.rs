@@ -33,6 +33,9 @@ use std::{
 
 const TERRAIN_SAMPLES: u32 = 129;
 const MAX_ACTIVE_EFFECTS: usize = 48;
+/// Shift from Source 2 centered world coordinates (`[-MAP_SIZE/2 .. +MAP_SIZE/2]`)
+/// to `bota`'s simulation frame (`[0 .. MAP_SIZE]`).
+pub(crate) const WORLD_OFFSET: i32 = bota_core::rules::MAP_SIZE / 2;
 
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -122,11 +125,23 @@ impl MountedPack {
         matches!(self.assets.get(key), AssetState::Ready(_)).then_some(link)
     }
 
+    pub fn lighting(&self) -> Option<&gemdota2_assets::world::WorldLighting> {
+        self.world()?.lighting.as_ref()
+    }
+
     pub fn fog_bounds(&self) -> Option<[f32; 4]> {
-        self.descriptor
-            .as_ref()?
-            .fog_bounds
-            .map(|b| [b[0] as f32, b[1] as f32, b[2] as f32, b[3] as f32])
+        let offset = WORLD_OFFSET as f32;
+        if let Some(b) = self.descriptor.as_ref().and_then(|d| d.fog_bounds) {
+            return Some([
+                b[0] as f32 + offset,
+                b[1] as f32 + offset,
+                b[2] as f32,
+                b[3] as f32,
+            ]);
+        }
+        self.world()
+            .and_then(|w| w.fog_bounds)
+            .map(|[lo, hi]| [lo[0] + offset, lo[1] + offset, hi[0] - lo[0], hi[1] - lo[1]])
     }
 
     pub fn appearance_for(&self, key: &str) -> Option<&Appearance> {
@@ -147,7 +162,18 @@ pub(crate) fn extract_terrain_grid(
     world: &World,
     fog_bounds: Option<[i32; 4]>,
 ) -> Option<(TerrainGrid, Vec2, Vec2)> {
-    let [min_x, min_y, span_x, span_y] = fog_bounds.unwrap_or([-8192, -8192, 16384, 16384]);
+    let [min_x, min_y, span_x, span_y] = fog_bounds
+        .or_else(|| {
+            world.fog_bounds.map(|[lo, hi]| {
+                [
+                    lo[0].floor() as i32,
+                    lo[1].floor() as i32,
+                    (hi[0] - lo[0]).ceil() as i32,
+                    (hi[1] - lo[1]).ceil() as i32,
+                ]
+            })
+        })
+        .or_else(|| placement_bounds_xy(world))?;
     let span = span_x.max(span_y).max(1024);
     let side = TERRAIN_SAMPLES as usize;
     let cell = span as f64 / (side - 1) as f64;
@@ -171,9 +197,12 @@ pub(crate) fn extract_terrain_grid(
                 continue;
             };
             let skin = resolve_skin(model, placement.skin.as_deref());
+            let mask = model
+                .body_mask(placement.body)
+                .unwrap_or(model.default_mask);
             for (mi, mesh) in model.meshes.iter().enumerate() {
                 if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & model.default_mask == 0)
+                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
                 {
                     continue;
                 }
@@ -248,8 +277,8 @@ pub(crate) fn extract_terrain_grid(
     let cell_fixed = Fixed {
         raw: ((cell * 65536.0).round() as i64).clamp(1, i64::from(i32::MAX)) as i32,
     };
-    let min_xy = Vec2::from_ints(min_x, min_y);
-    let max_xy = Vec2::from_ints(min_x + span, min_y + span);
+    let min_xy = Vec2::from_ints(min_x + WORLD_OFFSET, min_y + WORLD_OFFSET);
+    let max_xy = Vec2::from_ints(min_x + span + WORLD_OFFSET, min_y + span + WORLD_OFFSET);
     let terrain = TerrainGrid::from_heights(
         min_xy,
         cell_fixed,
@@ -258,6 +287,29 @@ pub(crate) fn extract_terrain_grid(
     )
     .ok()?;
     Some((terrain, min_xy, max_xy))
+}
+
+fn placement_bounds_xy(world: &World) -> Option<[i32; 4]> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in &world.placements {
+        let x = p.transform[0][3];
+        let y = p.transform[1][3];
+        if x.is_finite() && y.is_finite() {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+    }
+    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
+        return None;
+    }
+    let span_x = (max_x - min_x).ceil().max(1024.0) as i32;
+    let span_y = (max_y - min_y).ceil().max(1024.0) as i32;
+    Some([min_x.floor() as i32, min_y.floor() as i32, span_x, span_y])
 }
 
 fn is_terrain_material(mat: &Material) -> bool {

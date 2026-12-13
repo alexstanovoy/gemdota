@@ -57,17 +57,45 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
     );
     rig.zoom(100);
     expect(
-        rig.distance(),
-        Expected::contract("zoom-in clamps at minimum 600 units", Fixed::from_int(600)),
+        (rig.distance(), rig.pitch()),
+        Expected::contract(
+            "zoom-in clamps at binary client dota_camera_distance_min (1134) and pitch_min (-38 deg)",
+            (Fixed::from_int(1134), Angle { brads: 58618 }),
+        ),
     );
     rig.zoom(-100);
     expect(
-        rig.distance(),
+        (rig.distance(), rig.pitch()),
         Expected::contract(
-            "zoom-out clamps at maximum 2200 units",
-            Fixed::from_int(2200),
+            "zoom-out clamps at binary client dota_camera_distance_teamspec (2600) and pitch_max (-60 deg)",
+            (Fixed::from_int(2600), Angle { brads: 54613 }),
         ),
     );
+    // Verify CameraRig::camera matches present::view::projection_matrix to < 0.05 px on 720p & 1080p.
+    let flat = TerrainGrid::flat(Fixed::ZERO);
+    let default_rig = CameraRig::new(at(0), Vec2::from_ints(512, -823));
+    for viewport in [[1280_u32, 720], [1920, 1080]] {
+        let cam = default_rig.camera(at(0), viewport, &flat, None).unwrap();
+        let pixel = [viewport[0] * 3 / 4, viewport[1] / 3];
+        let depth = flat.ray_depth(&cam, pixel).unwrap();
+        let pt_raw = cam.world_point_at(pixel, depth).unwrap();
+        let vp = gemdota2_present::view::projection_matrix(&cam).to_cols_array_2d();
+        let x = pt_raw[0] as f32 / 65536.0;
+        let y = pt_raw[1] as f32 / 65536.0;
+        let z = pt_raw[2] as f32 / 65536.0;
+        let cx = vp[0][0] * x + vp[1][0] * y + vp[2][0] * z + vp[3][0];
+        let cy = vp[0][1] * x + vp[1][1] * y + vp[2][1] * z + vp[3][1];
+        let cw = vp[0][3] * x + vp[1][3] * y + vp[2][3] * z + vp[3][3];
+        let px = (cx / cw * 0.5 + 0.5) * viewport[0] as f32;
+        let py = (0.5 - cy / cw * 0.5) * viewport[1] as f32;
+        expect(
+            (px - pixel[0] as f32).abs() < 0.05 && (py - pixel[1] as f32).abs() < 0.05,
+            Expected::contract(
+                "CameraRig::camera projection matches view::projection_matrix within 0.05 px",
+                true,
+            ),
+        );
+    }
     let hero = Vec2::from_ints(-1200, 900);
     rig.center_on(at(3 * ns), hero);
     expect(
@@ -172,10 +200,11 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
         .unwrap();
     presenter.on_wheel(at(1_000_000_000), 2);
     expect(
-        presenter.camera().distance(),
+        presenter.camera().distance().raw < Fixed::from_int(1200).raw
+            && presenter.camera().distance().raw >= Fixed::from_int(1134).raw,
         Expected::contract(
-            "scroll wheel zooms in by 160 units",
-            Fixed::from_int(1134 - 160),
+            "scroll wheel zooms in from default 1200 toward dota_camera_distance_min (1134)",
+            true,
         ),
     );
     let _ = presenter.on_pointer(

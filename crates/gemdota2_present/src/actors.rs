@@ -115,31 +115,37 @@ pub(crate) fn build_actors_from_pack<'a>(
     max_buckets: usize,
 ) -> BTreeMap<UnitTemplateId, ActorEntry> {
     let mut actors = BTreeMap::new();
-    for unit in frame.units() {
-        let Some(template) = unit.observation().template else {
-            continue;
-        };
-        if actors.contains_key(&template) {
-            continue;
-        }
-        if upload.bucket_count() >= max_buckets {
-            break;
-        }
-        let Some(key_name) = template.key() else {
-            continue;
-        };
-        let Some(appearance) = mounted.appearance_for(key_name) else {
-            continue;
-        };
-        if let Some(entry) = build_single_actor(
-            upload,
-            &mounted.pack,
-            &mounted.assets,
-            template,
-            appearance,
-            max_buckets,
-        ) {
-            actors.insert(template, entry);
+    // Stage hero templates first so heroes (and wearables) always fit before creeps/structures.
+    for heroes_only in [true, false] {
+        for unit in frame.units() {
+            if (unit.observation().hero.is_some()) != heroes_only {
+                continue;
+            }
+            let Some(template) = unit.observation().template else {
+                continue;
+            };
+            if actors.contains_key(&template) {
+                continue;
+            }
+            if upload.bucket_count() >= max_buckets {
+                break;
+            }
+            let Some(key_name) = template.key() else {
+                continue;
+            };
+            let Some(appearance) = mounted.appearance_for(key_name) else {
+                continue;
+            };
+            if let Some(entry) = build_single_actor(
+                upload,
+                &mounted.pack,
+                &mounted.assets,
+                template,
+                appearance,
+                max_buckets,
+            ) {
+                actors.insert(template, entry);
+            }
         }
     }
     actors

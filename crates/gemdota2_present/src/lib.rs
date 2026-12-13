@@ -3,6 +3,7 @@
 //! or audio device dependencies; hosts supply timestamps, transport bytes,
 //! surface targets, and device output readers.
 mod actors;
+pub mod fog;
 mod pack;
 pub mod view;
 
@@ -25,7 +26,7 @@ use gemdota2_feed::{Fault, ReplayError, ReplayFeed, Wire, WireError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Batching, Body, Config, Delta, Epoch, FrameStats, GameMicros, Instance, ModelId, Overlay, Page,
-    PageId, Projection, Renderer, Scene, Transform as GpuTransform, Upload,
+    PageId, Projection, Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance,
 };
 use gemdota2_ui::{Pointer, PointerEvent};
 use pack::{
@@ -40,7 +41,13 @@ use std::{
 pub use pack::MountStats;
 
 const EDGE_PAN_MARGIN_PX: u32 = 24;
-const DEFAULT_FOG_BOUNDS: [f32; 4] = [-8192.0, -8192.0, 16384.0, 16384.0];
+const UNMOUNTED_FOG_BOUNDS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const WORLD_OFFSET_Q16: i32 = pack::WORLD_OFFSET << 16;
+const WORLD_OFFSET_F32: f32 = pack::WORLD_OFFSET as f32;
+const WORLD_PROP_KEY: InstanceKey = InstanceKey {
+    slot: u32::MAX - 1,
+    generation: 0,
+};
 const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey {
     slot: u32::MAX,
     generation: 0,
@@ -141,11 +148,12 @@ struct GpuScene {
     renderer: Renderer,
     projection: Projection,
     world_model: Option<ModelId>,
+    world_instances: Vec<WorldInstance>,
     actors: BTreeMap<UnitTemplateId, ActorEntry>,
     attempted_templates: BTreeSet<UnitTemplateId>,
     particle_pages: BTreeMap<Link<Texture>, (PageId, [f32; 4])>,
     has_overlay: bool,
-    fog_initialized: bool,
+    fog: fog::FogGrid,
 }
 
 struct AudioStage {
@@ -321,7 +329,10 @@ impl<P: ClockPort> Presenter<P> {
         MountStats {
             has_pack: true,
             census: mounted.assets.census(),
-            has_world: self.scene.as_ref().is_some_and(|s| s.world_model.is_some())
+            has_world: self
+                .scene
+                .as_ref()
+                .is_some_and(|s| s.world_model.is_some() || !s.world_instances.is_empty())
                 || mounted.world().is_some(),
             has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
             actor_count: self.scene.as_ref().map_or(0, |s| s.actors.len()),
@@ -1247,20 +1258,44 @@ impl<P: ClockPort> Presenter<P> {
         let scene = self.scene.as_mut().expect("scene rebuilt above");
         let mut staged: Vec<StagedBody> = Vec::new();
         if let Some(world_model) = scene.world_model {
-            let zero = gemdota2_gpu_types::Transform {
-                xy: [0, 0],
+            let offset_pose = gemdota2_gpu_types::Transform {
+                xy: [WORLD_OFFSET_Q16, WORLD_OFFSET_Q16],
                 facing: 0,
             };
+            let mut transform = GpuTransform::IDENTITY;
+            transform.origin = [WORLD_OFFSET_Q16, WORLD_OFFSET_Q16, 0];
             staged.push(StagedBody {
                 key: WORLD_INSTANCE_KEY,
                 part: 0,
                 model: world_model,
-                bracket: [zero, zero],
+                bracket: [offset_pose, offset_pose],
                 instance: Instance {
-                    from: GpuTransform::IDENTITY,
-                    to: GpuTransform::IDENTITY,
+                    from: transform,
+                    to: transform,
                     radius: 32767,
                     tint: [1.0; 4],
+                },
+                palette: Vec::new(),
+            });
+        }
+        for (idx, inst) in scene.world_instances.iter().enumerate() {
+            let mut transform = inst.transform;
+            transform.origin[0] = transform.origin[0].saturating_add(WORLD_OFFSET_Q16);
+            transform.origin[1] = transform.origin[1].saturating_add(WORLD_OFFSET_Q16);
+            let pose = gemdota2_gpu_types::Transform {
+                xy: [transform.origin[0], transform.origin[1]],
+                facing: 0,
+            };
+            staged.push(StagedBody {
+                key: WORLD_PROP_KEY,
+                part: idx as u32,
+                model: inst.model,
+                bracket: [pose, pose],
+                instance: Instance {
+                    from: transform,
+                    to: transform,
+                    radius: inst.radius,
+                    tint: inst.tint,
                 },
                 palette: Vec::new(),
             });
@@ -1332,11 +1367,30 @@ impl<P: ClockPort> Presenter<P> {
                 .set_particles(Epoch::new(cut.epoch), &rows, &draws);
         }
 
+        let fog_bounds = self
+            .pack
+            .as_ref()
+            .and_then(MountedPack::fog_bounds)
+            .unwrap_or(UNMOUNTED_FOG_BOUNDS);
+        let fog_patch = if has_frame {
+            match &self.session {
+                SessionMode::Live(wire) => {
+                    let f = wire.app().sample(at).ok();
+                    scene.fog.update(f.as_ref(), fog_bounds)
+                }
+                SessionMode::Replay(feed) => {
+                    let f = feed.sample(at).ok();
+                    scene.fog.update(f.as_ref(), fog_bounds)
+                }
+            }
+        } else {
+            scene.fog.update(None, fog_bounds)
+        };
         let mut deltas = Vec::new();
-        let initial_fog = (!scene.fog_initialized).then_some(Delta::Fog {
-            origin: [0, 0],
-            size: [1, 1],
-            visibility: &[255],
+        let fog_delta = fog_patch.as_ref().map(|patch| Delta::Fog {
+            origin: patch.origin,
+            size: patch.size,
+            visibility: &patch.bytes,
         });
         let ui_pub = if ui_ready && scene.has_overlay {
             if phase == Phase::Selecting {
@@ -1347,7 +1401,7 @@ impl<P: ClockPort> Presenter<P> {
         } else {
             None
         };
-        let extra = initial_fog
+        let extra = fog_delta
             .into_iter()
             .chain(ui_pub.into_iter().flat_map(|p| p.changes()));
         let renderer = &mut scene.renderer;
@@ -1356,25 +1410,38 @@ impl<P: ClockPort> Presenter<P> {
             .publish_with(cut, &bodies, extra, &mut deltas, |batch| {
                 renderer.apply(batch)
             })?;
-        scene.fog_initialized = true;
 
-        let fog_bounds = self
-            .pack
-            .as_ref()
-            .and_then(MountedPack::fog_bounds)
-            .unwrap_or(DEFAULT_FOG_BOUNDS);
+        let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
+        let lighting = self.pack.as_ref().and_then(MountedPack::lighting);
         let camera = self
             .camera
             .camera(at, self.viewport, &self.terrain, hero_pos)
             .map_err(|e| PresentError::Ui(format!("camera: {e:?}")))?;
+        let lighting_origin = [WORLD_OFFSET_F32, WORLD_OFFSET_F32];
         let render_view = match &self.session {
             SessionMode::Live(wire) => {
                 let f = wire.app().sample(at).ok();
-                view::camera_view(&camera, f.as_ref(), sample, fog_bounds)
+                view::camera_view(
+                    &camera,
+                    focus,
+                    f.as_ref(),
+                    lighting,
+                    lighting_origin,
+                    sample,
+                    fog_bounds,
+                )
             }
             SessionMode::Replay(feed) => {
                 let f = feed.sample(at).ok();
-                view::camera_view(&camera, f.as_ref(), sample, fog_bounds)
+                view::camera_view(
+                    &camera,
+                    focus,
+                    f.as_ref(),
+                    lighting,
+                    lighting_origin,
+                    sample,
+                    fog_bounds,
+                )
             }
         };
         let stats = scene
@@ -1390,11 +1457,13 @@ impl<P: ClockPort> Presenter<P> {
         let config = Config {
             size: gpu.size,
             format: gpu.format,
-            shadow_size: 1024,
+            shadow_size: 2048,
             batching: gpu.batching,
             timestamps: false,
             max_bytes: 1024 << 20,
         };
+        let fog_grid = fog::FogGrid::new(fog::FOG_GRID_SIZE);
+        let fog_size = fog_grid.dimensions();
         let has_overlay = self.ui.hud.is_some() || self.ui.selection.is_some();
         let glyph_bytes = if has_overlay {
             vec![0u8; (GLYPH_ATLAS_SIDE * GLYPH_ATLAS_SIDE) as usize]
@@ -1428,7 +1497,7 @@ impl<P: ClockPort> Presenter<P> {
         let mut attempted_templates = BTreeSet::new();
 
         // Preferred unified path: Presenter's MountedPack (Live AND Replay).
-        let (renderer, projection, world_model, actors, particle_pages) =
+        let (renderer, projection, world_model, world_instances, actors, particle_pages) =
             if let Some(mounted) = &mut self.pack {
                 if let Some((hud, _)) = &self.ui.hud {
                     let list = hud.ui().draw_list();
@@ -1443,8 +1512,8 @@ impl<P: ClockPort> Presenter<P> {
                 if let Some(flow) = mounted.water_flow() {
                     upload = upload.with_water_flow(flow);
                 }
-                let reserved_headroom = 40;
-                let actor_budget = Upload::max_draws() / 2;
+                let reserved_headroom = 72;
+                let actor_budget = 84;
                 let frame_opt = match &self.session {
                     SessionMode::Live(wire) => wire.app().sample(at).ok(),
                     SessionMode::Replay(feed) => feed.sample(at).ok(),
@@ -1462,10 +1531,15 @@ impl<P: ClockPort> Presenter<P> {
 
                 let world_budget =
                     Upload::max_draws().saturating_sub(upload.bucket_count() + reserved_headroom);
-                let world_model = if let Some(world) = mounted.world() {
-                    upload.world(world, world_budget, gpu.device.limits().max_buffer_size)?
+                let (world_model, world_instances) = if let Some(world) = mounted.world() {
+                    let uploaded = upload.world_scene(
+                        world,
+                        world_budget,
+                        gpu.device.limits().max_buffer_size,
+                    )?;
+                    (uploaded.static_model, uploaded.instances)
                 } else {
-                    None
+                    (None, Vec::new())
                 };
 
                 if !mounted.hud_image_links.is_empty() {
@@ -1484,13 +1558,20 @@ impl<P: ClockPort> Presenter<P> {
                     capacity: DEFAULT_OVERLAY_CAPACITY,
                 });
                 let (renderer, projection) =
-                    upload.scene_with_overlay(cut, [1, 1], &extra, overlay, |scene| {
+                    upload.scene_with_overlay(cut, fog_size, &extra, overlay, |scene| {
                         Ok::<_, gemdota2_render::Error>((
                             Renderer::new(&gpu.device, &gpu.queue, config, scene)?,
                             Projection::new(scene, &gpu.device.limits())?,
                         ))
                     })?;
-                (renderer, projection, world_model, actors, particle_pages)
+                (
+                    renderer,
+                    projection,
+                    world_model,
+                    world_instances,
+                    actors,
+                    particle_pages,
+                )
             } else if let SessionMode::Live(wire) = &self.session
                 && wire.app().pack().is_some()
                 && wire.app().assets().is_some()
@@ -1512,13 +1593,20 @@ impl<P: ClockPort> Presenter<P> {
                     capacity: DEFAULT_OVERLAY_CAPACITY,
                 });
                 let (renderer, projection) =
-                    upload.scene_with_overlay(cut, [1, 1], &extra, overlay, |scene| {
+                    upload.scene_with_overlay(cut, fog_size, &extra, overlay, |scene| {
                         Ok::<_, gemdota2_render::Error>((
                             Renderer::new(&gpu.device, &gpu.queue, config, scene)?,
                             Projection::new(scene, &gpu.device.limits())?,
                         ))
                     })?;
-                (renderer, projection, None, actors, BTreeMap::new())
+                (
+                    renderer,
+                    projection,
+                    None,
+                    Vec::new(),
+                    actors,
+                    BTreeMap::new(),
+                )
             } else {
                 let overlay = has_overlay.then(|| Overlay {
                     atlas: PageId::new(extra.len() as u32 - 1),
@@ -1530,12 +1618,19 @@ impl<P: ClockPort> Presenter<P> {
                     pages: &extra,
                     materials: &[],
                     models: &[],
-                    fog_size: [1, 1],
+                    fog_size,
                     overlay,
                 };
                 let renderer = Renderer::new(&gpu.device, &gpu.queue, config, &scene)?;
                 let projection = Projection::new(&scene, &gpu.device.limits())?;
-                (renderer, projection, None, BTreeMap::new(), BTreeMap::new())
+                (
+                    renderer,
+                    projection,
+                    None,
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
             };
 
         if let Some((hud, surface)) = &mut self.ui.hud {
@@ -1553,11 +1648,12 @@ impl<P: ClockPort> Presenter<P> {
             renderer,
             projection,
             world_model,
+            world_instances,
             actors,
             attempted_templates,
             particle_pages,
             has_overlay,
-            fog_initialized: false,
+            fog: fog_grid,
         });
         Ok(())
     }

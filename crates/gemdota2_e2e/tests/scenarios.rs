@@ -32,4 +32,6 @@ mod scenarios {
     mod team;
     mod ui;
     mod world;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod world_parity;
 }
