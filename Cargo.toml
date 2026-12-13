@@ -78,12 +78,33 @@ allow_attributes_without_reason = "deny"
 
 [profile.test-release]
 inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = "none"
 debug-assertions = true
 overflow-checks = true
 
 [profile.test-release.package."*"]
+opt-level = 3
 debug-assertions = false
 overflow-checks = false
 
 [profile.release]
+opt-level = "s"
 overflow-checks = true
+lto = true
+codegen-units = 1
+strip = "symbols"
+
+[profile.release.package.gemdota2_render]
+opt-level = 3
+
+[profile.release.package.gemdota2_particles]
+opt-level = 3
+
+[profile.release.package.gemdota2_audio]
+opt-level = 3
+
+[profile.release.package.gemdota2_anim]
+opt-level = 3
