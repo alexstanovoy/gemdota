@@ -28,7 +28,7 @@ fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
         .iter()
         .filter(|a| a.visible)
         .count());
-    hud.bind(at, player.app()).unwrap();
+    super::bind_hud(&mut hud, at, player.app()).unwrap();
     let camera = overhead(Vec2::from_ints(7104, 10560));
     let mut event = |source, gesture, pixel| {
         let pick = frame.picker(&camera, pixel, Fixed::from_int(512)).unwrap();

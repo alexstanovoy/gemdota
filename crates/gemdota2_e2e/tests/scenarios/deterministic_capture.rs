@@ -102,7 +102,7 @@ fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tie
     let report = cook_pack(&options).expect("cook dual capture pack");
 
     let cache = Cache::new(out_dir);
-    let _ = cache
+    cache
         .store(report.cooked.identity, &report.cooked.bytes)
         .expect("store native cache");
     cache
@@ -121,7 +121,7 @@ fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tie
 }
 
 fn record_mid_solo_replay(path: &Path) {
-    let _ = fs::remove_file(path);
+    super::remove_if_exists(path);
     let server = Server::solo_recording(path.to_path_buf());
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
@@ -193,7 +193,7 @@ fn hero_mid_day_spectator() {
         ),
     );
     if let Some(out) = capture_out_dir() {
-        let _ = save_capture_pair(&out.join("single"), tc.id, &capture);
+        save_capture_pair(&out.join("single"), tc.id, &capture).expect("save capture pair");
     }
 }
 
@@ -262,7 +262,7 @@ fn map_mid_day_radiant_fow() {
         ),
     );
     if let Some(out) = capture_out_dir() {
-        let _ = save_capture_pair(&out.join("single"), rad_tc.id, &rad_cap);
+        save_capture_pair(&out.join("single"), rad_tc.id, &rad_cap).expect("save capture pair");
     }
 }
 
@@ -290,7 +290,7 @@ fn map_mid_night_spectator() {
         ),
     );
     if let Some(out) = capture_out_dir() {
-        let _ = save_capture_pair(&out.join("single"), night_tc.id, &night_cap);
+        save_capture_pair(&out.join("single"), night_tc.id, &night_cap).expect("save capture pair");
     }
 }
 
@@ -323,7 +323,7 @@ fn hud_hover_tooltips_and_camera_stability() {
             ),
         );
         if let Some(out) = capture_out_dir() {
-            let _ = save_capture_pair(&out.join("single"), tc.id, &cap);
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
         }
     }
 }
@@ -370,7 +370,7 @@ fn native_vs_web_deterministic_parity() {
             cmp.pixels.delta_e2000_p95,
         );
         if let Some(dir) = &out_dir {
-            let _ = save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
+            save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
                 .expect("write parity review artifacts");
         }
         if !cmp.passed {

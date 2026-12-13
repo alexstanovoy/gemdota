@@ -183,9 +183,22 @@ impl ActorPack {
     }
 
     pub(super) fn deliver(self, player: &mut gemdota2_testkit::Client) {
-        player.asset(AssetEvent::Mount(self.index.clone()));
+        player.asset(AssetEvent::Mount {
+            pack: self.index.clone(),
+            descriptor: None,
+        });
         let epoch = player.app().assets().unwrap().epoch();
         self.publish(epoch, |event| player.asset(event));
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(super) fn index(&self) -> Arc<Pack> {
+        self.index.clone()
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(super) fn shards(&self) -> &[Vec<u8>] {
+        &self.shards
     }
 }
 
@@ -201,8 +214,14 @@ pub(super) fn mount(
     let (_, key, template) = fixture.keys[0];
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.push_asset(at, AssetEvent::Mount(fixture.index.clone()))
-        .unwrap();
+    app.push_asset(
+        at,
+        AssetEvent::Mount {
+            pack: fixture.index.clone(),
+            descriptor: None,
+        },
+    )
+    .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     let epoch = app.assets().unwrap().epoch();
     let available = at.after(Duration::from_nanos(1)).unwrap();

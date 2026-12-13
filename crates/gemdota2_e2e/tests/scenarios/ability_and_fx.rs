@@ -54,7 +54,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         .filter(|a| a.visible)
         .count();
     let mut hud = ui::bar(visible_abilities);
-    hud.bind(at, player.app()).unwrap();
+    super::bind_hud(&mut hud, at, player.app()).unwrap();
     let stamp = player.frame().presented();
     player.act(Input::Play(
         stamp,
@@ -191,7 +191,7 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
     .unwrap();
 
     // Build a Vulkan renderer with both live particle pass and retained Panorama HUD overlay.
-    hud.bind(now, player.app()).unwrap();
+    super::bind_hud(&mut hud, now, player.app()).unwrap();
     let draw_list = hud.ui().draw_list();
     let mut panorama = Panorama::new(&draw_list, 512).unwrap();
     let mut raw_cut = OverlayCut::default();
@@ -234,12 +234,12 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
         &Scene {
             epoch,
             first_sequence: 0,
-            pages: &[sprite_page, atlas_page],
+            pages: &[sprite_page],
             materials: &[],
             models: &[],
             fog_size: [1, 1],
             overlay: Some(Overlay {
-                atlas: PageId::new(1),
+                pages: &[atlas_page],
                 capacity: hud_pub.length.max(1),
             }),
         },

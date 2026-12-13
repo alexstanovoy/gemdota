@@ -165,7 +165,7 @@ fn click_ability(player: &mut Client) {
     let frame = player.app().sample(at).unwrap();
     let abilities = &frame.hero(LOCAL).unwrap().observation().abilities;
     let mut hud = ui::bar(abilities.iter().filter(|v| v.visible).count());
-    hud.bind(at, player.app()).unwrap();
+    super::bind_hud(&mut hud, at, player.app()).unwrap();
     let cursor = hud.ui().viewport().point(851, 973);
     hud.pointer(at, Pointer::Mouse, PointerEvent::Down(cursor))
         .unwrap();

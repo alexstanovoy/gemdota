@@ -89,11 +89,96 @@ class Gates(unittest.TestCase):
             gates.graphs()
 
     def test_g21a_forbids_session_mode_and_replay_feed_outside_feed(self):
-        for symbol in ("enum SessionMode {}", "let r = ReplayFeed::open();"):
+        for symbol in (
+            "enum SessionMode {}",
+            "let r = ReplayFeed::open();",
+            "hud.bind_spectator(at, &frame, focus);",
+            "hud.pointer_spectator(at, src, ev, &frame);",
+            "build_actors_from_app(&mut upload, app, frame, 64);",
+        ):
             gates.single_session_path("feed", "crates/gemdota2_feed/src/lib.rs", symbol)
             for crate in ("present", "native", "web", "e2e", "engine"):
                 with self.subTest(crate=crate, symbol=symbol), self.assertRaisesRegex(SystemExit, "G21a"):
                     gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", symbol)
+
+    def test_g21b_forbids_mode_symbols_in_present_native_and_web(self):
+        for bad in (
+            "struct Playout;",
+            "Timeline::recording();",
+            "fn replay_status(&self) {}",
+            "Presenter::live();",
+            "Client::replay();",
+        ):
+            gates.single_session_path("engine", "crates/gemdota2_engine/src/lib.rs", bad)
+            for crate in ("present", "native", "web"):
+                with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G21b"):
+                    gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+
+    def test_g24_enforces_single_pack_residency_owner(self):
+        gates.single_pack_residency("engine", "crates/gemdota2_engine/src/assets.rs", "Assets::new(&pack, e);")
+        gates.single_pack_residency("assets", "crates/gemdota2_assets/src/assets.rs", "Assets::new(&pack, e);")
+        gates.single_pack_residency("render", "crates/gemdota2_render/tests/render.rs", "Assets::new(&pack, e);")
+        for crate, path, bad in (
+            ("present", "crates/gemdota2_present/src/pack.rs", "struct MountedPack;"),
+            ("present", "crates/gemdota2_present/src/pack.rs", "Assets::new(&pack, epoch);"),
+            ("e2e", "crates/gemdota2_e2e/tests/scenarios/world_parity.rs", "Assets::new(&pack, epoch);"),
+            ("render", "crates/gemdota2_render/src/upload.rs", "Assets::new(&pack, epoch);"),
+        ):
+            with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G24"):
+                gates.single_pack_residency(crate, path, bad)
+
+    def test_g29_rejects_cook_capture_and_dev_crates_in_product(self):
+        for bad_pkg, bad_feat in (
+            ("resvg", set()),
+            ("bota_server", set()),
+            ("tokio", set()),
+            ("gemdota2_assets", {"cook"}),
+            ("gemdota2_testkit", {"capture"}),
+        ):
+            def graph(crate, target, pkg=bad_pkg, feat=bad_feat):
+                if crate == "native":
+                    yield pkg, feat
+
+            with (
+                self.subTest(pkg=bad_pkg, feat=bad_feat),
+                patch.object(gates, "tree", graph),
+                self.assertRaisesRegex(SystemExit, "G29"),
+            ):
+                gates.graphs()
+
+    def test_g31_enforces_thin_hosts_and_no_js_key_map(self):
+        gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", "use gemdota2_present::api::Presenter;")
+        gates.thin_hosts("web", "crates/gemdota2_web/src/lib.rs", "use gemdota2_present::api::Keys;")
+        for bad in (
+            "use gemdota2_engine::api::Keys;",
+            "use gemdota2_feed::Match;",
+            "use gemdota2_render::Tier;",
+            "use gemdota2_ui::Pointer;",
+            "use gemdota2_audio::DeviceReader;",
+            "fn key_name(c: KeyCode) {}",
+            "fn parse_perspective(s: &str) {}",
+            "fn format_replay_title() {}",
+            "KeyCode::KeyA => \"A\",",
+            "const SPEED_STEPS: [u8; 6] = [1,2,4,8,16,32];",
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G31"):
+                gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", bad)
+        for bad_js in ("const KEY_MAP = { ArrowLeft: 'LEFT' };", "const t = { 'KeyA': 'A' };"):
+            with self.subTest(bad_js=bad_js), self.assertRaisesRegex(SystemExit, "G31"):
+                gates.check_non_rust("crates/gemdota2_web/client.js", bad_js)
+
+    def test_g32_enforces_single_gpu_bootstrap(self):
+        gates.single_gpu_bootstrap("present", "crates/gemdota2_present/src/gpu.rs", "instance.request_adapter(&o);")
+        gates.single_gpu_bootstrap("testkit", "crates/gemdota2_testkit/src/capture/native.rs", "adapter.request_device(&d);")
+        for crate, path, bad in (
+            ("native", "crates/gemdota2_native/src/main.rs", "instance.request_adapter(&o);"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "adapter.request_device(&d);"),
+            ("web", "crates/gemdota2_web/src/capture.rs", "instance.request_adapter(&o);"),
+            ("e2e", "crates/gemdota2_e2e/tests/scenarios/device.rs", "adapter.request_device(&d);"),
+            ("present", "crates/gemdota2_present/src/lib.rs", "instance.request_adapter(&o);"),
+        ):
+            with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G32"):
+                gates.single_gpu_bootstrap(crate, path, bad)
 
     def test_g22_enforces_crate_private_world_ownership(self):
         gates.world_ownership("engine", "crates/gemdota2_engine/src/app.rs", "World::start(&start, at);")

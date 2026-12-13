@@ -157,6 +157,96 @@ pub fn assert_repeat_deterministic(
     Ok(first)
 }
 
+/// Render one frame via `presenter` onto an offscreen texture and read back tight row-major RGBA8 pixels.
+pub fn render_and_readback(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    presenter: &mut gemdota2_present::Presenter,
+    at: gemdota2_engine::api::Instant,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Result<Vec<u8>, CaptureError> {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gemdota2-testkit-offscreen"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let stats = presenter
+        .present(at, &view)
+        .map_err(|e| CaptureError::Present(e.to_string()))?;
+    if stats.is_none() {
+        return Err(CaptureError::Present(
+            "presenter did not emit a rendered frame".into(),
+        ));
+    }
+
+    let bytes_per_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("gemdota2-testkit-readback"),
+        size: u64::from(bytes_per_row) * u64::from(size[1]),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(size[1]),
+            },
+        },
+        wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        if tx.send(res).is_err() {
+            // Receiver dropped.
+        }
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| CaptureError::Gpu(format!("device poll: {e:?}")))?;
+    rx.recv()
+        .map_err(|e| CaptureError::Gpu(format!("map channel: {e}")))?
+        .map_err(|e| CaptureError::Gpu(format!("map buffer: {e}")))?;
+    let mapped = slice
+        .get_mapped_range()
+        .map_err(|e| CaptureError::Gpu(format!("mapped range: {e}")))?;
+    let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+    for row in 0..size[1] as usize {
+        let start = row * bytes_per_row as usize;
+        pixels.extend_from_slice(&mapped[start..start + (size[0] * 4) as usize]);
+    }
+    drop(mapped);
+    staging.unmap();
+    Ok(pixels)
+}
+
 /// Write tight row-major RGBA8 pixels as a compressed PNG file.
 pub fn save_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(), CaptureError> {
     let expected = (width as usize) * (height as usize) * 4;

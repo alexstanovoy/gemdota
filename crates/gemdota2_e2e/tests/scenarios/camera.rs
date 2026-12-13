@@ -32,7 +32,7 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
         let mut rig = CameraRig::new(at(0), Vec2::ZERO);
         rig.set_key_pan(at(0), [1, -1]);
         for frame in 1..=(2 * hz) {
-            let _ = rig.focus_at(at(frame * ns / hz));
+            let _focus = rig.focus_at(at(frame * ns / hz));
         }
         expect(
             rig.focus_at(at(2 * ns)),
@@ -192,9 +192,14 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
     );
 
     // Arrow key pan and pointer zoom work cleanly on the shared presenter.
-    let _ = player.frame().hero(SlotId(0)).unwrap();
+    let _hero = player.frame().hero(SlotId(0)).unwrap();
     presenter
-        .on_key(at(0), "RIGHT", false, false, false, true)
+        .on_key(
+            at(0),
+            "ArrowRight",
+            gemdota2_present::Modifiers::default(),
+            true,
+        )
         .unwrap();
     expect(
         presenter.camera().focus_at(at(1_000_000_000)),
@@ -204,7 +209,12 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
         ),
     );
     presenter
-        .on_key(at(1_000_000_000), "RIGHT", false, false, false, false)
+        .on_key(
+            at(1_000_000_000),
+            "ArrowRight",
+            gemdota2_present::Modifiers::default(),
+            false,
+        )
         .unwrap();
     presenter.on_wheel(at(1_000_000_000), 2);
     expect(
@@ -215,11 +225,13 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
             true,
         ),
     );
-    let _ = presenter.on_pointer(
-        at(1_000_000_000),
-        Pointer::Mouse,
-        Gesture::Context(AllyClick::Follow),
-        [640, 360],
-        false,
-    );
+    presenter
+        .on_pointer(
+            at(1_000_000_000),
+            Pointer::Mouse,
+            Gesture::Context(AllyClick::Follow),
+            [640, 360],
+            false,
+        )
+        .unwrap();
 }

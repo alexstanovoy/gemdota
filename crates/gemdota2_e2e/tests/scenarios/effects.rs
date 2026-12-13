@@ -120,20 +120,16 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
 #[test]
 fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating() {
     use fx::gpu::compute::Error;
-    let (device, queue) = pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance.request_adapter(&Default::default()).await.unwrap();
-        adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits {
-                    max_storage_buffers_per_shader_stage: 5,
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .await
-            .unwrap()
-    });
+    let ctx = pollster::block_on(gemdota2_present::gpu::request_headless_with_limits(
+        Some("e2e-effects-5-storage"),
+        wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 5,
+            ..Default::default()
+        },
+        false,
+    ))
+    .unwrap();
+    let (device, queue) = (ctx.device, ctx.queue);
     expect(
         Evaluator::new(&device, &queue, &[]).err(),
         Expected::contract(

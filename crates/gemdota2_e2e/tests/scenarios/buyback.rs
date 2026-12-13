@@ -47,7 +47,7 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
             (true, true, true),
         ),
     );
-    hud.bind(now, local.app()).unwrap();
+    super::bind_hud(&mut hud, now, local.app()).unwrap();
     let ui = hud.ui();
     let panel = ui.resolve(ui.root(), "death_panel_buyback").unwrap();
     let cell = |name| ui.panel(ui.resolve(panel, name).unwrap()).unwrap();
@@ -129,7 +129,7 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
         ),
     );
     let later = local.now();
-    hud.bind(later, local.app()).unwrap();
+    super::bind_hud(&mut hud, later, local.app()).unwrap();
     let ui = hud.ui();
     let button = ui
         .panel(ui.resolve(panel, "BuybackButton").unwrap())

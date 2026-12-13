@@ -129,7 +129,7 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
             .filter(|a| a.visible)
             .count(),
     );
-    bar.bind(now, local.app()).unwrap();
+    super::bind_hud(&mut bar, now, local.app()).unwrap();
     let ui = bar.ui();
     let panel = ui.resolve(ui.root(), "DeliverItemsButton").unwrap();
     let [x, y, w, h] = ui
@@ -156,7 +156,10 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
             .unwrap()
             .1
     };
-    let _ = button(Gesture::Down);
+    expect(
+        matches!(button(Gesture::Down), KeyRoute::Ignored),
+        Expected::contract("button press captures without firing before release", true),
+    );
     let KeyRoute::Issue(clicked) = button(Gesture::Up) else {
         panic!("stock deliver button did not activate")
     };

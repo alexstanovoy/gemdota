@@ -12,9 +12,13 @@ use gemdota2_engine::api::{
     PointerInput, Tick,
 };
 use gemdota2_feed::Match;
-use gemdota2_present::{Presenter, feed_all_shards};
+use gemdota2_present::{Presenter, feed_all_shards, gpu};
 use gemdota2_render::Batching;
-use gemdota2_testkit::{Client, Expected, Install, Manual, Server, expect};
+use gemdota2_testkit::{
+    Client, Expected, Install, Manual, Server,
+    capture::{render_and_readback, save_png},
+    expect,
+};
 use gemdota2_ui::{PanelId, Pointer, Ui, draw::Source as DrawSource};
 use std::{path::Path, sync::Arc};
 
@@ -56,127 +60,22 @@ fn tooltip_quad_count(ui: &Ui, window_name: &str) -> usize {
 }
 
 fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
-            .await
-            .expect("Vulkan GPU adapter");
-        let render_tier = gemdota2_render::Tier::choose(adapter.features()).expect("BC/ETC2/ASTC");
-        let asset_tier = match render_tier {
-            gemdota2_render::Tier::Bc => gemdota2_assets::Tier::Bc,
-            gemdota2_render::Tier::Etc2 => gemdota2_assets::Tier::Etc2,
-            gemdota2_render::Tier::Astc => gemdota2_assets::Tier::Astc,
-        };
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features: render_tier.feature(),
-                ..Default::default()
-            })
-            .await
-            .expect("GPU device");
-        (device, queue, asset_tier)
-    })
+    let ctx = pollster::block_on(gpu::request_headless(Some("e2e-panorama-hud"), true))
+        .expect("Vulkan GPU device");
+    let tier = gpu::asset_tier(ctx.tier.expect("BC/ETC2/ASTC"));
+    (ctx.device, ctx.queue, tier)
 }
 
-fn render_and_readback(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    presenter: &mut Presenter,
-    at: Instant,
-    size: [u32; 2],
-    format: wgpu::TextureFormat,
-) -> Vec<u8> {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("panorama-hud-offscreen"),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let stats = presenter.present(at, &view).expect("present HUD frame");
-    expect(
-        stats.is_some(),
-        Expected::contract("presenter produced a rendered frame", true),
-    );
-
-    let bytes_per_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("panorama-hud-readback"),
-        size: u64::from(bytes_per_row) * u64::from(size[1]),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(size[1]),
-            },
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
-
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res);
-    });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv().unwrap().unwrap();
-    let mapped = slice.get_mapped_range().expect("mapped readback buffer");
-    let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
-    for row in 0..size[1] as usize {
-        let start = row * bytes_per_row as usize;
-        pixels.extend_from_slice(&mapped[start..start + (size[0] * 4) as usize]);
-    }
-    drop(mapped);
-    staging.unmap();
-    pixels
-}
-
-fn maybe_dump_ppm(name: &str, size: [u32; 2], rgba: &[u8]) {
+fn maybe_dump_png(name: &str, size: [u32; 2], rgba: &[u8]) {
     let Some(dir) = std::env::var_os("GEMDOTA2_CAPTURE_DIR") else {
         return;
     };
-    let dir = std::path::PathBuf::from(dir);
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{name}.ppm"));
-    let mut out = format!("P6\n{} {}\n255\n", size[0], size[1]).into_bytes();
-    out.reserve((size[0] * size[1] * 3) as usize);
-    for px in rgba.as_chunks::<4>().0 {
-        out.extend_from_slice(&px[..3]);
-    }
-    std::fs::write(path, out).expect("write capture ppm");
+    let path = std::path::PathBuf::from(dir).join(format!("{name}.png"));
+    save_png(&path, size[0], size[1], rgba).expect("write capture png");
 }
 
 fn record_hud_replay(path: &Path) {
-    let _ = std::fs::remove_file(path);
+    super::remove_if_exists(path);
     let server = Server::solo_recording(path.to_path_buf());
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
@@ -234,7 +133,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let work =
         std::env::temp_dir().join(format!("gemdota2_e2e_panorama_hud_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
+    super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
     let brp_path = work.join("hud.brp");
     let cache_dir = work.join("pack-cache");
@@ -255,7 +154,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let report = cook_pack(&options).expect("cook scoped HUD pack");
 
     let cache = Cache::new(&cache_dir);
-    let _ = cache
+    cache
         .store(report.cooked.identity, &report.cooked.bytes)
         .expect("store pack");
     cache
@@ -298,8 +197,9 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         .expect("pause replay");
     presenter.center_on_hero(at(ns + 2000));
     let normal_rgba =
-        render_and_readback(&device, &queue, &mut presenter, at(ns + 3000), size, format);
-    maybe_dump_ppm("hud-normal", size, &normal_rgba);
+        render_and_readback(&device, &queue, &mut presenter, at(ns + 3000), size, format)
+            .expect("render normal frame");
+    maybe_dump_png("hud-normal", size, &normal_rgba);
 
     // 1. Inspect rendered HUD draw list: aspect-preserved Aghs, real HP/MP gradients, portrait, minimap markers.
     let (
@@ -444,11 +344,12 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         at(t_ab + fade),
         size,
         format,
-    );
-    maybe_dump_ppm("hud-tooltip-ability", size, &ab_rgba);
+    )
+    .expect("render ability tooltip");
+    maybe_dump_png("hud-tooltip-ability", size, &ab_rgba);
     let ab_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipAbilityWindow");
     let no_click_through = presenter
-        .replay_status(at(t_ab + fade))
+        .transport_status(at(t_ab + fade))
         .unwrap()
         .selected_unit
         .is_none();
@@ -478,14 +379,15 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             false,
         )
         .expect("hover passive ability");
-    let _ = render_and_readback(
+    render_and_readback(
         &device,
         &queue,
         &mut presenter,
         at(t_pass + fade),
         size,
         format,
-    );
+    )
+    .expect("render passive tooltip");
     let pass_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipAbilityWindow");
     expect(
         (matches!(pass_hover, Some(Hover::Panel(_))), pass_quads > 0),
@@ -507,8 +409,9 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         at(t_gold + fade),
         size,
         format,
-    );
-    maybe_dump_ppm("hud-tooltip-other", size, &gold_rgba);
+    )
+    .expect("render gold tooltip");
+    maybe_dump_png("hud-tooltip-other", size, &gold_rgba);
     let gold_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipGoldWindow");
     expect(
         (
@@ -534,8 +437,9 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         at(t_glyph + fade),
         size,
         format,
-    );
-    maybe_dump_ppm("hud-tooltip-glyph", size, &glyph_rgba);
+    )
+    .expect("render glyph tooltip");
+    maybe_dump_png("hud-tooltip-glyph", size, &glyph_rgba);
     let glyph_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipGlyphWindow");
     expect(
         (
@@ -560,8 +464,9 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         at(t_tp + fade),
         size,
         format,
-    );
-    maybe_dump_ppm("hud-tooltip-item", size, &tp_rgba);
+    )
+    .expect("render tp tooltip");
+    maybe_dump_png("hud-tooltip-item", size, &tp_rgba);
     let tp_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipAbilityWindow");
     expect(
         (matches!(tp_hover, Some(Hover::Panel(_))), tp_quads > 0),
@@ -584,8 +489,9 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             at(t_cur + fade),
             size,
             format,
-        );
-        maybe_dump_ppm("hud-tooltip-buff", size, &buff_rgba);
+        )
+        .expect("render buff tooltip");
+        maybe_dump_png("hud-tooltip-buff", size, &buff_rgba);
         let buff_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipBuffWindow");
         expect(
             (matches!(buff_hover, Some(Hover::Panel(_))), buff_quads > 0),
@@ -601,14 +507,15 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let world_hover = presenter
         .on_pointer(at(t_cur), Pointer::Mouse, Gesture::Move, [640, 260], false)
         .expect("hover 3d world");
-    let _ = render_and_readback(
+    render_and_readback(
         &device,
         &queue,
         &mut presenter,
         at(t_cur + fade),
         size,
         format,
-    );
+    )
+    .expect("render closed tooltip frame");
     let closed_quads = tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipAbilityWindow")
         + tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipGoldWindow")
         + tooltip_quad_count(presenter.hud_ui().unwrap(), "DOTATooltipGlyphWindow")
@@ -651,7 +558,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             .filter(|a| a.visible)
             .count(),
     );
-    hud.bind(now, local.app()).unwrap();
+    super::bind_hud(&mut hud, now, local.app()).unwrap();
     let mut router = InputRouter::new(
         Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
     );
@@ -678,11 +585,11 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
                 &ray,
             )
             .unwrap();
-        hud.bind(now, local.app()).unwrap();
+        super::bind_hud(hud, now, local.app()).unwrap();
         for _ in 0..16 {
             Client::step(local, other);
         }
-        hud.bind(local.now(), local.app()).unwrap();
+        super::bind_hud(hud, local.now(), local.app()).unwrap();
         hover
     };
 
@@ -729,5 +636,5 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         ),
     );
 
-    let _ = std::fs::remove_dir_all(&work);
+    super::remove_dir_if_exists(&work);
 }

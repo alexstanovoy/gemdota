@@ -35,7 +35,36 @@ mod scenarios {
     mod shop;
     mod team;
     mod ui;
+    mod wave_a2;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod wave_a2_gpu;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;
+
+    pub(crate) fn bind_hud(
+        hud: &mut gemdota2_engine::api::MatchHud,
+        at: gemdota2_engine::api::Instant,
+        app: &gemdota2_engine::api::ClientApp<gemdota2_feed::Session>,
+    ) -> Result<gemdota2_ui::Work, gemdota2_ui::Error> {
+        let snap = app.snapshot(at);
+        hud.bind(&snap, app.quotes_for(&snap))
+    }
+
+    pub(crate) fn remove_if_exists(path: &std::path::Path) {
+        if let Err(err) = std::fs::remove_file(path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            panic!("failed to remove {}: {err}", path.display());
+        }
+    }
+
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    pub(crate) fn remove_dir_if_exists(path: &std::path::Path) {
+        if let Err(err) = std::fs::remove_dir_all(path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            panic!("failed to remove dir {}: {err}", path.display());
+        }
+    }
 }

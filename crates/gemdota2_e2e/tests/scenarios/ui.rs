@@ -34,9 +34,9 @@ fn live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability() {
         .iter()
         .filter(|ability| ability.visible)
         .count());
-    bar.bind(now, player.app()).unwrap();
+    super::bind_hud(&mut bar, now, player.app()).unwrap();
     expect(
-        bar.bind(now, player.app()).unwrap(),
+        super::bind_hud(&mut bar, now, player.app()).unwrap(),
         Expected::owner("no dirty work with identical bindings", Work::default()),
     );
     let label = |scope: &str, name: &str| {
@@ -207,9 +207,9 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
         .count();
     let mut hud = bar(slots);
     hud.show_scores(true);
-    hud.bind(now, local.app()).unwrap();
+    super::bind_hud(&mut hud, now, local.app()).unwrap();
     expect(
-        hud.bind(now, local.app()).unwrap(),
+        super::bind_hud(&mut hud, now, local.app()).unwrap(),
         Expected::contract("retained roster at the same cut", Work::default()),
     );
     let ui = hud.ui();
@@ -257,7 +257,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
     other.act(Input::Leave);
     local.act(Input::EndTurn);
     local.until("win", |app| matches!(app.phase(), Phase::Ended(_)));
-    hud.bind(local.now(), local.app()).unwrap();
+    super::bind_hud(&mut hud, local.now(), local.app()).unwrap();
     let ui = hud.ui();
     let panel = ui.resolve(ui.root(), "VictoryLabel").unwrap();
     expect(
@@ -301,13 +301,13 @@ fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
         UiTime::ZERO,
     );
     let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 2).unwrap());
-    hud.bind(before, local.app()).unwrap();
+    super::bind_hud(&mut hud, before, local.app()).unwrap();
     let line = hud.ui().resolve(hud.ui().root(), "ChatLine0").unwrap();
     expect(
         hud.ui().panel(line).unwrap().text.as_deref(),
         Expected::contract("no future echo in a historical bind", None),
     );
-    hud.bind(received, local.app()).unwrap();
+    super::bind_hud(&mut hud, received, local.app()).unwrap();
     expect(
         hud.ui().panel(line).unwrap().text.as_deref(),
         Expected::contract(
@@ -316,7 +316,7 @@ fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
         ),
     );
     expect(
-        hud.bind(received, local.app()).unwrap(),
+        super::bind_hud(&mut hud, received, local.app()).unwrap(),
         Expected::contract("no duplicate or reshaped echo", Work::default()),
     );
 }

@@ -15,7 +15,7 @@ fn at(nanos: u64) -> Instant {
 
 fn record_real_solo_replay() -> Vec<u8> {
     let path = std::env::temp_dir().join(format!("gemdota2_e2e_replay_{}.brp", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    super::remove_if_exists(&path);
     {
         let server = Server::solo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -37,7 +37,7 @@ fn record_real_solo_replay() -> Vec<u8> {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let bytes = std::fs::read(&path).expect("server wrote .brp replay");
-    let _ = std::fs::remove_file(&path);
+    super::remove_if_exists(&path);
     bytes
 }
 
@@ -118,7 +118,7 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
     // 5. Seek backward to opening tick bumps epoch and resets SceneReader to a clean baseline.
     let mut reader = SceneReader::default();
-    let _ = feed.app().next_scene(&mut reader);
+    let _baseline = feed.app().next_scene(&mut reader);
     let epoch_before_seek = after_2x.epoch;
     let seek_at = after_2x_at + 1000;
     feed.input_with(
@@ -223,7 +223,7 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
         "gemdota2_e2e_replay_full_msgs_{}.brp",
         std::process::id()
     ));
-    let _ = std::fs::remove_file(&path);
+    super::remove_if_exists(&path);
     {
         let server = Server::demo_recording(path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -249,7 +249,7 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
     let bytes = std::fs::read(&path).expect("server wrote .brp replay");
-    let _ = std::fs::remove_file(&path);
+    super::remove_if_exists(&path);
 
     let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let step_ns: u64 = 100_000_000;
@@ -332,7 +332,7 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 fn record_action_solo_replay(path: &std::path::Path) {
-    let _ = std::fs::remove_file(path);
+    super::remove_if_exists(path);
     let server = Server::solo_recording(path.to_path_buf());
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
@@ -387,109 +387,13 @@ fn record_action_solo_replay(path: &std::path::Path) {
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
-    pollster::block_on(async {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            })
-            .await
-            .expect("Vulkan GPU adapter");
-        let render_tier = gemdota2_render::Tier::choose(adapter.features()).expect("BC/ETC2/ASTC");
-        let asset_tier = match render_tier {
-            gemdota2_render::Tier::Bc => gemdota2_assets::Tier::Bc,
-            gemdota2_render::Tier::Etc2 => gemdota2_assets::Tier::Etc2,
-            gemdota2_render::Tier::Astc => gemdota2_assets::Tier::Astc,
-        };
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_features: render_tier.feature(),
-                ..Default::default()
-            })
-            .await
-            .expect("GPU device");
-        (device, queue, asset_tier)
-    })
-}
-
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-fn render_and_readback(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    presenter: &mut gemdota2_present::Presenter,
-    at: Instant,
-    size: [u32; 2],
-    format: wgpu::TextureFormat,
-) -> Vec<u8> {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("replay-offscreen"),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let stats = presenter.present(at, &view).expect("present replay frame");
-    expect(
-        stats.is_some(),
-        Expected::contract("presenter produced a rendered frame", true),
-    );
-
-    let bytes_per_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("replay-readback"),
-        size: u64::from(bytes_per_row) * u64::from(size[1]),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &staging,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(bytes_per_row),
-                rows_per_image: Some(size[1]),
-            },
-        },
-        wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
-
-    let slice = staging.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |res| {
-        let _ = tx.send(res);
-    });
-    let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    rx.recv().unwrap().unwrap();
-    let mapped = slice.get_mapped_range().expect("mapped readback buffer");
-    let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
-    for row in 0..size[1] as usize {
-        let start = row * bytes_per_row as usize;
-        pixels.extend_from_slice(&mapped[start..start + (size[0] * 4) as usize]);
-    }
-    drop(mapped);
-    staging.unmap();
-    pixels
+    let ctx = pollster::block_on(gemdota2_present::gpu::request_headless(
+        Some("e2e-replay"),
+        true,
+    ))
+    .expect("Vulkan GPU device");
+    let tier = gemdota2_present::gpu::asset_tier(ctx.tier.expect("BC/ETC2/ASTC"));
+    (ctx.device, ctx.queue, tier)
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
@@ -501,6 +405,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     };
     use gemdota2_present::{Presenter, feed_all_shards};
     use gemdota2_render::Batching;
+    use gemdota2_testkit::capture::render_and_readback;
     use gemdota2_web::WebClient;
     use std::sync::Arc;
 
@@ -508,7 +413,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let work =
         std::env::temp_dir().join(format!("gemdota2_e2e_pack_replay_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
+    super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
     let brp_path = work.join("match.brp");
     let cache_dir = work.join("pack-cache");
@@ -581,7 +486,8 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .input(at(ns), Input::Transport(Control::Seek(combat_tick)))
         .expect("seek to mid combat");
     presenter.center_on_hero(at(ns));
-    let pixels = render_and_readback(&device, &queue, &mut presenter, at(ns), size, format);
+    let pixels =
+        render_and_readback(&device, &queue, &mut presenter, at(ns), size, format).expect("render");
     let stats = presenter.mount_stats();
     let mut non_black = 0usize;
     let mut distinct_rgb = std::collections::BTreeSet::new();
@@ -614,16 +520,17 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     presenter
         .input(at(t_pause), Input::Transport(Control::Pause))
         .expect("pause");
-    let paused_a = presenter.replay_status(at(t_pause)).unwrap();
-    let _ = render_and_readback(
+    let paused_a = presenter.transport_status(at(t_pause)).unwrap();
+    render_and_readback(
         &device,
         &queue,
         &mut presenter,
         at(t_pause + 2 * ns),
         size,
         format,
-    );
-    let paused_b = presenter.replay_status(at(t_pause + 2 * ns)).unwrap();
+    )
+    .expect("render paused");
+    let paused_b = presenter.transport_status(at(t_pause + 2 * ns)).unwrap();
     expect(
         (paused_a.paused, paused_b.paused, paused_b.tick),
         Expected::contract(
@@ -639,29 +546,31 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     presenter
         .input(at(t_half), Input::Transport(Control::Resume))
         .expect("resume");
-    let _ = render_and_readback(
+    render_and_readback(
         &device,
         &queue,
         &mut presenter,
         at(t_half + ns),
         size,
         format,
-    );
-    let after_half = presenter.replay_status(at(t_half + ns)).unwrap();
+    )
+    .expect("render half speed");
+    let after_half = presenter.transport_status(at(t_half + ns)).unwrap();
 
     let t_double = t_half + ns + 1000;
     presenter
         .input(at(t_double), Input::Transport(Control::Rate(Speed::Double)))
         .expect("2x");
-    let _ = render_and_readback(
+    render_and_readback(
         &device,
         &queue,
         &mut presenter,
         at(t_double + ns),
         size,
         format,
-    );
-    let after_double = presenter.replay_status(at(t_double + ns)).unwrap();
+    )
+    .expect("render double speed");
+    let after_double = presenter.transport_status(at(t_double + ns)).unwrap();
     expect(
         (
             after_half.speed_quarters,
@@ -690,8 +599,9 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             Input::Perspective(Perspective::Team(Team::Radiant)),
         )
         .expect("radiant view");
-    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_rad), size, format);
-    let rad_status = presenter.replay_status(at(t_rad)).unwrap();
+    render_and_readback(&device, &queue, &mut presenter, at(t_rad), size, format)
+        .expect("render radiant");
+    let rad_status = presenter.transport_status(at(t_rad)).unwrap();
 
     let t_dire = t_rad + 1000;
     presenter
@@ -700,15 +610,17 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             Input::Perspective(Perspective::Team(Team::Dire)),
         )
         .expect("dire view");
-    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_dire), size, format);
-    let dire_status = presenter.replay_status(at(t_dire)).unwrap();
+    render_and_readback(&device, &queue, &mut presenter, at(t_dire), size, format)
+        .expect("render dire");
+    let dire_status = presenter.transport_status(at(t_dire)).unwrap();
 
     let t_spec = t_dire + 1000;
     presenter
         .input(at(t_spec), Input::Perspective(Perspective::Spectator))
         .expect("spectator view");
-    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_spec), size, format);
-    let spec_status = presenter.replay_status(at(t_spec)).unwrap();
+    render_and_readback(&device, &queue, &mut presenter, at(t_spec), size, format)
+        .expect("render spectator");
+    let spec_status = presenter.transport_status(at(t_spec)).unwrap();
     expect(
         (
             rad_status.tick,
@@ -734,7 +646,8 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .bytes
         .write_web(report.cooked.identity, &mut web_bin)
         .expect("encode web pack");
-    let mut web_client = WebClient::open_replay(&replay_bytes, 0, "spectator").expect("web replay");
+    let mut web_client =
+        WebClient::open_recording(&replay_bytes, 0, "spectator").expect("web recording");
     let idx_range = web_client
         .begin_pack(&report.descriptor.encode(), &web_manifest.encode())
         .expect("begin_pack");
@@ -758,7 +671,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .expect("hydrate web pack");
     let web_pack_json = web_client.pack_status();
     let web_replay_json = web_client
-        .replay_status(1_000_000)
+        .transport_status(1_000_000)
         .expect("status")
         .unwrap();
     expect(
@@ -777,5 +690,5 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         ),
     );
 
-    let _ = std::fs::remove_dir_all(&work);
+    super::remove_dir_if_exists(&work);
 }

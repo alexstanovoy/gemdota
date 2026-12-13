@@ -44,7 +44,7 @@ fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() 
             .filter(|a| a.visible)
             .count(),
     );
-    bar.bind(now, local.app()).unwrap();
+    super::bind_hud(&mut bar, now, local.app()).unwrap();
     let ui = bar.ui();
     let button = |scope, name| {
         let root = ui.resolve(ui.root(), scope).unwrap();

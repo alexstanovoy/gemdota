@@ -23,8 +23,14 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
     let mut app = ClientApp::new(Session::default());
     let now = Clock::new(Manual::default()).now().unwrap();
     let at = |n| now.after(Duration::from_nanos(n)).unwrap();
-    app.push_asset(now, AssetEvent::Mount(pack.clone()))
-        .unwrap();
+    app.push_asset(
+        now,
+        AssetEvent::Mount {
+            pack: pack.clone(),
+            descriptor: None,
+        },
+    )
+    .unwrap();
     app.advance_to(now, |_| {}).unwrap();
     let decode = |app: &ClientApp<Session>| {
         let epoch = app.assets().unwrap().epoch();
@@ -34,8 +40,14 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
     };
     let stale = decode(&app);
     app.push_asset(at(3), AssetEvent::Ready(stale)).unwrap();
-    app.push_asset(at(1), AssetEvent::Mount(pack.clone()))
-        .unwrap();
+    app.push_asset(
+        at(1),
+        AssetEvent::Mount {
+            pack: pack.clone(),
+            descriptor: None,
+        },
+    )
+    .unwrap();
     app.advance_to(at(1), |_| {}).unwrap();
     let fresh = decode(&app);
     app.push_asset(at(5), AssetEvent::Ready(fresh)).unwrap();
@@ -86,7 +98,14 @@ fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
         .unwrap();
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.push_asset(at, AssetEvent::Mount(web.shared())).unwrap();
+    app.push_asset(
+        at,
+        AssetEvent::Mount {
+            pack: web.shared(),
+            descriptor: None,
+        },
+    )
+    .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     expect(
         std::ptr::eq(app.pack().unwrap(), web.pack()),

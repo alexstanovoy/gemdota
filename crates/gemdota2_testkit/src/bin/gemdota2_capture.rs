@@ -208,7 +208,7 @@ fn run(cli: Cli) -> Result<(), CaptureError> {
     if cli.repeat
         && let Some(first_spec) = specs.first()
     {
-        let _ = assert_repeat_deterministic(&web, first_spec)?;
+        assert_repeat_deterministic(&web, first_spec)?;
     }
 
     let policy = ParityPolicy::native_vs_web();

@@ -25,7 +25,7 @@ fn mount() -> MatchHud {
 
 fn quote(hud: &mut MatchHud, player: &mut Client, cost: &str) -> Input {
     let at = player.now();
-    hud.bind(at, player.app()).unwrap();
+    super::bind_hud(hud, at, player.app()).unwrap();
     let ui = hud.ui();
     let shop = ui.resolve(ui.root(), "shop").unwrap();
     let result = ui
@@ -75,7 +75,7 @@ fn a_stock_alias_search_row_buys_the_exact_product_on_the_real_server() {
     let mut hud = mount();
     hud.open_shop(ShopTab::Upgrades, Some(PlayerText::new("HEX").unwrap()))
         .unwrap();
-    hud.bind(player.now(), player.app()).unwrap();
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
     for _ in 0..10 {
         Client::step(&mut player, &mut other);
     }
@@ -121,7 +121,7 @@ fn an_owned_component_changes_the_live_offer_and_revokes_the_previous_price() {
     let mut hud = mount();
     hud.open_shop(ShopTab::Upgrades, Some(PlayerText::new("HEX").unwrap()))
         .unwrap();
-    hud.bind(player.now(), player.app()).unwrap();
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
     for _ in 0..10 {
         Client::step(&mut player, &mut other);
     }

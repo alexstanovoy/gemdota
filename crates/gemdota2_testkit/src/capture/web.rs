@@ -218,7 +218,11 @@ impl CaptureBackend for WebHarness {
             std::process::id(),
             PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let _ = fs::remove_dir_all(&profile_dir);
+        if let Err(err) = fs::remove_dir_all(&profile_dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
         fs::create_dir_all(&profile_dir)?;
 
         let url = format!("http://127.0.0.1:{port}/");
@@ -227,9 +231,16 @@ impl CaptureBackend for WebHarness {
 
         let stderr_tail = child.stop_and_read_stderr();
         stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(("127.0.0.1", port));
-        let _ = server_thread.join();
-        let _ = fs::remove_dir_all(&profile_dir);
+        // Best-effort wake for blocking accept(); listener may already have closed.
+        drop(TcpStream::connect(("127.0.0.1", port)));
+        if let Err(err) = server_thread.join() {
+            eprintln!("capture http server thread panicked: {err:?}");
+        }
+        if let Err(err) = fs::remove_dir_all(&profile_dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("cleanup temp profile {}: {err}", profile_dir.display());
+        }
 
         match wait_result {
             Ok(ServerEvent::Done) => {}
@@ -312,12 +323,15 @@ impl ChildGuard {
         let Some(mut child) = self.child.take() else {
             return String::new();
         };
-        let _ = child.kill();
-        let _ = child.wait();
+        // Child may already have exited cleanly before teardown.
+        drop(child.kill());
+        drop(child.wait());
         let mut stderr = String::new();
         if let Some(mut pipe) = child.stderr.take() {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
+            if let Err(err) = pipe.read_to_end(&mut buf) {
+                eprintln!("read chromium stderr: {err}");
+            }
             let raw = String::from_utf8_lossy(&buf);
             let filtered: Vec<&str> = raw
                 .lines()
@@ -333,8 +347,8 @@ impl ChildGuard {
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            drop(child.kill());
+            drop(child.wait());
         }
     }
 }
@@ -353,14 +367,20 @@ fn spawn_http_server(
             let Ok(stream) = stream else {
                 continue;
             };
-            let _ = stream.set_nodelay(true);
+            if let Err(err) = stream.set_nodelay(true) {
+                eprintln!("capture http nodelay: {err}");
+            }
             let state = state.clone();
             workers.push(thread::spawn(move || {
-                let _ = handle_connection(stream, &state);
+                if let Err(err) = handle_connection(stream, &state) {
+                    eprintln!("capture http connection error: {err}");
+                }
             }));
         }
         for handle in workers {
-            let _ = handle.join();
+            if let Err(err) = handle.join() {
+                eprintln!("capture http worker panicked: {err:?}");
+            }
         }
     })
 }
@@ -474,12 +494,16 @@ fn serve_post(
     body: &[u8],
 ) -> std::io::Result<()> {
     if path == "/done" {
-        let _ = state.events.send(ServerEvent::Done);
+        if let Err(err) = state.events.send(ServerEvent::Done) {
+            eprintln!("capture /done receiver closed: {err}");
+        }
         return send_simple(stream, 200, "OK", "text/plain", b"ok");
     }
     if path == "/error" {
         let msg = String::from_utf8_lossy(body).into_owned();
-        let _ = state.events.send(ServerEvent::Error(msg));
+        if let Err(err) = state.events.send(ServerEvent::Error(msg)) {
+            eprintln!("capture /error receiver closed: {err}");
+        }
         return send_simple(stream, 200, "OK", "text/plain", b"recorded");
     }
     if let Some(idx_str) = path.strip_prefix("/result/")
@@ -504,9 +528,12 @@ fn serve_post(
                 return send_simple(stream, 200, "OK", "text/plain", b"ok");
             }
             Err(err) => {
-                let _ = state
+                if let Err(send_err) = state
                     .events
-                    .send(ServerEvent::Error(format!("decode result {idx}: {err}")));
+                    .send(ServerEvent::Error(format!("decode result {idx}: {err}")))
+                {
+                    eprintln!("capture result error receiver closed: {send_err}");
+                }
                 return send_simple(
                     stream,
                     400,

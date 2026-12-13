@@ -6,7 +6,7 @@ use gemdota2_assets::{
 };
 use gemdota2_engine::api::{Clock, Instant, Manual};
 use gemdota2_feed::Match;
-use gemdota2_present::{Presenter, capture::execute_capture, feed_all_shards};
+use gemdota2_present::{Presenter, capture::execute_capture, feed_all_shards, gpu};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -24,34 +24,16 @@ pub struct NativeHarness {
 
 impl NativeHarness {
     pub fn new() -> Result<Self, CaptureError> {
-        pollster::block_on(async {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| CaptureError::Gpu(format!("request Vulkan adapter: {e}")))?;
-            let adapter_info = adapter.get_info();
-            let tier = gemdota2_render::Tier::choose(adapter.features())
-                .map_err(|e| CaptureError::Gpu(format!("choose texture tier: {e}")))?;
-            let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor {
-                    label: Some("gemdota2-native-capture"),
-                    required_features: tier.feature(),
-                    required_limits: wgpu::Limits::default(),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| CaptureError::Gpu(format!("request Vulkan device: {e}")))?;
-            Ok(Self {
-                device,
-                queue,
-                adapter_info,
-                tier,
-            })
+        let ctx = pollster::block_on(gpu::request_headless(Some("gemdota2-native-capture"), true))
+            .map_err(|e| CaptureError::Gpu(e.to_string()))?;
+        let tier = ctx
+            .tier
+            .ok_or_else(|| CaptureError::Gpu("missing required compression tier".into()))?;
+        Ok(Self {
+            device: ctx.device,
+            queue: ctx.queue,
+            adapter_info: ctx.info,
+            tier,
         })
     }
 
@@ -67,11 +49,7 @@ impl NativeHarness {
 
     #[must_use]
     pub fn asset_tier(&self) -> gemdota2_assets::Tier {
-        match self.tier {
-            gemdota2_render::Tier::Bc => gemdota2_assets::Tier::Bc,
-            gemdota2_render::Tier::Astc => gemdota2_assets::Tier::Astc,
-            gemdota2_render::Tier::Etc2 => gemdota2_assets::Tier::Etc2,
-        }
+        gpu::asset_tier(self.tier)
     }
 }
 
@@ -151,7 +129,7 @@ fn mount_pack_any(
             .decode(req, 206, &range.content_range(), &bytes)
             .map_err(|e| CaptureError::Pack(format!("decode web shard: {e}")))?;
         presenter
-            .on_pack_ready(completion)
+            .on_pack_ready(at, completion)
             .map_err(|e| CaptureError::Pack(format!("publish web shard: {e}")))?;
     }
     Ok(())

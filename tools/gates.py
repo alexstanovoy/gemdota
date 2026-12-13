@@ -11,7 +11,29 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
 WASM = "wasm32-unknown-unknown"
-PROBES = {"snapshot", "deterministic-render", "perf-count", "perf-scenes", "web-probe", "fixture", "match-data"}
+PROBES = {
+    "snapshot",
+    "deterministic-render",
+    "perf-count",
+    "perf-scenes",
+    "web-probe",
+    "fixture",
+    "match-data",
+    "cook",
+    "capture",
+}
+PRODUCT_DENY = {
+    "resvg",
+    "usvg",
+    "tiny-skia",
+    "ctt-astcenc",
+    "ctt-etcpak",
+    "zune-jpeg",
+    "bota_server",
+    "tokio",
+    "gemdota2_testkit",
+    "gemdota2_e2e",
+}
 # Only standalone measurement workers read a JS clock. Count each call.
 PROBE_CLOCKS = {
     "crates/gemdota2_web/audio/probe/worker.js": 6,
@@ -58,12 +80,15 @@ def check_non_rust(path, text):
                 raise SystemExit(f"{path}: G1 probe clock count changed")
             text = re.sub(clock, "", text)
         forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
+        if path.endswith(".js"):
+            forbid(path, text, "G31 thin host JS key map", r"\bKEY_MAP\b|['\"]Key[A-Z]['\"]\s*:")
 
 
 def clock_access(name, path, text):
     if name in {"native", "web"} or path in {
         "crates/gemdota2_engine/src/clock.rs",
         "crates/gemdota2_engine/src/lib.rs",
+        "crates/gemdota2_present/src/api.rs",
     }:
         return
     forbid(path, text, "G1 host time import", r"\bHostTime\b|::measured\b")
@@ -71,7 +96,50 @@ def clock_access(name, path, text):
 
 def single_session_path(name, path, text):
     if name != "feed":
-        forbid(path, text, "G21a mode split", r"\b(?:SessionMode|ReplayFeed)\b")
+        forbid(
+            path,
+            text,
+            "G21a mode split",
+            r"\b(?:SessionMode|ReplayFeed|bind_spectator|pointer_spectator|build_actors_from_app)\b",
+        )
+    if name in ("present", "native", "web"):
+        forbid(
+            path,
+            text,
+            "G21b mode-blind presenter/hosts",
+            r"\bPlayout\b|\bTimeline\s*::|\breplay_\w+|\b(?:Presenter|Client)\s*::\s*(?:live|replay)\b",
+        )
+
+
+def single_pack_residency(name, path, text):
+    if name not in ("engine", "assets"):
+        forbid(path, text, "G24 single pack residency", r"\bMountedPack\b")
+        if not (name == "render" and "/src/" not in path):
+            forbid(path, text, "G24 single pack residency", r"\bAssets\s*::\s*new\b")
+
+
+def thin_hosts(name, path, text):
+    if name in ("native", "web") and "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G31 thin host import",
+            r"\bgemdota2_(?:engine|feed|render|ui|audio|anim|particles)\s*::",
+        )
+        forbid(
+            path,
+            text,
+            "G31 thin host table",
+            r"\bfn\s+(?:key_name|parse_perspective|format_replay_title)\b|\bKeyCode\s*::\s*KeyA\b|\bSPEED_STEPS\b",
+        )
+
+
+def single_gpu_bootstrap(name, path, text):
+    if name in ("present", "native", "web", "testkit", "e2e"):
+        if path != "crates/gemdota2_present/src/gpu.rs" and not path.startswith(
+            "crates/gemdota2_testkit/src/capture/"
+        ):
+            forbid(path, text, "G32 single GPU bootstrap", r"\brequest_(?:adapter|device)\b")
 
 
 def world_ownership(name, path, text):
@@ -137,7 +205,7 @@ def sources():
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
-        if name in ("engine", "native", "web"):
+        if name in ("engine", "present", "native", "web"):
             entry = "main.rs" if name == "native" else "lib.rs"
             if 'include!("../../../tools/product_guard.rs");' not in (manifest.parent / "src" / entry).read_text():
                 raise SystemExit(f"{name}: missing product guard")
@@ -152,6 +220,9 @@ def sources():
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
             clock_access(name, path, text)
             single_session_path(name, path, text)
+            single_pack_residency(name, path, text)
+            thin_hosts(name, path, text)
+            single_gpu_bootstrap(name, path, text)
             world_ownership(name, path, text)
             single_host_clock(name, path, text)
             feed_no_floats(name, path, text)
@@ -190,8 +261,8 @@ LAYER_RULES = {
 def graphs():
     for host, target in [("native", None), ("web", WASM)]:
         for name, features in tree(host, target):
-            if name in {"gemdota2_testkit", "gemdota2_e2e"} or features & PROBES:
-                raise SystemExit(f"G14 {host} product reaches {name} {features & PROBES}")
+            if name in PRODUCT_DENY or features & PROBES:
+                raise SystemExit(f"G29 {host} product reaches {name} {features & PROBES}")
         for crate, excluded in LAYER_RULES.items():
             if (CRATES / ("gemdota2_" + crate)).is_dir():
                 for name, _ in tree(crate, target):
