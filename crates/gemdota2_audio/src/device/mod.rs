@@ -18,6 +18,8 @@ struct Ring {
     data: Box<[AtomicU64]>,
     written: AtomicU64,
     played: AtomicU64,
+    floor: AtomicU64,
+    anchor: AtomicU64,
     starved: AtomicU64,
     hardware: AtomicU64,
     active: AtomicBool,
@@ -32,13 +34,16 @@ impl Ring {
             f32::from_bits((both >> 32) as u32),
         ]
     }
-    fn write(&self, at: Sample, block: &[[f32; 2]]) {
+    fn write(&self, at: u64, block: &[[f32; 2]]) {
+        if block.is_empty() {
+            return;
+        }
         for (index, [left, right]) in block.iter().enumerate() {
             let bits = u64::from(left.to_bits()) | (u64::from(right.to_bits()) << 32);
-            self.data[((at.0 + index as u64) % self.data.len() as u64) as usize]
+            self.data[((at + index as u64) % self.data.len() as u64) as usize]
                 .store(bits, Relaxed);
         }
-        self.written.store(at.0 + block.len() as u64, Release);
+        self.written.store(at + block.len() as u64, Release);
     }
 }
 
@@ -66,6 +71,9 @@ pub struct DeviceSupervisor {
     capacity: usize,
     generation: u64,
     skipped: u64,
+    anchor_ring: u64,
+    anchor_sample: u64,
+    ring_head: u64,
     output: Option<Arc<Ring>>,
     scratch: Box<[[f32; 2]]>,
 }
@@ -76,11 +84,15 @@ impl DeviceSupervisor {
         if !(128..=16384).contains(&capacity) {
             return Err("output capacity must be 128..=16384 stereo frames");
         }
+        let anchor_sample = mixer.next_sample().0;
         Ok(Self {
             mixer,
             capacity,
             generation: 0,
             skipped: 0,
+            anchor_ring: 0,
+            anchor_sample,
+            ring_head: 0,
             output: None,
             scratch: vec![[0.; 2]; BLOCK].into_boxed_slice(),
         })
@@ -100,11 +112,12 @@ impl DeviceSupervisor {
             .ok_or("output generation exhausted")?;
         self.detach();
         self.generation = generation;
-        let start = self.mixer.next_sample().0;
         let ring = Arc::new(Ring {
             data: (0..self.capacity).map(|_| AtomicU64::new(0)).collect(),
-            written: AtomicU64::new(start),
-            played: AtomicU64::new(start),
+            written: AtomicU64::new(0),
+            played: AtomicU64::new(0),
+            floor: AtomicU64::new(0),
+            anchor: AtomicU64::new(0),
             starved: AtomicU64::new(0),
             hardware: AtomicU64::new(0),
             active: AtomicBool::new(true),
@@ -112,14 +125,18 @@ impl DeviceSupervisor {
             underruns: AtomicU64::new(0),
         });
         self.output = Some(ring.clone());
+        self.anchor_ring = 0;
+        self.anchor_sample = self.mixer.next_sample().0;
+        self.ring_head = 0;
         self.skipped = 0;
         Ok(DeviceReader {
             ring,
             generation,
             rate,
             channels: usize::from(channels),
-            cursor: start,
+            cursor: 0,
             phase: 0,
+            anchor: 0,
         })
     }
     pub fn detach(&mut self) {
@@ -127,12 +144,25 @@ impl DeviceSupervisor {
             output.active.store(false, Release);
         }
     }
-    /// Seek, perspective switch, focus recovery or an output gap. Supply the
-    /// mixer checkpoint at the desired audible cut, then attach the new route.
+    /// Seek, perspective switch, focus recovery or an output gap. Swaps the
+    /// mixer checkpoint at the desired audible cut and re-bases the existing
+    /// ring's cursors in place without detaching the active audio device.
     pub fn reanchor(&mut self, mixer: Mixer) {
-        self.detach();
         self.mixer = mixer;
         self.skipped = 0;
+        self.anchor_sample = self.mixer.next_sample().0;
+        if let Some(ring) = self.output.as_ref().filter(|r| r.active.load(Acquire)) {
+            let cur_written = ring.written.load(Relaxed);
+            let cur_played = ring.played.load(Acquire);
+            let new_base = cur_written.max(cur_played);
+            self.anchor_ring = new_base;
+            self.ring_head = new_base;
+            ring.floor.store(new_base, Release);
+            ring.anchor.fetch_add(1, Release);
+        } else {
+            self.anchor_ring = 0;
+            self.ring_head = 0;
+        }
     }
 
     /// Prepare source pages on the dedicated producer before mixing one block.
@@ -153,17 +183,20 @@ impl DeviceSupervisor {
     }
     fn available(&self, until: Sample) -> usize {
         let at = self.mixer.next_sample();
-        let ceiling = self
+        let wanted = until.0.saturating_sub(at.0);
+        let available = self
             .output
             .as_ref()
             .filter(|r| r.active.load(Acquire))
-            .map_or(until.0, |r| {
-                r.played
+            .map_or(wanted, |r| {
+                let ring_space = r
+                    .played
                     .load(Acquire)
                     .saturating_add(self.capacity as u64)
-                    .min(until.0)
+                    .saturating_sub(self.ring_head);
+                wanted.min(ring_space)
             });
-        ceiling.saturating_sub(at.0).min(BLOCK as u64) as usize
+        available.min(BLOCK as u64) as usize
     }
     /// Render at most one block, and never beyond the engine's committed horizon.
     /// Drain the returned command prefix even when output is suspended. If the
@@ -182,7 +215,6 @@ impl DeviceSupervisor {
         commands: &[Command],
         frames: usize,
     ) -> Result<Produced, PullError> {
-        let at = self.mixer.next_sample();
         let output = self.output.as_ref().filter(|r| r.active.load(Acquire));
         let read = output.map(|r| r.played.load(Acquire));
         if frames == 0 {
@@ -191,15 +223,14 @@ impl DeviceSupervisor {
         let consumed = self
             .mixer
             .pull(media, commands, &mut self.scratch[..frames])?;
+        let ring_at = self.ring_head;
         let skipped = read.map_or(frames, |n| {
-            n.saturating_sub(at.0).min(frames as u64) as usize
+            n.saturating_sub(ring_at).min(frames as u64) as usize
         });
         if let Some(ring) = output {
-            ring.write(
-                Sample(at.0 + skipped as u64),
-                &self.scratch[skipped..frames],
-            );
+            ring.write(ring_at + skipped as u64, &self.scratch[skipped..frames]);
         }
+        self.ring_head = ring_at.saturating_add(frames as u64);
         self.skipped = self.skipped.saturating_add(skipped as u64);
         Ok(Produced { consumed, frames })
     }
@@ -213,8 +244,12 @@ impl DeviceSupervisor {
             ..Default::default()
         };
         if let Some(ring) = &self.output {
-            result.played = Sample(ring.played.load(Acquire));
-            result.queued = written.0.saturating_sub(result.played.0);
+            let ring_played = ring.played.load(Acquire);
+            let played = self
+                .anchor_sample
+                .saturating_add(ring_played.saturating_sub(self.anchor_ring));
+            result.played = Sample(played);
+            result.queued = written.0.saturating_sub(played);
             result.starved = ring.starved.load(Relaxed);
             result.hardware_frames = ring.hardware.load(Relaxed);
             result.underruns = ring.underruns.load(Relaxed);
@@ -237,6 +272,7 @@ pub struct DeviceReader {
     channels: usize,
     cursor: u64,
     phase: u32,
+    anchor: u64,
 }
 pub enum OutputFault {
     Underrun,
@@ -281,6 +317,13 @@ impl DeviceReader {
             return;
         }
         let end = self.ring.written.load(Acquire);
+        let anchor = self.ring.anchor.load(Acquire);
+        if anchor != self.anchor {
+            let floor = self.ring.floor.load(Acquire);
+            self.anchor = anchor;
+            self.cursor = self.cursor.max(floor);
+            self.phase = 0;
+        }
         let mut missed = 0;
         for frame in output.chunks_exact_mut(self.channels) {
             let [left, right] = if self.cursor >= end || self.phase != 0 && self.cursor + 1 >= end {

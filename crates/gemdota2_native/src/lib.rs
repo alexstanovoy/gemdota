@@ -82,7 +82,9 @@ impl NativeDevice {
         if status.active && !status.failed && status.generation == self.generation {
             return Ok(false);
         }
-        *self = Self::open(supervisor)?;
+        let next = Self::open(supervisor)?;
+        next.play()?;
+        *self = next;
         Ok(true)
     }
 }

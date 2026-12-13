@@ -69,9 +69,10 @@ fn callback_starvation_advances_consumption_without_replaying_missed_pcm() {
 }
 
 #[test]
-fn output_epoch_revokes_outstanding_readers_and_resamples_mono_at_arbitrary_pull_sizes() {
+fn reanchor_keeps_reader_attached_flushes_stale_audio_and_detach_revokes() {
     let (mut device, media, command) = setup();
     let mut sink = device.attach(96000, 1).unwrap();
+    let initial_gen = device.metrics().generation;
     device.produce(&media, &[command], Sample(10)).unwrap();
     let mut mono = [0.; 5];
     sink.fill(&mut mono[..1]);
@@ -86,13 +87,34 @@ fn output_epoch_revokes_outstanding_readers_and_resamples_mono_at_arbitrary_pull
         Sample(10),
     );
     device.reanchor(next);
+    assert!(device.metrics().active);
+    assert_eq!(device.metrics().generation, initial_gen);
+    assert!(!sink.revoked());
+    // Stale pre-reanchor queued samples are flushed immediately (clean audible cut).
     sink.fill(&mut mono);
     assert_eq!(mono, [0.; 5]);
-    assert!(sink.revoked());
+    assert!(!sink.revoked());
+
+    // Subsequent audio produced on the reanchored mixer plays through the SAME reader.
+    let mut next_cmd = command;
+    next_cmd.header.epoch = Epoch {
+        feed: 2,
+        playout: 2,
+    };
+    next_cmd.header.at = Sample(10);
+    device.produce(&media, &[next_cmd], Sample(20)).unwrap();
+    sink.fill(&mut mono);
+    assert!(mono.iter().any(|&s| s.abs() > 1e-6));
+    assert!(device.metrics().active);
+    assert_eq!(device.metrics().generation, initial_gen);
+
+    // Explicit detach / re-attach still revokes the previous reader and bumps generation.
     let mut replacement = device.attach(44100, 2).unwrap();
+    assert!(sink.revoked());
+    assert!(replacement.generation() > initial_gen);
     device.produce(&media, &[], Sample(500)).unwrap();
     replacement.fill(&mut [0.; 882]);
-    assert_eq!(device.metrics().played, Sample(490));
+    assert_eq!(device.metrics().played, Sample(500));
     assert_eq!(device.metrics().starved, 0);
     replacement.failed();
     assert!(device.metrics().failed);

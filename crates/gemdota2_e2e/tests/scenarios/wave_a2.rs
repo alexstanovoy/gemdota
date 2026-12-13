@@ -70,24 +70,38 @@ fn perspective_switch_reprojects_audio() {
     let (track, catalog, media, _, _) = local_call(hero_id, rate);
 
     let mut presenter = Presenter::new(feed, at(0), [640, 360]);
+    let reader = presenter.supervisor_mut().attach(48_000, 2).unwrap();
+    let initial_gen = presenter.supervisor_mut().metrics().generation;
     presenter.mount_audio(catalog.routing().clone(), media, track);
 
-    // 1. Opening Radiant recording perspective projects to team 0 (unseated team observer).
+    // 1. Opening Radiant recording perspective projects to team 0 (unseated team observer)
+    //    without detaching or changing the audio output device generation.
     presenter.step_headless(at(16_666_667)).unwrap();
     let rad_persp = presenter.audio_perspective();
     let rad_epoch = presenter.audio_epoch().unwrap();
+    let rad_metrics = presenter.supervisor_mut().metrics();
     expect(
-        rad_persp,
+        (
+            rad_persp,
+            rad_metrics.active,
+            rad_metrics.generation,
+            reader.revoked(),
+        ),
         Expected::contract(
-            "Radiant recording listener projects to team 0 without Player(0) hardcoding",
-            Some(AudioPerspective::Player {
-                seat: u16::MAX,
-                team: 0,
-            }),
+            "Radiant recording listener projects to team 0 and keeps the output device attached",
+            (
+                Some(AudioPerspective::Player {
+                    seat: u16::MAX,
+                    team: 0,
+                }),
+                true,
+                initial_gen,
+                false,
+            ),
         ),
     );
 
-    // 2. Switching to Dire re-projects to team 1 and advances the audio epoch.
+    // 2. Switching to Dire re-projects to team 1 and advances the audio epoch without detaching.
     presenter
         .input(
             at(33_333_334),
@@ -97,34 +111,52 @@ fn perspective_switch_reprojects_audio() {
     presenter.step_headless(at(50_000_000)).unwrap();
     let dire_persp = presenter.audio_perspective();
     let dire_epoch = presenter.audio_epoch().unwrap();
+    let dire_metrics = presenter.supervisor_mut().metrics();
     expect(
-        (dire_persp, dire_epoch != rad_epoch),
+        (
+            dire_persp,
+            dire_epoch != rad_epoch,
+            dire_metrics.active,
+            dire_metrics.generation,
+            reader.revoked(),
+        ),
         Expected::contract(
-            "Dire perspective switch re-projects audio listener and bumps epoch",
+            "Dire perspective switch re-projects audio listener, bumps epoch, and preserves active device generation",
             (
                 Some(AudioPerspective::Player {
                     seat: u16::MAX,
                     team: 1,
                 }),
                 true,
+                true,
+                initial_gen,
+                false,
             ),
         ),
     );
 
-    // 3. Switching to Spectator re-projects to Spectator and advances the audio epoch again.
+    // 3. Switching to Spectator re-projects to Spectator and advances the audio epoch without detaching.
     presenter
         .input(at(66_666_667), Input::Perspective(Perspective::Spectator))
         .unwrap();
     presenter.step_headless(at(83_333_334)).unwrap();
     let spec_persp = presenter.audio_perspective();
     let spec_epoch = presenter.audio_epoch().unwrap();
+    let spec_metrics = presenter.supervisor_mut().metrics();
     expect(
-        (spec_persp, spec_epoch != dire_epoch),
+        (
+            spec_persp,
+            spec_epoch != dire_epoch,
+            spec_metrics.active,
+            spec_metrics.generation,
+            reader.revoked(),
+        ),
         Expected::contract(
-            "Spectator perspective switch re-projects audio listener and bumps epoch",
-            (Some(AudioPerspective::Spectator), true),
+            "Spectator perspective switch re-projects audio listener, bumps epoch, and preserves active device generation",
+            (Some(AudioPerspective::Spectator), true, true, initial_gen, false),
         ),
     );
+    drop(reader);
 
     // 4. Live Dire seated player receives real Dire seat + team 1 (never hardcoded Radiant/Player(0)).
     let server = Server::solo();
@@ -197,41 +229,39 @@ fn audio_drains_consumed_without_late_error() {
     let (track, catalog, media, _, _) = local_call(hero_id, rate);
 
     let mut presenter = Presenter::new(feed, at(0), [640, 360]);
+    // Attach the stereo DeviceReader ONCE before mount_audio and never re-attach across reanchors.
+    let mut reader = presenter.supervisor_mut().attach(48_000, 2).unwrap();
+    let initial_gen = presenter.supervisor_mut().metrics().generation;
     presenter.mount_audio(catalog.routing().clone(), media, track);
 
     // Step 60 frames at 60 Hz (16.666 ms/frame = 800 samples/frame > 512 single-block limit).
-    // Re-attach a real stereo DeviceReader after any reanchor and drain it every frame to verify
-    // continuous non-silent PCM with zero PullError::LateOrUnordered.
+    // Verify continuous non-silent PCM through the single attached reader with zero detachment.
     let step_ns: u64 = 16_666_667;
-    let mut reader = None;
-    let mut attached_epoch = None;
     let mut non_silent_samples = 0usize;
     let mut pcm = vec![0.0_f32; 800 * 2];
 
     for frame_idx in 1..=60_u64 {
         let now = at(frame_idx * step_ns);
         presenter.step_headless(now).unwrap();
-        let current_epoch = presenter.audio_epoch();
-        if attached_epoch != current_epoch {
-            reader = Some(presenter.supervisor_mut().attach(48_000, 2).unwrap());
-            attached_epoch = current_epoch;
-        } else if let Some(dev) = &mut reader {
-            pcm.fill(0.0);
-            dev.fill(&mut pcm);
-            non_silent_samples += pcm.iter().filter(|&&s| s.abs() > 1e-6).count();
-        }
+        pcm.fill(0.0);
+        reader.fill(&mut pcm);
+        non_silent_samples += pcm.iter().filter(|&&s| s.abs() > 1e-6).count();
     }
 
+    let metrics = presenter.supervisor_mut().metrics();
     expect(
         (
             presenter.audio_frames_produced() >= 47_500,
             presenter.audio_commands_drained() > 0,
             presenter.audio_pending_commands(),
             non_silent_samples > 0,
+            metrics.active,
+            metrics.generation,
+            reader.revoked(),
         ),
         Expected::contract(
-            "60 Hz multi-block pumping keeps up at 48 kHz, drains all consumed commands, and outputs cast PCM",
-            (true, true, 0, true),
+            "60 Hz multi-block pumping keeps up at 48 kHz, drains all consumed commands, and outputs cast PCM without detaching across reanchors",
+            (true, true, 0, true, true, initial_gen, false),
         ),
     );
 }
