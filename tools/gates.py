@@ -31,8 +31,37 @@ PRODUCT_DENY = {
     "zune-jpeg",
     "bota_server",
     "tokio",
+    "heatel_dota",
     "gemdota2_testkit",
     "gemdota2_e2e",
+}
+PORTABLE_MATH_METHODS = (
+    "powf",
+    "powi",
+    "exp",
+    "exp2",
+    "exp_m1",
+    "ln",
+    "ln_1p",
+    "log",
+    "log2",
+    "log10",
+    "sin",
+    "cos",
+    "tan",
+    "sin_cos",
+    "asin",
+    "acos",
+    "atan",
+    "atan2",
+    "sinh",
+    "cosh",
+    "tanh",
+    "hypot",
+    "cbrt",
+)
+REQUIRED_DISALLOWED_MATH = {
+    f"{ty}::{fn}" for ty in ("f32", "f64") for fn in PORTABLE_MATH_METHODS
 }
 # Only standalone measurement workers read a JS clock. Count each call.
 PROBE_CLOCKS = {
@@ -169,6 +198,36 @@ def feed_no_floats(name, path, text):
         forbid(path, text, "G27b no floats in feed", r"\b(?:f32|f64)\b")
 
 
+def map_frame_constants(path, text):
+    if "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G25 hardcoded map frame constant",
+            r"\bWORLD_OFFSET\b|\bMAP_SIZE\s*/\s*2\b|\bUNMOUNTED_FOG_BOUNDS\b",
+        )
+
+
+def portable_math(root_deps, clippy_cfg):
+    glam = root_deps.get("glam")
+    if not isinstance(glam, dict) or "libm" not in glam.get("features", []):
+        raise SystemExit("G27a workspace glam must enable the libm feature")
+    disallowed = set(clippy_cfg.get("disallowed-methods", []))
+    missing = sorted(REQUIRED_DISALLOWED_MATH - disallowed)
+    if missing:
+        raise SystemExit(f"G27a clippy.toml missing portable math rules: {missing}")
+
+
+def direct_layer_deps(name, package):
+    excluded = DIRECT_LAYER_RULES.get(name)
+    if not excluded:
+        return
+    for section in [package, *package.get("target", {}).values()]:
+        for dep in section.get("dependencies", {}):
+            if dep in excluded:
+                raise SystemExit(f"G30 {name} directly depends on {dep}")
+
+
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
@@ -189,6 +248,8 @@ def inherited(path, package):
 
 def sources():
     root = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]
+    clippy_cfg = tomllib.loads((ROOT / "clippy.toml").read_text())
+    portable_math(root["dependencies"], clippy_cfg)
     for name, spec in root["dependencies"].items():
         if spec.get("default-features") is not False:
             raise SystemExit(f"workspace: default features enabled on {name}")
@@ -205,6 +266,7 @@ def sources():
         if package.get("lints") != {"workspace": True} or "workspace" in package:
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
+        direct_layer_deps(name, package)
         if name in ("engine", "present", "native", "web"):
             entry = "main.rs" if name == "native" else "lib.rs"
             if 'include!("../../../tools/product_guard.rs");' not in (manifest.parent / "src" / entry).read_text():
@@ -226,6 +288,7 @@ def sources():
             world_ownership(name, path, text)
             single_host_clock(name, path, text)
             feed_no_floats(name, path, text)
+            map_frame_constants(path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):
@@ -252,9 +315,56 @@ def tree(crate, target):
         yield package.split()[0], set(features.split(","))
 
 
+# Direct normal-dependency forbids enforced per crate Cargo.toml (G30).
+# Note: `heatel` remains an intentional permanent dependency of `anim`, `audio`, `ui`,
+# and `particles`, so it still appears transitively below crates that depend on them;
+# `DIRECT_LAYER_RULES` guarantees `render`, `feed`, and `engine` never re-add it directly.
+DIRECT_LAYER_RULES = {
+    "render": {"heatel", "heatel_dota"},
+    "feed": {"gemdota2_ui", "heatel", "heatel_dota"},
+    "engine": {"heatel", "heatel_dota"},
+}
+
 LAYER_RULES = {
-    "render": {"gemdota2_engine", "gemdota2_feed", "gemdota2_ui", "bota_proto", "bota_core"},
-    "ui": {"gemdota2_engine", "bota_proto", "bota_core"},
+    "render": {
+        "gemdota2_engine",
+        "gemdota2_feed",
+        "gemdota2_ui",
+        "bota_proto",
+        "bota_core",
+        "heatel_dota",
+    },
+    "ui": {
+        "gemdota2_engine",
+        "bota_proto",
+        "bota_core",
+        "heatel_dota",
+    },
+    "feed": {
+        "wgpu",
+        "gemdota2_render",
+        "gemdota2_particles",
+        "tokio",
+        "heatel_dota",
+    },
+    "engine": {
+        "wgpu",
+        "winit",
+        "web-sys",
+        "js-sys",
+        "cpal",
+        "getrandom",
+        "socket2",
+        "tokio",
+        "bota_client_core",
+        "bota_replay",
+        "bota_server",
+        "bota_wire",
+        "gemdota2_render",
+        "gemdota2_particles",
+        "gemdota2_feed",
+        "heatel_dota",
+    },
 }
 
 
@@ -267,11 +377,7 @@ def graphs():
             if (CRATES / ("gemdota2_" + crate)).is_dir():
                 for name, _ in tree(crate, target):
                     if name in excluded:
-                        raise SystemExit(f"G7 {crate} reaches {name} for {host}")
-        for name, _ in tree("engine", target):
-            if name in {"wgpu", "winit", "web-sys", "js-sys", "cpal", "getrandom",
-                        "bota_client_core", "bota_server", "gemdota2_render", "gemdota2_particles", "tokio", "socket2"}:
-                raise SystemExit(f"G7 engine reaches {name} for {host}")
+                        raise SystemExit(f"G30 {crate} reaches {name} for {host}")
 
 
 if __name__ == "__main__":

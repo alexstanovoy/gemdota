@@ -132,6 +132,7 @@ class Gates(unittest.TestCase):
             ("resvg", set()),
             ("bota_server", set()),
             ("tokio", set()),
+            ("heatel_dota", set()),
             ("gemdota2_assets", {"cook"}),
             ("gemdota2_testkit", {"capture"}),
         ):
@@ -229,6 +230,67 @@ class Gates(unittest.TestCase):
             with self.subTest(source=source), self.assertRaisesRegex(SystemExit, "G27b"):
                 gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", source)
         gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", "let tick: u32 = 1;")
+
+    def test_g25_forbids_hardcoded_map_frame_constants_in_src(self):
+        for bad in (
+            "const WORLD_OFFSET: i32 = 9216;",
+            "let shift = bota_core::rules::MAP_SIZE / 2;",
+            "const UNMOUNTED_FOG_BOUNDS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];",
+        ):
+            gates.map_frame_constants("crates/gemdota2_e2e/tests/scenarios/camera.rs", bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G25"):
+                gates.map_frame_constants("crates/gemdota2_present/src/pack.rs", bad)
+        gates.map_frame_constants(
+            "crates/gemdota2_present/src/lib.rs",
+            "let offset = map_frame.sim_offset_q16();",
+        )
+
+    def test_g27a_requires_glam_libm_and_clippy_portable_math_rules(self):
+        good_deps = {"glam": {"version": "0.33.12", "default-features": False, "features": ["libm"]}}
+        good_clippy = {"disallowed-methods": sorted(gates.REQUIRED_DISALLOWED_MATH)}
+        gates.portable_math(good_deps, good_clippy)
+
+        no_libm = {"glam": {"version": "0.33.12", "default-features": False}}
+        with self.assertRaisesRegex(SystemExit, "G27a.*libm"):
+            gates.portable_math(no_libm, good_clippy)
+
+        missing_one = {"disallowed-methods": sorted(gates.REQUIRED_DISALLOWED_MATH - {"f32::sin"})}
+        with self.assertRaisesRegex(SystemExit, "G27a.*f32::sin"):
+            gates.portable_math(good_deps, missing_one)
+
+    def test_g30_enforces_wave_a3_layer_boundaries(self):
+        for crate, bad in (
+            ("render", "heatel_dota"),
+            ("ui", "heatel_dota"),
+            ("feed", "wgpu"),
+            ("feed", "gemdota2_render"),
+            ("feed", "heatel_dota"),
+            ("engine", "bota_replay"),
+            ("engine", "bota_wire"),
+            ("engine", "gemdota2_feed"),
+            ("engine", "heatel_dota"),
+        ):
+            def graph(c, target, target_crate=crate, dep=bad):
+                if c == target_crate:
+                    yield dep, set()
+
+            with (
+                self.subTest(crate=crate, bad=bad),
+                patch.object(gates, "tree", graph),
+                self.assertRaisesRegex(SystemExit, f"G30 {crate} reaches {bad}"),
+            ):
+                gates.graphs()
+
+        for crate, dep in (
+            ("engine", "heatel"),
+            ("engine", "heatel_dota"),
+            ("feed", "heatel"),
+            ("feed", "gemdota2_ui"),
+            ("render", "heatel"),
+        ):
+            with self.subTest(direct=(crate, dep)), self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {dep}"):
+                gates.direct_layer_deps(crate, {"dependencies": {dep: {"workspace": True}}})
+        gates.direct_layer_deps("engine", {"dependencies": {"gemdota2_assets": {"workspace": True}}})
 
 
 if __name__ == "__main__":
