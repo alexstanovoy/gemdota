@@ -8,7 +8,7 @@ use gemdota2_testkit::{Expected, Manual, expect, particles::install};
 use std::sync::Arc;
 
 #[path = "../../../gemdota2_particles/tests/support/device.rs"]
-mod device;
+pub(super) mod device;
 
 #[test]
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {

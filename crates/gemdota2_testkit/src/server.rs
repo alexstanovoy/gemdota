@@ -37,6 +37,13 @@ impl Server {
         Self::start(solo_options())
     }
 
+    pub fn solo_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     pub fn demo() -> Self {
         Self::start(ServerOpts {
             map: bota_core::DEMO_ID,

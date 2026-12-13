@@ -80,8 +80,8 @@ impl From<gemdota2_render::Error> for PresentError {
 
 /// Live server feed or local/memory `.brp` replay feed.
 pub enum SessionMode<P> {
-    Live(Wire<P>),
-    Replay(ReplayFeed),
+    Live(Box<Wire<P>>),
+    Replay(Box<ReplayFeed>),
 }
 
 struct GpuTarget {
@@ -162,11 +162,11 @@ pub struct OwnedPage {
 
 impl<P: ClockPort> Presenter<P> {
     pub fn live(wire: Wire<P>, at: Instant, viewport: [u32; 2]) -> Self {
-        Self::new(SessionMode::Live(wire), at, viewport)
+        Self::new(SessionMode::Live(Box::new(wire)), at, viewport)
     }
 
     pub fn replay(feed: ReplayFeed, at: Instant, viewport: [u32; 2]) -> Self {
-        Self::new(SessionMode::Replay(feed), at, viewport)
+        Self::new(SessionMode::Replay(Box::new(feed)), at, viewport)
     }
 
     fn new(session: SessionMode<P>, at: Instant, viewport: [u32; 2]) -> Self {

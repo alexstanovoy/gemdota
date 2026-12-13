@@ -930,6 +930,7 @@ dependencies = [
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_particles",
+ "gemdota2_present",
  "gemdota2_render",
  "gemdota2_testkit",
  "gemdota2_ui",

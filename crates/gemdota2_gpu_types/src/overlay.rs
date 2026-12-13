@@ -78,3 +78,14 @@ pub struct OverlayRange<'a> {
     pub first: u32,
     pub items: &'a [OverlayQuad],
 }
+
+/// Borrowed frame metadata for one retained Panorama overlay publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlaySummary<'a> {
+    pub side: u32,
+    pub length: u32,
+    pub complex_clips: u32,
+    pub missing: &'a [u32],
+    pub clips: &'a [OverlayClip],
+    pub clips_changed: bool,
+}

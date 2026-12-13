@@ -6,7 +6,7 @@ use crate::{
     draw::{self, DrawList, Op, Source},
 };
 use gemdota2_gpu_types::overlay::{
-    OverlayClip, OverlayMask, OverlayQuad, OverlayRange, PaintRegion, PaintSource,
+    OverlayClip, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
 };
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -41,6 +41,17 @@ pub struct OverlayCut {
 }
 
 impl OverlayCut {
+    pub fn summary(&self) -> OverlaySummary<'_> {
+        OverlaySummary {
+            side: self.side,
+            length: self.length,
+            complex_clips: self.complex_clips,
+            missing: &self.missing,
+            clips: &self.clips,
+            clips_changed: self.clips_changed,
+        }
+    }
+
     pub fn side(&self) -> u32 {
         self.side
     }

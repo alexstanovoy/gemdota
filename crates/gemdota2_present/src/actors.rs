@@ -165,16 +165,8 @@ impl UiSurface {
                 _ => None,
             })
             .map_err(|e| e.to_string())?;
-        self.publication.update(
-            self.raw.side(),
-            self.raw.length,
-            self.raw.complex_clips,
-            &self.raw.missing,
-            self.raw.clips(),
-            self.raw.clips_changed(),
-            self.raw.masks(),
-            self.raw.ranges(),
-        );
+        self.publication
+            .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
         Ok(())
     }
 }

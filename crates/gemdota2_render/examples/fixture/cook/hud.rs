@@ -347,16 +347,7 @@ impl Display {
                 })
                 .unwrap();
             let mut cut = panorama::Publication::default();
-            cut.update(
-                raw.side(),
-                raw.length,
-                raw.complex_clips,
-                &raw.missing,
-                raw.clips(),
-                raw.clips_changed(),
-                raw.masks(),
-                raw.ranges(),
-            );
+            cut.update(raw.summary(), raw.masks(), raw.ranges());
             if step == 0 {
                 println!(
                     "HUD images={} glyphs={} ops={} text={} clips={} complex={} quads={} unresolved={}",

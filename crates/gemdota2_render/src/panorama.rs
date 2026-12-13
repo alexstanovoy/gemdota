@@ -2,7 +2,7 @@
 //! `gemdota2_gpu_types::overlay` records with zero UI crate dependency.
 use crate::{ClipRegion, Delta, Image, PageId, Quad, QuadIndex, material::linear};
 use gemdota2_gpu_types::overlay::{
-    OverlayClip, OverlayMask, OverlayQuad, OverlayRange, PaintRegion, PaintSource,
+    OverlayMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
 };
 
 /// A resolved stock resource, bound texture or gradient. Coordinates
@@ -74,27 +74,23 @@ impl Publication {
     /// Populate this publication from pure `gemdota2_gpu_types::overlay` records.
     pub fn update<'a>(
         &mut self,
-        side: u32,
-        length: u32,
-        complex_clips: u32,
-        missing: &[u32],
-        clips: &[OverlayClip],
-        clips_changed: bool,
+        summary: OverlaySummary<'_>,
         masks: impl Iterator<Item = OverlayMask<'a>>,
         ranges: impl Iterator<Item = OverlayRange<'a>>,
     ) {
-        self.length = length;
-        self.complex_clips = complex_clips;
+        self.length = summary.length;
+        self.complex_clips = summary.complex_clips;
         self.missing.clear();
-        self.missing.extend(missing.iter().copied().map(QuadIndex::new));
+        self.missing
+            .extend(summary.missing.iter().copied().map(QuadIndex::new));
         self.clips.clear();
-        self.clips.extend(clips.iter().map(|c| ClipRegion {
+        self.clips.extend(summary.clips.iter().map(|c| ClipRegion {
             parent: c.parent,
             corners: c.corners,
             axes: c.axes,
             radius: c.radius,
         }));
-        self.clips_changed = clips_changed;
+        self.clips_changed = summary.clips_changed;
         self.masks.clear();
         for m in masks {
             self.masks.push(Mask {
@@ -105,7 +101,7 @@ impl Publication {
         }
         self.quads.clear();
         self.ranges.clear();
-        let inv_side = 1.0 / side.max(1) as f32;
+        let inv_side = 1.0 / summary.side.max(1) as f32;
         for range in ranges {
             let start = self.quads.len();
             for q in range.items {
