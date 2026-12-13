@@ -13,9 +13,11 @@ pub struct Geometry {
     pub rect: Rect,
     pub transform: Affine,
     pub radius: U,
+    pub radii: [U; 4],
     pub clip_parent: Option<PanelId>,
     pub clip: Rect,
     pub content_box: Rect,
+    pub mask_panel: Option<PanelId>,
     pub opacity: Ratio,
     pub visible: bool,
     pub hittable: bool,
@@ -56,6 +58,7 @@ struct Constraints {
 struct Placement {
     transform: Affine,
     clip_parent: Option<PanelId>,
+    mask_panel: Option<PanelId>,
     origin: Pair,
     clip: Rect,
     opacity: Ratio,
@@ -90,16 +93,28 @@ impl Geometry {
         if (0..2).any(|a| axes[a] && (local[a] < rect.origin[a] || local[a] >= rect.end(a))) {
             return false;
         }
-        if self.radius == U::ZERO || axes != [true; 2] {
+        if self.radii == [U::ZERO; 4] || axes != [true; 2] {
+            return true;
+        }
+        let cx = rect.origin[0] + rect.size[0].scaled(1, 2);
+        let cy = rect.origin[1] + rect.size[1].scaled(1, 2);
+        let corner = match (local[0] >= cx, local[1] >= cy) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        let r = self.radii[corner];
+        if r == U::ZERO {
             return true;
         }
         let distance = |a: usize| {
-            let lo = rect.origin[a] + self.radius;
-            let hi = rect.end(a) - self.radius;
+            let lo = rect.origin[a] + r;
+            let hi = rect.end(a) - r;
             let d = (lo - local[a]).max(local[a] - hi).max(U::ZERO);
             i64::from(d.raw()).pow(2)
         };
-        distance(0) + distance(1) <= i64::from(self.radius.raw()).pow(2)
+        distance(0) + distance(1) <= i64::from(r.raw()).pow(2)
     }
 }
 
@@ -252,6 +267,7 @@ impl Ui {
                 origin,
                 transform: Affine::default(),
                 clip_parent: None,
+                mask_panel: None,
                 clip: bounds,
                 opacity: Ratio::ONE,
                 visible: true,
@@ -409,7 +425,9 @@ impl Ui {
             let cache = &self.nodes[child].cache;
             // A percentage waits for intrinsic siblings. A full-size wrapper
             // with no intrinsic extent inherits its containing constraint.
-            if flow == Flow::None {
+            // Internal CircularProgressBar _BG/_FG pieces fill their host
+            // instead of expanding an unsized CircularProgressBar.
+            if flow == Flow::None && self.rows[i].kind != "CircularProgressBar" {
                 for axis in 0..2 {
                     fills[axis] |= fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
                 }
@@ -456,18 +474,24 @@ impl Ui {
         };
         let transform = placement.transform.compose(&row.style, rect);
         let short = rect.size[0].min(rect.size[1]);
-        let radius = row
-            .style
-            .radius
-            .scaled(row.style.scale[0])
-            .resolve(short)
-            .clamp(U::ZERO, short.scaled(1, 2));
+        let half = short.scaled(1, 2);
+        let radii = row.style.radii.map(|r| {
+            r.scaled(row.style.scale[0])
+                .resolve(short)
+                .clamp(U::ZERO, half)
+        });
+        let radius = radii[0];
         let inset = cache.inset;
         let room = inset.inside(rect.size);
         let opacity = placement.opacity.product(row.style.opacity);
         let visible =
             placement.visible && l.visibility == Visibility::Visible && opacity > Ratio::ZERO;
         let hit = placement.hit && visible && !row.state.disabled && self.nodes[i].accepts_pointer;
+        let active_mask = if row.style.opacity_mask.is_some() {
+            Some(row.id)
+        } else {
+            placement.mask_panel
+        };
         self.measure_children(i, room, work);
         let content = self.content_size(i, room, [false; 2]);
         let mut clip = placement.clip;
@@ -489,12 +513,14 @@ impl Ui {
             rect,
             transform,
             radius,
+            radii,
             clip_parent: placement.clip_parent,
             clip: placement.clip,
             content_box: Rect {
                 origin: std::array::from_fn(|a| rect.origin[a] + inset.before[a]),
                 size: room,
             },
+            mask_panel: active_mask,
             opacity,
             visible,
             hittable: hit && self.nodes[i].hit,
@@ -506,6 +532,7 @@ impl Ui {
         let next = Placement {
             transform,
             clip_parent,
+            mask_panel: active_mask,
             origin,
             clip,
             opacity,
@@ -569,26 +596,45 @@ impl Ui {
                     continue;
                 }
             }
-            let cache = &self.nodes[j].cache;
-            let mut offset = self.offset(j, room);
-            if flow != Flow::None && !l.ignore_flow {
-                let advance = cache.extent(a);
-                let delta =
-                    |axis: usize| cache.margin.before[axis] + l.offset[axis].resolve(room[axis]);
-                if flow.wraps() {
-                    let [x, y] = line.push(advance, cache.extent(b), Some(room[a]));
-                    offset[a] = x + delta(a);
-                    offset[b] = y + delta(b);
-                } else if flow.reverse() {
-                    cursors[0] -= advance;
-                    offset[a] = cursors[0] + delta(a);
-                } else {
-                    let group = if n < packed { 0 } else { l.align[a] as usize };
-                    offset[a] = cursors[group] + delta(a);
-                    cursors[group] += advance;
+            if self.rows[i].kind == "CircularProgressBar"
+                && self.rows[j]
+                    .classes
+                    .iter()
+                    .any(|s| s == "CircularProgressBarFG")
+            {
+                let target = Some(self.rows[i].value.unwrap_or(Ratio::ZERO));
+                if self.rows[j].value != target {
+                    self.rows[j].value = target;
+                    self.changed.push(self.rows[j].id);
                 }
             }
-            let origin = std::array::from_fn(|axis| base.origin[axis] + offset[axis]);
+            let cache = &self.nodes[j].cache;
+            let origin = if l.fixed_position {
+                let bounds = self.viewport.bounds();
+                let off = self.offset(j, bounds.size);
+                std::array::from_fn(|axis| bounds.origin[axis] + off[axis])
+            } else {
+                let mut offset = self.offset(j, room);
+                if flow != Flow::None && !l.ignore_flow {
+                    let advance = cache.extent(a);
+                    let delta = |axis: usize| {
+                        cache.margin.before[axis] + l.offset[axis].resolve(room[axis])
+                    };
+                    if flow.wraps() {
+                        let [x, y] = line.push(advance, cache.extent(b), Some(room[a]));
+                        offset[a] = x + delta(a);
+                        offset[b] = y + delta(b);
+                    } else if flow.reverse() {
+                        cursors[0] -= advance;
+                        offset[a] = cursors[0] + delta(a);
+                    } else {
+                        let group = if n < packed { 0 } else { l.align[a] as usize };
+                        offset[a] = cursors[group] + delta(a);
+                        cursors[group] += advance;
+                    }
+                }
+                std::array::from_fn(|axis| base.origin[axis] + offset[axis])
+            };
             let mut child = Placement { origin, ..base };
             if let Some((window, target, arrow, side)) = self.tooltip_anchor {
                 if j == window.index() {

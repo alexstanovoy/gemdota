@@ -1,9 +1,14 @@
 //! Renderer-side retained Panorama publication consuming pure
 //! `gemdota2_gpu_types::overlay` records with zero UI crate dependency.
-use crate::{ClipRegion, Delta, Image, PageId, Quad, QuadIndex, material::linear};
-use gemdota2_gpu_types::overlay::{
-    OverlayMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
+use crate::{
+    ClipRegion, Delta, Gradient, GradientStop, Image, OpacityMask, OverlayBlend, OverlayShadow,
+    PageId, Quad, QuadIndex, RadialClip, material::linear,
 };
+use gemdota2_gpu_types::overlay::{
+    BlendMode, OverlayGradient, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary,
+    PaintRegion, PaintSource, ShadowMode,
+};
+use std::f32::consts::TAU;
 
 /// A resolved stock resource, bound texture or gradient. Coordinates
 /// are normalized to the visible rectangle of a resident image.
@@ -55,6 +60,8 @@ pub struct Publication {
     quads: Vec<Quad>,
     clips: Vec<ClipRegion>,
     clips_changed: bool,
+    gradients: Vec<Gradient>,
+    gradients_changed: bool,
     pub length: u32,
     pub missing: Vec<QuadIndex>,
     /// Count of transformed or rounded ancestor clips active in this cut.
@@ -69,6 +76,10 @@ impl Publication {
 
     pub fn clips(&self) -> &[ClipRegion] {
         &self.clips
+    }
+
+    pub fn gradients(&self) -> &[Gradient] {
+        &self.gradients
     }
 
     /// Populate this publication from pure `gemdota2_gpu_types::overlay` records.
@@ -88,9 +99,14 @@ impl Publication {
             parent: c.parent,
             corners: c.corners,
             axes: c.axes,
-            radius: c.radius,
+            radius: c.radii[0],
+            radii: c.radii,
         }));
         self.clips_changed = summary.clips_changed;
+        self.gradients.clear();
+        self.gradients
+            .extend(summary.gradients.iter().copied().map(convert_gradient));
+        self.gradients_changed = summary.gradients_changed;
         self.masks.clear();
         for m in masks {
             self.masks.push(Mask {
@@ -118,6 +134,10 @@ impl Publication {
         self.clips_changed
             .then_some(Delta::Clips(&self.clips))
             .into_iter()
+            .chain(
+                self.gradients_changed
+                    .then_some(Delta::Gradients(&self.gradients)),
+            )
             .chain(self.masks.iter().map(|m| Delta::Atlas {
                 layer: 0,
                 origin: m.origin,
@@ -132,17 +152,31 @@ impl Publication {
     }
 }
 
+fn convert_gradient(g: OverlayGradient) -> Gradient {
+    let q16 = |v: i32| v as f32 / 65536.0;
+    Gradient {
+        radial: g.radial,
+        points: g.points_q16.map(q16),
+        radii: g.radii_q16.map(q16),
+        stop_count: g.stop_count,
+        stops: g.stops.map(|s| GradientStop {
+            offset: q16(s.offset_q16),
+            srgb: s.srgb.map(|c| f32::from(c) / 255.0),
+        }),
+    }
+}
+
 fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
     let mut tint = q.srgb.map(|x| f32::from(x) / 255.);
     for c in &mut tint[..3] {
         *c = linear(*c);
     }
     let center = 0.5 * inv_side;
-    let (page, layer, uv, ycocg) = match q.source {
-        PaintSource::Solid => (None, 0, [center; 4], false),
+    let (page, layer, uv, ycocg, gradient, mask) = match q.source {
+        PaintSource::Solid => (None, 0, [center; 4], false, None, true),
         PaintSource::Glyph { origin, size } => {
             if size[0] == 0 || size[1] == 0 {
-                (None, 0, [1.5 * inv_side; 4], false)
+                (None, 0, [1.5 * inv_side; 4], false, None, true)
             } else {
                 let [x, y] = origin;
                 let [w, h] = size;
@@ -151,6 +185,8 @@ fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
                     0,
                     [x, y, x + w, y + h].map(|v| v as f32 * inv_side),
                     false,
+                    None,
+                    true,
                 )
             }
         }
@@ -159,20 +195,58 @@ fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
             region.layer,
             region.uv_q16.map(|v| v as f32 / 65536.0),
             region.ycocg,
+            None,
+            false,
         ),
+        PaintSource::Gradient(idx) => (None, 0, [0.0, 0.0, 1.0, 1.0], false, Some(idx), false),
     };
     let factor = |raw: i32| raw as f32 / 65536.0;
+    let turn_rad = |turn: i32| (turn as f32 / 65536.0) * TAU;
+    let opacity_mask = q.opacity_mask.map(|m| OpacityMask {
+        page: PageId::new(m.region.page),
+        layer: m.region.layer,
+        uv: m.region.uv_q16.map(|v| v as f32 / 65536.0),
+        ycocg: m.region.ycocg,
+        strength: factor(m.strength_q16),
+    });
+    let radial_clip = q.radial_clip.map(|r| RadialClip {
+        center: r.center_q16.map(factor),
+        start: turn_rad(r.start_turn),
+        sweep: turn_rad(r.sweep_turn),
+    });
+    let shadow_mode = match q.shadow_mode {
+        ShadowMode::None => OverlayShadow::None,
+        ShadowMode::OuterFill => OverlayShadow::OuterFill,
+        ShadowMode::OuterHollow => OverlayShadow::OuterHollow,
+        ShadowMode::Inset => OverlayShadow::Inset,
+    };
+    let blend = match q.blend {
+        BlendMode::Normal => OverlayBlend::Normal,
+        BlendMode::Screen => OverlayBlend::Screen,
+        BlendMode::Overlay => OverlayBlend::Overlay,
+    };
     Quad {
         page,
         filters: q.filters_q16.map(factor),
-        radius: q.radius,
-        progress: q.progress_q16.map(factor),
+        hue: turn_rad(q.hue_turn),
+        radius: q.radii[0],
+        radii: q.radii,
+        border: q.border,
+        progress: None,
+        radial_clip,
+        shadow_blur: q.shadow_blur,
+        shadow_mode,
+        silhouette: q.silhouette,
+        blend,
+        gradient,
+        opacity_mask,
+        opacity_brush: q.opacity_brush,
         corners: q.corners,
         clip: q.clip,
         uv,
         layer,
         tint,
-        mask: page.is_none(),
+        mask,
         ycocg,
         clip_node: q.clip_node,
     }

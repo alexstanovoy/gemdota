@@ -165,6 +165,7 @@ impl Value {
                     }),
                     scale: std::array::from_fn(|i| ratio(a.scale[i], b.scale[i])),
                     rotation: lerp(a.rotation, b.rotation, t),
+                    skew: std::array::from_fn(|i| lerp(a.skew[i], b.skew[i], t)),
                 }
             }
             _ => unreachable!("a CSS track has one property"),

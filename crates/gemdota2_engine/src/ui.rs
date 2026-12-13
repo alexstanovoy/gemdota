@@ -2,15 +2,16 @@
 //! The latest observation participates in command admission only.
 mod controls;
 mod shop;
+mod tooltip;
 use crate::api::{
     Action, ClientApp, Input, Instant, LobbyView, Outcome, Phase, Presented, SessionPort, TickRate,
     WorldFrame,
 };
 use crate::input::Binding;
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
 use bota_proto::{
-    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, ItemView,
-    PlayerView, Speaker, Target, Team, UnitView,
+    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, Inflictor,
+    ItemId, ItemView, PlayerView, SlotId, Speaker, Target, Team, UnitView,
 };
 use gemdota2_ui::{
     ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
@@ -85,13 +86,22 @@ pub struct MatchHud {
     messages: Vec<hud::Message>,
     hud: hud::Hud,
     buttons: Vec<Button>,
+    ability_hosts: Vec<PanelId>,
+    ability_buttons: Vec<PanelId>,
+    item_hosts: Vec<PanelId>,
+    item_buttons: Vec<PanelId>,
     abilities: Vec<hud::AbilitySlot>,
-    shown: Option<(Presented, bota_proto::SlotId)>,
+    buffs: Vec<hud::BuffSlot>,
+    shown: Option<(Presented, SlotId)>,
     scores: Option<hud::Scoreboard>,
     hero_names: BTreeMap<u16, LocKey>,
     hero_portraits: BTreeMap<HeroId, Image>,
+    hud_portraits: BTreeMap<HeroId, Image>,
+    minimap_icons: BTreeMap<HeroId, Image>,
     ability_icons: BTreeMap<AbilityId, Image>,
+    item_icons: BTreeMap<ItemId, Image>,
     minimap: Option<Image>,
+    map_bounds: [i32; 4],
     flipped: bool,
 }
 
@@ -101,8 +111,13 @@ fn ui_time(at: Instant) -> UiTime {
 
 impl MatchHud {
     pub fn new(hud: hud::Hud) -> Self {
-        let buttons = hud
-            .ability_buttons()
+        let ability_hosts = hud.ability_hosts().collect::<Vec<_>>();
+        let ability_buttons = hud.ability_buttons().collect::<Vec<_>>();
+        let item_hosts = hud.item_hosts().collect::<Vec<_>>();
+        let item_buttons = hud.item_buttons().collect::<Vec<_>>();
+        let buttons = ability_buttons
+            .iter()
+            .copied()
             .map(|panel| Button {
                 panel,
                 binding: None,
@@ -115,13 +130,22 @@ impl MatchHud {
             messages: Vec::with_capacity(hud.chat_capacity()),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
+            buffs: Vec::new(),
             buttons,
+            ability_hosts,
+            ability_buttons,
+            item_hosts,
+            item_buttons,
             shown: None,
             scores: None,
             hero_names: BTreeMap::new(),
             hero_portraits: BTreeMap::new(),
+            hud_portraits: BTreeMap::new(),
+            minimap_icons: BTreeMap::new(),
             ability_icons: BTreeMap::new(),
+            item_icons: BTreeMap::new(),
             minimap: None,
+            map_bounds: [-8192, -8192, 16384, 16384],
             flipped: false,
         }
     }
@@ -136,6 +160,30 @@ impl MatchHud {
         self.hero_portraits = hero_portraits;
         self.ability_icons = ability_icons;
         self.minimap = minimap;
+    }
+
+    /// Supply stock selection portraits, minimap hero icons, item icons, and world map bounds.
+    pub fn set_extra_art(
+        &mut self,
+        hud_portraits: BTreeMap<HeroId, Image>,
+        minimap_icons: BTreeMap<HeroId, Image>,
+        item_icons: BTreeMap<ItemId, Image>,
+        map_bounds: [i32; 4],
+    ) {
+        self.hud_portraits = hud_portraits;
+        self.minimap_icons = minimap_icons;
+        self.item_icons = item_icons;
+        self.map_bounds = map_bounds;
+    }
+
+    /// Register natural display dimensions for a stock Panorama image so CSS aspect rules resolve.
+    pub fn register_image_size(&mut self, path: &str, size: [u16; 2]) {
+        self.hud.ui.register_image_size(path, size);
+    }
+
+    /// Return every stock image path referenced by mounted HUD layouts, CSS, and masks.
+    pub fn stock_image_paths(&self) -> Vec<String> {
+        self.hud.ui.stock_image_paths()
     }
 
     pub(crate) fn displayed(&self) -> Option<(Presented, bota_proto::SlotId)> {
@@ -219,19 +267,26 @@ impl MatchHud {
         }
         let mut top = scoreboard(frame)?;
         self.apply_portraits(&mut top, frame);
+        self.collect_buffs(unit);
+        let tip = self.resolve_tooltip(frame, Some(player), unit);
+        let portrait = self
+            .hud_portraits
+            .get(&player.hero)
+            .or_else(|| self.hero_portraits.get(&player.hero))
+            .cloned();
+        let hero_class = bota_core::hero_def(player.hero).map(|d| d.key);
+        let scepter = player.scepter_active.unwrap_or(false)
+            || player.upgrades.is_some_and(|u| u.scepter_blessing);
+        let shard = player.upgrades.is_some_and(|u| u.shard);
+        let map = self.build_minimap(frame);
         let facts = hud::HudFacts {
+            tooltip: tip.as_ref(),
             shop: self.shop.bind(app, frame, seat)?,
             chat: hud::ChatView {
                 messages: &self.messages,
                 ..Default::default()
             },
-            map: self.minimap.as_ref().map(|terrain| {
-                Arc::new(hud::Minimap {
-                    terrain: terrain.clone(),
-                    sight: None,
-                    markers: Vec::new(),
-                })
-            }),
+            map,
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
                 courier,
@@ -249,10 +304,15 @@ impl MatchHud {
             flipped: self.flipped,
             abilities: &self.abilities,
             inventory: unit
-                .map(|actor| inventory(actor, frame.rate()))
+                .map(|actor| inventory(actor, frame.rate(), &self.item_icons))
                 .transpose()?
                 .unwrap_or_default(),
             hero: unit.map(|actor| stats(actor, player)),
+            portrait,
+            hero_class,
+            scepter,
+            shard,
+            buffs: &self.buffs,
             top,
             ..Default::default()
         };
@@ -266,7 +326,7 @@ impl MatchHud {
         &mut self,
         at: Instant,
         frame: &WorldFrame<'_>,
-        focus: Option<bota_proto::SlotId>,
+        focus: Option<SlotId>,
     ) -> Result<Work, Error> {
         let now = ui_time(at);
         if now < self.hud.ui.time() {
@@ -285,28 +345,144 @@ impl MatchHud {
         }
         let mut top = scoreboard(frame)?;
         self.apply_portraits(&mut top, frame);
+        self.collect_buffs(unit);
+        let tip = self.resolve_tooltip(frame, player, unit);
+        let portrait = player.and_then(|p| {
+            self.hud_portraits
+                .get(&p.hero)
+                .or_else(|| self.hero_portraits.get(&p.hero))
+                .cloned()
+        });
+        let hero_class = player
+            .and_then(|p| bota_core::hero_def(p.hero))
+            .map(|d| d.key);
+        let scepter = player.is_some_and(|p| {
+            p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
+        });
+        let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
+        let glyph = player
+            .and_then(|p| frame.glyph_for(p.team))
+            .map(|g| hud::TeamAbility {
+                action: None,
+                charges: g.charges.map(u16::from),
+                active: g.active_for > 0,
+                recharging: None,
+            });
+        let scan = frame.scan().map(|s| hud::TeamAbility {
+            action: None,
+            charges: Some(u16::from(s.charges)),
+            ..Default::default()
+        });
         let facts = hud::HudFacts {
+            tooltip: tip.as_ref(),
             gold: player.and_then(|p| p.gold).unwrap_or(0),
             flipped: self.flipped,
-            map: self.minimap.as_ref().map(|terrain| {
-                Arc::new(hud::Minimap {
-                    terrain: terrain.clone(),
-                    sight: None,
-                    markers: Vec::new(),
-                })
-            }),
+            map: self.build_minimap(frame),
+            controls: hud::HudControls {
+                glyph,
+                scan,
+                ..Default::default()
+            },
             abilities: &self.abilities,
             inventory: unit
-                .map(|actor| inventory(actor, frame.rate()))
+                .map(|actor| inventory(actor, frame.rate(), &self.item_icons))
                 .transpose()?
                 .unwrap_or_default(),
             hero: player.zip(unit).map(|(p, u)| stats(u, p)),
+            portrait,
+            hero_class,
+            scepter,
+            shard,
+            buffs: &self.buffs,
             top,
             ..Default::default()
         };
         let work = self.hud.bind(now, &facts)?;
         self.shown = player.map(|p| (frame.presented(), p.slot));
         Ok(work)
+    }
+
+    fn resolve_tooltip(
+        &self,
+        frame: &WorldFrame<'_>,
+        player: Option<&PlayerView>,
+        unit: Option<&UnitView>,
+    ) -> Option<hud::Tooltip> {
+        let art = tooltip::TooltipArt {
+            ability_icons: &self.ability_icons,
+            item_icons: &self.item_icons,
+            ability_hosts: &self.ability_hosts,
+            ability_buttons: &self.ability_buttons,
+            item_hosts: &self.item_hosts,
+            item_buttons: &self.item_buttons,
+            flipped: self.flipped,
+        };
+        tooltip::resolve(&self.hud, frame, player, unit, &art)
+    }
+
+    fn collect_buffs(&mut self, unit: Option<&UnitView>) {
+        self.buffs.clear();
+        let Some(actor) = unit else { return };
+        for effect in &actor.effects {
+            let Some(def) = bota_core::effect_def(effect.id) else {
+                continue;
+            };
+            if def.hidden {
+                continue;
+            }
+            let icon = effect.inflictor.and_then(|inf| match inf {
+                Inflictor::Ability(ab) => self.ability_icons.get(&ab).cloned(),
+                Inflictor::Item(it) => self.item_icons.get(&it).cloned(),
+                _ => None,
+            });
+            let duration = effect
+                .ticks_left
+                .zip(effect.ticks_total)
+                .and_then(|(left, total)| Ratio::fraction(left, total));
+            self.buffs.push(hud::BuffSlot {
+                icon,
+                harmful: def.harmful,
+                stacks: effect.stacks,
+                duration,
+                undispellable: !def.dispellable && !def.strong_dispellable,
+            });
+        }
+    }
+
+    fn build_minimap(&self, frame: &WorldFrame<'_>) -> Option<Arc<hud::Minimap>> {
+        let terrain = self.minimap.as_ref()?;
+        let [min_x, min_y, span_x, span_y] = self.map_bounds;
+        let span_x = i64::from(span_x.max(1));
+        let span_y = i64::from(span_y.max(1));
+        let mut markers = Vec::new();
+        for player in frame.players() {
+            let Some(hero) = frame.hero(player.slot) else {
+                continue;
+            };
+            let Some(icon) = self.minimap_icons.get(&player.hero).cloned() else {
+                continue;
+            };
+            let pos = hero.observation().pos;
+            let wx = i64::from(pos.x.to_int());
+            let wy = i64::from(pos.y.to_int());
+            let nx = (wx - i64::from(min_x)).clamp(0, span_x) as u32;
+            let ny = (i64::from(min_y) + span_y - wy).clamp(0, span_y) as u32;
+            if let (Some(rx), Some(ry)) = (
+                Ratio::fraction(nx, span_x as u32),
+                Ratio::fraction(ny, span_y as u32),
+            ) {
+                markers.push(hud::Marker {
+                    center: [rx, ry],
+                    image: icon,
+                    action: None,
+                });
+            }
+        }
+        Some(Arc::new(hud::Minimap {
+            terrain: terrain.clone(),
+            sight: None,
+            markers,
+        }))
     }
 
     fn slots(
@@ -394,6 +570,41 @@ impl MatchHud {
         }
     }
 
+    /// Route pointer events during replay/spectator playback without live command admission.
+    /// Returns the hovered HUD panel (if any) and an activated topbar hero seat (if clicked).
+    pub fn pointer_spectator(
+        &mut self,
+        at: Instant,
+        source: Pointer,
+        event: PointerEvent,
+        frame: &WorldFrame<'_>,
+    ) -> Result<(Option<PanelId>, Option<SlotId>), Error> {
+        let result = self.hud.ui.pointer(ui_time(at), source, event)?;
+        let hovered = self.hud.ui.hovered();
+        let clicked_seat = result.activate.and_then(|target| {
+            let top = self.hud.top_player_panels();
+            let mut cursor = Some(target.panel);
+            while let Some(id) = cursor {
+                if let Some(index) = top.iter().position(|&panel| panel == id) {
+                    let (side, offset) = if index < 5 {
+                        (Team::Radiant, index)
+                    } else {
+                        (Team::Dire, index - 5)
+                    };
+                    return frame
+                        .players()
+                        .iter()
+                        .filter(|p| p.team == side)
+                        .nth(offset)
+                        .map(|p| p.slot);
+                }
+                cursor = self.hud.ui.panel(id).ok()?.parent;
+            }
+            None
+        });
+        Ok((hovered, clicked_seat))
+    }
+
     pub fn pointer(
         &mut self,
         at: Instant,
@@ -439,11 +650,16 @@ fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> 
     }))
 }
 
-fn inventory(unit: &UnitView, rate: TickRate) -> Result<hud::Inventory, Error> {
+fn inventory(
+    unit: &UnitView,
+    rate: TickRate,
+    icons: &BTreeMap<ItemId, Image>,
+) -> Result<hud::Inventory, Error> {
     let mut slots = hud::Inventory::default();
     let item = |value: &ItemView| -> Result<hud::ItemSlot, Error> {
         Ok(hud::ItemSlot {
             content: hud::ItemId::new(u32::from(value.id.0) + 1),
+            icon: icons.get(&value.id).cloned(),
             cooldown: cooldown(value.cooldown_left, rate)?,
             charges: value.charges.map(u16::from),
             passive: value.aim.is_none(),
@@ -466,6 +682,7 @@ fn inventory(unit: &UnitView, rate: TickRate) -> Result<hud::Inventory, Error> {
     }
     if let Some(neutral) = &unit.neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
+        slots.neutral.icon = icons.get(&neutral.artifact).cloned();
         slots.neutral.cooldown = cooldown(neutral.cooldown_left, rate)?;
     }
     Ok(slots)

@@ -1464,3 +1464,334 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
         assert_eq!(arrow.origin[1], U::px(961), "{window}");
     }
 }
+
+#[test]
+fn background_size_contain_cover_and_image_scaling_preserve_aspect_in_nonsquare_box() {
+    use gemdota2_ui::{Image, TextureId, Ui, draw::Source};
+    use heatel::panorama::{Attribute, Layout, Panel as RawPanel, StyleInclude, parse_css};
+
+    let layout = Layout {
+        styles: vec![StyleInclude {
+            path: "test.vcss".into(),
+        }],
+        root: Some(RawPanel {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![
+                RawPanel {
+                    kind: "Panel".into(),
+                    id: Some("ContainBox".into()),
+                    ..RawPanel::default()
+                },
+                RawPanel {
+                    kind: "Panel".into(),
+                    id: Some("CoverBox".into()),
+                    ..RawPanel::default()
+                },
+                RawPanel {
+                    kind: "Image".into(),
+                    id: Some("ScaledImg".into()),
+                    attributes: vec![Attribute {
+                        name: "scaling".into(),
+                        value: "stretch-to-fit-preserve-aspect".into(),
+                    }],
+                    ..RawPanel::default()
+                },
+            ],
+            ..RawPanel::default()
+        }),
+        ..Layout::default()
+    };
+    let css = parse_css(
+        r#"
+        #Root { width: 200px; height: 200px; }
+        #ContainBox {
+            width: 120px; height: 40px;
+            background-image: url("s2r://panorama/images/test_a.vtex");
+            background-size: contain;
+            background-position: center;
+            background-repeat: no-repeat;
+        }
+        #CoverBox {
+            width: 120px; height: 40px;
+            background-image: url("s2r://panorama/images/test_a.vtex");
+            background-size: cover;
+            background-position: center;
+            background-repeat: no-repeat;
+        }
+        #ScaledImg { width: 120px; height: 40px; }
+        "#,
+    )
+    .unwrap();
+    let mut ui = Ui::from_styles(
+        DocumentId::new(901).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(css.clone()),
+    )
+    .unwrap();
+    ui.register_image_size("s2r://panorama/images/test_a.vtex", [57, 58]);
+    let img_panel = ui.resolve(ui.root(), "ScaledImg").unwrap();
+    ui.bind_image(
+        img_panel,
+        Image::loaded(TextureId::new(1).unwrap(), [57, 58]),
+    )
+    .unwrap();
+    ui.flush();
+    let list = ui.draw_list();
+
+    let contain_id = ui.resolve(ui.root(), "ContainBox").unwrap();
+    let cq = list
+        .quads()
+        .iter()
+        .find(|q| q.panel == contain_id && matches!(q.source, Source::Image(_)))
+        .expect("contain quad");
+    assert_eq!(cq.corners[2][1] - cq.corners[1][1], 40 * 64);
+    assert!(((cq.corners[1][0] - cq.corners[0][0]) - 39 * 64).abs() <= 64);
+    assert!((cq.corners[0][0] - 40 * 64).abs() <= 64);
+
+    let cover_id = ui.resolve(ui.root(), "CoverBox").unwrap();
+    let kq = list
+        .quads()
+        .iter()
+        .find(|q| q.panel == cover_id && matches!(q.source, Source::Image(_)))
+        .expect("cover quad");
+    assert_eq!(kq.corners[1][0] - kq.corners[0][0], 120 * 64);
+    assert_eq!(kq.corners[2][1] - kq.corners[1][1], 40 * 64);
+    assert_eq!(kq.uv_q16[0], 0);
+    assert_eq!(kq.uv_q16[2], 65536);
+    assert!(kq.uv_q16[1] > 16000 && kq.uv_q16[3] < 49536);
+
+    let iq = list
+        .quads()
+        .iter()
+        .find(|q| q.panel == img_panel && matches!(q.source, Source::Image(_)))
+        .expect("scaled image quad");
+    assert_eq!(iq.corners[2][1] - iq.corners[1][1], 40 * 64);
+    assert!(((iq.corners[1][0] - iq.corners[0][0]) - 39 * 64).abs() <= 64);
+}
+
+#[test]
+fn stock_aghs_aspect_health_mana_gradients_and_localized_html_tokens_work_end_to_end() {
+    use gemdota2_gpu_types::overlay::PaintSource;
+    use gemdota2_ui::{
+        Target,
+        draw::{Panorama, Source},
+        hud::{Details, Edge, Tooltip, TooltipBody},
+    };
+
+    let mut hud = Hud::mount(mount(902), 6).unwrap();
+    hud.ui.register_image_size(
+        "panorama/images/hud/reborn/aghsstatus_scepter_psd.vtex",
+        [57, 58],
+    );
+    hud.ui.register_image_size(
+        "panorama/images/hud/reborn/aghsstatus_shard_psd.vtex",
+        [61, 34],
+    );
+    let loc = &install().locale;
+    let slots = vec![AbilitySlot::default(); 4];
+    let button = hud.ability_buttons().next().unwrap();
+    let tip = Tooltip {
+        target: Target {
+            panel: button,
+            action: None,
+        },
+        side: Edge::Above,
+        body: TooltipBody::Ability(Details {
+            name: Some(
+                loc.token("DOTA_Tooltip_ability_axe_berserkers_call")
+                    .unwrap(),
+            ),
+            immunity: Some(loc.token("DOTA_ToolTip_PiercesSpellImmunity_Yes").unwrap()),
+            dispel: Some(loc.token("DOTA_ToolTip_Dispellable_No").unwrap()),
+            ..Details::default()
+        }),
+    };
+    let facts = HudFacts {
+        abilities: &slots,
+        hero: Some(HeroStats {
+            experience: Ratio::fraction(1, 2),
+            ..axe()
+        }),
+        gold: 1080,
+        tooltip: Some(&tip),
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+    let list = hud.ui.draw_list();
+
+    let center = hud.ui.resolve(hud.ui.root(), "center_block").unwrap();
+    let invoker_aghs = hud.ui.resolve(center, "InvokerAghsStatusContainer").ok();
+    let aghs = hud
+        .ui
+        .descendants(center)
+        .unwrap()
+        .iter()
+        .find_map(|p| {
+            (p.name.as_deref() == Some("AghsStatusContainer") && p.parent != invoker_aghs)
+                .then_some(p.id)
+        })
+        .unwrap();
+    let scepter = hud.ui.resolve(aghs, "AghsStatusScepter").unwrap();
+    let shard = hud.ui.resolve(aghs, "AghsStatusShard").unwrap();
+    for (label, panel, nw, nh) in [
+        ("scepter", scepter, 57_i64, 58_i64),
+        ("shard", shard, 61, 34),
+    ] {
+        let q = list
+            .quads()
+            .iter()
+            .find(|q| q.panel == panel && matches!(q.source, Source::Image(_)))
+            .unwrap_or_else(|| panic!("missing {label} quad"));
+        let w = i64::from(q.corners[1][0] - q.corners[0][0]);
+        let h = i64::from(q.corners[2][1] - q.corners[1][1]);
+        assert!(
+            w > 0 && h > 0 && (w * nh - h * nw).abs() * 20 <= h * nw,
+            "{label} stretched: {w}x{h} vs {nw}:{nh}"
+        );
+    }
+
+    let mut panorama = Panorama::new(&list, 512).unwrap();
+    let cut = panorama.prepare(&list, |_| None).unwrap();
+    let hp_left = hud
+        .ui
+        .resolve(hud.ui.root(), "HealthProgress_Left")
+        .unwrap();
+    let mp_left = hud.ui.resolve(hud.ui.root(), "ManaProgress_Left").unwrap();
+    let hp_idx = list
+        .quads()
+        .iter()
+        .position(|q| q.panel == hp_left && matches!(q.source, Source::Gradient(_)))
+        .expect("HealthProgress_Left gradient quad");
+    let mp_idx = list
+        .quads()
+        .iter()
+        .position(|q| q.panel == mp_left && matches!(q.source, Source::Gradient(_)))
+        .expect("ManaProgress_Left gradient quad");
+    let gpu_quad = |idx: usize| {
+        cut.ranges()
+            .find_map(|r| {
+                let first = r.first as usize;
+                (idx >= first && idx < first + r.items.len()).then(|| &r.items[idx - first])
+            })
+            .expect("gpu quad")
+    };
+    let PaintSource::Gradient(hp_g) = gpu_quad(hp_idx).source else {
+        panic!("HealthProgress_Left missing PaintSource::Gradient");
+    };
+    let PaintSource::Gradient(mp_g) = gpu_quad(mp_idx).source else {
+        panic!("ManaProgress_Left missing PaintSource::Gradient");
+    };
+    let hp_stop = cut.gradients()[hp_g as usize].stops[0].srgb;
+    let mp_stop = cut.gradients()[mp_g as usize].stops[0].srgb;
+    assert!(hp_stop[1] > hp_stop[0] && hp_stop[1] > hp_stop[2]);
+    assert!(mp_stop[2] > mp_stop[0]);
+
+    // Localized HTML inside UiText::Token parses <font color=...> cleanly with color runs.
+    let tip_win = hud
+        .ui
+        .resolve(hud.ui.root(), "DOTATooltipAbilityWindow")
+        .unwrap();
+    let imm = hud
+        .ui
+        .panel(hud.ui.resolve(tip_win, "AbilitySpellImmunityType").unwrap())
+        .unwrap();
+    let imm_text = imm.text.as_deref().unwrap();
+    assert!(!imm_text.contains("<font"), "raw HTML leaked: {imm_text}");
+    assert!(
+        imm_text.ends_with("Yes"),
+        "unexpected immunity text: {imm_text}"
+    );
+    assert!(
+        imm.runs
+            .iter()
+            .any(|r| r.style.color == [0x70, 0xEA, 0x72, 255])
+    );
+}
+
+#[test]
+fn all_stock_hud_and_tooltip_css_gradients_parse_without_error() {
+    use gemdota2_ui::gradient::parse_gradient;
+    use heatel::panorama::read_style;
+
+    let data = install();
+    let mut vars: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let sheets = [
+        "panorama/styles/dotastyles.vcss_c",
+        "panorama/styles/hudstyles.vcss_c",
+        "panorama/styles/hud/hud_reborn.vcss_c",
+        "panorama/styles/hud/dota_hud_health_mana.vcss_c",
+        "panorama/styles/hud/dota_hud_xp.vcss_c",
+        "panorama/styles/hud/dota_hud_top_bar.vcss_c",
+        "panorama/styles/hud/dota_hud_ability_panel.vcss_c",
+        "panorama/styles/hud/dota_hud_stat_branch.vcss_c",
+        "panorama/styles/hud/dota_hud_aghs_status_display.vcss_c",
+        "panorama/styles/hud/dota_hud_buff.vcss_c",
+        "panorama/styles/hud/dota_hud_courier.vcss_c",
+        "panorama/styles/hud/tooltip_gold.vcss_c",
+        "panorama/styles/hud/tooltip_glyph.vcss_c",
+        "panorama/styles/tooltips/tooltip_base.vcss_c",
+        "panorama/styles/tooltips/tooltip_ability.vcss_c",
+        "panorama/styles/tooltips/tooltip_buff.vcss_c",
+        "panorama/styles/tooltips/tooltip_radar.vcss_c",
+        "panorama/styles/ability_details.vcss_c",
+    ];
+    for path in sheets {
+        if let Some(bytes) = data.read(path)
+            && let Ok(css) = read_style(&bytes)
+        {
+            for d in css.defines {
+                vars.insert(d.name, d.value);
+            }
+        }
+    }
+    let substitute = |input: &str| -> String {
+        let mut out = String::with_capacity(input.len());
+        let bytes = input.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let start = i;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+                {
+                    i += 1;
+                }
+                let word = &input[start..i];
+                if let Some(val) = vars.get(word) {
+                    out.push_str(val);
+                } else {
+                    out.push_str(word);
+                }
+            } else {
+                let ch = input[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        out
+    };
+    let mut total = 0usize;
+    let mut failed = Vec::new();
+    for path in sheets {
+        let Some(bytes) = data.read(path) else {
+            continue;
+        };
+        let css = read_style(&bytes).unwrap();
+        for rule in &css.rules {
+            for prop in &rule.declarations {
+                if prop.value.contains("gradient(") || prop.value.contains("gradient (") {
+                    total += 1;
+                    let resolved = substitute(&substitute(&prop.value));
+                    if parse_gradient(&resolved).is_none() {
+                        failed.push((path, prop.property.clone(), resolved));
+                    }
+                }
+            }
+        }
+    }
+    assert!(total > 100, "expected >100 stock gradients, got {total}");
+    assert!(failed.is_empty(), "failed gradients: {failed:#?}");
+}

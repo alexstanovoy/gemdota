@@ -105,6 +105,16 @@ impl Controls {
         })
     }
 
+    pub fn shop_panel(&self) -> PanelId {
+        self.shop
+    }
+    pub fn glyph_panel(&self) -> PanelId {
+        self.glyph
+    }
+    pub fn scan_panel(&self) -> PanelId {
+        self.scan
+    }
+
     pub fn bind(&mut self, ui: &mut Ui, state: HudControls) -> Result<(), Error> {
         if self.last == Some(state) {
             return Ok(());
@@ -114,7 +124,7 @@ impl Controls {
         self.courier(ui, state.courier)?;
         self.death(ui, state.death)?;
         self.end(ui, state.end)?;
-        command(ui, self.shop, state.shop)?;
+        ui.bind_action(self.shop, state.shop)?;
         self.last = Some(state);
         Ok(())
     }

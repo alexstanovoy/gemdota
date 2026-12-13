@@ -23,6 +23,8 @@ mod scenarios {
     mod keys;
     mod local_lobby;
     mod network;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod panorama_hud;
     mod playout;
     mod pointer;
     mod queue;

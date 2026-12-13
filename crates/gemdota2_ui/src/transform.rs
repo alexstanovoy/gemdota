@@ -8,6 +8,7 @@ pub struct Transform {
     pub translation: [Length; 2],
     pub scale: [Ratio; 2],
     pub rotation: i32,
+    pub skew: [i32; 2],
 }
 
 impl Default for Transform {
@@ -16,6 +17,7 @@ impl Default for Transform {
             translation: [Length::ZERO; 2],
             scale: [Ratio::ONE; 2],
             rotation: 0,
+            skew: [0; 2],
         }
     }
 }
@@ -49,6 +51,9 @@ impl Transform {
                 }
                 "translatex" => result.translation[0] = Length::parse(first)?,
                 "translatey" => result.translation[1] = Length::parse(first)?,
+                "translatez" => {
+                    Length::parse(first)?;
+                }
                 "scale" | "scale3d" | "scale2d" => {
                     let x = Ratio::parse(first)?;
                     result.scale = [x, args.next().map_or(Some(x), Ratio::parse)?];
@@ -56,6 +61,22 @@ impl Transform {
                 "scalex" => result.scale[0] = Ratio::parse(first)?,
                 "scaley" => result.scale[1] = Ratio::parse(first)?,
                 "rotate" | "rotatez" | "rotate2d" => result.rotation = angle(first)?,
+                "rotatex" => {
+                    let (_, cos) = sin_cos(angle(first)?);
+                    result.scale[1] = result.scale[1].product(cos);
+                }
+                "rotatey" => {
+                    let (_, cos) = sin_cos(angle(first)?);
+                    result.scale[0] = result.scale[0].product(cos);
+                }
+                "skew" => {
+                    result.skew[0] = angle(first)?;
+                    if let Some(y) = args.next() {
+                        result.skew[1] = angle(y)?;
+                    }
+                }
+                "skewx" => result.skew[0] = angle(first)?,
+                "skewy" => result.skew[1] = angle(first)?,
                 _ => return None,
             }
         }
@@ -145,10 +166,22 @@ impl Affine {
         });
         let [sx, sy] = t.scale.map(|v| v.product(style.pre_scale));
         let (sin, cos) = sin_cos(t.rotation.wrapping_add(style.pre_rotate));
+        let [tx, ty] = t.skew.map(tan_ratio);
+        // Compose Rotation * Scale * Skew: [[1, tx], [ty, 1]].
+        let r00 = cos.product(sx);
+        let r01 = Ratio(-sin.0).product(sy);
+        let r10 = sin.product(sx);
+        let r11 = cos.product(sy);
         let local = Self {
             linear: [
-                [cos.product(sx), Ratio(-sin.0).product(sy)],
-                [sin.product(sx), cos.product(sy)],
+                [
+                    Ratio(r00.0.saturating_add(r01.product(ty).0)),
+                    Ratio(r00.product(tx).0.saturating_add(r01.0)),
+                ],
+                [
+                    Ratio(r10.0.saturating_add(r11.product(ty).0)),
+                    Ratio(r10.product(tx).0.saturating_add(r11.0)),
+                ],
             ],
             translation: [U::ZERO; 2],
         };
@@ -191,4 +224,15 @@ fn sin_cos(turn: i32) -> (Ratio, Ratio) {
         angle -= sign * step;
     }
     (Ratio(div_round(y, 1 << 14)), Ratio(div_round(x, 1 << 14)))
+}
+
+fn tan_ratio(turn: i32) -> Ratio {
+    if turn & 65535 == 0 {
+        return Ratio::ZERO;
+    }
+    let (sin, cos) = sin_cos(turn);
+    if cos.0.abs() < 64 {
+        return Ratio(sin.0.signum() * (64 << 16));
+    }
+    Ratio(div_round(i64::from(sin.0) << 16, i64::from(cos.0)))
 }

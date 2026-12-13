@@ -268,4 +268,16 @@ impl Slots {
     pub fn buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
         self.abilities.iter().map(|c| c.button)
     }
+
+    pub fn hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.abilities.iter().map(|c| c.host)
+    }
+
+    pub fn item_buttons(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.items.iter().map(|c| c.button)
+    }
+
+    pub fn item_hosts(&self) -> impl Iterator<Item = PanelId> + '_ {
+        self.items.iter().map(|c| c.host)
+    }
 }

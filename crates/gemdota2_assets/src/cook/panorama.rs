@@ -38,6 +38,9 @@ impl Plan {
                         .trim_end_matches("_c");
                     if path.ends_with(".vtex") || path.ends_with(".vsvg") {
                         self.image(path)?;
+                        if path.ends_with(".vsvg") && install.contains(&compiled(path)) {
+                            self.texture(path, Class::Interface, Role::Colour)?;
+                        }
                     }
                 }
                 panels.extend(&panel.children);
@@ -60,6 +63,14 @@ impl Plan {
             if preload(&path) {
                 for image in css.images {
                     self.image(&image.path)?;
+                    let clean = image
+                        .path
+                        .strip_prefix("s2r://")
+                        .unwrap_or(&image.path)
+                        .trim_end_matches("_c");
+                    if clean.ends_with(".vsvg") && install.contains(&compiled(clean)) {
+                        self.texture(clean, Class::Interface, Role::Colour)?;
+                    }
                 }
             }
         }

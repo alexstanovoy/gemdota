@@ -187,12 +187,18 @@ impl Tooltips {
                     ui.number(id, key, *value)?;
                 }
                 ui.string(id, "death_time", UiText::Clock(i32::from(*death_seconds)))?;
+                let total = reliable.saturating_add(*unreliable);
+                let deficit = buyback_cost.saturating_sub(total);
+                let surplus = total.saturating_sub(*buyback_cost);
+                let _ = ui.number(id, "buyback_gold_needed", deficit.max(0));
+                let _ = ui.number(id, "buyback_gold_surplus", surplus.max(0));
+                let _ = ui.toggle(id, "ShowDeathCost", *death_cost > 0);
+                let _ = ui.toggle(id, "ShowDeathTime", *death_seconds > 0);
+                let _ = ui.toggle(id, "ShowBuybackCost", *buyback_cost > 0);
+                let _ = ui.toggle(id, "CooldownReady", true);
+                let _ = ui.toggle(id, "BuybackGoldRequired", total < *buyback_cost);
             }
             TooltipBody::Glyph {
-                charges,
-                cooldown_seconds,
-            }
-            | TooltipBody::Scan {
                 charges,
                 cooldown_seconds,
             } => {
@@ -202,6 +208,26 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
+                let _ = ui.string(
+                    id,
+                    "glyph_hotkey",
+                    UiText::Player(crate::PlayerText::default()),
+                );
+                let _ = ui.number(id, "glyph_use_cooldown", 30);
+                let _ = ui.number(id, "glyph_base_cooldown", 6);
+                let _ = ui.toggle(id, "CooldownReady", *cooldown_seconds == 0);
+            }
+            TooltipBody::Scan {
+                charges,
+                cooldown_seconds,
+            } => {
+                ui.number(id, "charges_available", i32::from(*charges))?;
+                ui.string(
+                    id,
+                    "cooldown_time",
+                    UiText::Clock(i32::from(*cooldown_seconds)),
+                )?;
+                let _ = ui.string(id, "scan_base_cooldown", UiText::Clock(210));
             }
         }
         let arrow = ui.resolve(

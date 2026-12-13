@@ -141,8 +141,9 @@ impl Cascade {
         }
         for image in sheet.images {
             if image.width != 0 && image.height != 0 {
+                let key = crate::image::normalize_image_key(&image.path);
                 self.images
-                    .entry(image.path)
+                    .entry(key)
                     .or_insert([image.width, image.height]);
             }
         }

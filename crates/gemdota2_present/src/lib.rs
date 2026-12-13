@@ -538,6 +538,10 @@ impl<P: ClockPort> Presenter<P> {
         Ok(())
     }
 
+    pub fn hud_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.ui.hud.as_ref().map(|(hud, _)| hud.ui())
+    }
+
     pub fn mount_selection(
         &mut self,
         screen: SelectionScreen,
@@ -936,10 +940,6 @@ impl<P: ClockPort> Presenter<P> {
             pixel[0].min(self.viewport[0].saturating_sub(1)),
             pixel[1].min(self.viewport[1].saturating_sub(1)),
         ];
-        if matches!(gesture, Gesture::Move) {
-            self.camera
-                .set_edge_pan(at, self.cursor, self.viewport, EDGE_PAN_MARGIN_PX);
-        }
         let phase = self.phase();
         if phase == Phase::Selecting {
             if let (SessionMode::Live(wire), Some((screen, _))) =
@@ -980,6 +980,7 @@ impl<P: ClockPort> Presenter<P> {
             Gesture::Context(_) => Gesture::Context(self.ally_click),
             other => other,
         };
+        let mut recenter_replay = false;
         let outcome = match &self.session {
             SessionMode::Live(wire) => {
                 let seat = wire.app().lobby().slot;
@@ -1013,7 +1014,10 @@ impl<P: ClockPort> Presenter<P> {
                         },
                         &picker,
                     ) {
-                        Ok((hover, route)) => Some((hover, route)),
+                        Ok((hover, route)) => {
+                            let _ = hud.bind(at, wire.app());
+                            Some((hover, route))
+                        }
                         Err(_) => None,
                     }
                 } else {
@@ -1037,38 +1041,82 @@ impl<P: ClockPort> Presenter<P> {
                 let Ok(frame) = feed.sample(at) else {
                     return Ok(None);
                 };
-                let hero_pos = self
-                    .replay_focus_seat
-                    .and_then(|s| frame.hero(s).map(|h| h.observation().pos));
-                let Ok(cam) = self
-                    .camera
-                    .camera(at, self.viewport, &self.terrain, hero_pos)
-                else {
-                    return Ok(None);
-                };
-                let Ok(depth) = self.terrain.ray_depth(&cam, self.cursor) else {
-                    return Ok(None);
-                };
-                let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
-                    return Ok(None);
-                };
-                consider_posed_units(&mut picker, &frame, &self.terrain, self.scene.as_mut());
-                let hit_id = picker.hit().map(|h| h.id());
-                if matches!(gesture, Gesture::Up) {
-                    self.replay_selected_unit = hit_id;
-                    if let Some(id) = hit_id
-                        && let Some(player) = frame
-                            .players()
-                            .iter()
-                            .find(|p| frame.hero(p.slot).is_some_and(|h| h.observation().id == id))
+                let mut hud_hit: Option<Hover> = None;
+                if let Some((hud, _)) = &mut self.ui.hud {
+                    if hud.ui().paint_order().is_empty() {
+                        let _ = hud.bind_spectator(at, &frame, self.replay_focus_seat);
+                    }
+                    let pt = hud
+                        .ui()
+                        .viewport()
+                        .point(self.cursor[0] as i32, self.cursor[1] as i32);
+                    let event = match gesture {
+                        Gesture::Down => PointerEvent::Down(pt),
+                        Gesture::Up => PointerEvent::Up(pt),
+                        Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
+                    };
+                    if let Ok((hovered, clicked_seat)) =
+                        hud.pointer_spectator(at, source, event, &frame)
                     {
-                        self.replay_focus_seat = Some(player.slot);
+                        if let Some(seat) = clicked_seat {
+                            self.replay_focus_seat = Some(seat);
+                            recenter_replay = true;
+                        }
+                        let _ = hud.bind_spectator(at, &frame, self.replay_focus_seat);
+                        if let Some(panel) = hovered {
+                            hud_hit = Some(Hover::Panel(panel));
+                        }
                     }
                 }
-                let hover = hit_id.map_or(Hover::Ground, Hover::Unit);
-                Some((Some(hover), KeyRoute::Ignored))
+                if let Some(hover) = hud_hit {
+                    Some((Some(hover), KeyRoute::Ignored))
+                } else {
+                    let hero_pos = self
+                        .replay_focus_seat
+                        .and_then(|s| frame.hero(s).map(|h| h.observation().pos));
+                    let Ok(cam) = self
+                        .camera
+                        .camera(at, self.viewport, &self.terrain, hero_pos)
+                    else {
+                        return Ok(None);
+                    };
+                    let Ok(depth) = self.terrain.ray_depth(&cam, self.cursor) else {
+                        return Ok(None);
+                    };
+                    let Ok(mut picker) = frame.picker(&cam, self.cursor, depth) else {
+                        return Ok(None);
+                    };
+                    consider_posed_units(&mut picker, &frame, &self.terrain, self.scene.as_mut());
+                    let hit_id = picker.hit().map(|h| h.id());
+                    if matches!(gesture, Gesture::Up) {
+                        self.replay_selected_unit = hit_id;
+                        if let Some(id) = hit_id
+                            && let Some(player) = frame.players().iter().find(|p| {
+                                frame.hero(p.slot).is_some_and(|h| h.observation().id == id)
+                            })
+                        {
+                            self.replay_focus_seat = Some(player.slot);
+                        }
+                    }
+                    let hover = hit_id.map_or(Hover::Ground, Hover::Unit);
+                    Some((Some(hover), KeyRoute::Ignored))
+                }
             }
         };
+        if recenter_replay {
+            self.center_on_hero(at);
+        }
+        if matches!(gesture, Gesture::Move) {
+            let over_hud = outcome
+                .as_ref()
+                .is_some_and(|(hover, _)| matches!(hover, Some(Hover::Panel(_))));
+            if over_hud {
+                self.camera.clear_edge_pan(at);
+            } else {
+                self.camera
+                    .set_edge_pan(at, self.cursor, self.viewport, EDGE_PAN_MARGIN_PX);
+            }
+        }
         if let Some((hover, KeyRoute::Issue(input))) = outcome {
             self.input(input)?;
             return Ok(hover);
@@ -1430,13 +1478,14 @@ impl<P: ClockPort> Presenter<P> {
         // Preferred unified path: Presenter's MountedPack (Live AND Replay).
         let (renderer, projection, world_model, actors, particle_pages) =
             if let Some(mounted) = &mut self.pack {
-                if let Some((hud, _)) = &self.ui.hud {
+                if let Some((hud, _)) = &mut self.ui.hud {
                     let list = hud.ui().draw_list();
                     collect_stock_image_links(
                         &mounted.pack,
                         &mounted.assets,
                         &list,
                         &mut mounted.hud_image_links,
+                        Some(hud),
                     );
                 }
                 let mut upload = Upload::new(&mounted.pack, &mounted.assets, 768 << 20);

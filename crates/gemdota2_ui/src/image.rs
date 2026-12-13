@@ -1,6 +1,61 @@
 use crate::{Error, LayoutUnit as U, PanelId, Ratio, Ui, cascade::Cascade};
 use std::{num::NonZeroU32, sync::Arc};
 
+/// Canonicalize a Panorama image URI (`s2r://`, `file://`, `{images}/...png`, `_c`)
+/// into the `.vtex` / `.vsvg` key format stored in `.vcss_c` headers and host tables.
+pub(crate) fn normalize_image_key(raw: &str) -> String {
+    let path = raw
+        .trim()
+        .strip_prefix("s2r://")
+        .or_else(|| raw.trim().strip_prefix("file://"))
+        .unwrap_or(raw.trim());
+    let path =
+        path.replacen("{images}/", "panorama/images/", 1)
+            .replacen("{resources}/", "panorama/", 1);
+    let stem = path.strip_suffix("_c").unwrap_or(&path);
+    match stem.rsplit_once('.') {
+        Some((base, ext @ ("png" | "psd" | "tga" | "jpg"))) => format!("{base}_{ext}.vtex"),
+        _ => stem.to_owned(),
+    }
+}
+
+/// How an `<Image>` or portrait/icon panel fits its image inside the content box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageScaling {
+    #[default]
+    Stretch,
+    Contain,
+    Cover,
+    FitX,
+    FitY,
+    None,
+}
+
+impl ImageScaling {
+    pub fn parse(attr: Option<&str>, panel_kind: &str) -> Self {
+        if let Some(raw) = attr {
+            return match raw.trim().to_ascii_lowercase().as_str() {
+                "stretch" => Self::Stretch,
+                "stretch-to-fit-preserve-aspect" | "contain" => Self::Contain,
+                "stretch-to-cover-preserve-aspect" | "cover" => Self::Cover,
+                "stretch-to-fit-x-preserve-aspect" => Self::FitX,
+                "stretch-to-fit-y-preserve-aspect" => Self::FitY,
+                "none" => Self::None,
+                _ => Self::Stretch,
+            };
+        }
+        // Native Dota portrait/hero/ability/item image widgets preserve aspect via cover by default.
+        if matches!(
+            panel_kind,
+            "DOTAPortrait" | "DOTAHeroImage" | "DOTAAbilityImage" | "DOTAItemImage"
+        ) {
+            Self::Cover
+        } else {
+            Self::Stretch
+        }
+    }
+}
+
 /// Texture handle scoped by the host to the mounted pack and epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureId(NonZeroU32);
@@ -44,13 +99,14 @@ impl Image {
         self.natural
     }
 
-    pub(crate) fn stock(css: &Cascade, src: Option<&str>) -> Option<Self> {
+    pub(crate) fn stock_with_size(
+        css: &Cascade,
+        src: Option<&str>,
+        explicit: Option<[u16; 2]>,
+    ) -> Option<Self> {
         let path = src.filter(|p| !p.is_empty())?;
-        let key = path.strip_prefix("s2r://").unwrap_or(path);
-        let natural = css
-            .images
-            .get(key.strip_suffix("_c").unwrap_or(key))
-            .copied();
+        let key = normalize_image_key(path);
+        let natural = explicit.or_else(|| css.images.get(&key).copied());
         Some(Self {
             source: ImageSource::Stock(path.into()),
             natural,
@@ -65,12 +121,46 @@ impl Image {
 }
 
 impl Ui {
+    /// Register display dimensions of a pack texture so CSS `background-size: contain/cover`
+    /// and `<Image scaling="...">` preserve exact aspect ratios even when not listed in `.vcss_c`.
+    pub fn register_image_size(&mut self, path: &str, display: [u16; 2]) {
+        if display[0] == 0 || display[1] == 0 {
+            return;
+        }
+        let key = normalize_image_key(path);
+        self.css.images.insert(key, display);
+    }
+
+    pub(crate) fn image_dimensions(&self, path: &str) -> Option<[u16; 2]> {
+        let key = normalize_image_key(path);
+        self.css.images.get(&key).copied()
+    }
+
+    /// All stock image paths declared across mounted stylesheets (including
+    /// backgrounds, opacity masks, and hidden tooltips) and XML `src` attributes.
+    pub fn stock_image_paths(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for key in self.css.images.keys() {
+            out.insert(key.clone());
+        }
+        for row in &self.rows {
+            if let Some(src) = row.attr("src").filter(|s| !s.is_empty()) {
+                out.insert(normalize_image_key(src));
+            }
+            if let Some(mask) = &row.style.opacity_mask {
+                out.insert(normalize_image_key(&mask.path));
+            }
+        }
+        out.into_iter().collect()
+    }
+
     /// Restore the XML image with None. Only a change of intrinsic dimensions
     /// can change a fit parent or the placement of siblings.
     pub fn bind_image(&mut self, id: PanelId, image: Option<Image>) -> Result<(), Error> {
         let i = self.check(id)?;
         let row = &mut self.rows[i];
-        let new = image.or_else(|| Image::stock(&self.css, row.attr("src")));
+        let explicit = parse_xml_texture_size(row.attr("texturewidth"), row.attr("textureheight"));
+        let new = image.or_else(|| Image::stock_with_size(&self.css, row.attr("src"), explicit));
         if row.image == new {
             return Ok(());
         }
@@ -82,5 +172,22 @@ impl Ui {
             self.invalidate(i, true);
         }
         Ok(())
+    }
+}
+
+pub(crate) fn parse_xml_texture_size(w: Option<&str>, h: Option<&str>) -> Option<[u16; 2]> {
+    let parse_dim = |s: &str| {
+        s.trim()
+            .strip_suffix("px")
+            .unwrap_or(s.trim())
+            .parse::<u16>()
+            .ok()
+            .filter(|&v| v > 0)
+    };
+    match (w.and_then(parse_dim), h.and_then(parse_dim)) {
+        (Some(w), Some(h)) => Some([w, h]),
+        (Some(w), None) => Some([w, w]),
+        (None, Some(h)) => Some([h, h]),
+        (None, None) => None,
     }
 }

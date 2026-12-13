@@ -78,6 +78,13 @@ struct GpuVertex {
     softness:vec4f,
 }
 
+struct GpuGradient {
+    points: vec4f,
+    params: vec4f,
+    stops: array<vec4f, 8>,
+    offsets: array<vec4f, 2>,
+}
+
 struct GpuQuad {
     filters: vec4f,
     top: vec4i,
@@ -85,12 +92,18 @@ struct GpuQuad {
     clip: vec4i,
     uv: vec4f,
     tint: vec4f,
+    radii: vec4f,
+    border: vec4f,
+    radial_clip: vec4f,
+    mask_uv: vec4f,
+    shadow_mask: vec4f,
     flags: vec4u,
 }
 
 struct GpuClip {
     origin_radius: vec4f,
     edges: vec4f,
+    radii: vec4f,
     flags: vec4u,
 }
 
