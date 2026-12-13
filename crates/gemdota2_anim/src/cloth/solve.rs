@@ -185,7 +185,7 @@ impl<'a> ClothSim<'a> {
                 self.positions[i] = goal;
                 continue;
             }
-            let damping = (-node.damping.max(0.0) * dt).exp();
+            let damping = libm::expf(-node.damping.max(0.0) * dt);
             let control = self.controls[i];
             let force = node.force * (1.0 + control.stiffness).max(0.0);
             let acceleration = (goal - self.positions[i]) * force
@@ -193,7 +193,7 @@ impl<'a> ClothSim<'a> {
                 + control.wind;
             let velocity = self.velocity[i] * damping + acceleration * dt;
             let next = self.positions[i] + velocity * dt;
-            let attraction = (1.0 - (-node.attraction.max(0.0) * dt).exp())
+            let attraction = (1.0 - libm::expf(-node.attraction.max(0.0) * dt))
                 .max(control.stiffness.clamp(0.0, 1.0));
             self.positions[i] = next.lerp(goal, attraction);
         }

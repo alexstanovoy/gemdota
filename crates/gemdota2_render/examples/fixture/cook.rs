@@ -67,7 +67,7 @@ fn linear(n: f32) -> f32 {
     if n <= 0.04045 {
         n / 12.92
     } else {
-        ((n + 0.055) / 1.055).powf(2.4)
+        libm::powf((n + 0.055) / 1.055, 2.4)
     }
 }
 
@@ -93,15 +93,15 @@ fn camera_from_frame(metadata: &serde_json::Value, world: &DotaEnvironment, expo
     let pitch = scalar("pitch").to_radians();
     let yaw = scalar("yaw").to_radians();
     let forward = Vec3::new(
-        yaw.cos() * pitch.cos(),
-        yaw.sin() * pitch.cos(),
-        -pitch.sin(),
+        libm::cosf(yaw) * libm::cosf(pitch),
+        libm::sinf(yaw) * libm::cosf(pitch),
+        -libm::sinf(pitch),
     );
     let center = eye + forward * scalar("distance");
     assert_eq!(camera["fov"].as_f64(), Some(75.));
     // The build 6997 camera probe measured 829.28 px focal length at 1080p.
     let lens = directx::perspective(
-        2. * (540_f32 / 829.28).atan(),
+        2. * libm::atanf(540_f32 / 829.28),
         width as f32 / height as f32,
         50.,
         20000.,

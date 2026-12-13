@@ -25,7 +25,14 @@ impl Rotation {
     }
 
     pub(crate) fn import(q: [f32; 4]) -> Result<Self, String> {
-        let norm = q.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
+        let norm = q
+            .iter()
+            .map(|&x| {
+                let v = f64::from(x);
+                v * v
+            })
+            .sum::<f64>()
+            .sqrt();
         if !norm.is_finite() || norm == 0.0 {
             return Err("degenerate rotation key".into());
         }

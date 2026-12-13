@@ -332,7 +332,7 @@ impl Material {
                 {
                     return Err(Error::Invalid("terrain layer"));
                 }
-                let (s, c) = layer.rotation_degrees.to_radians().sin_cos();
+                let (s, c) = libm::sincosf(layer.rotation_degrees.to_radians());
                 uv_transform[i] = [
                     c / layer.scale,
                     s / layer.scale,

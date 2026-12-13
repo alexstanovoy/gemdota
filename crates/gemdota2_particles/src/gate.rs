@@ -144,12 +144,13 @@ impl Gate {
             return 0.;
         }
         let mut area = end - start;
+        let sq = |v: f64| v * v;
         if b > a {
-            area -= ((b - start).max(0.).powi(2) - (b - end).max(0.).powi(2)) / (2. * (b - a));
+            area -= (sq((b - start).max(0.)) - sq((b - end).max(0.))) / (2. * (b - a));
         }
         let c = c.max(b).max(a);
         if d > c {
-            area -= ((end - c).max(0.).powi(2) - (start - c).max(0.).powi(2)) / (2. * (d - c));
+            area -= (sq((end - c).max(0.)) - sq((start - c).max(0.))) / (2. * (d - c));
         }
         area.max(0.)
     }

@@ -198,11 +198,11 @@ pub(crate) fn turn_about(axis: Vec3, angle: f32) -> Quat {
 }
 
 pub(crate) fn sine_cycles(cycles: f64) -> f32 {
-    (cycles * std::f64::consts::TAU).sin() as f32
+    libm::sin(cycles * std::f64::consts::TAU) as f32
 }
 
 pub(crate) fn power(base: f32, exponent: f32) -> f32 {
-    base.powf(exponent)
+    libm::powf(base, exponent)
 }
 
 /// The octant reduction bounds the polynomial argument by tan(pi/8).
@@ -235,7 +235,7 @@ pub(crate) fn facing(y: f32, x: f32) -> f32 {
 }
 
 pub(crate) fn atan2(y: f32, x: f32) -> f32 {
-    y.atan2(x)
+    libm::atan2f(y, x)
 }
 
 /// Smooth value noise at a point of space and time, in 0..1, from an integer lattice hash: the

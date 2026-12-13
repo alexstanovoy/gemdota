@@ -9,9 +9,9 @@ publish.workspace = true
 workspace = true
 
 [features]
-deterministic-render = ["dep:libm"]
+deterministic-render = []
 
 [dependencies]
-libm = { workspace = true, optional = true }
+libm.workspace = true
 heatel.workspace = true
 nanomp3 = { workspace = true, features = ["std"] }

@@ -32,7 +32,7 @@ gemdota2_particles = { path = "crates/gemdota2_particles", default-features = fa
 bytemuck = { version = "1.25.2", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 gemdota2_anim = { path = "crates/gemdota2_anim", default-features = false }
-glam = { version = "0.33.12", default-features = false }
+glam = { version = "0.33.12", default-features = false, features = ["libm"] }
 gemdota2_assets = { path = "crates/gemdota2_assets", default-features = false }
 blake3 = { version = "1.8.7", default-features = false }
 miniz_oxide = { version = "0.9.1", default-features = false }

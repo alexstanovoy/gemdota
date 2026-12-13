@@ -1102,7 +1102,7 @@ impl Initializer {
                 let z = 1. - 2. * ((i + 0.5) / count);
                 let planar = (1. - z * z).max(0.).sqrt();
                 let angle = std::f32::consts::PI * (3. - 5_f32.sqrt()) * i * density as f32;
-                let (sin, cos) = angle.sin_cos();
+                let (sin, cos) = libm::sincosf(angle);
                 let direction = Vec3::new(planar * cos, planar * sin, z);
                 let scale = radius_cp.map_or(1., |cp| points[cp].pos.x);
                 particle.pos = points[origin].pos + direction * (scale * radius);
@@ -1236,8 +1236,8 @@ impl Initializer {
                 let sum = fixed + rolling;
                 let turns = if rolling == 0.0 { 1.0 } else { sum / rolling };
                 let plane = [
-                    sum * along.cos() - offset * (turns * along).cos(),
-                    sum * along.sin() - offset * (turns * along).sin(),
+                    sum * libm::cosf(along) - offset * libm::cosf(turns * along),
+                    sum * libm::sinf(along) - offset * libm::sinf(turns * along),
                 ];
                 let mut curve = Vec3::ZERO;
                 for (component, value) in components.into_iter().zip(plane) {

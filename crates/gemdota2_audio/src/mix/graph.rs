@@ -374,7 +374,8 @@ impl Compressor {
         let db = 10.0 * log10(self.rms.max(1e-18));
         let excess = db - c.threshold;
         let mut reduction = if c.knee > 0.0 && excess.abs() < c.knee * 0.5 {
-            (1.0 / c.ratio - 1.0) * (excess + c.knee * 0.5).powi(2) / (2.0 * c.knee)
+            let k = excess + c.knee * 0.5;
+            (1.0 / c.ratio - 1.0) * (k * k) / (2.0 * c.knee)
         } else if excess > 0.0 {
             (1.0 / c.ratio - 1.0) * excess
         } else {
@@ -405,17 +406,4 @@ impl Compressor {
     }
 }
 
-#[cfg(feature = "deterministic-render")]
 use libm::{expf as exp, log10f as log10, powf as pow};
-#[cfg(not(feature = "deterministic-render"))]
-fn exp(x: f32) -> f32 {
-    x.exp()
-}
-#[cfg(not(feature = "deterministic-render"))]
-fn log10(x: f32) -> f32 {
-    x.log10()
-}
-#[cfg(not(feature = "deterministic-render"))]
-fn pow(x: f32, y: f32) -> f32 {
-    x.powf(y)
-}
