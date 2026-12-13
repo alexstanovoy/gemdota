@@ -64,6 +64,17 @@ impl<P: ClockPort> Wire<P> {
         self.app.advance_to(at, |_| {}).map_err(WireError::App)
     }
 
+    pub fn asset(&mut self, event: gemdota2_engine::api::AssetEvent) -> Result<(), WireError> {
+        let source = if matches!(event, gemdota2_engine::api::AssetEvent::Mount(_)) {
+            Source::Control
+        } else {
+            Source::Asset
+        };
+        let at = self.stamp(source)?;
+        self.app.assets_event(at, event).map_err(WireError::Queue)?;
+        self.app.advance_to(at, |_| {}).map_err(WireError::App)
+    }
+
     pub fn receive(&mut self, message: ServerMsg) -> Result<(), WireError> {
         self.receive_with(message, |_| {})
     }
