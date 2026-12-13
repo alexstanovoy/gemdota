@@ -1463,7 +1463,7 @@ impl<P: ClockPort> Presenter<P> {
                 let world_budget =
                     Upload::max_draws().saturating_sub(upload.bucket_count() + reserved_headroom);
                 let world_model = if let Some(world) = mounted.world() {
-                    upload.world(world, world_budget)?
+                    upload.world(world, world_budget, gpu.device.limits().max_buffer_size)?
                 } else {
                     None
                 };

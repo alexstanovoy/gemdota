@@ -63,6 +63,7 @@ gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
 bota_proto = { path = "../bota/crates/bota_proto", default-features = false }
 gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
 gemdota2_present = { path = "crates/gemdota2_present", default-features = false }
+gemdota2_web = { path = "crates/gemdota2_web", default-features = false }
 gemdota2_gpu_types = { path = "crates/gemdota2_gpu_types", default-features = false }
 gemdota2_testkit = { path = "crates/gemdota2_testkit", default-features = false }
 

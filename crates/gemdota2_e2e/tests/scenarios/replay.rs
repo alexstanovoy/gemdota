@@ -1,6 +1,6 @@
 //! End-to-end replay feed verification over real `.brp` recordings from live `bota_server`:
 //! play, pause, resume, speed changes, backward/forward seeks, and fog-isolated perspective switches.
-use bota_proto::{HeroId, SlotId, Team, Vec2};
+use bota_proto::{AbilitySlot, HeroId, SlotId, Target, Team, Vec2};
 use gemdota2_engine::api::{
     Action, Clock, Control, Input, Instant, Perspective, Phase, SceneReader, Speed, Tick,
 };
@@ -197,4 +197,441 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
             (true, Perspective::Spectator, true, true),
         ),
     );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn record_action_solo_replay(path: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    let server = Server::solo_recording(path.to_path_buf());
+    let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+
+    // Learn opening Q abilities (Berserker's Call / Meat Hook) and march to mid lane.
+    let r_stamp = radiant.frame().presented();
+    radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+    let d_stamp = dire.frame().presented();
+    dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+    Client::step(&mut radiant, &mut dire);
+
+    let r_stamp = radiant.frame().presented();
+    radiant.act(Input::Play(
+        r_stamp,
+        Action::Move(Vec2::from_ints(-500, -500)),
+    ));
+    let d_stamp = dire.frame().presented();
+    dire.act(Input::Play(
+        d_stamp,
+        Action::Move(Vec2::from_ints(500, 500)),
+    ));
+
+    // Run through pregame (30 s) and ~15 s of active mid-lane creep/hero combat.
+    for step in 0..1350_u32 {
+        if step == 900 {
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Attack(Target::Pos(Vec2::from_ints(200, 200))),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Attack(Target::Pos(Vec2::from_ints(-200, -200))),
+            ));
+        } else if step == 1080 {
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+        } else if step == 1110 {
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Cast(AbilitySlot(0), Target::Pos(Vec2::from_ints(-300, -300))),
+            ));
+        }
+        Client::step(&mut radiant, &mut dire);
+    }
+
+    radiant.act(Input::Leave);
+    dire.act(Input::EndTurn);
+    radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
+    pollster::block_on(async {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            })
+            .await
+            .expect("Vulkan GPU adapter");
+        let render_tier = gemdota2_render::Tier::choose(adapter.features()).expect("BC/ETC2/ASTC");
+        let asset_tier = match render_tier {
+            gemdota2_render::Tier::Bc => gemdota2_assets::Tier::Bc,
+            gemdota2_render::Tier::Etc2 => gemdota2_assets::Tier::Etc2,
+            gemdota2_render::Tier::Astc => gemdota2_assets::Tier::Astc,
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: render_tier.feature(),
+                ..Default::default()
+            })
+            .await
+            .expect("GPU device");
+        (device, queue, asset_tier)
+    })
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn render_and_readback(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    presenter: &mut gemdota2_present::Presenter<Manual>,
+    at: Instant,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Vec<u8> {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("replay-offscreen"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let stats = presenter.present(at, &view).expect("present replay frame");
+    expect(
+        stats.is_some(),
+        Expected::contract("presenter produced a rendered frame", true),
+    );
+
+    let bytes_per_row = (size[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("replay-readback"),
+        size: u64::from(bytes_per_row) * u64::from(size[1]),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(size[1]),
+            },
+        },
+        wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().unwrap().unwrap();
+    let mapped = slice.get_mapped_range().expect("mapped readback buffer");
+    let mut pixels = Vec::with_capacity((size[0] * size[1] * 4) as usize);
+    for row in 0..size[1] as usize {
+        let start = row * bytes_per_row as usize;
+        pixels.extend_from_slice(&mapped[start..start + (size[0] * 4) as usize]);
+    }
+    drop(mapped);
+    staging.unmap();
+    pixels
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
+    use gemdota2_assets::{
+        Cache,
+        cook::{cook_pack, inspect_replay, options_from_replay},
+    };
+    use gemdota2_present::{Presenter, feed_all_shards};
+    use gemdota2_render::Batching;
+    use gemdota2_web::WebClient;
+    use std::sync::Arc;
+
+    let dota_dir =
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+    let work =
+        std::env::temp_dir().join(format!("gemdota2_e2e_pack_replay_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("temp workdir");
+    let brp_path = work.join("match.brp");
+    let cache_dir = work.join("pack-cache");
+
+    // 1. Record a real SoloMid .brp replay with movement, combat, creeps, and spell casts.
+    record_action_solo_replay(&brp_path);
+    let replay_bytes = std::fs::read(&brp_path).expect("recorded replay bytes");
+
+    // 2. Cook a real scoped build-7029 pack directly from the .brp replay.
+    let (device, queue, asset_tier) = headless_gpu();
+    let summary = inspect_replay(&brp_path).expect("inspect replay");
+    let mut options = options_from_replay(dota_dir, &summary);
+    options.tier = asset_tier;
+    options.skip_mips = 1;
+    options.include_all_units = false;
+    let report = cook_pack(&options).expect("cook scoped replay pack");
+    expect(
+        (
+            summary.heroes.len(),
+            report.hero_count >= 2,
+            report.hud_layout_count > 0,
+            report.font_count > 0,
+            report.sound_count > 0,
+        ),
+        Expected::contract(
+            "scoped replay cook produces heroes, HUD layouts, fonts, and sounds",
+            (2, true, true, true, true),
+        ),
+    );
+
+    // 3. Store into Cache + Descriptor, then reopen strictly through the runtime Cache path.
+    let cache = Cache::new(&cache_dir);
+    let _stored = cache
+        .store(report.cooked.identity, &report.cooked.bytes)
+        .expect("store pack cache");
+    cache
+        .store_descriptor(&report.descriptor)
+        .expect("store descriptor");
+    let (desc, pack) = cache
+        .open_descriptor()
+        .expect("open verified descriptor + pack");
+
+    // 4. Mount onto Presenter::replay + headless Vulkan device and render into an offscreen target.
+    let size = [320, 180];
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let ns: u64 = 1_000_000_000;
+    let feed = ReplayFeed::open(replay_bytes.clone(), at(0), Perspective::Spectator)
+        .expect("open replay feed");
+    let mut presenter = Presenter::replay(feed, at(0), size);
+    feed_all_shards(&mut presenter, Arc::new(pack), Some(desc), |p, req| {
+        cache.load(p, req)
+    })
+    .expect("feed all shards");
+    presenter.attach_gpu(
+        device.clone(),
+        queue.clone(),
+        format,
+        size,
+        Batching::Direct,
+    );
+    presenter.hydrate_pack(at(0));
+
+    // Jump to active mid-lane combat (~36 s in) and center on the hero before rendering.
+    let combat_tick = Tick::from_record(1080);
+    presenter
+        .replay_control(at(ns), Control::Seek(combat_tick))
+        .expect("seek to mid combat");
+    presenter.center_on_hero(at(ns));
+    let pixels = render_and_readback(&device, &queue, &mut presenter, at(ns), size, format);
+    let stats = presenter.mount_stats();
+    let mut non_black = 0usize;
+    let mut distinct_rgb = std::collections::BTreeSet::new();
+    for px in pixels.as_chunks::<4>().0 {
+        if px[0] > 4 || px[1] > 4 || px[2] > 4 {
+            non_black += 1;
+        }
+        distinct_rgb.insert((px[0] >> 3, px[1] >> 3, px[2] >> 3));
+    }
+    expect(
+        (
+            stats.has_pack,
+            stats.has_world,
+            stats.has_terrain_grid,
+            stats.actor_count > 0,
+            stats.has_hud,
+            stats.has_audio,
+            stats.particle_defs > 0,
+            non_black > (size[0] * size[1]) as usize / 8,
+            distinct_rgb.len() >= 16,
+        ),
+        Expected::contract(
+            "real cooked pack mounts world, terrain, actors, HUD, audio, particles and draws a non-trivial Vulkan frame",
+            (true, true, true, true, true, true, true, true, true),
+        ),
+    );
+
+    // 5. Exercise pause, 0.5x/2x speed, forward/backward seek, and perspective switch with fog isolation.
+    let t_pause = 2 * ns;
+    presenter
+        .replay_control(at(t_pause), Control::Pause)
+        .expect("pause");
+    let paused_a = presenter.replay_status(at(t_pause)).unwrap();
+    let _ = render_and_readback(
+        &device,
+        &queue,
+        &mut presenter,
+        at(t_pause + 2 * ns),
+        size,
+        format,
+    );
+    let paused_b = presenter.replay_status(at(t_pause + 2 * ns)).unwrap();
+    expect(
+        (paused_a.paused, paused_b.paused, paused_b.tick),
+        Expected::contract(
+            "paused replay freezes tick across Vulkan redraws",
+            (true, true, paused_a.tick),
+        ),
+    );
+
+    let t_half = t_pause + 2 * ns + 1000;
+    presenter
+        .replay_control(at(t_half), Control::Rate(Speed::Half))
+        .expect("0.5x");
+    presenter
+        .replay_control(at(t_half), Control::Resume)
+        .expect("resume");
+    let _ = render_and_readback(
+        &device,
+        &queue,
+        &mut presenter,
+        at(t_half + ns),
+        size,
+        format,
+    );
+    let after_half = presenter.replay_status(at(t_half + ns)).unwrap();
+
+    let t_double = t_half + ns + 1000;
+    presenter
+        .replay_control(at(t_double), Control::Rate(Speed::Double))
+        .expect("2x");
+    let _ = render_and_readback(
+        &device,
+        &queue,
+        &mut presenter,
+        at(t_double + ns),
+        size,
+        format,
+    );
+    let after_double = presenter.replay_status(at(t_double + ns)).unwrap();
+    expect(
+        (
+            after_half.speed_quarters,
+            after_double.speed_quarters,
+            after_double.tick.saturating_sub(after_half.tick)
+                > after_half.tick.saturating_sub(paused_b.tick),
+        ),
+        Expected::contract(
+            "2x advances strictly more ticks per second than 0.5x",
+            (2, 8, true),
+        ),
+    );
+
+    // Seek backward to opening tick, switch to Radiant, then Dire, then Spectator.
+    let t_rad = t_double + ns + 1000;
+    let opening = after_double.first_tick;
+    presenter
+        .replay_control(at(t_rad), Control::Seek(Tick::from_record(opening)))
+        .expect("seek back");
+    presenter
+        .replay_perspective(at(t_rad), Perspective::Team(Team::Radiant))
+        .expect("radiant view");
+    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_rad), size, format);
+    let rad_status = presenter.replay_status(at(t_rad)).unwrap();
+
+    let t_dire = t_rad + 1000;
+    presenter
+        .replay_perspective(at(t_dire), Perspective::Team(Team::Dire))
+        .expect("dire view");
+    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_dire), size, format);
+    let dire_status = presenter.replay_status(at(t_dire)).unwrap();
+
+    let t_spec = t_dire + 1000;
+    presenter
+        .replay_perspective(at(t_spec), Perspective::Spectator)
+        .expect("spectator view");
+    let _ = render_and_readback(&device, &queue, &mut presenter, at(t_spec), size, format);
+    let spec_status = presenter.replay_status(at(t_spec)).unwrap();
+    expect(
+        (
+            rad_status.tick,
+            rad_status.perspective,
+            dire_status.perspective,
+            spec_status.perspective,
+        ),
+        Expected::contract(
+            "seek and Radiant/Dire/Spectator perspective switches redraw cleanly on Vulkan",
+            (
+                opening,
+                Perspective::Team(Team::Radiant),
+                Perspective::Team(Team::Dire),
+                Perspective::Spectator,
+            ),
+        ),
+    );
+
+    // 6. Verify WebClient HTTP 206 streaming against Encoded::write_web.
+    let mut web_bin = Vec::new();
+    let web_manifest = report
+        .cooked
+        .bytes
+        .write_web(report.cooked.identity, &mut web_bin)
+        .expect("encode web pack");
+    let mut web_client = WebClient::open_replay(&replay_bytes, 0, "spectator").expect("web replay");
+    let idx_range = web_client
+        .begin_pack(&report.descriptor.encode(), &web_manifest.encode())
+        .expect("begin_pack");
+    let (idx_off, idx_len, total) = (idx_range[0] as usize, idx_range[1] as usize, idx_range[2]);
+    let idx_hdr = format!("bytes {}-{}/{}", idx_off, idx_off + idx_len - 1, total);
+    let shard_ranges = web_client
+        .mount_pack_index(206, &idx_hdr, &web_bin[idx_off..idx_off + idx_len])
+        .expect("mount_pack_index");
+    let mut done = false;
+    for chunk in shard_ranges.as_chunks::<3>().0 {
+        let ordinal = chunk[0] as u32;
+        let off = chunk[1] as usize;
+        let len = chunk[2] as usize;
+        let hdr = format!("bytes {}-{}/{}", off, off + len - 1, total);
+        done = web_client
+            .push_pack_shard(ordinal, 206, &hdr, &web_bin[off..off + len])
+            .expect("push_pack_shard");
+    }
+    web_client
+        .hydrate_pack(1_000_000)
+        .expect("hydrate web pack");
+    let web_pack_json = web_client.pack_status();
+    let web_replay_json = web_client
+        .replay_status(1_000_000)
+        .expect("status")
+        .unwrap();
+    expect(
+        (
+            done,
+            web_pack_json.contains("\"mounted\":true"),
+            web_pack_json.contains("\"world\":true"),
+            web_pack_json.contains("\"terrain\":true"),
+            web_pack_json.contains("\"hud\":true"),
+            web_pack_json.contains("\"audio\":true"),
+            web_replay_json.contains("\"perspective\":\"spectator\""),
+        ),
+        Expected::contract(
+            "WebClient streams HTTP 206 pack shards and hydrates world, terrain, HUD, and audio",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
 }

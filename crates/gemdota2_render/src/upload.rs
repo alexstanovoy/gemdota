@@ -1,10 +1,10 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
 use crate::{
-    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, Page, Part, Scene, Surface,
-    Vertex, material::Surfaces,
+    Bone, Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, Page, Part, Scene, Vertex,
+    material::Surfaces,
 };
-use gemdota2_assets::{self as asset, AssetState, Assets, Pack, model::Lod};
+use gemdota2_assets::{self as asset, AssetState, Assets, Link, Pack, model::Lod};
 use gemdota2_gpu_types::FrameHeader;
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -77,16 +77,34 @@ impl<'a> Upload<'a> {
 
     /// Bake resident placements of a cooked `World` (terrain, water, static props)
     /// into a single static world `ModelId` grouped by material, staying within
-    /// `max_buckets`. Any missing model or unsupported material is skipped cleanly.
+    /// `max_buckets` and the device's `max_buffer_bytes` vertex/index buffer limit.
+    /// Any missing model or unsupported material is skipped cleanly.
     pub fn world(
         &mut self,
         world: &'a asset::World,
         max_buckets: usize,
+        max_buffer_bytes: u64,
     ) -> Result<Option<ModelId>, Error> {
         if max_buckets == 0 || world.placements.is_empty() {
             return Ok(None);
         }
-        let mut grouped: BTreeMap<MaterialId, (Vec<Vertex>, Vec<u32>)> = BTreeMap::new();
+        let mut used_vertices: usize = self
+            .pools
+            .iter()
+            .flat_map(|pool| &pool.parts)
+            .map(|part| part.vertices.len())
+            .sum();
+        let mut used_indices: usize = self
+            .pools
+            .iter()
+            .flat_map(|pool| &pool.parts)
+            .map(|part| part.indices.len())
+            .sum();
+        let max_vertices = (max_buffer_bytes / size_of::<crate::gpu::GpuVertex>() as u64) as usize;
+        let max_indices = (max_buffer_bytes / size_of::<u32>() as u64) as usize;
+
+        let mut grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> =
+            BTreeMap::new();
         for placement in &world.placements {
             let Some(model_key) = self.surfaces.pack().key(placement.model) else {
                 continue;
@@ -121,7 +139,7 @@ impl<'a> Upload<'a> {
                     else {
                         continue;
                     };
-                    let Ok(material_id) = self.surfaces.bind(mat_link) else {
+                    let Some(priority) = world_material_priority(&self.surfaces, mat_link) else {
                         continue;
                     };
                     let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
@@ -134,7 +152,9 @@ impl<'a> Upload<'a> {
                     if let Some(rgb) = override_slot.and_then(|o| o.tint) {
                         tint[..3].copy_from_slice(&rgb);
                     }
-                    let entry = grouped.entry(material_id).or_default();
+                    let entry = grouped
+                        .entry(mat_link)
+                        .or_insert_with(|| (priority, Vec::new(), Vec::new()));
                     let xform = PlacementTransform {
                         matrix: placement.transform,
                         normal: normal_mat,
@@ -142,8 +162,8 @@ impl<'a> Upload<'a> {
                         tint,
                     };
                     append_world_primitive(
-                        &mut entry.0,
                         &mut entry.1,
+                        &mut entry.2,
                         buffer,
                         &primitive.indices,
                         xform,
@@ -154,55 +174,61 @@ impl<'a> Upload<'a> {
 
         struct WorldGroup {
             priority: u8,
-            material: MaterialId,
+            link: Link<asset::Material>,
             vertices: Vec<Vertex>,
             indices: Vec<u32>,
         }
         // Prioritize terrain (MultiBlend) and river (Water), then props by triangle count.
         let mut ranked: Vec<WorldGroup> = grouped
             .into_iter()
-            .filter(|(_, (_, idx))| !idx.is_empty())
-            .map(|(material, (vertices, indices))| {
-                let priority = match self.surfaces.material_at(material).surface {
-                    Surface::MultiBlend => 0,
-                    Surface::Water => 1,
-                    _ => 2,
-                };
-                WorldGroup {
-                    priority,
-                    material,
-                    vertices,
-                    indices,
-                }
+            .filter(|(_, (_, _, idx))| !idx.is_empty())
+            .map(|(link, (priority, vertices, indices))| WorldGroup {
+                priority,
+                link,
+                vertices,
+                indices,
             })
             .collect();
         ranked.sort_by(|a, b| {
             a.priority
                 .cmp(&b.priority)
                 .then_with(|| b.indices.len().cmp(&a.indices.len()))
-                .then(a.material.cmp(&b.material))
+                .then(a.link.cmp(&b.link))
         });
 
         let mut parts = Vec::new();
         let mut used_buckets = 0usize;
         for group in ranked {
-            let cost = 1 + usize::from(self.surfaces.material_at(group.material).casts_shadow);
+            if used_buckets >= max_buckets {
+                break;
+            }
+            if used_vertices.saturating_add(group.vertices.len()) > max_vertices
+                || used_indices.saturating_add(group.indices.len()) > max_indices
+            {
+                continue;
+            }
+            let Ok(material) = self.surfaces.bind(group.link) else {
+                continue;
+            };
+            let cost = 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
             if used_buckets + cost > max_buckets {
                 continue;
             }
             let bytes = group
                 .vertices
                 .len()
-                .saturating_mul(size_of::<Vertex>())
+                .saturating_mul(size_of::<crate::gpu::GpuVertex>())
                 .saturating_add(group.indices.len().saturating_mul(size_of::<u32>()));
             if self.surfaces.charge(bytes).is_err() {
-                break;
+                continue;
             }
             used_buckets += cost;
+            used_vertices += group.vertices.len();
+            used_indices += group.indices.len();
             parts.push(Indexed {
                 vertices: group.vertices,
                 indices: Cow::Owned(group.indices),
-                material: group.material,
+                material,
             });
         }
         if parts.is_empty() {
@@ -585,6 +611,19 @@ fn append_world_primitive(
             }
             indices.push(remap[i]);
         }
+    }
+}
+
+fn world_material_priority(surfaces: &Surfaces<'_>, link: Link<asset::Material>) -> Option<u8> {
+    let key = surfaces.pack().key(link)?;
+    let AssetState::Ready(material) = surfaces.assets().surface(surfaces.pack(), key) else {
+        return None;
+    };
+    match material.shader.trim_end_matches(".vfx") {
+        "multiblend" | "dota_terrain" => Some(0),
+        "water_dota" => Some(1),
+        "global_lit_simple" | "hero" | "hero_fluid" => Some(2),
+        _ => None,
     }
 }
 

@@ -479,7 +479,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
     let mut hero_sound_banks = BTreeSet::new();
     let mut precached_particles = BTreeSet::new();
+    let mut particle_folders = BTreeSet::new();
+    let mut ability_particle_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
 
+    // Parse each hero's script (`scripts/npc/heroes/{hero}.txt` -> "DOTAHeroes" + "AbilityDefinitions").
     for hero_name in &selected_heroes {
         let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
         if !install.contains(&script_path) {
@@ -495,14 +498,58 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             {
                 hero_sound_banks.insert(compiled(bank));
             }
-            if options.include_particles {
-                let _ = block.walk_blocks(|key, rows| {
+            if options.include_particles
+                && let Some(pfile) = block.nonempty("ParticleFile").filter(|s| *s != "0")
+            {
+                let norm = pfile.replace('\\', "/").to_ascii_lowercase();
+                if let Some(prefix) = norm.strip_suffix(".pcf") {
+                    particle_folders.insert(format!("{prefix}/"));
+                } else {
+                    precached_particles.insert(norm);
+                }
+            }
+            let _ = block.walk_blocks(|key, rows| {
+                if key == "precache" {
+                    for (field, value) in rows.children() {
+                        let Some(val) = value.as_str() else {
+                            continue;
+                        };
+                        if options.include_audio && field == "soundfile" {
+                            hero_sound_banks.insert(compiled(val));
+                        } else if options.include_particles && field == "particle" {
+                            precached_particles.insert(val.to_owned());
+                        } else if options.include_particles && field == "particle_folder" {
+                            let mut dir = val.replace('\\', "/").to_ascii_lowercase();
+                            if !dir.ends_with('/') {
+                                dir.push('/');
+                            }
+                            particle_folders.insert(dir);
+                        }
+                    }
+                }
+                Ok(())
+            });
+            for (ab_name, ab_block) in block.children_of("AbilityDefinitions") {
+                let _ = ab_block.walk_blocks(|key, rows| {
                     if key == "precache" {
                         for (field, value) in rows.children() {
-                            if field == "particle"
-                                && let Some(p) = value.as_str()
-                            {
-                                precached_particles.insert(p.to_owned());
+                            let Some(val) = value.as_str() else {
+                                continue;
+                            };
+                            if options.include_audio && field == "soundfile" {
+                                hero_sound_banks.insert(compiled(val));
+                            } else if options.include_particles && field == "particle" {
+                                precached_particles.insert(val.to_owned());
+                                ability_particle_map
+                                    .entry(ab_name.clone())
+                                    .or_default()
+                                    .push(val.to_owned());
+                            } else if options.include_particles && field == "particle_folder" {
+                                let mut dir = val.replace('\\', "/").to_ascii_lowercase();
+                                if !dir.ends_with('/') {
+                                    dir.push('/');
+                                }
+                                particle_folders.insert(dir);
                             }
                         }
                     }
@@ -516,6 +563,29 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 name: hero_name.clone(),
                 path: script_path,
             });
+        }
+    }
+
+    if options.include_particles {
+        let hero_keys: Vec<String> = selected_heroes
+            .iter()
+            .filter_map(|name| {
+                name.split_once("_hero_")
+                    .map(|(_, short)| short.to_ascii_lowercase())
+            })
+            .collect();
+        for entry in install.entries() {
+            let path = entry.path();
+            if !path.ends_with(".vpcf_c") {
+                continue;
+            }
+            let in_folder = particle_folders.iter().any(|dir| path.starts_with(dir));
+            let in_hero = hero_keys
+                .iter()
+                .any(|key| path.contains(&format!("/hero_{key}/")));
+            if in_folder || in_hero {
+                precached_particles.insert(path.trim_end_matches("_c").to_owned());
+            }
         }
     }
 
@@ -536,7 +606,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     if options.include_particles {
         let mut bound = BTreeSet::new();
         for ab_key in &abilities {
-            if let Some(vpcf) = find_ability_particle(&precached_particles, ab_key)
+            let direct = ability_particle_map
+                .get(ab_key)
+                .and_then(|list| list.iter().find(|p| install.contains_resource(p)).cloned());
+            let chosen = direct.or_else(|| find_ability_particle(&precached_particles, ab_key));
+            if let Some(vpcf) = chosen
                 && install.contains_resource(&vpcf)
             {
                 let link = plan.particle(&vpcf, Class::Hero)?;
@@ -550,8 +624,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 particle_count += 1;
             }
         }
-        // Also cook remaining hero precached particles (capped per hero to stay fast).
-        for vpcf in precached_particles.iter().take(128) {
+        // Also cook a bounded set of remaining hero precached particles.
+        for vpcf in precached_particles.iter().take(16) {
             if !bound.contains(vpcf) && install.contains_resource(vpcf) {
                 plan.particle(vpcf, Class::Hero)?;
                 particle_count += 1;
@@ -831,10 +905,19 @@ fn expand_sound_manifest(install: &Install, root: &str) -> Result<Vec<String>> {
 
 fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Option<String> {
     let needle = ability_key.to_ascii_lowercase();
-    if let Some(exact) = precached
-        .iter()
-        .find(|p| p.to_ascii_lowercase().contains(&needle))
-    {
+    let compact = needle.replace('_', "");
+    let mut best_exact: Option<&String> = None;
+    for p in precached {
+        let lower = p.to_ascii_lowercase();
+        let file = lower.rsplit('/').next().unwrap_or(&lower);
+        let file_compact = file.replace('_', "");
+        if (file.contains(&needle) || file_compact.contains(&compact))
+            && best_exact.is_none_or(|cur| p.len() < cur.len())
+        {
+            best_exact = Some(p);
+        }
+    }
+    if let Some(exact) = best_exact {
         return Some(exact.clone());
     }
     let words: Vec<&str> = needle.split('_').filter(|w| w.len() >= 3).collect();
@@ -845,11 +928,12 @@ fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Opt
         .iter()
         .filter_map(|p| {
             let lower = p.to_ascii_lowercase();
-            let hits = words.iter().filter(|w| lower.contains(*w)).count();
-            (hits >= 2).then_some((hits, p))
+            let file = lower.rsplit('/').next().unwrap_or(&lower);
+            let hits = words.iter().filter(|w| file.contains(*w)).count();
+            (hits >= 2).then_some((hits, std::cmp::Reverse(p.len()), p))
         })
-        .max_by_key(|(hits, _)| *hits)
-        .map(|(_, p)| p.clone())
+        .max()
+        .map(|(_, _, p)| p.clone())
 }
 
 /// Count resident `Appearance` entries in a pack index.

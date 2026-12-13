@@ -44,6 +44,7 @@ impl From<WorldError> for ReplayError {
 struct StreamState {
     player: ReplayPlayer,
     projector: Option<TeamProjector>,
+    started: bool,
     cursor_tick: u32,
     pending_view: Option<WorldView>,
     match_info: Option<MatchInfo>,
@@ -74,6 +75,7 @@ impl StreamState {
         Ok(Self {
             player,
             projector,
+            started: false,
             cursor_tick: 0,
             pending_view: None,
             match_info: None,
@@ -89,7 +91,7 @@ impl StreamState {
         if self.finished {
             return Ok(());
         }
-        if target_tick > self.cursor_tick {
+        if self.started && target_tick > self.cursor_tick {
             self.player
                 .advance_ticks(f64::from(target_tick - self.cursor_tick));
             self.cursor_tick = target_tick;
@@ -101,7 +103,15 @@ impl StreamState {
                 return Err(ReplayError::Io(err.to_string()));
             }
             let empty = records.is_empty();
+            let mut just_started = false;
             for record in records {
+                if !self.started
+                    && let ReplayRecord::Msg(ServerMsg::Snapshot { view }) = &record
+                {
+                    self.started = true;
+                    self.cursor_tick = view.tick;
+                    just_started = true;
+                }
                 messages.clear();
                 if let Some(projector) = &mut self.projector {
                     projector.project_record_into(&record, &mut messages);
@@ -115,6 +125,12 @@ impl StreamState {
                 for msg in messages.drain(..) {
                     self.handle_message(msg, &mut on_tick_record)?;
                 }
+            }
+            if just_started && target_tick > self.cursor_tick {
+                self.player
+                    .advance_ticks(f64::from(target_tick - self.cursor_tick));
+                self.cursor_tick = target_tick;
+                continue;
             }
             if self.player.finished() {
                 if let Some(projector) = &mut self.projector {
@@ -298,6 +314,9 @@ impl ReplayFeed {
         control: Control,
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), ReplayError> {
+        if !matches!(control, Control::Seek(_)) {
+            self.advance(at, &mut on_tick)?;
+        }
         let reset = self.world.control(at, control)?;
         if reset && let Control::Seek(target) = control {
             self.reposition(target.index(), &mut on_tick)?;

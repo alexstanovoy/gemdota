@@ -19,6 +19,7 @@ gemdota2_audio.workspace = true
 heatel.workspace = true
 gemdota2_feed.workspace = true
 gemdota2_present.workspace = true
+gemdota2_web.workspace = true
 bota_proto.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_testkit.workspace = true

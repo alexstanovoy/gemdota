@@ -937,6 +937,7 @@ dependencies = [
  "gemdota2_render",
  "gemdota2_testkit",
  "gemdota2_ui",
+ "gemdota2_web",
  "heatel",
  "heatel_dota",
  "pollster",
