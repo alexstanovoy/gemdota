@@ -11,6 +11,8 @@ mod scenarios {
     mod clock;
     mod courier;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod deterministic_capture;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod device;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod effects;

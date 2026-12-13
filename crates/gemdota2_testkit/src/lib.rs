@@ -67,3 +67,8 @@ pub mod panorama;
 // Use the lane's exact installed-resource decoder for particle scenarios.
 #[path = "../../gemdota2_particles/tests/support/mod.rs"]
 pub mod particles;
+
+#[cfg(feature = "capture")]
+pub mod capture;
+#[cfg(feature = "capture")]
+pub use capture::cases;

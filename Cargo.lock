@@ -1020,6 +1020,7 @@ dependencies = [
 name = "gemdota2_present"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bota_core",
  "bota_proto",
  "gemdota2_anim",
@@ -1033,6 +1034,9 @@ dependencies = [
  "gemdota2_ui",
  "glam",
  "heatel",
+ "libm",
+ "serde",
+ "serde_json",
  "wgpu",
 ]
 
@@ -1071,16 +1075,27 @@ dependencies = [
 name = "gemdota2_testkit"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bota_core",
  "bota_proto",
  "bota_server",
+ "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_particles",
+ "gemdota2_present",
+ "gemdota2_render",
  "gemdota2_ui",
  "heatel",
  "heatel_dota",
+ "libm",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]

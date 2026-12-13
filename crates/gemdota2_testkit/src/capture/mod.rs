@@ -1,0 +1,260 @@
+//! Reusable deterministic frame-capture, structural inspection, repeat-determinism,
+//! and Native-vs-Web parity testing library (strictly behind `feature = "capture"`).
+//!
+//! No rendered image or hash is ever treated as a blessed golden baseline; captures
+//! verify structural invariants, bitwise same-backend repeat determinism, and
+//! Native-vs-Web parity while exporting inspectable PNG/JSON artifacts for review.
+pub mod cases;
+pub mod compare;
+pub mod native;
+pub mod web;
+
+pub use compare::{
+    CaptureComparison, ParityPolicy, PixelMetrics, StructuralMismatch, compare_captures,
+    write_diff_png,
+};
+pub use gemdota2_present::capture::{
+    AbilitySnapshot, BuffSnapshot, CameraSnapshot, CameraTarget, CaptureBatching, CaptureMeta,
+    CapturePerspective, CaptureSpec, EnvironmentSnapshot, FrameCapture, FrameStatsSnapshot,
+    GpuSnapshot, ImageMeta, ItemSnapshot, PanelSnapshot, PointerGesture, PointerStep,
+    TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot, WorldSnapshot,
+};
+pub use native::NativeHarness;
+pub use web::WebHarness;
+
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::BufWriter,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CaptureError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("PNG encode error: {0}")]
+    Png(#[from] png::EncodingError),
+    #[error("GPU adapter or device unavailable: {0}")]
+    Gpu(String),
+    #[error("asset pack error: {0}")]
+    Pack(String),
+    #[error("replay error: {0}")]
+    Replay(String),
+    #[error("presentation error: {0}")]
+    Present(String),
+    #[error("browser WebGPU harness error: {0}")]
+    Web(String),
+    #[error("repeat determinism failed on {backend} for {id}: {detail}")]
+    NonDeterministic {
+        backend: String,
+        id: String,
+        detail: String,
+    },
+    #[error("invalid capture spec: {0}")]
+    InvalidSpec(String),
+}
+
+/// Complete serializable specification for one deterministic frame capture.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameSpec {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub replay_bytes: Option<Vec<u8>>,
+    pub pack_dir: PathBuf,
+    pub tick: u32,
+    #[serde(default)]
+    pub fraction_q16: u16,
+    pub perspective: CapturePerspective,
+    pub viewport: [u32; 2],
+    pub camera: CameraTarget,
+    #[serde(default)]
+    pub zoom_steps: i32,
+    #[serde(default)]
+    pub pointer_steps: Vec<PointerStep>,
+    #[serde(default)]
+    pub batching: CaptureBatching,
+}
+
+impl FrameSpec {
+    pub fn load_replay_bytes(&self) -> Result<Vec<u8>, CaptureError> {
+        if let Some(bytes) = &self.replay_bytes {
+            return Ok(bytes.clone());
+        }
+        let path = self.replay_path.as_ref().ok_or_else(|| {
+            CaptureError::InvalidSpec(format!(
+                "spec {:?} needs replay_path or replay_bytes",
+                self.id
+            ))
+        })?;
+        Ok(fs::read(path)?)
+    }
+
+    #[must_use]
+    pub fn to_capture_spec(&self) -> CaptureSpec {
+        CaptureSpec {
+            id: self.id.clone(),
+            tick: self.tick,
+            fraction_q16: self.fraction_q16,
+            perspective: self.perspective,
+            viewport: self.viewport,
+            camera: self.camera,
+            zoom_steps: self.zoom_steps,
+            pointer_steps: self.pointer_steps.clone(),
+            batching: self.batching,
+        }
+    }
+}
+
+/// Common deterministic capture backend interface shared by `NativeHarness` and `WebHarness`.
+pub trait CaptureBackend {
+    fn name(&self) -> &'static str;
+
+    fn capture(&self, spec: &FrameSpec) -> Result<FrameCapture, CaptureError>;
+
+    fn capture_batch(&self, specs: &[FrameSpec]) -> Result<Vec<FrameCapture>, CaptureError> {
+        specs.iter().map(|spec| self.capture(spec)).collect()
+    }
+}
+
+/// Render `spec` twice on the same backend and verify bitwise RGBA8 + exact JSON identity.
+pub fn assert_repeat_deterministic(
+    backend: &impl CaptureBackend,
+    spec: &FrameSpec,
+) -> Result<FrameCapture, CaptureError> {
+    let mut pair = backend.capture_batch(&[spec.clone(), spec.clone()])?;
+    let second = pair.pop().ok_or_else(|| CaptureError::NonDeterministic {
+        backend: backend.name().to_owned(),
+        id: spec.id.clone(),
+        detail: "missing second capture".into(),
+    })?;
+    let first = pair.pop().ok_or_else(|| CaptureError::NonDeterministic {
+        backend: backend.name().to_owned(),
+        id: spec.id.clone(),
+        detail: "missing first capture".into(),
+    })?;
+    let cmp = compare_captures(&first, &second, &ParityPolicy::bitwise_identical());
+    if !cmp.passed || first.rgba8 != second.rgba8 || first != second {
+        let detail = format!(
+            "structural_mismatches={} equal_pixels={}/{} max_channel_diff={} rgba_blake3=({} vs {})",
+            cmp.structural_mismatches.len(),
+            cmp.pixels.equal_pixels,
+            cmp.pixels.total_pixels,
+            cmp.pixels.max_channel_diff,
+            first.image.rgba_blake3,
+            second.image.rgba_blake3,
+        );
+        return Err(CaptureError::NonDeterministic {
+            backend: backend.name().to_owned(),
+            id: spec.id.clone(),
+            detail,
+        });
+    }
+    Ok(first)
+}
+
+/// Write tight row-major RGBA8 pixels as a compressed PNG file.
+pub fn save_png(path: &Path, width: u32, height: u32, rgba8: &[u8]) -> Result<(), CaptureError> {
+    let expected = (width as usize) * (height as usize) * 4;
+    if rgba8.len() != expected {
+        return Err(CaptureError::InvalidSpec(format!(
+            "RGBA8 byte length {} != {} ({width}x{height}x4)",
+            rgba8.len(),
+            expected
+        )));
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = File::create(path)?;
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut png_writer = encoder.write_header()?;
+    png_writer.write_image_data(rgba8)?;
+    Ok(())
+}
+
+/// Write a `FrameCapture`'s structured JSON metadata (excluding raw pixel bytes).
+pub fn save_json(path: &Path, capture: &FrameCapture) -> Result<(), CaptureError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(capture)?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+/// Save `<dir>/<prefix>.png` and `<dir>/<prefix>.json` together.
+pub fn save_capture_pair(
+    dir: &Path,
+    prefix: &str,
+    capture: &FrameCapture,
+) -> Result<(PathBuf, PathBuf), CaptureError> {
+    fs::create_dir_all(dir)?;
+    let png_path = dir.join(format!("{prefix}.png"));
+    let json_path = dir.join(format!("{prefix}.json"));
+    save_png(
+        &png_path,
+        capture.image.width,
+        capture.image.height,
+        &capture.rgba8,
+    )?;
+    save_json(&json_path, capture)?;
+    Ok((png_path, json_path))
+}
+
+/// Save complete Native-vs-Web review artifacts into `<dir>/<case_id>/`:
+/// `native.png`, `native.json`, `web.png`, `web.json`, `diff.png`, and `compare.json`.
+pub fn save_comparison_artifacts(
+    dir: &Path,
+    case_id: &str,
+    native: &FrameCapture,
+    web: &FrameCapture,
+    comparison: &CaptureComparison,
+) -> Result<PathBuf, CaptureError> {
+    let case_dir = dir.join(case_id);
+    fs::create_dir_all(&case_dir)?;
+    save_capture_pair(&case_dir, "native", native)?;
+    save_capture_pair(&case_dir, "web", web)?;
+    write_diff_png(native, web, &case_dir.join("diff.png"))?;
+    let cmp_json = serde_json::to_string_pretty(comparison)?;
+    fs::write(case_dir.join("compare.json"), cmp_json)?;
+    Ok(case_dir)
+}
+
+/// Mean RGB (`[0..255]`) across the central 50% of a captured RGBA8 frame.
+#[must_use]
+pub fn mean_rgb_center(capture: &FrameCapture) -> [f64; 3] {
+    let w = capture.image.width as usize;
+    let h = capture.image.height as usize;
+    let x0 = w / 4;
+    let x1 = (w * 3) / 4;
+    let y0 = h / 4;
+    let y1 = (h * 3) / 4;
+    let mut sum = [0.0_f64; 3];
+    let mut count = 0_u64;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let off = (y * w + x) * 4;
+            sum[0] += f64::from(capture.rgba8[off]);
+            sum[1] += f64::from(capture.rgba8[off + 1]);
+            sum[2] += f64::from(capture.rgba8[off + 2]);
+            count += 1;
+        }
+    }
+    let denom = count.max(1) as f64;
+    [sum[0] / denom, sum[1] / denom, sum[2] / denom]
+}
+
+/// Rec.709 relative luminance (`[0..255]`) of an sRGB triple.
+#[must_use]
+pub fn luma_rgb(rgb: [f64; 3]) -> f64 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}

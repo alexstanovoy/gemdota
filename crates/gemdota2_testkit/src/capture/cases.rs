@@ -1,0 +1,510 @@
+//! Concrete testcase staging ground over real build-7029 cooked packs and `.brp` replays.
+//!
+//! ZERO rendered images or hashes are blessed as goldens here: every testcase checks
+//! structural invariants, scene/UI/GPU/camera contracts, FoW/day-night physical properties,
+//! same-backend repeat determinism, and Native-vs-Web parity.
+use super::{
+    CameraTarget, CaptureBatching, CapturePerspective, FrameCapture, FrameSpec, PanelSnapshot,
+    PointerStep, luma_rgb, mean_rgb_center,
+};
+use std::path::Path;
+
+pub const DEFAULT_VIEWPORT: [u32; 2] = [1280, 720];
+pub const MID_CENTER: i32 = 9216;
+pub const TOOLTIP_SETTLE_NS: u64 = 500_000_000;
+
+/// Core testcase IDs run on BOTH Native Vulkan and Chromium WebGPU for parity verification.
+pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
+    "hero_mid_day_spectator",
+    "map_mid_day_radiant_fow",
+    "map_mid_night_spectator",
+    "hud_hover_ability_tooltip",
+    "hud_hover_gold_tooltip",
+];
+
+#[derive(Clone, Copy, Debug)]
+pub struct TestCase {
+    pub id: &'static str,
+    pub description: &'static str,
+    build: fn(&Path, &Path) -> FrameSpec,
+    verify: fn(&FrameCapture) -> Vec<String>,
+}
+
+impl TestCase {
+    #[must_use]
+    pub fn build_spec(&self, replay_path: &Path, pack_dir: &Path) -> FrameSpec {
+        (self.build)(replay_path, pack_dir)
+    }
+
+    /// Return an empty list if all structural & contract invariants pass.
+    #[must_use]
+    pub fn verify(&self, capture: &FrameCapture) -> Vec<String> {
+        (self.verify)(capture)
+    }
+}
+
+/// Complete ordered registry of concrete capture testcases.
+#[must_use]
+pub fn all_cases() -> &'static [TestCase] {
+    &ALL_CASES
+}
+
+/// Look up a single testcase by ID.
+#[must_use]
+pub fn find_case(id: &str) -> Option<&'static TestCase> {
+    ALL_CASES.iter().find(|c| c.id == id)
+}
+
+/// Core subset of testcases exercised in Native-vs-Web parity runs.
+#[must_use]
+pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
+    NATIVE_VS_WEB_CASE_IDS
+        .iter()
+        .filter_map(|id| find_case(id))
+        .collect()
+}
+
+static ALL_CASES: [TestCase; 7] = [
+    TestCase {
+        id: "hero_mid_day_spectator",
+        description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
+        build: build_hero_mid_day_spectator,
+        verify: verify_hero_mid_day_spectator,
+    },
+    TestCase {
+        id: "map_mid_day_radiant_fow",
+        description: "Day mid-lane zoomed out (tick 1080, Radiant FoW): real FoW perspective isolation, trees/water/terrain draws",
+        build: build_map_mid_day_radiant_fow,
+        verify: verify_map_mid_day_radiant_fow,
+    },
+    TestCase {
+        id: "map_mid_night_spectator",
+        description: "Pregame night mid river (tick 300, Spectator): night environment & lighting distinct from day",
+        build: build_map_mid_night_spectator,
+        verify: verify_map_mid_night_spectator,
+    },
+    TestCase {
+        id: "hud_hover_ability_tooltip",
+        description: "Hover Ability 0 (Berserker's Call): DOTATooltipAbility localized title inside viewport, zero camera drift",
+        build: build_hud_hover_ability_tooltip,
+        verify: verify_hud_hover_ability_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_gold_tooltip",
+        description: "Hover Gold/ShopButton: DOTATooltipGold reliable/buyback lines inside viewport, bottom edge-pan suppressed",
+        build: build_hud_hover_gold_tooltip,
+        verify: verify_hud_hover_gold_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_glyph_tooltip",
+        description: "Hover Glyph button: DOTATooltipGlyph inside viewport, zero camera drift",
+        build: build_hud_hover_glyph_tooltip,
+        verify: verify_hud_hover_glyph_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_item_tooltip",
+        description: "Hover TP Scroll slot: DOTATooltipAbility (Item) with TOWN PORTAL SCROLL inside viewport, zero camera drift",
+        build: build_hud_hover_item_tooltip,
+        verify: verify_hud_hover_item_tooltip,
+    },
+];
+
+fn base_spec(
+    id: &str,
+    replay_path: &Path,
+    pack_dir: &Path,
+    tick: u32,
+    perspective: CapturePerspective,
+    camera: CameraTarget,
+) -> FrameSpec {
+    FrameSpec {
+        id: id.to_owned(),
+        replay_path: Some(replay_path.to_path_buf()),
+        replay_bytes: None,
+        pack_dir: pack_dir.to_path_buf(),
+        tick,
+        fraction_q16: 0,
+        perspective,
+        viewport: DEFAULT_VIEWPORT,
+        camera,
+        zoom_steps: 0,
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn build_hero_mid_day_spectator(replay: &Path, pack: &Path) -> FrameSpec {
+    base_spec(
+        "hero_mid_day_spectator",
+        replay,
+        pack,
+        1080,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    )
+}
+
+fn build_map_mid_day_radiant_fow(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "map_mid_day_radiant_fow",
+        replay,
+        pack,
+        1080,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusPoint([MID_CENTER - 350, MID_CENTER - 350]),
+    );
+    spec.zoom_steps = -3;
+    spec
+}
+
+fn build_map_mid_night_spectator(replay: &Path, pack: &Path) -> FrameSpec {
+    base_spec(
+        "map_mid_night_spectator",
+        replay,
+        pack,
+        300,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER - 350, MID_CENTER - 350]),
+    )
+}
+
+fn build_hud_hover_ability_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_ability_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn build_hud_hover_gold_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_gold_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["quickbuy", "ShopButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn build_hud_hover_glyph_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_glyph_tooltip".to_owned();
+    spec.pointer_steps
+        .push(PointerStep::hover_panel(&["glyph"], TOOLTIP_SETTLE_NS));
+    spec
+}
+
+fn build_hud_hover_item_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_item_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["inventory_tpscroll_slot", "AbilityButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+/// Build a dedicated FoW probe spec focused on a specific world point and perspective.
+#[must_use]
+pub fn fow_probe_spec(
+    id: &str,
+    replay: &Path,
+    pack: &Path,
+    perspective: CapturePerspective,
+    focus: [i32; 2],
+) -> FrameSpec {
+    base_spec(
+        id,
+        replay,
+        pack,
+        1080,
+        perspective,
+        CameraTarget::FocusPoint(focus),
+    )
+}
+
+fn verify_hero_mid_day_spectator(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if !cap.meta.deterministic_render {
+        errs.push("deterministic_render must be true".into());
+    }
+    if cap.view.light_direction[2] <= 0.8 {
+        errs.push(format!(
+            "expected positive upward sun light_direction.z > 0.8, got {}",
+            cap.view.light_direction[2]
+        ));
+    }
+    if cap.view.environment.is_none() {
+        errs.push("expected cooked asset Environment in view".into());
+    }
+    if !(cap.view.fog_light > 0.0 && cap.view.fog_light < 1.0) {
+        errs.push(format!(
+            "expected fog_light in (0, 1), got {}",
+            cap.view.fog_light
+        ));
+    }
+    if cap.gpu.draw_count == 0
+        || cap.gpu.shadow_draw_count == 0
+        || cap.gpu.visible_instances == 0
+        || cap.gpu.visible_triangles == 0
+    {
+        errs.push(format!(
+            "expected non-empty world/shadow GPU draws, got draws={} shadows={} instances={} tris={}",
+            cap.gpu.draw_count,
+            cap.gpu.shadow_draw_count,
+            cap.gpu.visible_instances,
+            cap.gpu.visible_triangles
+        ));
+    }
+    let has_axe = cap
+        .world
+        .units
+        .iter()
+        .any(|u| u.template.as_deref() == Some("npc_dota_hero_axe"));
+    let has_pudge = cap
+        .world
+        .units
+        .iter()
+        .any(|u| u.template.as_deref() == Some("npc_dota_hero_pudge"));
+    if !has_axe || !has_pudge {
+        errs.push(format!(
+            "expected Axe and Pudge in WorldView (axe={has_axe}, pudge={has_pudge})"
+        ));
+    }
+    check_aspect(&cap.ui.panels, "AghsStatusScepter", 57, 58, &mut errs);
+    check_aspect(&cap.ui.panels, "AghsStatusShard", 61, 34, &mut errs);
+    if !find_panel(&cap.ui.panels, "HealthProgress_Left").is_some_and(|p| p.has_gradient_quad) {
+        errs.push("expected HealthProgress_Left CSS gradient quad".into());
+    }
+    if !find_panel(&cap.ui.panels, "ManaProgress_Left").is_some_and(|p| p.has_gradient_quad) {
+        errs.push("expected ManaProgress_Left CSS gradient quad".into());
+    }
+    if !find_panel(&cap.ui.panels, "portraitHUD").is_some_and(|p| p.visible && p.has_image) {
+        errs.push("expected visible portraitHUD with bound image".into());
+    }
+    if !find_panel(&cap.ui.panels, "minimap").is_some_and(|p| p.minimap_marker_count >= 2) {
+        errs.push("expected minimap with >= 2 hero markers".into());
+    }
+    let luma = luma_rgb(mean_rgb_center(cap));
+    if luma <= 25.0 {
+        errs.push(format!(
+            "day center image unexpectedly dark (luma={luma:.1})"
+        ));
+    }
+    errs
+}
+
+fn verify_map_mid_day_radiant_fow(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.meta.perspective != CapturePerspective::Radiant {
+        errs.push(format!(
+            "expected Radiant perspective, got {:?}",
+            cap.meta.perspective
+        ));
+    }
+    if cap.world.viewer.as_deref() != Some("Radiant") {
+        errs.push(format!(
+            "expected WorldView viewer Radiant, got {:?}",
+            cap.world.viewer
+        ));
+    }
+    if cap.camera.distance <= 1200.0 {
+        errs.push(format!(
+            "expected zoomed-out camera distance > 1200, got {}",
+            cap.camera.distance
+        ));
+    }
+    if cap.gpu.visible_instances < 50 || cap.gpu.visible_triangles < 1000 {
+        errs.push(format!(
+            "expected rich terrain/tree/water draws, got instances={} tris={}",
+            cap.gpu.visible_instances, cap.gpu.visible_triangles
+        ));
+    }
+    if cap.view.environment.is_none() {
+        errs.push("expected cooked Environment in Radiant FoW capture".into());
+    }
+    errs
+}
+
+fn verify_map_mid_night_spectator(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.meta.game_micros >= 0 {
+        errs.push(format!(
+            "expected negative pregame night game_micros at tick 300, got {}",
+            cap.meta.game_micros
+        ));
+    }
+    if cap.view.environment.is_none() {
+        errs.push("expected cooked night Environment".into());
+    }
+    let luma = luma_rgb(mean_rgb_center(cap));
+    if luma <= 5.0 {
+        errs.push(format!("night image completely black (luma={luma:.1})"));
+    }
+    errs
+}
+
+fn verify_hud_hover_ability_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        if !joined.contains("BERSERKER") {
+            errs.push(format!(
+                "expected ability tooltip text to mention Berserker's Call, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn verify_hud_hover_gold_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipGold", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        if !joined.contains("RELIABLE") && !joined.contains("GOLD") && !joined.contains("BUYBACK") {
+            errs.push(format!(
+                "expected gold tooltip text to contain gold/buyback info, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn verify_hud_hover_glyph_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipGlyph", &mut errs);
+    errs
+}
+
+fn verify_hud_hover_item_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        if !joined.contains("TOWN PORTAL SCROLL") {
+            errs.push(format!(
+                "expected TP scroll tooltip text to contain TOWN PORTAL SCROLL, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn verify_tooltip_common(cap: &FrameCapture, expected_kind: &str, errs: &mut Vec<String>) {
+    let Some(tip) = &cap.ui.active_tooltip else {
+        errs.push(format!("expected active tooltip {expected_kind}, got None"));
+        return;
+    };
+    if tip.kind != expected_kind {
+        errs.push(format!(
+            "expected tooltip kind {expected_kind}, got {}",
+            tip.kind
+        ));
+    }
+    if tip.quad_count == 0 {
+        errs.push(format!("tooltip {expected_kind} emitted 0 quads"));
+    }
+    if tip.body_texts.is_empty() {
+        errs.push(format!(
+            "tooltip {expected_kind} has no visible localized text"
+        ));
+    }
+    let [x, y, w, h] = tip.rect_px;
+    let [vw, vh] = cap.meta.viewport;
+    if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > vw as i32 || y + h > vh as i32 {
+        errs.push(format!(
+            "tooltip rect {x},{y} {w}x{h} outside viewport {vw}x{vh}"
+        ));
+    }
+}
+
+/// Cross-case invariant: Night environment & image luminance/tint must differ from Day.
+#[must_use]
+pub fn verify_day_vs_night(day: &FrameCapture, night: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if day.view.sun == night.view.sun {
+        errs.push("day and night sun lighting must differ".into());
+    }
+    if day.view.ambient == night.view.ambient {
+        errs.push("day and night ambient lighting must differ".into());
+    }
+    if day.view.environment.as_ref().map(|e| e.sky_tint)
+        == night.view.environment.as_ref().map(|e| e.sky_tint)
+    {
+        errs.push("day and night sky_tint must differ".into());
+    }
+    let day_rgb = mean_rgb_center(day);
+    let night_rgb = mean_rgb_center(night);
+    let day_luma = luma_rgb(day_rgb);
+    let night_luma = luma_rgb(night_rgb);
+    if day_luma <= night_luma + 5.0 {
+        errs.push(format!(
+            "expected day luma ({day_luma:.1}) > night luma ({night_luma:.1}) + 5.0"
+        ));
+    }
+    errs
+}
+
+/// Cross-case invariant: Radiant FoW must withhold hidden enemy units compared to Spectator.
+#[must_use]
+pub fn verify_radiant_fow_isolation(
+    spectator: &FrameCapture,
+    radiant: &FrameCapture,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    if radiant.world.units.len() >= spectator.world.units.len() {
+        errs.push(format!(
+            "expected Radiant FoW to withhold hidden enemy units ({} vs spectator {})",
+            radiant.world.units.len(),
+            spectator.world.units.len()
+        ));
+    }
+    errs
+}
+
+/// Cross-case invariant: HUD hover must NOT drift the camera (edge-pan suppressed over HUD).
+#[must_use]
+pub fn verify_camera_no_drift(baseline: &FrameCapture, hovered: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if baseline.camera.eye_q16 != hovered.camera.eye_q16 {
+        errs.push(format!(
+            "camera drifted during HUD hover {}: {:?} -> {:?}",
+            hovered.meta.id, baseline.camera.eye_q16, hovered.camera.eye_q16
+        ));
+    }
+    errs
+}
+
+fn find_panel<'a>(panels: &'a [PanelSnapshot], id: &str) -> Option<&'a PanelSnapshot> {
+    panels.iter().find(|p| p.id == id && p.visible)
+}
+
+fn check_aspect(
+    panels: &[PanelSnapshot],
+    id: &str,
+    nat_w: i64,
+    nat_h: i64,
+    errs: &mut Vec<String>,
+) {
+    let ok = panels
+        .iter()
+        .filter(|p| p.id == id && p.visible)
+        .filter_map(|p| p.image_quad_size_q6)
+        .any(|[w, h]| {
+            let w = i64::from(w);
+            let h = i64::from(h);
+            w > 0 && h > 0 && (w * nat_h - h * nat_w).abs() * 20 <= h * nat_w
+        });
+    if !ok {
+        errs.push(format!(
+            "expected visible {id} image quad preserving {nat_w}:{nat_h} aspect ratio"
+        ));
+    }
+}

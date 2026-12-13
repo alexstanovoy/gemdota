@@ -8,6 +8,29 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+capture = [
+    "gemdota2_engine/snapshot",
+    "gemdota2_engine/deterministic-render",
+    "dep:gemdota2_assets",
+    "gemdota2_assets/cache",
+    "dep:gemdota2_present",
+    "gemdota2_present/snapshot",
+    "gemdota2_present/deterministic-render",
+    "dep:gemdota2_render",
+    "gemdota2_render/snapshot",
+    "gemdota2_render/deterministic-render",
+    "dep:wgpu",
+    "dep:pollster",
+    "dep:png",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:blake3",
+    "dep:libm",
+    "dep:thiserror",
+]
+
 [dependencies]
 gemdota2_audio.workspace = true
 gemdota2_particles.workspace = true
@@ -19,3 +42,19 @@ gemdota2_feed.workspace = true
 bota_proto.workspace = true
 bota_core.workspace = true
 bota_server.workspace = true
+gemdota2_assets = { workspace = true, optional = true }
+gemdota2_present = { workspace = true, optional = true }
+gemdota2_render = { workspace = true, optional = true }
+wgpu = { workspace = true, features = ["std"], optional = true }
+pollster = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json = { workspace = true, features = ["std"], optional = true }
+blake3 = { workspace = true, features = ["std"], optional = true }
+libm = { workspace = true, optional = true }
+thiserror = { workspace = true, features = ["std"], optional = true }
+
+[[bin]]
+name = "gemdota2_capture"
+path = "src/bin/gemdota2_capture.rs"
+required-features = ["capture"]

@@ -26,7 +26,16 @@ gemdota2_testkit.workspace = true
 
 [features]
 cook = ["gemdota2_assets/cook"]
-render = ["cook", "dep:gemdota2_render", "gemdota2_render/snapshot", "gemdota2_render/deterministic-render", "gemdota2_engine/deterministic-render", "dep:wgpu","dep:pollster"]
+render = [
+    "cook",
+    "gemdota2_testkit/capture",
+    "dep:gemdota2_render",
+    "gemdota2_render/snapshot",
+    "gemdota2_render/deterministic-render",
+    "gemdota2_engine/deterministic-render",
+    "dep:wgpu",
+    "dep:pollster",
+]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 gemdota2_render = { workspace = true, optional = true }
