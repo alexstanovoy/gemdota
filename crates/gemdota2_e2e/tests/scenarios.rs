@@ -38,6 +38,7 @@ mod scenarios {
     mod wave_a2;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod wave_a2_gpu;
+    mod wave_a4;
     mod world;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;

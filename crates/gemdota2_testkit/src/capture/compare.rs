@@ -87,6 +87,12 @@ pub fn compare_captures(
     let mut structural_mismatches = Vec::new();
     check_eq(
         &mut structural_mismatches,
+        "frame_digest_blake3",
+        &left.frame_digest_blake3,
+        &right.frame_digest_blake3,
+    );
+    check_eq(
+        &mut structural_mismatches,
         "meta.tick",
         &left.meta.tick,
         &right.meta.tick,
@@ -229,6 +235,14 @@ pub fn compare_captures(
 
     let pixels = compute_pixel_metrics(left, right);
     let mut failures = Vec::new();
+    if left.frame_digest_blake3.is_empty() || right.frame_digest_blake3.is_empty() {
+        failures.push("missing frame_digest_blake3".to_owned());
+    } else if left.frame_digest_blake3 != right.frame_digest_blake3 {
+        failures.push(format!(
+            "frame_digest_blake3 mismatch: {} vs {}",
+            left.frame_digest_blake3, right.frame_digest_blake3
+        ));
+    }
     if policy.require_exact_structure && !structural_mismatches.is_empty() {
         for m in &structural_mismatches {
             failures.push(format!("structural mismatch at {}", m.path));

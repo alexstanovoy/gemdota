@@ -67,6 +67,15 @@ impl Server {
         })
     }
 
+    pub fn solo_with_spectators_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            spectators: Spectators::Open,
+            max_connections: Some(6),
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     pub fn demo() -> Self {
         Self::start(ServerOpts {
             map: bota_core::DEMO_ID,

@@ -15,6 +15,8 @@ gemdota2_anim.workspace = true
 gemdota2_assets = { workspace = true, features = ["cook"] }
 gemdota2_ui.workspace = true
 gemdota2_audio.workspace = true
+gemdota2_client.workspace = true
+gemdota2_draw.workspace = true
 heatel.workspace = true
 gemdota2_feed.workspace = true
 gemdota2_present.workspace = true

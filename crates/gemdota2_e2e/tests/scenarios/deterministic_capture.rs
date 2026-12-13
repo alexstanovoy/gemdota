@@ -485,9 +485,11 @@ fn native_vs_web_deterministic_parity() {
     for ((tc, nat), wb) in all.iter().zip(&native_caps).zip(&web_caps) {
         let cmp = compare_captures(nat, wb, &policy);
         eprintln!(
-            "PARITY {}: pass={} struct_mismatches={} equal={:.4}% max_diff={} mean_abs={:.6} ssim={:.6} dE_mean={:.5} dE_p95={:.5}",
+            "PARITY {}: pass={} digest_eq={} digest={} struct_mismatches={} equal={:.4}% max_diff={} mean_abs={:.6} ssim={:.6} dE_mean={:.5} dE_p95={:.5}",
             tc.id,
             cmp.passed,
+            nat.frame_digest_blake3 == wb.frame_digest_blake3,
+            &nat.frame_digest_blake3[..12.min(nat.frame_digest_blake3.len())],
             cmp.structural_mismatches.len(),
             cmp.pixels.equal_ratio * 100.0,
             cmp.pixels.max_channel_diff,
@@ -518,6 +520,136 @@ fn native_vs_web_deterministic_parity() {
         Expected::contract(
             "Native Vulkan and Chromium WebGPU produce exact structural equality and tight pixel parity under deterministic-render",
             Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn live_and_recorded_execute_capture_produce_identical_frames() {
+    use bota_proto::{Role, SlotId};
+    use gemdota2_engine::api::{Clock, Duration};
+    use gemdota2_feed::Match;
+    use gemdota2_present::{Presenter, capture::CaptureSpec};
+    use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
+
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+    let replay_path = env::temp_dir().join(format!(
+        "gemdota2_live_vs_rec_capture_{}.brp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&replay_path);
+
+    let trace = {
+        let server = Server::solo_with_spectators_recording(replay_path.clone());
+        let mut radiant = server.connect("left");
+        radiant.until("first player seated", |app| {
+            app.lobby().slot == Some(SlotId(0))
+        });
+        let mut spectator = server.connect_spectator("observer");
+        spectator.record_network();
+        spectator.until("spectator enters lobby", |app| app.phase() == Phase::Lobby);
+        let mut dire = server.connect("right");
+        for (client, pick) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
+            client.until("selection", |app| app.phase() == Phase::Selecting);
+            client.act(Input::LockIn(pick));
+        }
+        for client in [&mut radiant, &mut dire, &mut spectator] {
+            client.until("opening record", |app| app.phase() == Phase::Playing);
+        }
+
+        let r_stamp = radiant.frame().presented();
+        radiant.act(Input::Play(r_stamp, Action::Learn(AbilitySlot(0))));
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
+        for _ in 0..16 {
+            Client::step(&mut radiant, &mut dire);
+            let target = radiant.app().latest_tick().expect("radiant tick");
+            spectator.until("spectator caught up", |app| {
+                app.latest_tick().is_some_and(|t| t >= target)
+            });
+        }
+        let trace = spectator.take_network();
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        trace
+    };
+
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let viewport = [640, 360];
+    let mut live_presenter = Presenter::new(Match::network(), base, viewport);
+    live_presenter
+        .input(
+            base,
+            Input::Connect {
+                name: "observer".into(),
+                role: Role::Spectator,
+            },
+        )
+        .expect("connect live presenter spectator");
+    mount_pack_any(&mut live_presenter, base, &fx.pack_dir).expect("mount pack on live presenter");
+    let mut last_at = base;
+    for (at, bytes) in trace.deliveries(|_| Duration::from_nanos(0)) {
+        live_presenter
+            .on_server_frame(at, bytes)
+            .expect("feed live wire frame");
+        last_at = at;
+    }
+    // Find an exact mid-match tick boundary (fraction == 0, with next = Some(T + 1)
+    // present in BOTH live and recorded timelines).
+    let (live_capture_at, target_tick) =
+        super::wave_a4::find_exact_tick_boundary(&live_presenter, last_at)
+            .expect("live presenter reaches an exact tick boundary");
+
+    let spec = CaptureSpec {
+        id: "live_vs_recorded_unified_capture".to_owned(),
+        tick: target_tick,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Spectator,
+        viewport,
+        camera: CameraTarget::FocusPoint([cases::MID_CENTER, cases::MID_CENTER]),
+        zoom_steps: 0,
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    };
+
+    let live_cap = native
+        .capture_presenter(&mut live_presenter, live_capture_at, &spec)
+        .expect("execute_capture on live bota_server Presenter");
+
+    let replay_bytes = fs::read(&replay_path).expect("read recorded brp");
+    super::remove_if_exists(&replay_path);
+    let rec_spec = FrameSpec {
+        id: spec.id.clone(),
+        replay_path: None,
+        replay_bytes: Some(replay_bytes),
+        pack_dir: fx.pack_dir.clone(),
+        tick: live_cap.meta.tick,
+        fraction_q16: live_cap.meta.fraction_q16,
+        perspective: CapturePerspective::Spectator,
+        viewport,
+        camera: spec.camera,
+        zoom_steps: 0,
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    };
+    let rec_cap = native
+        .capture(&rec_spec)
+        .expect("execute_capture on recorded .brp Presenter");
+
+    let cmp = compare_captures(&live_cap, &rec_cap, &ParityPolicy::bitwise_identical());
+    expect(
+        (
+            live_cap.frame_digest_blake3.len(),
+            live_cap.frame_digest_blake3 == rec_cap.frame_digest_blake3,
+            cmp.passed,
+            cmp.failures,
+        ),
+        Expected::contract(
+            "execute_capture on live bota_server and its .brp recording produce bit-exact FrameDigest, structure, and pixels through one unified pipeline",
+            (64, true, true, Vec::new()),
         ),
     );
 }

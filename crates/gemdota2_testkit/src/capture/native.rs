@@ -1,12 +1,12 @@
 //! Headless Vulkan native capture backend (`NativeHarness`).
-use super::{CaptureBackend, CaptureError, FrameCapture, FrameSpec};
+use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
 use gemdota2_assets::{
     Cache, Descriptor, Request,
     web::{Budget, Manifest},
 };
 use gemdota2_engine::api::{Clock, Instant, Manual};
 use gemdota2_feed::Match;
-use gemdota2_present::{Presenter, capture::execute_capture, feed_all_shards, gpu};
+use gemdota2_present::{Client, Presenter, capture::execute_capture, feed_all_shards, gpu};
 use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
@@ -51,6 +51,26 @@ impl NativeHarness {
     pub fn asset_tier(&self) -> gemdota2_assets::Tier {
         gpu::asset_tier(self.tier)
     }
+
+    /// Execute `spec` on an already-constructed `Presenter` (live `bota_server` or `.brp` recording)
+    /// through the ONE unified `execute_capture` pipeline.
+    pub fn capture_presenter(
+        &self,
+        presenter: &mut Presenter,
+        base: Instant,
+        spec: &CaptureSpec,
+    ) -> Result<FrameCapture, CaptureError> {
+        pollster::block_on(execute_capture(
+            presenter,
+            base,
+            &self.device,
+            &self.queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            spec,
+            self.name(),
+        ))
+        .map_err(|e| CaptureError::Present(e.to_string()))
+    }
 }
 
 impl CaptureBackend for NativeHarness {
@@ -69,29 +89,20 @@ impl CaptureBackend for NativeHarness {
         let mut presenter = Presenter::new(session, base, spec.viewport);
         mount_pack_any(&mut presenter, base, &spec.pack_dir)?;
         let cap_spec = spec.to_capture_spec();
-        pollster::block_on(execute_capture(
-            &mut presenter,
-            base,
-            &self.device,
-            &self.queue,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            &cap_spec,
-            self.name(),
-        ))
-        .map_err(|e| CaptureError::Present(e.to_string()))
+        self.capture_presenter(&mut presenter, base, &cap_spec)
     }
 }
 
 /// Mount either a native `Cache` directory (`pack.desc` + `.index` + `.shard`)
 /// or an HTTP-206 web bundle directory (`pack.desc` + `pack.manifest` + `pack.bin`).
-fn mount_pack_any(
-    presenter: &mut Presenter,
+pub fn mount_pack_any(
+    client: &mut Client,
     at: Instant,
     pack_dir: &Path,
 ) -> Result<(), CaptureError> {
     let cache = Cache::new(pack_dir);
     if let Ok((desc, pack)) = cache.open_descriptor() {
-        feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |p, req| {
+        feed_all_shards(client, at, Arc::new(pack), Some(desc), |p, req| {
             cache.load(p, req)
         })
         .map_err(|e| {
@@ -116,7 +127,7 @@ fn mount_pack_any(
             "pack graph mismatch with descriptor".into(),
         ));
     }
-    let epoch = presenter
+    let epoch = client
         .mount_pack(at, web_pack.shared(), Some(desc))
         .map_err(|e| CaptureError::Pack(format!("mount web pack: {e}")))?;
     let requests: Vec<Request> = web_pack.pack().requests(epoch).collect();
@@ -128,7 +139,7 @@ fn mount_pack_any(
         let completion = web_pack
             .decode(req, 206, &range.content_range(), &bytes)
             .map_err(|e| CaptureError::Pack(format!("decode web shard: {e}")))?;
-        presenter
+        client
             .on_pack_ready(at, completion)
             .map_err(|e| CaptureError::Pack(format!("publish web shard: {e}")))?;
     }
