@@ -9,8 +9,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-snapshot = ["gemdota2_engine/snapshot", "gemdota2_render/snapshot"]
-deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render/deterministic-render"]
+snapshot = ["gemdota2_engine/snapshot", "gemdota2_render/snapshot", "gemdota2_present/snapshot"]
+deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render/deterministic-render", "gemdota2_present/deterministic-render"]
 
 [dependencies]
 bota_client_core.workspace = true

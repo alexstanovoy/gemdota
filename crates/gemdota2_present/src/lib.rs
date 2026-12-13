@@ -3,6 +3,8 @@
 //! or audio device dependencies; hosts supply timestamps, transport bytes,
 //! surface targets, and device output readers.
 mod actors;
+#[cfg(feature = "snapshot")]
+pub mod capture;
 pub mod fog;
 mod pack;
 pub mod view;
@@ -207,6 +209,8 @@ pub struct Presenter<P> {
     initial_camera_framed: bool,
     scene_dirty: bool,
     last_audio_at: Option<Instant>,
+    #[cfg(feature = "snapshot")]
+    last_capture: Option<capture::LastPresent>,
 }
 
 /// Host-supplied extra texture page (e.g. rasterized UI gradients or stock icons).
@@ -260,6 +264,8 @@ impl<P: ClockPort> Presenter<P> {
             initial_camera_framed: false,
             scene_dirty: true,
             last_audio_at: Some(at),
+            #[cfg(feature = "snapshot")]
+            last_capture: None,
         }
     }
 
@@ -742,6 +748,57 @@ impl<P: ClockPort> Presenter<P> {
         if let Some(pos) = hero_pos {
             self.camera.center_on(at, pos);
             self.initial_camera_framed = true;
+        }
+    }
+
+    /// Center the camera on an explicit world coordinate and disable initial auto-framing.
+    pub fn focus_point(&mut self, at: Instant, pos: Vec2) {
+        self.camera.center_on(at, pos);
+        self.initial_camera_framed = true;
+    }
+
+    /// Set the replay spectator focus seat without altering camera framing immediately.
+    pub fn set_replay_focus_seat(&mut self, seat: Option<SlotId>) {
+        self.replay_focus_seat = seat;
+    }
+
+    /// Currently focused replay hero seat, if any.
+    #[must_use]
+    pub fn replay_focus_seat(&self) -> Option<SlotId> {
+        self.replay_focus_seat
+    }
+
+    /// Read back GPU pixels, depth, draws, palettes, and particles for the last rendered frame.
+    #[cfg(feature = "snapshot")]
+    pub async fn snapshot(
+        &self,
+        output: &wgpu::Texture,
+    ) -> Result<gemdota2_render::snapshot::Snapshot, PresentError> {
+        let scene = self
+            .scene
+            .as_ref()
+            .ok_or_else(|| PresentError::Ui("no active GPU scene".into()))?;
+        scene
+            .renderer
+            .snapshot(output)
+            .await
+            .map_err(PresentError::Render)
+    }
+
+    /// Metadata recorded during the most recent `present()` call.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn last_capture_meta(&self) -> Option<&capture::LastPresent> {
+        self.last_capture.as_ref()
+    }
+
+    /// Clone the displayed `WorldView` at `at` for structured capture inspection.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn world_view(&self, at: Instant) -> Option<bota_proto::WorldView> {
+        match &self.session {
+            SessionMode::Live(wire) => wire.app().sample(at).ok().map(|f| f.snapshot().clone()),
+            SessionMode::Replay(feed) => feed.sample(at).ok().map(|f| f.snapshot().clone()),
         }
     }
 
@@ -1495,6 +1552,17 @@ impl<P: ClockPort> Presenter<P> {
         let stats = scene
             .renderer
             .draw_at(render_view, GameMicros::new(game_micros), output)?;
+        #[cfg(feature = "snapshot")]
+        {
+            self.last_capture = Some(capture::LastPresent::from_present(
+                &camera,
+                &self.camera,
+                render_view,
+                stats,
+                cut,
+                game_micros,
+            ));
+        }
         Ok(Some(stats))
     }
 

@@ -8,7 +8,22 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+snapshot = [
+    "gemdota2_engine/snapshot",
+    "gemdota2_render/snapshot",
+    "dep:blake3",
+    "dep:serde",
+    "dep:serde_json",
+]
+deterministic-render = [
+    "gemdota2_engine/deterministic-render",
+    "gemdota2_render/deterministic-render",
+]
+
 [dependencies]
+blake3 = { workspace = true, features = ["std"], optional = true }
 bota_core.workspace = true
 bota_proto.workspace = true
 gemdota2_anim.workspace = true
@@ -22,4 +37,7 @@ gemdota2_render.workspace = true
 gemdota2_ui.workspace = true
 glam = { workspace = true, features = ["std"] }
 heatel.workspace = true
+libm.workspace = true
+serde = { workspace = true, features = ["derive", "std"], optional = true }
+serde_json = { workspace = true, features = ["std"], optional = true }
 wgpu = { workspace = true, features = ["std"] }

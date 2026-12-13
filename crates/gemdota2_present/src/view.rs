@@ -96,7 +96,7 @@ fn srgb_to_linear(value: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
     } else {
-        ((v + 0.055) / 1.055).powf(2.4)
+        libm::powf((v + 0.055) / 1.055, 2.4)
     }
 }
 
@@ -113,7 +113,7 @@ fn to_light_vector(angles: Option<[f32; 3]>, fallback: [f32; 2]) -> Vec3 {
 }
 
 fn zone_weight(zone: &LightZone, focus_xy: [f32; 2]) -> f32 {
-    let distance = (focus_xy[0] - zone.center[0]).hypot(focus_xy[1] - zone.center[1]);
+    let distance = libm::hypotf(focus_xy[0] - zone.center[0], focus_xy[1] - zone.center[1]);
     let span = zone.outer - zone.inner;
     if !distance.is_finite() || !(span > 0.0 && span.is_finite()) {
         return 0.0;
@@ -221,7 +221,7 @@ pub fn sample_lighting(
         let mut best = 0usize;
         let mut best_dist = f32::INFINITY;
         for (i, z) in lighting.zones.iter().enumerate() {
-            let d = (focus_xy[0] - z.center[0]).hypot(focus_xy[1] - z.center[1]);
+            let d = libm::hypotf(focus_xy[0] - z.center[0], focus_xy[1] - z.center[1]);
             if d < best_dist {
                 best_dist = d;
                 best = i;

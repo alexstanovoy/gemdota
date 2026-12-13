@@ -107,6 +107,9 @@ impl PanelId {
     pub fn document(self) -> DocumentId {
         self.document
     }
+    pub fn slot(self) -> u32 {
+        self.slot
+    }
     fn index(self) -> usize {
         self.slot as usize
     }
@@ -294,6 +297,12 @@ impl Ui {
     pub fn panel(&self, id: PanelId) -> Result<&Panel, Error> {
         let i = self.check(id)?;
         Ok(&self.rows[i])
+    }
+
+    /// Active anchored tooltip `(window, target, arrow, side)`, when visible.
+    #[must_use]
+    pub fn tooltip_anchor(&self) -> Option<(PanelId, PanelId, PanelId, hud::Edge)> {
+        self.tooltip_anchor
     }
 
     fn check(&self, id: PanelId) -> Result<usize, Error> {

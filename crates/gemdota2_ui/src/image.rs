@@ -131,7 +131,7 @@ impl Ui {
         self.css.images.insert(key, display);
     }
 
-    pub(crate) fn image_dimensions(&self, path: &str) -> Option<[u16; 2]> {
+    pub fn image_dimensions(&self, path: &str) -> Option<[u16; 2]> {
         let key = normalize_image_key(path);
         self.css.images.get(&key).copied()
     }

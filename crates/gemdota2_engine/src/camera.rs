@@ -256,6 +256,11 @@ impl CameraRig {
     }
 
     #[must_use]
+    pub fn yaw(&self) -> Angle {
+        self.yaw
+    }
+
+    #[must_use]
     pub fn pitch(&self) -> Angle {
         if let Some(pitch) = self.pitch_override {
             return pitch;

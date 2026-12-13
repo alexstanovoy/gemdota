@@ -14,6 +14,13 @@ use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Work};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(u16);
 
+impl FontId {
+    #[must_use]
+    pub const fn index(self) -> u16 {
+        self.0
+    }
+}
+
 struct Face {
     family: String,
     weight: u16,

@@ -1,0 +1,1175 @@
+//! Deterministic, target-independent frame capture specification, execution,
+//! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
+//! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
+use crate::{PresentError, Presenter};
+use bota_proto::{SlotId, Team, UnitView, Vec2, WorldView};
+use gemdota2_engine::api::{
+    AllyClick, Camera, CameraRig, Clock, Control, FrameHeader, Gesture, Instant, Manual,
+    Perspective, Tick,
+};
+use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
+use gemdota2_render::{
+    Batching, Environment, FrameStats, View,
+    snapshot::{Draw, Snapshot},
+};
+use gemdota2_ui::{
+    ImageSource, PanelId, Pointer, Ui,
+    draw::{DrawList, Op, Source as DrawSource},
+    hud::Edge,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const Q16_INV: f32 = 1.0 / 65536.0;
+const BASE_NANOS: u64 = 1_000_000_000;
+const STEP_GAP_NANOS: u64 = 100_000;
+
+/// Serializable perspective selector matching `gemdota2_engine::api::Perspective`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CapturePerspective {
+    Spectator,
+    Radiant,
+    Dire,
+}
+
+impl CapturePerspective {
+    #[must_use]
+    pub const fn to_engine(self) -> Perspective {
+        match self {
+            Self::Spectator => Perspective::Spectator,
+            Self::Radiant => Perspective::Team(Team::Radiant),
+            Self::Dire => Perspective::Team(Team::Dire),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_engine(perspective: Perspective) -> Self {
+        match perspective {
+            Perspective::Spectator => Self::Spectator,
+            Perspective::Team(Team::Radiant) => Self::Radiant,
+            Perspective::Team(_) => Self::Dire,
+        }
+    }
+}
+
+/// Deterministic camera framing target applied before capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraTarget {
+    FocusSeat(u8),
+    FocusPoint([i32; 2]),
+}
+
+/// Deterministic pointer gesture applied in `PointerStep`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerGesture {
+    Move,
+    Down,
+    Up,
+    Context,
+    Lost,
+}
+
+/// One ordered deterministic pointer action applied before capturing a frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerStep {
+    /// Physical pixel `[x, y]`. When `None`, resolved from `panel_path` after HUD layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel: Option<[u32; 2]>,
+    /// Hierarchical Panorama panel IDs resolved from HUD root to physical panel center.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panel_path: Vec<String>,
+    pub gesture: PointerGesture,
+    #[serde(default)]
+    pub shift: bool,
+    /// Deterministic UI clock advance (nanoseconds) after applying this pointer step.
+    #[serde(default)]
+    pub settle_ns: u64,
+}
+
+impl PointerStep {
+    #[must_use]
+    pub fn move_pixel(pixel: [u32; 2], settle_ns: u64) -> Self {
+        Self {
+            pixel: Some(pixel),
+            panel_path: Vec::new(),
+            gesture: PointerGesture::Move,
+            shift: false,
+            settle_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn pixel_gesture(pixel: [u32; 2], gesture: PointerGesture, settle_ns: u64) -> Self {
+        Self {
+            pixel: Some(pixel),
+            panel_path: Vec::new(),
+            gesture,
+            shift: false,
+            settle_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn hover_panel(path: &[&str], settle_ns: u64) -> Self {
+        Self {
+            pixel: None,
+            panel_path: path.iter().map(|s| (*s).to_owned()).collect(),
+            gesture: PointerGesture::Move,
+            shift: false,
+            settle_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn panel_gesture(path: &[&str], gesture: PointerGesture, settle_ns: u64) -> Self {
+        Self {
+            pixel: None,
+            panel_path: path.iter().map(|s| (*s).to_owned()).collect(),
+            gesture,
+            shift: false,
+            settle_ns,
+        }
+    }
+}
+
+/// GPU culling/batching mode used during capture. Defaults to production `Indirect`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureBatching {
+    #[default]
+    Indirect,
+    Direct,
+}
+
+impl CaptureBatching {
+    #[must_use]
+    pub const fn to_render(self) -> Batching {
+        match self {
+            Self::Indirect => Batching::Indirect,
+            Self::Direct => Batching::Direct,
+        }
+    }
+}
+
+/// Platform-independent runtime specification executed identically by Native and Web harnesses.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureSpec {
+    pub id: String,
+    pub tick: u32,
+    #[serde(default)]
+    pub fraction_q16: u16,
+    pub perspective: CapturePerspective,
+    pub viewport: [u32; 2],
+    pub camera: CameraTarget,
+    #[serde(default)]
+    pub zoom_steps: i32,
+    #[serde(default)]
+    pub pointer_steps: Vec<PointerStep>,
+    #[serde(default)]
+    pub batching: CaptureBatching,
+}
+
+impl CaptureSpec {
+    pub fn from_json(json: &str) -> Result<Self, PresentError> {
+        serde_json::from_str(json).map_err(|e| PresentError::Ui(format!("capture spec json: {e}")))
+    }
+
+    pub fn to_json(&self) -> Result<String, PresentError> {
+        serde_json::to_string(self).map_err(|e| PresentError::Ui(format!("capture spec json: {e}")))
+    }
+}
+
+/// Metadata recorded by `Presenter::present` on the most recently emitted frame.
+#[derive(Clone, Debug)]
+pub struct LastPresent {
+    pub camera: CameraSnapshot,
+    pub view: ViewSnapshot,
+    pub frame_stats: FrameStatsSnapshot,
+    pub tick: u32,
+    pub fraction_q16: u16,
+    pub game_micros: i64,
+}
+
+impl LastPresent {
+    pub(crate) fn from_present(
+        camera: &Camera,
+        rig: &CameraRig,
+        render_view: View,
+        stats: FrameStats,
+        cut: FrameHeader,
+        game_micros: i64,
+    ) -> Self {
+        let eye_raw = camera.eye().raw();
+        let eye_q16 = [
+            eye_raw[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            eye_raw[1].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            eye_raw[2].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        ];
+        let eye = eye_q16.map(|v| v as f32 * Q16_INV);
+        let yaw_brads = rig.yaw().brads;
+        let pitch_brads = rig.pitch().brads;
+        let yaw_deg = f32::from(yaw_brads) * (360.0 / 65536.0);
+        let pitch_signed = pitch_brads as i16;
+        let pitch_deg = f32::from(pitch_signed) * (360.0 / 65536.0);
+        let h = camera.size()[1].max(1) as f32;
+        let focal = (camera.focal_q6() as f32 / 64.0).max(1.0);
+        let fov_deg = (2.0 * libm::atanf(h / (2.0 * focal))).to_degrees();
+        let distance = rig.distance().raw as f32 * Q16_INV;
+
+        Self {
+            camera: CameraSnapshot {
+                eye,
+                eye_q16,
+                yaw_brads,
+                yaw_deg,
+                pitch_brads,
+                pitch_deg,
+                fov_deg,
+                distance,
+                view_projection: render_view.view_projection,
+            },
+            view: ViewSnapshot::from_render(render_view),
+            frame_stats: FrameStatsSnapshot {
+                frame: stats.frame,
+                draws: stats.draws,
+                uploaded_bytes: stats.uploaded_bytes,
+                compute_dispatches: stats.compute_dispatches,
+            },
+            tick: cut.tick,
+            fraction_q16: cut.fraction,
+            game_micros,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureMeta {
+    pub id: String,
+    pub backend: String,
+    pub deterministic_render: bool,
+    pub tick: u32,
+    pub fraction_q16: u16,
+    pub game_micros: i64,
+    pub perspective: CapturePerspective,
+    pub viewport: [u32; 2],
+    pub resolved_pointer_pixels: Vec<Option<[u32; 2]>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraSnapshot {
+    pub eye: [f32; 3],
+    pub eye_q16: [i32; 3],
+    pub yaw_brads: u16,
+    pub yaw_deg: f32,
+    pub pitch_brads: u16,
+    pub pitch_deg: f32,
+    pub fov_deg: f32,
+    pub distance: f32,
+    pub view_projection: [[f32; 4]; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EnvironmentSnapshot {
+    pub sky_tint: [f32; 3],
+    pub ambient_direction: [f32; 3],
+    pub shade: [f32; 3],
+    pub ground: [f32; 3],
+    pub specular: [f32; 3],
+    pub specular_direction: [f32; 3],
+    pub distance_fog: [f32; 3],
+    pub fog_start: f32,
+    pub fog_end: f32,
+    pub fog_exponent: f32,
+    pub veil_tint: [f32; 3],
+}
+
+impl From<Environment> for EnvironmentSnapshot {
+    fn from(e: Environment) -> Self {
+        Self {
+            sky_tint: e.sky_tint,
+            ambient_direction: e.ambient_direction,
+            shade: e.shade,
+            ground: e.ground,
+            specular: e.specular,
+            specular_direction: e.specular_direction,
+            distance_fog: e.distance_fog,
+            fog_start: e.fog_start,
+            fog_end: e.fog_end,
+            fog_exponent: e.fog_exponent,
+            veil_tint: e.veil_tint,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewSnapshot {
+    pub environment: Option<EnvironmentSnapshot>,
+    pub light_direction: [f32; 3],
+    pub sun: [f32; 3],
+    pub ambient: [f32; 3],
+    pub fog_bounds: [f32; 4],
+    pub fog_light: f32,
+    pub exposure: f32,
+    pub light_projection: [[f32; 4]; 4],
+}
+
+impl ViewSnapshot {
+    fn from_render(view: View) -> Self {
+        Self {
+            environment: view.environment.map(EnvironmentSnapshot::from),
+            light_direction: view.light_direction,
+            sun: view.sun,
+            ambient: view.ambient,
+            fog_bounds: view.fog_bounds,
+            fog_light: view.fog_light,
+            exposure: view.exposure,
+            light_projection: view.light_projection,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbilitySnapshot {
+    pub id: u16,
+    pub key: Option<String>,
+    pub level: Option<u8>,
+    pub cooldown_left: u32,
+    pub visible: bool,
+    pub passive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemSnapshot {
+    pub slot: u8,
+    pub id: u16,
+    pub key: Option<String>,
+    pub charges: Option<u8>,
+    pub cooldown_left: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuffSnapshot {
+    pub id: u16,
+    pub key: Option<String>,
+    pub stacks: Option<u32>,
+    pub ticks_left: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSnapshot {
+    pub id: u32,
+    pub generation: u32,
+    pub kind: String,
+    pub template: Option<String>,
+    pub team: String,
+    pub pos_q16: [i32; 2],
+    pub hp: i32,
+    pub max_hp: i32,
+    pub mana: i32,
+    pub max_mana: i32,
+    pub level: u8,
+    pub gold: Option<i32>,
+    pub abilities: Vec<AbilitySnapshot>,
+    pub items: Vec<ItemSnapshot>,
+    pub buffs: Vec<BuffSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldSnapshot {
+    pub tick: u32,
+    pub viewer: Option<String>,
+    pub units: Vec<UnitSnapshot>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PanelSnapshot {
+    pub slot: u32,
+    pub id: String,
+    pub kind: String,
+    pub classes: Vec<String>,
+    pub rect_q6: [i32; 4],
+    pub clip_q6: [i32; 4],
+    pub image_dimensions: Option<[u16; 2]>,
+    pub image_quad_size_q6: Option<[i32; 2]>,
+    pub has_gradient_quad: bool,
+    pub has_image: bool,
+    pub minimap_marker_count: usize,
+    pub text: Option<String>,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TooltipSnapshot {
+    pub panel_id: String,
+    pub kind: String,
+    pub target_panel_id: Option<String>,
+    pub anchor_side: String,
+    pub rect_q6: [i32; 4],
+    pub rect_px: [i32; 4],
+    pub quad_count: usize,
+    pub title: Option<String>,
+    pub body_texts: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSnapshot {
+    pub quad_count: usize,
+    pub text_count: usize,
+    pub clip_count: usize,
+    pub draw_list_blake3: String,
+    pub panels: Vec<PanelSnapshot>,
+    pub active_tooltip: Option<TooltipSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameStatsSnapshot {
+    pub frame: u64,
+    pub draws: u32,
+    pub uploaded_bytes: u64,
+    pub compute_dispatches: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuSnapshot {
+    pub bucket_count: usize,
+    pub draw_count: usize,
+    pub shadow_draw_count: usize,
+    pub visible_instances: usize,
+    pub shadow_visible_instances: usize,
+    pub visible_triangles: u64,
+    pub palette_count: usize,
+    pub particle_count: usize,
+    pub frame_stats: FrameStatsSnapshot,
+    pub draws_blake3: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageMeta {
+    pub width: u32,
+    pub height: u32,
+    pub rgba_blake3: String,
+    pub depth_blake3: Option<String>,
+}
+
+/// Complete structured + pixel frame capture emitted by Native or Web deterministic harnesses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameCapture {
+    pub meta: CaptureMeta,
+    pub camera: CameraSnapshot,
+    pub view: ViewSnapshot,
+    pub world: WorldSnapshot,
+    pub ui: UiSnapshot,
+    pub gpu: GpuSnapshot,
+    pub image: ImageMeta,
+    #[serde(skip)]
+    pub rgba8: Vec<u8>,
+}
+
+impl FrameCapture {
+    pub fn to_json(&self) -> Result<String, PresentError> {
+        serde_json::to_string(self)
+            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, PresentError> {
+        serde_json::to_string_pretty(self)
+            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))
+    }
+
+    pub fn from_json(json: &str, rgba8: Vec<u8>) -> Result<Self, PresentError> {
+        let mut capture: Self = serde_json::from_str(json)
+            .map_err(|e| PresentError::Ui(format!("frame capture json: {e}")))?;
+        capture.rgba8 = rgba8;
+        Ok(capture)
+    }
+}
+
+fn at_ns(nanos: u64) -> Instant {
+    Clock::new(Manual { nanos })
+        .now()
+        .expect("valid manual instant")
+}
+
+/// Execute `spec` on an already-mounted replay `Presenter` (with pack shards loaded)
+/// and read back canonical RGBA8 pixels, depth hash, draws, UI draw list, and WorldView.
+pub async fn execute_capture(
+    presenter: &mut Presenter<Manual>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    spec: &CaptureSpec,
+    backend: &str,
+) -> Result<FrameCapture, PresentError> {
+    let viewport = [spec.viewport[0].max(1), spec.viewport[1].max(1)];
+    presenter.attach_gpu(
+        device.clone(),
+        queue.clone(),
+        format,
+        viewport,
+        spec.batching.to_render(),
+    );
+    presenter.hydrate_pack(at_ns(0));
+
+    let mut nanos = BASE_NANOS;
+    presenter.replay_control(at_ns(nanos), Control::Seek(Tick::from_record(spec.tick)))?;
+    if spec.fraction_q16 > 0 {
+        let rate_hz = presenter
+            .replay_status(at_ns(nanos))
+            .map(|s| s.rate_hz)
+            .ok_or_else(|| PresentError::Ui("missing replay status after seek".into()))?;
+        let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
+        let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
+            .div_ceil(65536 * u128::from(rate_hz.max(1)))
+            .min(tick_span_ns.saturating_sub(1)) as u64;
+        nanos = nanos.saturating_add(advance);
+    }
+    presenter.replay_control(at_ns(nanos), Control::Pause)?;
+
+    nanos = nanos.saturating_add(1_000_000);
+    match spec.camera {
+        CameraTarget::FocusSeat(seat) => {
+            presenter.set_replay_focus_seat(Some(SlotId(seat)));
+            presenter.center_on_hero(at_ns(nanos));
+        }
+        CameraTarget::FocusPoint([x, y]) => {
+            presenter.focus_point(at_ns(nanos), Vec2::from_ints(x, y));
+        }
+    }
+    if spec.zoom_steps != 0 {
+        presenter.on_wheel(at_ns(nanos), spec.zoom_steps);
+    }
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gemdota2-capture-target"),
+        size: wgpu::Extent3d {
+            width: viewport[0],
+            height: viewport[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
+    if !spec.pointer_steps.is_empty() {
+        let initial = presenter.present(at_ns(nanos), &target_view)?;
+        if initial.is_none() {
+            return Err(PresentError::Ui(
+                "initial layout present returned None".into(),
+            ));
+        }
+        for (idx, step) in spec.pointer_steps.iter().enumerate() {
+            nanos = nanos.saturating_add(STEP_GAP_NANOS);
+            if step.gesture == PointerGesture::Lost {
+                presenter.on_pointer_lost(at_ns(nanos), Pointer::Mouse);
+                resolved_pointer_pixels.push(None);
+            } else {
+                let pixel = if let Some(px) = step.pixel {
+                    px
+                } else {
+                    let ui = presenter.hud_ui().ok_or_else(|| {
+                        PresentError::Ui("HUD not mounted for panel pointer step".into())
+                    })?;
+                    resolve_panel_center(ui, &step.panel_path)?
+                };
+                let gesture = match step.gesture {
+                    PointerGesture::Move => Gesture::Move,
+                    PointerGesture::Down => Gesture::Down,
+                    PointerGesture::Up => Gesture::Up,
+                    PointerGesture::Context => Gesture::Context(AllyClick::Follow),
+                    PointerGesture::Lost => unreachable!(),
+                };
+                let _ = presenter.on_pointer(
+                    at_ns(nanos),
+                    Pointer::Mouse,
+                    gesture,
+                    pixel,
+                    step.shift,
+                )?;
+                resolved_pointer_pixels.push(Some(pixel));
+            }
+            if step.settle_ns > 0 {
+                nanos = nanos.saturating_add(step.settle_ns);
+                if idx + 1 < spec.pointer_steps.len() {
+                    let _ = presenter.present(at_ns(nanos), &target_view)?;
+                }
+            }
+        }
+    }
+
+    let final_stats = presenter.present(at_ns(nanos), &target_view)?;
+    if final_stats.is_none() {
+        return Err(PresentError::Ui("final present returned None".into()));
+    }
+    let snap = presenter.snapshot(&texture).await?;
+    let last = presenter
+        .last_capture_meta()
+        .cloned()
+        .ok_or_else(|| PresentError::Ui("missing last capture metadata".into()))?;
+    let world_view = presenter
+        .world_view(at_ns(nanos))
+        .ok_or_else(|| PresentError::Ui("missing world view for capture".into()))?;
+    let ui_snapshot = presenter
+        .hud_ui()
+        .map(snapshot_ui)
+        .unwrap_or_else(empty_ui_snapshot);
+
+    let depth_blake3 = Some(hash_depth(&snap.depth));
+    let gpu = snapshot_gpu(&snap, last.frame_stats);
+    let rgba8 = normalize_rgba8(snap.color, format);
+    let rgba_blake3 = blake3::hash(&rgba8).to_hex().to_string();
+    let world = snapshot_world(&world_view);
+
+    Ok(FrameCapture {
+        meta: CaptureMeta {
+            id: spec.id.clone(),
+            backend: backend.to_owned(),
+            deterministic_render: cfg!(feature = "deterministic-render"),
+            tick: last.tick,
+            fraction_q16: last.fraction_q16,
+            game_micros: last.game_micros,
+            perspective: spec.perspective,
+            viewport,
+            resolved_pointer_pixels,
+        },
+        camera: last.camera,
+        view: last.view,
+        world,
+        ui: ui_snapshot,
+        gpu,
+        image: ImageMeta {
+            width: viewport[0],
+            height: viewport[1],
+            rgba_blake3,
+            depth_blake3,
+        },
+        rgba8,
+    })
+}
+
+fn resolve_panel_center(ui: &Ui, path: &[String]) -> Result<[u32; 2], PresentError> {
+    if path.is_empty() {
+        return Err(PresentError::Ui(
+            "pointer step needs either pixel or non-empty panel_path".into(),
+        ));
+    }
+    let mut cur = ui.root();
+    for seg in path {
+        cur = ui
+            .resolve(cur, seg)
+            .map_err(|e| PresentError::Ui(format!("resolve panel {path:?} at {seg:?}: {e}")))?;
+    }
+    let bounds = ui
+        .panel(cur)
+        .map_err(|e| PresentError::Ui(format!("panel {path:?}: {e}")))?
+        .geometry
+        .bounds();
+    let phys = ui.viewport().physical(bounds);
+    let cx = (phys[0].raw() + phys[2].raw() / 2) / 64;
+    let cy = (phys[1].raw() + phys[3].raw() / 2) / 64;
+    Ok([cx.max(0) as u32, cy.max(0) as u32])
+}
+
+fn normalize_rgba8(mut bytes: Vec<u8>, format: wgpu::TextureFormat) -> Vec<u8> {
+    if matches!(
+        format,
+        wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+    ) {
+        for px in bytes.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+    }
+    bytes
+}
+
+fn hash_depth(depth: &[u32]) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for &bits in depth {
+        hasher.update(&bits.to_le_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn snapshot_world(view: &WorldView) -> WorldSnapshot {
+    let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
+    for p in &view.players {
+        player_gold.insert(p.slot, p.gold);
+    }
+    let mut sorted_units: Vec<&UnitView> = view.units.iter().collect();
+    sorted_units.sort_by_key(|u| (u.id.idx, u.id.generation));
+    let units = sorted_units
+        .into_iter()
+        .map(|u| {
+            let gold = u
+                .owner
+                .and_then(|slot| player_gold.get(&slot).copied().flatten());
+            let abilities = u
+                .abilities
+                .iter()
+                .map(|a| AbilitySnapshot {
+                    id: a.id.0,
+                    key: bota_core::ability_def(a.id).map(|d| d.key.to_owned()),
+                    level: a.level,
+                    cooldown_left: a.cooldown_left,
+                    visible: a.visible,
+                    passive: a.passive,
+                })
+                .collect();
+            let mut items = Vec::new();
+            for (slot, item) in u.items.iter().enumerate() {
+                if let Some(it) = item {
+                    items.push(ItemSnapshot {
+                        slot: slot as u8,
+                        id: it.id.0,
+                        key: bota_core::item_def(it.id).map(|d| d.key.to_owned()),
+                        charges: it.charges,
+                        cooldown_left: it.cooldown_left,
+                    });
+                }
+            }
+            if let Some(tp) = &u.town_portal {
+                items.push(ItemSnapshot {
+                    slot: 9,
+                    id: tp.id.0,
+                    key: bota_core::item_def(tp.id).map(|d| d.key.to_owned()),
+                    charges: tp.charges,
+                    cooldown_left: tp.cooldown_left,
+                });
+            }
+            if let Some(neutral) = &u.neutral {
+                items.push(ItemSnapshot {
+                    slot: 10,
+                    id: neutral.artifact.0,
+                    key: bota_core::item_def(neutral.artifact).map(|d| d.key.to_owned()),
+                    charges: None,
+                    cooldown_left: neutral.cooldown_left,
+                });
+            }
+            let buffs = u
+                .effects
+                .iter()
+                .map(|e| BuffSnapshot {
+                    id: e.id.0,
+                    key: bota_core::effect_def(e.id).map(|d| d.key.to_owned()),
+                    stacks: e.stacks,
+                    ticks_left: e.ticks_left,
+                })
+                .collect();
+            UnitSnapshot {
+                id: u.id.idx,
+                generation: u.id.generation,
+                kind: format!("{:?}", u.kind),
+                template: u.template.and_then(|t| t.key()).map(str::to_owned),
+                team: format!("{:?}", u.team),
+                pos_q16: [u.pos.x.raw, u.pos.y.raw],
+                hp: u.hp,
+                max_hp: u.max_hp,
+                mana: u.mana,
+                max_mana: u.max_mana,
+                level: u.level,
+                gold,
+                abilities,
+                items,
+                buffs,
+            }
+        })
+        .collect();
+    WorldSnapshot {
+        tick: view.tick,
+        viewer: view.viewer.map(|t| format!("{t:?}")),
+        units,
+    }
+}
+
+fn empty_ui_snapshot() -> UiSnapshot {
+    UiSnapshot {
+        quad_count: 0,
+        text_count: 0,
+        clip_count: 0,
+        draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
+        panels: Vec::new(),
+        active_tooltip: None,
+    }
+}
+
+fn snapshot_ui(ui: &Ui) -> UiSnapshot {
+    let list = ui.draw_list();
+    let draw_list_blake3 = hash_draw_list(&list);
+
+    let mut image_quad_sizes: BTreeMap<u32, [i32; 2]> = BTreeMap::new();
+    let mut gradient_panels: BTreeSet<u32> = BTreeSet::new();
+    for q in list.quads() {
+        let slot = q.panel.slot();
+        if matches!(q.source, DrawSource::Image(_)) {
+            let w = (q.corners[1][0] - q.corners[0][0]).abs();
+            let h = (q.corners[2][1] - q.corners[1][1]).abs();
+            image_quad_sizes.entry(slot).or_insert([w, h]);
+        }
+        if matches!(q.source, DrawSource::Gradient(_)) && q.gradient.is_some() {
+            gradient_panels.insert(slot);
+        }
+    }
+
+    let vp = ui.viewport();
+    let mut panels = Vec::new();
+    for panel in ui.panels() {
+        if !panel.geometry.visible {
+            continue;
+        }
+        let Some(name) = panel.name.as_deref() else {
+            continue;
+        };
+        let rect_q6 = vp.physical(panel.geometry.bounds()).map(|p| p.raw());
+        let clip_q6 = vp.physical(panel.geometry.clip).map(|p| p.raw());
+        let image_dimensions = panel
+            .image
+            .as_ref()
+            .and_then(|img| {
+                img.dimensions().or_else(|| match img.source() {
+                    ImageSource::Stock(p) => ui.image_dimensions(p),
+                    ImageSource::Texture(_) => None,
+                })
+            })
+            .or_else(|| {
+                panel
+                    .style
+                    .property("background-image")
+                    .and_then(extract_css_url)
+                    .and_then(|p| ui.image_dimensions(p))
+            });
+        let slot = panel.id.slot();
+        panels.push(PanelSnapshot {
+            slot,
+            id: name.to_owned(),
+            kind: panel.kind.clone(),
+            classes: panel.classes.clone(),
+            rect_q6,
+            clip_q6,
+            image_dimensions,
+            image_quad_size_q6: image_quad_sizes.get(&slot).copied(),
+            has_gradient_quad: gradient_panels.contains(&slot),
+            has_image: panel.image.is_some(),
+            minimap_marker_count: panel.map.as_ref().map_or(0, |m| m.markers.len()),
+            text: panel.text.clone(),
+            visible: panel.geometry.visible,
+        });
+    }
+
+    let active_tooltip = snapshot_tooltip(ui, &list);
+    UiSnapshot {
+        quad_count: list.quads().len(),
+        text_count: list.text().len(),
+        clip_count: list.clips().len(),
+        draw_list_blake3,
+        panels,
+        active_tooltip,
+    }
+}
+
+fn snapshot_tooltip(ui: &Ui, list: &DrawList) -> Option<TooltipSnapshot> {
+    let (window, target, _arrow, side) = ui.tooltip_anchor()?;
+    let panel = ui.panel(window).ok()?;
+    if !panel.geometry.visible {
+        return None;
+    }
+    let descendants = ui.descendants(window).ok()?;
+    let mut ids: BTreeSet<PanelId> = descendants.iter().map(|p| p.id).collect();
+    ids.insert(window);
+    let quad_count = list
+        .quads()
+        .iter()
+        .filter(|q| ids.contains(&q.panel))
+        .count();
+    let mut body_texts = Vec::new();
+    let mut title = None;
+    for child in descendants {
+        if !child.geometry.visible {
+            continue;
+        }
+        let Some(raw) = child.text.as_deref() else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if title.is_none()
+            && matches!(
+                child.name.as_deref(),
+                Some("AbilityName" | "BuffName" | "Title" | "Header")
+            )
+        {
+            title = Some(trimmed.to_owned());
+        }
+        body_texts.push(trimmed.to_owned());
+    }
+    if title.is_none() {
+        title = body_texts.first().cloned();
+    }
+    let rect_q6 = ui
+        .viewport()
+        .physical(panel.geometry.bounds())
+        .map(|p| p.raw());
+    let rect_px = [
+        rect_q6[0].div_euclid(64),
+        rect_q6[1].div_euclid(64),
+        (rect_q6[2] + 63).div_euclid(64),
+        (rect_q6[3] + 63).div_euclid(64),
+    ];
+    let target_panel_id = ui.panel(target).ok().and_then(|p| p.name.clone());
+    let anchor_side = match side {
+        Edge::Left => "Left",
+        Edge::Right => "Right",
+        Edge::Above => "Above",
+        Edge::Below => "Below",
+    }
+    .to_owned();
+    Some(TooltipSnapshot {
+        panel_id: panel.name.clone().unwrap_or_else(|| panel.kind.clone()),
+        kind: panel.kind.clone(),
+        target_panel_id,
+        anchor_side,
+        rect_q6,
+        rect_px,
+        quad_count,
+        title,
+        body_texts,
+    })
+}
+
+fn extract_css_url(value: &str) -> Option<&str> {
+    let path = value
+        .strip_prefix("url(")?
+        .split_once(')')?
+        .0
+        .trim()
+        .trim_matches(['\'', '"']);
+    Some(path.strip_prefix("s2r://").unwrap_or(path))
+}
+
+fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {
+    hasher.update(&[u8::from(grad.radial), grad.stop_count]);
+    for v in grad.points_q16 {
+        hasher.update(&v.to_le_bytes());
+    }
+    for v in grad.radii_q16 {
+        hasher.update(&v.to_le_bytes());
+    }
+    for stop in grad.stops.iter().take(usize::from(grad.stop_count)) {
+        hasher.update(&stop.offset_q16.to_le_bytes());
+        hasher.update(&stop.srgb);
+    }
+}
+
+fn hash_draw_list(list: &DrawList) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&(list.ops().len() as u64).to_le_bytes());
+    for &op in list.ops() {
+        match op {
+            Op::PushClip(i) => {
+                h.update(&[1]);
+                h.update(&i.to_le_bytes());
+            }
+            Op::Quad(i) => {
+                h.update(&[2]);
+                h.update(&i.to_le_bytes());
+            }
+            Op::Text(i) => {
+                h.update(&[3]);
+                h.update(&i.to_le_bytes());
+            }
+            Op::PopClip => {
+                h.update(&[4]);
+            }
+        }
+    }
+    h.update(&(list.clips().len() as u64).to_le_bytes());
+    for clip in list.clips() {
+        h.update(&clip.panel.slot().to_le_bytes());
+        for pt in clip.corners {
+            h.update(&pt[0].to_le_bytes());
+            h.update(&pt[1].to_le_bytes());
+        }
+        h.update(&[u8::from(clip.axes[0]), u8::from(clip.axes[1])]);
+        h.update(&clip.radius.to_le_bytes());
+        for r in clip.radii {
+            h.update(&r.to_le_bytes());
+        }
+    }
+    h.update(&(list.quads().len() as u64).to_le_bytes());
+    for q in list.quads() {
+        h.update(&q.panel.slot().to_le_bytes());
+        match &q.source {
+            DrawSource::Solid => {
+                h.update(&[0]);
+            }
+            DrawSource::Image(ImageSource::Stock(s)) => {
+                h.update(&[1]);
+                h.update(&(s.len() as u64).to_le_bytes());
+                h.update(s.as_bytes());
+            }
+            DrawSource::Image(ImageSource::Texture(id)) => {
+                h.update(&[2]);
+                h.update(&id.get().to_le_bytes());
+            }
+            DrawSource::Gradient(s) => {
+                h.update(&[3]);
+                h.update(&(s.len() as u64).to_le_bytes());
+                h.update(s.as_bytes());
+            }
+            DrawSource::Glyph { key, cluster } => {
+                h.update(&[4]);
+                h.update(&key.font.index().to_le_bytes());
+                h.update(&key.glyph.to_le_bytes());
+                h.update(&key.em[0].to_le_bytes());
+                h.update(&key.em[1].to_le_bytes());
+                h.update(&cluster.to_le_bytes());
+            }
+        };
+        for pt in q.corners {
+            h.update(&pt[0].to_le_bytes());
+            h.update(&pt[1].to_le_bytes());
+        }
+        for c in q.clip {
+            h.update(&c.to_le_bytes());
+        }
+        for u in q.uv_q16 {
+            h.update(&u.to_le_bytes());
+        }
+        h.update(&q.tint);
+        h.update(&q.brightness.raw().to_le_bytes());
+        h.update(&q.saturation.raw().to_le_bytes());
+        h.update(&q.contrast.raw().to_le_bytes());
+        h.update(&q.hue_turn.to_le_bytes());
+        h.update(&q.radius.to_le_bytes());
+        for r in q.radii {
+            h.update(&r.to_le_bytes());
+        }
+        for b in q.border {
+            h.update(&b.to_le_bytes());
+        }
+        if let Some(p) = q.progress {
+            h.update(&[1]);
+            h.update(&p.raw().to_le_bytes());
+        } else {
+            h.update(&[0]);
+        }
+        if let Some(rc) = q.radial_clip {
+            h.update(&[1]);
+            h.update(&rc.center_q16[0].to_le_bytes());
+            h.update(&rc.center_q16[1].to_le_bytes());
+            h.update(&rc.start_turn.to_le_bytes());
+            h.update(&rc.sweep_turn.to_le_bytes());
+        } else {
+            h.update(&[0]);
+        }
+        h.update(&q.shadow_blur.to_le_bytes());
+        let sm = match q.shadow_mode {
+            ShadowMode::None => 0_u8,
+            ShadowMode::OuterFill => 1,
+            ShadowMode::OuterHollow => 2,
+            ShadowMode::Inset => 3,
+        };
+        let bm = match q.blend {
+            BlendMode::Normal => 0_u8,
+            BlendMode::Screen => 1,
+            BlendMode::Overlay => 2,
+        };
+        h.update(&[sm, u8::from(q.silhouette), bm]);
+        if let Some(grad) = &q.gradient {
+            h.update(&[1]);
+            hash_gradient(&mut h, grad);
+        } else {
+            h.update(&[0]);
+        }
+        if let Some((path, uv, strength)) = &q.opacity_mask {
+            h.update(&[1]);
+            h.update(&(path.len() as u64).to_le_bytes());
+            h.update(path.as_bytes());
+            for u in uv {
+                h.update(&u.to_le_bytes());
+            }
+            h.update(&strength.raw().to_le_bytes());
+        } else {
+            h.update(&[0]);
+        }
+        if let Some(brush) = &q.opacity_brush {
+            h.update(&[1]);
+            hash_gradient(&mut h, brush);
+        } else {
+            h.update(&[0]);
+        }
+    }
+    h.update(&(list.text().len() as u64).to_le_bytes());
+    for t in list.text() {
+        h.update(&t.panel.slot().to_le_bytes());
+        h.update(&t.quads.start.to_le_bytes());
+        h.update(&t.quads.end.to_le_bytes());
+        h.update(&t.font.index().to_le_bytes());
+        h.update(&t.em[0].to_le_bytes());
+        h.update(&t.em[1].to_le_bytes());
+        h.update(&t.color);
+        h.update(&[u8::from(t.underline)]);
+    }
+    h.finalize().to_hex().to_string()
+}
+
+fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot {
+    let mut draw_count = 0usize;
+    let mut shadow_draw_count = 0usize;
+    let mut visible_instances = 0usize;
+    let mut shadow_visible_instances = 0usize;
+    let mut visible_triangles = 0_u64;
+    for draw in &snap.draws {
+        if draw.visible.is_empty() {
+            continue;
+        }
+        if draw.shadow {
+            shadow_draw_count += 1;
+            shadow_visible_instances += draw.visible.len();
+        } else {
+            draw_count += 1;
+            visible_instances += draw.visible.len();
+            visible_triangles = visible_triangles
+                .saturating_add(u64::from(draw.index_count / 3) * draw.visible.len() as u64);
+        }
+    }
+    GpuSnapshot {
+        bucket_count: snap.draws.len(),
+        draw_count,
+        shadow_draw_count,
+        visible_instances,
+        shadow_visible_instances,
+        visible_triangles,
+        palette_count: snap.palettes.len(),
+        particle_count: snap.particles.len(),
+        frame_stats,
+        draws_blake3: hash_draws(&snap.draws),
+    }
+}
+
+fn hash_draws(draws: &[Draw]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&(draws.len() as u64).to_le_bytes());
+    for draw in draws {
+        h.update(&[u8::from(draw.shadow)]);
+        h.update(&draw.index_count.to_le_bytes());
+        h.update(&draw.first_index.to_le_bytes());
+        h.update(&draw.base_vertex.to_le_bytes());
+        h.update(&draw.first_instance.to_le_bytes());
+        h.update(&(draw.visible.len() as u64).to_le_bytes());
+        for pair in &draw.visible {
+            h.update(&pair[0].to_le_bytes());
+            h.update(&pair[1].to_le_bytes());
+        }
+    }
+    h.finalize().to_hex().to_string()
+}
