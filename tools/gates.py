@@ -69,6 +69,38 @@ def clock_access(name, path, text):
     forbid(path, text, "G1 host time import", r"\bHostTime\b|::measured\b")
 
 
+def single_session_path(name, path, text):
+    if name != "feed":
+        forbid(path, text, "G21a mode split", r"\b(?:SessionMode|ReplayFeed)\b")
+
+
+def world_ownership(name, path, text):
+    if name != "engine":
+        forbid(
+            path,
+            text,
+            "G22 world owner",
+            r"\bWorld\s*::\s*(?:new|start|live|replay)\b|\bingest_(?:seat|replay)\b",
+        )
+    if path == "crates/gemdota2_engine/src/world.rs":
+        forbid(
+            path,
+            text,
+            "G22 crate-private world",
+            r"\bpub\s+fn\s+(?:new|start|live|replay|ingest\w*|control|set_perspective)\b",
+        )
+
+
+def single_host_clock(name, path, text):
+    if name in ("feed", "present") and "/src/" in path:
+        forbid(path, text, "G23 single host clock", r"\bClock\s*<|\bClock::new\b")
+
+
+def feed_no_floats(name, path, text):
+    if name == "feed" and "/src/" in path:
+        forbid(path, text, "G27b no floats in feed", r"\b(?:f32|f64)\b")
+
+
 def runtime_keys(path, text):
     # Two fields name transitions in the replay evidence schema. They never
     # name a concrete modifier. Keep registration and lookup sites covered.
@@ -119,6 +151,10 @@ def sources():
                 forbid(path, text, "ambient test input", r"\b(?:Instant|SystemTime)::now|\b(?:rand|getrandom)\s*::")
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
             clock_access(name, path, text)
+            single_session_path(name, path, text)
+            world_ownership(name, path, text)
+            single_host_clock(name, path, text)
+            feed_no_floats(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

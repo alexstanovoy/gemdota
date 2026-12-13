@@ -88,6 +88,63 @@ class Gates(unittest.TestCase):
         with patch.object(gates, "tree", graph), self.assertRaisesRegex(SystemExit, "product reaches gemdota2_audio"):
             gates.graphs()
 
+    def test_g21a_forbids_session_mode_and_replay_feed_outside_feed(self):
+        for symbol in ("enum SessionMode {}", "let r = ReplayFeed::open();"):
+            gates.single_session_path("feed", "crates/gemdota2_feed/src/lib.rs", symbol)
+            for crate in ("present", "native", "web", "e2e", "engine"):
+                with self.subTest(crate=crate, symbol=symbol), self.assertRaisesRegex(SystemExit, "G21a"):
+                    gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", symbol)
+
+    def test_g22_enforces_crate_private_world_ownership(self):
+        gates.world_ownership("engine", "crates/gemdota2_engine/src/app.rs", "World::start(&start, at);")
+        gates.world_ownership(
+            "engine",
+            "crates/gemdota2_engine/src/world.rs",
+            "pub(crate) fn start() {} pub(crate) fn ingest() {} pub(crate) fn control() {} pub(crate) fn set_perspective() {}",
+        )
+        for bad in (
+            "World::new(rate, team, 0)",
+            "World::start(&s, at)",
+            "World::live(rate, team, 0)",
+            "World::replay(rate, p, 0)",
+            "world.ingest_seat(x)",
+            "world.ingest_replay(x)",
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G22"):
+                gates.world_ownership("e2e", "crates/gemdota2_e2e/tests/world.rs", bad)
+        for bad_pub in (
+            "pub fn new() {}",
+            "pub fn start() {}",
+            "pub fn live() {}",
+            "pub fn replay() {}",
+            "pub fn ingest() {}",
+            "pub fn ingest_replay() {}",
+            "pub fn control() {}",
+            "pub fn set_perspective() {}",
+        ):
+            with self.subTest(bad_pub=bad_pub), self.assertRaisesRegex(SystemExit, "G22"):
+                gates.world_ownership("engine", "crates/gemdota2_engine/src/world.rs", bad_pub)
+
+    def test_g23_forbids_clocks_in_feed_and_present_src(self):
+        for source in ("struct Foo<P>(Clock<P>);", "let c = Clock::new(Manual::default());"):
+            gates.single_host_clock("native", "crates/gemdota2_native/src/main.rs", source)
+            gates.single_host_clock("web", "crates/gemdota2_web/src/capture.rs", source)
+            gates.single_host_clock("testkit", "crates/gemdota2_testkit/src/capture/native.rs", source)
+            for crate, path in (
+                ("feed", "crates/gemdota2_feed/src/lib.rs"),
+                ("present", "crates/gemdota2_present/src/lib.rs"),
+                ("present", "crates/gemdota2_present/src/capture.rs"),
+            ):
+                with self.subTest(path=path, source=source), self.assertRaisesRegex(SystemExit, "G23"):
+                    gates.single_host_clock(crate, path, source)
+
+    def test_g27b_forbids_floats_in_feed_src(self):
+        for source in ("let x: f32 = 1.0;", "let y: f64 = 2.0;", "fn step(dt: f64) {}"):
+            gates.feed_no_floats("present", "crates/gemdota2_present/src/lib.rs", source)
+            with self.subTest(source=source), self.assertRaisesRegex(SystemExit, "G27b"):
+                gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", source)
+        gates.feed_no_floats("feed", "crates/gemdota2_feed/src/replay.rs", "let tick: u32 = 1;")
+
 
 if __name__ == "__main__":
     unittest.main()
