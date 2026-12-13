@@ -893,6 +893,9 @@ name = "gemdota2_assets"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "bota_core",
+ "bota_proto",
+ "bota_replay",
  "ctt-astcenc",
  "ctt-etcpak",
  "dotadem",

@@ -13,7 +13,20 @@ default = []
 cache = []
 web-probe = []
 match-data = ["cook"]
-cook = ["dep:png", "cache", "dep:texture2ddecoder", "dep:zune-jpeg", "dep:heatel", "dep:heatel_dota", "dep:ruzstd", "dep:ctt-astcenc", "dep:ctt-etcpak"]
+cook = [
+    "dep:png",
+    "cache",
+    "dep:texture2ddecoder",
+    "dep:zune-jpeg",
+    "dep:heatel",
+    "dep:heatel_dota",
+    "dep:ruzstd",
+    "dep:ctt-astcenc",
+    "dep:ctt-etcpak",
+    "dep:bota_core",
+    "dep:bota_proto",
+    "dep:bota_replay",
+]
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }
@@ -29,6 +42,9 @@ heatel_dota = { workspace = true, optional = true }
 ruzstd = { workspace = true, features = ["std"], optional = true }
 ctt-astcenc = { workspace = true, optional = true }
 ctt-etcpak = { workspace = true, optional = true }
+bota_core = { workspace = true, optional = true }
+bota_proto = { workspace = true, optional = true }
+bota_replay = { workspace = true, features = ["reader"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 dotadem.workspace = true
@@ -57,3 +73,7 @@ required-features = ["match-data"]
 name = "web_load"
 crate-type = ["cdylib"]
 required-features = ["web-probe"]
+
+[[bin]]
+name = "gemdota2_cook"
+required-features = ["cook"]

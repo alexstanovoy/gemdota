@@ -80,6 +80,61 @@ fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
     assert!(matches!(cache.open(id), Err(Error::Invalid("pack magic"))));
 }
 
+#[test]
+fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
+    use gemdota2_assets::Descriptor;
+    let root = Scratch::new("descriptor");
+    let cache = Cache::new(&root.0);
+    let id = Identity::new([5; 32], [6; 32], Tier::Bc);
+    let mut writer = Writer::new(id, 64).unwrap();
+    let link = Link::from_digest([9; 16]);
+    writer
+        .insert(
+            link,
+            &SourceSound {
+                bytes: vec![1, 2, 3, 4],
+            },
+        )
+        .unwrap();
+    let encoded = writer.finish().unwrap();
+    let pack = cache.store(id, &encoded).unwrap();
+    let desc = Descriptor {
+        identity: id,
+        graph: pack.graph(),
+        map_world: None,
+        water_flow: None,
+        fog_bounds: Some([-8192, -8192, 16384, 16384]),
+        hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
+        fonts: vec!["panorama/fonts/radiance-regular.otf".into()],
+        locales: vec!["resource/localization/dota_english.txt".into()],
+        minimap: None,
+        sound_manifests: vec!["soundevents/soundevents_manifest.vrman_c".into()],
+        sound_mixers: Some("scripts/soundmixers.txt".into()),
+        sound_vmix: Some("sounds/graphs/__main__.vmix_c".into()),
+        ability_scripts: vec![],
+        hero_scripts: vec![],
+        ability_particles: vec![],
+    };
+    cache.store_descriptor(&desc).unwrap();
+    let (loaded, reopened) = cache.open_descriptor().unwrap();
+    assert_eq!(loaded, desc);
+    assert_eq!(reopened.graph(), pack.graph());
+
+    // Tampered descriptor digest must fail.
+    let mut tampered = desc.encode();
+    tampered[20] ^= 0xff;
+    assert!(matches!(
+        Descriptor::decode(&tampered),
+        Err(Error::Invalid("descriptor digest"))
+    ));
+
+    // Wrong graph binding must fail as Stale.
+    let mut stale = desc;
+    stale.graph[0] ^= 0xff;
+    cache.store_descriptor(&stale).unwrap();
+    assert!(matches!(cache.open_descriptor(), Err(Error::Stale)));
+}
+
 #[cfg(feature = "cook")]
 #[test]
 fn full_digest_covers_nested_payloads_and_is_independent_of_install_location() {

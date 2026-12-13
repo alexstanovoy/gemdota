@@ -9,6 +9,7 @@ mod cache;
 #[cfg(all(feature = "cook", not(target_arch = "wasm32")))]
 pub mod cook;
 pub mod deform;
+pub mod descriptor;
 pub mod material;
 pub mod model;
 mod pack;
@@ -25,6 +26,7 @@ pub use appearance::{Appearance, Selection};
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
+pub use descriptor::{Descriptor, NamedPath, ParticleBinding};
 pub use material::Material;
 pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, Writer};

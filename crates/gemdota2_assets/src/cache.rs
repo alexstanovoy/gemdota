@@ -1,6 +1,9 @@
 //! Native disk cache for immutable content. The manifest is the publication
 //! point. A failed store can only leave unreferenced, reusable shard files.
-use crate::{Completion, Encoded, Epoch, Error, Identity, Pack, Request, Result, pack::MAX_INDEX};
+use crate::{
+    Completion, Descriptor, Encoded, Epoch, Error, Identity, Pack, Request, Result,
+    descriptor::MAX_DESCRIPTOR, pack::MAX_INDEX,
+};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +26,31 @@ impl Cache {
     pub fn shard_path(&self, request: Request) -> PathBuf {
         self.root
             .join(format!("{}.shard", blake3::Hash::from(request.digest())))
+    }
+
+    pub fn descriptor_path(&self) -> PathBuf {
+        self.root.join("pack.desc")
+    }
+
+    /// Atomically publish the verified pack descriptor after storing the pack.
+    pub fn store_descriptor(&self, descriptor: &Descriptor) -> Result<()> {
+        let bytes = descriptor.encode();
+        Descriptor::decode(&bytes)?;
+        fs::create_dir_all(&self.root)?;
+        replace(&self.descriptor_path(), &bytes)
+    }
+
+    /// Open a pack directly from its verified `pack.desc` without manual hex hashes.
+    pub fn open_descriptor(&self) -> Result<(Descriptor, Pack)> {
+        let bytes = read(&self.descriptor_path(), MAX_DESCRIPTOR)?;
+        let descriptor = Descriptor::decode(&bytes)?;
+        let pack = self
+            .open(descriptor.identity)?
+            .ok_or(Error::Invalid("descriptor pack index missing"))?;
+        if pack.graph() != descriptor.graph {
+            return Err(Error::Stale);
+        }
+        Ok((descriptor, pack))
     }
 
     /// An index miss is distinct from a damaged index. Shards are checked on demand.

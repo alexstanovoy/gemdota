@@ -30,7 +30,7 @@ pub struct TemplateId {
 wire!(TemplateId { digest });
 
 impl TemplateId {
-    pub(crate) fn named(name: &str) -> Self {
+    pub fn named(name: &str) -> Self {
         TemplateId {
             digest: *blake3::hash(name.as_bytes())
                 .as_bytes()

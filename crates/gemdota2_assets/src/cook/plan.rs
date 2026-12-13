@@ -4,14 +4,11 @@ use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
 use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
 use std::collections::BTreeMap;
 
-use super::{
-    Install,
-    install::{compiled, validate_path},
-    texture,
-};
+use super::{Install, install::compiled, texture};
 use crate::{
     Asset, Encoded, Error, Identity, Link, Material, Model, Result, SourceModel, Texture, Tier,
     Writer,
+    descriptor::logical_link,
     schema::Id,
     texture::{Class, Role},
     wire::Wire,
@@ -40,6 +37,7 @@ enum Task {
     Tree(Link<ParticleSet>, Class),
     Sound(Link<SourceSound>),
     Panorama(Link<SourcePanorama>),
+    PanoramaBytes(Link<SourcePanorama>, SourcePanorama),
     Texture(Link<Texture>, Class, Role),
     Material(Link<Material>, Class),
 }
@@ -88,6 +86,14 @@ impl Plan {
     }
     pub fn panorama_file(&mut self, path: &str) -> Result<Link<SourcePanorama>> {
         self.exact(path, &[], Task::Panorama)
+    }
+    pub fn panorama_bytes(&mut self, path: &str, bytes: Vec<u8>) -> Result<Link<SourcePanorama>> {
+        self.exact(path, &[], |link| {
+            Task::PanoramaBytes(link, SourcePanorama { bytes })
+        })
+    }
+    pub fn sound_file(&mut self, path: &str) -> Result<Link<SourceSound>> {
+        self.exact(path, &[], Task::Sound)
     }
     pub fn particle(&mut self, path: &str, class: Class) -> Result<Link<ParticleSet>> {
         self.schedule(path, &[class as u8], |key| Task::Tree(key, class))
@@ -155,11 +161,7 @@ impl Plan {
         variant: &[u8],
         task: impl FnOnce(Link<T>) -> Task,
     ) -> Result<Link<T>> {
-        let path = path.to_ascii_lowercase();
-        validate_path(&path)?;
-        let mut hash = blake3::Hasher::new_derive_key("gemdota2 logical resource v1");
-        hash.update(path.as_bytes()).update(&[0]).update(variant);
-        let key = Link::from_digest(*hash.finalize().as_bytes().first_chunk().expect("128 bits"));
+        let (path, key) = logical_link(path, variant)?;
         if self.pending.len() >= 1 << 18 {
             return Err(Error::Limit("cook queue"));
         }
@@ -192,7 +194,9 @@ impl Plan {
             writer.insert(key, &appearance)?;
         }
         while let Some((id, job)) = self.pending.pop_last() {
-            if !matches!(job.task, Task::Addon(..)) && !install.contains(&job.path) {
+            if !matches!(job.task, Task::Addon(..) | Task::PanoramaBytes(..))
+                && !install.contains(&job.path)
+            {
                 writer.absent(id)?;
                 missing.push(job.path);
                 continue;
@@ -284,6 +288,7 @@ impl Plan {
                     bytes: install.read(&job.path)?,
                 },
             ),
+            Task::PanoramaBytes(key, ref payload) => writer.insert(key, payload),
             Task::Original(key) => writer.insert(
                 key,
                 &SourceModel {

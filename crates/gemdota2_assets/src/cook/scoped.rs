@@ -1,0 +1,856 @@
+//! Fast scoped pack cooking for `.brp` replays and general `(map, heroes)` packs.
+use super::{
+    Catalog, Cooked, Cosmetics, Install, Plan,
+    fields::fixed,
+    install::{compiled, mount_digest},
+};
+use crate::{
+    Appearance, Descriptor, Error, Kind, Link, NamedPath, Pack, ParticleBinding, Result, Texture,
+    Tier,
+    texture::{Class, Role},
+};
+use bota_proto::{MapId, ReplayRecord, ServerMsg};
+use bota_replay::reader::ReplayPlayer;
+use heatel::{
+    Budget, Resource,
+    keyvalues::{parse_ordered, text},
+    kv3::Value,
+    panorama::read_layout,
+    sound::read_sound_events,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Cursor,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const MAX_REPLAY_BYTES: u64 = 256 << 20;
+const MAX_FONT_BYTES: u64 = 16 << 20;
+
+/// Stock Panorama panel tags required to mount the full HUD and pre-game selection screen.
+const STOCK_PANEL_TAGS: &[&str] = &[
+    "DOTAHud",
+    "DOTATopBar",
+    "DOTATopBarPlayer",
+    "DOTAXP",
+    "DOTAStatsRegion",
+    "DOTAHUDStrAgiInt",
+    "DOTAHealthMana",
+    "DOTAInnateDisplay",
+    "DOTAAghsStatusDisplay",
+    "DOTAHudTalentDisplay",
+    "DOTAAbilityList",
+    "DOTAInventory",
+    "DOTAAbilityPanel",
+    "DOTAQuickBuy",
+    "DOTAHUDShop",
+    "DOTAHUDShopSearchResults",
+    "DOTAShopItem",
+    "DOTAScoreboard",
+    "DOTAScoreboardPlayer",
+    "DOTAChat",
+    "DOTACourier",
+    "DOTAGlyph",
+    "DOTARadarButton",
+    "DOTAHUDDeathPanel",
+    "DOTAGameEnd",
+    "DOTACombatEvents",
+    "DOTACombatEventRow",
+    "DOTATooltipAbility",
+    "DOTATooltipBuff",
+    "DOTATooltipGold",
+    "DOTATooltipGlyph",
+    "DOTATooltipRadar",
+    "DOTAAbilityDetails",
+    "DOTAHeroGridNew",
+    "DOTAHudPreGame",
+    "DOTAHeroInspect",
+];
+
+const EXTRA_LAYOUT_PATHS: &[&str] = &["panorama/layout/tooltips/tooltip_base.vxml_c"];
+
+const PRIORITY_FONTS: &[&str] = &[
+    "radiance-regular.otf",
+    "radiance-semibold.otf",
+    "radiance-bold.otf",
+    "reaver-regular.otf",
+    "reaver-semibold.otf",
+    "reaver-bold.otf",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapChoice {
+    Dota,
+    Demo,
+}
+
+impl MapChoice {
+    pub fn world_path(self) -> &'static str {
+        match self {
+            Self::Dota => "maps/dota/world.vwrld_c",
+            Self::Demo => "maps/hero_demo_main/world.vwrld_c",
+        }
+    }
+
+    pub fn from_map_id(id: MapId) -> Self {
+        if id.0 == 1 { Self::Demo } else { Self::Dota }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HeroSelection {
+    All,
+    List(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct CookOptions {
+    pub dota_dir: PathBuf,
+    pub tier: Tier,
+    pub skip_mips: u8,
+    pub map: MapChoice,
+    pub heroes: HeroSelection,
+    pub extra_templates: BTreeSet<String>,
+    pub extra_abilities: BTreeSet<String>,
+    pub include_all_units: bool,
+    pub include_world: bool,
+    pub include_hud: bool,
+    pub include_particles: bool,
+    pub include_audio: bool,
+}
+
+impl CookOptions {
+    pub fn for_map(dota_dir: PathBuf, map: MapChoice, heroes: HeroSelection) -> Self {
+        Self {
+            dota_dir,
+            tier: Tier::Bc,
+            skip_mips: 0,
+            map,
+            heroes,
+            extra_templates: BTreeSet::new(),
+            extra_abilities: BTreeSet::new(),
+            include_all_units: true,
+            include_world: true,
+            include_hud: true,
+            include_particles: true,
+            include_audio: true,
+        }
+    }
+}
+
+/// Facts extracted from a `.brp` replay for fast scoped asset cooking.
+#[derive(Clone, Debug)]
+pub struct ReplaySummary {
+    pub map: MapChoice,
+    pub heroes: Vec<String>,
+    pub templates: BTreeSet<String>,
+    pub abilities: BTreeSet<String>,
+    pub ticks: u32,
+}
+
+/// Coverage counts and outputs from `cook_pack`.
+pub struct CookReport {
+    pub cooked: Cooked,
+    pub descriptor: Descriptor,
+    pub pack_graph: [u8; 32],
+    pub raw_bytes: u64,
+    pub shard_count: usize,
+    pub total_entries: usize,
+    pub kind_counts: BTreeMap<Kind, usize>,
+    pub hero_count: usize,
+    pub unit_count: usize,
+    pub hud_layout_count: usize,
+    pub font_count: usize,
+    pub locale_count: usize,
+    pub particle_count: usize,
+    pub sound_count: usize,
+}
+
+/// Inspect a `.brp` replay to discover its map, picked heroes, unit templates,
+/// and abilities without modifying the replay file.
+pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_REPLAY_BYTES {
+        return Err(Error::Limit("replay file size"));
+    }
+    let bytes = fs::read(path)?;
+    let mut player = ReplayPlayer::from_reader(Cursor::new(bytes));
+    player
+        .require_current_wire()
+        .map_err(|_| Error::Invalid("replay wire version"))?;
+    player.paused = false;
+
+    let mut map = None;
+    let mut heroes = BTreeSet::new();
+    let mut templates = BTreeSet::new();
+    let mut abilities = BTreeSet::new();
+    let mut ticks = 0_u32;
+
+    for _ in 0..65_536 {
+        player.advance_ticks(1_000_000.0);
+        let records = player.poll_played(Duration::ZERO);
+        if player.error().is_some() {
+            return Err(Error::Invalid("replay stream error"));
+        }
+        for record in records {
+            let ReplayRecord::Msg(msg) = record else {
+                continue;
+            };
+            match msg {
+                ServerMsg::MatchStart { info } => {
+                    map = Some(MapChoice::from_map_id(info.map));
+                    for pick in &info.picks {
+                        if let Some(def) = bota_core::hero_def(pick.hero) {
+                            heroes.insert(def.key.to_owned());
+                            for &ability in def.abilities {
+                                if let Some(ab) = bota_core::ability_def(ability) {
+                                    abilities.insert(ab.key.to_owned());
+                                }
+                            }
+                            if let Some(innate) = def.innate
+                                && let Some(ab) = bota_core::ability_def(innate)
+                            {
+                                abilities.insert(ab.key.to_owned());
+                            }
+                        }
+                    }
+                }
+                ServerMsg::Snapshot { view } => {
+                    ticks = ticks.max(view.tick);
+                    for unit in &view.units {
+                        if let Some(key) = unit.template.and_then(|t| t.key()) {
+                            templates.insert(key.to_owned());
+                        }
+                        if let Some(hero) = unit.hero
+                            && let Some(def) = bota_core::hero_def(hero)
+                        {
+                            heroes.insert(def.key.to_owned());
+                        }
+                        for ab in &unit.abilities {
+                            if let Some(def) = bota_core::ability_def(ab.id) {
+                                abilities.insert(def.key.to_owned());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if player.finished() {
+            break;
+        }
+    }
+
+    let map = map.ok_or(Error::Invalid("replay missing MatchStart"))?;
+    Ok(ReplaySummary {
+        map,
+        heroes: heroes.into_iter().collect(),
+        templates,
+        abilities,
+        ticks,
+    })
+}
+
+/// Build scoped cook options directly from an inspected replay.
+pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOptions {
+    CookOptions {
+        dota_dir,
+        tier: Tier::Bc,
+        skip_mips: 0,
+        map: summary.map,
+        heroes: HeroSelection::List(summary.heroes.clone()),
+        extra_templates: summary.templates.clone(),
+        extra_abilities: summary.abilities.clone(),
+        include_all_units: false,
+        include_world: true,
+        include_hud: true,
+        include_particles: true,
+        include_audio: true,
+    }
+}
+
+/// Cook a verified native/web asset pack and descriptor according to `options`.
+pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
+    let dota_dir = &options.dota_dir;
+    let game_root = dota_dir
+        .parent()
+        .ok_or(Error::Invalid("dota dir parent"))?;
+    let core_dir = game_root.join("core");
+    let mut install = Install::open(dota_dir)?;
+    let has_core = core_dir.join("pak01_dir.vpk").is_file();
+    if has_core {
+        install = install.with_core(&core_dir)?;
+    }
+    let map_vpk_path = match options.map {
+        MapChoice::Dota => {
+            install = install.overlay("maps/dota.vpk")?;
+            dota_dir.join("maps/dota.vpk")
+        }
+        MapChoice::Demo => {
+            let demo_root = game_root.join("dota_addons/hero_demo");
+            install = install.overlay_at(&demo_root, "maps/hero_demo_main.vpk")?;
+            demo_root.join("maps/hero_demo_main.vpk")
+        }
+    };
+
+    let catalog = Catalog::read(&install)?;
+    let cosmetics = Cosmetics::read(&install)?;
+    let mut plan = Plan::new(options.tier, options.skip_mips);
+
+    let mut digest_files: Vec<(String, PathBuf)> = vec![
+        ("dota/pak01_dir.vpk".into(), dota_dir.join("pak01_dir.vpk")),
+        ("map.vpk".into(), map_vpk_path),
+    ];
+    let steam_inf = dota_dir.join("steam.inf");
+    if steam_inf.is_file() {
+        digest_files.push(("dota/steam.inf".into(), steam_inf));
+    }
+    if has_core {
+        digest_files.push((
+            "core/pak01_dir.vpk".into(),
+            core_dir.join("pak01_dir.vpk"),
+        ));
+    }
+
+    // 1. Map / World + water flow map + authored fog bounds.
+    let mut map_world = None;
+    let mut water_flow = None;
+    let mut fog_bounds = None;
+    if options.include_world {
+        let world_path = options.map.world_path();
+        if install.contains(world_path) {
+            map_world = Some(plan.world(world_path)?);
+            if let Ok(env) = install.world_environment(world_path) {
+                if let Some(flow) = env
+                    .zones
+                    .iter()
+                    .find_map(|zone| zone.water_flow_map.as_deref())
+                    && install.contains_resource(flow)
+                {
+                    water_flow = Some(plan.texture(flow, Class::World, Role::Data)?);
+                }
+                if let Some([lo, hi]) = env.fog_of_war.bounds
+                    && let (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) = (
+                        fixed(lo[0] as f32, 0),
+                        fixed(lo[1] as f32, 0),
+                        fixed(hi[0] as f32, 0),
+                        fixed(hi[1] as f32, 0),
+                    )
+                    && x1 > x0
+                    && y1 > y0
+                {
+                    fog_bounds = Some([x0, y0, x1 - x0, y1 - y0]);
+                }
+            }
+        }
+    }
+
+    // 2. Participating heroes (assembled with default cosmetics).
+    let selected_heroes = resolve_heroes(&catalog, &options.heroes)?;
+    let mut cooked_appearances = BTreeSet::new();
+    let mut hero_count = 0usize;
+    let mut abilities = options.extra_abilities.clone();
+    for hero_name in &selected_heroes {
+        let Some(template) = catalog.named(hero_name) else {
+            continue;
+        };
+        if template.model.is_none() || !cooked_appearances.insert(template.name.clone()) {
+            continue;
+        }
+        let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;
+        plan.appearance(appearance)?;
+        hero_count += 1;
+        if let Some(id) = bota_core::hero_by_key(hero_name)
+            && let Some(def) = bota_core::hero_def(id)
+        {
+            for &ab in def.abilities {
+                if let Some(ab_def) = bota_core::ability_def(ab) {
+                    abilities.insert(ab_def.key.to_owned());
+                }
+            }
+            if let Some(innate) = def.innate
+                && let Some(ab_def) = bota_core::ability_def(innate)
+            {
+                abilities.insert(ab_def.key.to_owned());
+            }
+        }
+    }
+
+    // 3. Non-hero unit templates (creeps, towers, barracks, ancient, couriers, neutrals, etc.).
+    let mut unit_count = 0usize;
+    for template in catalog.iter().filter(|t| t.hero.is_none()) {
+        let wanted = options.include_all_units || options.extra_templates.contains(&template.name);
+        if !wanted {
+            continue;
+        }
+        let Some(model_path) = template.model.as_deref() else {
+            continue;
+        };
+        if !install.contains_resource(model_path)
+            || !cooked_appearances.insert(template.name.clone())
+        {
+            continue;
+        }
+        if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
+            plan.appearance(appearance)?;
+            unit_count += 1;
+        }
+    }
+
+    // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, minimap & icons.
+    let mut hud_layouts = Vec::new();
+    let mut fonts = Vec::new();
+    let mut locales = Vec::new();
+    let mut minimap = None;
+    if options.include_hud {
+        hud_layouts = collect_stock_layouts(&install)?;
+        let roots: Vec<&str> = hud_layouts.iter().map(String::as_str).collect();
+        plan.layouts(&install, roots, |_| true)?;
+
+        // Loose OpenType fonts in dota/panorama/fonts (Radiance + Reaver).
+        let fonts_dir = dota_dir.join("panorama/fonts");
+        if fonts_dir.is_dir() {
+            for name in PRIORITY_FONTS {
+                let file_path = fonts_dir.join(name);
+                if file_path.is_file() {
+                    let meta = fs::metadata(&file_path)?;
+                    if meta.len() <= MAX_FONT_BYTES {
+                        let logical = format!("panorama/fonts/{name}");
+                        let bytes = fs::read(&file_path)?;
+                        plan.panorama_bytes(&logical, bytes)?;
+                        fonts.push(logical.clone());
+                        digest_files.push((logical, file_path));
+                    }
+                }
+            }
+        }
+        // Fallback fonts from core VPK if present.
+        if let Some(shared) = install.shared() {
+            let mut fallback: Vec<String> = shared
+                .entries()
+                .filter(|e| e.ext() == "ttf" && e.dir() == "vgui/fonts")
+                .map(|e| e.path())
+                .collect();
+            fallback.sort();
+            for path in fallback {
+                if install.contains(&path) {
+                    plan.panorama_file(&path)?;
+                    fonts.push(path);
+                }
+            }
+        }
+
+        // English localization tables.
+        let mut loc_paths: Vec<String> = install
+            .entries()
+            .filter(|e| e.dir() == "resource/localization" && e.name().ends_with("_english"))
+            .map(|e| e.path())
+            .collect();
+        loc_paths.sort();
+        for path in loc_paths {
+            plan.panorama_file(&path)?;
+            locales.push(path);
+        }
+
+        // Minimap overview texture.
+        minimap = schedule_minimap(&install, &mut plan)?;
+
+        // Portraits & spell icons for the selected heroes and abilities.
+        for hero_name in &selected_heroes {
+            let portrait = format!("panorama/images/heroes/{hero_name}_png.vtex_c");
+            if install.contains(&portrait) {
+                plan.texture(&portrait, Class::Interface, Role::Colour)?;
+            }
+        }
+        for ab_key in &abilities {
+            let icon = format!("panorama/images/spellicons/{ab_key}_png.vtex_c");
+            if install.contains(&icon) {
+                plan.texture(&icon, Class::Interface, Role::Colour)?;
+            }
+        }
+    }
+
+    // 5. Particles & 6. Audio for participating heroes & abilities.
+    let mut hero_scripts = Vec::new();
+    let mut ability_scripts = Vec::new();
+    let mut ability_particles = Vec::new();
+    let mut sound_manifests = Vec::new();
+    let mut sound_mixers = None;
+    let mut sound_vmix = None;
+    let mut sound_count = 0usize;
+    let mut particle_count = 0usize;
+
+    let mut hero_sound_banks = BTreeSet::new();
+    let mut precached_particles = BTreeSet::new();
+
+    for hero_name in &selected_heroes {
+        let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
+        if !install.contains(&script_path) {
+            continue;
+        }
+        let bytes = install.read(&script_path)?;
+        if let Ok(raw) = text(&bytes)
+            && let Ok(tree) = parse_ordered(raw)
+            && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
+        {
+            if options.include_audio
+                && let Some(bank) = block.nonempty("GameSoundsFile").filter(|s| *s != "0")
+            {
+                hero_sound_banks.insert(compiled(bank));
+            }
+            if options.include_particles {
+                let _ = block.walk_blocks(|key, rows| {
+                    if key == "precache" {
+                        for (field, value) in rows.children() {
+                            if field == "particle"
+                                && let Some(p) = value.as_str()
+                            {
+                                precached_particles.insert(p.to_owned());
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        }
+        if options.include_audio || options.include_particles {
+            plan.sound_file(&script_path)?;
+            hero_scripts.push(NamedPath {
+                name: hero_name.clone(),
+                path: script_path,
+            });
+        }
+    }
+
+    if (options.include_audio || options.include_particles)
+        && install.contains("scripts/npc/npc_abilities.txt")
+    {
+        plan.sound_file("scripts/npc/npc_abilities.txt")?;
+        ability_scripts.push("scripts/npc/npc_abilities.txt".to_owned());
+    }
+
+    if options.include_particles {
+        let mut bound = BTreeSet::new();
+        for ab_key in &abilities {
+            if let Some(vpcf) = find_ability_particle(&precached_particles, ab_key)
+                && install.contains_resource(&vpcf)
+            {
+                let link = plan.particle(&vpcf, Class::Hero)?;
+                let normalized = compiled(&vpcf);
+                ability_particles.push(ParticleBinding {
+                    ability: ab_key.clone(),
+                    path: normalized,
+                    set: link,
+                });
+                bound.insert(vpcf);
+                particle_count += 1;
+            }
+        }
+        // Also cook remaining hero precached particles (capped per hero to stay fast).
+        for vpcf in precached_particles.iter().take(128) {
+            if !bound.contains(vpcf) && install.contains_resource(vpcf) {
+                plan.particle(vpcf, Class::Hero)?;
+                particle_count += 1;
+            }
+        }
+    }
+
+    if options.include_audio {
+        if install.contains("scripts/soundmixers.txt") {
+            plan.sound_file("scripts/soundmixers.txt")?;
+            sound_mixers = Some("scripts/soundmixers.txt".to_owned());
+            sound_count += 1;
+        }
+        if install.contains("sounds/graphs/__main__.vmix_c") {
+            plan.source_sound("sounds/graphs/__main__.vmix_c")?;
+            sound_vmix = Some("sounds/graphs/__main__.vmix_c".to_owned());
+            sound_count += 1;
+        }
+        let manifest_root = "soundevents/soundevents_manifest.vrman_c";
+        if install.contains(manifest_root) {
+            sound_manifests.push(manifest_root.to_owned());
+            let manifest_files = expand_sound_manifest(&install, manifest_root)?;
+            for file in &manifest_files {
+                plan.source_sound(file)?;
+                sound_count += 1;
+            }
+            // Schedule participating heroes' soundevent banks and their clips (plus chained events).
+            let mut event_banks = hero_sound_banks.clone();
+            for file in &manifest_files {
+                if file.ends_with(".vsndevts_c")
+                    && (file.contains("game_sounds_weapons")
+                        || file.contains("game_sounds_physics")
+                        || file.contains("game_sounds_items"))
+                {
+                    event_banks.insert(file.clone());
+                }
+            }
+            let mut scheduled_clips = BTreeSet::new();
+            for bank in &event_banks {
+                if !install.contains(bank) {
+                    continue;
+                }
+                plan.source_sound(bank)?;
+                sound_count += 1;
+                if let Ok(events) = install.resource(bank, |r| {
+                    Ok(read_sound_events(r, &mut Budget::new(128 << 20))?)
+                }) {
+                    let is_hero_bank = hero_sound_banks.contains(bank);
+                    for event in events {
+                        if !is_hero_bank && !event.name.starts_with("Damage_") {
+                            continue;
+                        }
+                        for clip in event.files {
+                            let target = compiled(&clip);
+                            if scheduled_clips.insert(target) && install.contains_resource(&clip) {
+                                plan.source_sound(&clip)?;
+                                sound_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let digest_refs: Vec<(&str, &Path)> = digest_files
+        .iter()
+        .map(|(label, path)| (label.as_str(), path.as_path()))
+        .collect();
+    let digest = mount_digest(&digest_refs)?;
+    let cooked = plan.cook(&install, digest)?;
+    let pack = Pack::open(&cooked.bytes.index, cooked.identity)?;
+    let mut kind_counts = BTreeMap::new();
+    let mut total_entries = 0usize;
+    for (kind, present) in pack.slots() {
+        if present {
+            *kind_counts.entry(kind).or_insert(0) += 1;
+            total_entries += 1;
+        }
+    }
+    let pack_graph = pack.graph();
+    let raw_bytes = pack.raw_bytes();
+    let shard_count = cooked.bytes.shards.len();
+
+    let descriptor = Descriptor {
+        identity: cooked.identity,
+        graph: pack_graph,
+        map_world,
+        water_flow,
+        fog_bounds,
+        hud_layouts,
+        fonts,
+        locales,
+        minimap,
+        sound_manifests,
+        sound_mixers,
+        sound_vmix,
+        ability_scripts,
+        hero_scripts,
+        ability_particles,
+    };
+
+    Ok(CookReport {
+        cooked,
+        descriptor,
+        pack_graph,
+        raw_bytes,
+        shard_count,
+        total_entries,
+        kind_counts,
+        hero_count,
+        unit_count,
+        hud_layout_count: 0, // filled below
+        font_count: 0,
+        locale_count: 0,
+        particle_count,
+        sound_count,
+    })
+    .map(|mut r| {
+        r.hud_layout_count = r.descriptor.hud_layouts.len();
+        r.font_count = r.descriptor.fonts.len();
+        r.locale_count = r.descriptor.locales.len();
+        r
+    })
+}
+
+fn resolve_heroes(catalog: &Catalog, selection: &HeroSelection) -> Result<Vec<String>> {
+    match selection {
+        HeroSelection::All => Ok(catalog
+            .iter()
+            .filter(|t| t.hero.is_some())
+            .map(|t| t.name.clone())
+            .collect()),
+        HeroSelection::List(names) => {
+            let mut out = Vec::new();
+            let mut seen = BTreeSet::new();
+            for raw in names {
+                let query = raw.trim().to_ascii_lowercase();
+                if query.is_empty() {
+                    continue;
+                }
+                let matched = catalog
+                    .iter()
+                    .filter(|t| t.hero.is_some())
+                    .find(|t| {
+                        t.name.eq_ignore_ascii_case(&query)
+                            || t.name
+                                .to_ascii_lowercase()
+                                .ends_with(&format!("_hero_{query}"))
+                    })
+                    .ok_or(Error::Invalid("unknown hero name"))?;
+                if seen.insert(matched.name.clone()) {
+                    out.push(matched.name.clone());
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn collect_stock_layouts(install: &Install) -> Result<Vec<String>> {
+    let mut table: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
+    for entry in install
+        .entries()
+        .filter(|e| e.ext() == "vxml_c" && e.dir().starts_with("panorama/layout"))
+    {
+        let path = entry.path();
+        let Ok(bytes) = install.read(&path) else {
+            continue;
+        };
+        let Ok(layout) = read_layout(&bytes) else {
+            continue;
+        };
+        let Some(panel) = &layout.root else {
+            continue;
+        };
+        let file = path
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(".vxml_c");
+        let key = file.replace('_', "");
+        let named = key.eq_ignore_ascii_case(&panel.kind)
+            || key.eq_ignore_ascii_case(panel.kind.strip_prefix("DOTA").unwrap_or(&panel.kind));
+        table
+            .entry(panel.kind.clone())
+            .and_modify(|(preferred, choice)| {
+                if named && !*preferred {
+                    *choice = Some(path.clone());
+                    *preferred = true;
+                } else if named == *preferred && choice.as_deref() != Some(path.as_str()) {
+                    *choice = None;
+                }
+            })
+            .or_insert_with(|| (named, Some(path)));
+    }
+    let mut selected = BTreeSet::new();
+    for tag in STOCK_PANEL_TAGS {
+        if let Some((_, Some(path))) = table.get(*tag) {
+            selected.insert(path.clone());
+        }
+    }
+    for extra in EXTRA_LAYOUT_PATHS {
+        if install.contains(extra) {
+            selected.insert((*extra).to_owned());
+        }
+    }
+    Ok(selected.into_iter().collect())
+}
+
+fn schedule_minimap(install: &Install, plan: &mut Plan) -> Result<Option<Link<Texture>>> {
+    let vmat_path = "materials/overviews/dota_minimal.vmat_c";
+    if !install.contains(vmat_path) {
+        return Ok(None);
+    }
+    let bytes = install.read(vmat_path)?;
+    let resource = Resource::parse(&bytes)?;
+    let mat = heatel::material::Source2Material::read(&resource, &mut Budget::new(1 << 20))?;
+    let Some(color) = mat.texture("g_tColor") else {
+        return Ok(None);
+    };
+    if !install.contains_resource(color) {
+        return Ok(None);
+    }
+    Ok(Some(plan.texture(color, Class::Interface, Role::Colour)?))
+}
+
+fn expand_sound_manifest(install: &Install, root: &str) -> Result<Vec<String>> {
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![compiled(root)];
+    let mut budget = Budget::new(256 << 20);
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        if visited.len() > 4096 {
+            return Err(Error::Limit("sound manifest entries"));
+        }
+        if !install.contains(&path) {
+            continue;
+        }
+        if !path.ends_with(".vrman_c") {
+            continue;
+        }
+        let bytes = install.read(&path)?;
+        let resource = Resource::parse(&bytes)?;
+        let Some(data) = resource.data_in(&mut budget) else {
+            continue;
+        };
+        let Ok(root_val) = data else {
+            continue;
+        };
+        let Some(groups) = root_val.get("resourceManifest").and_then(Value::as_array) else {
+            continue;
+        };
+        for group in groups {
+            for entry in group.as_array().unwrap_or(std::slice::from_ref(group)) {
+                let Some(raw) = entry.as_str() else {
+                    continue;
+                };
+                let normalized = compiled(raw);
+                if [".vsndstck_c", ".vsndevts_c", ".vrman_c"]
+                    .iter()
+                    .any(|ext| normalized.ends_with(ext))
+                    && !visited.contains(&normalized)
+                {
+                    pending.push(normalized);
+                }
+            }
+        }
+    }
+    Ok(visited
+        .into_iter()
+        .filter(|path| install.contains(path))
+        .collect())
+}
+
+fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Option<String> {
+    let needle = ability_key.to_ascii_lowercase();
+    if let Some(exact) = precached
+        .iter()
+        .find(|p| p.to_ascii_lowercase().contains(&needle))
+    {
+        return Some(exact.clone());
+    }
+    let words: Vec<&str> = needle.split('_').filter(|w| w.len() >= 3).collect();
+    if words.len() < 2 {
+        return None;
+    }
+    precached
+        .iter()
+        .filter_map(|p| {
+            let lower = p.to_ascii_lowercase();
+            let hits = words.iter().filter(|w| lower.contains(*w)).count();
+            (hits >= 2).then_some((hits, p))
+        })
+        .max_by_key(|(hits, _)| *hits)
+        .map(|(_, p)| p.clone())
+}
+
+/// Count resident `Appearance` entries in a pack index.
+pub fn count_appearances(pack: &Pack) -> usize {
+    pack.keys::<Appearance>().count()
+}

@@ -12,6 +12,7 @@ mod models;
 mod panorama;
 mod particle;
 mod plan;
+mod scoped;
 mod sound;
 mod textures;
 mod vertex;
@@ -20,7 +21,11 @@ mod world;
 pub use catalog::{Catalog, UnitTemplate};
 pub use cosmetics::Cosmetics;
 pub use coverage::Coverage;
-pub use install::{Install, install_digest};
+pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
 pub use plan::{Audit, Cooked, Plan};
+pub use scoped::{
+    CookOptions, CookReport, HeroSelection, MapChoice, ReplaySummary, cook_pack, count_appearances,
+    inspect_replay, options_from_replay,
+};
 pub use textures::texture;

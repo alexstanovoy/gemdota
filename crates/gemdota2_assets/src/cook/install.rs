@@ -3,18 +3,45 @@ use std::io::Read;
 use std::path::Path;
 
 use heatel::{
-    DirSource, Resource,
+    DirSource, Resource, Source,
     vpk::{Entry, Vpk},
 };
 
 use crate::{Error, Result};
+pub(super) use crate::descriptor::{compiled_path as compiled, validate_path};
 
 /// An ordered VPK mount. Resource reads are CRC-checked by heatel.
 pub struct Install {
     source: DirSource,
     index: Vpk,
-    overlays: Vec<Vpk>,
+    overlays: Vec<(Option<DirSource>, Vpk)>,
     shared: Option<(DirSource, Vpk)>,
+}
+
+struct MountSource<'a>(&'a Install);
+
+impl Source for MountSource<'_> {
+    fn size(&self, path: &str) -> heatel::Result<u64> {
+        for (src, _) in self.0.overlays.iter().rev() {
+            if let Some(dir) = src
+                && let Ok(len) = dir.size(path)
+            {
+                return Ok(len);
+            }
+        }
+        self.0.source.size(path)
+    }
+
+    fn read_at(&self, path: &str, offset: u64, len: usize) -> heatel::Result<Vec<u8>> {
+        for (src, _) in self.0.overlays.iter().rev() {
+            if let Some(dir) = src
+                && dir.size(path).is_ok()
+            {
+                return dir.read_at(path, offset, len);
+            }
+        }
+        self.0.source.read_at(path, offset, len)
+    }
 }
 
 impl Install {
@@ -45,7 +72,20 @@ impl Install {
         }
         let package = Vpk::open(&self.source, archive)?;
         package.verify_directory_md5()?;
-        self.overlays.push(package);
+        self.overlays.push((None, package));
+        Ok(self)
+    }
+
+    /// Mount an overlay VPK from a sibling game directory (e.g. an addon map VPK).
+    pub fn overlay_at(mut self, root: impl AsRef<Path>, archive: &str) -> Result<Self> {
+        validate_path(archive)?;
+        if self.overlays.len() >= 64 {
+            return Err(Error::Limit("VPK mounts"));
+        }
+        let dir = DirSource::new(root.as_ref());
+        let package = Vpk::open(&dir, archive)?;
+        package.verify_directory_md5()?;
+        self.overlays.push((Some(dir), package));
         Ok(self)
     }
 
@@ -67,13 +107,25 @@ impl Install {
         self.overlays
             .iter()
             .rev()
+            .map(|(_, vpk)| vpk)
             .chain(std::iter::once(&self.index))
     }
 
     pub fn world(&self, path: &str) -> Result<heatel::world::WorldDescriptors> {
         validate_path(path)?;
+        let source = MountSource(self);
         Ok(heatel::world::WorldDescriptors::read(
-            &self.source,
+            &source,
+            &self.packages().collect::<Vec<_>>(),
+            path,
+        )?)
+    }
+
+    pub fn world_environment(&self, path: &str) -> Result<heatel_dota::world::DotaEnvironment> {
+        validate_path(path)?;
+        let source = MountSource(self);
+        Ok(heatel_dota::world::DotaEnvironment::read(
+            &source,
             &self.packages().collect::<Vec<_>>(),
             path,
         )?)
@@ -81,8 +133,9 @@ impl Install {
 
     pub fn entities(&self, world: &str) -> Result<Vec<heatel::world::EntityLump>> {
         validate_path(world)?;
+        let source = MountSource(self);
         Ok(heatel::world::active_entity_lumps(
-            &self.source,
+            &source,
             &self.packages().collect::<Vec<_>>(),
             world,
         )?)
@@ -113,10 +166,14 @@ impl Install {
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
         validate_path(path)?;
-        for vpk in self.packages() {
+        for (src, vpk) in self.overlays.iter().rev() {
             if let Some(entry) = vpk.get(path) {
-                return Ok(vpk.read(&self.source, entry)?);
+                let dir = src.as_ref().unwrap_or(&self.source);
+                return Ok(vpk.read(dir, entry)?);
             }
+        }
+        if let Some(entry) = self.index.get(path) {
+            return Ok(self.index.read(&self.source, entry)?);
         }
         if let Some((source, vpk)) = &self.shared {
             return Ok(vpk.read_file(source, path)?);
@@ -135,34 +192,32 @@ impl Install {
     }
 }
 
-pub(super) fn compiled(path: &str) -> String {
-    let mut path = path.replace('\\', "/").to_ascii_lowercase();
-    if let Some(base) = path.strip_suffix("_c") {
-        path.truncate(base.len());
+/// Fast cryptographic fingerprint over the mounted VPK directories, `steam.inf`,
+/// and any extra loose files read by a scoped cook (verified directory MD5s cover
+/// all archive entries without streaming multi-gigabyte VPK blobs).
+pub fn mount_digest(files: &[(&str, &Path)]) -> Result<[u8; 32]> {
+    let mut hash = blake3::Hasher::new_derive_key("gemdota2 mounted install v1");
+    let mut buffer = vec![0; 1 << 20];
+    for &(label, path) in files {
+        let mut file = fs::File::open(path)?;
+        let mut left = file.metadata()?.len();
+        if left > 256 << 20 {
+            return Err(Error::Limit("mount digest file"));
+        }
+        hash.update(label.as_bytes())
+            .update(&[0])
+            .update(&left.to_le_bytes());
+        while left > 0 {
+            let len = left.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..len])?;
+            hash.update(&buffer[..len]);
+            left -= len as u64;
+        }
+        if file.read(&mut buffer[..1])? != 0 {
+            return Err(Error::Invalid("install changed while hashing"));
+        }
     }
-    // Legacy soundevent values name an input (.wav or .mp3). Both are
-    // compiled to the same-stem VSND, irrespective of the stored codec.
-    if let Some(base) = path
-        .strip_suffix(".wav")
-        .or_else(|| path.strip_suffix(".mp3"))
-    {
-        path.truncate(base.len());
-        path.push_str(".vsnd");
-    }
-    path.push_str("_c");
-    path
-}
-
-pub(super) fn validate_path(path: &str) -> Result<()> {
-    if path.len() > 512
-        || path
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\\' | ':'))
-        || path.split('/').any(|s| matches!(s, "" | "." | ".."))
-    {
-        return Err(Error::Invalid("relative asset path"));
-    }
-    Ok(())
+    Ok(*hash.finalize().as_bytes())
 }
 
 /// Fingerprint an immutable game directory once, off the engine thread. Sorted
