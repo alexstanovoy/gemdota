@@ -347,3 +347,181 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         ),
     );
 }
+
+#[test]
+fn shard_arrival_order_and_remount_are_deterministic() {
+    use dotaoss_proto::Target;
+    use gemdota2_assets::cook::{cook_pack, inspect_replay, options_from_replay};
+
+    let dota_dir = std::path::PathBuf::from(
+        env::var_os("DOTA_DIR").expect("DOTA_DIR must be set for shard-order hydration test"),
+    );
+    let replay_path = env::temp_dir().join(format!(
+        "gemdota2_wave_a4_shard_order_{}.drp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&replay_path);
+
+    let cast_tick;
+    {
+        let server = Server::demo_recording(replay_path.clone());
+        let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+        let stamp = radiant.frame().presented();
+        radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+        for _ in 0..4 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            stamp,
+            Action::Cast(AbilitySlot(0), Target::None),
+        ));
+        for _ in 0..8 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        cast_tick = radiant.frame().header().tick;
+        for _ in 0..10 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    }
+
+    let summary = inspect_replay(&replay_path).expect("inspect recorded replay");
+    let mut options = options_from_replay(dota_dir, &summary);
+    options.tier = Tier::Bc;
+    options.skip_mips = 1;
+    options.include_all_units = false;
+    let report = cook_pack(&options).expect("cook full scoped pack");
+    let pack = Arc::new(
+        Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open cooked pack"),
+    );
+    let shards = report.cooked.bytes.shards;
+    let desc = report.descriptor;
+
+    let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
+    super::remove_if_exists(&replay_path);
+
+    let viewport = [1280, 720];
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let eval_at = base
+        .after(Duration::from_nanos(1_000_000_000))
+        .expect("eval instant");
+
+    let prepare_recording = |bytes: Vec<u8>| {
+        let mut client = PureCpuClient::new(
+            Match::recording(bytes, base, Perspective::Spectator).expect("open recording"),
+            base,
+            viewport,
+        );
+        client
+            .input(
+                eval_at,
+                Input::Transport(Control::Seek(Tick::from_record(cast_tick))),
+            )
+            .expect("seek to cast tick");
+        client
+            .input(eval_at, Input::Transport(Control::Pause))
+            .expect("pause at cast tick");
+        client.center_on_hero(eval_at);
+        client
+    };
+
+    // 1. All shards fed at once before the first prepare_frame (native path).
+    let mut bulk = prepare_recording(replay_bytes.clone());
+    feed_all_shards(
+        &mut bulk,
+        eval_at,
+        Arc::clone(&pack),
+        Some(desc.clone()),
+        |p, req| p.decode(req, &shards[req.ordinal()]),
+    )
+    .expect("feed all shards at once");
+    let bulk_frame = bulk
+        .prepare_frame(eval_at)
+        .expect("bulk prepare_frame")
+        .expect("bulk frame");
+    let bulk_stats = bulk.mount_stats();
+
+    // 2. Shards fed in reverse order with prepare_frame called after every single shard (web race).
+    let mut streamed = prepare_recording(replay_bytes);
+    let epoch = streamed
+        .mount_pack(eval_at, Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount pack on streamed client");
+    let mut requests: Vec<_> = pack.requests(epoch).collect();
+    requests.reverse();
+    expect(
+        requests.len() > 2,
+        Expected::contract("cooked pack spans multiple shards", true),
+    );
+    let mut last_streamed = None;
+    for req in requests {
+        let completion = pack
+            .decode(req, &shards[req.ordinal()])
+            .expect("decode reverse shard");
+        streamed
+            .on_pack_ready(eval_at, completion)
+            .expect("publish reverse shard");
+        last_streamed = streamed
+            .prepare_frame(eval_at)
+            .expect("streamed prepare_frame between shards");
+    }
+    let streamed_frame = last_streamed.expect("final streamed frame");
+    let streamed_stats = streamed.mount_stats();
+
+    expect(
+        (
+            bulk_stats.has_world,
+            bulk_stats.has_terrain_grid,
+            bulk_stats.has_hud,
+            bulk_stats.has_audio,
+            bulk_stats.actor_count >= 2,
+            bulk_stats.particle_defs >= 1,
+            bulk_stats.census.pending,
+        ),
+        Expected::contract(
+            "full cooked pack hydrates world, terrain, HUD, audio, hero rigs, and ability particles",
+            (true, true, true, true, true, true, 0),
+        ),
+    );
+    expect(
+        streamed_stats,
+        Expected::contract(
+            "reverse-order streaming with interleaved prepare_frame yields identical MountStats",
+            bulk_stats,
+        ),
+    );
+    expect(
+        streamed_frame.digest,
+        Expected::contract(
+            "reverse-order streaming with interleaved prepare_frame yields bit-exact FrameDigest",
+            bulk_frame.digest,
+        ),
+    );
+    expect(
+        streamed_frame.draw,
+        Expected::contract(
+            "reverse-order streaming with interleaved prepare_frame yields identical DrawFrame",
+            bulk_frame.draw,
+        ),
+    );
+
+    // 3. Remounting a pack cleanly resets and re-hydrates HUD, audio, rigs, and overlay pages.
+    feed_all_shards(&mut bulk, eval_at, Arc::clone(&pack), Some(desc), |p, req| {
+        p.decode(req, &shards[req.ordinal()])
+    })
+    .expect("remount pack");
+    let remounted_frame = bulk
+        .prepare_frame(eval_at)
+        .expect("remounted prepare_frame")
+        .expect("remounted frame");
+    expect(
+        (bulk.mount_stats(), remounted_frame.digest),
+        Expected::contract(
+            "remounting a pack cleanly re-hydrates all subsystems to identical MountStats and FrameDigest",
+            (bulk_stats, bulk_frame.digest),
+        ),
+    );
+}

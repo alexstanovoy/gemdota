@@ -71,8 +71,8 @@ impl EffectStage {
         assets: &Assets,
         desc: &Descriptor,
         textures_out: &mut BTreeSet<Link<Texture>>,
-    ) {
-        hydrate::compile_ability_particles(pack, assets, desc, &mut self.compiled, textures_out);
+    ) -> bool {
+        hydrate::compile_ability_particles(pack, assets, desc, &mut self.compiled, textures_out)
     }
 
     pub fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {

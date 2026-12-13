@@ -85,6 +85,16 @@ impl Resources {
         self.residency_version
     }
 
+    pub fn appearance_key_by_name(&self, key: &str) -> Option<AssetKey<Appearance>> {
+        let mounted = self.mount.as_ref()?;
+        let id = TemplateId::named(key);
+        let asset_key = *self.appearances.get(&id)?;
+        match mounted.assets.get(asset_key) {
+            AssetState::Ready(_) => Some(asset_key),
+            _ => None,
+        }
+    }
+
     pub fn appearance_by_name(&self, key: &str) -> Option<&Appearance> {
         let mounted = self.mount.as_ref()?;
         let id = TemplateId::named(key);
@@ -164,10 +174,17 @@ impl Resources {
                 }
             }
             AssetEvent::Ready(completion) => mounted.assets.publish(completion).map(|range| {
-                // O(shard entries) incremental appearance indexing.
+                // O(shard entries) incremental appearance indexing; pick lowest AssetKey for shard-order determinism.
                 for key in mounted.pack.keys_in::<Appearance>(range) {
                     if let AssetState::Ready(appearance) = mounted.assets.get(key) {
-                        self.appearances.entry(appearance.template).or_insert(key);
+                        self.appearances
+                            .entry(appearance.template)
+                            .and_modify(|existing| {
+                                if key < *existing {
+                                    *existing = key;
+                                }
+                            })
+                            .or_insert(key);
                     }
                 }
                 true

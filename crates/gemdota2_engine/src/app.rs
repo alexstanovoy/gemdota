@@ -413,6 +413,13 @@ impl<S: SessionPort> ClientApp<S> {
         self.resources.residency_version()
     }
 
+    pub fn appearance_key_by_name(
+        &self,
+        key: &str,
+    ) -> Option<gemdota2_assets::AssetKey<gemdota2_assets::Appearance>> {
+        self.resources.appearance_key_by_name(key)
+    }
+
     pub fn appearance_by_name(&self, key: &str) -> Option<&gemdota2_assets::Appearance> {
         self.resources.appearance_by_name(key)
     }

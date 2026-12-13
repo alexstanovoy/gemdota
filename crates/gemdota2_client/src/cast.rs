@@ -3,7 +3,7 @@
 use crate::hydrate::{self, Hydrated};
 use dotaoss_proto::{EntityId, Fixed, UnitTemplateId};
 use gemdota2_anim::{Age, BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGraph};
-use gemdota2_assets::{Appearance, AssetState, Assets, Link, Model, Pack};
+use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Link, Model, Pack};
 use gemdota2_draw::{
     ActorDraw, Bone, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
 };
@@ -23,6 +23,7 @@ pub struct WearableSpec {
 
 /// Shared, immutable-topology CPU animation rig + pick hitboxes per `UnitTemplateId`.
 pub struct ActorRig {
+    pub appearance_key: Option<AssetKey<Appearance>>,
     pub model: Link<Model>,
     pub skin: u16,
     pub is_hero: bool,
@@ -210,8 +211,12 @@ impl Cast {
                 let Some(template) = unit.observation().template else {
                     continue;
                 };
-                if self.rigs.contains_key(&template) || self.attempted_templates.contains(&template)
-                {
+                let chosen_key = template.key().and_then(|key| app.appearance_key_by_name(key));
+                let needs_rebuild = self
+                    .rigs
+                    .get(&template)
+                    .is_none_or(|existing| existing.appearance_key != chosen_key);
+                if !needs_rebuild || self.attempted_templates.contains(&template) {
                     continue;
                 }
                 let appearance = template
@@ -222,8 +227,12 @@ impl Cast {
                     continue;
                 };
                 self.attempted_templates.insert(template);
-                if let Some(rig) = build_single_rig(hydrated, pack, assets, template, appearance) {
-                    self.rigs.insert(template, rig);
+                if let Some(rig) =
+                    build_single_rig(hydrated, pack, assets, template, appearance, chosen_key)
+                {
+                    if self.rigs.insert(template, rig).is_some() {
+                        self.poses.retain(|_, pose| pose.template != template);
+                    }
                     added = true;
                 }
             }
@@ -355,6 +364,7 @@ fn build_single_rig(
     assets: &Assets,
     template: UnitTemplateId,
     appearance: &Appearance,
+    appearance_key: Option<AssetKey<Appearance>>,
 ) -> Option<ActorRig> {
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
@@ -393,8 +403,10 @@ fn build_single_rig(
                 let Some(w_key) = pack.key(part.model) else {
                     continue;
                 };
-                let AssetState::Ready(w_model) = assets.get(w_key) else {
-                    continue;
+                let w_model = match assets.get(w_key) {
+                    AssetState::Ready(w_model) => w_model,
+                    AssetState::Pending => return None,
+                    AssetState::Missing(_) => continue,
                 };
                 if w_model.levels().next().is_none() {
                     continue;
@@ -414,6 +426,7 @@ fn build_single_rig(
     }
 
     Some(ActorRig {
+        appearance_key,
         model: appearance.base.model,
         skin: appearance.base.skin,
         is_hero: appearance.hero.is_some(),

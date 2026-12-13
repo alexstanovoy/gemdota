@@ -30,6 +30,18 @@ impl<T> PartialEq for AssetKey<T> {
     }
 }
 impl<T> Eq for AssetKey<T> {}
+impl<T> PartialOrd for AssetKey<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<T> Ord for AssetKey<T> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.graph
+            .cmp(&other.graph)
+            .then_with(|| self.slot.cmp(&other.slot))
+    }
+}
 impl<T> AssetKey<T> {
     pub(crate) fn new(graph: [u8; 32], slot: usize) -> Self {
         Self {

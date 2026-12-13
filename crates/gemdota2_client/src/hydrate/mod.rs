@@ -24,7 +24,7 @@ use gemdota2_ui::{
     hud::Hud,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -39,7 +39,7 @@ pub struct Hydrated {
     pub hud_hydrated: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
-    pub sequence_graphs: BTreeMap<Link<SourceModel>, Arc<SequenceGraph>>,
+    pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
     pub overlay_links: Vec<Link<Texture>>,
@@ -54,6 +54,7 @@ pub struct OverlayTable {
 }
 
 /// Decode and cache a `SequenceGraph` by its content-addressed `Link<SourceModel>`.
+/// Returns `None` without caching while the `SourceModel` is still `Pending`.
 pub fn sequence_graph(
     hydrated: &mut Hydrated,
     pack: &Pack,
@@ -61,16 +62,18 @@ pub fn sequence_graph(
     source: Link<SourceModel>,
 ) -> Option<Arc<SequenceGraph>> {
     if let Some(cached) = hydrated.sequence_graphs.get(&source) {
-        return Some(Arc::clone(cached));
+        return cached.as_ref().map(Arc::clone);
     }
     let key = pack.key(source)?;
     let AssetState::Ready(raw) = assets.get(key) else {
         return None;
     };
-    let resource = heatel::Resource::parse(&raw.bytes).ok()?;
-    let graph = Arc::new(SequenceGraph::read(&resource).ok()?);
-    hydrated.sequence_graphs.insert(source, Arc::clone(&graph));
-    Some(graph)
+    let parsed = heatel::Resource::parse(&raw.bytes)
+        .ok()
+        .and_then(|resource| SequenceGraph::read(&resource).ok())
+        .map(Arc::new);
+    hydrated.sequence_graphs.insert(source, parsed.clone());
+    parsed
 }
 
 /// Extract sprite texture path and draw blend mode from a particle renderer node.
@@ -174,36 +177,71 @@ pub fn panorama_image_path(path: &str) -> String {
     }
 }
 
-fn read_panorama_entry(pack: &Pack, assets: &Assets, path: &str) -> Option<Vec<u8>> {
-    if let Ok(link) = Link::<SourcePanorama>::panorama_file(path)
-        && let Some(key) = pack.key(link)
-        && let AssetState::Ready(src) = assets.get(key)
+fn read_panorama_entry_checked(
+    pack: &Pack,
+    assets: &Assets,
+    path: &str,
+    saw_pending: &Cell<bool>,
+) -> Option<Vec<u8>> {
+    let mut pending = false;
+    for link in [
+        Link::<SourcePanorama>::panorama_file(path).ok(),
+        Link::<SourcePanorama>::panorama(path).ok(),
+    ]
+    .into_iter()
+    .flatten()
     {
-        return Some(src.bytes.clone());
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        match assets.get(key) {
+            AssetState::Ready(src) => return Some(src.bytes.clone()),
+            AssetState::Pending => pending = true,
+            AssetState::Missing(_) => {}
+        }
     }
-    if let Ok(link) = Link::<SourcePanorama>::panorama(path)
-        && let Some(key) = pack.key(link)
-        && let AssetState::Ready(src) = assets.get(key)
-    {
-        return Some(src.bytes.clone());
+    if pending {
+        saw_pending.set(true);
     }
     None
 }
 
-fn read_sound_entry(pack: &Pack, assets: &Assets, path: &str) -> Result<Vec<u8>, String> {
-    if let Ok(link) = Link::<SourceSound>::sound_file(path)
-        && let Some(key) = pack.key(link)
-        && let AssetState::Ready(src) = assets.get(key)
+fn read_sound_entry_checked(
+    pack: &Pack,
+    assets: &Assets,
+    path: &str,
+    saw_pending: &Cell<bool>,
+) -> Result<Vec<u8>, String> {
+    let mut pending = false;
+    for link in [
+        Link::<SourceSound>::sound_file(path).ok(),
+        Link::<SourceSound>::sound(path).ok(),
+    ]
+    .into_iter()
+    .flatten()
     {
-        return Ok(src.bytes.clone());
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        match assets.get(key) {
+            AssetState::Ready(src) => return Ok(src.bytes.clone()),
+            AssetState::Pending => pending = true,
+            AssetState::Missing(_) => {}
+        }
     }
-    if let Ok(link) = Link::<SourceSound>::sound(path)
-        && let Some(key) = pack.key(link)
-        && let AssetState::Ready(src) = assets.get(key)
-    {
-        return Ok(src.bytes.clone());
+    if pending {
+        saw_pending.set(true);
+        return Err(format!("pending pack sound resource {path}"));
     }
     Err(format!("missing pack sound resource {path}"))
+}
+
+fn stock_texture_is_pending(pack: &Pack, assets: &Assets, raw: &str) -> bool {
+    let norm = panorama_image_path(raw);
+    Link::<Texture>::interface_texture(&norm)
+        .ok()
+        .and_then(|link| pack.key(link))
+        .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
 }
 
 /// Mounted Panorama HUD plus its resolved texture link tables.
@@ -228,8 +266,12 @@ pub fn build_hud_from_pack(
     let mut index = LayoutIndex::default();
     let mut observed = 0usize;
     for path in &desc.hud_layouts {
-        let link = Link::<SourcePanorama>::panorama(path).ok()?;
-        let key = pack.key(link)?;
+        let Ok(link) = Link::<SourcePanorama>::panorama(path) else {
+            continue;
+        };
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
         match assets.get(key) {
             AssetState::Pending => return None,
             AssetState::Missing(_) => continue,
@@ -249,7 +291,9 @@ pub fn build_hud_from_pack(
     let mut fonts = Fonts::default();
     let mut loaded_fonts = 0usize;
     for path in &desc.fonts {
-        let link = Link::<SourcePanorama>::panorama_file(path).ok()?;
+        let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
+            continue;
+        };
         let Some(key) = pack.key(link) else {
             continue;
         };
@@ -267,6 +311,7 @@ pub fn build_hud_from_pack(
         return None;
     }
 
+    let saw_pending = Cell::new(false);
     let mut locale = Locale::new("en");
     let mut loc_ready = Vec::new();
     for path in &desc.locales {
@@ -283,30 +328,50 @@ pub fn build_hud_from_pack(
     if !loc_ready.is_empty()
         && locale
             .load_tables("english", loc_ready, |p| {
-                read_panorama_entry(pack, assets, p)
+                read_panorama_entry_checked(pack, assets, p, &saw_pending)
             })
             .is_err()
     {
         // Partial or malformed localization tables fall back to token keys.
     }
+    if saw_pending.get() {
+        return None;
+    }
+
+    // If the descriptor omits map_frame, wait for the World shard before capturing minimap_bounds.
+    if desc.map_frame.is_none()
+        && let Some(world_key) = desc
+            .map_world
+            .and_then(|link| pack.key(link))
+            .or_else(|| pack.keys::<World>().next())
+        && matches!(assets.get(world_key), AssetState::Pending)
+    {
+        return None;
+    }
 
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
-    let mut register_texture = |link: Link<Texture>| -> Option<UiImage> {
+    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
         if let Some(&(id, display)) = seen_links.get(&link) {
-            return UiImage::loaded(id, display);
+            return Ok(UiImage::loaded(id, display));
         }
-        let key = pack.key(link)?;
-        let AssetState::Ready(tex) = assets.get(key) else {
-            return None;
+        let Some(key) = pack.key(link) else {
+            return Ok(None);
+        };
+        let tex = match assets.get(key) {
+            AssetState::Ready(tex) => tex,
+            AssetState::Pending => return Err(()),
+            AssetState::Missing(_) => return Ok(None),
         };
         let display = tex
             .display()
             .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
         texture_links.push(link);
-        let id = TextureId::new(texture_links.len() as u32)?;
+        let Some(id) = TextureId::new(texture_links.len() as u32) else {
+            return Ok(None);
+        };
         seen_links.insert(link, (id, display));
-        UiImage::loaded(id, display)
+        Ok(UiImage::loaded(id, display))
     };
 
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
@@ -315,17 +380,17 @@ pub fn build_hud_from_pack(
     for entry in &desc.hud_art.heroes {
         let id = HeroId(entry.hero_id);
         if let Some(link) = entry.portrait
-            && let Some(img) = register_texture(link)
+            && let Some(img) = register_texture(link).ok()?
         {
             hero_portraits.insert(id, img);
         }
         if let Some(link) = entry.selection_portrait
-            && let Some(img) = register_texture(link)
+            && let Some(img) = register_texture(link).ok()?
         {
             hud_portraits.insert(id, img);
         }
         if let Some(link) = entry.minimap_icon
-            && let Some(img) = register_texture(link)
+            && let Some(img) = register_texture(link).ok()?
         {
             minimap_icons.insert(id, img);
         }
@@ -333,19 +398,22 @@ pub fn build_hud_from_pack(
 
     let mut ability_icons: BTreeMap<AbilityId, UiImage> = BTreeMap::new();
     for entry in &desc.hud_art.abilities {
-        if let Some(img) = register_texture(entry.texture) {
+        if let Some(img) = register_texture(entry.texture).ok()? {
             ability_icons.insert(AbilityId(entry.id), img);
         }
     }
 
     let mut item_icons: BTreeMap<ItemId, UiImage> = BTreeMap::new();
     for entry in &desc.hud_art.items {
-        if let Some(img) = register_texture(entry.texture) {
+        if let Some(img) = register_texture(entry.texture).ok()? {
             item_icons.insert(ItemId(entry.id), img);
         }
     }
 
-    let minimap = desc.hud_art.minimap.and_then(&mut register_texture);
+    let minimap = match desc.hud_art.minimap {
+        Some(link) => register_texture(link).ok()?,
+        None => None,
+    };
 
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
@@ -359,7 +427,7 @@ pub fn build_hud_from_pack(
             &index,
             Arc::clone(&fonts),
             Arc::clone(&locale),
-            |p| read_panorama_entry(pack, assets, p),
+            |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
         )
     };
     let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
@@ -371,19 +439,34 @@ pub fn build_hud_from_pack(
     } else {
         MatchHud::new(Hud::with_history(make_stock(), 6, &[], 8).ok()?)
     };
+    if saw_pending.get() {
+        return None;
+    }
 
     let map_bounds = ready_map_frame(pack, assets, Some(desc)).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
 
+    let stock_paths = match_hud.stock_image_paths();
+    if stock_paths
+        .iter()
+        .any(|raw| stock_texture_is_pending(pack, assets, raw))
+    {
+        return None;
+    }
+    let initial_list = match_hud.ui().draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &initial_list) {
+        return None;
+    }
+
     let mut image_links = BTreeMap::new();
-    for raw in match_hud.stock_image_paths() {
-        register_stock_image_link(pack, assets, &raw, &mut image_links, &mut match_hud);
+    for raw in &stock_paths {
+        register_stock_image_link(pack, assets, raw, &mut image_links, &mut match_hud);
     }
     collect_stock_image_links(
         pack,
         assets,
-        &match_hud.ui().draw_list(),
+        &initial_list,
         &mut image_links,
         Some(&mut match_hud),
     );
@@ -416,6 +499,22 @@ fn register_stock_image_link(
     }
 }
 
+fn draw_list_has_pending_stock_images(pack: &Pack, assets: &Assets, list: &DrawList) -> bool {
+    for quad in list.quads() {
+        if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source
+            && stock_texture_is_pending(pack, assets, raw)
+        {
+            return true;
+        }
+        if let Some((mask_path, _, _)) = &quad.opacity_mask
+            && stock_texture_is_pending(pack, assets, mask_path)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn collect_stock_image_links(
     pack: &Pack,
     assets: &Assets,
@@ -423,6 +522,9 @@ pub fn collect_stock_image_links(
     out: &mut BTreeMap<String, Link<Texture>>,
     mut hud: Option<&mut MatchHud>,
 ) -> bool {
+    if draw_list_has_pending_stock_images(pack, assets, list) {
+        return false;
+    }
     let before = out.len();
     let mut record = |raw: &str| {
         let norm = panorama_image_path(raw);
@@ -503,34 +605,54 @@ pub struct AudioInit {
 }
 
 /// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack` strictly from a mounted pack.
+/// Returns `None` while any required sound resource in the pack is still `Pending`.
 pub fn build_audio_from_pack(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
     init: AudioInit,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
+    if pack
+        .keys::<SourceSound>()
+        .any(|key| matches!(assets.get(key), AssetState::Pending))
+    {
+        return None;
+    }
+    let saw_pending = Cell::new(false);
     let mixers_path = desc.sound_mixers.as_deref()?;
-    let mixers_bytes = read_sound_entry(pack, assets, mixers_path).ok()?;
+    let mixers_bytes = read_sound_entry_checked(pack, assets, mixers_path, &saw_pending).ok()?;
     let vmix_bytes = desc
         .sound_vmix
         .as_deref()
-        .and_then(|p| read_sound_entry(pack, assets, p).ok());
+        .and_then(|p| read_sound_entry_checked(pack, assets, p, &saw_pending).ok());
+    if saw_pending.get() {
+        return None;
+    }
     let routing = Routing::read(&mixers_bytes, vmix_bytes.as_deref()).ok()?;
 
-    let mut read = |path: &str| read_sound_entry(pack, assets, path);
+    let mut read = |path: &str| read_sound_entry_checked(pack, assets, path, &saw_pending);
     let mut cooker = Cooker::default();
     for manifest in &desc.sound_manifests {
         if cooker.load(&mut read, manifest).is_err() {
+            if saw_pending.get() {
+                return None;
+            }
             continue;
         }
     }
     for hero in &desc.hero_scripts {
         if cooker.npc(&mut read, &hero.path, &hero.name).is_err() {
+            if saw_pending.get() {
+                return None;
+            }
             continue;
         }
     }
 
     let mut bindings = Bindings::read(&mut read).ok()?;
+    if saw_pending.get() {
+        return None;
+    }
     bindings.resolve(&cooker);
 
     let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
@@ -561,12 +683,20 @@ pub fn build_audio_from_pack(
     let shared_routing = catalog.routing().clone();
     let mut media = Media::new(64 << 20);
     for clip_id in catalog.clips() {
-        if let Ok(bytes) = read_sound_entry(pack, assets, catalog.path(clip_id))
-            && let Ok(clip) = Clip::decode(&bytes)
-            && media.insert(clip_id, clip).is_err()
-        {
-            break;
+        match read_sound_entry_checked(pack, assets, catalog.path(clip_id), &saw_pending) {
+            Ok(bytes) => {
+                if let Ok(clip) = Clip::decode(&bytes)
+                    && media.insert(clip_id, clip).is_err()
+                {
+                    break;
+                }
+            }
+            Err(_) if saw_pending.get() => return None,
+            Err(_) => {}
         }
+    }
+    if saw_pending.get() {
+        return None;
     }
 
     let mut soundtrack = Soundtrack::new(
@@ -585,6 +715,7 @@ struct PackParticleResources<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
     table: RefCell<Vec<String>>,
+    saw_pending: Cell<bool>,
 }
 
 impl Resources for PackParticleResources<'_> {
@@ -594,8 +725,13 @@ impl Resources for PackParticleResources<'_> {
             .pack
             .key(link)
             .ok_or_else(|| format!("unknown particle {path}"))?;
-        let AssetState::Ready(src) = self.assets.get(key) else {
-            return Err(format!("particle not resident {path}"));
+        let src = match self.assets.get(key) {
+            AssetState::Ready(src) => src,
+            AssetState::Pending => {
+                self.saw_pending.set(true);
+                return Err(format!("particle pending {path}"));
+            }
+            AssetState::Missing(_) => return Err(format!("particle missing {path}")),
         };
         let resource = heatel::Resource::parse(&src.bytes).map_err(|e| e.to_string())?;
         Decoded::read(&resource).map_err(|e| e.to_string())
@@ -604,8 +740,13 @@ impl Resources for PackParticleResources<'_> {
     fn resolve(&self, _kind: AssetKind, path: &str) -> Option<AssetId> {
         let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
         let key = self.pack.key(link)?;
-        if !matches!(self.assets.get(key), AssetState::Ready(_)) {
-            return None;
+        match self.assets.get(key) {
+            AssetState::Ready(_) => {}
+            AssetState::Pending => {
+                self.saw_pending.set(true);
+                return None;
+            }
+            AssetState::Missing(_) => return None,
         }
         let mut table = self.table.borrow_mut();
         let idx = table.iter().position(|p| p == path).unwrap_or_else(|| {
@@ -618,8 +759,13 @@ impl Resources for PackParticleResources<'_> {
     fn sequence_frames(&self, path: &str) -> Option<Vec<u32>> {
         let link = Link::<Texture>::texture(path, Class::Hero, Role::Colour).ok()?;
         let key = self.pack.key(link)?;
-        let AssetState::Ready(tex) = self.assets.get(key) else {
-            return None;
+        let tex = match self.assets.get(key) {
+            AssetState::Ready(tex) => tex,
+            AssetState::Pending => {
+                self.saw_pending.set(true);
+                return None;
+            }
+            AssetState::Missing(_) => return None,
         };
         Some(
             tex.sequences()
@@ -631,14 +777,16 @@ impl Resources for PackParticleResources<'_> {
 }
 
 /// Compile any newly-ready ability `ParticleSet`s from the mounted pack and track
-/// sprite textures needed for rendering.
+/// sprite textures needed for rendering. Never seals an ability set while any of
+/// its particle definitions or sprite textures is still `Pending`. Returns `true`
+/// if any binding still awaits pending assets.
 pub fn compile_ability_particles(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
-) {
+) -> bool {
     let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
     for def in &dotaoss_core::HEROES {
         for &ab in def.abilities.iter().chain(&def.innate) {
@@ -647,11 +795,7 @@ pub fn compile_ability_particles(
             }
         }
     }
-    let bridge_res = PackParticleResources {
-        pack,
-        assets,
-        table: RefCell::new(Vec::new()),
-    };
+    let mut any_pending = false;
     for binding in &desc.ability_particles {
         let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {
             continue;
@@ -662,11 +806,34 @@ pub fn compile_ability_particles(
         let Some(set_key) = pack.key(binding.set) else {
             continue;
         };
-        let AssetState::Ready(set) = assets.get(set_key) else {
+        let set = match assets.get(set_key) {
+            AssetState::Ready(set) => set,
+            AssetState::Pending => {
+                any_pending = true;
+                continue;
+            }
+            AssetState::Missing(_) => continue,
+        };
+        if set.textures.iter().any(|&tex_link| {
+            pack.key(tex_link)
+                .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+        }) {
+            any_pending = true;
             continue;
+        }
+        let bridge_res = PackParticleResources {
+            pack,
+            assets,
+            table: RefCell::new(Vec::new()),
+            saw_pending: Cell::new(false),
         };
         let root_path = binding.path.trim_end_matches("_c");
-        if let Ok(program) = bridge::compile(root_path, &bridge_res) {
+        let program = bridge::compile(root_path, &bridge_res);
+        if bridge_res.saw_pending.get() {
+            any_pending = true;
+            continue;
+        }
+        if let Ok(program) = program {
             for &tex_link in &set.textures {
                 if let Some(key) = pack.key(tex_link)
                     && matches!(assets.get(key), AssetState::Ready(_))
@@ -674,15 +841,16 @@ pub fn compile_ability_particles(
                     textures_out.insert(tex_link);
                 }
             }
+            for path in bridge_res.table.borrow().iter() {
+                if let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
+                    && let Some(key) = pack.key(link)
+                    && matches!(assets.get(key), AssetState::Ready(_))
+                {
+                    textures_out.insert(link);
+                }
+            }
             compiled.insert(ab_id, program.definition);
         }
     }
-    for path in bridge_res.table.borrow().iter() {
-        if let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
-            && let Some(key) = pack.key(link)
-            && matches!(assets.get(key), AssetState::Ready(_))
-        {
-            textures_out.insert(link);
-        }
-    }
+    any_pending
 }

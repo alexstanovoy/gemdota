@@ -65,6 +65,18 @@ impl AudioStage {
         }
     }
 
+    pub(crate) fn clear(&mut self) {
+        let at = self.horizon;
+        let epoch = self.next_epoch(0);
+        let mixer = Mixer::new(Arc::new(Routing::default()), epoch, at);
+        self.supervisor.reanchor(mixer);
+        self.media = Media::new(16 << 20);
+        self.soundtrack = None;
+        self.committed = at;
+        self.world_epoch = None;
+        self.last_speed = None;
+    }
+
     pub(crate) fn install(
         &mut self,
         routing: Arc<Routing>,

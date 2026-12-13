@@ -125,6 +125,7 @@ pub struct Client {
     router: InputRouter,
     keymap_template: Option<String>,
     custom_keys: bool,
+    custom_terrain: bool,
     hud: hud::HudStage,
     menu: menu::MenuStage,
     cast: cast::Cast,
@@ -155,6 +156,7 @@ impl Client {
             router: InputRouter::new(Keys::default()),
             keymap_template: None,
             custom_keys: false,
+            custom_terrain: false,
             hud: hud::HudStage::default(),
             menu: menu::MenuStage::default(),
             cast: cast::Cast::default(),
@@ -204,6 +206,11 @@ impl Client {
         self.hydrated = hydrate::Hydrated::default();
         self.cast.reset();
         self.effects.reset_compiled();
+        self.hud.clear();
+        self.audio.clear();
+        if !self.custom_terrain {
+            self.terrain = TerrainGrid::default();
+        }
         self.fog.invalidate();
         self.bump_scene_revision();
         let epoch = self
@@ -352,7 +359,7 @@ impl Client {
         }
 
         // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
-        if !self.hydrated.terrain_hydrated {
+        if !self.hydrated.terrain_hydrated && !self.custom_terrain {
             if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc) {
                 self.camera.set_map_frame(frame);
             }
@@ -371,23 +378,27 @@ impl Client {
         if !self.hydrated.hud_hydrated
             && !self.hud.is_mounted()
             && let Some(desc) = desc
-            && let Some(built) = hydrate::build_hud_from_pack(pack, assets, desc, self.viewport, at)
         {
-            let table = hydrate::build_overlay_table(
-                pack,
-                assets,
-                &built.texture_links,
-                &built.image_links,
-            );
-            self.hydrated.hud_texture_links = built.texture_links;
-            self.hydrated.hud_image_links = built.image_links;
-            self.hydrated.overlay_links = table.links;
-            if self.hud.mount(built.hud, Vec::new(), table.regions).is_ok() {
-                if let Some((_, surface)) = &mut self.hud.hud {
-                    surface.texture_regions = table.texture_regions;
+            if let Some(built) = hydrate::build_hud_from_pack(pack, assets, desc, self.viewport, at)
+            {
+                let table = hydrate::build_overlay_table(
+                    pack,
+                    assets,
+                    &built.texture_links,
+                    &built.image_links,
+                );
+                self.hydrated.hud_texture_links = built.texture_links;
+                self.hydrated.hud_image_links = built.image_links;
+                self.hydrated.overlay_links = table.links;
+                if self.hud.mount(built.hud, Vec::new(), table.regions).is_ok() {
+                    if let Some((_, surface)) = &mut self.hud.hud {
+                        surface.texture_regions = table.texture_regions;
+                    }
+                    self.hydrated.hud_hydrated = true;
+                    hud_mounted = true;
                 }
+            } else if assets.census().pending == 0 {
                 self.hydrated.hud_hydrated = true;
-                hud_mounted = true;
             }
         }
 
@@ -397,11 +408,13 @@ impl Client {
             && let Some(desc) = desc
         {
             let before_tex = self.hydrated.particle_textures.len();
-            self.effects
-                .hydrate(pack, assets, desc, &mut self.hydrated.particle_textures);
-            if assets.census().pending == 0
-                || self.effects.def_count() >= desc.ability_particles.len()
-            {
+            let saw_pending = self.effects.hydrate(
+                pack,
+                assets,
+                desc,
+                &mut self.hydrated.particle_textures,
+            );
+            if !saw_pending && assets.census().pending == 0 {
                 self.hydrated.particles_hydrated = true;
             }
             particles_changed = self.hydrated.particle_textures.len() != before_tex;
@@ -411,6 +424,7 @@ impl Client {
         let mut mounted_audio = None;
         if !self.hydrated.audio_hydrated
             && self.audio.soundtrack.is_none()
+            && assets.census().pending == 0
             && let Some(desc) = desc
             && let Some(rate) = app.rate()
         {
@@ -590,6 +604,7 @@ impl Client {
     }
 
     pub fn mount_terrain(&mut self, terrain: TerrainGrid) {
+        self.custom_terrain = true;
         self.terrain = terrain;
     }
 

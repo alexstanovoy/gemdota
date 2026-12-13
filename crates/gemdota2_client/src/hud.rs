@@ -124,6 +124,10 @@ impl HudStage {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.hud = None;
+    }
+
     pub fn mount(
         &mut self,
         hud: MatchHud,
