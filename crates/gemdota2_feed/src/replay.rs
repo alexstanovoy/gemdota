@@ -177,6 +177,7 @@ pub struct ReplayFeed {
     perspective: Perspective,
     stream: StreamState,
     world: World,
+    match_info: MatchInfo,
     first_tick: u32,
 }
 
@@ -227,6 +228,7 @@ impl ReplayFeed {
             perspective,
             stream,
             world,
+            match_info: info,
             first_tick,
         };
         feed.fill_to(first_tick.saturating_add(LOOKAHEAD_TICKS), |_| {})?;
@@ -243,6 +245,19 @@ impl ReplayFeed {
 
     pub fn first_tick(&self) -> Tick {
         Tick::from_record(self.first_tick)
+    }
+
+    pub fn match_info(&self) -> &MatchInfo {
+        &self.match_info
+    }
+
+    pub fn last_keyframe_tick(&self) -> Tick {
+        Tick::from_record(
+            self.keyframes
+                .last()
+                .map_or(self.first_tick, |&(tick, _)| tick)
+                .max(self.first_tick),
+        )
     }
 
     pub fn keyframes(&self) -> &[(u32, u64)] {

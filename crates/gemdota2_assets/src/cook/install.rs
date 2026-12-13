@@ -7,8 +7,8 @@ use heatel::{
     vpk::{Entry, Vpk},
 };
 
-use crate::{Error, Result};
 pub(super) use crate::descriptor::{compiled_path as compiled, validate_path};
+use crate::{Error, Result};
 
 /// An ordered VPK mount. Resource reads are CRC-checked by heatel.
 pub struct Install {

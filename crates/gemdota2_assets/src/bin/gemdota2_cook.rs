@@ -5,9 +5,7 @@
 //! and/or an HTTP 206 range-streamable web bundle (`pack.bin` + `pack.manifest` + `pack.desc`).
 use gemdota2_assets::{
     Cache, Error, Result, Tier,
-    cook::{
-        CookOptions, HeroSelection, MapChoice, cook_pack, inspect_replay, options_from_replay,
-    },
+    cook::{CookOptions, HeroSelection, MapChoice, cook_pack, inspect_replay, options_from_replay},
 };
 use std::{
     env,

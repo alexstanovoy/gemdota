@@ -216,20 +216,37 @@ impl ResidentAppearance<'_> {
         mask: u64,
         set: &str,
     ) -> Result<PickMesh, PickError> {
+        PickMesh::from_model(
+            self.template(),
+            self.appearance.scale.q16(),
+            self.model,
+            graph,
+            lod,
+            mask,
+            set,
+        )
+    }
+}
+
+impl PickMesh {
+    /// Resolve authored hitbox volumes directly from a verified resident model and rig.
+    pub fn from_model(
+        template: UnitTemplateId,
+        scale: i32,
+        model: &gemdota2_assets::Model,
+        graph: &SequenceGraph,
+        lod: Lod,
+        mask: u64,
+        set: &str,
+    ) -> Result<PickMesh, PickError> {
         let bones = &graph.rig().bones;
-        if self.model.bones.len() != bones.len()
-            || self
-                .model
-                .bones
-                .iter()
-                .zip(bones)
-                .any(|(a, b)| a.name != b.name)
+        if model.bones.len() != bones.len()
+            || model.bones.iter().zip(bones).any(|(a, b)| a.name != b.name)
         {
             return Err(PickError::WrongRig);
         }
         let mut volumes = Vec::new();
-        for hit in self
-            .model
+        for hit in model
             .visible(lod, mask)
             .flat_map(|mesh| &mesh.hitboxes)
             .filter(|hit| hit.set == set)
@@ -248,16 +265,13 @@ impl ResidentAppearance<'_> {
             return Err(PickError::MissingBox);
         }
         Ok(PickMesh {
-            template: self.template(),
-            scale: self.appearance.scale.q16(),
+            template,
+            scale,
             volumes,
             joints: Vec::with_capacity(bones.len()),
             parents: bones.iter().map(|b| b.parent).collect(),
         })
     }
-}
-
-impl PickMesh {
     fn pose(&mut self, locals: &[BonePose]) -> Result<(), PickError> {
         if self.parents.len() != locals.len() {
             return Err(PickError::WrongRig);

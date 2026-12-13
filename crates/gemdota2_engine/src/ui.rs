@@ -7,14 +7,14 @@ use crate::api::{
     WorldFrame,
 };
 use crate::input::Binding;
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use bota_proto::{
-    AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, ItemView, PlayerView, Speaker,
-    Target, Team, UnitView,
+    AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, ItemView,
+    PlayerView, Speaker, Target, Team, UnitView,
 };
 use gemdota2_ui::{
-    ActionId, Error, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime, Work,
-    hud,
+    ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
+    Work, hud,
 };
 pub use shop::{Purchase, Quote};
 
@@ -89,6 +89,9 @@ pub struct MatchHud {
     shown: Option<(Presented, bota_proto::SlotId)>,
     scores: Option<hud::Scoreboard>,
     hero_names: BTreeMap<u16, LocKey>,
+    hero_portraits: BTreeMap<HeroId, Image>,
+    ability_icons: BTreeMap<AbilityId, Image>,
+    minimap: Option<Image>,
     flipped: bool,
 }
 
@@ -116,8 +119,23 @@ impl MatchHud {
             shown: None,
             scores: None,
             hero_names: BTreeMap::new(),
+            hero_portraits: BTreeMap::new(),
+            ability_icons: BTreeMap::new(),
+            minimap: None,
             flipped: false,
         }
+    }
+
+    /// Supply stock portrait, spell icon, and minimap images resolved from a mounted pack.
+    pub fn set_art(
+        &mut self,
+        hero_portraits: BTreeMap<HeroId, Image>,
+        ability_icons: BTreeMap<AbilityId, Image>,
+        minimap: Option<Image>,
+    ) {
+        self.hero_portraits = hero_portraits;
+        self.ability_icons = ability_icons;
+        self.minimap = minimap;
     }
 
     pub(crate) fn displayed(&self) -> Option<(Presented, bota_proto::SlotId)> {
@@ -199,12 +217,21 @@ impl MatchHud {
         if app.phase() != Phase::Playing {
             self.close_shop();
         }
+        let mut top = scoreboard(frame)?;
+        self.apply_portraits(&mut top, frame);
         let facts = hud::HudFacts {
             shop: self.shop.bind(app, frame, seat)?,
             chat: hud::ChatView {
                 messages: &self.messages,
                 ..Default::default()
             },
+            map: self.minimap.as_ref().map(|terrain| {
+                Arc::new(hud::Minimap {
+                    terrain: terrain.clone(),
+                    sight: None,
+                    markers: Vec::new(),
+                })
+            }),
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
                 courier,
@@ -226,7 +253,7 @@ impl MatchHud {
                 .transpose()?
                 .unwrap_or_default(),
             hero: unit.map(|actor| stats(actor, player)),
-            top: scoreboard(frame)?,
+            top,
             ..Default::default()
         };
         let work = self.hud.bind(now, &facts)?;
@@ -256,16 +283,25 @@ impl MatchHud {
         } else {
             self.abilities.clear();
         }
+        let mut top = scoreboard(frame)?;
+        self.apply_portraits(&mut top, frame);
         let facts = hud::HudFacts {
             gold: player.and_then(|p| p.gold).unwrap_or(0),
             flipped: self.flipped,
+            map: self.minimap.as_ref().map(|terrain| {
+                Arc::new(hud::Minimap {
+                    terrain: terrain.clone(),
+                    sight: None,
+                    markers: Vec::new(),
+                })
+            }),
             abilities: &self.abilities,
             inventory: unit
                 .map(|actor| inventory(actor, frame.rate()))
                 .transpose()?
                 .unwrap_or_default(),
             hero: player.zip(unit).map(|(p, u)| stats(u, p)),
-            top: scoreboard(frame)?,
+            top,
             ..Default::default()
         };
         let work = self.hud.bind(now, &facts)?;
@@ -319,6 +355,7 @@ impl MatchHud {
                     cooldown: cooldown(a.cooldown_left, frame.rate())?,
                     charges: (a.charges > 0 || a.charge_restore_left > 0)
                         .then_some(u16::from(a.charges)),
+                    icon: self.ability_icons.get(&a.id).cloned(),
                     action: Some(ActionId::new(index as u32, button.revision)),
                     ..Default::default()
                 });
@@ -328,6 +365,33 @@ impl MatchHud {
             return Err(Error::Limit("missing ability button"));
         }
         Ok(())
+    }
+
+    fn apply_portraits(&self, top: &mut hud::TopBar, frame: &WorldFrame<'_>) {
+        if self.hero_portraits.is_empty() {
+            return;
+        }
+        let mut rad = 0usize;
+        let mut dire = 0usize;
+        for player in frame.players() {
+            let portrait = self.hero_portraits.get(&player.hero).cloned();
+            let slot = match player.team {
+                Team::Radiant => {
+                    let s = top.radiant.get_mut(rad);
+                    rad += 1;
+                    s
+                }
+                Team::Dire => {
+                    let s = top.dire.get_mut(dire);
+                    dire += 1;
+                    s
+                }
+                Team::Neutral | Team::Demo => None,
+            };
+            if let Some(entry) = slot {
+                entry.portrait = portrait;
+            }
+        }
     }
 
     pub fn pointer(

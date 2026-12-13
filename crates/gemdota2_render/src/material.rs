@@ -160,6 +160,18 @@ impl<'a> Surfaces<'a> {
         self
     }
 
+    pub(crate) fn pack(&self) -> &'a assets::Pack {
+        self.pack
+    }
+
+    pub(crate) fn assets(&self) -> &'a assets::Assets {
+        self.assets
+    }
+
+    pub(crate) fn material_at(&self, id: crate::MaterialId) -> &Material {
+        &self.table[id.get() as usize].2
+    }
+
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), Error> {
         self.remaining = self
             .remaining

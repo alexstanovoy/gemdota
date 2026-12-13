@@ -274,9 +274,7 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
 /// Cook a verified native/web asset pack and descriptor according to `options`.
 pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let dota_dir = &options.dota_dir;
-    let game_root = dota_dir
-        .parent()
-        .ok_or(Error::Invalid("dota dir parent"))?;
+    let game_root = dota_dir.parent().ok_or(Error::Invalid("dota dir parent"))?;
     let core_dir = game_root.join("core");
     let mut install = Install::open(dota_dir)?;
     let has_core = core_dir.join("pak01_dir.vpk").is_file();
@@ -308,10 +306,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         digest_files.push(("dota/steam.inf".into(), steam_inf));
     }
     if has_core {
-        digest_files.push((
-            "core/pak01_dir.vpk".into(),
-            core_dir.join("pak01_dir.vpk"),
-        ));
+        digest_files.push(("core/pak01_dir.vpk".into(), core_dir.join("pak01_dir.vpk")));
     }
 
     // 1. Map / World + water flow map + authored fog bounds.
@@ -524,11 +519,18 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    if (options.include_audio || options.include_particles)
-        && install.contains("scripts/npc/npc_abilities.txt")
-    {
-        plan.sound_file("scripts/npc/npc_abilities.txt")?;
-        ability_scripts.push("scripts/npc/npc_abilities.txt".to_owned());
+    if options.include_audio || options.include_particles {
+        for script_root in [
+            "scripts/npc/npc_heroes.txt",
+            "scripts/npc/npc_units.txt",
+            "scripts/npc/npc_abilities.txt",
+            "scripts/npc/items.txt",
+        ] {
+            if install.contains(script_root) {
+                schedule_kv_tree(&install, &mut plan, script_root)?;
+                ability_scripts.push(script_root.to_owned());
+            }
+        }
     }
 
     if options.include_particles {
@@ -853,4 +855,41 @@ fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Opt
 /// Count resident `Appearance` entries in a pack index.
 pub fn count_appearances(pack: &Pack) -> usize {
     pack.keys::<Appearance>().count()
+}
+
+fn schedule_kv_tree(install: &Install, plan: &mut Plan, root: &str) -> Result<()> {
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) || !install.contains(&path) {
+            continue;
+        }
+        if visited.len() > 1024 {
+            return Err(Error::Limit("NPC script includes"));
+        }
+        plan.sound_file(&path)?;
+        let bytes = install.read(&path)?;
+        let Ok(raw) = text(&bytes) else {
+            continue;
+        };
+        let Ok(tree) = parse_ordered(raw) else {
+            continue;
+        };
+        let parent_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        for (key, value) in tree.children() {
+            if key == "#base"
+                && let Some(inc) = value.as_str()
+            {
+                let child = if parent_dir.is_empty() {
+                    inc.to_owned()
+                } else {
+                    format!("{parent_dir}/{inc}")
+                };
+                if !visited.contains(&child) {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+    Ok(())
 }

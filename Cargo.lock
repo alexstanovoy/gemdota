@@ -1008,6 +1008,7 @@ dependencies = [
 name = "gemdota2_present"
 version = "0.1.0"
 dependencies = [
+ "bota_core",
  "bota_proto",
  "gemdota2_anim",
  "gemdota2_assets",
@@ -1015,6 +1016,7 @@ dependencies = [
  "gemdota2_engine",
  "gemdota2_feed",
  "gemdota2_gpu_types",
+ "gemdota2_particles",
  "gemdota2_render",
  "gemdota2_ui",
  "glam",

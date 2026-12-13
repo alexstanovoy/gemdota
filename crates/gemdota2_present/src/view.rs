@@ -67,7 +67,12 @@ fn light_matrix(focus: Vec3, light_dir: Vec3) -> Mat4 {
 
 /// Construct a complete `gemdota2_render::View` aligned with `camera` and `frame`.
 #[must_use]
-pub fn camera_view(camera: &Camera, frame: Option<&WorldFrame<'_>>, sample: Sample) -> View {
+pub fn camera_view(
+    camera: &Camera,
+    frame: Option<&WorldFrame<'_>>,
+    sample: Sample,
+    fog_bounds: [f32; 4],
+) -> View {
     let eye_raw = camera.eye().raw();
     let eye_q16 = [
         eye_raw[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
@@ -99,7 +104,7 @@ pub fn camera_view(camera: &Camera, frame: Option<&WorldFrame<'_>>, sample: Samp
         light_direction: light_dir.to_array(),
         sun,
         ambient,
-        fog_bounds: [-8192.0, -8192.0, 16384.0, 16384.0],
+        fog_bounds,
         fog_light: 0.35,
         exposure: 1.0,
     }

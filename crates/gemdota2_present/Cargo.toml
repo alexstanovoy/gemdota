@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bota_core.workspace = true
 bota_proto.workspace = true
 gemdota2_anim.workspace = true
 gemdota2_assets.workspace = true
@@ -16,6 +17,7 @@ gemdota2_audio.workspace = true
 gemdota2_engine.workspace = true
 gemdota2_feed.workspace = true
 gemdota2_gpu_types.workspace = true
+gemdota2_particles.workspace = true
 gemdota2_render.workspace = true
 gemdota2_ui.workspace = true
 glam = { workspace = true, features = ["std"] }
