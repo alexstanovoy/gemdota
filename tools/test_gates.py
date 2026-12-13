@@ -110,9 +110,47 @@ class Gates(unittest.TestCase):
             "Client::replay();",
         ):
             gates.single_session_path("engine", "crates/gemdota2_engine/src/lib.rs", bad)
-            for crate in ("present", "native", "web"):
+            for crate in ("client", "present", "native", "web"):
                 with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G21b"):
                     gates.single_session_path(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
+
+    def test_g26_enforces_decoder_boundary_outside_client_hydrate(self):
+        for symbol in (
+            "let r = heatel::Resource::parse(bytes);",
+            "let _ = heatel_dota::foo();",
+            "let l = read_layout(bytes);",
+            "let g = SequenceGraph::read(&res);",
+        ):
+            gates.decoder_boundary("client", "crates/gemdota2_client/src/hydrate/mod.rs", symbol)
+            gates.decoder_boundary("render", "crates/gemdota2_render/tests/render.rs", symbol)
+            for crate, path in (
+                ("draw", "crates/gemdota2_draw/src/digest.rs"),
+                ("client", "crates/gemdota2_client/src/cast.rs"),
+                ("present", "crates/gemdota2_present/src/lib.rs"),
+                ("render", "crates/gemdota2_render/src/upload.rs"),
+                ("native", "crates/gemdota2_native/src/main.rs"),
+                ("web", "crates/gemdota2_web/src/lib.rs"),
+            ):
+                with self.subTest(path=path, symbol=symbol), self.assertRaisesRegex(SystemExit, "G26"):
+                    gates.decoder_boundary(crate, path, symbol)
+
+    def test_g28_forbids_device_limits_outside_gpu_and_render_device(self):
+        for bad in (
+            "let l = device.limits();",
+            "let cap = limits.max_buffer_size;",
+        ):
+            gates.no_device_limits("present", "crates/gemdota2_present/src/gpu.rs", bad)
+            gates.no_device_limits("render", "crates/gemdota2_render/src/device.rs", bad)
+            gates.no_device_limits("render", "crates/gemdota2_render/examples/web_probe.rs", bad)
+            for crate, path in (
+                ("client", "crates/gemdota2_client/src/lib.rs"),
+                ("present", "crates/gemdota2_present/src/lib.rs"),
+                ("render", "crates/gemdota2_render/src/renderer.rs"),
+                ("native", "crates/gemdota2_native/src/main.rs"),
+                ("web", "crates/gemdota2_web/src/lib.rs"),
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G28"):
+                    gates.no_device_limits(crate, path, bad)
 
     def test_g24_enforces_single_pack_residency_owner(self):
         gates.single_pack_residency("engine", "crates/gemdota2_engine/src/assets.rs", "Assets::new(&pack, e);")
@@ -156,6 +194,8 @@ class Gates(unittest.TestCase):
             "use gemdota2_render::Tier;",
             "use gemdota2_ui::Pointer;",
             "use gemdota2_audio::DeviceReader;",
+            "use gemdota2_client::Client;",
+            "use gemdota2_draw::DrawFrame;",
             "fn key_name(c: KeyCode) {}",
             "fn parse_perspective(s: &str) {}",
             "fn format_replay_title() {}",
@@ -246,27 +286,58 @@ class Gates(unittest.TestCase):
         )
 
     def test_g27a_requires_glam_libm_and_clippy_portable_math_rules(self):
-        good_deps = {"glam": {"version": "0.33.12", "default-features": False, "features": ["libm"]}}
+        good_deps = {
+            "glam": {
+                "version": "0.33.12",
+                "default-features": False,
+                "features": ["libm", "scalar-math"],
+            }
+        }
         good_clippy = {"disallowed-methods": sorted(gates.REQUIRED_DISALLOWED_MATH)}
         gates.portable_math(good_deps, good_clippy)
 
-        no_libm = {"glam": {"version": "0.33.12", "default-features": False}}
+        no_libm = {"glam": {"version": "0.33.12", "default-features": False, "features": ["scalar-math"]}}
         with self.assertRaisesRegex(SystemExit, "G27a.*libm"):
             gates.portable_math(no_libm, good_clippy)
+
+        no_scalar = {"glam": {"version": "0.33.12", "default-features": False, "features": ["libm"]}}
+        with self.assertRaisesRegex(SystemExit, "G27a.*scalar-math"):
+            gates.portable_math(no_scalar, good_clippy)
 
         missing_one = {"disallowed-methods": sorted(gates.REQUIRED_DISALLOWED_MATH - {"f32::sin"})}
         with self.assertRaisesRegex(SystemExit, "G27a.*f32::sin"):
             gates.portable_math(good_deps, missing_one)
 
-    def test_g30_enforces_wave_a3_layer_boundaries(self):
+    def test_g30_enforces_wave_a4_layer_boundaries(self):
         for crate, bad in (
+            ("draw", "wgpu"),
+            ("draw", "gemdota2_engine"),
+            ("draw", "gemdota2_feed"),
+            ("draw", "gemdota2_client"),
+            ("draw", "gemdota2_render"),
+            ("draw", "heatel"),
+            ("draw", "heatel_dota"),
+            ("client", "wgpu"),
+            ("client", "winit"),
+            ("client", "web-sys"),
+            ("client", "js-sys"),
+            ("client", "cpal"),
+            ("client", "gemdota2_render"),
+            ("client", "gemdota2_present"),
+            ("client", "bota_server"),
+            ("client", "tokio"),
+            ("client", "heatel_dota"),
+            ("render", "gemdota2_client"),
             ("render", "heatel_dota"),
+            ("ui", "gemdota2_client"),
             ("ui", "heatel_dota"),
             ("feed", "wgpu"),
+            ("feed", "gemdota2_client"),
             ("feed", "gemdota2_render"),
             ("feed", "heatel_dota"),
             ("engine", "bota_replay"),
             ("engine", "bota_wire"),
+            ("engine", "gemdota2_client"),
             ("engine", "gemdota2_feed"),
             ("engine", "heatel_dota"),
         ):
@@ -282,6 +353,14 @@ class Gates(unittest.TestCase):
                 gates.graphs()
 
         for crate, dep in (
+            ("draw", "wgpu"),
+            ("draw", "heatel"),
+            ("client", "wgpu"),
+            ("client", "gemdota2_render"),
+            ("client", "gemdota2_present"),
+            ("present", "heatel"),
+            ("present", "gemdota2_anim"),
+            ("present", "gemdota2_particles"),
             ("engine", "heatel"),
             ("engine", "heatel_dota"),
             ("feed", "heatel"),
@@ -291,6 +370,8 @@ class Gates(unittest.TestCase):
             with self.subTest(direct=(crate, dep)), self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {dep}"):
                 gates.direct_layer_deps(crate, {"dependencies": {dep: {"workspace": True}}})
         gates.direct_layer_deps("engine", {"dependencies": {"gemdota2_assets": {"workspace": True}}})
+        gates.direct_layer_deps("draw", {"dependencies": {"blake3": {"workspace": True}}})
+        gates.direct_layer_deps("client", {"dependencies": {"gemdota2_draw": {"workspace": True}}})
 
 
 if __name__ == "__main__":

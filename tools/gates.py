@@ -131,12 +131,40 @@ def single_session_path(name, path, text):
             "G21a mode split",
             r"\b(?:SessionMode|ReplayFeed|bind_spectator|pointer_spectator|build_actors_from_app)\b",
         )
-    if name in ("present", "native", "web"):
+    if name in ("client", "present", "native", "web"):
         forbid(
             path,
             text,
             "G21b mode-blind presenter/hosts",
             r"\bPlayout\b|\bTimeline\s*::|\breplay_\w+|\b(?:Presenter|Client)\s*::\s*(?:live|replay)\b",
+        )
+
+
+def decoder_boundary(name, path, text):
+    if (
+        name in ("draw", "client", "present", "render", "native", "web")
+        and "/src/" in path
+        and not path.startswith("crates/gemdota2_client/src/hydrate/")
+    ):
+        forbid(
+            path,
+            text,
+            "G26 decoder boundary",
+            r"\bheatel(?:_dota)?\s*::|\bread_layout\b|\bSequenceGraph\s*::\s*read\b",
+        )
+
+
+def no_device_limits(name, path, text):
+    if (
+        name in ("client", "present", "native", "web", "render")
+        and "/src/" in path
+        and path not in ("crates/gemdota2_present/src/gpu.rs", "crates/gemdota2_render/src/device.rs")
+    ):
+        forbid(
+            path,
+            text,
+            "G28 device-dependent limits branching",
+            r"\.limits\s*\(\s*\)|\bmax_buffer_size\b",
         )
 
 
@@ -153,7 +181,7 @@ def thin_hosts(name, path, text):
             path,
             text,
             "G31 thin host import",
-            r"\bgemdota2_(?:engine|feed|render|ui|audio|anim|particles)\s*::",
+            r"\bgemdota2_(?:engine|feed|render|ui|audio|anim|particles|client|draw)\s*::",
         )
         forbid(
             path,
@@ -164,7 +192,7 @@ def thin_hosts(name, path, text):
 
 
 def single_gpu_bootstrap(name, path, text):
-    if name in ("present", "native", "web", "testkit", "e2e"):
+    if name in ("draw", "client", "present", "native", "web", "testkit", "e2e"):
         if path != "crates/gemdota2_present/src/gpu.rs" and not path.startswith(
             "crates/gemdota2_testkit/src/capture/"
         ):
@@ -189,7 +217,7 @@ def world_ownership(name, path, text):
 
 
 def single_host_clock(name, path, text):
-    if name in ("feed", "present") and "/src/" in path:
+    if name in ("feed", "draw", "client", "present") and "/src/" in path:
         forbid(path, text, "G23 single host clock", r"\bClock\s*<|\bClock::new\b")
 
 
@@ -210,8 +238,9 @@ def map_frame_constants(path, text):
 
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
-    if not isinstance(glam, dict) or "libm" not in glam.get("features", []):
-        raise SystemExit("G27a workspace glam must enable the libm feature")
+    glam_features = glam.get("features", []) if isinstance(glam, dict) else []
+    if "libm" not in glam_features or "scalar-math" not in glam_features:
+        raise SystemExit("G27a workspace glam must enable the libm and scalar-math features")
     disallowed = set(clippy_cfg.get("disallowed-methods", []))
     missing = sorted(REQUIRED_DISALLOWED_MATH - disallowed)
     if missing:
@@ -267,7 +296,7 @@ def sources():
             raise SystemExit(f"{manifest}: inherit workspace lints and membership")
         name = manifest.parent.name.removeprefix("gemdota2_")
         direct_layer_deps(name, package)
-        if name in ("engine", "present", "native", "web"):
+        if name in ("draw", "engine", "client", "present", "native", "web"):
             entry = "main.rs" if name == "native" else "lib.rs"
             if 'include!("../../../tools/product_guard.rs");' not in (manifest.parent / "src" / entry).read_text():
                 raise SystemExit(f"{name}: missing product guard")
@@ -282,6 +311,8 @@ def sources():
                 forbid(path, text, "unsourced assertion", r'\b(?:debug_)?assert(?:_eq|_ne)?\s*!')
             clock_access(name, path, text)
             single_session_path(name, path, text)
+            decoder_boundary(name, path, text)
+            no_device_limits(name, path, text)
             single_pack_residency(name, path, text)
             thin_hosts(name, path, text)
             single_gpu_bootstrap(name, path, text)
@@ -320,13 +351,64 @@ def tree(crate, target):
 # and `particles`, so it still appears transitively below crates that depend on them;
 # `DIRECT_LAYER_RULES` guarantees `render`, `feed`, and `engine` never re-add it directly.
 DIRECT_LAYER_RULES = {
-    "render": {"heatel", "heatel_dota"},
-    "feed": {"gemdota2_ui", "heatel", "heatel_dota"},
-    "engine": {"heatel", "heatel_dota"},
+    "draw": {
+        "wgpu",
+        "gemdota2_engine",
+        "gemdota2_feed",
+        "gemdota2_client",
+        "gemdota2_render",
+        "gemdota2_present",
+        "heatel",
+        "heatel_dota",
+    },
+    "client": {
+        "wgpu",
+        "winit",
+        "web-sys",
+        "js-sys",
+        "cpal",
+        "gemdota2_render",
+        "gemdota2_present",
+        "bota_server",
+        "tokio",
+        "heatel_dota",
+    },
+    "present": {
+        "heatel",
+        "heatel_dota",
+        "gemdota2_anim",
+        "gemdota2_particles",
+    },
+    "render": {"gemdota2_client", "heatel", "heatel_dota"},
+    "feed": {"gemdota2_client", "gemdota2_ui", "heatel", "heatel_dota"},
+    "engine": {"gemdota2_client", "heatel", "heatel_dota"},
 }
 
 LAYER_RULES = {
+    "draw": {
+        "wgpu",
+        "gemdota2_engine",
+        "gemdota2_feed",
+        "gemdota2_client",
+        "gemdota2_render",
+        "gemdota2_present",
+        "heatel",
+        "heatel_dota",
+    },
+    "client": {
+        "wgpu",
+        "winit",
+        "web-sys",
+        "js-sys",
+        "cpal",
+        "gemdota2_render",
+        "gemdota2_present",
+        "bota_server",
+        "tokio",
+        "heatel_dota",
+    },
     "render": {
+        "gemdota2_client",
         "gemdota2_engine",
         "gemdota2_feed",
         "gemdota2_ui",
@@ -335,6 +417,7 @@ LAYER_RULES = {
         "heatel_dota",
     },
     "ui": {
+        "gemdota2_client",
         "gemdota2_engine",
         "bota_proto",
         "bota_core",
@@ -342,6 +425,7 @@ LAYER_RULES = {
     },
     "feed": {
         "wgpu",
+        "gemdota2_client",
         "gemdota2_render",
         "gemdota2_particles",
         "tokio",
@@ -360,6 +444,7 @@ LAYER_RULES = {
         "bota_replay",
         "bota_server",
         "bota_wire",
+        "gemdota2_client",
         "gemdota2_render",
         "gemdota2_particles",
         "gemdota2_feed",
