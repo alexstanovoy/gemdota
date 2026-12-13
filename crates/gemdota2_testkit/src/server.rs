@@ -44,6 +44,21 @@ impl Server {
         })
     }
 
+    pub fn solo_cheats() -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            ..solo_options()
+        })
+    }
+
+    pub fn solo_cheats_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            replay: Some(replay),
+            ..solo_options()
+        })
+    }
+
     pub fn solo_with_spectators() -> Self {
         Self::start(ServerOpts {
             spectators: Spectators::Open,

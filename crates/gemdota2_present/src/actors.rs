@@ -199,7 +199,7 @@ fn build_single_rig<'a>(
     let AssetState::Ready(model) = assets.get(model_key) else {
         return None;
     };
-    let source_key = pack.key(model.source)?;
+    let source_key = pack.key(model.source?)?;
     let AssetState::Ready(source) = assets.get(source_key) else {
         return None;
     };
@@ -293,6 +293,7 @@ pub(crate) struct UiSurface {
     raw: OverlayCut,
     pub publication: Publication,
     pub paths: Vec<String>,
+    pub texture_regions: Vec<Option<PaintRegion>>,
     pub regions: BTreeMap<String, PaintRegion>,
 }
 
@@ -310,6 +311,7 @@ impl UiSurface {
             raw: OverlayCut::default(),
             publication: Publication::default(),
             paths,
+            texture_regions: Vec::new(),
             regions,
         })
     }
@@ -323,13 +325,19 @@ impl UiSurface {
     pub fn refresh(&mut self, ui: &gemdota2_ui::Ui) -> Result<(), String> {
         self.list.refresh(ui);
         let paths = &self.paths;
+        let texture_regions = &self.texture_regions;
         let regions = &self.regions;
         self.adapter
             .refresh(&mut self.raw, &self.list, |source| match source {
                 Source::Gradient(expr) => regions.get(expr.as_ref()).copied(),
-                Source::Image(ImageSource::Texture(id)) => paths
-                    .get((id.get() as usize).saturating_sub(1))
-                    .and_then(|p| regions.get(p).copied()),
+                Source::Image(ImageSource::Texture(id)) => {
+                    let index = (id.get() as usize).saturating_sub(1);
+                    texture_regions
+                        .get(index)
+                        .copied()
+                        .flatten()
+                        .or_else(|| paths.get(index).and_then(|p| regions.get(p).copied()))
+                }
                 Source::Image(ImageSource::Stock(path)) => regions
                     .get(path.as_ref())
                     .or_else(|| regions.get(&panorama_image_path(path)))

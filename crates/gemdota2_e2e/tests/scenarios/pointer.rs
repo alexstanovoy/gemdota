@@ -1,16 +1,14 @@
 use super::{input::overhead, ui::bar};
 use bota_proto::{AbilitySlot, ClientMsg, Fixed, HeroId, Order, SlotId, Target, Vec2};
 use gemdota2_engine::api::{
-    Action, AllyClick, Gesture, Hover, Input, InputRouter, KeyRoute, Keys, PointerInput,
+    Action, AllyClick, Gesture, Hover, Input, InputRouter, KeyRoute, PointerInput,
 };
-use gemdota2_testkit::{Client, Expected, Install, Server, expect};
+use gemdota2_testkit::{Client, Expected, Server, expect};
 use gemdota2_ui::Pointer;
 
 #[test]
 fn one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger() {
-    let mut router = InputRouter::new(
-        Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
-    );
+    let mut router = InputRouter::new(super::load_keys("ARROW"));
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = player.frame().presented();

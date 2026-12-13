@@ -42,6 +42,15 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod world_parity;
 
+    pub(crate) fn load_keys(template: &str) -> gemdota2_engine::api::Keys {
+        let bytes = gemdota2_testkit::Install::open()
+            .read("cfg/dotakeys.lst")
+            .expect("installed cfg/dotakeys.lst");
+        let cooked = gemdota2_assets::cook::cook_keymap(&bytes).expect("cook cfg/dotakeys.lst");
+        gemdota2_engine::api::Keys::from_keymap(&cooked, Some(template))
+            .expect("select keymap template")
+    }
+
     pub(crate) fn bind_hud(
         hud: &mut gemdota2_engine::api::MatchHud,
         at: gemdota2_engine::api::Instant,

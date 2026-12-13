@@ -1,9 +1,16 @@
-use super::{Install, Plan, catalog::brads, fields::wide};
+use super::{
+    Install, Plan,
+    catalog::brads,
+    fields::{fixed, wide},
+    heightfield::cook_heightfield,
+    hud::{MapOverview, parse_overview},
+};
 use crate::{
     Error, Result,
     texture::Class,
     world::{
-        Emitter, Grass, LightZone, Override, Placement, Point, World, WorldLighting, ZoneShade,
+        Emitter, Grass, LightZone, MapFrame, Override, Placement, Point, World, WorldLighting,
+        ZoneShade,
     },
 };
 use heatel::{
@@ -12,9 +19,18 @@ use heatel::{
 };
 use heatel_dota::world::DotaEnvironment;
 
+/// Exact Source 2 centered -> `bota` simulation coordinate shift derived once at cook time.
+const SIM_ORIGIN_SHIFT: i32 = bota_core::rules::MAP_SIZE >> 1;
+
+const INV_255: f64 = 0.003_921_568_627_450_98;
+const INV_12_92: f64 = 0.077_399_380_804_953_56;
+const INV_1_055: f64 = 0.947_867_298_578_199_1;
+const BIAS_1_055: f64 = 0.052_132_701_421_800_95;
+const DEG_TO_RAD: f64 = 0.017_453_292_519_943_295;
+
 impl Plan {
-    /// Import a map world with its full authored lighting zones, tonemap exposure,
-    /// fog-of-war extents, and entity bodygroup selectors.
+    /// Import a map world with its full pre-linearized lighting zones, tonemap exposure,
+    /// cooked `MapFrame`, cooked fixed-point `HeightField`, and entity bodygroup selectors.
     pub fn place_world(&mut self, install: &Install, path: &str) -> Result<World> {
         let data = install.world(path)?;
         let keys = EntityKeyTable::with_defaults(&["MinExposure", "MaxExposure"]);
@@ -22,20 +38,19 @@ impl Plan {
         let env = DotaEnvironment::from_lumps(&lumps)?;
         let exposure = read_exposure(&lumps);
         let lighting = convert_lighting(&env, exposure);
-        let fog_bounds = env
-            .fog_of_war
-            .bounds
-            .map(|[lo, hi]| [[lo[0] as f32, lo[1] as f32], [hi[0] as f32, hi[1] as f32]])
-            .filter(|[lo, hi]| {
-                lo.iter().chain(hi).all(|v| v.is_finite()) && hi[0] > lo[0] && hi[1] > lo[1]
-            });
-        self.place_with(install, &data, &lumps, lighting, fog_bounds)
+        let overview = read_map_overview(install, path, self.overview_for(path));
+        let resolved = resolve_map_frame(&env, Some(&data), overview.as_ref());
+        let map_frame = resolved.map(|(frame, _)| frame);
+        let heightfield = resolved.and_then(|(frame, source_bounds)| {
+            cook_heightfield(install, &data, &lumps, source_bounds, frame.sim_offset)
+        });
+        self.place_with(install, &data, &lumps, lighting, map_frame, heightfield)
     }
 
     /// Import the descriptors once. Use the same model/VMAT tasks for terrain,
     /// overlays, props and active model entities as for animated units.
     pub fn place(&mut self, install: &Install, data: &WorldDescriptors) -> Result<World> {
-        self.place_with(install, data, &[], None, None)
+        self.place_with(install, data, &[], None, None, None)
     }
 
     fn place_with(
@@ -44,7 +59,8 @@ impl Plan {
         data: &WorldDescriptors,
         lumps: &[EntityLump],
         lighting: Option<WorldLighting>,
-        fog_bounds: Option<[[f32; 2]; 2]>,
+        map_frame: Option<MapFrame>,
+        heightfield: Option<crate::HeightField>,
     ) -> Result<World> {
         let mut placements = Vec::with_capacity(data.geometry.placements.len());
         for prop in &data.geometry.placements {
@@ -62,7 +78,7 @@ impl Plan {
                 .collect::<Result<_>>()?;
             let body = entity_body(lumps, prop.source);
             placements.push(Placement {
-                model: self.model(&prop.model, Class::World)?,
+                model: self.static_model(&prop.model, Class::World)?,
                 transform: prop.transform,
                 tint: prop.tint,
                 skin: prop.skin.clone(),
@@ -136,9 +152,97 @@ impl Plan {
             particles,
             sky,
             lighting,
-            fog_bounds,
+            map_frame,
+            heightfield,
         })
     }
+}
+
+pub(super) fn map_name_from_world_path(world_path: &str) -> Option<&str> {
+    let trimmed = world_path.strip_prefix("maps/")?;
+    let name = trimmed.split('/').next()?;
+    (!name.is_empty()).then_some(name)
+}
+
+pub(super) fn read_map_overview(
+    install: &Install,
+    world_path: &str,
+    override_bytes: Option<&[u8]>,
+) -> Option<MapOverview> {
+    if let Some(bytes) = override_bytes
+        && let Some(parsed) = parse_overview(bytes)
+    {
+        return Some(parsed);
+    }
+    let map_name = map_name_from_world_path(world_path)?;
+    let overview_path = format!("resource/overviews/{map_name}.txt");
+    let bytes = install.read(&overview_path).ok()?;
+    parse_overview(&bytes)
+}
+
+pub(super) fn resolve_map_frame(
+    env: &DotaEnvironment,
+    data: Option<&WorldDescriptors>,
+    overview: Option<&MapOverview>,
+) -> Option<(MapFrame, [i32; 4])> {
+    let sim_offset = [SIM_ORIGIN_SHIFT, SIM_ORIGIN_SHIFT];
+    let source_fog = env
+        .fog_of_war
+        .bounds
+        .and_then(|[lo, hi]| {
+            let x0 = fixed(lo[0] as f32, 0).ok()?;
+            let y0 = fixed(lo[1] as f32, 0).ok()?;
+            let x1 = fixed(hi[0] as f32, 0).ok()?;
+            let y1 = fixed(hi[1] as f32, 0).ok()?;
+            let w = x1.checked_sub(x0)?;
+            let h = y1.checked_sub(y0)?;
+            (w > 0 && h > 0).then_some([x0, y0, w, h])
+        })
+        .or_else(|| overview.map(|o| o.source_bounds))
+        .or_else(|| data.and_then(placement_bounds_xy))?;
+
+    let shift = |[x, y, w, h]: [i32; 4]| {
+        [
+            x.saturating_add(sim_offset[0]),
+            y.saturating_add(sim_offset[1]),
+            w,
+            h,
+        ]
+    };
+    let fog_bounds = shift(source_fog);
+    let minimap_bounds = shift(overview.map_or(source_fog, |o| o.source_bounds));
+    let world_bounds = fog_bounds;
+    let frame = MapFrame {
+        sim_offset,
+        world_bounds,
+        fog_bounds,
+        minimap_bounds,
+    };
+    frame.validate().ok()?;
+    Some((frame, source_fog))
+}
+
+fn placement_bounds_xy(data: &WorldDescriptors) -> Option<[i32; 4]> {
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    let mut any = false;
+    for p in &data.geometry.placements {
+        if let (Ok(x), Ok(y)) = (fixed(p.transform[0][3], 0), fixed(p.transform[1][3], 0)) {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            any = true;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let span_x = max_x.saturating_sub(min_x).max(1024);
+    let span_y = max_y.saturating_sub(min_y).max(1024);
+    Some([min_x, min_y, span_x, span_y])
 }
 
 fn entity_body(lumps: &[EntityLump], source: PlacementSource) -> Option<u64> {
@@ -167,58 +271,128 @@ fn read_exposure(lumps: &[EntityLump]) -> f32 {
         .unwrap_or(1.0)
 }
 
+fn srgb_channel_to_linear(c_255: f64) -> f64 {
+    if !c_255.is_finite() || c_255 <= 0.0 {
+        return 0.0;
+    }
+    let v = libm::fma(c_255, INV_255, 0.0);
+    if v <= 0.04045 {
+        libm::fma(v, INV_12_92, 0.0)
+    } else {
+        libm::pow(libm::fma(v, INV_1_055, BIAS_1_055), 2.4)
+    }
+}
+
+fn linear_rgb(color: [f64; 3], scale: f64) -> [f32; 3] {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        0.0
+    };
+    color.map(|c| libm::fma(srgb_channel_to_linear(c), s, 0.0) as f32)
+}
+
+fn normalize_255(color: [f64; 3]) -> [f32; 3] {
+    color.map(|c| {
+        if c.is_finite() && c > 0.0 {
+            libm::fma(c, INV_255, 0.0) as f32
+        } else {
+            0.0
+        }
+    })
+}
+
+fn negate_f64(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        f64::from_bits(v.to_bits() ^ (1_u64 << 63))
+    }
+}
+
+/// Convert Source 2 `[pitch, yaw, roll]` light angles into a unit vector pointing
+/// **toward** the light source (`+Z` upward for positive downward pitch).
+fn to_light_direction(angles: Option<heatel::world::LightAngles>, fallback: [f64; 2]) -> [f32; 3] {
+    let [pitch_deg, yaw_deg, _] = angles.map_or([fallback[0], fallback[1], 0.0], |a| a.0);
+    if !pitch_deg.is_finite() || !yaw_deg.is_finite() {
+        return [0.0, 0.0, 1.0];
+    }
+    let (sp, cp) = libm::sincos(libm::fma(pitch_deg, DEG_TO_RAD, 0.0));
+    let (sy, cy) = libm::sincos(libm::fma(yaw_deg, DEG_TO_RAD, 0.0));
+    let dir = [
+        negate_f64(libm::fma(cp, cy, 0.0)) as f32,
+        negate_f64(libm::fma(cp, sy, 0.0)) as f32,
+        sp as f32,
+    ];
+    if dir.iter().all(|v| v.is_finite()) && dir.iter().any(|&v| v != 0.0) {
+        dir
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
 fn convert_lighting(env: &DotaEnvironment, exposure: f32) -> Option<WorldLighting> {
     let profile = env.lighting.as_ref()?;
     if profile.zones.is_empty() {
         return None;
     }
-    let convert_angles = |slot: [Option<heatel::world::LightAngles>; 2]| {
-        slot.map(|a| a.map(|v| v.0.map(|x| x as f32)))
-    };
     let zones = profile
         .zones
         .iter()
         .enumerate()
         .map(|(i, zone)| {
             let extra = env.zones.get(i);
+            let sun_angles = extra.map_or([None; 2], |z| z.sun_angles);
+            let ambient_angles = extra.map_or([None; 2], |z| z.ambient_angles);
+            let specular_angles = extra.map_or([None; 2], |z| z.specular_angles);
             LightZone {
                 center: [zone.center[0] as f32, zone.center[1] as f32],
                 inner: zone.inner as f32,
                 outer: zone.outer as f32,
-                day: convert_shade(zone.day),
-                night: convert_shade(zone.night),
-                sun_angles: extra.map_or([None; 2], |z| convert_angles(z.sun_angles)),
-                ambient_angles: extra.map_or([None; 2], |z| convert_angles(z.ambient_angles)),
-                specular_angles: extra.map_or([None; 2], |z| convert_angles(z.specular_angles)),
+                day: convert_shade(
+                    zone.day,
+                    to_light_direction(sun_angles[0], profile.sun_dir),
+                    to_light_direction(ambient_angles[0], profile.sun_dir),
+                    to_light_direction(specular_angles[0], profile.spec_dir),
+                ),
+                night: convert_shade(
+                    zone.night,
+                    to_light_direction(sun_angles[1], profile.sun_dir),
+                    to_light_direction(ambient_angles[1], profile.sun_dir),
+                    to_light_direction(specular_angles[1], profile.spec_dir),
+                ),
             }
         })
         .collect();
     Some(WorldLighting {
         zones,
-        sun_dir: [profile.sun_dir[0] as f32, profile.sun_dir[1] as f32],
-        spec_dir: [profile.spec_dir[0] as f32, profile.spec_dir[1] as f32],
         fog_exponent: profile.fog_exponent as f32,
         turn_secs: profile.turn_secs as f32,
         exposure,
     })
 }
 
-fn convert_shade(shade: heatel_dota::world::ZoneShade) -> ZoneShade {
+fn convert_shade(
+    shade: heatel_dota::world::ZoneShade,
+    sun_direction: [f32; 3],
+    ambient_direction: [f32; 3],
+    specular_direction: [f32; 3],
+) -> ZoneShade {
     ZoneShade {
-        sun: shade.sun.map(|v| v as f32),
-        sun_scale: shade.sun_scale as f32,
-        sky: shade.sky.map(|v| v as f32),
-        sky_scale: shade.sky_scale as f32,
-        shade: shade.shade.map(|v| v as f32),
-        shade_scale: shade.shade_scale as f32,
-        ground_scale: shade.ground_scale as f32,
-        specular: shade.specular.map(|v| v as f32),
-        fog: shade.fog.map(|v| v as f32),
+        sun_direction,
+        ambient_direction,
+        specular_direction,
+        sun: linear_rgb(shade.sun, shade.sun_scale),
+        ambient: linear_rgb(shade.sky, shade.sky_scale),
+        shade: linear_rgb(shade.shade, shade.shade_scale),
+        ground: linear_rgb(shade.shade, shade.ground_scale),
+        specular: linear_rgb(shade.specular, 1.0),
+        fog: linear_rgb(shade.fog, 1.0),
         fog_start: shade.fog_start as f32,
         fog_end: shade.fog_end as f32,
         veil_darkness: shade.veil_darkness as f32,
-        veil_cast: shade.veil_cast.map(|v| v as f32),
-        sky_tint: shade.sky_tint.map(|v| v as f32),
+        veil_tint: normalize_255(shade.veil_cast),
+        sky_tint: linear_rgb(shade.sky_tint, 1.0),
     }
 }
 

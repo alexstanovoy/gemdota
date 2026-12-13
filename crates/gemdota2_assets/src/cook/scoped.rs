@@ -1,15 +1,16 @@
 //! Fast scoped pack cooking for `.brp` replays and general `(map, heroes)` packs.
 use super::{
     Catalog, Cooked, Cosmetics, Install, Plan,
-    fields::fixed,
+    hud::{MapOverview, cook_ability_specials, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
+    world::{read_map_overview, resolve_map_frame},
 };
 use crate::{
-    Appearance, Descriptor, Error, Kind, Link, NamedPath, Pack, ParticleBinding, Result, Texture,
-    Tier,
+    AbilitySpecials, Appearance, DefaultKeymap, Descriptor, Error, HeroArt, HudArt, IconArt, Kind,
+    Link, NamedPath, Pack, ParticleBinding, Result, ShopCatalog, Texture, Tier,
     texture::{Class, Role},
 };
-use bota_proto::{MapId, ReplayRecord, ServerMsg};
+use bota_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
 use bota_replay::reader::ReplayPlayer;
 use heatel::{
     Budget, Resource,
@@ -23,7 +24,6 @@ use std::{
     fs,
     io::Cursor,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 const MAX_REPLAY_BYTES: u64 = 256 << 20;
@@ -196,8 +196,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
     let mut ticks = 0_u32;
 
     for _ in 0..65_536 {
-        player.advance_ticks(1_000_000.0);
-        let records = player.poll_played(Duration::ZERO);
+        let records = player.read_through(u32::MAX);
         if player.error().is_some() {
             return Err(Error::Invalid("replay stream error"));
         }
@@ -337,13 +336,26 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         digest_files.push(("core/pak01_dir.vpk".into(), core_dir.join("pak01_dir.vpk")));
     }
 
-    // 1. Map / World + water flow map + authored fog bounds.
+    // 1. Map / World + water flow map + cooked MapFrame & overview metadata.
     let mut map_world = None;
     let mut water_flow = None;
-    let mut fog_bounds = None;
+    let mut map_frame = None;
+    let mut map_overview = None;
     if options.include_world {
         let world_path = options.map.world_path();
         if install.contains(world_path) {
+            let loose_overview = match options.map {
+                MapChoice::Dota => None,
+                MapChoice::Demo => {
+                    let path = game_root
+                        .join("dota_addons/hero_demo/resource/overviews/hero_demo_main.txt");
+                    fs::read(&path).ok()
+                }
+            };
+            if let Some(bytes) = loose_overview.clone() {
+                plan.set_overview(world_path, bytes);
+            }
+            map_overview = read_map_overview(&install, world_path, loose_overview.as_deref());
             map_world = Some(plan.world(world_path)?);
             if let Ok(env) = install.world_environment(world_path) {
                 if let Some(flow) = env
@@ -354,18 +366,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 {
                     water_flow = Some(plan.texture(flow, Class::World, Role::Data)?);
                 }
-                if let Some([lo, hi]) = env.fog_of_war.bounds
-                    && let (Ok(x0), Ok(y0), Ok(x1), Ok(y1)) = (
-                        fixed(lo[0] as f32, 0),
-                        fixed(lo[1] as f32, 0),
-                        fixed(hi[0] as f32, 0),
-                        fixed(hi[1] as f32, 0),
-                    )
-                    && x1 > x0
-                    && y1 > y0
-                {
-                    fog_bounds = Some([x0, y0, x1 - x0, y1 - y0]);
-                }
+                let world_desc = install.world(world_path).ok();
+                map_frame = resolve_map_frame(&env, world_desc.as_ref(), map_overview.as_ref())
+                    .map(|(frame, _)| frame);
             }
         }
     }
@@ -422,11 +425,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, minimap & icons.
+    // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HudArt, ShopCatalog,
+    //    DefaultKeymap, and AbilitySpecials.
     let mut hud_layouts = Vec::new();
     let mut fonts = Vec::new();
     let mut locales = Vec::new();
-    let mut minimap = None;
+    let mut hud_art = HudArt::default();
+    let mut shop_catalog = ShopCatalog::default();
+    let mut default_keymap = DefaultKeymap::default();
+    let mut ability_specials = AbilitySpecials::default();
+
+    if install.contains("cfg/dotakeys.lst") {
+        let key_bytes = install.read("cfg/dotakeys.lst")?;
+        default_keymap = cook_keymap(&key_bytes)?;
+    }
+
     if options.include_hud {
         hud_layouts = collect_stock_layouts(&install)?;
         let roots: Vec<&str> = hud_layouts.iter().map(String::as_str).collect();
@@ -477,31 +490,83 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             locales.push(path);
         }
 
-        // Minimap overview texture.
-        minimap = schedule_minimap(&install, &mut plan)?;
+        // Cooked ShopCatalog from `scripts/shops.txt` + `scripts/npc/items.txt` + `neutral_items.txt`.
+        if install.contains("scripts/shops.txt") && install.contains("scripts/npc/items.txt") {
+            let shops_bytes = install.read("scripts/shops.txt")?;
+            let items_bytes = install.read("scripts/npc/items.txt")?;
+            let neutral_bytes = install
+                .read("scripts/npc/neutral_items.txt")
+                .unwrap_or_default();
+            shop_catalog = cook_shop_catalog(&shops_bytes, &items_bytes, &neutral_bytes)?;
+        }
 
-        // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons.
+        // Minimap overview texture resolved from `resource/overviews/<map>.txt`.
+        hud_art.minimap = schedule_minimap(&install, map_overview.as_ref(), &mut plan)?;
+
+        // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
+        // indexed directly into `HudArt` (zero runtime path synthesis).
+        let mut hero_art_map: BTreeMap<u16, HeroArt> = BTreeMap::new();
         for hero_name in &selected_heroes {
-            for portrait in [
-                format!("panorama/images/heroes/{hero_name}_png.vtex_c"),
-                format!("panorama/images/heroes/selection/{hero_name}_png.vtex_c"),
-                format!("panorama/images/heroes/icons/{hero_name}_png.vtex_c"),
-            ] {
-                if install.contains(&portrait) {
-                    plan.texture(&portrait, Class::Interface, Role::Colour)?;
+            let Some(hero_id) = bota_core::hero_by_key(hero_name) else {
+                continue;
+            };
+            let mut schedule_opt = |path: String| -> Result<Option<Link<Texture>>> {
+                if install.contains(&path) {
+                    Ok(Some(plan.texture(&path, Class::Interface, Role::Colour)?))
+                } else {
+                    Ok(None)
                 }
+            };
+            let portrait = schedule_opt(format!("panorama/images/heroes/{hero_name}_png.vtex_c"))?;
+            let selection_portrait = schedule_opt(format!(
+                "panorama/images/heroes/selection/{hero_name}_png.vtex_c"
+            ))?;
+            let minimap_icon = schedule_opt(format!(
+                "panorama/images/heroes/icons/{hero_name}_png.vtex_c"
+            ))?;
+            if portrait.is_some() || selection_portrait.is_some() || minimap_icon.is_some() {
+                hero_art_map.insert(
+                    hero_id.0,
+                    HeroArt {
+                        hero_id: hero_id.0,
+                        portrait,
+                        selection_portrait,
+                        minimap_icon,
+                    },
+                );
             }
         }
+        hud_art.heroes = hero_art_map.into_values().collect();
+
+        let ability_ids: BTreeMap<&'static str, AbilityId> = bota_core::ABILITIES
+            .iter()
+            .filter(|def| !def.key.is_empty())
+            .map(|def| (def.key, def.id))
+            .collect();
+        let mut ability_art_map: BTreeMap<u16, Link<Texture>> = BTreeMap::new();
         for ab_key in &abilities {
             let icon = format!("panorama/images/spellicons/{ab_key}_png.vtex_c");
             if install.contains(&icon) {
-                plan.texture(&icon, Class::Interface, Role::Colour)?;
+                let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
+                if let Some(&id) = ability_ids.get(ab_key.as_str()) {
+                    ability_art_map.insert(id.0, link);
+                }
             }
         }
+        hud_art.abilities = ability_art_map
+            .into_iter()
+            .map(|(id, texture)| IconArt { id, texture })
+            .collect();
+
         let mut item_keys = options.extra_items.clone();
         for id in [bota_core::SCEPTER_ITEM, bota_core::SHARD_ITEM] {
             if let Some(def) = bota_core::item_def(id) {
                 item_keys.insert(def.key.to_owned());
+            }
+        }
+        for category in &shop_catalog.categories {
+            for item in &category.items {
+                item_keys.insert(item.key.clone());
             }
         }
         if matches!(options.heroes, HeroSelection::All) || options.extra_items.is_empty() {
@@ -509,13 +574,53 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 item_keys.insert(def.key.to_owned());
             }
         }
+        let mut item_art_map: BTreeMap<u16, Link<Texture>> = BTreeMap::new();
         for item_key in &item_keys {
             let short = item_key.strip_prefix("item_").unwrap_or(item_key);
             let icon = format!("panorama/images/items/{short}_png.vtex_c");
             if install.contains(&icon) {
-                plan.texture(&icon, Class::Interface, Role::Colour)?;
+                let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
+                if let Some(id) = bota_core::item_by_key(item_key) {
+                    item_art_map.insert(id.0, link);
+                }
             }
         }
+        hud_art.items = item_art_map
+            .into_iter()
+            .map(|(id, texture)| IconArt { id, texture })
+            .collect();
+
+        // Cooked KV AbilitySpecials for participating abilities and all items.
+        let mut script_blobs: Vec<Vec<u8>> = Vec::new();
+        for path in ["scripts/npc/items.txt", "scripts/npc/npc_abilities.txt"] {
+            if let Ok(bytes) = install.read(path) {
+                script_blobs.push(bytes);
+            }
+        }
+        for hero_name in &selected_heroes {
+            let script_path = format!("scripts/npc/heroes/{hero_name}.txt");
+            if let Ok(bytes) = install.read(&script_path) {
+                script_blobs.push(bytes);
+            }
+        }
+        let script_refs: Vec<&[u8]> = script_blobs.iter().map(Vec::as_slice).collect();
+        let filter = match options.heroes {
+            HeroSelection::All => None,
+            HeroSelection::List(_) => {
+                let mut allowed: BTreeSet<String> =
+                    abilities.iter().map(|k| k.to_ascii_lowercase()).collect();
+                for def in &bota_core::ITEMS {
+                    if !def.key.is_empty() {
+                        allowed.insert(def.key.to_ascii_lowercase());
+                    }
+                }
+                for key in &item_keys {
+                    allowed.insert(key.to_ascii_lowercase());
+                }
+                Some(allowed)
+            }
+        };
+        ability_specials = cook_ability_specials(&script_refs, filter.as_ref())?;
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
@@ -770,11 +875,14 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         graph: pack_graph,
         map_world,
         water_flow,
-        fog_bounds,
+        map_frame,
         hud_layouts,
         fonts,
         locales,
-        minimap,
+        hud_art,
+        shop_catalog,
+        default_keymap,
+        ability_specials,
         sound_manifests,
         sound_mixers,
         sound_vmix,
@@ -891,21 +999,31 @@ fn collect_stock_layouts(install: &Install) -> Result<Vec<String>> {
     Ok(selected.into_iter().collect())
 }
 
-fn schedule_minimap(install: &Install, plan: &mut Plan) -> Result<Option<Link<Texture>>> {
-    let vmat_path = "materials/overviews/dota_minimal.vmat_c";
-    if !install.contains(vmat_path) {
-        return Ok(None);
+fn schedule_minimap(
+    install: &Install,
+    overview: Option<&MapOverview>,
+    plan: &mut Plan,
+) -> Result<Option<Link<Texture>>> {
+    let candidates = overview
+        .into_iter()
+        .flat_map(|o| [o.simple_material.as_deref(), o.material.as_deref()])
+        .flatten();
+    for raw_vmat in candidates {
+        let vmat_path = compiled(raw_vmat);
+        if !install.contains(&vmat_path) {
+            continue;
+        }
+        let bytes = install.read(&vmat_path)?;
+        let resource = Resource::parse(&bytes)?;
+        let mat = heatel::material::Source2Material::read(&resource, &mut Budget::new(1 << 20))?;
+        let Some(color) = mat.texture("g_tColor") else {
+            continue;
+        };
+        if install.contains_resource(color) {
+            return Ok(Some(plan.texture(color, Class::Interface, Role::Colour)?));
+        }
     }
-    let bytes = install.read(vmat_path)?;
-    let resource = Resource::parse(&bytes)?;
-    let mat = heatel::material::Source2Material::read(&resource, &mut Budget::new(1 << 20))?;
-    let Some(color) = mat.texture("g_tColor") else {
-        return Ok(None);
-    };
-    if !install.contains_resource(color) {
-        return Ok(None);
-    }
-    Ok(Some(plan.texture(color, Class::Interface, Role::Colour)?))
+    Ok(None)
 }
 
 fn expand_sound_manifest(install: &Install, root: &str) -> Result<Vec<String>> {

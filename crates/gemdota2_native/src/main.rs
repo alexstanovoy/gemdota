@@ -5,7 +5,7 @@ use gemdota2_assets::Cache;
 use gemdota2_native::NativeDevice;
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HostEvent, HostTime, Input, Instant as EngineInstant,
-    Keys, Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, feed_all_shards,
+    Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, feed_all_shards,
     gpu::{self, SurfaceState},
 };
 use std::{io, sync::Arc, time::Instant};
@@ -38,17 +38,18 @@ enum Launch {
     Live {
         address: String,
         name: String,
-        keys: Option<(String, String)>,
+        keymap: Option<String>,
         pack: Option<String>,
     },
     Recording {
         path: String,
         perspective: Perspective,
+        keymap: Option<String>,
         pack: Option<String>,
     },
 }
 
-const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keys FILE TEMPLATE] | --replay FILE [--pack DIR] [--perspective radiant|dire|spectator]";
+const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator]";
 
 fn parse_args() -> io::Result<Launch> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,7 +58,7 @@ fn parse_args() -> io::Result<Launch> {
     let mut recording: Option<String> = None;
     let mut pack: Option<String> = None;
     let mut perspective = Perspective::Spectator;
-    let mut keys: Option<(String, String)> = None;
+    let mut keymap: Option<String> = None;
     let mut positional: Vec<String> = Vec::new();
     while i < args.len() {
         match args[i].as_str() {
@@ -77,9 +78,9 @@ fn parse_args() -> io::Result<Launch> {
                 perspective = args[i + 1].parse().map_err(io::Error::other)?;
                 i += 2;
             }
-            "--keys" if i + 2 < args.len() => {
-                keys = Some((args[i + 1].clone(), args[i + 2].clone()));
-                i += 3;
+            "--keymap" if i + 1 < args.len() => {
+                keymap = Some(args[i + 1].clone());
+                i += 2;
             }
             other if other.starts_with("--") => return Err(io::Error::other(USAGE)),
             _ => {
@@ -89,12 +90,13 @@ fn parse_args() -> io::Result<Launch> {
         }
     }
     if let Some(path) = recording {
-        if probe || keys.is_some() || !positional.is_empty() {
+        if probe || !positional.is_empty() {
             return Err(io::Error::other(USAGE));
         }
         return Ok(Launch::Recording {
             path,
             perspective,
+            keymap,
             pack,
         });
     }
@@ -104,7 +106,7 @@ fn parse_args() -> io::Result<Launch> {
     let address = positional.remove(0);
     let name = positional.remove(0);
     if probe {
-        if keys.is_some() || pack.is_some() {
+        if keymap.is_some() || pack.is_some() {
             return Err(io::Error::other(USAGE));
         }
         return Ok(Launch::Probe { address, name });
@@ -112,7 +114,7 @@ fn parse_args() -> io::Result<Launch> {
     Ok(Launch::Live {
         address,
         name,
-        keys,
+        keymap,
         pack,
     })
 }
@@ -417,7 +419,7 @@ fn main() -> io::Result<()> {
         Launch::Live {
             address,
             name,
-            keys,
+            keymap,
             pack,
         } => {
             let net = Net::connect_with(&address, Redial::OFF)?;
@@ -432,20 +434,20 @@ fn main() -> io::Result<()> {
                 )
                 .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
             let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-            if let Some((path, template)) = keys {
-                let bytes = std::fs::read(&path)?;
-                let loaded = Keys::import(&bytes, &template)
-                    .map_err(|e| io::Error::other(format!("keys import failed: {e:?}")))?;
-                presenter.mount_keys(loaded);
-            }
             if let Some(dir) = pack {
                 mount_pack_dir(&mut presenter, &dir, start)?;
+            }
+            if let Some(template) = keymap {
+                presenter
+                    .select_keymap(&template)
+                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
             (presenter, Some(net))
         }
         Launch::Recording {
             path,
             perspective,
+            keymap,
             pack,
         } => {
             let bytes = std::fs::read(&path)?;
@@ -454,6 +456,11 @@ fn main() -> io::Result<()> {
             let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
             if let Some(dir) = pack {
                 mount_pack_dir(&mut presenter, &dir, start)?;
+            }
+            if let Some(template) = keymap {
+                presenter
+                    .select_keymap(&template)
+                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
             (presenter, None)
         }

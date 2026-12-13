@@ -111,10 +111,11 @@ impl Resources {
                     .ok_or(AssetError::Missing)?,
             ),
         )?;
+        let source_link = model.source.ok_or(AssetError::Missing)?;
         let source = require(
             mounted
                 .assets
-                .get(mounted.pack.key(model.source).ok_or(AssetError::Missing)?),
+                .get(mounted.pack.key(source_link).ok_or(AssetError::Missing)?),
         )?;
         Ok(ResidentAppearance {
             template,

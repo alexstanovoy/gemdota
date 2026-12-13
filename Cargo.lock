@@ -893,6 +893,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "heatel",
+ "libm",
  "pollster",
  "wgpu",
 ]
@@ -911,6 +912,7 @@ dependencies = [
  "gemdota2_particles",
  "heatel",
  "heatel_dota",
+ "libm",
  "miniz_oxide 0.9.1",
  "png",
  "resvg",
@@ -949,7 +951,6 @@ dependencies = [
  "gemdota2_ui",
  "gemdota2_web",
  "heatel",
- "heatel_dota",
  "pollster",
  "wgpu",
 ]
@@ -965,8 +966,6 @@ dependencies = [
  "gemdota2_audio",
  "gemdota2_gpu_types",
  "gemdota2_ui",
- "heatel",
- "heatel_dota",
 ]
 
 [[package]]
@@ -1005,6 +1004,7 @@ dependencies = [
  "gemdota2_gpu_types",
  "glam",
  "heatel",
+ "libm",
  "pollster",
  "rustix 1.1.6",
  "serde",
@@ -1154,6 +1154,7 @@ version = "0.33.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37bfe73dc8ec21f54d181e5a60554327ec3f1c600c455a75ccbfc65d2106a6c4"
 dependencies = [
+ "libm",
  "serde_core",
 ]
 

@@ -4,8 +4,8 @@ use super::{HudPress, MatchHud};
 use crate::api::{Input, Presented, WorldFrame};
 use alloc::{format, vec::Vec};
 use bota_proto::{ItemId, SlotId};
+use gemdota2_assets::{ShopCatalog, ShopTab};
 use gemdota2_ui::{ActionId, Error, Image, PlayerText, Stock, hud};
-use heatel_dota::shops;
 
 // Ability slots use u8 keys. The small native controls use descending keys.
 const FIRST_PRODUCT: u32 = 1 << 16;
@@ -55,26 +55,28 @@ impl MatchHud {
         stock: Stock<'_>,
         abilities: usize,
         history: usize,
-        catalog: &shops::Catalog,
+        catalog: &ShopCatalog,
         mut icon: impl FnMut(ItemId) -> Option<Image>,
     ) -> Result<Self, Error> {
         let mut products = Vec::new();
         let mut ids = Vec::new();
         let locale = stock.locale();
         for column in &catalog.categories {
-            let tab = match column.tab() {
-                shops::ShopTab::Basic => hud::ShopTab::Basics,
-                shops::ShopTab::Upgrades => hud::ShopTab::Upgrades,
+            let tab = match column.tab {
+                ShopTab::Basic => hud::ShopTab::Basics,
+                ShopTab::Upgrades => hud::ShopTab::Upgrades,
                 _ => continue,
             };
             let category = locale.token(&format!("DOTA_SUBSHOP_{}", column.name))?;
-            for name in &column.items {
-                let item = bota_core::item_by_key(name)
-                    .ok_or(Error::InvalidBinding("shop product absent from registry"))?;
+            for entry in &column.items {
+                let item = ItemId(entry.item_id);
+                if bota_core::item_def(item).is_none() {
+                    return Err(Error::InvalidBinding("shop product absent from registry"));
+                }
                 products.push(hud::Product::from_key(
                     locale,
                     handle(item),
-                    name,
+                    &entry.key,
                     category.clone(),
                     tab,
                     icon(item),

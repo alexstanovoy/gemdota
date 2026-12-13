@@ -2,11 +2,11 @@
 //! ray-depth picking, and shared `Presenter` live-input routing.
 use bota_proto::{Angle, Fixed, HeroId, Role, SlotId, Vec2};
 use gemdota2_engine::api::{
-    AllyClick, Camera, CameraRig, Clock, Gesture, Input, Instant, Keys, TerrainGrid, WorldPoint,
+    AllyClick, Camera, CameraRig, Clock, Gesture, Input, Instant, TerrainGrid, WorldPoint,
 };
 use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
-use gemdota2_testkit::{Expected, Install, Manual, Server, expect};
+use gemdota2_testkit::{Expected, Manual, Server, expect};
 use gemdota2_ui::Pointer;
 
 fn at(nanos: u64) -> Instant {
@@ -42,6 +42,7 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
 
     // Edge-pan clamps to map bounds, clears cleanly, and zoom clamps within bounds.
     let mut rig = CameraRig::new(at(0), Vec2::from_ints(7000, 0));
+    rig.set_bounds(Vec2::from_ints(-8192, -8192), Vec2::from_ints(8192, 8192));
     rig.set_edge_pan(at(0), [1275, 360], [1280, 720], 24);
     expect(
         rig.focus_at(at(ns)),
@@ -167,8 +168,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
     // Feed live demo wire frames through the shared Presenter (same path used by native and web).
     let session = Match::network();
     let mut presenter = Presenter::new(session, at(0), [1280, 720]);
-    let keys = Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap();
-    presenter.mount_keys(keys);
+    presenter.mount_keys(super::load_keys("ARROW"));
     presenter
         .input(
             at(0),

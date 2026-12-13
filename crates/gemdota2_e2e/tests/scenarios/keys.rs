@@ -4,8 +4,9 @@ use gemdota2_testkit::{Expected, Install, expect};
 #[test]
 fn the_installed_template_and_modifier_dependencies_define_each_chord() {
     let list = Install::open().read("cfg/dotakeys.lst").unwrap();
-    let arrow = Keys::import(&list, "ARROW").unwrap();
-    let wasd = Keys::import(&list, "WASD").unwrap();
+    let cooked = gemdota2_assets::cook::cook_keymap(&list).unwrap();
+    let arrow = Keys::from_keymap(&cooked, Some("ARROW")).unwrap();
+    let wasd = Keys::from_keymap(&cooked, Some("WASD")).unwrap();
     for (map, key, action) in [
         (&arrow, "q", Hotkey::Cast(AbilityKeybind::Slot(0))),
         (&arrow, "Alt+Q", Hotkey::Alternate(AbilityKeybind::Slot(0))),
@@ -26,7 +27,7 @@ fn the_installed_template_and_modifier_dependencies_define_each_chord() {
         );
     }
     expect(
-        Keys::import(&list, "missing").err(),
+        Keys::from_keymap(&cooked, Some("missing")).err(),
         Expected::contract("no replacement template", Some(KeyError::Template)),
     );
 }
@@ -37,7 +38,8 @@ fn rebinding_an_ability_moves_its_derived_chord_and_rejects_ambiguous_input() {
         "Templates"{"LOCAL"{"Keys"{"AbilityPrimary1"{"Key" "G"}"HeroStop"{"Key" "V"}}}}
         "Commands"{"Abilities"{"AbilityPrimary1AutoCast"{"Dependency" "AbilityPrimary1" "DependencyModifier" "ALT"}}}
     }"#;
-    let map = Keys::import(data, "LOCAL").unwrap();
+    let cooked = gemdota2_assets::cook::cook_keymap(data).unwrap();
+    let map = Keys::from_keymap(&cooked, Some("LOCAL")).unwrap();
     expect(
         map.lookup("Alt+G".parse().unwrap()),
         Expected::contract(
@@ -59,8 +61,9 @@ fn rebinding_an_ability_moves_its_derived_chord_and_rejects_ambiguous_input() {
         );
     }
     let conflict = br#""DOTAKeys"{"Templates"{"LOCAL"{"Keys"{"HeroMove" "K" "HeroAttack" "K"}}}}"#;
+    let cooked_conflict = gemdota2_assets::cook::cook_keymap(conflict).unwrap();
     expect(
-        Keys::import(conflict, "LOCAL").err(),
+        Keys::from_keymap(&cooked_conflict, Some("LOCAL")).err(),
         Expected::contract(
             "same physical input has two intents",
             Some(KeyError::Conflict),
@@ -76,7 +79,8 @@ fn a_literal_backslash_key_does_not_consume_the_next_binding() {
         }
         "HeroStop" { "Key" "S" }
     } } } }"#;
-    let keys = Keys::import(bytes, "TEST").unwrap();
+    let cooked = gemdota2_assets::cook::cook_keymap(bytes).unwrap();
+    let keys = Keys::from_keymap(&cooked, Some("TEST")).unwrap();
     expect(
         keys.lookup("\\".parse().unwrap()),
         Expected::contract("literal backslash binder", Some(Hotkey::Hold)),
@@ -88,8 +92,7 @@ fn a_literal_backslash_key_does_not_consume_the_next_binding() {
 }
 
 fn router() -> gemdota2_engine::api::InputRouter {
-    let data = Install::open().read("cfg/dotakeys.lst").unwrap();
-    gemdota2_engine::api::InputRouter::new(Keys::import(&data, "ARROW").unwrap())
+    gemdota2_engine::api::InputRouter::new(super::load_keys("ARROW"))
 }
 
 #[test]

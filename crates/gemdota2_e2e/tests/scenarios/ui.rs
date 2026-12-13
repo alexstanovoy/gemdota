@@ -381,3 +381,72 @@ pub(super) fn inspect_and_lock(left: &mut Client, hero: HeroId) {
         ),
     );
 }
+
+#[test]
+fn minimap_hero_icons_accurate_in_all_four_quadrants() {
+    use bota_proto::{Cheat, Vec2};
+    use gemdota2_ui::{Image, TextureId};
+    use std::collections::BTreeMap;
+
+    let server = Server::solo_cheats();
+    let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let mut hud = bar(4);
+    let minimap_img = Image::loaded(TextureId::new(1).unwrap(), [256, 256]).unwrap();
+    let hero_icon = Image::loaded(TextureId::new(2).unwrap(), [32, 32]).unwrap();
+    hud.set_art(BTreeMap::new(), BTreeMap::new(), Some(minimap_img));
+    let mut icons = BTreeMap::new();
+    icons.insert(HeroId::AXE, hero_icon.clone());
+    icons.insert(HeroId::PUDGE, hero_icon);
+    // Cooked Dota 7.42a MapFrame minimap_bounds: [-256, -256, 18944, 18944].
+    let bounds = [-256_i32, -256, 18944, 18944];
+    hud.set_extra_art(BTreeMap::new(), icons, BTreeMap::new(), Some(bounds));
+
+    let quadrants: [(&str, [i32; 2], bool, bool); 4] = [
+        ("NW", [3200, 15200], true, true),
+        ("NE", [15200, 15200], false, true),
+        ("SW", [3200, 3200], true, false),
+        ("SE", [15200, 3200], false, false),
+    ];
+
+    for (label, target, want_left, want_top) in quadrants {
+        let stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            stamp,
+            Action::Setup(Cheat::Teleport {
+                at: Vec2::from_ints(target[0], target[1]),
+            }),
+        ));
+        for _ in 0..3 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let now = radiant.now();
+        let frame = radiant.app().sample(now).unwrap();
+        let pos = frame.hero(SlotId(0)).unwrap().observation().pos;
+        let wx = pos.x.to_int();
+        let wy = pos.y.to_int();
+        super::bind_hud(&mut hud, now, radiant.app()).unwrap();
+
+        let minimap_id = hud.ui().resolve(hud.ui().root(), "minimap").unwrap();
+        let panel = hud.ui().panel(minimap_id).unwrap();
+        let map = panel.map.as_ref().expect("bound minimap model");
+        expect(
+            !map.markers.is_empty(),
+            Expected::contract("visible hero produces minimap marker", true),
+        );
+        let marker = &map.markers[0];
+        let nx = marker.center[0].raw() as f32 / 65536.0;
+        let ny = marker.center[1].raw() as f32 / 65536.0;
+        let exp_x = (wx - bounds[0]) as f32 / bounds[2] as f32;
+        let exp_y = (bounds[1] + bounds[3] - wy) as f32 / bounds[3] as f32;
+        let in_quadrant = (if want_left { nx < 0.35 } else { nx > 0.65 })
+            && (if want_top { ny < 0.35 } else { ny > 0.65 });
+        let exact = (nx - exp_x).abs() < 0.002 && (ny - exp_y).abs() < 0.002;
+        expect(
+            (label, in_quadrant, exact),
+            Expected::contract(
+                "hero icon projects accurately into its minimap quadrant with zero half-map shift",
+                (label, true, true),
+            ),
+        );
+    }
+}

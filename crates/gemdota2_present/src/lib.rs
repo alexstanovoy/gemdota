@@ -37,9 +37,9 @@ use gemdota2_render::{
 };
 use gemdota2_ui::{Pointer, PointerEvent};
 use pack::{
-    AudioInit, Hydrated, ParticleStage, bind_hud_regions, bind_particle_pages,
-    build_audio_from_pack, build_hud_from_pack, collect_stock_image_links, extract_terrain_grid,
-    ready_fog_bounds, ready_lighting, ready_water_flow, ready_world,
+    AudioInit, Hydrated, ParticleStage, bind_hud_regions, bind_hud_texture_regions,
+    bind_particle_pages, build_audio_from_pack, build_hud_from_pack, collect_stock_image_links,
+    ready_heightfield, ready_lighting, ready_map_frame, ready_water_flow, ready_world,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -51,9 +51,6 @@ pub use pack::MountStats;
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE;
 
 const EDGE_PAN_MARGIN_PX: u32 = 24;
-const UNMOUNTED_FOG_BOUNDS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
-const WORLD_OFFSET_Q16: i32 = pack::WORLD_OFFSET << 16;
-const WORLD_OFFSET_F32: f32 = pack::WORLD_OFFSET as f32;
 const WORLD_PROP_KEY: InstanceKey = InstanceKey {
     slot: u32::MAX - 1,
     generation: 0,
@@ -406,6 +403,8 @@ pub struct Presenter {
     camera: CameraRig,
     terrain: TerrainGrid,
     router: InputRouter,
+    keymap_template: Option<String>,
+    custom_keys: bool,
     ui: UiStage,
     effects: EffectStream,
     particles: ParticleStage,
@@ -445,6 +444,8 @@ impl Presenter {
             camera: CameraRig::new(at, Vec2::ZERO),
             terrain: TerrainGrid::default(),
             router: InputRouter::new(Keys::default()),
+            keymap_template: None,
+            custom_keys: false,
             ui: UiStage::default(),
             effects: EffectStream::default(),
             particles: ParticleStage::default(),
@@ -622,7 +623,8 @@ impl Presenter {
             return;
         };
         let version = app.residency_version();
-        let all_hydrated = self.hydrated.terrain_hydrated
+        let all_hydrated = self.hydrated.keys_hydrated
+            && self.hydrated.terrain_hydrated
             && self.hydrated.hud_hydrated
             && self.hydrated.particles_hydrated
             && self.hydrated.audio_hydrated;
@@ -631,28 +633,44 @@ impl Presenter {
         }
         let desc = app.descriptor();
 
-        // 1. TerrainGrid + camera bounds from cooked World asset.
-        if !self.hydrated.terrain_hydrated
-            && let Some(world) = ready_world(pack, assets, desc)
-        {
-            let bounds = desc.and_then(|d| d.fog_bounds);
-            if let Some((grid, min_xy, max_xy)) = extract_terrain_grid(pack, assets, world, bounds)
+        // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).
+        if !self.hydrated.keys_hydrated && !self.custom_keys {
+            if let Some(desc) = desc
+                && !desc.default_keymap.templates.is_empty()
+                && let Ok(keys) =
+                    Keys::from_keymap(&desc.default_keymap, self.keymap_template.as_deref())
+            {
+                self.router = InputRouter::new(keys.with_playback_defaults());
+                self.hydrated.keys_hydrated = true;
+            } else if desc.is_some() {
+                self.hydrated.keys_hydrated = true;
+            }
+        }
+
+        // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
+        if !self.hydrated.terrain_hydrated {
+            if let Some(frame) = ready_map_frame(pack, assets, desc) {
+                self.camera.set_map_frame(frame);
+            }
+            if let Some(hf) = ready_heightfield(pack, assets, desc)
+                && let Ok(grid) = TerrainGrid::from_heightfield(hf)
             {
                 self.terrain = grid;
-                self.camera.set_bounds(min_xy, max_xy);
+                self.hydrated.terrain_hydrated = true;
+            } else if ready_world(pack, assets, desc).is_some() {
                 self.hydrated.terrain_hydrated = true;
             }
         }
 
-        // 2. Stock Panorama HUD from cooked layouts/CSS/fonts/locales/icons.
+        // 2. Stock Panorama HUD from cooked layouts/CSS/fonts/locales/ShopCatalog/HudArt.
         if !self.hydrated.hud_hydrated
             && self.ui.hud.is_none()
             && let Some(desc) = desc
             && let Some(built) = build_hud_from_pack(pack, assets, desc, self.viewport, at)
         {
-            self.hydrated.hud_paths = built.paths.clone();
+            self.hydrated.hud_texture_links = built.texture_links;
             self.hydrated.hud_image_links = built.image_links;
-            if let Ok(surface) = UiSurface::new(built.hud.ui(), built.paths, BTreeMap::new()) {
+            if let Ok(surface) = UiSurface::new(built.hud.ui(), Vec::new(), BTreeMap::new()) {
                 self.ui.hud = Some((built.hud, surface));
                 self.hydrated.hud_hydrated = true;
                 self.scene_dirty = true;
@@ -876,7 +894,25 @@ impl Presenter {
     }
 
     pub fn mount_keys(&mut self, keys: Keys) {
+        self.custom_keys = true;
         self.router = InputRouter::new(keys.with_playback_defaults());
+    }
+
+    /// Select a named keymap preset from the mounted pack's cooked `DefaultKeymap`
+    /// (for example `"ARROW"` or `"WASD"`). If called before a pack is mounted,
+    /// the preset name is applied automatically when the pack hydrates.
+    pub fn select_keymap(&mut self, template: &str) -> Result<(), PresentError> {
+        self.keymap_template = Some(template.to_owned());
+        self.custom_keys = false;
+        if let Some(desc) = self.session.app().descriptor()
+            && !desc.default_keymap.templates.is_empty()
+        {
+            let keys = Keys::from_keymap(&desc.default_keymap, Some(template))
+                .map_err(|e| PresentError::Ui(format!("keymap {template}: {e:?}")))?;
+            self.router = InputRouter::new(keys.with_playback_defaults());
+            self.hydrated.keys_hydrated = true;
+        }
+        Ok(())
     }
 
     pub fn set_ally_click(&mut self, policy: AllyClick) {
@@ -1657,6 +1693,14 @@ impl Presenter {
             instance: Instance,
         }
 
+        let map_frame = {
+            let app = self.session.app();
+            app.pack()
+                .zip(app.assets())
+                .and_then(|(pack, assets)| ready_map_frame(pack, assets, app.descriptor()))
+        };
+        let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
+
         let scene = self.scene.as_mut().expect("scene rebuilt above");
         let mut staged_units: Vec<StagedUnit> = Vec::new();
         if let Some(frame) = &snap.frame {
@@ -1707,11 +1751,11 @@ impl Presenter {
         );
         if let Some(world_model) = scene.world_model {
             let offset_pose = gemdota2_gpu_types::Transform {
-                xy: [WORLD_OFFSET_Q16, WORLD_OFFSET_Q16],
+                xy: sim_offset_q16,
                 facing: 0,
             };
             let mut transform = GpuTransform::IDENTITY;
-            transform.origin = [WORLD_OFFSET_Q16, WORLD_OFFSET_Q16, 0];
+            transform.origin = [sim_offset_q16[0], sim_offset_q16[1], 0];
             bodies.push(Body {
                 key: WORLD_INSTANCE_KEY,
                 part: 0,
@@ -1728,8 +1772,8 @@ impl Presenter {
         }
         for (idx, inst) in scene.world_instances.iter().enumerate() {
             let mut transform = inst.transform;
-            transform.origin[0] = transform.origin[0].saturating_add(WORLD_OFFSET_Q16);
-            transform.origin[1] = transform.origin[1].saturating_add(WORLD_OFFSET_Q16);
+            transform.origin[0] = transform.origin[0].saturating_add(sim_offset_q16[0]);
+            transform.origin[1] = transform.origin[1].saturating_add(sim_offset_q16[1]);
             let pose = gemdota2_gpu_types::Transform {
                 xy: [transform.origin[0], transform.origin[1]],
                 facing: 0,
@@ -1786,12 +1830,8 @@ impl Presenter {
         }
 
         let app = self.session.app();
-        let fog_bounds = app
-            .pack()
-            .zip(app.assets())
-            .and_then(|(pack, assets)| ready_fog_bounds(pack, assets, app.descriptor()))
-            .unwrap_or(UNMOUNTED_FOG_BOUNDS);
-        let fog_patch = scene.fog.update(snap.frame.as_ref(), fog_bounds);
+        let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
+        let fog_patch = scene.fog.update(snap.frame.as_ref(), fog_bounds_opt);
         let mut deltas = Vec::new();
         let fog_delta = fog_patch.as_ref().map(|patch| Delta::Fog {
             origin: patch.origin,
@@ -1826,7 +1866,8 @@ impl Presenter {
             .camera
             .camera(at, self.viewport, &self.terrain, hero_pos)
             .map_err(|e| PresentError::Ui(format!("camera: {e:?}")))?;
-        let lighting_origin = [WORLD_OFFSET_F32, WORLD_OFFSET_F32];
+        let lighting_origin =
+            map_frame.map_or([0.0, 0.0], gemdota2_assets::MapFrame::sim_offset_f32);
         let render_view = view::camera_view(
             &camera,
             focus,
@@ -1834,7 +1875,7 @@ impl Presenter {
             lighting,
             lighting_origin,
             sample,
-            fog_bounds,
+            fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
         let stats = scene
             .renderer
@@ -1939,6 +1980,7 @@ fn rebuild_gpu_scene(
         })
         .collect();
 
+    let mut new_hud_texture_regions: Option<Vec<Option<PaintRegion>>> = None;
     let mut new_hud_regions: Option<BTreeMap<String, PaintRegion>> = None;
     let mut attempted_templates = BTreeSet::new();
 
@@ -1984,6 +2026,12 @@ fn rebuild_gpu_scene(
                 (None, Vec::new())
             };
 
+            if !hydrated.hud_texture_links.is_empty() {
+                new_hud_texture_regions = Some(bind_hud_texture_regions(
+                    &mut upload,
+                    &hydrated.hud_texture_links,
+                ));
+            }
             if !hydrated.hud_image_links.is_empty() {
                 new_hud_regions = Some(bind_hud_regions(&mut upload, &hydrated.hud_image_links));
             }
@@ -2038,6 +2086,9 @@ fn rebuild_gpu_scene(
         };
 
     if let Some((hud, surface)) = &mut ui.hud {
+        if let Some(tex_regions) = new_hud_texture_regions {
+            surface.texture_regions = tex_regions;
+        }
         if let Some(regions) = new_hud_regions {
             surface.regions.extend(regions);
         }

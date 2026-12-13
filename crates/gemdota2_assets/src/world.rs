@@ -5,6 +5,101 @@ use crate::{
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
+const MAX_HEIGHTFIELD_SIDE: u32 = 1025;
+const MAX_SIM_OFFSET: i32 = 32_767;
+
+/// Pre-cooked fixed-point terrain elevation grid in simulation coordinates (`bota` frame).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeightField {
+    /// Lower-left corner `[min_x, min_y]` in whole world units (simulation frame).
+    pub min_xy: [i32; 2],
+    /// Grid cell spacing in Q16.16 fixed-point world units (`> 0`).
+    pub cell_q16: i32,
+    /// Grid sample dimensions `[width, height]`.
+    pub size: [u32; 2],
+    /// Row-major Q16.16 Z heights (`size[0] * size[1]`).
+    pub heights: Vec<i32>,
+}
+wire!(HeightField {
+    min_xy,
+    cell_q16,
+    size,
+    heights
+});
+
+impl HeightField {
+    pub fn validate(&self) -> Result<()> {
+        let [w, h] = self.size;
+        if w < 2
+            || h < 2
+            || w > MAX_HEIGHTFIELD_SIDE
+            || h > MAX_HEIGHTFIELD_SIDE
+            || self.cell_q16 <= 0
+        {
+            return Err(Error::Invalid("world heightfield header"));
+        }
+        let expected = usize::try_from(u64::from(w).saturating_mul(u64::from(h)))
+            .map_err(|_| Error::Limit("world heightfield"))?;
+        if self.heights.len() != expected {
+            return Err(Error::Invalid("world heightfield samples"));
+        }
+        Ok(())
+    }
+}
+
+/// Cooked map spatial frame: simulation-space world, fog-of-war, and minimap bounds
+/// plus the exact Source 2 -> `bota` simulation coordinate translation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapFrame {
+    /// Exact translation `[dx, dy]` in whole world units mapping Source 2 centered
+    /// coordinates into `bota` simulation coordinates (`sim = source + sim_offset`).
+    pub sim_offset: [i32; 2],
+    /// Playable world / camera bounds `[min_x, min_y, width, height]` in simulation units.
+    pub world_bounds: [i32; 4],
+    /// Fog-of-war grid bounds `[min_x, min_y, width, height]` in simulation units.
+    pub fog_bounds: [i32; 4],
+    /// Minimap overview texture bounds `[min_x, min_y, width, height]` in simulation units.
+    pub minimap_bounds: [i32; 4],
+}
+wire!(MapFrame {
+    sim_offset,
+    world_bounds,
+    fog_bounds,
+    minimap_bounds
+});
+
+impl MapFrame {
+    #[must_use]
+    pub const fn sim_offset_q16(self) -> [i32; 2] {
+        [self.sim_offset[0] << 16, self.sim_offset[1] << 16]
+    }
+
+    #[must_use]
+    pub fn sim_offset_f32(self) -> [f32; 2] {
+        self.sim_offset.map(|v| v as f32)
+    }
+
+    #[must_use]
+    pub fn fog_bounds_f32(self) -> [f32; 4] {
+        self.fog_bounds.map(|v| v as f32)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self
+            .sim_offset
+            .iter()
+            .any(|&v| v.unsigned_abs() > MAX_SIM_OFFSET as u32)
+        {
+            return Err(Error::Invalid("map frame sim_offset"));
+        }
+        for rect in [self.world_bounds, self.fog_bounds, self.minimap_bounds] {
+            if rect[2] <= 0 || rect[3] <= 0 {
+                return Err(Error::Invalid("map frame bounds"));
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug)]
 pub struct World {
@@ -13,8 +108,8 @@ pub struct World {
     pub particles: Vec<Emitter>,
     pub sky: Option<Link<Material>>,
     pub lighting: Option<WorldLighting>,
-    /// Authored fog-of-war map extents `[[min_x, min_y], [max_x, max_y]]` in world units.
-    pub fog_bounds: Option<[[f32; 2]; 2]>,
+    pub map_frame: Option<MapFrame>,
+    pub heightfield: Option<HeightField>,
 }
 wire!(World {
     placements,
@@ -22,18 +117,15 @@ wire!(World {
     particles,
     sky,
     lighting,
-    fog_bounds
+    map_frame,
+    heightfield
 });
 
-/// Map-authored regional day/night lighting zones, light directions, distance fog curve,
+/// Map-authored regional day/night pre-linearized lighting zones, distance fog curve,
 /// day/night transition duration, and fixed tonemap exposure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldLighting {
     pub zones: Vec<LightZone>,
-    /// Global fallback sun direction `[pitch, yaw]` in Source degrees.
-    pub sun_dir: [f32; 2],
-    /// Global fallback specular direction `[pitch, yaw]` in Source degrees.
-    pub spec_dir: [f32; 2],
     /// Distance fog curve exponent from `env_fog_controller`.
     pub fog_exponent: f32,
     /// Seconds taken to transition between day and night (`foglerptime`).
@@ -43,14 +135,12 @@ pub struct WorldLighting {
 }
 wire!(WorldLighting {
     zones,
-    sun_dir,
-    spec_dir,
     fog_exponent,
     turn_secs,
     exposure
 });
 
-/// One regional `ent_dota_lightinfo` volume with day/night shading and per-period angles.
+/// One regional `ent_dota_lightinfo` volume with pre-linearized day/night shading.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightZone {
     pub center: [f32; 2],
@@ -58,64 +148,60 @@ pub struct LightZone {
     pub outer: f32,
     pub day: ZoneShade,
     pub night: ZoneShade,
-    /// Day and night sun `[pitch, yaw, roll]` angles in Source degrees, when authored per zone.
-    pub sun_angles: [Option<[f32; 3]>; 2],
-    /// Day and night sky ambient `[pitch, yaw, roll]` angles in Source degrees.
-    pub ambient_angles: [Option<[f32; 3]>; 2],
-    /// Day and night specular `[pitch, yaw, roll]` angles in Source degrees.
-    pub specular_angles: [Option<[f32; 3]>; 2],
 }
 wire!(LightZone {
     center,
     inner,
     outer,
     day,
-    night,
-    sun_angles,
-    ambient_angles,
-    specular_angles
+    night
 });
 
-/// Authored shading, distance fog, and FoW veil parameters for day or night in one zone.
+/// Pre-linearized shading, unit light directions, distance fog, and FoW veil parameters
+/// for day or night in one regional zone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoneShade {
-    /// Direct sun sRGB colour (0 to 255).
+    /// Unit vector pointing toward the sun (`+Z` upward for downward rays).
+    pub sun_direction: [f32; 3],
+    /// Unit vector pointing toward the sky hemisphere ambient lobe.
+    pub ambient_direction: [f32; 3],
+    /// Unit vector pointing toward the specular light source.
+    pub specular_direction: [f32; 3],
+    /// Direct sun linear RGB (pre-multiplied by `sun_scale`).
     pub sun: [f32; 3],
-    pub sun_scale: f32,
-    /// Hemisphere sky ambient sRGB colour (0 to 255).
-    pub sky: [f32; 3],
-    pub sky_scale: f32,
-    /// Hemisphere shade/ground sRGB colour (0 to 255).
+    /// Hemisphere sky ambient linear RGB (pre-multiplied by `sky_scale`).
+    pub ambient: [f32; 3],
+    /// Hemisphere shade linear RGB (pre-multiplied by `shade_scale`).
     pub shade: [f32; 3],
-    pub shade_scale: f32,
-    pub ground_scale: f32,
-    /// Specular highlight sRGB colour (0 to 255).
+    /// Hemisphere ground linear RGB (pre-multiplied by `ground_scale`).
+    pub ground: [f32; 3],
+    /// Specular highlight linear RGB.
     pub specular: [f32; 3],
-    /// Distance fog sRGB colour (0 to 255).
+    /// Distance fog linear RGB.
     pub fog: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
     /// Fog-of-war darkness divisor (`fog_light = 1 / veil_darkness`).
     pub veil_darkness: f32,
-    /// Fog-of-war veil RGB cast weights (0 to 255).
-    pub veil_cast: [f32; 3],
-    /// Skybox tint sRGB colour (0 to 255).
+    /// Normalized fog-of-war veil RGB cast weights (`veil_cast / 255`).
+    pub veil_tint: [f32; 3],
+    /// Skybox tint linear RGB.
     pub sky_tint: [f32; 3],
 }
 wire!(ZoneShade {
+    sun_direction,
+    ambient_direction,
+    specular_direction,
     sun,
-    sun_scale,
-    sky,
-    sky_scale,
+    ambient,
     shade,
-    shade_scale,
-    ground_scale,
+    ground,
     specular,
     fog,
     fog_start,
     fog_end,
     veil_darkness,
-    veil_cast,
+    veil_tint,
     sky_tint
 });
 
@@ -202,10 +288,11 @@ impl World {
         if let Some(lighting) = &self.lighting {
             lighting.validate()?;
         }
-        if let Some([min, max]) = self.fog_bounds
-            && (!finite(&min) || !finite(&max) || !(max[0] > min[0] && max[1] > min[1]))
-        {
-            return Err(Error::Invalid("world fog bounds"));
+        if let Some(map_frame) = &self.map_frame {
+            map_frame.validate()?;
+        }
+        if let Some(heightfield) = &self.heightfield {
+            heightfield.validate()?;
         }
         let mut refs = Vec::new();
         refs.extend(self.sky.map(Link::id));
@@ -244,9 +331,7 @@ impl WorldLighting {
         if self.zones.is_empty() || self.zones.len() > MAX_LIGHT_ZONES {
             return Err(Error::Invalid("world light zones"));
         }
-        if !finite(&self.sun_dir)
-            || !finite(&self.spec_dir)
-            || !self.fog_exponent.is_finite()
+        if !self.fog_exponent.is_finite()
             || self.fog_exponent <= 0.0
             || !self.turn_secs.is_finite()
             || self.turn_secs < 0.0
@@ -272,17 +357,6 @@ impl LightZone {
         {
             return Err(Error::Invalid("world light zone bounds"));
         }
-        for angles in self
-            .sun_angles
-            .iter()
-            .chain(&self.ambient_angles)
-            .chain(&self.specular_angles)
-            .flatten()
-        {
-            if !finite(angles) {
-                return Err(Error::Invalid("world light zone angles"));
-            }
-        }
         self.day.validate()?;
         self.night.validate()
     }
@@ -290,21 +364,19 @@ impl LightZone {
 
 impl ZoneShade {
     fn validate(&self) -> Result<()> {
-        if !finite(&self.sun)
-            || !finite(&self.sky)
-            || !finite(&self.shade)
-            || !finite(&self.specular)
-            || !finite(&self.fog)
-            || !finite(&self.veil_cast)
-            || !finite(&self.sky_tint)
-            || !self.sun_scale.is_finite()
-            || self.sun_scale < 0.0
-            || !self.sky_scale.is_finite()
-            || self.sky_scale < 0.0
-            || !self.shade_scale.is_finite()
-            || self.shade_scale < 0.0
-            || !self.ground_scale.is_finite()
-            || self.ground_scale < 0.0
+        let valid_dir = |d: &[f32; 3]| finite(d) && d.iter().any(|&v| v != 0.0);
+        let non_neg = |c: &[f32; 3]| c.iter().all(|&v| v.is_finite() && v >= 0.0);
+        if !valid_dir(&self.sun_direction)
+            || !valid_dir(&self.ambient_direction)
+            || !valid_dir(&self.specular_direction)
+            || !non_neg(&self.sun)
+            || !non_neg(&self.ambient)
+            || !non_neg(&self.shade)
+            || !non_neg(&self.ground)
+            || !non_neg(&self.specular)
+            || !non_neg(&self.fog)
+            || !non_neg(&self.veil_tint)
+            || !non_neg(&self.sky_tint)
             || !self.fog_start.is_finite()
             || !self.fog_end.is_finite()
             || self.fog_end <= self.fog_start

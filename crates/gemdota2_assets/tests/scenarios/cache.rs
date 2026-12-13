@@ -82,7 +82,9 @@ fn cache_cannot_publish_partial_or_mixed_data_and_repairs_a_corrupt_shard() {
 
 #[test]
 fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
-    use gemdota2_assets::Descriptor;
+    use gemdota2_assets::{
+        AbilitySpecials, DefaultKeymap, Descriptor, HudArt, MapFrame, ShopCatalog,
+    };
     let root = Scratch::new("descriptor");
     let cache = Cache::new(&root.0);
     let id = Identity::new([5; 32], [6; 32], Tier::Bc);
@@ -103,11 +105,19 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
         graph: pack.graph(),
         map_world: None,
         water_flow: None,
-        fog_bounds: Some([-8192, -8192, 16384, 16384]),
+        map_frame: Some(MapFrame {
+            sim_offset: [9216, 9216],
+            world_bounds: [-256, -256, 18944, 18944],
+            fog_bounds: [-256, -256, 18944, 18944],
+            minimap_bounds: [-256, -256, 18944, 18944],
+        }),
         hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
         fonts: vec!["panorama/fonts/radiance-regular.otf".into()],
         locales: vec!["resource/localization/dota_english.txt".into()],
-        minimap: None,
+        hud_art: HudArt::default(),
+        shop_catalog: ShopCatalog::default(),
+        default_keymap: DefaultKeymap::default(),
+        ability_specials: AbilitySpecials::default(),
         sound_manifests: vec!["soundevents/soundevents_manifest.vrman_c".into()],
         sound_mixers: Some("scripts/soundmixers.txt".into()),
         sound_vmix: Some("sounds/graphs/__main__.vmix_c".into()),

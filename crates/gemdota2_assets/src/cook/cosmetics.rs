@@ -60,7 +60,13 @@ impl Change {
         };
         let model = replacement
             .ends_with(".vmdl")
-            .then(|| plan.model(replacement, Class::Hero))
+            .then(|| {
+                if self.kind == "additional_wearable" {
+                    plan.static_model(replacement, Class::Hero)
+                } else {
+                    plan.model(replacement, Class::Hero)
+                }
+            })
             .transpose()?;
         let particle = replacement
             .ends_with(".vpcf")
@@ -311,7 +317,7 @@ fn wearable(
     mut groups: Vec<Choice>,
     plan: &mut Plan,
 ) -> Result<Part> {
-    let model = plan.model(path, Class::Hero)?;
+    let model = plan.static_model(path, Class::Hero)?;
     let bone_merge = if install.contains(&super::install::compiled(path)) {
         install.resource(path, |resource| {
             let rig = ModelRig::read(resource)?;

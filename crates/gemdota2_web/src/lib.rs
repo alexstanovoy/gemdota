@@ -7,8 +7,8 @@ use gemdota2_assets::{
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Control, Gesture, HostEvent, HostTime, Input, Instant, Keys, Match,
-    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Speed, Tick,
+    AllyClick, Clock, Control, Gesture, HostEvent, HostTime, Input, Instant, Match, Modifiers,
+    PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Speed, Tick,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -112,10 +112,10 @@ impl WebClient {
         format!("{:?}", self.presenter.phase())
     }
 
-    pub fn mount_keys(&mut self, bytes: &[u8], template: &str) -> Result<(), String> {
-        let keys = Keys::import(bytes, template).map_err(|e| format!("keys: {e:?}"))?;
-        self.presenter.mount_keys(keys);
-        Ok(())
+    pub fn select_keymap(&mut self, template: &str) -> Result<(), String> {
+        self.presenter
+            .select_keymap(template)
+            .map_err(|e| e.to_string())
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {

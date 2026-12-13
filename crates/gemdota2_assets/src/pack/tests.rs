@@ -131,3 +131,220 @@ fn a_foreign_graph_cannot_address_an_equal_slot_in_another_pack() {
         Err(Error::Stale)
     ));
 }
+
+#[test]
+fn pack_v7_rejected_with_specific_error() {
+    let mut pack_v7 = MAGIC.to_vec();
+    7_u16.write(&mut pack_v7);
+    identity().write(&mut pack_v7);
+    Vec::<Entry>::new().write(&mut pack_v7);
+    Vec::<Shard>::new().write(&mut pack_v7);
+    pack_v7.extend(blake3::hash(&pack_v7).as_bytes());
+    let pack_err = match Pack::open(&pack_v7, identity()) {
+        Ok(_) => panic!("pack v7 must be rejected"),
+        Err(err) => err,
+    };
+    assert!(matches!(pack_err, Error::Version(7)));
+    assert_eq!(pack_err.to_string(), "pack schema 7, expected 8");
+
+    let mut desc_v1 = b"GD2DESC\0".to_vec();
+    1_u16.write(&mut desc_v1);
+    desc_v1.extend(blake3::hash(&desc_v1).as_bytes());
+    let desc_err = crate::Descriptor::decode(&desc_v1).unwrap_err();
+    assert!(matches!(desc_err, Error::DescriptorVersion(1)));
+    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 2");
+}
+
+#[test]
+fn pack_v8_wire_schema_roundtrip() {
+    use crate::{
+        AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, Descriptor, HeightField, HeroArt,
+        HudArt, IconArt, KeyBinding, KeymapTemplate, MapFrame, Model, ShopCatalog, ShopCategory,
+        ShopItem, ShopTab, SourceModel, SpecialValue, Texture, World,
+        world::{LightZone, WorldLighting, ZoneShade},
+    };
+    let map_frame = MapFrame {
+        sim_offset: [9216, 9216],
+        world_bounds: [-256, -256, 18944, 18944],
+        fog_bounds: [-256, -256, 18944, 18944],
+        minimap_bounds: [-256, -256, 18944, 18944],
+    };
+    let heightfield = HeightField {
+        min_xy: [-256, -256],
+        cell_q16: 65536,
+        size: [2, 2],
+        heights: vec![0, 128 << 16, 128 << 16, 256 << 16],
+    };
+    let shade = ZoneShade {
+        sun_direction: [0.0, 0.0, 1.0],
+        ambient_direction: [0.0, 0.0, 1.0],
+        specular_direction: [0.0, 0.0, 1.0],
+        sun: [1.0, 0.9, 0.8],
+        ambient: [0.2, 0.25, 0.3],
+        shade: [0.1, 0.1, 0.15],
+        ground: [0.15, 0.12, 0.1],
+        specular: [0.5, 0.5, 0.5],
+        fog: [0.3, 0.4, 0.5],
+        sky_tint: [0.6, 0.7, 0.9],
+        fog_start: 1000.0,
+        fog_end: 4000.0,
+        veil_darkness: 0.5,
+        veil_tint: [0.2, 0.3, 0.4],
+    };
+    let lighting = WorldLighting {
+        zones: vec![LightZone {
+            center: [0.0, 0.0],
+            inner: 100.0,
+            outer: 1000.0,
+            day: shade,
+            night: shade,
+        }],
+        fog_exponent: 1.0,
+        turn_secs: 6.0,
+        exposure: 1.0,
+    };
+    let world_link = Link::<World>::world("maps/dota/world.vwrld_c").unwrap();
+    let static_link = Link::<Model>::from_digest([11; 16]);
+    let hero_link = Link::<Model>::from_digest([12; 16]);
+    let source_link = Link::<SourceModel>::from_digest([13; 16]);
+    let tex_link = Link::<Texture>::from_digest([14; 16]);
+
+    let static_model = Model {
+        source: None,
+        bones: Vec::new(),
+        attachments: Vec::new(),
+        groups: Vec::new(),
+        default_mask: 0,
+        skins: Vec::new(),
+        switch_distances: Vec::new(),
+        meshes: Vec::new(),
+        cloth: None,
+    };
+    let hero_model = Model {
+        source: Some(source_link),
+        bones: Vec::new(),
+        attachments: Vec::new(),
+        groups: Vec::new(),
+        default_mask: 0,
+        skins: Vec::new(),
+        switch_distances: Vec::new(),
+        meshes: Vec::new(),
+        cloth: None,
+    };
+    let world = World {
+        placements: Vec::new(),
+        grass: Vec::new(),
+        particles: Vec::new(),
+        sky: None,
+        lighting: Some(lighting.clone()),
+        map_frame: Some(map_frame),
+        heightfield: Some(heightfield.clone()),
+    };
+
+    let mut writer = Writer::new(identity(), 1 << 20).unwrap();
+    writer
+        .insert(
+            source_link,
+            &SourceModel {
+                bytes: vec![1, 2, 3],
+            },
+        )
+        .unwrap();
+    writer.insert(static_link, &static_model).unwrap();
+    writer.insert(hero_link, &hero_model).unwrap();
+    writer.insert(world_link, &world).unwrap();
+    let encoded = writer.finish().unwrap();
+    let pack = Pack::open(&encoded.index, identity()).unwrap();
+
+    let desc = Descriptor {
+        identity: identity(),
+        graph: pack.graph(),
+        map_world: Some(world_link),
+        water_flow: None,
+        map_frame: Some(map_frame),
+        hud_layouts: Vec::new(),
+        fonts: Vec::new(),
+        locales: Vec::new(),
+        hud_art: HudArt {
+            minimap: Some(tex_link),
+            heroes: vec![HeroArt {
+                hero_id: 2,
+                portrait: Some(tex_link),
+                selection_portrait: Some(tex_link),
+                minimap_icon: Some(tex_link),
+            }],
+            abilities: vec![IconArt {
+                id: 1,
+                texture: tex_link,
+            }],
+            items: vec![IconArt {
+                id: 46,
+                texture: tex_link,
+            }],
+        },
+        shop_catalog: ShopCatalog {
+            categories: vec![ShopCategory {
+                name: "consumables".into(),
+                tab: ShopTab::Basic,
+                items: vec![ShopItem {
+                    item_id: 46,
+                    key: "item_tpscroll".into(),
+                    secret_shop: false,
+                }],
+            }],
+        },
+        default_keymap: DefaultKeymap {
+            default_template: "ARROW".into(),
+            templates: vec![KeymapTemplate {
+                name: "ARROW".into(),
+                bindings: vec![KeyBinding {
+                    chord: "Q".into(),
+                    action: "AbilityPrimary1".into(),
+                }],
+            }],
+        },
+        ability_specials: AbilitySpecials {
+            entries: vec![AbilitySpecialEntry {
+                key: "item_tpscroll".into(),
+                values: vec![SpecialValue {
+                    name: "tooltip_channel_time".into(),
+                    levels: vec!["3".into()],
+                }],
+            }],
+        },
+        sound_manifests: Vec::new(),
+        sound_mixers: None,
+        sound_vmix: None,
+        ability_scripts: Vec::new(),
+        hero_scripts: Vec::new(),
+        ability_particles: Vec::new(),
+    };
+    let decoded_desc = Descriptor::decode(&desc.encode()).unwrap();
+    assert_eq!(decoded_desc, desc);
+    assert_eq!(
+        decoded_desc
+            .ability_specials
+            .value("item_tpscroll", "tooltip_channel_time"),
+        Some(&["3".to_owned()][..])
+    );
+
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    for req in pack.requests(assets.epoch()) {
+        let comp = pack.decode(req, &encoded.shards[req.ordinal()]).unwrap();
+        assets.publish(comp).unwrap();
+    }
+    let AssetState::Ready(dec_world) = assets.get(pack.key(world_link).unwrap()) else {
+        panic!("decoded world missing");
+    };
+    assert_eq!(dec_world.map_frame, Some(map_frame));
+    assert_eq!(dec_world.heightfield.as_ref(), Some(&heightfield));
+    assert_eq!(dec_world.lighting.as_ref(), Some(&lighting));
+    let AssetState::Ready(dec_static) = assets.get(pack.key(static_link).unwrap()) else {
+        panic!("decoded static model missing");
+    };
+    assert!(dec_static.source.is_none());
+    let AssetState::Ready(dec_hero) = assets.get(pack.key(hero_link).unwrap()) else {
+        panic!("decoded hero model missing");
+    };
+    assert_eq!(dec_hero.source, Some(source_link));
+}

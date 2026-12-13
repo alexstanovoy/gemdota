@@ -8,14 +8,14 @@ use gemdota2_assets::{
     cook::{cook_pack, inspect_replay, options_from_replay},
 };
 use gemdota2_engine::api::{
-    Action, Clock, Control, Gesture, Hover, Input, InputRouter, Instant, Keys, Perspective, Phase,
+    Action, Clock, Control, Gesture, Hover, Input, InputRouter, Instant, Perspective, Phase,
     PointerInput, Tick,
 };
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, feed_all_shards, gpu};
 use gemdota2_render::Batching;
 use gemdota2_testkit::{
-    Client, Expected, Install, Manual, Server,
+    Client, Expected, Manual, Server,
     capture::{render_and_readback, save_png},
     expect,
 };
@@ -559,9 +559,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
             .count(),
     );
     super::bind_hud(&mut hud, now, local.app()).unwrap();
-    let mut router = InputRouter::new(
-        Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
-    );
+    let mut router = InputRouter::new(super::load_keys("ARROW"));
     let hero_pos = frame.hero(SlotId(0)).unwrap().observation().pos;
     let cam = super::input::overhead(hero_pos);
     let hover_live = |hud: &mut gemdota2_engine::api::MatchHud,

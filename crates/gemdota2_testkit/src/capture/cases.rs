@@ -20,6 +20,7 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "map_mid_night_spectator",
     "hud_hover_ability_tooltip",
     "hud_hover_gold_tooltip",
+    "hud_minimap_hero_positions",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +65,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 7] = [
+static ALL_CASES: [TestCase; 8] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -106,6 +107,12 @@ static ALL_CASES: [TestCase; 7] = [
         description: "Hover TP Scroll slot: DOTATooltipAbility (Item) with TOWN PORTAL SCROLL inside viewport, zero camera drift",
         build: build_hud_hover_item_tooltip,
         verify: verify_hud_hover_item_tooltip,
+    },
+    TestCase {
+        id: "hud_minimap_hero_positions",
+        description: "Minimap hero icon projection (tick 60, Spectator): cooked MapFrame bounds, SW Radiant & NE Dire icons with zero half-map shift",
+        build: build_hud_minimap_hero_positions,
+        verify: verify_hud_minimap_hero_positions,
     },
 ];
 
@@ -204,6 +211,17 @@ fn build_hud_hover_item_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
         TOOLTIP_SETTLE_NS,
     ));
     spec
+}
+
+fn build_hud_minimap_hero_positions(replay: &Path, pack: &Path) -> FrameSpec {
+    base_spec(
+        "hud_minimap_hero_positions",
+        replay,
+        pack,
+        60,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    )
 }
 
 /// Build a dedicated FoW probe spec focused on a specific world point and perspective.
@@ -391,6 +409,96 @@ fn verify_hud_hover_item_tooltip(cap: &FrameCapture) -> Vec<String> {
             errs.push(format!(
                 "expected TP scroll tooltip text to contain TOWN PORTAL SCROLL, got {:?}",
                 tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+/// Verify that every visible hero in `cap.world.units` maps analytically onto a matching
+/// minimap marker under `cap.view.fog_bounds` with zero half-map shift.
+#[must_use]
+pub fn verify_minimap_hero_projection(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let [min_x, min_y, span_x, span_y] = cap.view.fog_bounds;
+    if !(span_x > 1000.0 && span_y > 1000.0) {
+        errs.push(format!(
+            "expected cooked Dota MapFrame fog_bounds, got {:?}",
+            cap.view.fog_bounds
+        ));
+        return errs;
+    }
+    let Some(minimap) = find_panel(&cap.ui.panels, "minimap") else {
+        errs.push("expected visible minimap panel".into());
+        return errs;
+    };
+    if !minimap.has_image {
+        errs.push("expected minimap panel to bind cooked overview texture".into());
+    }
+    if minimap.minimap_markers_norm_q16.len() != minimap.minimap_marker_count {
+        errs.push(format!(
+            "minimap marker snapshot mismatch: {} coords vs count {}",
+            minimap.minimap_markers_norm_q16.len(),
+            minimap.minimap_marker_count
+        ));
+    }
+    let heroes: Vec<_> = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Hero")
+        .collect();
+    if heroes.len() < 2 {
+        errs.push(format!(
+            "expected >= 2 heroes in WorldView, got {}",
+            heroes.len()
+        ));
+        return errs;
+    }
+    for hero in &heroes {
+        let wx = hero.pos_q16[0] as f32 / 65536.0;
+        let wy = hero.pos_q16[1] as f32 / 65536.0;
+        let exp_x = ((wx - min_x) / span_x).clamp(0.0, 1.0);
+        let exp_y = ((min_y + span_y - wy) / span_y).clamp(0.0, 1.0);
+        let matched = minimap.minimap_markers_norm_q16.iter().any(|&[mx, my]| {
+            let nx = mx as f32 / 65536.0;
+            let ny = my as f32 / 65536.0;
+            (nx - exp_x).abs() <= 0.002 && (ny - exp_y).abs() <= 0.002
+        });
+        if !matched {
+            errs.push(format!(
+                "hero {:?} at ({wx:.1}, {wy:.1}) expected minimap norm ({exp_x:.4}, {exp_y:.4}), got {:?}",
+                hero.template,
+                minimap
+                    .minimap_markers_norm_q16
+                    .iter()
+                    .map(|&[x, y]| [x as f32 / 65536.0, y as f32 / 65536.0])
+                    .collect::<Vec<_>>()
+            ));
+        }
+    }
+    errs
+}
+
+fn verify_hud_minimap_hero_positions(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_minimap_hero_projection(cap);
+    if cap.view.fog_bounds != [-256.0, -256.0, 18944.0, 18944.0] {
+        errs.push(format!(
+            "expected cooked Dota MapFrame [-256, -256, 18944, 18944], got {:?}",
+            cap.view.fog_bounds
+        ));
+    }
+    if let Some(minimap) = find_panel(&cap.ui.panels, "minimap") {
+        let norms: Vec<[f32; 2]> = minimap
+            .minimap_markers_norm_q16
+            .iter()
+            .map(|&[x, y]| [x as f32 / 65536.0, y as f32 / 65536.0])
+            .collect();
+        let has_sw = norms.iter().any(|&[nx, ny]| nx < 0.35 && ny > 0.65);
+        let has_ne = norms.iter().any(|&[nx, ny]| nx > 0.65 && ny < 0.35);
+        if !has_sw || !has_ne {
+            errs.push(format!(
+                "expected Radiant SW (nx<0.35, ny>0.65) and Dire NE (nx>0.65, ny<0.35) minimap icons with zero half-map shift, got {norms:?}"
             ));
         }
     }

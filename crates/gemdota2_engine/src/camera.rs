@@ -31,7 +31,6 @@ const FOCAL_SCALE: u64 = 1_000_000;
 const FOCAL_RATIO_DEFAULT: i64 = 952_099;
 const FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
 const FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
-const DEFAULT_BOUND: i64 = 8192 * Q16;
 
 /// Pure fixed-point heightfield supplying terrain elevation and ray-terrain depth.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +54,16 @@ impl TerrainGrid {
     #[must_use]
     pub const fn flat(height: Fixed) -> Self {
         Self::Flat(height)
+    }
+
+    /// Construct a height grid from a cooked Pack v8 `HeightField`.
+    pub fn from_heightfield(hf: &gemdota2_assets::HeightField) -> Result<Self, PickError> {
+        Self::from_heights(
+            Vec2::from_ints(hf.min_xy[0], hf.min_xy[1]),
+            Fixed { raw: hf.cell_q16 },
+            hf.size,
+            hf.heights.clone(),
+        )
     }
 
     /// Construct a height grid from row-major Q16.16 Z heights (`size[0] * size[1]`).
@@ -195,7 +204,7 @@ impl TerrainGrid {
 /// All motion is a pure closed-form function of `Instant`, with zero frame-delta accumulation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CameraRig {
-    bounds: [[i64; 2]; 2],
+    bounds: Option<[[i64; 2]; 2]>,
     anchor_at: Instant,
     anchor_focus: [i64; 2],
     key_pan: [i8; 2],
@@ -211,10 +220,7 @@ impl CameraRig {
     #[must_use]
     pub fn new(at: Instant, focus: Vec2) -> Self {
         Self {
-            bounds: [
-                [-DEFAULT_BOUND, -DEFAULT_BOUND],
-                [DEFAULT_BOUND, DEFAULT_BOUND],
-            ],
+            bounds: None,
             anchor_at: at,
             anchor_focus: [i64::from(focus.x.raw), i64::from(focus.y.raw)],
             key_pan: [0, 0],
@@ -228,11 +234,17 @@ impl CameraRig {
     }
 
     pub fn set_bounds(&mut self, min: Vec2, max: Vec2) {
-        self.bounds = [
+        self.bounds = Some([
             [i64::from(min.x.raw), i64::from(min.y.raw)],
             [i64::from(max.x.raw), i64::from(max.y.raw)],
-        ];
+        ]);
         self.anchor_focus = self.clamp(self.anchor_focus);
+    }
+
+    /// Apply cooked Pack v8 `MapFrame` world bounds to the camera rig.
+    pub fn set_map_frame(&mut self, frame: gemdota2_assets::MapFrame) {
+        let [x, y, w, h] = frame.world_bounds;
+        self.set_bounds(Vec2::from_ints(x, y), Vec2::from_ints(x + w, y + h));
     }
 
     pub fn set_angles(&mut self, yaw: Angle, pitch: Angle) {
@@ -305,10 +317,13 @@ impl CameraRig {
     }
 
     fn clamp(&self, xy: [i64; 2]) -> [i64; 2] {
-        [
-            xy[0].clamp(self.bounds[0][0], self.bounds[1][0]),
-            xy[1].clamp(self.bounds[0][1], self.bounds[1][1]),
-        ]
+        match self.bounds {
+            Some([lo, hi]) => [xy[0].clamp(lo[0], hi[0]), xy[1].clamp(lo[1], hi[1])],
+            None => [
+                xy[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+                xy[1].clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+            ],
+        }
     }
 
     fn velocity_dir(&self) -> [i8; 2] {

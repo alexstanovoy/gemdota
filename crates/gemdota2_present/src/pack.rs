@@ -1,9 +1,9 @@
 //! Runtime hydration of terrain, Panorama HUD, audio, and particles directly from
 //! a mounted `gemdota2_assets::Pack` + `Assets` + verified `Descriptor` (zero disk I/O).
-use bota_proto::{AbilityId, Fixed, HeroId, ItemId, Vec2};
+use bota_proto::{AbilityId, HeroId, ItemId};
 use gemdota2_assets::{
-    AssetState, Assets, Census, Descriptor, Link, Material, Pack, SourcePanorama, SourceParticle,
-    SourceSound, Texture, World,
+    AssetState, Assets, Census, Descriptor, HeightField, Link, MapFrame, Pack, SourcePanorama,
+    SourceParticle, SourceSound, Texture, World,
     texture::{Class, Packing, Role},
     world::WorldLighting,
 };
@@ -11,7 +11,7 @@ use gemdota2_audio::{
     Bindings, Catalog, Clip, Cooker, Epoch as AudioEpoch, Media, Perspective as AudioPerspective,
     Routing, Seed,
 };
-use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TerrainGrid, TickRate};
+use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TickRate};
 use gemdota2_particles::{
     ControlPoints, CpIndex, CpuParticleSim, GameTime as FxTime, Quat, Start as FxStart,
     Vec3 as FxVec3,
@@ -30,11 +30,7 @@ use std::{
     sync::Arc,
 };
 
-const TERRAIN_SAMPLES: u32 = 129;
 const MAX_ACTIVE_EFFECTS: usize = 48;
-/// Shift from Source 2 centered world coordinates (`[-MAP_SIZE/2 .. +MAP_SIZE/2]`)
-/// to `bota`'s simulation frame (`[0 .. MAP_SIZE]`).
-pub(crate) const WORLD_OFFSET: i32 = bota_core::rules::MAP_SIZE / 2;
 
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,12 +51,13 @@ pub struct MountStats {
 #[derive(Default)]
 pub(crate) struct Hydrated {
     pub last_residency_version: u64,
+    pub keys_hydrated: bool,
     pub terrain_hydrated: bool,
     pub hud_hydrated: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
-    pub hud_paths: Vec<String>,
+    pub hud_texture_links: Vec<Link<Texture>>,
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
 
@@ -97,364 +94,22 @@ pub(crate) fn ready_lighting<'a>(
     ready_world(pack, assets, descriptor)?.lighting.as_ref()
 }
 
-pub(crate) fn ready_fog_bounds(
+pub(crate) fn ready_map_frame(
     pack: &Pack,
     assets: &Assets,
     descriptor: Option<&Descriptor>,
-) -> Option<[f32; 4]> {
-    let offset = WORLD_OFFSET as f32;
-    if let Some(b) = descriptor.and_then(|d| d.fog_bounds) {
-        return Some([
-            b[0] as f32 + offset,
-            b[1] as f32 + offset,
-            b[2] as f32,
-            b[3] as f32,
-        ]);
-    }
-    ready_world(pack, assets, descriptor)
-        .and_then(|w| w.fog_bounds)
-        .map(|[lo, hi]| [lo[0] + offset, lo[1] + offset, hi[0] - lo[0], hi[1] - lo[1]])
+) -> Option<MapFrame> {
+    descriptor
+        .and_then(|d| d.map_frame)
+        .or_else(|| ready_world(pack, assets, descriptor)?.map_frame)
 }
 
-/// Extract a fixed-point `TerrainGrid` and camera bounds directly from the cooked
-/// `World` asset's terrain/water placements. Returns `None` if no terrain mesh is ready yet.
-pub(crate) fn extract_terrain_grid(
-    pack: &Pack,
-    assets: &Assets,
-    world: &World,
-    fog_bounds: Option<[i32; 4]>,
-) -> Option<(TerrainGrid, Vec2, Vec2)> {
-    let [min_x, min_y, span_x, span_y] = fog_bounds
-        .or_else(|| {
-            world.fog_bounds.map(|[lo, hi]| {
-                [
-                    lo[0].floor() as i32,
-                    lo[1].floor() as i32,
-                    (hi[0] - lo[0]).ceil() as i32,
-                    (hi[1] - lo[1]).ceil() as i32,
-                ]
-            })
-        })
-        .or_else(|| placement_bounds_xy(world))?;
-    let span = span_x.max(span_y).max(1024);
-    let side = TERRAIN_SAMPLES as usize;
-    let cell = span as f64 / (side - 1) as f64;
-    let mut grid = vec![f32::NEG_INFINITY; side * side];
-    let mut hits = 0usize;
-
-    // First pass: authored terrain (`multiblend` / `dota_terrain`) and `water_dota` meshes.
-    // Fallback pass if the map has no multiblend (e.g. demo arena): upward-facing low surfaces.
-    for terrain_only in [true, false] {
-        if !terrain_only && hits > side * side / 8 {
-            break;
-        }
-        for placement in &world.placements {
-            let Some(model_key) = pack.key(placement.model) else {
-                continue;
-            };
-            let AssetState::Ready(model) = assets.get(model_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_skin(model, placement.skin.as_deref());
-            let mask = model
-                .body_mask(placement.body)
-                .unwrap_or(model.default_mask);
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let mat_link = placement
-                        .overrides
-                        .iter()
-                        .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32))
-                        .map(|o| o.material)
-                        .or_else(|| model.material(primitive, skin));
-                    let is_terrain = mat_link
-                        .and_then(|link| pack.key(link))
-                        .and_then(|key| match assets.get(key) {
-                            AssetState::Ready(m) => Some(is_terrain_material(m)),
-                            _ => None,
-                        })
-                        .unwrap_or(false);
-                    if terrain_only && !is_terrain {
-                        continue;
-                    }
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        continue;
-                    };
-                    let mut raster = HeightRaster {
-                        grid: &mut grid,
-                        side,
-                        min_x: f64::from(min_x),
-                        min_y: f64::from(min_y),
-                        cell,
-                    };
-                    hits += raster.triangles(
-                        buffer,
-                        &primitive.indices,
-                        placement.transform,
-                        !terrain_only,
-                    );
-                }
-            }
-        }
-    }
-
-    if hits == 0 {
-        return None;
-    }
-
-    // Fill unvisited boundary cells with nearest-neighbor height (bounded sweeps).
-    let mut sum = 0.0_f64;
-    let mut count = 0_u64;
-    for &z in &grid {
-        if z.is_finite() {
-            sum += f64::from(z);
-            count += 1;
-        }
-    }
-    let fallback = if count > 0 {
-        (sum / count as f64) as f32
-    } else {
-        128.0
-    };
-    fill_missing_cells(&mut grid, side, fallback);
-
-    let heights: Vec<i32> = grid
-        .into_iter()
-        .map(|z| {
-            let scaled = (f64::from(z) * 65536.0).round();
-            scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
-        })
-        .collect();
-    let cell_fixed = Fixed {
-        raw: ((cell * 65536.0).round() as i64).clamp(1, i64::from(i32::MAX)) as i32,
-    };
-    let min_xy = Vec2::from_ints(min_x + WORLD_OFFSET, min_y + WORLD_OFFSET);
-    let max_xy = Vec2::from_ints(min_x + span + WORLD_OFFSET, min_y + span + WORLD_OFFSET);
-    let terrain = TerrainGrid::from_heights(
-        min_xy,
-        cell_fixed,
-        [TERRAIN_SAMPLES, TERRAIN_SAMPLES],
-        heights,
-    )
-    .ok()?;
-    Some((terrain, min_xy, max_xy))
-}
-
-fn placement_bounds_xy(world: &World) -> Option<[i32; 4]> {
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for p in &world.placements {
-        let x = p.transform[0][3];
-        let y = p.transform[1][3];
-        if x.is_finite() && y.is_finite() {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
-        }
-    }
-    if !(min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite()) {
-        return None;
-    }
-    let span_x = (max_x - min_x).ceil().max(1024.0) as i32;
-    let span_y = (max_y - min_y).ceil().max(1024.0) as i32;
-    Some([min_x.floor() as i32, min_y.floor() as i32, span_x, span_y])
-}
-
-fn is_terrain_material(mat: &Material) -> bool {
-    matches!(
-        mat.shader.trim_end_matches(".vfx"),
-        "multiblend" | "dota_terrain" | "water_dota"
-    )
-}
-
-fn resolve_skin(model: &gemdota2_assets::Model, skin: Option<&str>) -> usize {
-    let Some(name) = skin else {
-        return 0;
-    };
-    model
-        .skins
-        .iter()
-        .position(|s| s.name == name)
-        .or_else(|| {
-            name.parse::<usize>()
-                .ok()
-                .filter(|&i| i < model.skins.len())
-        })
-        .unwrap_or(0)
-}
-
-#[derive(Clone, Copy)]
-struct Tri2D {
-    p: [[f64; 3]; 3],
-}
-
-fn transform_point(m: [[f32; 4]; 3], raw: [i64; 3]) -> [f64; 3] {
-    let x = raw[0] as f64 / 65536.0;
-    let y = raw[1] as f64 / 65536.0;
-    let z = raw[2] as f64 / 65536.0;
-    [
-        f64::from(m[0][0]) * x
-            + f64::from(m[0][1]) * y
-            + f64::from(m[0][2]) * z
-            + f64::from(m[0][3]),
-        f64::from(m[1][0]) * x
-            + f64::from(m[1][1]) * y
-            + f64::from(m[1][2]) * z
-            + f64::from(m[1][3]),
-        f64::from(m[2][0]) * x
-            + f64::from(m[2][1]) * y
-            + f64::from(m[2][2]) * z
-            + f64::from(m[2][3]),
-    ]
-}
-
-struct HeightRaster<'a> {
-    grid: &'a mut [f32],
-    side: usize,
-    min_x: f64,
-    min_y: f64,
-    cell: f64,
-}
-
-impl HeightRaster<'_> {
-    fn triangles(
-        &mut self,
-        buffer: &gemdota2_assets::model::VertexBuffer,
-        indices: &[u32],
-        transform: [[f32; 4]; 3],
-        filter_ground: bool,
-    ) -> usize {
-        let mut hits = 0usize;
-        let side = self.side;
-        let inv_cell = self.cell.recip();
-        for &[a, b, c] in indices.as_chunks::<3>().0 {
-            let (Some(pa), Some(pb), Some(pc)) = (
-                buffer.positions.get(a as usize),
-                buffer.positions.get(b as usize),
-                buffer.positions.get(c as usize),
-            ) else {
-                continue;
-            };
-            let tri = Tri2D {
-                p: [
-                    transform_point(transform, pa),
-                    transform_point(transform, pb),
-                    transform_point(transform, pc),
-                ],
-            };
-            if filter_ground {
-                let max_z = tri.p[0][2].max(tri.p[1][2]).max(tri.p[2][2]);
-                let min_z = tri.p[0][2].min(tri.p[1][2]).min(tri.p[2][2]);
-                if max_z > 768.0 || min_z < -512.0 {
-                    continue;
-                }
-            }
-            let ux = tri.p[1][0] - tri.p[0][0];
-            let uy = tri.p[1][1] - tri.p[0][1];
-            let vx = tri.p[2][0] - tri.p[0][0];
-            let vy = tri.p[2][1] - tri.p[0][1];
-            let denom = ux * vy - uy * vx;
-            if denom.abs() < 1e-3 {
-                continue;
-            }
-            let inv_denom = denom.recip();
-            let gx0 = ((tri.p[0][0].min(tri.p[1][0]).min(tri.p[2][0]) - self.min_x) * inv_cell)
-                .floor()
-                .max(0.0) as usize;
-            let gx1 = ((tri.p[0][0].max(tri.p[1][0]).max(tri.p[2][0]) - self.min_x) * inv_cell)
-                .ceil()
-                .min((side - 1) as f64) as usize;
-            let gy0 = ((tri.p[0][1].min(tri.p[1][1]).min(tri.p[2][1]) - self.min_y) * inv_cell)
-                .floor()
-                .max(0.0) as usize;
-            let gy1 = ((tri.p[0][1].max(tri.p[1][1]).max(tri.p[2][1]) - self.min_y) * inv_cell)
-                .ceil()
-                .min((side - 1) as f64) as usize;
-            if gx0 >= side || gy0 >= side {
-                continue;
-            }
-            for gy in gy0..=gy1.min(side - 1) {
-                let py = self.min_y + gy as f64 * self.cell;
-                for gx in gx0..=gx1.min(side - 1) {
-                    let px = self.min_x + gx as f64 * self.cell;
-                    let wx = px - tri.p[0][0];
-                    let wy = py - tri.p[0][1];
-                    let s = (wx * vy - wy * vx) * inv_denom;
-                    let t = (ux * wy - uy * wx) * inv_denom;
-                    if s >= -1e-4 && t >= -1e-4 && s + t <= 1.0001 {
-                        let z = (tri.p[0][2]
-                            + s * (tri.p[1][2] - tri.p[0][2])
-                            + t * (tri.p[2][2] - tri.p[0][2]))
-                            as f32;
-                        let slot = &mut self.grid[gy * side + gx];
-                        if z.is_finite() && z > *slot {
-                            if !slot.is_finite() {
-                                hits += 1;
-                            }
-                            *slot = z;
-                        }
-                    }
-                }
-            }
-        }
-        hits
-    }
-}
-
-fn fill_missing_cells(grid: &mut [f32], side: usize, fallback: f32) {
-    let mut next = grid.to_vec();
-    for _ in 0..16 {
-        let mut remaining = 0usize;
-        for y in 0..side {
-            for x in 0..side {
-                let idx = y * side + x;
-                if grid[idx].is_finite() {
-                    continue;
-                }
-                let mut sum = 0.0_f32;
-                let mut n = 0_u32;
-                for (dx, dy) in [(-1_isize, 0_isize), (1, 0), (0, -1), (0, 1)] {
-                    let nx = x as isize + dx;
-                    let ny = y as isize + dy;
-                    if nx >= 0 && ny >= 0 && (nx as usize) < side && (ny as usize) < side {
-                        let v = grid[ny as usize * side + nx as usize];
-                        if v.is_finite() {
-                            sum += v;
-                            n += 1;
-                        }
-                    }
-                }
-                if n > 0 {
-                    next[idx] = sum / n as f32;
-                } else {
-                    remaining += 1;
-                }
-            }
-        }
-        grid.copy_from_slice(&next);
-        if remaining == 0 {
-            return;
-        }
-    }
-    for v in grid {
-        if !v.is_finite() {
-            *v = fallback;
-        }
-    }
+pub(crate) fn ready_heightfield<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    descriptor: Option<&Descriptor>,
+) -> Option<&'a HeightField> {
+    ready_world(pack, assets, descriptor)?.heightfield.as_ref()
 }
 
 /// Normalize a Panorama image URI (`s2r://`, `file://`, `{images}/...png`) to its cooked `.vtex_c` path.
@@ -505,15 +160,15 @@ fn read_sound_entry(pack: &Pack, assets: &Assets, path: &str) -> Result<Vec<u8>,
     Err(format!("missing pack sound resource {path}"))
 }
 
-/// Mounted Panorama HUD plus its resolved texture link table.
+/// Mounted Panorama HUD plus its resolved texture link tables.
 pub(crate) struct BuiltHud {
     pub hud: MatchHud,
-    pub paths: Vec<String>,
+    pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
 
 /// Mount the stock Panorama HUD from cooked pack entries (layouts, stylesheets,
-/// OpenType fonts, localization tables, hero portraits, spell icons, minimap).
+/// OpenType fonts, localization tables, cooked `ShopCatalog`, and `HudArt`).
 pub(crate) fn build_hud_from_pack(
     pack: &Pack,
     assets: &Assets,
@@ -590,24 +245,13 @@ pub(crate) fn build_hud_from_pack(
         // Partial or malformed localization tables fall back to token keys.
     }
 
-    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
-    let ui_time = UiTime::from_micros(at.nanos() / 1000);
-    let stock = Stock::new(
-        DocumentId::new(1).expect("nonzero doc id"),
-        vp,
-        ui_time,
-        &index,
-        Arc::new(fonts),
-        Arc::new(locale),
-        |p| read_panorama_entry(pack, assets, p),
-    );
-    let hud = Hud::with_history(stock, 6, &[], 8).ok()?;
-    let mut match_hud = MatchHud::new(hud);
-
-    // Resolve resident portraits, spell icons, and minimap texture from the pack.
-    let mut paths = Vec::new();
-    let mut image_links = BTreeMap::new();
-    let mut register_texture = |logical_path: String, link: Link<Texture>| -> Option<UiImage> {
+    // Resolve resident portraits, icons, and minimap texture directly from the cooked `HudArt` index.
+    let mut texture_links: Vec<Link<Texture>> = Vec::new();
+    let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
+    let mut register_texture = |link: Link<Texture>| -> Option<UiImage> {
+        if let Some(&(id, display)) = seen_links.get(&link) {
+            return UiImage::loaded(id, display);
+        }
         let key = pack.key(link)?;
         let AssetState::Ready(tex) = assets.get(key) else {
             return None;
@@ -615,75 +259,82 @@ pub(crate) fn build_hud_from_pack(
         let display = tex
             .display()
             .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-        paths.push(logical_path.clone());
-        image_links.insert(logical_path, link);
-        UiImage::loaded(TextureId::new(paths.len() as u32)?, display)
+        texture_links.push(link);
+        let id = TextureId::new(texture_links.len() as u32)?;
+        seen_links.insert(link, (id, display));
+        UiImage::loaded(id, display)
     };
 
     let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     let mut hud_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     let mut minimap_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
-    for def in &bota_core::HEROES {
-        let p = format!("panorama/images/heroes/{}_png.vtex_c", def.key);
-        if let Ok(link) = Link::<Texture>::interface_texture(&p)
-            && let Some(img) = register_texture(p, link)
+    for entry in &desc.hud_art.heroes {
+        let id = HeroId(entry.hero_id);
+        if let Some(link) = entry.portrait
+            && let Some(img) = register_texture(link)
         {
-            hero_portraits.insert(def.id, img);
+            hero_portraits.insert(id, img);
         }
-        let sel = format!("panorama/images/heroes/selection/{}_png.vtex_c", def.key);
-        if let Ok(link) = Link::<Texture>::interface_texture(&sel)
-            && let Some(img) = register_texture(sel, link)
+        if let Some(link) = entry.selection_portrait
+            && let Some(img) = register_texture(link)
         {
-            hud_portraits.insert(def.id, img);
+            hud_portraits.insert(id, img);
         }
-        let icon = format!("panorama/images/heroes/icons/{}_png.vtex_c", def.key);
-        if let Ok(link) = Link::<Texture>::interface_texture(&icon)
-            && let Some(img) = register_texture(icon, link)
+        if let Some(link) = entry.minimap_icon
+            && let Some(img) = register_texture(link)
         {
-            minimap_icons.insert(def.id, img);
+            minimap_icons.insert(id, img);
         }
     }
 
     let mut ability_icons: BTreeMap<AbilityId, UiImage> = BTreeMap::new();
-    for def in &bota_core::HEROES {
-        for &ab in def.abilities.iter().chain(&def.innate) {
-            if ability_icons.contains_key(&ab) {
-                continue;
-            }
-            if let Some(ab_def) = bota_core::ability_def(ab) {
-                let p = format!("panorama/images/spellicons/{}_png.vtex_c", ab_def.key);
-                if let Ok(link) = Link::<Texture>::interface_texture(&p)
-                    && let Some(img) = register_texture(p, link)
-                {
-                    ability_icons.insert(ab, img);
-                }
-            }
+    for entry in &desc.hud_art.abilities {
+        if let Some(img) = register_texture(entry.texture) {
+            ability_icons.insert(AbilityId(entry.id), img);
         }
     }
 
     let mut item_icons: BTreeMap<ItemId, UiImage> = BTreeMap::new();
-    for def in &bota_core::ITEMS {
-        if def.retired || def.key.is_empty() || item_icons.contains_key(&def.id) {
-            continue;
-        }
-        let short = def.key.strip_prefix("item_").unwrap_or(def.key);
-        let p = format!("panorama/images/items/{short}_png.vtex_c");
-        if let Ok(link) = Link::<Texture>::interface_texture(&p)
-            && let Some(img) = register_texture(p, link)
-        {
-            item_icons.insert(def.id, img);
+    for entry in &desc.hud_art.items {
+        if let Some(img) = register_texture(entry.texture) {
+            item_icons.insert(ItemId(entry.id), img);
         }
     }
 
-    let minimap = desc
-        .minimap
-        .and_then(|link| register_texture("panorama/images/minimap/overview_vtex_c".into(), link));
-    let map_bounds = desc.fog_bounds.unwrap_or([-8192, -8192, 16384, 16384]);
+    let minimap = desc.hud_art.minimap.and_then(&mut register_texture);
+
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    let fonts = Arc::new(fonts);
+    let locale = Arc::new(locale);
+    let make_stock = || {
+        Stock::new(
+            DocumentId::new(1).expect("nonzero doc id"),
+            vp,
+            ui_time,
+            &index,
+            Arc::clone(&fonts),
+            Arc::clone(&locale),
+            |p| read_panorama_entry(pack, assets, p),
+        )
+    };
+    let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
+        MatchHud::with_shop(make_stock(), 6, 8, &desc.shop_catalog, |id| {
+            item_icons.get(&id).cloned()
+        })
+        .or_else(|_| Hud::with_history(make_stock(), 6, &[], 8).map(MatchHud::new))
+        .ok()?
+    } else {
+        MatchHud::new(Hud::with_history(make_stock(), 6, &[], 8).ok()?)
+    };
+
+    let map_bounds = ready_map_frame(pack, assets, Some(desc)).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
 
     // Record every Stock(...) image referenced by layouts, CSS, opacity masks, and hidden tooltips,
     // and register each texture's natural display dimensions for aspect-preserving CSS sizing.
+    let mut image_links = BTreeMap::new();
     for raw in match_hud.stock_image_paths() {
         register_stock_image_link(pack, assets, &raw, &mut image_links, &mut match_hud);
     }
@@ -697,7 +348,7 @@ pub(crate) fn build_hud_from_pack(
 
     Some(BuiltHud {
         hud: match_hud,
-        paths,
+        texture_links,
         image_links,
     })
 }
@@ -756,7 +407,24 @@ pub(crate) fn collect_stock_image_links(
     }
 }
 
-/// Bind resident HUD texture links onto isolated overlay pages (`OverlayPageId(1..)`)
+/// Bind indexed `HudArt` texture links onto isolated overlay pages (`OverlayPageId(1..)`)
+/// preserving 1-based `TextureId` order.
+pub(crate) fn bind_hud_texture_regions(
+    upload: &mut Upload<'_>,
+    links: &[Link<Texture>],
+) -> Vec<Option<PaintRegion>> {
+    links
+        .iter()
+        .map(|&link| {
+            upload.overlay_image(link).ok().map(|(image, packing)| {
+                let ycocg = matches!(packing, Packing::YCoCg);
+                PaintRegion::full(image.page.get(), image.layer, ycocg)
+            })
+        })
+        .collect()
+}
+
+/// Bind resident stock HUD texture links onto isolated overlay pages (`OverlayPageId(1..)`)
 /// and return `PaintRegion`s.
 pub(crate) fn bind_hud_regions(
     upload: &mut Upload<'_>,

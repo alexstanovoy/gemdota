@@ -54,24 +54,24 @@ impl FogGrid {
         &self.current
     }
 
-    /// Recompute visibility from `frame` over `fog_bounds` (`[min_x, min_y, width, height]`)
+    /// Recompute visibility from `frame` over cooked `fog_bounds` (`[min_x, min_y, width, height]`)
     /// and return the minimal dirty `FogPatch` if any texel changed (or on initial upload).
     pub fn update(
         &mut self,
         frame: Option<&WorldFrame<'_>>,
-        fog_bounds: [f32; 4],
+        fog_bounds: Option<[f32; 4]>,
     ) -> Option<FogPatch> {
-        let clear_full = match frame {
-            None => true,
-            Some(f) => f.perspective() == Perspective::Spectator || f.all_vision(),
+        let clear_full = match (frame, fog_bounds) {
+            (None, _) | (_, None) => true,
+            (Some(f), Some(_)) => f.perspective() == Perspective::Spectator || f.all_vision(),
         };
         if clear_full {
             self.scratch.fill(255);
-        } else if let Some(f) = frame
+        } else if let (Some(f), Some(bounds)) = (frame, fog_bounds)
             && let Perspective::Team(team) = f.perspective()
         {
             let sources = collect_team_sight(f, team);
-            rasterize_sight(self.size, fog_bounds, &sources, &mut self.scratch);
+            rasterize_sight(self.size, bounds, &sources, &mut self.scratch);
         }
         self.diff_and_commit()
     }
@@ -255,11 +255,12 @@ mod tests {
     #[test]
     fn fog_grid_emits_no_patch_when_unchanged_and_minimal_patch_when_changed() {
         let mut grid = FogGrid::new(32);
-        let bounds = [-1000.0, -1000.0, 2000.0, 2000.0];
+        let bounds = Some([-1000.0, -1000.0, 2000.0, 2000.0]);
         let initial = grid.update(None, bounds).expect("initial upload");
         assert_eq!(initial.origin, [0, 0]);
         assert_eq!(initial.size, [32, 32]);
         assert!(initial.bytes.iter().all(|&b| b == 255));
         assert!(grid.update(None, bounds).is_none());
+        assert!(grid.update(None, None).is_none());
     }
 }

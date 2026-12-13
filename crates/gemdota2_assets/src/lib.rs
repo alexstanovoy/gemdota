@@ -10,6 +10,7 @@ mod cache;
 pub mod cook;
 pub mod deform;
 pub mod descriptor;
+pub mod hud;
 pub mod material;
 pub mod model;
 mod pack;
@@ -27,6 +28,10 @@ pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, Missin
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
 pub use descriptor::{Descriptor, NamedPath, ParticleBinding};
+pub use hud::{
+    AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
+    KeymapTemplate, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
+};
 pub use material::Material;
 pub use model::Model;
 pub use pack::{Encoded, Identity, Pack, Request, Writer};
@@ -37,6 +42,7 @@ pub use schema::{
 };
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;
+pub use world::{HeightField, LightZone, MapFrame, WorldLighting, ZoneShade};
 
 /// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
 pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
@@ -46,6 +52,11 @@ pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity
 pub enum Error {
     #[error("pack schema {0}, expected {version}", version = pack::VERSION)]
     Version(u16),
+    #[error(
+        "descriptor schema {0}, expected {version}",
+        version = descriptor::DESCRIPTOR_VERSION
+    )]
+    DescriptorVersion(u16),
     #[error("pack identity {found}, expected {expected}")]
     Identity {
         found: Box<Identity>,

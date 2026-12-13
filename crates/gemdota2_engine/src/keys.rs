@@ -1,10 +1,10 @@
-//! Resolve a shipped DOTAKeys template once at load. Interpret binder names
-//! as data. In particular no console command in a profile is executed.
+//! Resolve a cooked Pack v8 `DefaultKeymap` template once at load. Interpret
+//! binder names as data. In particular no console command in a profile is executed.
 use crate::api::Perspective;
 use alloc::collections::BTreeMap;
 use bota_proto::Team;
 use core::str::FromStr;
-use heatel::keyvalues::{Kv, decode_text, parse_ordered};
+use gemdota2_assets::DefaultKeymap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyError {
@@ -210,22 +210,6 @@ fn action(name: &str) -> Option<Hotkey> {
     }
 }
 
-fn binding(row: &Kv) -> Result<Option<Chord>, KeyError> {
-    let Some(key) = row.as_str().or_else(|| row.trimmed("Key")) else {
-        return Ok(None);
-    };
-    if key.is_empty() || key.eq_ignore_ascii_case("NONE") || key.eq_ignore_ascii_case("UNBOUND") {
-        return Ok(None);
-    }
-    let mut chord = key.parse::<Chord>()?;
-    if let Some(modifiers) = row.nonempty("Modifier") {
-        for flag in modifiers.split(['+', ' ']).filter(|v| !v.is_empty()) {
-            chord.add(flag)?;
-        }
-    }
-    Ok(Some(chord))
-}
-
 pub struct Keys {
     bindings: BTreeMap<Chord, Hotkey>,
     playback: BTreeMap<Chord, PlaybackKey>,
@@ -242,70 +226,19 @@ impl Default for Keys {
 }
 
 impl Keys {
-    pub fn import(bytes: &[u8], template: &str) -> Result<Self, KeyError> {
-        if bytes.len() > 1 << 20 {
-            return Err(KeyError::Size);
-        }
-        let text = decode_text(bytes).map_err(|_| KeyError::Syntax)?;
-        // The list writes a lone backslash as a literal key, where a
-        // general KeyValues lexer would see an escaped closing quote.
-        let mut normalized = alloc::string::String::with_capacity(text.len());
-        for line in text.lines() {
-            if line
-                .trim()
-                .strip_prefix(r#""Key""#)
-                .is_some_and(|value| value.trim() == r#""\""#)
-            {
-                normalized.push_str(r#""Key" \"#);
-            } else {
-                normalized.push_str(line);
-            }
-            normalized.push('\n');
-        }
-        let root = parse_ordered(&normalized).map_err(|_| KeyError::Syntax)?;
-        let list = root.get("DOTAKeys").ok_or(KeyError::Syntax)?;
-        let rows = list
-            .get("Templates")
-            .and_then(|v| v.get(template))
-            .and_then(|v| v.get("Keys"))
-            .and_then(Kv::block)
-            .ok_or(KeyError::Template)?;
+    /// Load a named template (or `keymap.default_template` when `None`) from a
+    /// cooked Pack v8 `DefaultKeymap`.
+    pub fn from_keymap(keymap: &DefaultKeymap, template: Option<&str>) -> Result<Self, KeyError> {
+        let name = template.unwrap_or(&keymap.default_template);
+        let preset = keymap.template(name).ok_or(KeyError::Template)?;
         let mut keys = BTreeMap::new();
-        let mut direct = BTreeMap::new();
-        let mut insert = |key, intent| {
-            if keys.insert(key, intent).is_some_and(|old| old != intent) {
-                Err(KeyError::Conflict)
-            } else {
-                Ok(())
-            }
-        };
-        for (name, row) in rows {
-            if let Some(intent) = action(name) {
-                let chord = binding(row)?;
-                direct.insert(name.as_str(), chord);
-                if let Some(key) = chord {
-                    insert(key, intent)?;
-                }
-            }
-        }
-        for (name, row) in list
-            .children_of("Commands")
-            .iter()
-            .flat_map(|(_, group)| group.children())
-        {
-            if direct.contains_key(name.as_str()) {
-                continue;
-            }
-            let (Some(intent), Some(base), Some(modifier)) = (
-                action(name),
-                row.nonempty("Dependency"),
-                row.nonempty("DependencyModifier"),
-            ) else {
+        for entry in &preset.bindings {
+            let Some(intent) = action(&entry.action) else {
                 continue;
             };
-            if let Some(&Some(mut chord)) = direct.get(base) {
-                chord.add(modifier)?;
-                insert(chord, intent)?;
+            let chord = entry.chord.parse::<Chord>()?;
+            if keys.insert(chord, intent).is_some_and(|old| old != intent) {
+                return Err(KeyError::Conflict);
             }
         }
         Ok(Self {

@@ -1,13 +1,11 @@
 use bota_proto::{Cheat, ClientMsg, Fixed, HeroId, Order, RejectReason, SlotId, Vec2};
-use gemdota2_engine::api::{Action, AppError, Input, InputRouter, KeyRoute, Keys};
+use gemdota2_engine::api::{Action, AppError, Input, InputRouter, KeyRoute};
 use gemdota2_feed::Fault;
-use gemdota2_testkit::{Client, Expected, Install, Server, expect};
+use gemdota2_testkit::{Client, Expected, Server, expect};
 
 #[test]
 fn restored_team_controls_keep_displayed_charges_separate_from_live_admission() {
-    let mut keys = InputRouter::new(
-        Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
-    );
+    let mut keys = InputRouter::new(super::load_keys("ARROW"));
     let server = Server::demo();
     let [mut local, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let stamp = local.frame().presented();

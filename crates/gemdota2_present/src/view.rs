@@ -5,7 +5,6 @@ use gemdota2_assets::world::{LightZone, WorldLighting, ZoneShade};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
 use gemdota2_render::{Environment, Sample, View};
 use glam::{Mat4, Vec3, Vec4};
-use heatel::world::LightAngles;
 
 const Q16_INV: f32 = 1.0 / 65536.0;
 const Q30_INV: f32 = 1.0 / 1_073_741_824.0;
@@ -91,27 +90,6 @@ pub fn light_matrix(focus: Vec3, to_sun: Vec3) -> Mat4 {
     proj * view
 }
 
-fn srgb_to_linear(value: f32) -> f32 {
-    let v = value.max(0.0);
-    if v <= 0.04045 {
-        v / 12.92
-    } else {
-        libm::powf((v + 0.055) / 1.055, 2.4)
-    }
-}
-
-fn linear_rgb(color: [f32; 3]) -> Vec3 {
-    Vec3::from_array(color.map(|c| srgb_to_linear(c / 255.0)))
-}
-
-/// Convert Source 2 `[pitch, yaw, roll]` light angles into a unit vector pointing
-/// **toward** the light source (`+Z` upward for positive downward pitch).
-fn to_light_vector(angles: Option<[f32; 3]>, fallback: [f32; 2]) -> Vec3 {
-    let [pitch, yaw, roll] = angles.unwrap_or([fallback[0], fallback[1], 0.0]);
-    let ray = LightAngles([f64::from(pitch), f64::from(yaw), f64::from(roll)]).direction();
-    Vec3::new(-ray[0] as f32, -ray[1] as f32, -ray[2] as f32).normalize_or(Vec3::Z)
-}
-
 fn zone_weight(zone: &LightZone, focus_xy: [f32; 2]) -> f32 {
     let distance = libm::hypotf(focus_xy[0] - zone.center[0], focus_xy[1] - zone.center[1]);
     let span = zone.outer - zone.inner;
@@ -142,17 +120,17 @@ fn period_sample(lighting: &WorldLighting, weights: &[f32], period: usize) -> Sa
             continue;
         }
         let z: &ZoneShade = if period == 0 { &zone.day } else { &zone.night };
-        sun_dir += to_light_vector(zone.sun_angles[period], lighting.sun_dir) * w;
-        spec_dir += to_light_vector(zone.specular_angles[period], lighting.spec_dir) * w;
-        sky_dir += to_light_vector(zone.ambient_angles[period], lighting.sun_dir) * w;
-        sun += linear_rgb(z.sun) * (z.sun_scale * w);
-        ambient += linear_rgb(z.sky) * (z.sky_scale * w);
-        sky_tint += linear_rgb(z.sky_tint) * w;
-        shade += linear_rgb(z.shade) * (z.shade_scale * w);
-        ground += linear_rgb(z.shade) * (z.ground_scale * w);
-        specular += linear_rgb(z.specular) * w;
-        distance_fog += linear_rgb(z.fog) * w;
-        veil_tint += Vec3::from_array(z.veil_cast.map(|c| c / 255.0)) * w;
+        sun_dir += Vec3::from_array(z.sun_direction) * w;
+        spec_dir += Vec3::from_array(z.specular_direction) * w;
+        sky_dir += Vec3::from_array(z.ambient_direction) * w;
+        sun += Vec3::from_array(z.sun) * w;
+        ambient += Vec3::from_array(z.ambient) * w;
+        sky_tint += Vec3::from_array(z.sky_tint) * w;
+        shade += Vec3::from_array(z.shade) * w;
+        ground += Vec3::from_array(z.ground) * w;
+        specular += Vec3::from_array(z.specular) * w;
+        distance_fog += Vec3::from_array(z.fog) * w;
+        veil_tint += Vec3::from_array(z.veil_tint) * w;
         fog_start += z.fog_start * w;
         fog_end += z.fog_end * w;
         veil_darkness += z.veil_darkness * w;
@@ -304,7 +282,7 @@ pub fn night_blend(frame: Option<&WorldFrame<'_>>, turn_secs: f32) -> f32 {
 
 /// Construct a complete `gemdota2_render::View` aligned with `camera`, ground `focus`,
 /// `frame`, and cooked map `lighting`. `lighting_origin` is the Source 2 map origin `(0, 0)`
-/// expressed in the active render/simulation coordinate frame (`[MAP_SIZE / 2; 2]` for `bota`).
+/// expressed in the active render/simulation coordinate frame (`MapFrame::sim_offset_f32`).
 #[must_use]
 pub fn camera_view(
     camera: &Camera,
@@ -372,53 +350,57 @@ mod tests {
     use gemdota2_engine::api::TerrainGrid;
 
     fn test_lighting() -> WorldLighting {
+        let day_dir = [-0.406_736_64, 0.0, 0.913_545_4];
+        let night_dir = [0.511_882_2, 0.137_158_42, 0.848_048_1];
+        let day_spec = [-0.098_606_56, 0.427_141_6, 0.898_794_05];
+        let night_spec = [0.099_597_64, 0.564_865_35, 0.819_152_06];
         let radiant_day = ZoneShade {
-            sun: [255.0, 240.0, 210.0],
-            sun_scale: 2.2,
-            sky: [130.0, 175.0, 230.0],
-            sky_scale: 1.4,
-            shade: [90.0, 110.0, 130.0],
-            shade_scale: 0.8,
-            ground_scale: 0.5,
-            specular: [255.0, 245.0, 220.0],
-            fog: [170.0, 195.0, 220.0],
+            sun_direction: day_dir,
+            ambient_direction: day_dir,
+            specular_direction: day_spec,
+            sun: [2.2, 1.918, 1.421],
+            ambient: [0.312, 0.599, 1.111],
+            shade: [0.083, 0.125, 0.178],
+            ground: [0.052, 0.078, 0.111],
+            specular: [1.0, 0.913, 0.716],
+            fog: [0.402, 0.546, 0.716],
             fog_start: 1200.0,
             fog_end: 4500.0,
             veil_darkness: 2.7,
-            veil_cast: [1.0, 2.0, 4.0],
-            sky_tint: [255.0, 255.0, 255.0],
+            veil_tint: [0.004, 0.008, 0.016],
+            sky_tint: [1.0, 1.0, 1.0],
         };
         let radiant_night = ZoneShade {
-            sun: [110.0, 145.0, 215.0],
-            sun_scale: 1.1,
-            sky: [45.0, 70.0, 120.0],
-            sky_scale: 1.0,
-            shade: [35.0, 50.0, 80.0],
-            shade_scale: 0.9,
-            ground_scale: 0.4,
-            specular: [130.0, 165.0, 230.0],
-            fog: [40.0, 55.0, 90.0],
+            sun_direction: night_dir,
+            ambient_direction: night_dir,
+            specular_direction: night_spec,
+            sun: [0.172, 0.311, 0.747],
+            ambient: [0.026, 0.061, 0.188],
+            shade: [0.015, 0.029, 0.072],
+            ground: [0.007, 0.013, 0.032],
+            specular: [0.223, 0.376, 0.791],
+            fog: [0.021, 0.038, 0.102],
             fog_start: 900.0,
             fog_end: 3600.0,
             veil_darkness: 3.2,
-            veil_cast: [2.0, 4.0, 8.0],
-            sky_tint: [120.0, 140.0, 180.0],
+            veil_tint: [0.008, 0.016, 0.031],
+            sky_tint: [0.188, 0.262, 0.456],
         };
         let dire_day = ZoneShade {
-            sun: [230.0, 185.0, 160.0],
-            sun_scale: 1.8,
-            sky: [120.0, 110.0, 130.0],
-            sky_scale: 1.1,
-            shade: [70.0, 60.0, 75.0],
-            shade_scale: 0.9,
-            ground_scale: 0.6,
-            specular: [220.0, 180.0, 160.0],
-            fog: [120.0, 100.0, 110.0],
+            sun_direction: day_dir,
+            ambient_direction: day_dir,
+            specular_direction: day_spec,
+            sun: [1.424, 0.873, 0.633],
+            ambient: [0.207, 0.172, 0.245],
+            shade: [0.055, 0.041, 0.064],
+            ground: [0.037, 0.027, 0.043],
+            specular: [0.716, 0.456, 0.352],
+            fog: [0.188, 0.127, 0.156],
             fog_start: 1100.0,
             fog_end: 4200.0,
             veil_darkness: 2.9,
-            veil_cast: [3.0, 2.0, 5.0],
-            sky_tint: [210.0, 190.0, 200.0],
+            veil_tint: [0.012, 0.008, 0.020],
+            sky_tint: [0.644, 0.515, 0.578],
         };
         WorldLighting {
             zones: vec![
@@ -428,9 +410,6 @@ mod tests {
                     outer: 8000.0,
                     day: radiant_day,
                     night: radiant_night,
-                    sun_angles: [Some([66.0, 0.0, 0.0]), Some([58.0, 195.0, 0.0])],
-                    ambient_angles: [Some([66.0, 0.0, 0.0]), Some([58.0, 195.0, 0.0])],
-                    specular_angles: [Some([64.0, 283.0, 0.0]), Some([55.0, 260.0, 0.0])],
                 },
                 LightZone {
                     center: [4000.0, 4000.0],
@@ -438,13 +417,8 @@ mod tests {
                     outer: 8000.0,
                     day: dire_day,
                     night: radiant_night,
-                    sun_angles: [Some([66.0, 0.0, 0.0]), Some([58.0, 195.0, 0.0])],
-                    ambient_angles: [Some([66.0, 0.0, 0.0]), Some([58.0, 195.0, 0.0])],
-                    specular_angles: [Some([64.0, 283.0, 0.0]), Some([55.0, 260.0, 0.0])],
                 },
             ],
-            sun_dir: [66.0, 0.0],
-            spec_dir: [64.0, 283.0],
             fog_exponent: 2.0,
             turn_secs: 5.0,
             exposure: 1.0,

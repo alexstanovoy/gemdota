@@ -51,7 +51,7 @@ pub(super) fn read(
                     files.snapshots.push(plan.source_snapshot(&name)?);
                 }
                 if name.ends_with(".vmdl_c") {
-                    files.models.push(plan.model(&name, class)?);
+                    files.models.push(plan.static_model(&name, class)?);
                 }
                 if name.ends_with(".vmat_c") {
                     files.materials.push(plan.material(&name, class)?);

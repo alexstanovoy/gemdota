@@ -34,7 +34,10 @@ fn complete_pudge_graph_matches_both_lods_rig_and_authored_bindings() {
         [2242, 3574]
     );
     assert_eq!(model.switch_distances, [0.0, 1.0]);
-    let AssetState::Ready(source) = assets.get(pack.key(model.source).unwrap()) else {
+    let AssetState::Ready(source) = assets.get(
+        pack.key(model.source.expect("hero model keeps source"))
+            .unwrap(),
+    ) else {
         panic!("missing model source");
     };
     assert_eq!(source.bytes, install.read(&format!("{path}_c")).unwrap());

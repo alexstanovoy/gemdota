@@ -500,17 +500,15 @@ pub(super) fn verify_pcm(track: &mut Soundtrack, catalog: &Catalog, media: &Medi
 #[test]
 fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
     use bota_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
-    use gemdota2_engine::api::{InputRouter, KeyRoute, Keys};
-    use gemdota2_testkit::{Client, Install, Server};
+    use gemdota2_engine::api::{InputRouter, KeyRoute};
+    use gemdota2_testkit::{Client, Server};
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let seat = SlotId(0);
     let actor = player.frame().hero(seat).unwrap().observation().id;
     let rate = player.app().rate().unwrap();
     let (mut track, catalog, media, _, _) = local_call(actor, rate);
-    let mut keys = InputRouter::new(
-        Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap(),
-    );
+    let mut keys = InputRouter::new(super::load_keys("ARROW"));
     let learn = keys
         .press("O".parse().unwrap(), &player.frame(), seat)
         .unwrap();

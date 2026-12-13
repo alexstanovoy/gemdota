@@ -397,6 +397,8 @@ pub struct PanelSnapshot {
     pub has_gradient_quad: bool,
     pub has_image: bool,
     pub minimap_marker_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub minimap_markers_norm_q16: Vec<[i32; 2]>,
     pub text: Option<String>,
     pub visible: bool,
 }
@@ -856,6 +858,16 @@ fn snapshot_ui(ui: &Ui) -> UiSnapshot {
             has_gradient_quad: gradient_panels.contains(&slot),
             has_image: panel.image.is_some(),
             minimap_marker_count: panel.map.as_ref().map_or(0, |m| m.markers.len()),
+            minimap_markers_norm_q16: panel
+                .map
+                .as_ref()
+                .map(|m| {
+                    m.markers
+                        .iter()
+                        .map(|marker| [marker.center[0].raw(), marker.center[1].raw()])
+                        .collect()
+                })
+                .unwrap_or_default(),
             text: panel.text.clone(),
             visible: panel.geometry.visible,
         });

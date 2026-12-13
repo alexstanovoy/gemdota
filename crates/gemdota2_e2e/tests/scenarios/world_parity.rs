@@ -242,11 +242,12 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
                 rad_day.sun != rad_night.sun,
                 rad_day.environment.distance_fog != dire_day.environment.distance_fog,
                 rad_day.fog_light > 0.0 && rad_day.fog_light < 1.0,
-                world.fog_bounds.is_some(),
+                world.map_frame.is_some(),
+                world.heightfield.is_some(),
             ),
             Expected::contract(
                 "cooked maps/dota lighting drives upward sun, valid shadow depth ordering, day/night and Radiant/Dire environments",
-                (true, true, true, true, true, true, true, true, true),
+                (true, true, true, true, true, true, true, true, true, true),
             ),
         );
 

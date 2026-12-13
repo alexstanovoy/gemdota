@@ -19,6 +19,7 @@ pub struct Plan {
     skip: u8,
     pending: BTreeMap<Id, Job>,
     ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
+    overviews: BTreeMap<String, Vec<u8>>,
 }
 
 struct Job {
@@ -29,7 +30,11 @@ struct Job {
 enum Task {
     Map(Link<SourceMap>),
     World(Link<World>),
-    Model(Link<Model>, Class),
+    Model {
+        key: Link<Model>,
+        class: Class,
+        keep_source: bool,
+    },
     Original(Link<SourceModel>),
     Addon(Link<SourceSound>, SourceSound),
     Particle(Link<SourceParticle>),
@@ -56,7 +61,22 @@ impl Plan {
             skip: skip_top_mips,
             pending: BTreeMap::new(),
             ready: BTreeMap::new(),
+            overviews: BTreeMap::new(),
         }
+    }
+
+    /// Supply loose overview metadata (`resource/overviews/<map>.txt`) for an addon map
+    /// whose overview file lives outside the VPK archive.
+    pub fn set_overview(&mut self, world_path: &str, bytes: Vec<u8>) {
+        self.overviews.insert(compiled(world_path), bytes);
+    }
+
+    pub(super) fn overview_for(&self, world_path: &str) -> Option<&[u8]> {
+        self.overviews.get(&compiled(world_path)).map(Vec::as_slice)
+    }
+
+    pub(super) fn pending_path(&self, id: Id) -> Option<&str> {
+        self.pending.get(&id).map(|job| job.path.as_str())
     }
 
     /// Bind an already resolved appearance to this plan. Its identity includes
@@ -124,8 +144,51 @@ impl Plan {
         self.schedule(path, &[], Task::Panorama)
     }
 
+    /// Schedule an actor/animated model whose `SourceModel` bytes are retained for
+    /// runtime `SequenceGraph` / hitbox hydration.
     pub fn model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
-        self.schedule(path, &[class as u8], |key| Task::Model(key, class))
+        self.schedule_model(path, class, true)
+    }
+
+    /// Schedule a static model (world prop, wearable, or particle mesh) without packing
+    /// dead `SourceModel` bytes. Upgrading to `keep_source = true` if also scheduled by
+    /// `Plan::model` is order-independent.
+    pub fn static_model(&mut self, path: &str, class: Class) -> Result<Link<Model>> {
+        self.schedule_model(path, class, false)
+    }
+
+    fn schedule_model(
+        &mut self,
+        path: &str,
+        class: Class,
+        keep_source: bool,
+    ) -> Result<Link<Model>> {
+        let compiled_path = compiled(path);
+        let (normalized, key) = logical_link::<Model>(&compiled_path, &[class as u8])?;
+        if self.pending.len() >= 1 << 18 && !self.pending.contains_key(&key.id()) {
+            return Err(Error::Limit("cook queue"));
+        }
+        self.pending
+            .entry(key.id())
+            .and_modify(|job| {
+                if keep_source
+                    && let Task::Model {
+                        keep_source: ref mut flag,
+                        ..
+                    } = job.task
+                {
+                    *flag = true;
+                }
+            })
+            .or_insert_with(|| Job {
+                path: normalized,
+                task: Task::Model {
+                    key,
+                    class,
+                    keep_source,
+                },
+            });
+        Ok(key)
     }
     pub fn source_model(&mut self, path: &str) -> Result<Link<SourceModel>> {
         self.schedule(path, &[], Task::Original)
@@ -293,8 +356,16 @@ impl Plan {
                     bytes: install.read(&job.path)?,
                 },
             ),
-            Task::Model(key, class) => {
-                let source = self.source_model(&job.path)?;
+            Task::Model {
+                key,
+                class,
+                keep_source,
+            } => {
+                let source = if keep_source {
+                    Some(self.source_model(&job.path)?)
+                } else {
+                    None
+                };
                 let model = install.resource(&job.path, |r| {
                     super::models::read(install, r, source, class, self)
                 })?;

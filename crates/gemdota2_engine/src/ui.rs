@@ -113,7 +113,7 @@ pub struct MatchHud {
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
     minimap: Option<Image>,
-    map_bounds: [i32; 4],
+    map_bounds: Option<[i32; 4]>,
     flipped: bool,
 }
 
@@ -159,7 +159,7 @@ impl MatchHud {
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
             minimap: None,
-            map_bounds: [-8192, -8192, 16384, 16384],
+            map_bounds: None,
             flipped: false,
         }
     }
@@ -176,13 +176,13 @@ impl MatchHud {
         self.minimap = minimap;
     }
 
-    /// Supply stock selection portraits, minimap hero icons, item icons, and world map bounds.
+    /// Supply stock selection portraits, minimap hero icons, item icons, and cooked minimap bounds.
     pub fn set_extra_art(
         &mut self,
         hud_portraits: BTreeMap<HeroId, Image>,
         minimap_icons: BTreeMap<HeroId, Image>,
         item_icons: BTreeMap<ItemId, Image>,
-        map_bounds: [i32; 4],
+        map_bounds: Option<[i32; 4]>,
     ) {
         self.hud_portraits = hud_portraits;
         self.minimap_icons = minimap_icons;
@@ -449,31 +449,35 @@ impl MatchHud {
 
     fn build_minimap(&self, frame: &WorldFrame<'_>) -> Option<Arc<hud::Minimap>> {
         let terrain = self.minimap.as_ref()?;
-        let [min_x, min_y, span_x, span_y] = self.map_bounds;
-        let span_x = i64::from(span_x.max(1));
-        let span_y = i64::from(span_y.max(1));
         let mut markers = Vec::new();
-        for player in frame.players() {
-            let Some(hero) = frame.hero(player.slot) else {
-                continue;
-            };
-            let Some(icon) = self.minimap_icons.get(&player.hero).cloned() else {
-                continue;
-            };
-            let pos = hero.observation().pos;
-            let wx = i64::from(pos.x.to_int());
-            let wy = i64::from(pos.y.to_int());
-            let nx = (wx - i64::from(min_x)).clamp(0, span_x) as u32;
-            let ny = (i64::from(min_y) + span_y - wy).clamp(0, span_y) as u32;
-            if let (Some(rx), Some(ry)) = (
-                Ratio::fraction(nx, span_x as u32),
-                Ratio::fraction(ny, span_y as u32),
-            ) {
-                markers.push(hud::Marker {
-                    center: [rx, ry],
-                    image: icon,
-                    action: None,
-                });
+        if let Some([min_x, min_y, span_x, span_y]) = self.map_bounds
+            && span_x > 0
+            && span_y > 0
+        {
+            let span_x = i64::from(span_x);
+            let span_y = i64::from(span_y);
+            for player in frame.players() {
+                let Some(hero) = frame.hero(player.slot) else {
+                    continue;
+                };
+                let Some(icon) = self.minimap_icons.get(&player.hero).cloned() else {
+                    continue;
+                };
+                let pos = hero.observation().pos;
+                let wx = i64::from(pos.x.to_int());
+                let wy = i64::from(pos.y.to_int());
+                let nx = (wx - i64::from(min_x)).clamp(0, span_x) as u32;
+                let ny = (i64::from(min_y) + span_y - wy).clamp(0, span_y) as u32;
+                if let (Some(rx), Some(ry)) = (
+                    Ratio::fraction(nx, span_x as u32),
+                    Ratio::fraction(ny, span_y as u32),
+                ) {
+                    markers.push(hud::Marker {
+                        center: [rx, ry],
+                        image: icon,
+                        action: None,
+                    });
+                }
             }
         }
         Some(Arc::new(hud::Minimap {

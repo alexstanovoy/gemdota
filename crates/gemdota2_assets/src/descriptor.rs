@@ -1,14 +1,15 @@
 //! Versioned, BLAKE3-verified pack descriptor and deterministic logical resource
 //! link derivation shared between the offline cooker and native/browser players.
 use crate::{
-    Asset, Error, Identity, Link, Material, Model, ParticleSet, Result, SourceMap, SourceModel,
-    SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, World,
+    AbilitySpecials, Asset, DefaultKeymap, Error, HudArt, Identity, Link, MapFrame, Material,
+    Model, ParticleSet, Result, ShopCatalog, SourceMap, SourceModel, SourcePanorama,
+    SourceParticle, SourceSnapshot, SourceSound, Texture, World,
     texture::{Class, Role},
     wire::{Reader, Wire, wire},
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 1;
+pub const DESCRIPTOR_VERSION: u16 = 2;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -154,19 +155,22 @@ pub struct ParticleBinding {
 wire!(ParticleBinding { ability, path, set });
 
 /// Verified pack entrypoint metadata binding a cooked `Pack` index graph and
-/// its root world, HUD, font, locale, audio, and particle resources.
+/// its root world, map spatial frame, HUD, shop, keymap, specials, fonts,
+/// locales, audio, and particle resources.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     pub identity: Identity,
     pub graph: [u8; 32],
     pub map_world: Option<Link<World>>,
     pub water_flow: Option<Link<Texture>>,
-    /// Authored `[min_x, min_y, width, height]` world bounds in whole inches.
-    pub fog_bounds: Option<[i32; 4]>,
+    pub map_frame: Option<MapFrame>,
     pub hud_layouts: Vec<String>,
     pub fonts: Vec<String>,
     pub locales: Vec<String>,
-    pub minimap: Option<Link<Texture>>,
+    pub hud_art: HudArt,
+    pub shop_catalog: ShopCatalog,
+    pub default_keymap: DefaultKeymap,
+    pub ability_specials: AbilitySpecials,
     pub sound_manifests: Vec<String>,
     pub sound_mixers: Option<String>,
     pub sound_vmix: Option<String>,
@@ -179,11 +183,14 @@ wire!(Descriptor {
     graph,
     map_world,
     water_flow,
-    fog_bounds,
+    map_frame,
     hud_layouts,
     fonts,
     locales,
-    minimap,
+    hud_art,
+    shop_catalog,
+    default_keymap,
+    ability_specials,
     sound_manifests,
     sound_mixers,
     sound_vmix,
@@ -218,7 +225,7 @@ impl Descriptor {
         }
         let version = u16::read(&mut reader)?;
         if version != DESCRIPTOR_VERSION {
-            return Err(Error::Version(version));
+            return Err(Error::DescriptorVersion(version));
         }
         let desc = Self::read(&mut reader)?;
         reader.end()?;
@@ -239,11 +246,13 @@ impl Descriptor {
         if counts.into_iter().any(|n| n > MAX_TABLE) {
             return Err(Error::Limit("descriptor table"));
         }
-        if let Some([_, _, w, h]) = self.fog_bounds
-            && (w <= 0 || h <= 0)
-        {
-            return Err(Error::Invalid("descriptor fog bounds"));
+        if let Some(frame) = &self.map_frame {
+            frame.validate()?;
         }
+        self.hud_art.validate()?;
+        self.shop_catalog.validate()?;
+        self.default_keymap.validate()?;
+        self.ability_specials.validate()?;
         for path in self
             .hud_layouts
             .iter()

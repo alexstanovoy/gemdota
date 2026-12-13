@@ -10,7 +10,7 @@ pub(crate) const MAX_GROUPS: usize = 4096;
 
 #[derive(Debug)]
 pub struct Model {
-    pub source: Link<SourceModel>,
+    pub source: Option<Link<SourceModel>>,
     pub bones: Vec<Bone>,
     pub attachments: Vec<Attachment>,
     pub groups: Vec<String>,
@@ -386,7 +386,7 @@ impl Model {
                 return Err(Error::Invalid("attachment"));
             }
         }
-        let mut refs = vec![self.source.id()];
+        let mut refs: Vec<Id> = self.source.into_iter().map(Link::id).collect();
         for group in &self.skins {
             if group.materials.len() > 8192 {
                 return Err(Error::Limit("skin materials"));

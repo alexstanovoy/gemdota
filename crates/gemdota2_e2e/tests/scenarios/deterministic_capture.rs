@@ -4,7 +4,7 @@
 //! No rendered image or hash is blessed as a golden baseline; every scenario checks
 //! structural invariants, repeat determinism, and cross-backend parity while optionally
 //! exporting review artifacts when `GEMDOTA_CAPTURE_OUT` is set.
-use bota_proto::{AbilitySlot, HeroId, Target, Vec2};
+use bota_proto::{AbilitySlot, Cheat, HeroId, Target, Vec2};
 use gemdota2_assets::{
     Cache,
     cook::{cook_pack, inspect_replay, options_from_replay},
@@ -13,9 +13,9 @@ use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_testkit::{
     Client, Expected, Server,
     capture::{
-        CaptureBackend, CapturePerspective, NativeHarness, ParityPolicy, WebHarness,
-        assert_repeat_deterministic, cases, compare_captures, luma_rgb, mean_rgb_center,
-        save_capture_pair, save_comparison_artifacts,
+        CameraTarget, CaptureBackend, CaptureBatching, CapturePerspective, FrameSpec,
+        NativeHarness, ParityPolicy, WebHarness, assert_repeat_deterministic, cases,
+        compare_captures, luma_rgb, mean_rgb_center, save_capture_pair, save_comparison_artifacts,
     },
     expect,
 };
@@ -90,6 +90,7 @@ fn has_dual_pack(dir: &Path) -> bool {
     dir.join("pack.desc").is_file()
         && dir.join("pack.manifest").is_file()
         && dir.join("pack.bin").is_file()
+        && Cache::new(dir).open_descriptor().is_ok()
 }
 
 fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tier) {
@@ -195,6 +196,132 @@ fn hero_mid_day_spectator() {
     if let Some(out) = capture_out_dir() {
         save_capture_pair(&out.join("single"), tc.id, &capture).expect("save capture pair");
     }
+}
+
+fn record_four_quadrant_replay(path: &Path) {
+    super::remove_if_exists(path);
+    let server = Server::solo_cheats_recording(path.to_path_buf());
+    let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+
+    // Step 1: place Radiant in NW and Dire in SE.
+    let rs = radiant.frame().presented();
+    radiant.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(3200, 15200),
+        }),
+    ));
+    let ds = dire.frame().presented();
+    dire.act(Input::Play(
+        ds,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(15200, 3200),
+        }),
+    ));
+    for _ in 0..12 {
+        Client::step(&mut radiant, &mut dire);
+    }
+
+    // Step 2: place Radiant in SW and Dire in NE.
+    let rs = radiant.frame().presented();
+    radiant.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(3200, 3200),
+        }),
+    ));
+    let ds = dire.frame().presented();
+    dire.act(Input::Play(
+        ds,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(15200, 15200),
+        }),
+    ));
+    for _ in 0..12 {
+        Client::step(&mut radiant, &mut dire);
+    }
+
+    radiant.act(Input::Leave);
+    dire.act(Input::EndTurn);
+    radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+}
+
+#[test]
+fn minimap_hero_icons_accurate_in_all_four_quadrants() {
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+
+    // 1. Registered FrameSpec capture case (`hud_minimap_hero_positions`, also verified Native vs Web).
+    let tc = cases::find_case("hud_minimap_hero_positions").expect("registered minimap case");
+    let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
+    let cap = assert_repeat_deterministic(&native, &spec)
+        .expect("hud_minimap_hero_positions must be bitwise repeat-deterministic");
+    expect(
+        tc.verify(&cap),
+        Expected::contract(
+            "hud_minimap_hero_positions renders accurate SW/NE minimap icons under cooked MapFrame",
+            Vec::new(),
+        ),
+    );
+    if let Some(out) = capture_out_dir() {
+        save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
+    }
+
+    // 2. Full 4-quadrant (NW, SE, SW, NE) GPU capture check over cooked Pack v8.
+    let replay_path = env::temp_dir().join(format!(
+        "gemdota2_minimap_quadrants_{}.brp",
+        std::process::id()
+    ));
+    record_four_quadrant_replay(&replay_path);
+    let make_spec = |id: &str, tick: u32| FrameSpec {
+        id: id.to_owned(),
+        replay_path: Some(replay_path.clone()),
+        replay_bytes: None,
+        pack_dir: fx.pack_dir.clone(),
+        tick,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Spectator,
+        viewport: cases::DEFAULT_VIEWPORT,
+        camera: CameraTarget::FocusPoint([cases::MID_CENTER, cases::MID_CENTER]),
+        zoom_steps: 0,
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    };
+
+    let nw_se = assert_repeat_deterministic(&native, &make_spec("minimap_nw_se", 8))
+        .expect("NW/SE minimap capture repeat-deterministic");
+    let sw_ne = assert_repeat_deterministic(&native, &make_spec("minimap_sw_ne", 20))
+        .expect("SW/NE minimap capture repeat-deterministic");
+    super::remove_if_exists(&replay_path);
+
+    let mut errs = cases::verify_minimap_hero_projection(&nw_se);
+    errs.extend(cases::verify_minimap_hero_projection(&sw_ne));
+
+    let markers = |c: &gemdota2_testkit::capture::FrameCapture| -> Vec<[f32; 2]> {
+        c.ui.panels
+            .iter()
+            .find(|p| p.id == "minimap" && p.visible)
+            .map(|p| {
+                p.minimap_markers_norm_q16
+                    .iter()
+                    .map(|&[x, y]| [x as f32 / 65536.0, y as f32 / 65536.0])
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let nw_se_m = markers(&nw_se);
+    let sw_ne_m = markers(&sw_ne);
+    let has_nw = nw_se_m.iter().any(|&[x, y]| x < 0.35 && y < 0.35);
+    let has_se = nw_se_m.iter().any(|&[x, y]| x > 0.65 && y > 0.65);
+    let has_sw = sw_ne_m.iter().any(|&[x, y]| x < 0.35 && y > 0.65);
+    let has_ne = sw_ne_m.iter().any(|&[x, y]| x > 0.65 && y < 0.35);
+    expect(
+        (errs, has_nw, has_se, has_sw, has_ne),
+        Expected::contract(
+            "heroes in NW, SE, SW, and NE project into all four minimap quadrants with zero half-map shift",
+            (Vec::new(), true, true, true, true),
+        ),
+    );
 }
 
 #[test]

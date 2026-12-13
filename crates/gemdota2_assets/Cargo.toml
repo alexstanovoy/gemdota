@@ -26,6 +26,7 @@ cook = [
     "dep:bota_core",
     "dep:bota_proto",
     "dep:bota_replay",
+    "dep:libm",
     "dep:resvg",
 ]
 
@@ -46,6 +47,7 @@ ctt-etcpak = { workspace = true, optional = true }
 bota_core = { workspace = true, optional = true }
 bota_proto = { workspace = true, optional = true }
 bota_replay = { workspace = true, features = ["reader"], optional = true }
+libm = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

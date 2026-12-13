@@ -104,16 +104,9 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
 
 #[test]
 fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
-    use gemdota2_engine::api::{Gesture, InputRouter, KeyRoute, Keys, PointerInput};
+    use gemdota2_engine::api::{Gesture, InputRouter, KeyRoute, PointerInput};
     use gemdota2_ui::Pointer;
-    let keys = Keys::import(
-        &gemdota2_testkit::Install::open()
-            .read("cfg/dotakeys.lst")
-            .unwrap(),
-        "ARROW",
-    )
-    .unwrap();
-    let mut router = InputRouter::new(keys);
+    let mut router = InputRouter::new(super::load_keys("ARROW"));
     let server = Server::solo();
     let [mut local, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let now = local.now();

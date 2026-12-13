@@ -18,7 +18,7 @@ use heatel::{
 /// This uses the exact same importer as a complete graph cook.
 pub fn model(install: &Install, path: &str, class: Class) -> Result<Model> {
     let mut plan = Plan::new(crate::Tier::Bc, 0);
-    let source = plan.source_model(path)?;
+    let source = Some(plan.source_model(path)?);
     install.resource(path, |resource| {
         read(install, resource, source, class, &mut plan)
     })
@@ -27,7 +27,7 @@ pub fn model(install: &Install, path: &str, class: Class) -> Result<Model> {
 pub(super) fn read(
     install: &Install,
     resource: &Resource<'_>,
-    source: Link<SourceModel>,
+    source: Option<Link<SourceModel>>,
     class: Class,
     plan: &mut Plan,
 ) -> Result<Model> {
