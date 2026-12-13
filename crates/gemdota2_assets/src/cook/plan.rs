@@ -256,9 +256,7 @@ impl Plan {
                     bytes: install.read(&job.path)?,
                 },
             ),
-            Task::World(key) => {
-                writer.insert(key, &self.place(install, &install.world(&job.path)?)?)
-            }
+            Task::World(key) => writer.insert(key, &self.place_world(install, &job.path)?),
             Task::Tree(key, class) => writer.insert(
                 key,
                 &super::particle::read(install, self, &job.path, class)?,

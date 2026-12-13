@@ -141,6 +141,21 @@ impl Install {
         )?)
     }
 
+    pub fn entities_with_keys(
+        &self,
+        world: &str,
+        keys: &heatel::world::EntityKeyTable,
+    ) -> Result<Vec<heatel::world::EntityLump>> {
+        validate_path(world)?;
+        let source = MountSource(self);
+        Ok(heatel::world::active_entity_lumps_with_keys(
+            &source,
+            &self.packages().collect::<Vec<_>>(),
+            world,
+            keys,
+        )?)
+    }
+
     /// Entries of the main archive only. Use contains/read for layered lookup.
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.index.entries()
