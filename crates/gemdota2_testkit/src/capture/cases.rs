@@ -1,4 +1,4 @@
-//! Concrete testcase staging ground over real build-7029 cooked packs and `.brp` replays.
+//! Concrete testcase staging ground over real build-7029 cooked packs and `.drp` replays.
 //!
 //! ZERO rendered images or hashes are blessed as goldens here: every testcase checks
 //! structural invariants, scene/UI/GPU/camera contracts, FoW/day-night physical properties,

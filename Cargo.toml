@@ -55,12 +55,12 @@ gemdota2_audio = { path = "crates/gemdota2_audio", default-features = false }
 libm = { version = "0.2", default-features = false }
 heatel = { path = "../heatel", default-features = false }
 nanomp3 = { version = "0.2.0", default-features = false }
-bota_server = { path = "../bota/crates/bota_server", default-features = false, features = ["server"] }
-bota_client_core = { path = "../bota/crates/bota_client_core", default-features = false }
-bota_replay = { path = "../bota/crates/bota_replay", default-features = false }
-bota_core = { path = "../bota/crates/bota_core", default-features = false }
+dotaoss_server = { path = "../dotaoss/crates/dotaoss_server", default-features = false, features = ["server"] }
+dotaoss_client = { path = "../dotaoss/crates/dotaoss_client", default-features = false }
+dotaoss_replay = { path = "../dotaoss/crates/dotaoss_replay", default-features = false }
+dotaoss_core = { path = "../dotaoss/crates/dotaoss_core", default-features = false }
 gemdota2_feed = { path = "crates/gemdota2_feed", default-features = false }
-bota_proto = { path = "../bota/crates/bota_proto", default-features = false }
+dotaoss_proto = { path = "../dotaoss/crates/dotaoss_proto", default-features = false }
 gemdota2_engine = { path = "crates/gemdota2_engine", default-features = false }
 gemdota2_draw = { path = "crates/gemdota2_draw", default-features = false }
 gemdota2_client = { path = "crates/gemdota2_client", default-features = false }

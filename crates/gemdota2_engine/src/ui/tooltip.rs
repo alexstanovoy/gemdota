@@ -1,9 +1,9 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
-//! state, `bota_core` metadata, and mounted stock localization tables.
+//! state, `dotaoss_core` metadata, and mounted stock localization tables.
 use crate::api::{TickRate, WorldFrame};
 use alloc::{collections::BTreeMap, format, vec::Vec};
-use bota_core::{Behavior, Dispel, Pierces};
-use bota_proto::{AbilityId, Aim, EffectView, Inflictor, ItemId, PlayerView, UnitView};
+use dotaoss_core::{Behavior, Dispel, Pierces};
+use dotaoss_proto::{AbilityId, Aim, EffectView, Inflictor, ItemId, PlayerView, UnitView};
 use gemdota2_ui::{Image, LocKey, PanelId, Target, Ui, hud};
 
 pub(super) struct TooltipArt<'a> {
@@ -135,9 +135,9 @@ pub(super) fn resolve(
             });
         }
         if hud.innate_panel() == Some(cursor) {
-            let hero = player.and_then(|p| bota_core::hero_def(p.hero))?;
+            let hero = player.and_then(|p| dotaoss_core::hero_def(p.hero))?;
             let innate_id = hero.innate?;
-            let def = bota_core::ability_def(innate_id)?;
+            let def = dotaoss_core::ability_def(innate_id)?;
             let query = AbilityQuery {
                 id: innate_id,
                 level: Some(1),
@@ -156,7 +156,7 @@ pub(super) fn resolve(
             let anchor = hud.aghs_panel().unwrap_or(cursor);
             let details = item_details(
                 ui,
-                bota_core::SHARD_ITEM,
+                dotaoss_core::SHARD_ITEM,
                 None,
                 None,
                 None,
@@ -172,7 +172,7 @@ pub(super) fn resolve(
         if hud.aghs_panel() == Some(cursor) {
             let details = item_details(
                 ui,
-                bota_core::SCEPTER_ITEM,
+                dotaoss_core::SCEPTER_ITEM,
                 None,
                 None,
                 None,
@@ -228,7 +228,7 @@ fn ability_details(
     rate: TickRate,
     icons: &BTreeMap<AbilityId, Image>,
 ) -> Option<hud::Details> {
-    let def = bota_core::ability_def(q.id)?;
+    let def = dotaoss_core::ability_def(q.id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
     let name = opt_token(ui, &prefix)?;
     let description = opt_token(ui, &format!("{prefix}_Description"));
@@ -309,7 +309,7 @@ fn item_details(
     rate: TickRate,
     icons: &BTreeMap<ItemId, Image>,
 ) -> Option<hud::Details> {
-    let def = bota_core::item_def(id)?;
+    let def = dotaoss_core::item_def(id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
     let name = opt_token(ui, &prefix)?;
     let description = opt_token(ui, &format!("{prefix}_Description"));
@@ -355,7 +355,7 @@ fn buff_tooltip(
     rate: TickRate,
 ) -> Option<hud::Tooltip> {
     let effect = visible_effects(unit, harmful).nth(index)?;
-    let def = bota_core::effect_def(effect.id)?;
+    let def = dotaoss_core::effect_def(effect.id)?;
     let base = format!("DOTA_Tooltip_{}", def.key);
     let (name, description) = match (
         opt_token(ui, &base),
@@ -365,10 +365,10 @@ fn buff_tooltip(
         (n, d) => {
             let fallback_prefix = effect.inflictor.and_then(|inf| match inf {
                 Inflictor::Ability(ab) => {
-                    bota_core::ability_def(ab).map(|a| format!("DOTA_Tooltip_ability_{}", a.key))
+                    dotaoss_core::ability_def(ab).map(|a| format!("DOTA_Tooltip_ability_{}", a.key))
                 }
                 Inflictor::Item(it) => {
-                    bota_core::item_def(it).map(|i| format!("DOTA_Tooltip_ability_{}", i.key))
+                    dotaoss_core::item_def(it).map(|i| format!("DOTA_Tooltip_ability_{}", i.key))
                 }
                 _ => None,
             });
@@ -397,6 +397,6 @@ fn buff_tooltip(
 
 fn visible_effects(unit: &UnitView, harmful: bool) -> impl Iterator<Item = &EffectView> {
     unit.effects.iter().filter(move |e| {
-        bota_core::effect_def(e.id).is_some_and(|d| !d.hidden && d.harmful == harmful)
+        dotaoss_core::effect_def(e.id).is_some_and(|d| !d.hidden && d.harmful == harmful)
     })
 }

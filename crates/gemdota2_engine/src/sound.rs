@@ -2,7 +2,7 @@
 //! authorized binding at the logical marker, never a device play cursor.
 use crate::api::{Speed, TickRate};
 use alloc::{collections::BTreeMap, sync::Arc};
-use bota_proto::{AbilityId, EntityId};
+use dotaoss_proto::{AbilityId, EntityId};
 use core::num::NonZeroU32;
 use gemdota2_audio::{
     self as audio, AudioEngine, Catalog, Command, Cue, Epoch, Error, GameTime, Media, Perspective,
@@ -58,12 +58,12 @@ impl Soundtrack {
         bindings: &audio::Bindings,
         abilities: &[AbilityId],
     ) -> Result<(), Error> {
-        if abilities.len() > bota_core::ABILITY_COUNT {
+        if abilities.len() > dotaoss_core::ABILITY_COUNT {
             return Err(Error::WorkLimit);
         }
         let mut names = BTreeMap::new();
         for &id in abilities {
-            let key = bota_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
+            let key = dotaoss_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
             if names.insert(key, id).is_some() {
                 return Err(Error::DuplicateId);
             }
@@ -93,7 +93,7 @@ impl Soundtrack {
         context: &crate::api::TickContext<'_>,
         audience: audio::Audience,
         attachment: u16,
-        mut elevation: impl FnMut(bota_proto::Vec2) -> Option<bota_proto::Fixed>,
+        mut elevation: impl FnMut(dotaoss_proto::Vec2) -> Option<dotaoss_proto::Fixed>,
     ) -> Result<(), Error> {
         let (Some((hooks, index)), Some(game_tick)) = (&self.casts, context.game_tick()) else {
             return Ok(());

@@ -345,7 +345,7 @@ pub fn camera_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bota_proto::{Angle, Fixed, Vec2};
+    use dotaoss_proto::{Angle, Fixed, Vec2};
     use gemdota2_engine::api::TerrainGrid;
 
     fn test_lighting() -> WorldLighting {

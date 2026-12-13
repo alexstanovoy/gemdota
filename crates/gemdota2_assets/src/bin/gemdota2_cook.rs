@@ -29,7 +29,7 @@ struct Cli {
 
 fn usage() -> &'static str {
     "usage: gemdota2_cook --dota-dir DIR (--out CACHE_DIR | --web-out WEB_DIR)... \
-     (--replay FILE.brp | --map dota|demo --heroes all|name1,name2) \
+     (--replay FILE.drp | --map dota|demo --heroes all|name1,name2) \
      [--tier bc|astc|etc2] [--skip-mips N] [--all-units]"
 }
 

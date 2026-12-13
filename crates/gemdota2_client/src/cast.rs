@@ -1,7 +1,7 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed live poses.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph decoding strictly to `hydrate`).
 use crate::hydrate::{self, Hydrated};
-use bota_proto::{EntityId, Fixed, UnitTemplateId};
+use dotaoss_proto::{EntityId, Fixed, UnitTemplateId};
 use gemdota2_anim::{Age, BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGraph};
 use gemdota2_assets::{Appearance, AssetState, Assets, Link, Model, Pack};
 use gemdota2_draw::{

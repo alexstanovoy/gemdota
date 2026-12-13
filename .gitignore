@@ -1,6 +1,6 @@
 /target/
 __pycache__/
 *.gempack
-*.brp
+*.drp
 *.dem
 *.vpk

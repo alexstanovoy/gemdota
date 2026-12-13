@@ -11,7 +11,7 @@ pub use crate::{
 #[cfg(feature = "snapshot")]
 pub use crate::capture::{self, CaptureSpec, FrameCapture, execute_capture};
 
-pub use bota_proto::{Role, SlotId, Team};
+pub use dotaoss_proto::{Role, SlotId, Team};
 
 pub use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Phase, Speed,

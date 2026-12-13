@@ -4,7 +4,7 @@
 //! No rendered image or hash is blessed as a golden baseline; every scenario checks
 //! structural invariants, repeat determinism, and cross-backend parity while optionally
 //! exporting review artifacts when `GEMDOTA_CAPTURE_OUT` is set.
-use bota_proto::{AbilitySlot, Cheat, HeroId, Target, Vec2};
+use dotaoss_proto::{AbilitySlot, Cheat, HeroId, Target, Vec2};
 use gemdota2_assets::{
     Cache,
     cook::{cook_pack, inspect_replay, options_from_replay},
@@ -50,7 +50,7 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
             .or_else(|| {
                 workspace_parent
                     .as_ref()
-                    .map(|p| p.join("sample.brp"))
+                    .map(|p| p.join("sample.drp"))
                     .filter(|p| p.is_file())
             })
             .unwrap_or_else(|| {
@@ -59,7 +59,7 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
                     std::process::id()
                 ));
                 fs::create_dir_all(&dir).expect("create fixture dir");
-                let path = dir.join("sample.brp");
+                let path = dir.join("sample.drp");
                 record_mid_solo_replay(&path);
                 path
             });
@@ -269,7 +269,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 
     // 2. Full 4-quadrant (NW, SE, SW, NE) GPU capture check over cooked Pack v8.
     let replay_path = env::temp_dir().join(format!(
-        "gemdota2_minimap_quadrants_{}.brp",
+        "gemdota2_minimap_quadrants_{}.drp",
         std::process::id()
     ));
     record_four_quadrant_replay(&replay_path);
@@ -526,7 +526,7 @@ fn native_vs_web_deterministic_parity() {
 
 #[test]
 fn live_and_recorded_execute_capture_produce_identical_frames() {
-    use bota_proto::{Role, SlotId};
+    use dotaoss_proto::{Role, SlotId};
     use gemdota2_engine::api::{Clock, Duration};
     use gemdota2_feed::Match;
     use gemdota2_present::{Presenter, capture::CaptureSpec};
@@ -535,7 +535,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     let native = NativeHarness::new().expect("native Vulkan harness");
     let fx = fixture(&native);
     let replay_path = env::temp_dir().join(format!(
-        "gemdota2_live_vs_rec_capture_{}.brp",
+        "gemdota2_live_vs_rec_capture_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&replay_path);
@@ -617,9 +617,9 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 
     let live_cap = native
         .capture_presenter(&mut live_presenter, live_capture_at, &spec)
-        .expect("execute_capture on live bota_server Presenter");
+        .expect("execute_capture on live dotaoss_server Presenter");
 
-    let replay_bytes = fs::read(&replay_path).expect("read recorded brp");
+    let replay_bytes = fs::read(&replay_path).expect("read recorded drp");
     super::remove_if_exists(&replay_path);
     let rec_spec = FrameSpec {
         id: spec.id.clone(),
@@ -637,7 +637,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     };
     let rec_cap = native
         .capture(&rec_spec)
-        .expect("execute_capture on recorded .brp Presenter");
+        .expect("execute_capture on recorded .drp Presenter");
 
     let cmp = compare_captures(&live_cap, &rec_cap, &ParityPolicy::bitwise_identical());
     expect(
@@ -648,7 +648,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
             cmp.failures,
         ),
         Expected::contract(
-            "execute_capture on live bota_server and its .brp recording produce bit-exact FrameDigest, structure, and pixels through one unified pipeline",
+            "execute_capture on live dotaoss_server and its .drp recording produce bit-exact FrameDigest, structure, and pixels through one unified pipeline",
             (64, true, true, Vec::new()),
         ),
     );

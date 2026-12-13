@@ -1,4 +1,4 @@
-use bota_proto::{AbilityId, EntityId, EventKind, Team, Vec2, WorldView};
+use dotaoss_proto::{AbilityId, EntityId, EventKind, Team, Vec2, WorldView};
 use gemdota2_engine::api::{Clock, EffectStream, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_particles::{

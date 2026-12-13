@@ -17,7 +17,7 @@ pub mod view;
 
 pub use input::{HostEvent, Modifiers, TransportStatus};
 
-use bota_proto::{ClientMsg, EntityId, ServerMsg, SlotId, Vec2};
+use dotaoss_proto::{ClientMsg, EntityId, ServerMsg, SlotId, Vec2};
 use gemdota2_assets::{
     Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Pack, Request, Texture,
 };
@@ -788,7 +788,7 @@ impl Client {
     /// Clone the displayed `WorldView` at `at` for structured capture inspection.
     #[cfg(feature = "snapshot")]
     #[must_use]
-    pub fn world_view(&self, at: Instant) -> Option<bota_proto::WorldView> {
+    pub fn world_view(&self, at: Instant) -> Option<dotaoss_proto::WorldView> {
         self.session
             .snapshot(at)
             .frame

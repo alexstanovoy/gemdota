@@ -27,7 +27,7 @@ tags! {
 /// One ordered item entry inside a shop category column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShopItem {
-    /// Raw `bota_proto::ItemId.0` value.
+    /// Raw `dotaoss_proto::ItemId.0` value.
     pub item_id: u16,
     /// Dota script item key (e.g. `"item_tango"`, `"item_sheepstick"`).
     pub key: String,
@@ -79,7 +79,7 @@ impl ShopCatalog {
     }
 }
 
-/// Cooked HUD portrait/icon texture links for one hero (`bota_proto::HeroId.0`).
+/// Cooked HUD portrait/icon texture links for one hero (`dotaoss_proto::HeroId.0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeroArt {
     pub hero_id: u16,

@@ -52,7 +52,7 @@ impl NativeHarness {
         gpu::asset_tier(self.tier)
     }
 
-    /// Execute `spec` on an already-constructed `Presenter` (live `bota_server` or `.brp` recording)
+    /// Execute `spec` on an already-constructed `Presenter` (live `dotaoss_server` or `.drp` recording)
     /// through the ONE unified `execute_capture` pipeline.
     pub fn capture_presenter(
         &self,

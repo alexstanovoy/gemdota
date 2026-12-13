@@ -1,4 +1,4 @@
-use bota_proto::{
+use dotaoss_proto::{
     Audience, Body, ClientMsg, Heard, Line, PlayerId, Role, ServerMsg, SlotId, Speaker, TickMode,
 };
 use gemdota2_engine::api::{AppError, ClientApp, Clock, Input, InputError, Phase};
@@ -96,7 +96,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
     expect(
         app.advance_to(at, |_| {}),
         Expected::contract(
-            "bota text rules",
+            "dotaoss text rules",
             Err(AppError::Input(InputError::InvalidText)),
         ),
     );
@@ -145,7 +145,7 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
             },
         )
         .unwrap();
-    let mut reader = bota_proto::FrameReader::new();
+    let mut reader = dotaoss_proto::FrameReader::new();
     reader.push(&session.next_outgoing_frame().unwrap().unwrap());
     reader.push(&session.next_outgoing_frame().unwrap().unwrap());
     expect(
@@ -169,7 +169,7 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         session.next_outgoing_frame().unwrap(),
         Expected::contract("outbox drained", None),
     );
-    let mut frame = bota_proto::encode_frame_to_vec(&ServerMsg::Welcome {
+    let mut frame = dotaoss_proto::encode_frame_to_vec(&ServerMsg::Welcome {
         player_id: PlayerId(1),
         slot: Some(SlotId(0)),
         tick_rate: 20,
@@ -221,7 +221,7 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
         },
     )
     .unwrap();
-    let reason = bota_proto::AbortReason::TimeLimit;
+    let reason = dotaoss_proto::AbortReason::TimeLimit;
     app.push_server(
         at,
         ServerMsg::MatchAborted {
@@ -433,7 +433,7 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
 
 #[test]
 fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions() {
-    use bota_proto::{HeroId, ItemId, LobbySlot, PickPhase, Team};
+    use dotaoss_proto::{HeroId, ItemId, LobbySlot, PickPhase, Team};
     use gemdota2_engine::api::{
         Action, Control, CourierCommand, DraftAction, PauseRight, Perspective, Purchase,
         Reposition, Speed, Tick,
@@ -600,7 +600,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 same_heroes: true,
                 pick: PickPhase::Selecting { left_ms: 30_000 },
                 heroes: vec![HeroId::AXE, HeroId::PUDGE],
-                catalogue: bota_proto::CataloguePrefix {
+                catalogue: dotaoss_proto::CataloguePrefix {
                     items: 0,
                     digest: 0,
                 },
@@ -741,7 +741,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 same_heroes: true,
                 pick: PickPhase::Selecting { left_ms: 30_000 },
                 heroes: vec![HeroId::AXE],
-                catalogue: bota_proto::CataloguePrefix {
+                catalogue: dotaoss_proto::CataloguePrefix {
                     items: 0,
                     digest: 0,
                 },

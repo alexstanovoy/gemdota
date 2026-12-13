@@ -23,9 +23,9 @@ cook = [
     "dep:ruzstd",
     "dep:ctt-astcenc",
     "dep:ctt-etcpak",
-    "dep:bota_core",
-    "dep:bota_proto",
-    "dep:bota_replay",
+    "dep:dotaoss_core",
+    "dep:dotaoss_proto",
+    "dep:dotaoss_replay",
     "dep:libm",
     "dep:resvg",
 ]
@@ -44,9 +44,9 @@ heatel_dota = { workspace = true, optional = true }
 ruzstd = { workspace = true, features = ["std"], optional = true }
 ctt-astcenc = { workspace = true, optional = true }
 ctt-etcpak = { workspace = true, optional = true }
-bota_core = { workspace = true, optional = true }
-bota_proto = { workspace = true, optional = true }
-bota_replay = { workspace = true, features = ["reader"], optional = true }
+dotaoss_core = { workspace = true, optional = true }
+dotaoss_proto = { workspace = true, optional = true }
+dotaoss_replay = { workspace = true, features = ["reader"], optional = true }
 libm = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 

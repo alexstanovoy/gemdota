@@ -1,7 +1,7 @@
 //! An observed cast point and a committed cast are independent disclosures.
 //! The current pin supplies neither a common lifetime nor an effective gain.
 use super::{Fact, TickContext, WorldFrame};
-use bota_proto::{AbilityId, EntityId, EventKind, UnitActionPhase, Vec2};
+use dotaoss_proto::{AbilityId, EntityId, EventKind, UnitActionPhase, Vec2};
 use gemdota2_anim::Age;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ impl WorldFrame<'_> {
             return None;
         }
         let cast = unit.cast?;
-        let beats_per_second = u64::from(bota_core::BEATS_PER_TICK) * u64::from(self.rate.hz());
+        let beats_per_second = u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(self.rate.hz());
         let micros = u64::from(phase.elapsed) * 1_000_000 / beats_per_second;
         Some(Windup {
             ability: cast.ability?,

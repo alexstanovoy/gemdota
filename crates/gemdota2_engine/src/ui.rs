@@ -9,7 +9,7 @@ use crate::api::{
 };
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
-use bota_proto::{
+use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, Inflictor,
     ItemId, ItemView, PlayerView, SlotId, Speaker, Target, Team, UnitView,
 };
@@ -30,7 +30,7 @@ pub(crate) struct DisplayedHud {
 }
 
 pub enum HudPress {
-    Scan(Presented, bota_proto::SlotId),
+    Scan(Presented, dotaoss_proto::SlotId),
     Ability(AbilityPress),
     Command(Input),
 }
@@ -341,7 +341,7 @@ impl MatchHud {
                 .cloned()
         });
         let hero_class = player
-            .and_then(|p| bota_core::hero_def(p.hero))
+            .and_then(|p| dotaoss_core::hero_def(p.hero))
             .map(|d| d.key);
         let scepter = player.is_some_and(|p| {
             p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
@@ -422,7 +422,7 @@ impl MatchHud {
         self.buffs.clear();
         let Some(actor) = unit else { return };
         for effect in &actor.effects {
-            let Some(def) = bota_core::effect_def(effect.id) else {
+            let Some(def) = dotaoss_core::effect_def(effect.id) else {
                 continue;
             };
             if def.hidden {
@@ -490,7 +490,7 @@ impl MatchHud {
     fn slots(
         &mut self,
         frame: &WorldFrame<'_>,
-        seat: bota_proto::SlotId,
+        seat: dotaoss_proto::SlotId,
         actor: Option<&UnitView>,
         can_command: bool,
     ) -> Result<(), Error> {
@@ -728,7 +728,7 @@ fn resource(current: i32, maximum: i32, regen: Fixed) -> hud::Resource {
 }
 
 fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
-    let xp = bota_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
+    let xp = dotaoss_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
     let experience = match xp {
         Some([base, next, ..]) => Ratio::fraction(
             player.xp.saturating_sub(*base).max(0) as u32,
@@ -744,9 +744,9 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
         strength: unit.attributes.strength.to_int(),
         agility: unit.attributes.agility.to_int(),
         intelligence: unit.attributes.intelligence.to_int(),
-        magic_resistance: bota_core::magic_resist_bp(unit.magic_resist) / 100,
+        magic_resistance: dotaoss_core::magic_resist_bp(unit.magic_resist) / 100,
         physical_resistance: (10000
-            - bota_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
+            - dotaoss_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
             / 100,
     };
     hud::HeroStats {
@@ -823,7 +823,7 @@ fn score_rows(
             let token = match names.entry(player.hero.0) {
                 alloc::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                 alloc::collections::btree_map::Entry::Vacant(entry) => {
-                    let def = bota_core::hero_def(player.hero)
+                    let def = dotaoss_core::hero_def(player.hero)
                         .ok_or(Error::InvalidBinding("unknown hero"))?;
                     entry.insert(ui.token(def.key)?)
                 }

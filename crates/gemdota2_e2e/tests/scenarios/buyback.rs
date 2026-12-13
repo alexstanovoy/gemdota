@@ -1,4 +1,4 @@
-use bota_proto::{Cheat, ClientMsg, DamageKind, HeroId, Order, SlotId, Target, Team};
+use dotaoss_proto::{Cheat, ClientMsg, DamageKind, HeroId, Order, SlotId, Target, Team};
 use gemdota2_engine::api::{Action, AppError, Input, InputError};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Server, expect};
@@ -103,7 +103,7 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
     for _ in 0..4 {
         Client::step_observing(&mut local, &mut other, |tick| {
             for fact in tick.facts() {
-                if let bota_proto::EventKind::BoughtBack { slot } = fact.event() {
+                if let dotaoss_proto::EventKind::BoughtBack { slot } = fact.event() {
                     releases.push((fact.tick().index(), *slot));
                 }
             }

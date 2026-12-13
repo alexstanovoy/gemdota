@@ -97,7 +97,7 @@ fn router() -> gemdota2_engine::api::InputRouter {
 
 #[test]
 fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
-    use bota_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId};
+    use dotaoss_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId};
     use gemdota2_engine::api::{Action, Input, KeyRoute};
     use gemdota2_testkit::{Client, Server};
     let mut router = router();
@@ -156,7 +156,7 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
 
 #[test]
 fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() {
-    use bota_proto::{Aim, Fixed, HeroId, SlotId, Team, Vec2};
+    use dotaoss_proto::{Aim, Fixed, HeroId, SlotId, Team, Vec2};
     use gemdota2_engine::api::{Duration, InputError, KeyRoute};
     use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
     use gemdota2_testkit::Server;
@@ -218,7 +218,7 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
 
 #[test]
 fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is_missing() {
-    use bota_proto::{AbilityId, Fixed, HeroId, SlotId, Team, Vec2};
+    use dotaoss_proto::{AbilityId, Fixed, HeroId, SlotId, Team, Vec2};
     use gemdota2_engine::api::{Duration, InputError, KeyRoute};
     use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
     use gemdota2_testkit::Server;

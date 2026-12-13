@@ -1,4 +1,4 @@
-//! One complete bota frame per WebSocket message. The browser supplies stamps
+//! One complete dotaoss frame per WebSocket message. The browser supplies stamps
 //! in microseconds relative to performance.timeOrigin. No polling timer.
 include!("../../../tools/product_guard.rs");
 
@@ -75,7 +75,7 @@ impl WebClient {
         })
     }
 
-    /// Open an in-memory `.brp` recording in `"radiant"`, `"dire"`, or `"spectator"` perspective.
+    /// Open an in-memory `.drp` recording in `"radiant"`, `"dire"`, or `"spectator"` perspective.
     pub fn open_recording(
         bytes: &[u8],
         micros: u64,

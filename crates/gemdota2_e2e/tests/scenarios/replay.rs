@@ -1,8 +1,8 @@
-//! End-to-end replay feed verification over real `.brp` recordings from live `bota_server`:
+//! End-to-end replay feed verification over real `.drp` recordings from live `dotaoss_server`:
 //! play, pause, resume, speed changes, backward/forward seeks, and fog-isolated perspective switches.
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
-use bota_proto::{AbilitySlot, Target};
-use bota_proto::{HeroId, SlotId, Team, Vec2};
+use dotaoss_proto::{AbilitySlot, Target};
+use dotaoss_proto::{HeroId, SlotId, Team, Vec2};
 use gemdota2_engine::api::{
     Action, Clock, Control, Input, Instant, Perspective, Phase, SceneReader, Speed, Tick,
 };
@@ -14,7 +14,7 @@ fn at(nanos: u64) -> Instant {
 }
 
 fn record_real_solo_replay() -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!("gemdota2_e2e_replay_{}.brp", std::process::id()));
+    let path = std::env::temp_dir().join(format!("gemdota2_e2e_replay_{}.drp", std::process::id()));
     super::remove_if_exists(&path);
     {
         let server = Server::solo_recording(path.clone());
@@ -36,7 +36,7 @@ fn record_real_solo_replay() -> Vec<u8> {
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
-    let bytes = std::fs::read(&path).expect("server wrote .brp replay");
+    let bytes = std::fs::read(&path).expect("server wrote .drp replay");
     super::remove_if_exists(&path);
     bytes
 }
@@ -216,11 +216,11 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
 #[test]
 fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
-    use bota_proto::{Audience, Body, Cheat, Speaker};
+    use dotaoss_proto::{Audience, Body, Cheat, Speaker};
     use gemdota2_engine::api::Outcome;
 
     let path = std::env::temp_dir().join(format!(
-        "gemdota2_e2e_replay_full_msgs_{}.brp",
+        "gemdota2_e2e_replay_full_msgs_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&path);
@@ -248,7 +248,7 @@ fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
-    let bytes = std::fs::read(&path).expect("server wrote .brp replay");
+    let bytes = std::fs::read(&path).expect("server wrote .drp replay");
     super::remove_if_exists(&path);
 
     let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
@@ -415,16 +415,16 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         std::env::temp_dir().join(format!("gemdota2_e2e_pack_replay_{}", std::process::id()));
     super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
-    let brp_path = work.join("match.brp");
+    let drp_path = work.join("match.drp");
     let cache_dir = work.join("pack-cache");
 
-    // 1. Record a real SoloMid .brp replay with movement, combat, creeps, and spell casts.
-    record_action_solo_replay(&brp_path);
-    let replay_bytes = std::fs::read(&brp_path).expect("recorded replay bytes");
+    // 1. Record a real SoloMid .drp replay with movement, combat, creeps, and spell casts.
+    record_action_solo_replay(&drp_path);
+    let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
 
-    // 2. Cook a real scoped build-7029 pack directly from the .brp replay.
+    // 2. Cook a real scoped build-7029 pack directly from the .drp replay.
     let (device, queue, asset_tier) = headless_gpu();
-    let summary = inspect_replay(&brp_path).expect("inspect replay");
+    let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = asset_tier;
     options.skip_mips = 1;

@@ -3,7 +3,7 @@
 //!
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
-use bota_proto::{AbilityId, HeroId, ItemId};
+use dotaoss_proto::{AbilityId, HeroId, ItemId};
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Pack, SourceModel, SourcePanorama,
@@ -536,9 +536,9 @@ pub fn build_audio_from_pack(
     let known_events: BTreeSet<String> = cooker.graph.event_names().map(str::to_owned).collect();
     let mut bound_abilities = Vec::new();
     let mut event_names = BTreeSet::new();
-    for def in &bota_core::HEROES {
+    for def in &dotaoss_core::HEROES {
         for &ab in def.abilities.iter().chain(&def.innate) {
-            if let Some(ab_def) = bota_core::ability_def(ab) {
+            if let Some(ab_def) = dotaoss_core::ability_def(ab) {
                 let mut found = false;
                 for name in bindings.events(gemdota2_audio::Trigger::AbilityCast, ab_def.key) {
                     if known_events.contains(name) {
@@ -640,9 +640,9 @@ pub fn compile_ability_particles(
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) {
     let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
-    for def in &bota_core::HEROES {
+    for def in &dotaoss_core::HEROES {
         for &ab in def.abilities.iter().chain(&def.innate) {
-            if let Some(ab_def) = bota_core::ability_def(ab) {
+            if let Some(ab_def) = dotaoss_core::ability_def(ab) {
                 ability_by_key.insert(ab_def.key, ab);
             }
         }

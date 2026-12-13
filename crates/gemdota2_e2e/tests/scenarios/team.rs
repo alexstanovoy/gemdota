@@ -1,4 +1,4 @@
-use bota_proto::{Cheat, ClientMsg, Fixed, HeroId, Order, RejectReason, SlotId, Vec2};
+use dotaoss_proto::{Cheat, ClientMsg, Fixed, HeroId, Order, RejectReason, SlotId, Vec2};
 use gemdota2_engine::api::{Action, AppError, Input, InputRouter, KeyRoute};
 use gemdota2_feed::Fault;
 use gemdota2_testkit::{Client, Expected, Server, expect};

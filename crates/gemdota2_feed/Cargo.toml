@@ -14,6 +14,6 @@ snapshot = ["gemdota2_engine/snapshot"]
 
 [dependencies]
 gemdota2_engine.workspace = true
-bota_client_core.workspace = true
-bota_proto.workspace = true
-bota_replay = { workspace = true, features = ["reader"] }
+dotaoss_client.workspace = true
+dotaoss_proto.workspace = true
+dotaoss_replay = { workspace = true, features = ["reader"] }

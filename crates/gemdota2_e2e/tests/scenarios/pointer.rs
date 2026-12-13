@@ -1,5 +1,5 @@
 use super::{input::overhead, ui::bar};
-use bota_proto::{AbilitySlot, ClientMsg, Fixed, HeroId, Order, SlotId, Target, Vec2};
+use dotaoss_proto::{AbilitySlot, ClientMsg, Fixed, HeroId, Order, SlotId, Target, Vec2};
 use gemdota2_engine::api::{
     Action, AllyClick, Gesture, Hover, Input, InputRouter, KeyRoute, PointerInput,
 };

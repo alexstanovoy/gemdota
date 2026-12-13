@@ -1,12 +1,12 @@
 //! Retain the command identity independently of labels and cooldowns.
 use crate::api::{CourierCommand, Input, Presented, WorldFrame};
-use bota_proto::{AbilityId, AbilitySlot, EntityId, PlayerView, UnitView};
+use dotaoss_proto::{AbilityId, AbilitySlot, EntityId, PlayerView, UnitView};
 use gemdota2_ui::{ActionId, Error, hud};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
     Glyph,
-    Scan(bota_proto::SlotId),
+    Scan(dotaoss_proto::SlotId),
     Select(EntityId),
     Buyback(crate::input::BuybackQuote),
     Courier(EntityId, u32, CourierCommand, AbilitySlot, AbilityId),
@@ -141,7 +141,7 @@ impl Controls {
         let mut buyback = None;
         if let Some(quote) = crate::input::BuybackQuote::read(player) {
             let affordable = player.gold.is_some_and(|gold| {
-                bota_core::buyback_refusal(true, gold, quote.cost, tick, quote.ready_at, false)
+                dotaoss_core::buyback_refusal(true, gold, quote.cost, tick, quote.ready_at, false)
                     .is_ok()
             });
             let action = affordable

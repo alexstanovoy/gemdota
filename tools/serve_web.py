@@ -15,7 +15,7 @@ MIME_MAP = {
     ".wasm": "application/wasm",
     ".css": "text/css; charset=utf-8",
     ".json": "application/json",
-    ".brp": "application/octet-stream",
+    ".drp": "application/octet-stream",
     ".bin": "application/octet-stream",
     ".desc": "application/octet-stream",
     ".manifest": "application/octet-stream",
@@ -43,7 +43,7 @@ class RangeHandler(BaseHTTPRequestHandler):
             return self.server.web_root / "client.js"
         if clean.startswith("/pkg/"):
             return resolve_under(self.server.pkg_dir, clean[len("/pkg/"):])
-        if clean == "/replay.brp" and self.server.replay_file is not None:
+        if clean == "/replay.drp" and self.server.replay_file is not None:
             return self.server.replay_file
         if clean.startswith("/pack/") and self.server.pack_dir is not None:
             return resolve_under(self.server.pack_dir, clean[len("/pack/"):])
@@ -103,7 +103,7 @@ def main() -> None:
     repo = Path(__file__).resolve().parents[1]
     parser = argparse.ArgumentParser(description="Serve standalone gemdota2_web replay viewer with HTTP 206 Range support.")
     parser.add_argument("--pkg", type=Path, required=True, help="wasm-bindgen output directory containing gemdota2_web.js and .wasm")
-    parser.add_argument("--replay", type=Path, help="optional .brp replay mounted at /replay.brp")
+    parser.add_argument("--replay", type=Path, help="optional .drp replay mounted at /replay.drp")
     parser.add_argument("--pack", type=Path, help="optional cooked web pack directory mounted at /pack/")
     parser.add_argument("--bind", default="127.0.0.1", help="bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="TCP port (default 8080)")
@@ -118,7 +118,7 @@ def main() -> None:
     url = f"http://{args.bind}:{args.port}/"
     query = []
     if server.replay_file is not None:
-        query.append("replay=/replay.brp")
+        query.append("replay=/replay.drp")
     if server.pack_dir is not None:
         query.append("pack=/pack")
     if query:

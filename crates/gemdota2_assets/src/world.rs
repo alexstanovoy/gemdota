@@ -8,7 +8,7 @@ pub const MAX_LIGHT_ZONES: usize = 16;
 const MAX_HEIGHTFIELD_SIDE: u32 = 1025;
 const MAX_SIM_OFFSET: i32 = 32_767;
 
-/// Pre-cooked fixed-point terrain elevation grid in simulation coordinates (`bota` frame).
+/// Pre-cooked fixed-point terrain elevation grid in simulation coordinates (`dotaoss` frame).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeightField {
     /// Lower-left corner `[min_x, min_y]` in whole world units (simulation frame).
@@ -48,11 +48,11 @@ impl HeightField {
 }
 
 /// Cooked map spatial frame: simulation-space world, fog-of-war, and minimap bounds
-/// plus the exact Source 2 -> `bota` simulation coordinate translation.
+/// plus the exact Source 2 -> `dotaoss` simulation coordinate translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapFrame {
     /// Exact translation `[dx, dy]` in whole world units mapping Source 2 centered
-    /// coordinates into `bota` simulation coordinates (`sim = source + sim_offset`).
+    /// coordinates into `dotaoss` simulation coordinates (`sim = source + sim_offset`).
     pub sim_offset: [i32; 2],
     /// Playable world / camera bounds `[min_x, min_y, width, height]` in simulation units.
     pub world_bounds: [i32; 4],

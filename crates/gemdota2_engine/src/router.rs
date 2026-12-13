@@ -6,7 +6,7 @@ use crate::api::{
     MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick, WorldFrame,
 };
 use crate::input::Binding;
-use bota_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
+use dotaoss_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
 #[must_use]
@@ -367,14 +367,14 @@ fn order(stamp: Presented, action: Action, shift: bool) -> Input {
 }
 
 impl AbilityKeybind {
-    fn resolve(self, actor: &bota_proto::UnitView) -> Result<AbilitySlot, InputError> {
+    fn resolve(self, actor: &dotaoss_proto::UnitView) -> Result<AbilitySlot, InputError> {
         match self {
             Self::Slot(index) => Ok(AbilitySlot(index)),
             Self::Ultimate => actor
                 .abilities
                 .iter()
                 .position(|a| {
-                    a.visible && bota_core::ability_def(a.id).is_some_and(|def| def.ultimate)
+                    a.visible && dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate)
                 })
                 .and_then(|i| u8::try_from(i).ok())
                 .map(AbilitySlot)

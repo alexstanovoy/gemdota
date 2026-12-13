@@ -18,6 +18,6 @@ Pin `9bdf4d86`. Inputs must be from the presented viewer cut. A withheld value s
 
 - For dead heroes, own-side `PlayerView` retains unit identity, respawn and buyback. Its `kit` includes abilities, inventory, maximum health and mana, reincarnation and optional death recap including killer.
 
-- `bota_proto/src/view.rs` has player K/D/A, level, XP, optional gold, reliable gold, buyback cost and ready tick, respawn, courier bag and respawn, observed ability state and courier roles, inventory, neutral equipment, stock and glyphs. Use `bota_core::buyback_refusal` and shared readiness where applicable. No new UI strings on the wire.
+- `dotaoss_proto/src/view.rs` has player K/D/A, level, XP, optional gold, reliable gold, buyback cost and ready tick, respawn, courier bag and respawn, observed ability state and courier roles, inventory, neutral equipment, stock and glyphs. Use `dotaoss_core::buyback_refusal` and shared readiness where applicable. No new UI strings on the wire.
 - `event.rs` discloses Scan charges, next recharge and radar outcomes by side. Use the session's scan ledger. `Died` distinguishes physical killer, credited hero, deny, assists and gross bounty. Never derive credit from damage history.
 - `chat.rs` supplies audience and body. `msg.rs` supplies `MatchOver` winner and final stats. Chat editing, scroll position, menu actions, the continuing service's signout status, localization, font resolution and item or hero artwork stay client-side.

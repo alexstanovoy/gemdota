@@ -29,7 +29,7 @@ PRODUCT_DENY = {
     "ctt-astcenc",
     "ctt-etcpak",
     "zune-jpeg",
-    "bota_server",
+    "dotaoss_server",
     "tokio",
     "heatel_dota",
     "gemdota2_testkit",
@@ -283,7 +283,7 @@ def sources():
         if spec.get("default-features") is not False:
             raise SystemExit(f"workspace: default features enabled on {name}")
     for filename in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0"):
-        if re.search(r"\.(?:vpk|dem(?:\.zst)?|brp|v[a-z0-9]+_c|gempack)$", filename, re.I):
+        if re.search(r"\.(?:vpk|dem(?:\.zst)?|drp|v[a-z0-9]+_c|gempack)$", filename, re.I):
             raise SystemExit(f"local content cannot be shipped: {filename}")
         if filename.endswith((".wgsl", ".js", ".html")):
             check_non_rust(filename, (ROOT / filename).read_text())
@@ -369,7 +369,7 @@ DIRECT_LAYER_RULES = {
         "cpal",
         "gemdota2_render",
         "gemdota2_present",
-        "bota_server",
+        "dotaoss_server",
         "tokio",
         "heatel_dota",
     },
@@ -403,7 +403,7 @@ LAYER_RULES = {
         "cpal",
         "gemdota2_render",
         "gemdota2_present",
-        "bota_server",
+        "dotaoss_server",
         "tokio",
         "heatel_dota",
     },
@@ -412,15 +412,15 @@ LAYER_RULES = {
         "gemdota2_engine",
         "gemdota2_feed",
         "gemdota2_ui",
-        "bota_proto",
-        "bota_core",
+        "dotaoss_proto",
+        "dotaoss_core",
         "heatel_dota",
     },
     "ui": {
         "gemdota2_client",
         "gemdota2_engine",
-        "bota_proto",
-        "bota_core",
+        "dotaoss_proto",
+        "dotaoss_core",
         "heatel_dota",
     },
     "feed": {
@@ -440,10 +440,10 @@ LAYER_RULES = {
         "getrandom",
         "socket2",
         "tokio",
-        "bota_client_core",
-        "bota_replay",
-        "bota_server",
-        "bota_wire",
+        "dotaoss_client",
+        "dotaoss_replay",
+        "dotaoss_server",
+        "dotaoss_wire",
         "gemdota2_client",
         "gemdota2_render",
         "gemdota2_particles",

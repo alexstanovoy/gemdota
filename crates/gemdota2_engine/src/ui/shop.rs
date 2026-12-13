@@ -3,7 +3,7 @@
 use super::{HudPress, MatchHud};
 use crate::api::{Input, Presented, WorldFrame};
 use alloc::{format, vec::Vec};
-use bota_proto::{ItemId, SlotId};
+use dotaoss_proto::{ItemId, SlotId};
 use gemdota2_assets::{ShopCatalog, ShopTab};
 use gemdota2_ui::{ActionId, Error, Image, PlayerText, Stock, hud};
 
@@ -70,7 +70,7 @@ impl MatchHud {
             let category = locale.token(&format!("DOTA_SUBSHOP_{}", column.name))?;
             for entry in &column.items {
                 let item = ItemId(entry.item_id);
-                if bota_core::item_def(item).is_none() {
+                if dotaoss_core::item_def(item).is_none() {
                     return Err(Error::InvalidBinding("shop product absent from registry"));
                 }
                 products.push(hud::Product::from_key(

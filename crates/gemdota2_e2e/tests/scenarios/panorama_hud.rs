@@ -2,7 +2,7 @@
 //! CSS aspect fidelity (Aghs Scepter/Shard), analytical CSS gradients (Health/Mana bars),
 //! hero portrait, minimap hero markers, pointer hit-testing without 3D click-through,
 //! and real stock Panorama tooltips (Ability, Passive, Item, Buff, Gold, Glyph).
-use bota_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemId, SlotId, Target, Vec2};
+use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemId, SlotId, Target, Vec2};
 use gemdota2_assets::{
     Cache,
     cook::{cook_pack, inspect_replay, options_from_replay},
@@ -135,14 +135,14 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         std::env::temp_dir().join(format!("gemdota2_e2e_panorama_hud_{}", std::process::id()));
     super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
-    let brp_path = work.join("hud.brp");
+    let drp_path = work.join("hud.drp");
     let cache_dir = work.join("pack-cache");
 
-    record_hud_replay(&brp_path);
-    let replay_bytes = std::fs::read(&brp_path).expect("recorded replay bytes");
+    record_hud_replay(&drp_path);
+    let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
 
     let (device, queue, asset_tier) = headless_gpu();
-    let summary = inspect_replay(&brp_path).expect("inspect replay");
+    let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = asset_tier;
     options.skip_mips = if std::env::var_os("GEMDOTA2_CAPTURE_DIR").is_some() {

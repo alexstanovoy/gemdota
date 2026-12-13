@@ -36,7 +36,7 @@ Mount the validated pack through `AssetEvent::Mount`. The application owns a fre
 
 `gemdota2_audio::DeviceSupervisor` and the stereo converter are device-independent. The native crate owns CPAL and the web crate owns the Wasm producer and worklet. Generation-specific callbacks can report underruns or revoke only their own reader. Chrome probe assets live under `crates/gemdota2_web/audio`. Build the native media example from the audio crate and the browser example with web feature `snapshot`.
 
-`SelectionScreen` binds an admitted hero pool to the installed grid. Nonzero menu handles are scoped to the bota registry. Inspection is local. Locking rechecks the current roster and reserves both outgoing frames. The simulated match clock starts at MatchStart, independently of lobby duration.
+`SelectionScreen` binds an admitted hero pool to the installed grid. Nonzero menu handles are scoped to the dotaoss registry. Inspection is local. Locking rechecks the current roster and reserves both outgoing frames. The simulated match clock starts at MatchStart, independently of lobby duration.
 
 `Wire::frame_with` and `receive_with` deliver each `TickContext` to animation, audio and effects during the fold. `last_dispatch` is the monotonic causal stamp. Testkit's `Client::record_network` taps inbound messages before Seat. `ScriptedNetwork::deliveries` replays them through the same framed input with caller-supplied delays and FIFO blocking. Recording is opt-in, bounded and memory-only.
 

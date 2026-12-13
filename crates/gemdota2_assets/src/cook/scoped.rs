@@ -1,4 +1,4 @@
-//! Fast scoped pack cooking for `.brp` replays and general `(map, heroes)` packs.
+//! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
     Catalog, Cooked, Cosmetics, Install, Plan,
     hud::{MapOverview, cook_ability_specials, cook_keymap, cook_shop_catalog},
@@ -10,8 +10,8 @@ use crate::{
     Link, NamedPath, Pack, ParticleBinding, Result, ShopCatalog, Texture, Tier,
     texture::{Class, Role},
 };
-use bota_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
-use bota_replay::reader::ReplayPlayer;
+use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
+use dotaoss_replay::reader::ReplayPlayer;
 use heatel::{
     Budget, Resource,
     keyvalues::{parse_ordered, text},
@@ -145,7 +145,7 @@ impl CookOptions {
     }
 }
 
-/// Facts extracted from a `.brp` replay for fast scoped asset cooking.
+/// Facts extracted from a `.drp` replay for fast scoped asset cooking.
 #[derive(Clone, Debug)]
 pub struct ReplaySummary {
     pub map: MapChoice,
@@ -174,7 +174,7 @@ pub struct CookReport {
     pub sound_count: usize,
 }
 
-/// Inspect a `.brp` replay to discover its map, picked heroes, unit templates,
+/// Inspect a `.drp` replay to discover its map, picked heroes, unit templates,
 /// and abilities without modifying the replay file.
 pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
     let meta = fs::metadata(path)?;
@@ -208,15 +208,15 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                 ServerMsg::MatchStart { info } => {
                     map = Some(MapChoice::from_map_id(info.map));
                     for pick in &info.picks {
-                        if let Some(def) = bota_core::hero_def(pick.hero) {
+                        if let Some(def) = dotaoss_core::hero_def(pick.hero) {
                             heroes.insert(def.key.to_owned());
                             for &ability in def.abilities {
-                                if let Some(ab) = bota_core::ability_def(ability) {
+                                if let Some(ab) = dotaoss_core::ability_def(ability) {
                                     abilities.insert(ab.key.to_owned());
                                 }
                             }
                             if let Some(innate) = def.innate
-                                && let Some(ab) = bota_core::ability_def(innate)
+                                && let Some(ab) = dotaoss_core::ability_def(innate)
                             {
                                 abilities.insert(ab.key.to_owned());
                             }
@@ -230,22 +230,22 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                             templates.insert(key.to_owned());
                         }
                         if let Some(hero) = unit.hero
-                            && let Some(def) = bota_core::hero_def(hero)
+                            && let Some(def) = dotaoss_core::hero_def(hero)
                         {
                             heroes.insert(def.key.to_owned());
                         }
                         for ab in &unit.abilities {
-                            if let Some(def) = bota_core::ability_def(ab.id) {
+                            if let Some(def) = dotaoss_core::ability_def(ab.id) {
                                 abilities.insert(def.key.to_owned());
                             }
                         }
                         for item in unit.items.iter().flatten().chain(&unit.town_portal) {
-                            if let Some(def) = bota_core::item_def(item.id) {
+                            if let Some(def) = dotaoss_core::item_def(item.id) {
                                 items.insert(def.key.to_owned());
                             }
                         }
                         if let Some(neutral) = &unit.neutral
-                            && let Some(def) = bota_core::item_def(neutral.artifact)
+                            && let Some(def) = dotaoss_core::item_def(neutral.artifact)
                         {
                             items.insert(def.key.to_owned());
                         }
@@ -253,7 +253,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
                     for player in &view.players {
                         if let Some(stash) = &player.stash {
                             for item in stash.iter().flatten() {
-                                if let Some(def) = bota_core::item_def(item.id) {
+                                if let Some(def) = dotaoss_core::item_def(item.id) {
                                     items.insert(def.key.to_owned());
                                 }
                             }
@@ -388,16 +388,16 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;
         plan.appearance(appearance)?;
         hero_count += 1;
-        if let Some(id) = bota_core::hero_by_key(hero_name)
-            && let Some(def) = bota_core::hero_def(id)
+        if let Some(id) = dotaoss_core::hero_by_key(hero_name)
+            && let Some(def) = dotaoss_core::hero_def(id)
         {
             for &ab in def.abilities {
-                if let Some(ab_def) = bota_core::ability_def(ab) {
+                if let Some(ab_def) = dotaoss_core::ability_def(ab) {
                     abilities.insert(ab_def.key.to_owned());
                 }
             }
             if let Some(innate) = def.innate
-                && let Some(ab_def) = bota_core::ability_def(innate)
+                && let Some(ab_def) = dotaoss_core::ability_def(innate)
             {
                 abilities.insert(ab_def.key.to_owned());
             }
@@ -507,7 +507,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         // indexed directly into `HudArt` (zero runtime path synthesis).
         let mut hero_art_map: BTreeMap<u16, HeroArt> = BTreeMap::new();
         for hero_name in &selected_heroes {
-            let Some(hero_id) = bota_core::hero_by_key(hero_name) else {
+            let Some(hero_id) = dotaoss_core::hero_by_key(hero_name) else {
                 continue;
             };
             let mut schedule_opt = |path: String| -> Result<Option<Link<Texture>>> {
@@ -538,7 +538,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
         hud_art.heroes = hero_art_map.into_values().collect();
 
-        let ability_ids: BTreeMap<&'static str, AbilityId> = bota_core::ABILITIES
+        let ability_ids: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
             .iter()
             .filter(|def| !def.key.is_empty())
             .map(|def| (def.key, def.id))
@@ -559,8 +559,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             .collect();
 
         let mut item_keys = options.extra_items.clone();
-        for id in [bota_core::SCEPTER_ITEM, bota_core::SHARD_ITEM] {
-            if let Some(def) = bota_core::item_def(id) {
+        for id in [dotaoss_core::SCEPTER_ITEM, dotaoss_core::SHARD_ITEM] {
+            if let Some(def) = dotaoss_core::item_def(id) {
                 item_keys.insert(def.key.to_owned());
             }
         }
@@ -570,7 +570,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             }
         }
         if matches!(options.heroes, HeroSelection::All) || options.extra_items.is_empty() {
-            for def in &bota_core::ITEMS {
+            for def in &dotaoss_core::ITEMS {
                 item_keys.insert(def.key.to_owned());
             }
         }
@@ -580,7 +580,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             let icon = format!("panorama/images/items/{short}_png.vtex_c");
             if install.contains(&icon) {
                 let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
-                if let Some(id) = bota_core::item_by_key(item_key) {
+                if let Some(id) = dotaoss_core::item_by_key(item_key) {
                     item_art_map.insert(id.0, link);
                 }
             }
@@ -609,7 +609,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             HeroSelection::List(_) => {
                 let mut allowed: BTreeSet<String> =
                     abilities.iter().map(|k| k.to_ascii_lowercase()).collect();
-                for def in &bota_core::ITEMS {
+                for def in &dotaoss_core::ITEMS {
                     if !def.key.is_empty() {
                         allowed.insert(def.key.to_ascii_lowercase());
                     }

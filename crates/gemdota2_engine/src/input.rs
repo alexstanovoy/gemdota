@@ -1,4 +1,4 @@
-use bota_proto::{
+use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, Order, SlotId, Target, UnitView, Vec2,
 };
 
@@ -7,7 +7,7 @@ use bota_proto::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Presented {
     pub(crate) match_id: u64,
-    pub(crate) viewer: Option<bota_proto::Team>,
+    pub(crate) viewer: Option<dotaoss_proto::Team>,
     pub(crate) epoch: u64,
     pub(crate) sequence: u64,
     pub(crate) tick: u32,
@@ -54,7 +54,7 @@ pub enum Action {
     Glyph,
     Scan(Vec2),
     #[cfg(feature = "snapshot")]
-    Setup(bota_proto::Cheat),
+    Setup(dotaoss_proto::Cheat),
     Hold,
     ToggleAuto(AbilitySlot),
     Attack(Target),
@@ -150,7 +150,7 @@ pub(crate) struct BuybackQuote {
 }
 
 impl BuybackQuote {
-    pub fn read(player: &bota_proto::PlayerView) -> Option<Self> {
+    pub fn read(player: &dotaoss_proto::PlayerView) -> Option<Self> {
         let kit = player.kit.as_ref()?;
         let terms = player.buyback?;
         if player.respawn_left == 0 || kit.reincarnating {

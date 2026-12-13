@@ -5,7 +5,7 @@
 //! - Identical HUD digest on Live vs Recording through ONE mode-blind `MatchHud::bind`.
 
 use super::{audio::local_call, ui};
-use bota_proto::{
+use dotaoss_proto::{
     AbilityId, AbilitySlot, EntityId, EventKind, HeroId, Role, SlotId, Target, Team, Vec2,
     WorldView,
 };
@@ -25,7 +25,7 @@ fn at(nanos: u64) -> Instant {
 
 fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
     let path =
-        std::env::temp_dir().join(format!("gemdota2_wave_a2_{tag}_{}.brp", std::process::id()));
+        std::env::temp_dir().join(format!("gemdota2_wave_a2_{tag}_{}.drp", std::process::id()));
     super::remove_if_exists(&path);
     let cast_tick;
     {
@@ -49,7 +49,7 @@ fn record_cast_replay(tag: &str) -> (Vec<u8>, u32) {
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
-    let bytes = std::fs::read(&path).expect("server wrote .brp replay");
+    let bytes = std::fs::read(&path).expect("server wrote .drp replay");
     super::remove_if_exists(&path);
     (bytes, cast_tick)
 }
@@ -362,7 +362,7 @@ fn identical_hud_digest_live_vs_recording() {
     }
 
     let path = std::env::temp_dir().join(format!(
-        "gemdota2_wave_a2_hud_parity_{}.brp",
+        "gemdota2_wave_a2_hud_parity_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&path);
@@ -454,7 +454,7 @@ fn identical_hud_digest_live_vs_recording() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
 
-    let bytes = std::fs::read(&path).expect("recorded .brp bytes");
+    let bytes = std::fs::read(&path).expect("recorded .drp bytes");
     super::remove_if_exists(&path);
 
     let mut rec_feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();

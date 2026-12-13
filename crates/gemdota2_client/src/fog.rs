@@ -1,6 +1,6 @@
 //! Real per-team Fog of War R8 visibility grid rasterization and minimal dirty-rect diffing.
 //! Sight is projected strictly from units authorized in the current `WorldFrame`.
-use bota_proto::Team;
+use dotaoss_proto::Team;
 use gemdota2_engine::api::{Perspective, WorldFrame};
 
 /// Resolution of the R8 visibility mask (`256 x 256` = 64 KiB, ~74 world units/texel on Dota).

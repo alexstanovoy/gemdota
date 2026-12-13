@@ -168,7 +168,7 @@ class Gates(unittest.TestCase):
     def test_g29_rejects_cook_capture_and_dev_crates_in_product(self):
         for bad_pkg, bad_feat in (
             ("resvg", set()),
-            ("bota_server", set()),
+            ("dotaoss_server", set()),
             ("tokio", set()),
             ("heatel_dota", set()),
             ("gemdota2_assets", {"cook"}),
@@ -274,7 +274,7 @@ class Gates(unittest.TestCase):
     def test_g25_forbids_hardcoded_map_frame_constants_in_src(self):
         for bad in (
             "const WORLD_OFFSET: i32 = 9216;",
-            "let shift = bota_core::rules::MAP_SIZE / 2;",
+            "let shift = dotaoss_core::rules::MAP_SIZE / 2;",
             "const UNMOUNTED_FOG_BOUNDS: [f32; 4] = [0.0, 0.0, 1.0, 1.0];",
         ):
             gates.map_frame_constants("crates/gemdota2_e2e/tests/scenarios/camera.rs", bad)
@@ -324,7 +324,7 @@ class Gates(unittest.TestCase):
             ("client", "cpal"),
             ("client", "gemdota2_render"),
             ("client", "gemdota2_present"),
-            ("client", "bota_server"),
+            ("client", "dotaoss_server"),
             ("client", "tokio"),
             ("client", "heatel_dota"),
             ("render", "gemdota2_client"),
@@ -335,8 +335,8 @@ class Gates(unittest.TestCase):
             ("feed", "gemdota2_client"),
             ("feed", "gemdota2_render"),
             ("feed", "heatel_dota"),
-            ("engine", "bota_replay"),
-            ("engine", "bota_wire"),
+            ("engine", "dotaoss_replay"),
+            ("engine", "dotaoss_wire"),
             ("engine", "gemdota2_client"),
             ("engine", "gemdota2_feed"),
             ("engine", "heatel_dota"),

@@ -20,7 +20,7 @@ pub enum TimingError {
 pub struct TickRate(NonZeroU16);
 
 impl TickRate {
-    pub fn announced(info: &bota_proto::MatchInfo) -> Result<Self, TimingError> {
+    pub fn announced(info: &dotaoss_proto::MatchInfo) -> Result<Self, TimingError> {
         Self::checked(info.tick_rate)
     }
 

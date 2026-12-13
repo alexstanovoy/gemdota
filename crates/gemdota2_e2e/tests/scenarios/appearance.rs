@@ -1,4 +1,4 @@
-use bota_proto::{HeroId, SlotId};
+use dotaoss_proto::{HeroId, SlotId};
 use gemdota2_assets::{
     Pack, Tier,
     cook::{Catalog, Cosmetics, Install, Plan},
@@ -66,7 +66,7 @@ fn a_disclosed_template_resolves_its_actual_model_and_animation_source() {
 
 #[test]
 fn picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground() {
-    use bota_proto::{Angle, Fixed, UnitTemplateId};
+    use dotaoss_proto::{Angle, Fixed, UnitTemplateId};
     use gemdota2_engine::api::{Camera, WorldPoint};
     let server = Server::solo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -129,11 +129,11 @@ type Key = gemdota2_assets::AssetKey<gemdota2_assets::Appearance>;
 pub(super) struct ActorPack {
     index: Arc<Pack>,
     shards: Vec<Vec<u8>>,
-    keys: Vec<(bota_proto::UnitTemplateId, Key, gemdota2_assets::TemplateId)>,
+    keys: Vec<(dotaoss_proto::UnitTemplateId, Key, gemdota2_assets::TemplateId)>,
 }
 
 impl ActorPack {
-    pub(super) fn cook(actors: impl IntoIterator<Item = bota_proto::UnitTemplateId>) -> Self {
+    pub(super) fn cook(actors: impl IntoIterator<Item = dotaoss_proto::UnitTemplateId>) -> Self {
         let install = Install::open(std::env::var_os("DOTA_DIR").unwrap()).unwrap();
         let catalog = Catalog::read(&install).unwrap();
         let cosmetics = Cosmetics::read(&install).unwrap();
@@ -203,7 +203,7 @@ impl ActorPack {
 }
 
 pub(super) fn mount(
-    actor: bota_proto::UnitTemplateId,
+    actor: dotaoss_proto::UnitTemplateId,
 ) -> (
     ClientApp<Session>,
     gemdota2_assets::AssetKey<gemdota2_assets::Appearance>,
@@ -232,7 +232,7 @@ pub(super) fn mount(
 
 #[test]
 fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
-    use bota_proto::{AbilityId, AbilitySlot, Angle, EventKind, Fixed, Target};
+    use dotaoss_proto::{AbilityId, AbilitySlot, Angle, EventKind, Fixed, Target};
     use gemdota2_engine::api::{Action, Camera, Input, WorldPoint};
     use gemdota2_testkit::Client;
     let server = Server::demo();
@@ -275,10 +275,10 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
         sent[0].message(),
         Expected::contract(
             "the targeted order carries the displayed unit handle",
-            &bota_proto::ClientMsg::Order {
+            &dotaoss_proto::ClientMsg::Order {
                 seq: 2,
                 unit: None,
-                order: bota_proto::Order::Cast {
+                order: dotaoss_proto::Order::Cast {
                     slot,
                     target: Target::Unit(id),
                 },
@@ -310,7 +310,7 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
 
 #[test]
 fn invalid_viewport_cannot_create_an_overflowing_ray() {
-    use bota_proto::{Angle, Fixed, Vec2};
+    use dotaoss_proto::{Angle, Fixed, Vec2};
     use gemdota2_engine::api::{Camera, PickError, WorldPoint};
     let invalid = Camera::new(
         WorldPoint::at(Vec2::ZERO, Fixed::ZERO),
@@ -327,7 +327,7 @@ fn invalid_viewport_cannot_create_an_overflowing_ray() {
 
 #[test]
 fn a_live_pack_serves_both_displayed_heroes_and_context_orders_in_one_session() {
-    use bota_proto::{ClientMsg, Fixed, Order, Target, Vec2};
+    use dotaoss_proto::{ClientMsg, Fixed, Order, Target, Vec2};
     use gemdota2_engine::api::AllyClick;
     let server = Server::demo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);

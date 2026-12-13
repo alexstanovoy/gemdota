@@ -1,4 +1,4 @@
-use bota_proto::{AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
+use dotaoss_proto::{AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
 use gemdota2_engine::api::{Action, Input, MatchHud, Phase};
 use gemdota2_testkit::{Client, Expected, Server, expect};
 use gemdota2_ui::{DocumentId, Pointer, PointerEvent, UiTime, Viewport, Work, hud::Hud};
@@ -284,7 +284,7 @@ fn live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_p
 
 #[test]
 fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
-    use bota_proto::Audience;
+    use dotaoss_proto::Audience;
 
     let server = Server::demo();
     let [mut local, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -384,7 +384,7 @@ pub(super) fn inspect_and_lock(left: &mut Client, hero: HeroId) {
 
 #[test]
 fn minimap_hero_icons_accurate_in_all_four_quadrants() {
-    use bota_proto::{Cheat, Vec2};
+    use dotaoss_proto::{Cheat, Vec2};
     use gemdota2_ui::{Image, TextureId};
     use std::collections::BTreeMap;
 

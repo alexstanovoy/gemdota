@@ -1,6 +1,6 @@
 //! One server, one player app, no synthetic world snapshots or screenshots.
 use super::{appearance::ActorPack, audio::local_call, device::verify_actor, input::overhead, ui};
-use bota_proto::{
+use dotaoss_proto::{
     AbilityId, AbilitySlot, Audience, Body, ClientMsg, EntityId, EventKind, Fixed, HeroId, Order,
     SlotId, Target, Vec2,
 };

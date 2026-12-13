@@ -1,4 +1,4 @@
-use bota_proto::{AbilitySlot, Order, Target, Team, Vec2, WorldView};
+use dotaoss_proto::{AbilitySlot, Order, Target, Team, Vec2, WorldView};
 use gemdota2_engine::api::{Action, AppError, Clock, Input, InputError, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, reconnect_app, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, expect};
@@ -52,7 +52,7 @@ fn pointer_commands_preserve_the_exact_aim() {
 
 #[test]
 fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
-    use bota_proto::{HeroId, SlotId};
+    use dotaoss_proto::{HeroId, SlotId};
     use gemdota2_testkit::Server;
     let server = Server::demo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
@@ -82,7 +82,7 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
 }
 
 pub(super) fn overhead(at: Vec2) -> gemdota2_engine::api::Camera {
-    use bota_proto::{Angle, Fixed};
+    use dotaoss_proto::{Angle, Fixed};
     use gemdota2_engine::api::{Camera, WorldPoint};
     Camera::new(
         WorldPoint::at(at, Fixed::from_int(512)),
@@ -96,7 +96,7 @@ pub(super) fn overhead(at: Vec2) -> gemdota2_engine::api::Camera {
 
 #[test]
 fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders() {
-    use bota_proto::{ClientMsg, Fixed, HeroId, SlotId};
+    use dotaoss_proto::{ClientMsg, Fixed, HeroId, SlotId};
     use gemdota2_engine::api::{AllyClick, PickError};
     use gemdota2_testkit::Server;
     let server = Server::demo();
@@ -152,7 +152,7 @@ fn stop_and_hold_have_distinct_no_target_orders() {
     expect(
         [Action::Stop.order(), Action::Hold.order()],
         Expected::contract(
-            "bota_proto movement and attack at nothing",
+            "dotaoss_proto movement and attack at nothing",
             [
                 Order::Move {
                     target: Target::None,

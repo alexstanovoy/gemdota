@@ -2,7 +2,7 @@
 //! binder names as data. In particular no console command in a profile is executed.
 use crate::api::Perspective;
 use alloc::collections::BTreeMap;
-use bota_proto::Team;
+use dotaoss_proto::Team;
 use core::str::FromStr;
 use gemdota2_assets::DefaultKeymap;
 

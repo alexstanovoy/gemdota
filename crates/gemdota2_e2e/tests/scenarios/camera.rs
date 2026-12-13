@@ -1,6 +1,6 @@
 //! Closed-form camera pan/edge-pan/zoom sampling invariance, terrain heightfield
 //! ray-depth picking, and shared `Presenter` live-input routing.
-use bota_proto::{Angle, Fixed, HeroId, Role, SlotId, Vec2};
+use dotaoss_proto::{Angle, Fixed, HeroId, Role, SlotId, Vec2};
 use gemdota2_engine::api::{
     AllyClick, Camera, CameraRig, Clock, Gesture, Input, Instant, TerrainGrid, WorldPoint,
 };

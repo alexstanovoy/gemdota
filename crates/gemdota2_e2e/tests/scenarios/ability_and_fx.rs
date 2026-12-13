@@ -2,7 +2,7 @@
 //! rendering + HUD overlay), concealment / fog-of-war transitions, and
 //! overlapping effect/cast lifetimes.
 use super::{appearance::ActorPack, audio::local_call, device::verify_actor, ui};
-use bota_proto::{AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView};
+use dotaoss_proto::{AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView};
 use gemdota2_anim as anim;
 use gemdota2_audio as sound;
 use gemdota2_engine::api::{
@@ -468,7 +468,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     v2.tick = 2;
     v2.viewer = Some(Team::Radiant);
     v2.units.clear();
-    let hidden_cast = bota_proto::EventKind::AbilityCast {
+    let hidden_cast = dotaoss_proto::EventKind::AbilityCast {
         caster: enemy,
         ability: SPELL,
         target: None,
@@ -624,7 +624,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     let mut starts = Vec::new();
 
     // Tick 2: caster A casts (duration 200ms).
-    let cast_a = bota_proto::EventKind::AbilityCast {
+    let cast_a = dotaoss_proto::EventKind::AbilityCast {
         caster: caster_a,
         ability: SPELL,
         point: Some(Vec2::from_ints(100, 200)),
@@ -658,7 +658,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     .unwrap();
 
     // Tick 3 (50ms later): caster B casts (duration 400ms), overlapping with caster A!
-    let cast_b = bota_proto::EventKind::AbilityCast {
+    let cast_b = dotaoss_proto::EventKind::AbilityCast {
         caster: caster_b,
         ability: SPELL,
         point: Some(Vec2::from_ints(-300, 400)),

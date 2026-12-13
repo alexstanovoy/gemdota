@@ -1,9 +1,9 @@
-//! `.brp` replay reader driving `ClientApp<Session>` via integer `ReplayPlayer::read_through(u32)`.
+//! `.drp` replay reader driving `ClientApp<Session>` via integer `ReplayPlayer::read_through(u32)`.
 //! Zero floating-point arithmetic, zero clocks, and full message fidelity (`MatchOver`, `MatchAborted`,
 //! `Heard`, `SeatIdentity`, `PauseChanged`, `WorkshopCastability`, and `ScanState`).
 use crate::{MatchError, Session};
-use bota_proto::{EventKind, ReplayRecord, ServerMsg, WorkshopCastabilityView, WorldView};
-use bota_replay::{
+use dotaoss_proto::{EventKind, ReplayRecord, ServerMsg, WorkshopCastabilityView, WorldView};
+use dotaoss_replay::{
     project::TeamProjector,
     reader::{ReplayPlayer, ReplayStatus, scan_keyframes},
 };

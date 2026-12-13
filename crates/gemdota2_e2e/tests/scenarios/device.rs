@@ -1,6 +1,6 @@
 //! Compare structured outputs and intermediate storage. No frame is saved.
 use super::appearance::mount;
-use bota_proto::{HeroId, SlotId, Vec2};
+use dotaoss_proto::{HeroId, SlotId, Vec2};
 use gemdota2_engine::api::{Action, Input};
 use gemdota2_render::{self as gpu, Projection, Renderer, Sample};
 use gemdota2_testkit::{Client, Expected, Server, expect};

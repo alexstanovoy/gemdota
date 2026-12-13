@@ -3,7 +3,7 @@
 //! - `EntityId`-keyed `ActorPose` over shared per-`UnitTemplateId` `ActorRig` prevents same-template clobbering.
 
 use super::{appearance::ActorPack, ui};
-use bota_proto::{AbilitySlot, HeroId, SlotId, Target, Team, Vec2};
+use dotaoss_proto::{AbilitySlot, HeroId, SlotId, Target, Team, Vec2};
 use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, Phase, Tick};
 use gemdota2_feed::Match;
 use gemdota2_present::{HostEvent, Modifiers, Presenter, feed_all_shards, gpu};
@@ -17,7 +17,7 @@ fn at(nanos: u64) -> Instant {
 
 fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
     let path = std::env::temp_dir().join(format!(
-        "gemdota2_wave_a2_gpu_{tag}_{}.brp",
+        "gemdota2_wave_a2_gpu_{tag}_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&path);
@@ -56,7 +56,7 @@ fn record_two_same_heroes(tag: &str) -> (Vec<u8>, u32) {
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
-    let bytes = std::fs::read(&path).expect("server wrote .brp replay");
+    let bytes = std::fs::read(&path).expect("server wrote .drp replay");
     super::remove_if_exists(&path);
     (bytes, action_tick)
 }

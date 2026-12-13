@@ -1,7 +1,7 @@
 //! Asset-driven world lighting, shadow frustum orientation, hardware-instanced world
 //! upload coverage (including bodygroup-selected trees), real Fog of War perspective
 //! isolation, and day/night Vulkan rendering verification over cooked `maps/dota.vpk`.
-use bota_proto::{AbilitySlot, Fixed, HeroId, Target, Team, Vec2};
+use dotaoss_proto::{AbilitySlot, Fixed, HeroId, Target, Team, Vec2};
 use gemdota2_assets::{
     AssetState, Cache,
     cook::{cook_pack, inspect_replay, options_from_replay},
@@ -41,7 +41,7 @@ fn record_mid_solo_replay(path: &Path) {
     dire.act(Input::Play(d_stamp, Action::Learn(AbilitySlot(0))));
     Client::step(&mut radiant, &mut dire);
 
-    // Send both heroes to mid river in bota coordinates (map center = 9216, 9216).
+    // Send both heroes to mid river in dotaoss coordinates (map center = 9216, 9216).
     let r_stamp = radiant.frame().presented();
     radiant.act(Input::Play(
         r_stamp,
@@ -137,10 +137,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         fs::create_dir_all(&temp_work).expect("temp workdir");
         temp_work.clone()
     });
-    let brp_path = if capture_dir.is_some() {
-        work.join("sample-fresh.brp")
+    let drp_path = if capture_dir.is_some() {
+        work.join("sample-fresh.drp")
     } else {
-        work.join("match.brp")
+        work.join("match.drp")
     };
     let cache_dir = if capture_dir.is_some() {
         work.join("sample-pack")
@@ -148,8 +148,8 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         work.join("pack-cache")
     };
 
-    record_mid_solo_replay(&brp_path);
-    let replay_bytes = fs::read(&brp_path).expect("read recorded replay");
+    record_mid_solo_replay(&drp_path);
+    let replay_bytes = fs::read(&drp_path).expect("read recorded replay");
 
     let (device, queue, asset_tier) = headless_gpu();
     let cache = Cache::new(&cache_dir);
@@ -158,7 +158,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
             .open_descriptor()
             .expect("reopen existing sample-pack")
     } else {
-        let summary = inspect_replay(&brp_path).expect("inspect replay");
+        let summary = inspect_replay(&drp_path).expect("inspect replay");
         let mut options = options_from_replay(dota_dir, &summary);
         options.tier = asset_tier;
         options.skip_mips = if capture_dir.is_some() { 0 } else { 1 };
@@ -354,7 +354,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         save_png(&dir.join("render-hero.png"), size[0], size[1], &hero_day_px).expect("save png");
     }
 
-    // B) Day vs Night at the exact same mid-river view (bota coordinates = MID_CENTER - 350).
+    // B) Day vs Night at the exact same mid-river view (dotaoss coordinates = MID_CENTER - 350).
     let river_focus = Vec2::from_ints(MID_CENTER - 350, MID_CENTER - 350);
     presenter.camera_mut().center_on(at(2 * ns), river_focus);
     let map_day_spec_px =
@@ -400,7 +400,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         ),
     );
 
-    // C) Real FoW verification in bota coordinates: seek back to day tick 1080 and pause so
+    // C) Real FoW verification in dotaoss coordinates: seek back to day tick 1080 and pause so
     // both perspectives observe the exact same tick and lighting.
     presenter
         .input(
@@ -427,14 +427,14 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     }
     presenter.camera_mut().zoom(3);
 
-    // Dire mid base in bota coordinates (~13200, 12800): fogged for Radiant, lit for Dire.
+    // Dire mid base in dotaoss coordinates (~13200, 12800): fogged for Radiant, lit for Dire.
     let dire_spot = Vec2::from_ints(13200, 12800);
     presenter.camera_mut().center_on(at(5 * ns), dire_spot);
     let dire_fogged_px =
         render_and_readback(&device, &queue, &mut presenter, at(5 * ns), size, format)
             .expect("render dire fogged");
 
-    // Radiant mid base in bota coordinates (~5600, 5600): lit for Radiant, fogged for Dire.
+    // Radiant mid base in dotaoss coordinates (~5600, 5600): lit for Radiant, fogged for Dire.
     let rad_spot = Vec2::from_ints(5600, 5600);
     presenter.camera_mut().center_on(at(6 * ns), rad_spot);
     let rad_lit_px = render_and_readback(&device, &queue, &mut presenter, at(6 * ns), size, format)

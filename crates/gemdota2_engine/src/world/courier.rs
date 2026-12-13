@@ -2,7 +2,7 @@
 //! slot at issue. A cursor cannot retarget an automatically respawned unit.
 use super::{UnitSample, World, WorldFrame};
 use crate::api::{InputError, Presented, RoutedOrder};
-use bota_proto::{
+use dotaoss_proto::{
     AbilitySlot, CourierAbilityRole as Role, Order, SlotId, Target, Team, UnitKind, UnitView,
     WorldView,
 };
@@ -20,7 +20,7 @@ impl CourierCommand {
     pub(crate) fn button(
         self,
         actor: &UnitView,
-    ) -> Option<(AbilitySlot, &bota_proto::AbilityView)> {
+    ) -> Option<(AbilitySlot, &dotaoss_proto::AbilityView)> {
         let mut matches = actor
             .abilities
             .iter()

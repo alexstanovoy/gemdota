@@ -247,85 +247,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bota_client_core"
-version = "0.1.0"
-dependencies = [
- "bota_core",
- "bota_proto",
- "bota_replay",
- "bota_wire",
-]
-
-[[package]]
-name = "bota_core"
-version = "0.1.0"
-dependencies = [
- "bota_proto",
- "prettyplease",
- "proc-macro2",
- "quote",
- "sha2",
- "syn 2.0.119",
- "unicode-segmentation",
-]
-
-[[package]]
-name = "bota_derive"
-version = "0.1.0"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "bota_proto"
-version = "1.0.0"
-dependencies = [
- "postcard",
- "serde",
-]
-
-[[package]]
-name = "bota_replay"
-version = "0.1.0"
-dependencies = [
- "bota_core",
- "bota_proto",
- "ruzstd",
- "serde",
- "zstd",
-]
-
-[[package]]
-name = "bota_server"
-version = "0.1.0"
-dependencies = [
- "bota_core",
- "bota_derive",
- "bota_proto",
- "bota_replay",
- "bota_wire",
- "clap",
- "getrandom",
- "rand_chacha",
- "rustc-hash 2.1.4",
- "rustix 1.1.6",
- "signal-hook",
- "socket2",
-]
-
-[[package]]
-name = "bota_wire"
-version = "0.1.0"
-dependencies = [
- "bota_proto",
- "getrandom",
- "miniz_oxide 0.9.1",
- "socket2",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -731,6 +652,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotaoss_client"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_proto",
+ "dotaoss_replay",
+ "dotaoss_wire",
+]
+
+[[package]]
+name = "dotaoss_core"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_proto",
+ "prettyplease",
+ "proc-macro2",
+ "quote",
+ "sha2",
+ "syn 2.0.119",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "dotaoss_derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "dotaoss_proto"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "dotaoss_replay"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_proto",
+ "ruzstd",
+ "serde",
+ "zstd",
+]
+
+[[package]]
+name = "dotaoss_server"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dotaoss_core",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "dotaoss_replay",
+ "dotaoss_wire",
+ "getrandom",
+ "rand_chacha",
+ "rustc-hash 2.1.4",
+ "rustix 1.1.6",
+ "signal-hook",
+ "socket2",
+]
+
+[[package]]
+name = "dotaoss_wire"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_proto",
+ "getrandom",
+ "miniz_oxide 0.9.1",
+ "socket2",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -903,12 +903,12 @@ name = "gemdota2_assets"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "bota_core",
- "bota_proto",
- "bota_replay",
  "ctt-astcenc",
  "ctt-etcpak",
  "dotadem",
+ "dotaoss_core",
+ "dotaoss_proto",
+ "dotaoss_replay",
  "gemdota2_particles",
  "heatel",
  "heatel_dota",
@@ -938,8 +938,8 @@ name = "gemdota2_client"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "bota_core",
- "bota_proto",
+ "dotaoss_core",
+ "dotaoss_proto",
  "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
@@ -970,8 +970,8 @@ dependencies = [
 name = "gemdota2_e2e"
 version = "0.1.0"
 dependencies = [
- "bota_proto",
  "bytemuck",
+ "dotaoss_proto",
  "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
@@ -994,8 +994,8 @@ dependencies = [
 name = "gemdota2_engine"
 version = "0.1.0"
 dependencies = [
- "bota_core",
- "bota_proto",
+ "dotaoss_core",
+ "dotaoss_proto",
  "gemdota2_anim",
  "gemdota2_assets",
  "gemdota2_audio",
@@ -1007,9 +1007,9 @@ dependencies = [
 name = "gemdota2_feed"
 version = "0.1.0"
 dependencies = [
- "bota_client_core",
- "bota_proto",
- "bota_replay",
+ "dotaoss_client",
+ "dotaoss_proto",
+ "dotaoss_replay",
  "gemdota2_engine",
 ]
 
@@ -1021,8 +1021,8 @@ version = "0.1.0"
 name = "gemdota2_native"
 version = "0.1.0"
 dependencies = [
- "bota_client_core",
  "cpal",
+ "dotaoss_client",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_present",
@@ -1051,8 +1051,8 @@ name = "gemdota2_present"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "bota_core",
- "bota_proto",
+ "dotaoss_core",
+ "dotaoss_proto",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_client",
@@ -1105,9 +1105,9 @@ name = "gemdota2_testkit"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "bota_core",
- "bota_proto",
- "bota_server",
+ "dotaoss_core",
+ "dotaoss_proto",
+ "dotaoss_server",
  "gemdota2_assets",
  "gemdota2_audio",
  "gemdota2_engine",

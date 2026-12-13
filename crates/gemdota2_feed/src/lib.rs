@@ -1,14 +1,14 @@
 #![deny(clippy::float_arithmetic)]
-//! Adapter for bota's session and replay APIs. Socket and replay code in that
+//! Adapter for dotaoss's session and replay APIs. Socket and replay code in that
 //! dependency must stay out of the engine's feature graph.
 mod replay;
 #[cfg(feature = "snapshot")]
 pub mod synthetic;
 
-use bota_client_core::{
+use dotaoss_client::{
     Ingested, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, order_legality::Verdict,
 };
-use bota_proto::{
+use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, RejectReason, Role,
     SeatIdentity, ServerMsg, SlotId, WorkshopCastabilityView, decode_payload, encode_frame_to_vec,
 };
@@ -86,7 +86,7 @@ pub struct Session {
 }
 
 struct Pending {
-    view: bota_proto::WorldView,
+    view: dotaoss_proto::WorldView,
     workshops: Vec<WorkshopCastabilityView>,
 }
 
@@ -143,7 +143,7 @@ impl Session {
         self.identities.insert(identity.slot, identity);
     }
 
-    fn sync_roster_from_match_start(&mut self, info: &bota_proto::MatchInfo) {
+    fn sync_roster_from_match_start(&mut self, info: &dotaoss_proto::MatchInfo) {
         for pick in &info.picks {
             if let Some(row) = self
                 .lobby
@@ -404,7 +404,7 @@ impl SessionPort for Session {
                     gemdota2_engine::api::ScanState {
                         charges: side.ledger.charges,
                         available: matches!(
-                            bota_client_core::order_legality::scan_legality(Some(&side)),
+                            dotaoss_client::order_legality::scan_legality(Some(&side)),
                             Verdict::Legal
                         ),
                     }
@@ -424,10 +424,10 @@ impl SessionPort for Session {
 
     fn quotes<'a>(
         &'a self,
-        view: &'a bota_proto::WorldView,
+        view: &'a dotaoss_proto::WorldView,
         seat: SlotId,
-    ) -> Option<impl Fn(bota_proto::ItemId) -> gemdota2_engine::api::Quote + 'a> {
-        use bota_client_core::shop;
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> gemdota2_engine::api::Quote + 'a> {
+        use dotaoss_client::shop;
         let session = self.seat.as_ref()?.session()?;
         let statics = session.statics();
         let player = view.player(seat)?;
@@ -479,13 +479,13 @@ impl SessionPort for Session {
         {
             return Err(Fault::Illegal(reason));
         }
-        if matches!(order.order(), bota_proto::Order::Scan { .. }) {
+        if matches!(order.order(), dotaoss_proto::Order::Scan { .. }) {
             let side = session
                 .current()
                 .and_then(|v| v.viewer)
                 .and_then(|team| session.scan(team));
             if let Verdict::Illegal(reason) =
-                bota_client_core::order_legality::scan_legality(side.as_ref())
+                dotaoss_client::order_legality::scan_legality(side.as_ref())
             {
                 return Err(Fault::Illegal(reason));
             }
@@ -503,7 +503,7 @@ impl SessionPort for Session {
         Ok(sent)
     }
 
-    fn pause(&self) -> Option<bota_proto::PauseView> {
+    fn pause(&self) -> Option<dotaoss_proto::PauseView> {
         self.seat.as_ref()?.session()?.pause()
     }
 

@@ -1,4 +1,4 @@
-use bota_proto::{HeroId, Role, ServerMsg, Vec2};
+use dotaoss_proto::{HeroId, Role, ServerMsg, Vec2};
 use gemdota2_engine::api::{
     Action, Clock, Duration, Input, InstanceKey, Phase, SceneChange, SceneReader, Transform,
 };
@@ -56,7 +56,7 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
     let mut callbacks = Vec::new();
     let mut arrivals = Vec::new();
     for (at, frame) in packets {
-        if let ServerMsg::Snapshot { view } = bota_proto::decode_payload(&frame[4..]).unwrap() {
+        if let ServerMsg::Snapshot { view } = dotaoss_proto::decode_payload(&frame[4..]).unwrap() {
             snapshots.push(view);
         }
         clock.port_mut().nanos = at.nanos();

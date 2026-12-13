@@ -2,7 +2,7 @@
 //! rebuilds from the oldest retained cut so the delayed bracket still exists.
 use super::{Record, World};
 use alloc::vec::Vec;
-use bota_proto::{EntityId, Team, UnitView};
+use dotaoss_proto::{EntityId, Team, UnitView};
 use gemdota2_gpu_types::{FrameHeader, Instance, InstanceKey, SceneChange, TemplateId, Transform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

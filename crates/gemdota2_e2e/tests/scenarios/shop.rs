@@ -1,4 +1,4 @@
-use bota_proto::{ClientMsg, HeroId, ItemId, Order, SlotId};
+use dotaoss_proto::{ClientMsg, HeroId, ItemId, Order, SlotId};
 use gemdota2_engine::api::{HudPress, Input, MatchHud};
 use gemdota2_testkit::{Client, Expected, Server, expect, panorama};
 use gemdota2_ui::{
@@ -85,7 +85,7 @@ fn a_stock_alias_search_row_buys_the_exact_product_on_the_real_server() {
     expect(
         sent[0].message(),
         Expected::contract(
-            "bota registry item_sheepstick regardless of category order",
+            "dotaoss registry item_sheepstick regardless of category order",
             &ClientMsg::Order {
                 seq: 1,
                 unit: None,
@@ -114,7 +114,7 @@ fn a_stock_alias_search_row_buys_the_exact_product_on_the_real_server() {
 
 #[test]
 fn an_owned_component_changes_the_live_offer_and_revokes_the_previous_price() {
-    use bota_proto::Cheat;
+    use dotaoss_proto::Cheat;
     use gemdota2_engine::api::{Action, AppError, InputError};
     let server = Server::demo();
     let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);

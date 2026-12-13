@@ -2,7 +2,7 @@
 //! products before narrowing to map Q16.16 and Q2.30 basis vectors.
 use crate::api::{Action, Input, Presented, ResidentAppearance, WorldFrame};
 use alloc::vec::Vec;
-use bota_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
+use dotaoss_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
 use core::array::from_fn;
 use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::model::Lod;
@@ -39,7 +39,7 @@ impl WorldPoint {
 }
 
 fn heading(angle: Angle) -> [i64; 2] {
-    let v = bota_core::heading_of(angle);
+    let v = dotaoss_core::heading_of(angle);
     let [x, y] = [v.x.raw, v.y.raw].map(i64::from);
     let length = (x * x + y * y).isqrt();
     [x * ONE / length, y * ONE / length]
@@ -418,11 +418,11 @@ impl Picker<'_, '_> {
         }
         Ok(Input::Play(
             self.frame.presented(),
-            Action::Attack(bota_proto::Target::Pos(self.ground()?)),
+            Action::Attack(dotaoss_proto::Target::Pos(self.ground()?)),
         ))
     }
 
-    pub fn context(&self, seat: bota_proto::SlotId, allies: AllyClick) -> Result<Input, PickError> {
+    pub fn context(&self, seat: dotaoss_proto::SlotId, allies: AllyClick) -> Result<Input, PickError> {
         let actor = self
             .frame
             .hero(seat)
@@ -501,7 +501,7 @@ impl Picker<'_, '_> {
             }
         }
         let Some(depth) = best else { return Ok(()) };
-        if bota_core::kind_def(unit.kind).structure {
+        if dotaoss_core::kind_def(unit.kind).structure {
             let rank = (depth, id);
             if self.building.is_none_or(|prior| rank < prior) {
                 self.building = Some(rank);
@@ -545,16 +545,16 @@ impl Picked {
     pub fn select(self) -> Input {
         Input::Select(self.stamp, self.id)
     }
-    pub fn cast(self, slot: bota_proto::AbilitySlot) -> Input {
+    pub fn cast(self, slot: dotaoss_proto::AbilitySlot) -> Input {
         Input::Play(
             self.stamp,
-            crate::api::Action::Cast(slot, bota_proto::Target::Unit(self.id)),
+            crate::api::Action::Cast(slot, dotaoss_proto::Target::Unit(self.id)),
         )
     }
     pub fn attack(self) -> Input {
         Input::Play(
             self.stamp,
-            crate::api::Action::Attack(bota_proto::Target::Unit(self.id)),
+            crate::api::Action::Attack(dotaoss_proto::Target::Unit(self.id)),
         )
     }
 }

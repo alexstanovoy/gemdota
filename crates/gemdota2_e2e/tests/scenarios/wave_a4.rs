@@ -1,8 +1,8 @@
 //! Wave A4 pure-CPU verification (zero `wgpu`, zero `gemdota2_render`, zero `gemdota2_present`):
-//! proves that a live `bota_server` stream and its `.brp` recording fed into two independent
+//! proves that a live `dotaoss_server` stream and its `.drp` recording fed into two independent
 //! pure-CPU `gemdota2_client::Client` instances produce bit-exact `DrawFrame` and `FrameDigest`.
 use super::ui;
-use bota_proto::{AbilitySlot, HeroId, Role, SlotId, Team, UnitTemplateId, Vec2};
+use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Team, UnitTemplateId, Vec2};
 use gemdota2_assets::{
     Pack, Tier,
     cook::{Catalog, Cosmetics, Install, Plan},
@@ -68,7 +68,7 @@ pub(super) fn find_exact_tick_boundary(
 #[test]
 fn live_and_recorded_links_produce_identical_draw_frames() {
     let replay_path = env::temp_dir().join(format!(
-        "gemdota2_wave_a4_live_vs_rec_{}.brp",
+        "gemdota2_wave_a4_live_vs_rec_{}.drp",
         std::process::id()
     ));
     super::remove_if_exists(&replay_path);
@@ -136,7 +136,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         (trace, templates)
     };
 
-    let replay_bytes = fs::read(&replay_path).expect("read recorded .brp");
+    let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
 
     let cooked_pack = cook_hero_pack(templates);
@@ -156,7 +156,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
             .expect("mount HUD on CPU client");
     };
 
-    // Two independent pure-CPU clients: one live network, one .brp recording.
+    // Two independent pure-CPU clients: one live network, one .drp recording.
     let mut live_client = PureCpuClient::new(Match::network(), base, viewport);
     live_client
         .input(
@@ -251,14 +251,14 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     expect(
         live_spec.digest,
         Expected::contract(
-            "live bota_server and .brp recording produce bit-exact FrameDigest under Spectator perspective",
+            "live dotaoss_server and .drp recording produce bit-exact FrameDigest under Spectator perspective",
             rec_spec.digest,
         ),
     );
     expect(
         live_spec.draw,
         Expected::contract(
-            "live bota_server and .brp recording produce identical DrawFrame under Spectator perspective",
+            "live dotaoss_server and .drp recording produce identical DrawFrame under Spectator perspective",
             rec_spec.draw,
         ),
     );
@@ -328,14 +328,14 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     expect(
         live_rad.digest,
         Expected::contract(
-            "live bota_server and .brp recording produce bit-exact FrameDigest under Radiant perspective",
+            "live dotaoss_server and .drp recording produce bit-exact FrameDigest under Radiant perspective",
             rec_rad.digest,
         ),
     );
     expect(
         live_rad.draw,
         Expected::contract(
-            "live bota_server and .brp recording produce identical DrawFrame under Radiant perspective",
+            "live dotaoss_server and .drp recording produce identical DrawFrame under Radiant perspective",
             rec_rad.draw,
         ),
     );

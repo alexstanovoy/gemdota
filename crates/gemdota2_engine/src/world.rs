@@ -14,7 +14,7 @@ use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
 };
-use bota_proto::{EntityId, EventKind, Team, UnitView, WorldView};
+use dotaoss_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
 pub use occurrence::{ActiveEffect, EffectStream, Occurrence, ability_key};
 use scene::Scope;
@@ -340,7 +340,7 @@ impl World {
         view: &WorldView,
         events: &[EventKind],
     ) -> Result<(), WorldError> {
-        use bota_proto::limits;
+        use dotaoss_proto::limits;
         if view.skipped_ticks.len() > limits::MAX_SKIPPED_TICKS
             || events.len() > limits::MAX_EVENTS_PER_BATCH
             || view.units.len() > limits::MAX_VIEW_UNITS
@@ -549,7 +549,7 @@ impl<'a> WorldFrame<'a> {
     pub(crate) fn shop_view(&self) -> &WorldView {
         self.earlier
     }
-    pub fn players(&self) -> &[bota_proto::PlayerView] {
+    pub fn players(&self) -> &[dotaoss_proto::PlayerView] {
         &self.earlier.players
     }
     pub fn perspective(&self) -> Perspective {
@@ -561,11 +561,11 @@ impl<'a> WorldFrame<'a> {
     pub fn scan(&self) -> Option<ScanState> {
         self.scan
     }
-    pub fn glyph(&self) -> Option<bota_proto::GlyphView> {
+    pub fn glyph(&self) -> Option<dotaoss_proto::GlyphView> {
         let team = self.scope.viewer?;
         self.glyph_for(team)
     }
-    pub fn glyph_for(&self, team: Team) -> Option<bota_proto::GlyphView> {
+    pub fn glyph_for(&self, team: Team) -> Option<dotaoss_proto::GlyphView> {
         self.earlier.glyphs.iter().find(|g| g.team == team).copied()
     }
     pub fn night(&self) -> bool {
@@ -576,12 +576,12 @@ impl<'a> WorldFrame<'a> {
     /// (`None` when a temporary day/night override is active).
     pub fn time_of_day(&self) -> (bool, Option<u32>) {
         match self.earlier.time_of_day_override {
-            Some(bota_proto::TimeOfDayOverride::Night) => (true, None),
-            Some(bota_proto::TimeOfDayOverride::Day) => (false, None),
+            Some(dotaoss_proto::TimeOfDayOverride::Night) => (true, None),
+            Some(dotaoss_proto::TimeOfDayOverride::Day) => (false, None),
             None => {
-                let tod = bota_core::time_of_day(
+                let tod = dotaoss_core::time_of_day(
                     self.earlier.day_tick(),
-                    bota_core::rules::Schedule::of(self.pregame),
+                    dotaoss_core::rules::Schedule::of(self.pregame),
                 );
                 (tod.night, Some(tod.ticks_left))
             }
@@ -662,7 +662,7 @@ impl<'a> UnitSample<'a> {
 }
 
 use crate::input::{Action, InputError, Presented, RoutedOrder};
-use bota_proto::SlotId;
+use dotaoss_proto::SlotId;
 
 impl WorldFrame<'_> {
     pub fn presented(&self) -> Presented {
@@ -685,8 +685,8 @@ impl World {
     pub(crate) fn settlement(
         &self,
         slot: SlotId,
-        connection: Option<bota_proto::PlayerId>,
-    ) -> Option<bota_proto::OrderSettlement> {
+        connection: Option<dotaoss_proto::PlayerId>,
+    ) -> Option<dotaoss_proto::OrderSettlement> {
         self.records
             .back()?
             .view
@@ -756,7 +756,7 @@ impl World {
             unit: None,
             seen: purchase.shown.tick,
             queued: false,
-            order: bota_proto::Order::Buy {
+            order: dotaoss_proto::Order::Buy {
                 item: purchase.item,
             },
         })
@@ -836,7 +836,7 @@ mod tests {
     use super::*;
     use crate::clock::{Clock, Manual};
     use alloc::vec;
-    use bota_proto::SkippedTick;
+    use dotaoss_proto::SkippedTick;
 
     fn at_ms(ms: u64) -> Instant {
         Clock::new(Manual {

@@ -19,8 +19,8 @@ use heatel::{
 };
 use heatel_dota::world::DotaEnvironment;
 
-/// Exact Source 2 centered -> `bota` simulation coordinate shift derived once at cook time.
-const SIM_ORIGIN_SHIFT: i32 = bota_core::rules::MAP_SIZE >> 1;
+/// Exact Source 2 centered -> `dotaoss` simulation coordinate shift derived once at cook time.
+const SIM_ORIGIN_SHIFT: i32 = dotaoss_core::rules::MAP_SIZE >> 1;
 
 const INV_255: f64 = 0.003_921_568_627_450_98;
 const INV_12_92: f64 = 0.077_399_380_804_953_56;

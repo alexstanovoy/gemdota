@@ -1,4 +1,4 @@
-//! Produce one row per live simulator ID. Pass bota_proto/registry/ids.txt.
+//! Produce one row per live simulator ID. Pass dotaoss_proto/registry/ids.txt.
 //! Measured trigger roles and absent bindings remain distinct.
 use gemdota2_audio::{Bindings, Catalog, Cooker, Routing};
 use heatel::{DirSource, Vpk};

@@ -2,7 +2,7 @@
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
 use crate::{FrameDigest, PresentError, Presenter};
-use bota_proto::{SlotId, Team, UnitView, Vec2, WorldView};
+use dotaoss_proto::{SlotId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{
     AllyClick, Camera, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant,
     Perspective, Tick,
@@ -499,7 +499,7 @@ fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
         .map_err(|e| PresentError::Capture(format!("capture clock: {e:?}")))
 }
 
-/// Execute `spec` on an already-mounted `Presenter` (either live `bota_server` or `.brp` recording,
+/// Execute `spec` on an already-mounted `Presenter` (either live `dotaoss_server` or `.drp` recording,
 /// with pack shards loaded) and read back canonical `FrameDigest`, RGBA8 pixels, depth hash,
 /// draws, UI draw list, and WorldView through ONE unified presentation pipeline.
 pub async fn execute_capture(
@@ -730,7 +730,7 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                 .iter()
                 .map(|a| AbilitySnapshot {
                     id: a.id.0,
-                    key: bota_core::ability_def(a.id).map(|d| d.key.to_owned()),
+                    key: dotaoss_core::ability_def(a.id).map(|d| d.key.to_owned()),
                     level: a.level,
                     cooldown_left: a.cooldown_left,
                     visible: a.visible,
@@ -743,7 +743,7 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                     items.push(ItemSnapshot {
                         slot: slot as u8,
                         id: it.id.0,
-                        key: bota_core::item_def(it.id).map(|d| d.key.to_owned()),
+                        key: dotaoss_core::item_def(it.id).map(|d| d.key.to_owned()),
                         charges: it.charges,
                         cooldown_left: it.cooldown_left,
                     });
@@ -753,7 +753,7 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                 items.push(ItemSnapshot {
                     slot: 9,
                     id: tp.id.0,
-                    key: bota_core::item_def(tp.id).map(|d| d.key.to_owned()),
+                    key: dotaoss_core::item_def(tp.id).map(|d| d.key.to_owned()),
                     charges: tp.charges,
                     cooldown_left: tp.cooldown_left,
                 });
@@ -762,7 +762,7 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                 items.push(ItemSnapshot {
                     slot: 10,
                     id: neutral.artifact.0,
-                    key: bota_core::item_def(neutral.artifact).map(|d| d.key.to_owned()),
+                    key: dotaoss_core::item_def(neutral.artifact).map(|d| d.key.to_owned()),
                     charges: None,
                     cooldown_left: neutral.cooldown_left,
                 });
@@ -772,7 +772,7 @@ fn snapshot_world(view: &WorldView) -> WorldSnapshot {
                 .iter()
                 .map(|e| BuffSnapshot {
                     id: e.id.0,
-                    key: bota_core::effect_def(e.id).map(|d| d.key.to_owned()),
+                    key: dotaoss_core::effect_def(e.id).map(|d| d.key.to_owned()),
                     stacks: e.stacks,
                     ticks_left: e.ticks_left,
                 })

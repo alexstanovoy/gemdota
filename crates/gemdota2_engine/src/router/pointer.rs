@@ -2,7 +2,7 @@
 //! to another owner when its panel or unit disappears during capture.
 use super::{InputRouter, KeyRoute};
 use crate::api::{AllyClick, InputError, Instant, MatchHud, PickError, Picker};
-use bota_proto::EntityId;
+use dotaoss_proto::EntityId;
 use gemdota2_ui::{PanelId, Pointer, PointerEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

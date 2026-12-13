@@ -1,4 +1,4 @@
-use bota_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
+use dotaoss_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
 use gemdota2_engine::api::{AppError, ClientApp, Clock, Instant, Phase, TickRate, WorldError};
 use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, expect};

@@ -1,7 +1,7 @@
 //! Bounded `EffectStream` lifecycle + CPU-evaluated particle stage emitting pure
 //! `gemdota2_draw::ParticleFrame` records (zero `wgpu`, zero direct `heatel`).
 use crate::hydrate;
-use bota_proto::AbilityId;
+use dotaoss_proto::AbilityId;
 use gemdota2_assets::{
     AssetState, Assets, Descriptor, Link, Pack, Texture,
     texture::{Class, Role},

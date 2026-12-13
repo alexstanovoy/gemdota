@@ -1,4 +1,4 @@
-use bota_proto::{
+use dotaoss_proto::{
     AbilitySlot, ClientMsg, CourierAbilityRole, HeroId, Order, SlotId, Target, Team, UnitKind,
 };
 use gemdota2_engine::api::{AppError, CourierCommand, Input, InputError};
@@ -130,9 +130,9 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
         .physical(ui.panel(panel).unwrap().geometry.bounds())
         .map(|v| v.raw());
     let pixel = [((x + w / 2) / 64) as u32, ((y + h / 2) / 64) as u32];
-    let camera = super::input::overhead(bota_proto::Vec2::ZERO);
+    let camera = super::input::overhead(dotaoss_proto::Vec2::ZERO);
     let pick = frame
-        .picker(&camera, pixel, bota_proto::Fixed::from_int(500))
+        .picker(&camera, pixel, dotaoss_proto::Fixed::from_int(500))
         .unwrap();
     let mut button = |gesture| {
         router

@@ -1,5 +1,5 @@
 //! Headless Chromium WebGPU capture backend (`WebHarness`).
-//! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `.brp` replays, and
+//! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `.drp` replays, and
 //! HTTP-206 range-streamable cooked packs over an in-process localhost server.
 use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
 use serde::Serialize;
@@ -192,7 +192,7 @@ impl CaptureBackend for WebHarness {
             jobs.push(BrowserJob {
                 index,
                 pack_url: format!("/pack/{pack_id}"),
-                replay_url: format!("/replays/{index}.brp"),
+                replay_url: format!("/replays/{index}.drp"),
                 spec: spec.to_capture_spec(),
             });
         }
@@ -470,7 +470,7 @@ fn serve_get(
         return send_file(stream, &target, range, head_only);
     }
     if let Some(rest) = path.strip_prefix("/replays/")
-        && let Some(num) = rest.strip_suffix(".brp")
+        && let Some(num) = rest.strip_suffix(".drp")
         && let Ok(idx) = num.parse::<usize>()
         && let Some(bytes) = state.replays.get(idx)
     {

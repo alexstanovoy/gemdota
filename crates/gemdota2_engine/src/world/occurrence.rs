@@ -2,7 +2,7 @@
 //! separate disclosed lifetimes. A release never synthesizes a windup.
 use super::{Fact, GameTime, Scope, WorldError, WorldFrame};
 use alloc::vec::Vec;
-use bota_proto::{EntityId, Team};
+use dotaoss_proto::{EntityId, Team};
 use gemdota2_anim as anim;
 use gemdota2_gpu_types::{Transform, effects as particles};
 
@@ -160,7 +160,7 @@ impl EffectStream {
 
 /// Ability and item registries have separate identities. A cast without
 /// an ability field never aliases another slot or a preceding cast.
-pub fn ability_key(id: bota_proto::AbilityId) -> anim::AbilityKey {
+pub fn ability_key(id: dotaoss_proto::AbilityId) -> anim::AbilityKey {
     anim::AbilityKey(u32::from(id.0))
 }
 

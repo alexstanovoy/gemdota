@@ -1,6 +1,6 @@
 //! Test-only synthetic session port compiled strictly under `feature = "snapshot"`.
 //! Drives `ClientApp` with synthetic `WorldView` sequences without constructing `World` directly.
-use bota_proto::{
+use dotaoss_proto::{
     EventKind, LobbySlot, OutgoingOrder, PickPhase, Role, ServerMsg, SlotId, Team, WorldView,
 };
 use gemdota2_engine::api::{
@@ -20,14 +20,14 @@ pub struct SyntheticSession {
     authority: Authority,
     start: Start,
     seats: Vec<LobbySlot>,
-    heroes: Vec<bota_proto::HeroId>,
+    heroes: Vec<dotaoss_proto::HeroId>,
     pick: PickPhase,
     same_heroes: bool,
     started: bool,
     pending_view: Option<WorldView>,
     last_tick: u32,
     next_seq: u32,
-    pause: Option<bota_proto::PauseView>,
+    pause: Option<dotaoss_proto::PauseView>,
 }
 
 impl SyntheticSession {
@@ -113,7 +113,7 @@ impl SyntheticSession {
     pub fn set_lobby(
         &mut self,
         seats: Vec<LobbySlot>,
-        heroes: Vec<bota_proto::HeroId>,
+        heroes: Vec<dotaoss_proto::HeroId>,
         pick: PickPhase,
     ) {
         self.seats = seats;
@@ -163,10 +163,10 @@ pub fn reconnect_app(
     app.push_server(
         at,
         ServerMsg::Welcome {
-            player_id: bota_proto::PlayerId(2),
+            player_id: dotaoss_proto::PlayerId(2),
             slot: app.authority().seat,
             tick_rate: app.rate().map_or(20, TickRate::hz),
-            mode: bota_proto::TickMode::Lockstep,
+            mode: dotaoss_proto::TickMode::Lockstep,
         },
     )?;
     app.advance_to(at, |_| {})
@@ -183,7 +183,7 @@ impl SessionPort for SyntheticSession {
         LobbyView {
             same_heroes: self.same_heroes,
             slot: self.authority.seat,
-            connection: self.authority.seat.map(|_| bota_proto::PlayerId(1)),
+            connection: self.authority.seat.map(|_| dotaoss_proto::PlayerId(1)),
             seats: &self.seats,
             heroes: &self.heroes,
             pick: &self.pick,
@@ -268,7 +268,7 @@ impl SessionPort for SyntheticSession {
         &'a self,
         _view: &'a WorldView,
         seat: SlotId,
-    ) -> Option<impl Fn(bota_proto::ItemId) -> Quote + 'a> {
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> Quote + 'a> {
         if self.authority.seat != Some(seat) {
             return None;
         }
@@ -299,7 +299,7 @@ impl SessionPort for SyntheticSession {
         self.authority.seat.map(|_| self.last_tick)
     }
 
-    fn pause(&self) -> Option<bota_proto::PauseView> {
+    fn pause(&self) -> Option<dotaoss_proto::PauseView> {
         self.pause
     }
 

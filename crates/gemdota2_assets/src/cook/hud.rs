@@ -43,7 +43,7 @@ pub(super) fn parse_overview(bytes: &[u8]) -> Option<MapOverview> {
 }
 
 /// Cook `scripts/shops.txt`, `scripts/npc/items.txt`, and `scripts/npc/neutral_items.txt`
-/// into a runtime-ready `ShopCatalog` with resolved `bota_proto::ItemId`s.
+/// into a runtime-ready `ShopCatalog` with resolved `dotaoss_proto::ItemId`s.
 pub fn cook_shop_catalog(
     shops_bytes: &[u8],
     items_bytes: &[u8],
@@ -61,7 +61,7 @@ pub fn cook_shop_catalog(
         };
         let mut items = Vec::with_capacity(column.items.len());
         for key in &column.items {
-            let Some(item_id) = bota_core::item_by_key(key) else {
+            let Some(item_id) = dotaoss_core::item_by_key(key) else {
                 continue;
             };
             let secret_shop = raw.items.get(key).is_some_and(|entry| entry.secret_shop);

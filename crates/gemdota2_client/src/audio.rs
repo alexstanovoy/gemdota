@@ -1,6 +1,6 @@
 //! Soundtrack projection, perspective/epoch re-anchoring, and bounded multi-block audio mixing.
 use crate::ClientError;
-use bota_proto::{SlotId, Team};
+use dotaoss_proto::{SlotId, Team};
 use gemdota2_audio::{
     Audience as AudioAudience, DeviceSupervisor, Emitter, End as AudioEnd, Epoch as AudioEpoch,
     Listener as AudioListener, Media, Mixer, Perspective as AudioPerspective, Point, Routing,

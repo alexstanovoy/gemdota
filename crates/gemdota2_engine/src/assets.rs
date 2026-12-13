@@ -1,5 +1,5 @@
 use alloc::{boxed::Box, collections::BTreeMap, sync::Arc};
-use bota_proto::UnitTemplateId;
+use dotaoss_proto::UnitTemplateId;
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Completion, Descriptor, Epoch, Error, Model, Pack,
     Request, SourceModel, TemplateId,

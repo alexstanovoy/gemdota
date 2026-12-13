@@ -1,4 +1,4 @@
-use bota_proto::{HeroId, SlotId, Team, Vec2, WorldView};
+use dotaoss_proto::{HeroId, SlotId, Team, Vec2, WorldView};
 use gemdota2_engine::api::{Clock, InstanceKey, SceneChange, SceneReader, TickRate, Transform};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, Server, expect};

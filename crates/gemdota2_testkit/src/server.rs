@@ -1,8 +1,8 @@
-//! Real in-process bota listener. Only the wire crosses the test boundary.
+//! Real in-process dotaoss listener. Only the wire crosses the test boundary.
 //! TCP arrival time never drives either the simulation or the presentation clock.
 use crate::{Manual, ScriptedNetwork};
-use bota_proto::{EventKind, FrameReader, RulePreset, ServerMsg, TickMode, encode_frame_to_vec};
-use bota_server::{
+use dotaoss_proto::{EventKind, FrameReader, RulePreset, ServerMsg, TickMode, encode_frame_to_vec};
+use dotaoss_server::{
     chat::ChatOpts,
     game_loop::{self, MatchEnd, ServerOpts},
     net::DEFAULT_MESSAGES_PER_SEC,
@@ -78,7 +78,7 @@ impl Server {
 
     pub fn demo() -> Self {
         Self::start(ServerOpts {
-            map: bota_core::DEMO_ID,
+            map: dotaoss_core::DEMO_ID,
             rules: RulePreset::HeroDemo,
             cheats: true,
             ..solo_options()
@@ -87,7 +87,7 @@ impl Server {
 
     pub fn demo_recording(replay: std::path::PathBuf) -> Self {
         Self::start(ServerOpts {
-            map: bota_core::DEMO_ID,
+            map: dotaoss_core::DEMO_ID,
             rules: RulePreset::HeroDemo,
             cheats: true,
             replay: Some(replay),
@@ -116,11 +116,11 @@ impl Server {
         }
     }
 
-    pub fn playing(&self, heroes: [bota_proto::HeroId; 2]) -> [Client; 2] {
+    pub fn playing(&self, heroes: [dotaoss_proto::HeroId; 2]) -> [Client; 2] {
         use gemdota2_engine::api::Phase;
         let mut left = self.connect("left");
         left.until("first player seated", |app| {
-            app.lobby().slot == Some(bota_proto::SlotId(0))
+            app.lobby().slot == Some(dotaoss_proto::SlotId(0))
         });
         let right = self.connect("right");
         let mut clients = [left, right];
@@ -135,14 +135,14 @@ impl Server {
     }
 
     pub fn connect(&self, name: &str) -> Client {
-        self.connect_role(name, bota_proto::Role::Player)
+        self.connect_role(name, dotaoss_proto::Role::Player)
     }
 
     pub fn connect_spectator(&self, name: &str) -> Client {
-        self.connect_role(name, bota_proto::Role::Spectator)
+        self.connect_role(name, dotaoss_proto::Role::Spectator)
     }
 
-    fn connect_role(&self, name: &str, role: bota_proto::Role) -> Client {
+    fn connect_role(&self, name: &str, role: dotaoss_proto::Role) -> Client {
         let wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
         wire.set_read_timeout(Some(IO_GUARD)).unwrap();
         wire.set_write_timeout(Some(IO_GUARD)).unwrap();
@@ -175,14 +175,14 @@ impl Drop for Server {
 }
 
 fn solo_options() -> ServerOpts {
-    let hz = bota_core::rules::TICKS_PER_SECOND;
+    let hz = dotaoss_core::rules::TICKS_PER_SECOND;
     ServerOpts {
         mode: TickMode::Lockstep,
         tick_rate: hz as u16,
         players: 2,
         seed: Some(5),
         match_id: Some(1),
-        map: bota_core::DOTA_ID,
+        map: dotaoss_core::DOTA_ID,
         rules: RulePreset::SoloMid,
         chat: ChatOpts::DEFAULT,
         same_heroes: true,
@@ -310,7 +310,7 @@ impl Client {
 
     fn receive(&mut self) -> ServerMsg {
         let mut bytes = [0; 16384];
-        for _ in 0..=bota_proto::MAX_PAYLOAD_LEN + 4 {
+        for _ in 0..=dotaoss_proto::MAX_PAYLOAD_LEN + 4 {
             if let Some(message) = self.frames.next_message().expect("valid server frame") {
                 return message;
             }

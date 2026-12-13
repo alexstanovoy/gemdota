@@ -1,4 +1,4 @@
-use bota_proto::{
+use dotaoss_proto::{
     AbilityId, AbilitySlot, Audience, Body, ClientMsg, EventKind, Heard, HeroId, Line, Order, Role,
     SlotId, Speaker, Target, Team, Vec2,
 };
@@ -84,7 +84,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
         ),
     );
 
-    // bota starts the picking clock when the last seat joins.
+    // dotaoss starts the picking clock when the last seat joins.
     let mut opponent = server.connect("march");
     player.until("selection starts", |app| app.phase() == Phase::Selecting);
     opponent.until("selection starts", |app| app.phase() == Phase::Selecting);
@@ -112,7 +112,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
             own.observation().abilities[0].id,
         ),
         Expected::contract(
-            "bota opening tick and Axe kit slot zero",
+            "dotaoss opening tick and Axe kit slot zero",
             (1, Team::Radiant, AbilityId::BERSERKERS_CALL),
         ),
     );
@@ -297,7 +297,7 @@ fn an_input_between_snapshot_and_events_uses_the_last_complete_record() {
 
 #[test]
 fn refusal_receipt_and_settlement_are_three_distinct_boundaries() {
-    use bota_proto::RejectReason;
+    use dotaoss_proto::RejectReason;
     use gemdota2_engine::api::{AppError, Tick};
     use gemdota2_feed::Fault;
     let server = Server::demo();

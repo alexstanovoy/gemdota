@@ -2,7 +2,7 @@
 //! button fires. Admission checks the current roster once more in ClientApp.
 use crate::api::{Input, Instant, LobbyView};
 use alloc::vec::Vec;
-use bota_proto::{Attribute, HeroId, PickPhase};
+use dotaoss_proto::{Attribute, HeroId, PickPhase};
 use gemdota2_ui::{
     Error, Image, Locale, PanelId, Pointer, PointerEvent, Stock, Ui, UiTime, Work, hud, menu,
 };
@@ -35,13 +35,13 @@ impl SelectionScreen {
         roster: &[HeroId],
         mut portrait: impl FnMut(HeroId) -> Option<Image>,
     ) -> Result<Self, Error> {
-        if roster.len() > bota_core::HERO_COUNT {
+        if roster.len() > dotaoss_core::HERO_COUNT {
             return Err(Error::Limit("hero pool"));
         }
         let mut cards = Vec::with_capacity(roster.len());
         for &hero in roster {
             let definition =
-                bota_core::hero_def(hero).ok_or(Error::InvalidBinding("unknown hero"))?;
+                dotaoss_core::hero_def(hero).ok_or(Error::InvalidBinding("unknown hero"))?;
             let attribute = match definition.unit.primary {
                 Some(Attribute::Agility) => menu::Attribute::Agility,
                 Some(Attribute::Intelligence) => menu::Attribute::Intelligence,
@@ -162,7 +162,7 @@ impl SelectionScreen {
 
 impl LobbyView<'_> {
     /// An address-based server assigns fixed seats. Metadata comes from the
-    /// host, and bota starts its own clock when all seats are filled.
+    /// host, and dotaoss starts its own clock when all seats are filled.
     pub fn local_room(
         self,
         title: gemdota2_ui::PlayerText,
@@ -175,13 +175,13 @@ impl LobbyView<'_> {
             can_start: false,
             can_edit: false,
         };
-        let (left, right) = room.seats.split_at_mut(bota_proto::limits::MAX_SEATS / 2);
+        let (left, right) = room.seats.split_at_mut(dotaoss_proto::limits::MAX_SEATS / 2);
         let mut radiant = left.iter_mut();
         let mut dire = right.iter_mut();
         for seat in self.seats {
             let row = match seat.team {
-                bota_proto::Team::Radiant => radiant.next(),
-                bota_proto::Team::Dire => dire.next(),
+                dotaoss_proto::Team::Radiant => radiant.next(),
+                dotaoss_proto::Team::Dire => dire.next(),
                 _ => return Err(Error::InvalidBinding("unassigned lobby team")),
             }
             .ok_or(Error::Limit("lobby team rows"))?;

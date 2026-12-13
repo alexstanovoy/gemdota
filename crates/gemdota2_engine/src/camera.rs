@@ -2,7 +2,7 @@
 //! Panning is anchored at input edges so sampling at any instant is rate-independent.
 use crate::api::{Camera, Instant, PickError, WorldPoint};
 use alloc::vec::Vec;
-use bota_proto::{Angle, Fixed, Vec2};
+use dotaoss_proto::{Angle, Fixed, Vec2};
 
 const Q16: i64 = 1 << 16;
 const NS_PER_SEC: i128 = 1_000_000_000;
@@ -461,7 +461,7 @@ impl CameraRig {
         let pitch = self.pitch();
         // Compute unit forward vector in Q2.30 to step backward by `distance_q16`.
         let unit_dir = |angle: Angle| -> [i64; 2] {
-            let v = bota_core::heading_of(angle);
+            let v = dotaoss_core::heading_of(angle);
             let [x, y] = [i64::from(v.x.raw), i64::from(v.y.raw)];
             let len = (x * x + y * y).isqrt().max(1);
             [(x << 30) / len, (y << 30) / len]

@@ -8,12 +8,12 @@ use crate::api::{
 use crate::assets::{AssetError, AssetEvent, Resources};
 use crate::ui::ChatLine;
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
-use bota_proto::{
+use dotaoss_proto::{
     Audience, Body, ClientMsg, EntityId, EventKind, Heard, HeroId, Line, LobbySlot, OutgoingOrder,
     PickPhase, RejectReason, Role, ServerMsg, SlotId, Team, WorldView,
 };
 
-const OUTBOX: usize = bota_proto::limits::MAX_ORDERS_PER_TICK + 2;
+const OUTBOX: usize = dotaoss_proto::limits::MAX_ORDERS_PER_TICK + 2;
 const CHAT_HISTORY: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Finished(Team),
-    Aborted(bota_proto::AbortReason),
+    Aborted(dotaoss_proto::AbortReason),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,7 +171,7 @@ enum Work {
 pub struct LobbyView<'a> {
     pub same_heroes: bool,
     pub slot: Option<SlotId>,
-    pub connection: Option<bota_proto::PlayerId>,
+    pub connection: Option<dotaoss_proto::PlayerId>,
     pub seats: &'a [LobbySlot],
     pub heroes: &'a [HeroId],
     pub pick: &'a PickPhase,
@@ -243,10 +243,10 @@ pub trait SessionPort {
         &'a self,
         view: &'a WorldView,
         seat: SlotId,
-    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a>;
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a>;
     fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error>;
     fn end_turn(&mut self) -> Option<u32>;
-    fn pause(&self) -> Option<bota_proto::PauseView>;
+    fn pause(&self) -> Option<dotaoss_proto::PauseView>;
     fn reset_watching(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -324,14 +324,14 @@ impl<S: SessionPort> ClientApp<S> {
         &'a self,
         frame: &'a WorldFrame<'_>,
         seat: SlotId,
-    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a> {
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a> {
         self.session.quotes(frame.shop_view(), seat)
     }
 
     pub fn quotes_for<'a>(
         &'a self,
         snap: &'a MatchSnapshot<'a>,
-    ) -> Option<impl Fn(bota_proto::ItemId) -> crate::api::Quote + 'a> {
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a> {
         let seat = snap.authority.seat?;
         let frame = snap.frame.as_ref()?;
         self.session.quotes(frame.shop_view(), seat)
@@ -499,7 +499,7 @@ impl<S: SessionPort> ClientApp<S> {
         self.selected
     }
 
-    pub fn pause(&self) -> Option<bota_proto::PauseView> {
+    pub fn pause(&self) -> Option<dotaoss_proto::PauseView> {
         self.session.pause()
     }
 
@@ -509,7 +509,7 @@ impl<S: SessionPort> ClientApp<S> {
 
     /// Last disclosed removal from our connection's delay line. A settled
     /// command may still be refused, queued or superseded by the simulation.
-    pub fn settlement(&self) -> Option<bota_proto::OrderSettlement> {
+    pub fn settlement(&self) -> Option<dotaoss_proto::OrderSettlement> {
         let lobby = self.lobby();
         self.world
             .as_ref()?
@@ -702,7 +702,7 @@ impl<S: SessionPort> ClientApp<S> {
         let active_world = matches!(self.phase, Phase::Playing | Phase::Ended(_));
         let egress = match input {
             Input::Connect { name, role } if self.phase == Phase::Offline => {
-                if bota_core::name_fault(&name).is_some() {
+                if dotaoss_core::name_fault(&name).is_some() {
                     return Err(InputError::InvalidText.into());
                 }
                 if self.outbox.len() + 2 > OUTBOX {
@@ -711,15 +711,15 @@ impl<S: SessionPort> ClientApp<S> {
                 self.phase = Phase::Connecting;
                 self.enqueue(
                     at,
-                    ClientMsg::hello(role, name, None, bota_core::WIRE_FINGERPRINT),
+                    ClientMsg::hello(role, name, None, dotaoss_core::WIRE_FINGERPRINT),
                 )?;
-                Egress::Send(ClientMsg::Catalogue(bota_core::Catalogue::FULL.prefix()))
+                Egress::Send(ClientMsg::Catalogue(dotaoss_core::Catalogue::FULL.prefix()))
             }
             Input::Chat { audience, text } if lobby || playing || self.phase == Phase::Starting => {
                 if auth.seek.is_some() {
                     return Err(InputError::Unauthorized.into());
                 }
-                if bota_core::chat_text_fault(&text).is_some() {
+                if dotaoss_core::chat_text_fault(&text).is_some() {
                     return Err(InputError::InvalidText.into());
                 }
                 if auth.seat.is_some() {
@@ -777,7 +777,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .ok_or(InputError::WrongPhase)?
                     .route(stamp, slot, action)?;
                 routed.queued = matches!(input, Input::QueueOrder(..))
-                    && bota_core::order_queues(routed.order());
+                    && dotaoss_core::order_queues(routed.order());
                 Egress::Send(
                     self.session
                         .issue(routed)

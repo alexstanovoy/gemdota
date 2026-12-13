@@ -24,7 +24,7 @@ struct Cli {
 }
 
 fn usage() -> &'static str {
-    "usage: gemdota2_capture --replay FILE.brp --pack DIR --out DIR \
+    "usage: gemdota2_capture --replay FILE.drp --pack DIR --out DIR \
      [--case ID|all | --tick N [--fraction N] [--perspective spectator|radiant|dire] \
      [--viewport WxH] [--focus-seat N | --focus-point X,Y] [--zoom N] [--cursor X,Y]] \
      [--web] [--web-pkg DIR] [--repeat]"

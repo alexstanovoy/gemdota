@@ -1,6 +1,6 @@
 //! The tap is before Seat, so presentation never supplies its own oracle.
 //! Store only complete inbound frames, in memory for the duration of a scenario.
-use bota_proto::{ServerMsg, encode_frame_to_vec};
+use dotaoss_proto::{ServerMsg, encode_frame_to_vec};
 use gemdota2_engine::api::{Duration, Instant};
 
 #[derive(Default)]

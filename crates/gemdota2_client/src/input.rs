@@ -1,5 +1,5 @@
 //! Unified platform-neutral W3C input event vocabulary and transport status projection.
-use bota_proto::{EntityId, SlotId, Team};
+use dotaoss_proto::{EntityId, SlotId, Team};
 use gemdota2_engine::api::{Authority, Gesture, Perspective, Speed};
 use gemdota2_ui::Pointer;
 

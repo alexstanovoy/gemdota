@@ -1,4 +1,4 @@
-use bota_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
+use dotaoss_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
 use gemdota2_anim::{GameTime, OccurrenceId, SequenceGraph};
 use gemdota2_engine::api::{Clock, TickRate};
 use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -114,7 +114,7 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
 
 #[test]
 fn a_live_windup_resolves_only_the_disclosed_script_binding() {
-    use bota_proto::{AbilityId, AbilitySlot, HeroId, SlotId, Target};
+    use dotaoss_proto::{AbilityId, AbilitySlot, HeroId, SlotId, Target};
     use gemdota2_anim::{CastBindings, GestureSlot, GestureSlots, Span};
     use gemdota2_engine::api::{Action, Input, ability_key};
     use gemdota2_testkit::{Client, Server};
@@ -177,7 +177,7 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
 
 #[test]
 fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commit() {
-    use bota_proto::{AbilityId, ActionPhaseView, CastView, HeroId, SlotId, UnitActionPhase};
+    use dotaoss_proto::{AbilityId, ActionPhaseView, CastView, HeroId, SlotId, UnitActionPhase};
     use gemdota2_testkit::Server;
 
     let server = Server::demo();

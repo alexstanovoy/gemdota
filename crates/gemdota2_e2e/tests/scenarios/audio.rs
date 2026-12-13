@@ -130,7 +130,7 @@ fn a_projected_marker_reaches_the_engine_audio_stream_without_a_render() {
 
 #[test]
 fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
-    use bota_proto::{AbilityId, AbilitySlot, EventKind, HeroId, SlotId, Target};
+    use dotaoss_proto::{AbilityId, AbilitySlot, EventKind, HeroId, SlotId, Target};
     use gemdota2_engine::api::{Action as Intent, Input};
     use gemdota2_testkit::{Client, Server};
     let server = Server::demo();
@@ -290,7 +290,7 @@ fn the_committed_voice_controls_the_installed_face_and_loses_it_on_revocation() 
 
 #[test]
 fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
-    use bota_proto::{AbilityId, EntityId, EventKind, Team, WorldView};
+    use dotaoss_proto::{AbilityId, EntityId, EventKind, Team, WorldView};
     use gemdota2_audio::{Bindings, Emitter, View};
     use gemdota2_engine::api::Clock;
     use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
@@ -392,7 +392,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
 }
 
 pub(super) fn local_call(
-    id: bota_proto::EntityId,
+    id: dotaoss_proto::EntityId,
     rate: TickRate,
 ) -> (
     Soundtrack,
@@ -401,7 +401,7 @@ pub(super) fn local_call(
     gemdota2_audio::Follow,
     String,
 ) {
-    use bota_proto::AbilityId;
+    use dotaoss_proto::AbilityId;
     use gemdota2_audio::{Emitter, View};
     use gemdota2_testkit::Install;
     let install = Install::open();
@@ -499,7 +499,7 @@ pub(super) fn verify_pcm(track: &mut Soundtrack, catalog: &Catalog, media: &Medi
 
 #[test]
 fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
-    use bota_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
+    use dotaoss_proto::{AbilityId, AbilitySlot, ClientMsg, HeroId, Order, SlotId, Target};
     use gemdota2_engine::api::{InputRouter, KeyRoute};
     use gemdota2_testkit::{Client, Server};
     let server = Server::demo();
