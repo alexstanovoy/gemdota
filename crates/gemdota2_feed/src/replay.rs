@@ -6,8 +6,8 @@ use bota_replay::{
     reader::{ReplayPlayer, scan_keyframes},
 };
 use gemdota2_engine::api::{
-    Control, Instant, Perspective, SceneBatch, SceneReader, Tick, TickContext, TickRate,
-    World, WorldError, WorldFrame,
+    Control, Instant, Perspective, SceneBatch, SceneReader, Tick, TickContext, TickRate, World,
+    WorldError, WorldFrame,
 };
 use std::{io::Cursor, sync::Arc, time::Duration};
 
@@ -57,10 +57,8 @@ impl StreamState {
         perspective: Perspective,
     ) -> Result<Self, ReplayError> {
         let mut player = match offset {
-            Some(off) if off > 0 => {
-                ReplayPlayer::from_keyframe(Cursor::new(bytes.clone()), off)
-                    .map_err(|e| ReplayError::Io(e.to_string()))?
-            }
+            Some(off) if off > 0 => ReplayPlayer::from_keyframe(Cursor::new(bytes.clone()), off)
+                .map_err(|e| ReplayError::Io(e.to_string()))?,
             _ => {
                 let mut p = ReplayPlayer::from_reader(Cursor::new(bytes.clone()));
                 p.require_current_wire()
@@ -209,12 +207,10 @@ impl ReplayFeed {
         {
             opening = Some((view, Vec::new()));
         }
-        let info = stream
-            .match_info
-            .clone()
-            .ok_or(ReplayError::NoMatchStart)?;
+        let info = stream.match_info.clone().ok_or(ReplayError::NoMatchStart)?;
         let (first_view, first_events) = opening.ok_or(ReplayError::NoOpeningSnapshot)?;
-        let rate = TickRate::announced(&info).map_err(|e| ReplayError::World(WorldError::Timing(e)))?;
+        let rate =
+            TickRate::announced(&info).map_err(|e| ReplayError::World(WorldError::Timing(e)))?;
         let first_tick = first_view.tick;
         let mut world = World::replay(
             info.match_id,
@@ -288,9 +284,7 @@ impl ReplayFeed {
         mut on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), ReplayError> {
         let reset = self.world.control(at, control)?;
-        if reset
-            && let Control::Seek(target) = control
-        {
+        if reset && let Control::Seek(target) = control {
             self.reposition(target.index(), &mut on_tick)?;
         }
         Ok(())
@@ -351,7 +345,8 @@ impl ReplayFeed {
                 last_before = Some((view, events));
                 return Ok(());
             }
-            if !ingested && view.tick > target_tick
+            if !ingested
+                && view.tick > target_tick
                 && let Some((prev_view, prev_events)) = last_before.take()
             {
                 world.ingest_replay(Arc::new(prev_view), &prev_events, None, &mut *on_tick)?;
@@ -361,9 +356,7 @@ impl ReplayFeed {
             ingested = true;
             Ok(())
         })?;
-        if !ingested
-            && let Some((prev_view, prev_events)) = last_before.take()
-        {
+        if !ingested && let Some((prev_view, prev_events)) = last_before.take() {
             world.ingest_replay(Arc::new(prev_view), &prev_events, None, &mut *on_tick)?;
         }
         Ok(())

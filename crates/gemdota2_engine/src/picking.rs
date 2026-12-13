@@ -122,8 +122,7 @@ impl Camera {
         if depth.raw <= 0 || pixel.iter().zip(self.size).any(|(&p, limit)| p >= limit) {
             return Err(PickError::Camera);
         }
-        let point: [i64; 2] =
-            from_fn(|i| i64::from(pixel[i]) * 64 - i64::from(self.size[i]) * 32);
+        let point: [i64; 2] = from_fn(|i| i64::from(pixel[i]) * 64 - i64::from(self.size[i]) * 32);
         let depth = i64::from(depth.raw);
         let offset = |v: i64| {
             i64::try_from(i128::from(v) * i128::from(depth) / i128::from(self.focal))

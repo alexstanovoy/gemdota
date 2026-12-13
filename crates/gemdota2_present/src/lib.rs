@@ -282,19 +282,13 @@ impl<P: ClockPort> Presenter<P> {
         screen: SelectionScreen,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), PresentError> {
-        let surface =
-            UiSurface::new(screen.ui(), Vec::new(), regions).map_err(PresentError::Ui)?;
+        let surface = UiSurface::new(screen.ui(), Vec::new(), regions).map_err(PresentError::Ui)?;
         self.ui.selection = Some((screen, surface));
         self.scene_dirty = true;
         Ok(())
     }
 
-    pub fn mount_audio(
-        &mut self,
-        routing: Arc<Routing>,
-        media: Media,
-        soundtrack: Soundtrack,
-    ) {
+    pub fn mount_audio(&mut self, routing: Arc<Routing>, media: Media, soundtrack: Soundtrack) {
         let mixer = Mixer::new(routing, gemdota2_audio::Epoch::default(), AudioSample(0));
         self.audio.supervisor.reanchor(mixer);
         self.audio.media = media;
@@ -453,7 +447,15 @@ impl<P: ClockPort> Presenter<P> {
     }
 
     /// Route physical keyboard edges (camera pan, replay transport, and live gameplay hotkeys).
-    pub fn on_key(&mut self, at: Instant, key_name: &str, alt: bool, ctrl: bool, shift: bool, down: bool) -> Result<(), PresentError> {
+    pub fn on_key(
+        &mut self,
+        at: Instant,
+        key_name: &str,
+        alt: bool,
+        ctrl: bool,
+        shift: bool,
+        down: bool,
+    ) -> Result<(), PresentError> {
         // Directional arrow camera pan (works in both Live and Replay).
         let pan_slot = match key_name {
             "LEFT" | "LEFTARROW" => Some(0),
@@ -514,12 +516,21 @@ impl<P: ClockPort> Presenter<P> {
                     self.input(cmd)?;
                 }
             }
-            KeyRoute::Ignored | KeyRoute::Cancelled | KeyRoute::Chat(_) | KeyRoute::Learn | KeyRoute::Aim(_) => {}
+            KeyRoute::Ignored
+            | KeyRoute::Cancelled
+            | KeyRoute::Chat(_)
+            | KeyRoute::Learn
+            | KeyRoute::Aim(_) => {}
         }
         Ok(())
     }
 
-    fn handle_replay_key(&mut self, at: Instant, key: &str, ctrl: bool) -> Result<(), PresentError> {
+    fn handle_replay_key(
+        &mut self,
+        at: Instant,
+        key: &str,
+        ctrl: bool,
+    ) -> Result<(), PresentError> {
         match key {
             "SPACE" => {
                 let ctl = if self.replay_paused {
@@ -545,7 +556,11 @@ impl<P: ClockPort> Presenter<P> {
                     && let Ok(frame) = feed.sample(at)
                 {
                     let step = u32::from(frame.rate().hz()) * 5;
-                    let target = frame.header().tick.saturating_sub(step).max(feed.first_tick().index());
+                    let target = frame
+                        .header()
+                        .tick
+                        .saturating_sub(step)
+                        .max(feed.first_tick().index());
                     self.replay_control(at, Control::Seek(Tick::from_record(target)))?;
                 }
             }
@@ -614,9 +629,24 @@ impl<P: ClockPort> Presenter<P> {
                 (&mut self.session, &mut self.ui.selection)
             {
                 let event = match gesture {
-                    Gesture::Down => PointerEvent::Down(screen.ui().viewport().point(self.cursor[0] as i32, self.cursor[1] as i32)),
-                    Gesture::Up => PointerEvent::Up(screen.ui().viewport().point(self.cursor[0] as i32, self.cursor[1] as i32)),
-                    Gesture::Move | Gesture::Context(_) => PointerEvent::Move(screen.ui().viewport().point(self.cursor[0] as i32, self.cursor[1] as i32)),
+                    Gesture::Down => PointerEvent::Down(
+                        screen
+                            .ui()
+                            .viewport()
+                            .point(self.cursor[0] as i32, self.cursor[1] as i32),
+                    ),
+                    Gesture::Up => PointerEvent::Up(
+                        screen
+                            .ui()
+                            .viewport()
+                            .point(self.cursor[0] as i32, self.cursor[1] as i32),
+                    ),
+                    Gesture::Move | Gesture::Context(_) => PointerEvent::Move(
+                        screen
+                            .ui()
+                            .viewport()
+                            .point(self.cursor[0] as i32, self.cursor[1] as i32),
+                    ),
                 };
                 if let Ok(Some(SelectionAction::Submit(input))) =
                     screen.pointer(at, wire.app().lobby(), source, event)
@@ -715,7 +745,8 @@ impl<P: ClockPort> Presenter<P> {
                 let delta_frames =
                     (u128::from(elapsed.nanos()) * u128::from(SAMPLE_RATE) / 1_000_000_000) as u64;
                 if delta_frames > 0 {
-                    self.audio.horizon = AudioSample(self.audio.horizon.0.saturating_add(delta_frames));
+                    self.audio.horizon =
+                        AudioSample(self.audio.horizon.0.saturating_add(delta_frames));
                     self.last_audio_at = Some(at);
                 }
             }
@@ -792,9 +823,7 @@ impl<P: ClockPort> Presenter<P> {
             {
                 ui_ready = true;
             }
-        } else if has_frame
-            && let Some((hud, surface)) = &mut self.ui.hud
-        {
+        } else if has_frame && let Some((hud, surface)) = &mut self.ui.hud {
             let bound = match &self.session {
                 SessionMode::Live(wire) => hud.bind(at, wire.app()).is_ok(),
                 SessionMode::Replay(feed) => feed
@@ -818,8 +847,8 @@ impl<P: ClockPort> Presenter<P> {
                 for unit in frame.units() {
                     let obs = unit.observation();
                     let z = self.terrain.height_at(obs.pos);
-                    let pos = [obs.pos.x, obs.pos.y, z]
-                        .map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
+                    let pos =
+                        [obs.pos.x, obs.pos.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
                     grant.emitters.insert(
                         Soundtrack::emitter(obs.id, 0),
                         Emitter {
@@ -906,12 +935,11 @@ impl<P: ClockPort> Presenter<P> {
             .into_iter()
             .chain(ui_pub.into_iter().flat_map(|p| p.changes()));
         let renderer = &mut scene.renderer;
-        let sample =
-            scene
-                .projection
-                .publish_with(cut, &bodies, extra, &mut deltas, |batch| {
-                    renderer.apply(batch)
-                })?;
+        let sample = scene
+            .projection
+            .publish_with(cut, &bodies, extra, &mut deltas, |batch| {
+                renderer.apply(batch)
+            })?;
         scene.fog_initialized = true;
 
         let camera = self

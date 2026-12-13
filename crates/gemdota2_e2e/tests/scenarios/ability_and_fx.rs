@@ -2,9 +2,7 @@
 //! rendering + HUD overlay), concealment / fog-of-war transitions, and
 //! overlapping effect/cast lifetimes.
 use super::{appearance::ActorPack, audio::local_call, device::verify_actor, ui};
-use bota_proto::{
-    AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView,
-};
+use bota_proto::{AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView};
 use gemdota2_anim as anim;
 use gemdota2_audio as sound;
 use gemdota2_engine::api::{
@@ -111,7 +109,8 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
                 .unwrap()
                 .get("npc_dota_hero_axe")
                 .unwrap();
-            let mut book = anim::CastBindings::new(&graph, anim::GestureSlots::new(0, 1, 2).unwrap());
+            let mut book =
+                anim::CastBindings::new(&graph, anim::GestureSlots::new(0, 1, 2).unwrap());
             book.bind(
                 ability_key(SPELL),
                 data.get("DOTAAbilities").unwrap(),
@@ -196,7 +195,9 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
     let draw_list = hud.ui().draw_list();
     let mut panorama = Panorama::new(&draw_list, 512).unwrap();
     let mut raw_cut = OverlayCut::default();
-    panorama.refresh(&mut raw_cut, &draw_list, |_| None).unwrap();
+    panorama
+        .refresh(&mut raw_cut, &draw_list, |_| None)
+        .unwrap();
     let mut hud_pub = Publication::default();
     hud_pub.update(raw_cut.summary(), raw_cut.masks(), raw_cut.ranges());
 
@@ -305,7 +306,11 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
             .dispatch(t, std::slice::from_ref(&points), &[], None)
             .unwrap();
         let mut sprites = Vec::new();
-        for span in evaluator.spans().iter().filter(|s| s.drawable && s.count > 0) {
+        for span in evaluator
+            .spans()
+            .iter()
+            .filter(|s| s.drawable && s.count > 0)
+        {
             if span.system > 0 {
                 saw_child_system = true;
             }
@@ -732,8 +737,16 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     let program = fx::bridge::compile(&path, archive).unwrap();
     let make_cp = |x: f32, y: f32| {
         let mut cp = fx::ControlPoints::default();
-        cp.set_transform(fx::CpIndex::ORIGIN, fx::Vec3::new(x, y, 0.0), fx::Quat::IDENTITY);
-        cp.set_transform(fx::CpIndex::new(1).unwrap(), fx::Vec3::splat(315.0), fx::Quat::IDENTITY);
+        cp.set_transform(
+            fx::CpIndex::ORIGIN,
+            fx::Vec3::new(x, y, 0.0),
+            fx::Quat::IDENTITY,
+        );
+        cp.set_transform(
+            fx::CpIndex::new(1).unwrap(),
+            fx::Vec3::splat(315.0),
+            fx::Quat::IDENTITY,
+        );
         cp
     };
     let cp_a = make_cp(100.0, 200.0);
@@ -770,7 +783,12 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         .iter()
         .find(|s| s.effect == starts[1].id && s.count > 0)
         .copied();
-    let total_rows: u32 = evaluator.spans().iter().map(|s| s.first + s.count).max().unwrap_or(0);
+    let total_rows: u32 = evaluator
+        .spans()
+        .iter()
+        .map(|s| s.first + s.count)
+        .max()
+        .unwrap_or(0);
     let gpu_bytes = fx_device::read(
         &device,
         &queue,
@@ -800,6 +818,9 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     let retired_second = effects.retire_before(effects.active()[0].end.unwrap());
     expect(
         (retired_second, effects.active().is_empty()),
-        Expected::contract("later effect retires independently at its own end", (vec![starts[1].id], true)),
+        Expected::contract(
+            "later effect retires independently at its own end",
+            (vec![starts[1].id], true),
+        ),
     );
 }

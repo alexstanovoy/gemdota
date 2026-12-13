@@ -204,8 +204,13 @@ impl ApplicationHandler for WindowHost {
             config.view_formats.push(format);
         }
         surface.configure(&device, &config);
-        self.presenter
-            .attach_gpu(device.clone(), queue.clone(), format, dims, Batching::Indirect);
+        self.presenter.attach_gpu(
+            device.clone(),
+            queue.clone(),
+            format,
+            dims,
+            Batching::Indirect,
+        );
         if let Ok(audio) = NativeDevice::open(self.presenter.supervisor_mut()) {
             let _ = audio.play();
             self.audio = Some(audio);

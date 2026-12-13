@@ -4,10 +4,7 @@ use gemdota2_anim::{BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGra
 use gemdota2_engine::api::{
     MatchHud, OverlayCut, PaintRegion, Panorama, PickMesh, SelectionScreen, UnitSample, WorldFrame,
 };
-use gemdota2_render::{
-    Bone, ModelId, Upload,
-    panorama::Publication,
-};
+use gemdota2_render::{Bone, ModelId, Upload, panorama::Publication};
 use gemdota2_ui::{
     ImageSource,
     draw::{DrawList, Source},

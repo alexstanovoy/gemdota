@@ -486,11 +486,7 @@ impl<'a> WorldFrame<'a> {
     }
     pub fn glyph(&self) -> Option<bota_proto::GlyphView> {
         let team = self.scope.viewer?;
-        self.earlier
-            .glyphs
-            .iter()
-            .find(|g| g.team == team)
-            .copied()
+        self.earlier.glyphs.iter().find(|g| g.team == team).copied()
     }
     pub fn night(&self) -> bool {
         match self.earlier.time_of_day_override {
@@ -682,10 +678,10 @@ impl World {
         let observed = &self.records[index].view;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
         if matches!(action, Action::Glyph | Action::Scan(_)) {
-            if [observed, latest]
-                .iter()
-                .any(|v| v.player(slot).is_none_or(|p| Some(p.team) != self.scope.viewer))
-            {
+            if [observed, latest].iter().any(|v| {
+                v.player(slot)
+                    .is_none_or(|p| Some(p.team) != self.scope.viewer)
+            }) {
                 return Err(InputError::ChangedBinding);
             }
             return Ok(RoutedOrder {

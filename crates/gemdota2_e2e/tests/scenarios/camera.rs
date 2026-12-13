@@ -45,7 +45,10 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
     rig.set_edge_pan(at(0), [1275, 360], [1280, 720], 24);
     expect(
         rig.focus_at(at(ns)),
-        Expected::contract("edge pan right clamps at +8192 map bound", Vec2::from_ints(8192, 0)),
+        Expected::contract(
+            "edge pan right clamps at +8192 map bound",
+            Vec2::from_ints(8192, 0),
+        ),
     );
     rig.clear_edge_pan(at(ns));
     expect(
@@ -60,7 +63,10 @@ fn camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant() {
     rig.zoom(-100);
     expect(
         rig.distance(),
-        Expected::contract("zoom-out clamps at maximum 2200 units", Fixed::from_int(2200)),
+        Expected::contract(
+            "zoom-out clamps at maximum 2200 units",
+            Fixed::from_int(2200),
+        ),
     );
     let hero = Vec2::from_ints(-1200, 900);
     rig.center_on(at(3 * ns), hero);
@@ -75,17 +81,18 @@ fn terrain_grid_height_and_ray_depth_drive_exact_ground_picking() {
     // 3x3 heightfield covering [0..=2000] x [0..=2000] with 1000-unit cells:
     // y=0 row is river (Z=0), y=1 row is slope (Z=128), y=2 row is high ground (Z=256).
     let heights = vec![
-        0, 0, 0,
-        128 << 16, 128 << 16, 128 << 16,
-        256 << 16, 256 << 16, 256 << 16,
+        0,
+        0,
+        0,
+        128 << 16,
+        128 << 16,
+        128 << 16,
+        256 << 16,
+        256 << 16,
+        256 << 16,
     ];
-    let terrain = TerrainGrid::from_heights(
-        Vec2::ZERO,
-        Fixed::from_int(1000),
-        [3, 3],
-        heights,
-    )
-    .unwrap();
+    let terrain =
+        TerrainGrid::from_heights(Vec2::ZERO, Fixed::from_int(1000), [3, 3], heights).unwrap();
     expect(
         (
             terrain.height_at(Vec2::from_ints(500, 0)),
@@ -150,10 +157,15 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
 
     // Arrow key pan and pointer zoom work cleanly on the shared presenter.
     let _ = player.frame().hero(SlotId(0)).unwrap();
-    presenter.on_key(at(0), "RIGHT", false, false, false, true).unwrap();
+    presenter
+        .on_key(at(0), "RIGHT", false, false, false, true)
+        .unwrap();
     expect(
         presenter.camera().focus_at(at(1_000_000_000)),
-        Expected::contract("arrow key pans presenter camera +3000 X in 1 s", Vec2::from_ints(3000, 0)),
+        Expected::contract(
+            "arrow key pans presenter camera +3000 X in 1 s",
+            Vec2::from_ints(3000, 0),
+        ),
     );
     presenter
         .on_key(at(1_000_000_000), "RIGHT", false, false, false, false)
@@ -161,7 +173,10 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
     presenter.on_wheel(at(1_000_000_000), 2);
     expect(
         presenter.camera().distance(),
-        Expected::contract("scroll wheel zooms in by 160 units", Fixed::from_int(1134 - 160)),
+        Expected::contract(
+            "scroll wheel zooms in by 160 units",
+            Fixed::from_int(1134 - 160),
+        ),
     );
     let _ = presenter.on_pointer(
         at(1_000_000_000),

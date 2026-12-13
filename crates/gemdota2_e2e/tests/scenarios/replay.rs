@@ -12,10 +12,7 @@ fn at(nanos: u64) -> Instant {
 }
 
 fn record_real_solo_replay() -> Vec<u8> {
-    let path = std::env::temp_dir().join(format!(
-        "gemdota2_e2e_replay_{}.brp",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("gemdota2_e2e_replay_{}.brp", std::process::id()));
     let _ = std::fs::remove_file(&path);
     {
         let server = Server::solo_recording(path.clone());
@@ -102,7 +99,8 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let resume_at = pause_at + 5 * ns;
     feed.control(at(resume_at), Control::Rate(Speed::Double), |_| {})
         .unwrap();
-    feed.control(at(resume_at), Control::Resume, |_| {}).unwrap();
+    feed.control(at(resume_at), Control::Resume, |_| {})
+        .unwrap();
     let after_2x_at = resume_at + ns / 4;
     feed.advance(at(after_2x_at), |_| {}).unwrap();
     let after_2x = feed.sample(at(after_2x_at)).unwrap().header();

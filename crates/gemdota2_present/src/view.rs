@@ -59,7 +59,9 @@ fn light_matrix(focus: Vec3, light_dir: Vec3) -> Mat4 {
     let eye = focus - dir * 4096.0;
     let up = if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z };
     let view = glam::camera::rh::view::look_to_mat4(eye, dir, up);
-    let proj = glam::camera::rh::proj::directx::orthographic(-2048.0, 2048.0, -2048.0, 2048.0, 16.0, 8192.0);
+    let proj = glam::camera::rh::proj::directx::orthographic(
+        -2048.0, 2048.0, -2048.0, 2048.0, 16.0, 8192.0,
+    );
     proj * view
 }
 

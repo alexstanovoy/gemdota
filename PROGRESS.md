@@ -1,10 +1,17 @@
 # DotaOSS client progress
 
-**First path complete in Rust.** [Run it](README.md). The native lobby probe and web socket callbacks share `ClientApp`. Neither host presents a complete playable match yet. [Contracts](INTEGRATION.md) · [Simulator handoff](BOTA-NEEDS.md).
+**Playable native and browser presentation hosts wired over shared `gemdota2_present` + `ClientApp`.** [Run it](README.md). Both `gemdota2_native` (627 LoC) and `gemdota2_web` (346 LoC Rust + 115 LoC JS) share the same live and `.brp` replay presentation loop, retained Panorama v1 overlay with transformed/rounded clips, closed-form camera rig, terrain-depth picking, posed actors, and sample-stamped audio. [Contracts](INTEGRATION.md) · [Simulator handoff](BOTA-NEEDS.md).
 
 ## Current run
 
-Final acceptance awaits the owner’s finish signal for both active lanes. Only new and broken cases run until then.
+- **Retained Panorama v1 overlay + transformed/rounded ancestor clips (preserving `G7`):** Pure fixed-point overlay draw records (`OverlayQuad`, `OverlayClip`, `OverlayMask`, `OverlayRange`, `OverlaySummary`) live in `gemdota2_gpu_types::overlay`, keeping `gemdota2_render` strictly free of any normal dependency on `gemdota2_ui` or `resvg`. `gemdota2_ui::draw::Panorama` tracks transformed and rounded ancestor clip chains; `overlay.wgsl` evaluates up to 16 ancestor clip nodes per fragment across 8 image/glyph pages. Verified on Vulkan (`transformed_and_rounded_ancestor_clips_mask_descendant_quads` and retained overlay/glyph/painter-order tests).
+- **Closed-form camera, terrain depth, replay feed, and effect concealment:** `gemdota2_engine` now provides pure fixed-point `CameraRig` (keyboard pan, edge pan, zoom, hero center/follow, sampling-rate invariant) and `TerrainGrid` (`height_at`, exact fixed-point `ray_depth`), `World` replay/perspective modes (`Team` / `Spectator`), and `EffectStream` lifecycle + `authorized_origin`. `gemdota2_feed::ReplayFeed` decodes `.brp` files with keyframe seeking, pause, speed changes, and per-team fog-isolated `TeamProjector` views.
+- **Shared presentation loop & tiny hosts:** `gemdota2_present::Presenter` unifies live `Wire` and `ReplayFeed` sessions, atomic GPU `Projection::publish_with` batches, posed actor animation & picking, Panorama HUD/selection overlays, interactive camera/keyboard/pointer routing, and visible-unit audio emitter grants. `gemdota2_native` mounts `winit` (minimal X11/Wayland features) + `wgpu` surface + `cpal` audio + non-blocking TCP; `gemdota2_web` mounts WebGPU canvas + WebSocket frames + `.brp` replay controls + `BrowserDevice` WebAudio with a 115-line `client.js` using DOM `event.timeStamp` only (zero timers/rAF, `G1`-clean).
+- **End-to-end ability, concealment, overlap, camera, and replay scenarios:** `gemdota2_e2e` closes Axe Berserker's Call through live server cast windup, CPU/GPU skinning, 48 kHz PCM verification, `axe_beserkers_call_owner` multi-child particle tree evaluation, and Vulkan rendering + HUD overlay; proves SoloMid fog-of-war concealment and visible -> concealed -> re-emerged handle revocation without position/effect/sound leaks; verifies overlapping casts with distinct `EffectId`s, concurrent GPU particle buffers, and concurrent audio streams; and tests live `.brp` replay pause/speed/seek/perspective isolation plus camera and terrain-depth picking.
+- **Release footprints (`opt-level = "s"` with hot crates at `opt-level = 3`, `lto = true`, `codegen-units = 1`, `strip = "symbols"`, `overflow-checks = true`):**
+  - `tools/product native` (`gemdota2_native`): **11,866,424 bytes (11.32 MiB)** stripped (baseline lobby-only probe: 10.43 MiB unstripped).
+  - `tools/product web` (`gemdota2_web.wasm`): **7,826,518 bytes (7,643.08 KiB / 7.46 MiB)** raw, **1,945,562 bytes (1,899.96 KiB / 1.86 MiB)** gzipped; post-`wasm-bindgen` `gemdota2_web_bg.wasm`: **6,659,896 bytes (6.35 MiB)** raw, **1,757,269 bytes (1.68 MiB)** gzipped (baseline lobby-only stub: 6.49 MiB raw / 1.22 MiB gz).
+  - `resvg`, `bota_server`, `gemdota2_testkit`, `snapshot`, `fixture`, and `deterministic-render` remain strictly excluded from both product builds.
 
 - The parent-channel proof committed in `48ae1c2` and retained through `ab2c799` looks up each child's declared parent independently. Exactly one inherited channel raises plain routes from six to seven. Both the local and effective distributions passed.
 - Two new input cases passed. Quantized ground clicks, out-of-range rejection, Shift attack-move versus immediate learn, and distinct stop and hold orders. The host supplies the ally click preference explicitly.
@@ -70,15 +77,20 @@ Final acceptance awaits the owner’s finish signal for both active lanes. Only 
 
 ## Measured limits
 
-- The [render lane](crates/gemdota2_render/LANE.md) measured 2.967 ms deterministic p99 and zero misses over 720 frames on the 1080p combined Vulkan fixture. Desktop Chromium delivered 59.92 fps on a 60 Hz display. Timing excludes full simulation, UI, equipment, live particle dispatch and native presentation. **240 fps end to end and 15 fps on Pixel 10 Chrome remain unverified.**
-- The render lane’s regional lighting survey has 15 bound frames (mean ΔE2000 18.4822 → 14.9800, SSIM 0.5380 → 0.6183) and five diagnostic frames. SSIM improved across all 20, but day mid mean ΔE2000 went from 16.970 to 17.261 while night mid improved from 22.329 to 13.524. No visual admission. The earlier timing figures predate this shader and live FX gather.
+- **Deterministic Vulkan 1080p render (`frame_time`, RTX 5090, 1920×1080 + 2048 shadow, `deterministic=true`, 720 frames):**
+  - 220 real cooked bodies (765,336 tris/pass), Indirect: mean **0.297 ms**, p99 **0.364 ms**, max **2.042 ms**, GPU span **0.204 ms**, **0/720 misses** at 240 Hz, 11 draws, 56.2 MB logical GPU bytes, peak process RSS **VmHWM 317.4 MiB**. Direct: mean **0.269 ms**, p99 **0.334 ms**, GPU span **0.186 ms**, 0/720 misses.
+- **Deterministic Vulkan compute particles (`teamfight`, RTX 5090, 13 spells / 181 systems / 179 GPU, `deterministic=true`, 600 checkpoints = 180.6 MB bit-exact CPU==GPU):**
+  - GPU host: mean **0.369 ms**, p99 **1.531 ms**, max **3.865 ms**, **0 misses** at 240 Hz. GPU compute pass: mean **0.333 ms**, p99 **0.442 ms**, max **0.473 ms**. Peak 2,713 particles / 105 batches, 7.09 MB device buffers.
+- **Full vmix + projection audio (`cost_of_projected_fight_and_full_vmix_at_240_hz`, release):**
+  - 8 voices: mix **56.7 µs** (p99 **60.2 µs**) + projected **26.8 µs** (p99 **30.0 µs**). 64 voices: mix **187.6 µs** (p99 **192.8 µs**) + projected **219.3 µs** (p99 **224.0 µs**), peak RSS **63.7 MiB**.
+- Earlier combined render-lane fixture (1080p Vulkan + terrain) measured 2.967 ms deterministic p99 / 0 misses over 720 frames and 59.92 fps on 60 Hz desktop Chromium (`match_scene cook` requires external golden captures). **Full live interactive 240 fps end-to-end and 15 fps on Pixel 10 Chrome remain unverified.**
+- The render lane’s regional lighting survey has 15 bound frames (mean ΔE2000 18.4822 → 14.9800, SSIM 0.5380 → 0.6183) and five diagnostic frames. No visual admission yet.
 - Desktop [range delivery](crates/gemdota2_assets/DELIVERY.md) took 5.429–8.475 s across three full-resolution tiers. [Pixel memory figures](crates/gemdota2_assets/PIXEL.md) are estimates. No handset measurement.
 
 ## Next work and owner decisions
 
-1. Finish the native and web presentation loop, stock atlas images, transformed clips, HUD controls, posed picks and terrain depth. Keep the native and browser logic in the same application.
-2. Close one ability through authorized animation, control points, sound, child systems and rendering. Then exercise concealment and overlapping lifetimes. Continue the replay feed beyond the existing clock controls.
-3. Measure the complete deterministic workload and sustained Pixel 10 Chrome workload, including frame tails, simulation rate, misses and memory.
+1. Simulator protocol items in [BOTA-NEEDS.md](BOTA-NEEDS.md) (in-memory deterministic host, pure `bota_client` session split, observed order binding & authoritative resume cursor, signed game time, disclosed action/motion/effect/audio outcomes, cooldown totals).
+2. Real-map terrain heightmap & cooked asset pack streaming into live `Presenter` sessions, plus sustained Pixel 10 Chrome and live 240 Hz end-to-end profiling.
 
 | Owner question | Recommendation |
 |---|---|

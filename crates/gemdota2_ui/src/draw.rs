@@ -2,11 +2,11 @@
 //! atlas, clipping, publication and resource lifetime conventions.
 #[path = "panorama.rs"]
 mod retained;
-pub use retained::{OverlayCut, Panorama, PanoramaError};
 use crate::{
     Affine, Color, DocumentId, FontId, Fonts, Glyph, ImageSource, LayoutUnit as U, Overflow, Panel,
     PanelId, PhysicalPx, RasterKey, Ratio, Rect, Ui, Viewport, geometry::div_round,
 };
+pub use retained::{OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
 
 pub const FORMAT_VERSION: u32 = 1;

@@ -130,7 +130,12 @@ impl State {
         Ok(())
     }
 
-    fn validate(&mut self, change: Delta<'_>, quads: &mut u32, clips: &mut u32) -> Result<(), Error> {
+    fn validate(
+        &mut self,
+        change: Delta<'_>,
+        quads: &mut u32,
+        clips: &mut u32,
+    ) -> Result<(), Error> {
         let id = match change {
             Delta::Clips(items) => {
                 let paint = self.paint.as_ref().ok_or(Error::Invalid("no overlay"))?;

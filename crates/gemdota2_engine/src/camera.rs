@@ -255,7 +255,9 @@ impl CameraRig {
     }
 
     fn evaluate_raw(&self, at: Instant) -> [i64; 2] {
-        let elapsed = at.since(self.anchor_at).map_or(0, |d| i128::from(d.nanos()));
+        let elapsed = at
+            .since(self.anchor_at)
+            .map_or(0, |d| i128::from(d.nanos()));
         let dir = self.velocity_dir();
         if elapsed == 0 || dir == [0, 0] {
             return self.clamp(self.anchor_focus);
@@ -379,9 +381,12 @@ impl CameraRig {
         let [cos_p, sin_p] = unit_dir(self.pitch);
         let fwd = [(yx * cos_p) >> 30, (yy * cos_p) >> 30, sin_p];
         let eye = [
-            i64::from(focus.x.raw) - ((i128::from(fwd[0]) * i128::from(self.distance_q16)) >> 30) as i64,
-            i64::from(focus.y.raw) - ((i128::from(fwd[1]) * i128::from(self.distance_q16)) >> 30) as i64,
-            i64::from(ground_z.raw) - ((i128::from(fwd[2]) * i128::from(self.distance_q16)) >> 30) as i64,
+            i64::from(focus.x.raw)
+                - ((i128::from(fwd[0]) * i128::from(self.distance_q16)) >> 30) as i64,
+            i64::from(focus.y.raw)
+                - ((i128::from(fwd[1]) * i128::from(self.distance_q16)) >> 30) as i64,
+            i64::from(ground_z.raw)
+                - ((i128::from(fwd[2]) * i128::from(self.distance_q16)) >> 30) as i64,
         ];
         // ~26.5 deg vertical FOV: 1 / (2 * tan(13.25 deg)) ≈ 2.123.
         let focal_pixels = (u64::from(viewport[1]) * 2123 / 1000).max(1) as u32;
