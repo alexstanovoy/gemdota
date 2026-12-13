@@ -1,10 +1,10 @@
 //! Closed-form camera pan/edge-pan/zoom sampling invariance, terrain heightfield
 //! ray-depth picking, and shared `Presenter` live-input routing.
-use bota_proto::{Angle, Fixed, HeroId, SlotId, Vec2};
+use bota_proto::{Angle, Fixed, HeroId, Role, SlotId, Vec2};
 use gemdota2_engine::api::{
     AllyClick, Camera, CameraRig, Clock, Gesture, Input, Instant, Keys, TerrainGrid, WorldPoint,
 };
-use gemdota2_feed::Wire;
+use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_testkit::{Expected, Install, Manual, Server, expect};
 use gemdota2_ui::Pointer;
@@ -165,11 +165,19 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
     let _ = &mut other;
 
     // Feed live demo wire frames through the shared Presenter (same path used by native and web).
-    let wire = Wire::new(Manual { nanos: 0 });
-    let mut presenter = Presenter::live(wire, at(0), [1280, 720]);
+    let session = Match::network();
+    let mut presenter = Presenter::new(session, at(0), [1280, 720]);
     let keys = Keys::import(&Install::open().read("cfg/dotakeys.lst").unwrap(), "ARROW").unwrap();
     presenter.mount_keys(keys);
-    presenter.input(Input::Connect("pilot".into())).unwrap();
+    presenter
+        .input(
+            at(0),
+            Input::Connect {
+                name: "pilot".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
 
     // Verify opening frames (Hello + Catalogue) emerge through Presenter::next_outgoing_frame.
     let hello = presenter.next_outgoing_frame().unwrap();

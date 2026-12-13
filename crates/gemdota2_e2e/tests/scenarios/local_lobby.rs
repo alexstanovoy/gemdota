@@ -372,3 +372,175 @@ fn a_finished_match_reports_the_winning_side_and_disables_input() {
         ),
     );
 }
+
+#[test]
+fn live_spectator_connects_and_switches_perspective_via_view_as() {
+    use gemdota2_engine::api::{
+        AppError, Control, InputError, PauseRight, Perspective, Perspectives, SceneReader,
+    };
+
+    let server = Server::solo_with_spectators();
+    let mut left = server.connect("left");
+    left.until("first player seated", |app| app.lobby().slot == Some(ME));
+    let mut watcher = server.connect_spectator("watcher");
+    watcher.until("spectator enters lobby", |app| app.phase() == Phase::Lobby);
+    expect(
+        (
+            watcher.app().lobby().slot,
+            watcher.app().authority().seat,
+            watcher.app().authority().pause,
+            watcher.app().authority().perspectives,
+        ),
+        Expected::contract(
+            "spectator connects without NotSeated and receives observer authority",
+            (None, None, PauseRight::Denied, Perspectives::ALL),
+        ),
+    );
+
+    let mut right = server.connect("right");
+    for (client, pick) in [(&mut left, HeroId::AXE), (&mut right, HeroId::PUDGE)] {
+        client.until("selection", |app| app.phase() == Phase::Selecting);
+        client.act(Input::LockIn(pick));
+    }
+    for client in [&mut left, &mut right, &mut watcher] {
+        client.until("opening record", |app| app.phase() == Phase::Playing);
+    }
+
+    let mut reader = SceneReader::default();
+    let initial_baseline = watcher.app().next_scene(&mut reader).unwrap().baseline();
+    let (epoch0, stamp0, p0, h0_0, h0_1) = {
+        let opening = watcher.frame();
+        (
+            opening.header().epoch,
+            opening.presented(),
+            opening.perspective(),
+            opening.hero(SlotId(0)).is_some(),
+            opening.hero(SlotId(1)).is_some(),
+        )
+    };
+    expect(
+        (
+            initial_baseline,
+            p0,
+            watcher.app().viewpoint().perspective,
+            h0_0,
+            h0_1,
+        ),
+        Expected::contract(
+            "open live spectator starts in full-map Spectator view seeing both heroes",
+            (
+                true,
+                Perspective::Spectator,
+                Perspective::Spectator,
+                true,
+                true,
+            ),
+        ),
+    );
+
+    // Spectator is refused player orders and pause requests with Unauthorized.
+    expect(
+        (
+            watcher.try_act(Input::Play(stamp0, Action::Stop)).err(),
+            watcher.try_act(Input::Transport(Control::Pause)).err(),
+        ),
+        Expected::contract(
+            "spectator cannot issue player orders or pause",
+            (
+                Some(AppError::Input(InputError::Unauthorized)),
+                Some(AppError::Input(InputError::Unauthorized)),
+            ),
+        ),
+    );
+
+    // Switch live spectator perspective to Dire -> emits ClientMsg::ViewAs { seat: Some(SlotId(1)) }.
+    let sent = watcher.act(Input::Perspective(Perspective::Team(Team::Dire)));
+    expect(
+        sent.iter().map(|t| t.message().clone()).collect::<Vec<_>>(),
+        Expected::contract(
+            "Perspective(Dire) sends ViewAs for Dire seat",
+            vec![ClientMsg::ViewAs {
+                seat: Some(SlotId(1)),
+            }],
+        ),
+    );
+    for _ in 0..8 {
+        Client::step(&mut left, &mut right);
+        let target = left.app().latest_tick();
+        watcher.until("watcher tick", |app| app.latest_tick() == target);
+        if watcher.app().viewpoint().perspective == Perspective::Team(Team::Dire) {
+            break;
+        }
+    }
+    let (p1, epoch1, h1_0, h1_1) = {
+        let dire_frame = watcher.frame();
+        (
+            dire_frame.perspective(),
+            dire_frame.header().epoch,
+            dire_frame.hero(SlotId(0)).is_none(),
+            dire_frame.hero(SlotId(1)).is_some(),
+        )
+    };
+    let mut dire_baseline = false;
+    while let Some(batch) = watcher.app().next_scene(&mut reader) {
+        if batch.cut().epoch == epoch1 {
+            dire_baseline = batch.baseline();
+            break;
+        }
+    }
+    expect(
+        (
+            p1,
+            watcher.app().viewpoint().perspective,
+            epoch1 > epoch0,
+            dire_baseline,
+            h1_0,
+            h1_1,
+        ),
+        Expected::contract(
+            "live ViewAs(Dire) bumps epoch, emits fresh baseline, reveals Dire, and conceals Radiant",
+            (
+                Perspective::Team(Team::Dire),
+                Perspective::Team(Team::Dire),
+                true,
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+
+    // Switch back to full Spectator -> emits ClientMsg::ViewAs { seat: None } and bumps epoch again.
+    let sent_back = watcher.act(Input::Perspective(Perspective::Spectator));
+    expect(
+        sent_back
+            .iter()
+            .map(|t| t.message().clone())
+            .collect::<Vec<_>>(),
+        Expected::contract(
+            "Perspective(Spectator) sends ViewAs { seat: None }",
+            vec![ClientMsg::ViewAs { seat: None }],
+        ),
+    );
+    for _ in 0..8 {
+        Client::step(&mut left, &mut right);
+        let target = left.app().latest_tick();
+        watcher.until("watcher tick", |app| app.latest_tick() == target);
+        if watcher.app().viewpoint().perspective == Perspective::Spectator {
+            break;
+        }
+    }
+    let spec_frame = watcher.frame();
+    expect(
+        (
+            spec_frame.perspective(),
+            spec_frame.header().epoch > epoch1,
+            spec_frame.hero(SlotId(0)).is_some(),
+            spec_frame.hero(SlotId(1)).is_some(),
+        ),
+        Expected::contract(
+            "switching back to Spectator bumps epoch again and restores both heroes",
+            (Perspective::Spectator, true, true, true),
+        ),
+    );
+}

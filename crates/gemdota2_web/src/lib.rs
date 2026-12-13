@@ -2,7 +2,7 @@
 //! in microseconds relative to performance.timeOrigin. No polling timer.
 include!("../../../tools/product_guard.rs");
 
-use bota_proto::Team;
+use bota_proto::{Role, Team};
 use gemdota2_assets::{
     Descriptor, Request,
     web::{Budget, Manifest, WebPack},
@@ -10,7 +10,7 @@ use gemdota2_assets::{
 use gemdota2_engine::api::{
     AllyClick, Clock, Control, Gesture, HostTime, Input, Instant, Keys, Perspective, Speed, Tick,
 };
-use gemdota2_feed::{ReplayFeed, Wire};
+use gemdota2_feed::Match;
 use gemdota2_present::Presenter;
 use gemdota2_ui::Pointer;
 use std::time::Duration;
@@ -42,7 +42,7 @@ struct WebCanvas {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WebClient {
     clock: Clock<HostTime>,
-    presenter: Presenter<HostTime>,
+    presenter: Presenter,
     pack: Option<PackStage>,
     #[cfg(target_arch = "wasm32")]
     canvas: Option<WebCanvas>,
@@ -52,9 +52,6 @@ impl WebClient {
     fn stamp(&mut self, micros: u64) -> Result<Instant, String> {
         let elapsed = Duration::from_micros(micros);
         *self.clock.port_mut() = HostTime::measured(elapsed);
-        if let Some(port) = self.presenter.wire_clock_mut() {
-            *port = HostTime::measured(elapsed);
-        }
         self.clock.now().map_err(|e| format!("clock: {e:?}"))
     }
 }
@@ -66,12 +63,19 @@ impl WebClient {
         let elapsed = Duration::from_micros(micros);
         let mut clock = Clock::new(HostTime::measured(elapsed));
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
-        let mut wire = Wire::new(HostTime::measured(elapsed));
-        wire.input(Input::Connect(name))
+        let mut session = Match::network();
+        session
+            .input(
+                at,
+                Input::Connect {
+                    name,
+                    role: Role::Player,
+                },
+            )
             .map_err(|e| format!("opening: {e:?}"))?;
         Ok(WebClient {
             clock,
-            presenter: Presenter::live(wire, at, DEFAULT_SIZE),
+            presenter: Presenter::new(session, at, DEFAULT_SIZE),
             pack: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
@@ -84,10 +88,10 @@ impl WebClient {
         let mut clock = Clock::new(host);
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let view = parse_perspective(perspective)?;
-        let feed = ReplayFeed::open(bytes.to_vec(), at, view).map_err(|e| e.to_string())?;
+        let session = Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())?;
         Ok(WebClient {
             clock,
-            presenter: Presenter::replay(feed, at, DEFAULT_SIZE),
+            presenter: Presenter::new(session, at, DEFAULT_SIZE),
             pack: None,
             #[cfg(target_arch = "wasm32")]
             canvas: None,
@@ -95,9 +99,9 @@ impl WebClient {
     }
 
     pub fn incoming(&mut self, micros: u64, frame: &[u8]) -> Result<(), String> {
-        let _ = self.stamp(micros)?;
+        let at = self.stamp(micros)?;
         self.presenter
-            .on_server_frame(frame)
+            .on_server_frame(at, frame)
             .map_err(|e| format!("server frame: {e}"))
     }
 
@@ -179,14 +183,14 @@ impl WebClient {
     pub fn replay_pause(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .replay_control(at, Control::Pause)
+            .input(at, Input::Transport(Control::Pause))
             .map_err(|e| e.to_string())
     }
 
     pub fn replay_resume(&mut self, micros: u64) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .replay_control(at, Control::Resume)
+            .input(at, Input::Transport(Control::Resume))
             .map_err(|e| e.to_string())
     }
 
@@ -203,21 +207,21 @@ impl WebClient {
         };
         let at = self.stamp(micros)?;
         self.presenter
-            .replay_control(at, Control::Rate(speed))
+            .input(at, Input::Transport(Control::Rate(speed)))
             .map_err(|e| e.to_string())
     }
 
     pub fn replay_seek(&mut self, micros: u64, tick: u32) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .replay_control(at, Control::Seek(Tick::from_record(tick)))
+            .input(at, Input::Transport(Control::Seek(Tick::from_record(tick))))
             .map_err(|e| e.to_string())
     }
 
     pub fn replay_perspective(&mut self, micros: u64, perspective: &str) -> Result<(), String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .replay_perspective(at, parse_perspective(perspective)?)
+            .input(at, Input::Perspective(parse_perspective(perspective)?))
             .map_err(|e| e.to_string())
     }
 
@@ -263,9 +267,10 @@ impl WebClient {
         if web_pack.pack().graph() != desc.graph {
             return Err("pack graph mismatch with descriptor".into());
         }
+        let at = self.clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let epoch = self
             .presenter
-            .mount_pack(web_pack.shared(), Some(*desc))
+            .mount_pack(at, web_pack.shared(), Some(*desc))
             .map_err(|e| format!("mount pack: {e}"))?;
         let requests: Vec<Request> = web_pack.pack().requests(epoch).collect();
         let mut ranges = Vec::with_capacity(requests.len() * 3);

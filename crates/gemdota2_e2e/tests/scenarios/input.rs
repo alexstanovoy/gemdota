@@ -1,25 +1,29 @@
 use bota_proto::{AbilitySlot, Order, Target, Team, Vec2, WorldView};
-use gemdota2_engine::api::{Action, Clock, InputError, TickRate, World};
+use gemdota2_engine::api::{Action, AppError, Clock, Input, InputError, TickRate};
+use gemdota2_feed::synthetic::{ingest_tick, reconnect_app, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, expect};
-use std::sync::Arc;
 
 #[test]
 fn a_new_feed_invalidates_presented_input_even_at_the_same_tick() {
-    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 0);
     let at = Clock::new(Manual::default()).now().unwrap();
-    let view = Arc::new(WorldView {
+    let mut app = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 0, at);
+    let view = WorldView {
         tick: 5,
         viewer: Some(Team::Radiant),
         ..WorldView::default()
-    });
-    world.ingest(at, view.clone(), &[], |_| {}).unwrap();
-    let displayed = world.sample(at).unwrap().presented();
-    world.reconnect().unwrap();
-    world.ingest(at, view, &[], |_| {}).unwrap();
+    };
+    ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
+    let displayed = app.sample(at).unwrap().presented();
+    reconnect_app(&mut app, at).unwrap();
+    ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
     let action = Action::Cast(AbilitySlot(0), Target::None);
+    app.push_input(at, Input::Play(displayed, action)).unwrap();
     expect(
-        world.route(displayed, bota_proto::SlotId(0), action).err(),
-        Expected::contract("no cross-epoch orders", Some(InputError::StaleFrame)),
+        app.advance_to(at, |_| {}).err(),
+        Expected::contract(
+            "no cross-epoch orders",
+            Some(AppError::Input(InputError::StaleFrame)),
+        ),
     );
 }
 
@@ -53,25 +57,26 @@ fn old_click_cannot_cast_the_rebound_slot_even_when_the_same_spell_returns() {
     let server = Server::demo();
     let [mut player, _opponent] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let rate = player.app().rate().unwrap();
-    let mut world = World::new(rate, Team::Radiant, 1);
-    let mut view = player.frame().snapshot().clone();
     let at = player.now();
-    world
-        .ingest(at, Arc::new(view.clone()), &[], |_| {})
-        .unwrap();
-    let stamp = world.sample(at).unwrap().presented();
+    let mut app = start_live_seat(rate, Team::Radiant, 1, at);
+    let mut view = player.frame().snapshot().clone();
+    ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
+    let stamp = app.sample(at).unwrap().presented();
     let own = view.player(SlotId(0)).unwrap().unit.unwrap();
     let unit = view.units.iter_mut().find(|u| u.id == own).unwrap();
     unit.ability_layout_epoch += 2;
     view.tick += 1;
-    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
+    app.push_input(
+        at,
+        Input::Play(stamp, Action::Cast(AbilitySlot(0), Target::None)),
+    )
+    .unwrap();
     expect(
-        world
-            .route(stamp, SlotId(0), Action::Cast(AbilitySlot(0), Target::None))
-            .err(),
+        app.advance_to(at, |_| {}).err(),
         Expected::contract(
             "same ability ID, different observed layout revision",
-            Some(InputError::ChangedBinding),
+            Some(AppError::Input(InputError::ChangedBinding)),
         ),
     );
 }
@@ -92,7 +97,7 @@ pub(super) fn overhead(at: Vec2) -> gemdota2_engine::api::Camera {
 #[test]
 fn a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders() {
     use bota_proto::{ClientMsg, Fixed, HeroId, SlotId};
-    use gemdota2_engine::api::{AllyClick, Input, PickError};
+    use gemdota2_engine::api::{AllyClick, PickError};
     use gemdota2_testkit::Server;
     let server = Server::demo();
     let [mut player, _] = server.playing([HeroId::AXE, HeroId::PUDGE]);

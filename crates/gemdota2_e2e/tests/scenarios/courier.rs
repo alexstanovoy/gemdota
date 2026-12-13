@@ -1,9 +1,9 @@
 use bota_proto::{
     AbilitySlot, ClientMsg, CourierAbilityRole, HeroId, Order, SlotId, Target, Team, UnitKind,
 };
-use gemdota2_engine::api::{CourierCommand, Input, InputError, World};
+use gemdota2_engine::api::{AppError, CourierCommand, Input, InputError};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Server, expect};
-use std::sync::Arc;
 
 #[test]
 fn the_disclosed_courier_delivery_role_issues_for_its_owner_only() {
@@ -62,11 +62,9 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
     let at = local.now();
     let rate = local.app().rate().unwrap();
     let mut view = local.frame().snapshot().clone();
-    let mut world = World::new(rate, Team::Radiant, 0);
-    world
-        .ingest(at, Arc::new(view.clone()), &[], |_| {})
-        .unwrap();
-    let stamp = world.sample(at).unwrap().presented();
+    let mut app = start_live_seat(rate, Team::Radiant, 0, at);
+    ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
+    let stamp = app.sample(at).unwrap().presented();
     let courier = view
         .units
         .iter_mut()
@@ -79,25 +77,27 @@ fn a_missing_or_rebound_role_never_falls_back_to_a_courier_ability_id() {
         .unwrap();
     courier.abilities[index].courier_role = None;
     view.tick += 1;
-    world
-        .ingest(at, Arc::new(view.clone()), &[], |_| {})
+    ingest_tick(&mut app, at, view.clone(), vec![], |_| {}).unwrap();
+    app.push_input(at, Input::Courier(stamp, CourierCommand::Deliver))
         .unwrap();
     expect(
-        world
-            .route_courier(stamp, SlotId(0), CourierCommand::Deliver)
-            .err(),
-        Expected::contract("same ID, revoked role", Some(InputError::ChangedBinding)),
+        app.advance_to(at, |_| {}).err(),
+        Expected::contract(
+            "same ID, revoked role",
+            Some(AppError::Input(InputError::ChangedBinding)),
+        ),
     );
-    let mut without = World::new(rate, Team::Radiant, 0);
-    without.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    let mut without = start_live_seat(rate, Team::Radiant, 0, at);
+    ingest_tick(&mut without, at, view, vec![], |_| {}).unwrap();
     let new = without.sample(at).unwrap().presented();
+    without
+        .push_input(at, Input::Courier(new, CourierCommand::Deliver))
+        .unwrap();
     expect(
-        without
-            .route_courier(new, SlotId(0), CourierCommand::Deliver)
-            .err(),
+        without.advance_to(at, |_| {}).err(),
         Expected::contract(
             "an anonymous button cannot deliver",
-            Some(InputError::InvalidSlot),
+            Some(AppError::Input(InputError::InvalidSlot)),
         ),
     );
 }

@@ -1,23 +1,24 @@
 use bota_proto::{AbilityId, EntityId, EventKind, Team, Vec2, WorldView};
-use gemdota2_engine::api::{Clock, EffectStream, TickRate, World};
+use gemdota2_engine::api::{Clock, EffectStream, TickRate};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_particles::{
     self as fx,
     gpu::compute::{Evaluator, Launch},
 };
 use gemdota2_testkit::{Expected, Manual, expect, particles::install};
-use std::sync::Arc;
 
 #[path = "../../../gemdota2_particles/tests/support/device.rs"]
 pub(super) mod device;
 
 #[test]
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
-    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 3);
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 3, now);
     let actor = EntityId {
         idx: 12,
         generation: 4,
     };
-    let events = [
+    let events = vec![
         EventKind::LevelUp {
             unit: actor,
             level: 6,
@@ -34,22 +35,20 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     ];
     let mut effects = EffectStream::default();
     let mut release = None;
-    let now = Clock::new(Manual::default()).now().unwrap();
     let view = WorldView {
         tick: 1,
         viewer: Some(Team::Radiant),
         ..Default::default()
     };
-    world
-        .ingest(now, Arc::new(view), &events, |context| {
-            let cast = context.casts().next().unwrap();
-            let start = effects
-                .start(cast.fact(), cast.caster(), 1, true)
-                .unwrap()
-                .unwrap();
-            release = Some((start, cast.point().unwrap(), cast.fact().occurrence().id()));
-        })
-        .unwrap();
+    ingest_tick(&mut world, now, view, events, |context| {
+        let cast = context.casts().next().unwrap();
+        let start = effects
+            .start(cast.fact(), cast.caster(), 1, true)
+            .unwrap()
+            .unwrap();
+        release = Some((start, cast.point().unwrap(), cast.fact().occurrence().id()));
+    })
+    .unwrap();
     let (start, point, key) = release.unwrap();
     expect(
         (start.at.micros(), key),

@@ -1,12 +1,12 @@
 include!("../../../tools/product_guard.rs");
 
 use bota_client_core::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use bota_proto::Team;
+use bota_proto::{Role, Team};
 use gemdota2_assets::Cache;
 use gemdota2_engine::api::{
     AllyClick, Clock, Gesture, HostTime, Input, Instant as EngineInstant, Keys, Perspective,
 };
-use gemdota2_feed::{ReplayFeed, Wire};
+use gemdota2_feed::Match;
 use gemdota2_native::NativeDevice;
 use gemdota2_present::{Presenter, ReplayStatus};
 use gemdota2_render::{Batching, Tier};
@@ -133,22 +133,32 @@ fn parse_perspective(name: &str) -> io::Result<Perspective> {
 
 fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
     let mut link = Link::connect(address, DEFAULT_IO_TIMEOUT)?.with_redial(Redial::OFF);
-    let mut wire = Wire::new(stamp(origin));
+    let mut clock = Clock::new(stamp(origin));
+    let mut session = Match::network();
     let error = |cause| io::Error::other(format!("lobby connection failed: {cause:?}"));
-    wire.input(Input::Connect(name)).map_err(error)?;
-    wire.send_all(|msg| link.send(msg))?;
+    let at = engine_now(origin, &mut clock);
+    session
+        .input(
+            at,
+            Input::Connect {
+                name,
+                role: Role::Player,
+            },
+        )
+        .map_err(error)?;
+    session.send_all(|msg| link.send(msg))?;
     for _ in 0..bota_client_core::MAX_MESSAGES_BEFORE_MATCH_START {
         let message = link
             .recv()?
             .ok_or_else(|| io::Error::other("server closed before lobby"))?;
-        *wire.clock_mut() = stamp(origin);
-        wire.receive(message).map_err(error)?;
-        wire.send_all(|msg| link.send(msg))?;
-        let lobby = wire.app().lobby();
+        let at = engine_now(origin, &mut clock);
+        session.receive_msg(at, message, |_| {}).map_err(error)?;
+        session.send_all(|msg| link.send(msg))?;
+        let lobby = session.app().lobby();
         if !lobby.seats.is_empty() {
             println!(
                 "DotaOSS {:?} seated at {:?} of {}",
-                wire.app().phase(),
+                session.app().phase(),
                 lobby.slot,
                 lobby.seats.len()
             );
@@ -161,7 +171,7 @@ fn run_probe(origin: Instant, address: &str, name: String) -> io::Result<()> {
 struct WindowHost {
     origin: Instant,
     clock: Clock<HostTime>,
-    presenter: Presenter<HostTime>,
+    presenter: Presenter,
     net: Option<Net>,
     audio: Option<NativeDevice>,
     window: Option<Arc<Window>>,
@@ -181,17 +191,20 @@ impl WindowHost {
     }
 
     fn sync_net(&mut self) {
-        let Some(net) = &mut self.net else { return };
-        for msg in net.poll() {
-            if let Some(port) = self.presenter.wire_clock_mut() {
-                *port = stamp(self.origin);
-            }
-            if let Err(err) = self.presenter.on_server_msg(msg) {
+        let messages = match &mut self.net {
+            Some(net) => net.poll(),
+            None => return,
+        };
+        for msg in messages {
+            let at = self.now();
+            if let Err(err) = self.presenter.on_server_msg(at, msg) {
                 eprintln!("server message error: {err}");
                 break;
             }
         }
-        let _ = self.presenter.send_all(|msg| net.send(msg));
+        if let Some(net) = &mut self.net {
+            let _ = self.presenter.send_all(|msg| net.send(msg));
+        }
     }
 
     fn flush_net(&mut self) {
@@ -314,10 +327,7 @@ impl ApplicationHandler for WindowHost {
         let at = self.now();
         match event {
             WindowEvent::CloseRequested => {
-                if let Some(port) = self.presenter.wire_clock_mut() {
-                    *port = stamp(self.origin);
-                }
-                let _ = self.presenter.input(Input::Leave);
+                let _ = self.presenter.input(at, Input::Leave);
                 self.flush_net();
                 event_loop.exit();
             }
@@ -356,9 +366,6 @@ impl ApplicationHandler for WindowHost {
                     _ => None,
                 };
                 if let Some(gesture) = gesture {
-                    if let Some(port) = self.presenter.wire_clock_mut() {
-                        *port = stamp(self.origin);
-                    }
                     let _ = self.presenter.on_pointer(
                         at,
                         Pointer::Mouse,
@@ -382,9 +389,6 @@ impl ApplicationHandler for WindowHost {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && let Some(name) = key_name(code)
                 {
-                    if let Some(port) = self.presenter.wire_clock_mut() {
-                        *port = stamp(self.origin);
-                    }
                     let _ = self.presenter.on_key(
                         at,
                         name,
@@ -502,16 +506,12 @@ fn key_name(code: KeyCode) -> Option<&'static str> {
     })
 }
 
-fn mount_pack_dir(
-    presenter: &mut Presenter<HostTime>,
-    dir: &str,
-    at: EngineInstant,
-) -> io::Result<()> {
+fn mount_pack_dir(presenter: &mut Presenter, dir: &str, at: EngineInstant) -> io::Result<()> {
     let cache = Cache::new(dir);
     let (desc, pack) = cache
         .open_descriptor()
         .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
-    gemdota2_present::feed_all_shards(presenter, Arc::new(pack), Some(desc), |pack, req| {
+    gemdota2_present::feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |pack, req| {
         cache.load(pack, req)
     })
     .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
@@ -547,10 +547,17 @@ fn main() -> io::Result<()> {
             pack,
         } => {
             let net = Net::connect_with(&address, Redial::OFF)?;
-            let mut wire = Wire::new(stamp(origin));
-            wire.input(Input::Connect(name))
+            let mut session = Match::network();
+            session
+                .input(
+                    start,
+                    Input::Connect {
+                        name,
+                        role: Role::Player,
+                    },
+                )
                 .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
-            let mut presenter = Presenter::live(wire, start, INITIAL_SIZE);
+            let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
             if let Some((path, template)) = keys {
                 let bytes = std::fs::read(&path)?;
                 let loaded = Keys::import(&bytes, &template)
@@ -568,9 +575,9 @@ fn main() -> io::Result<()> {
             pack,
         } => {
             let bytes = std::fs::read(&path)?;
-            let feed = ReplayFeed::open(bytes, start, perspective)
+            let session = Match::recording(bytes, start, perspective)
                 .map_err(|e| io::Error::other(e.to_string()))?;
-            let mut presenter = Presenter::replay(feed, start, INITIAL_SIZE);
+            let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
             if let Some(dir) = pack {
                 mount_pack_dir(&mut presenter, &dir, start)?;
             }

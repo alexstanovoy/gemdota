@@ -26,6 +26,19 @@ pub struct Purchase {
     pub(crate) cost: u32,
 }
 
+#[cfg(feature = "snapshot")]
+impl Purchase {
+    #[must_use]
+    pub const fn synthetic(shown: Presented, seat: SlotId, item: ItemId, cost: u32) -> Self {
+        Self {
+            shown,
+            seat,
+            item,
+            cost,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Shop {
     ids: Vec<ItemId>,

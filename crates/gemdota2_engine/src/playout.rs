@@ -267,6 +267,12 @@ impl PlayoutMap {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Timeline {
+    Arrival,
+    Recorded { first: Tick, last: Tick },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speed {
     Quarter,
@@ -278,7 +284,8 @@ pub enum Speed {
 }
 
 impl Speed {
-    pub(crate) fn quarters(self) -> u64 {
+    #[must_use]
+    pub const fn quarters(self) -> u8 {
         match self {
             Self::Quarter => 1,
             Self::Half => 2,
@@ -290,7 +297,7 @@ impl Speed {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     Rate(Speed),
     Pause,
@@ -325,7 +332,7 @@ impl Playback {
         let velocity = if self.paused {
             0
         } else {
-            self.speed.quarters() * u64::from(self.rate.hz())
+            u64::from(self.speed.quarters()) * u64::from(self.rate.hz())
         };
         let advance = elapsed
             .checked_mul(velocity)
@@ -337,6 +344,16 @@ impl Playback {
 
     pub fn sample(&self, at: Instant) -> Result<StreamTime, TimingError> {
         Ok(self.phase(at)?.0)
+    }
+
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+
+    #[must_use]
+    pub fn speed(&self) -> Speed {
+        self.speed
     }
 
     pub fn record(&mut self, at: Instant, control: Control) -> Result<(), TimingError> {

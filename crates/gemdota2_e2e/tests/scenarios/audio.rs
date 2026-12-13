@@ -292,7 +292,8 @@ fn the_committed_voice_controls_the_installed_face_and_loses_it_on_revocation() 
 fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     use bota_proto::{AbilityId, EntityId, EventKind, Team, WorldView};
     use gemdota2_audio::{Bindings, Emitter, View};
-    use gemdota2_engine::api::{Clock, World};
+    use gemdota2_engine::api::Clock;
+    use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
     use gemdota2_testkit::{Install, Manual};
     let install = Install::open();
     let mut read = |path: &str| install.read(path);
@@ -348,7 +349,8 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
         },
     );
     audio.project(view).unwrap();
-    let mut world = World::new(rate, Team::Radiant, 1);
+    let at = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(rate, Team::Radiant, 1, at);
     let frame = WorldView {
         tick: 1,
         viewer: Some(Team::Radiant),
@@ -363,18 +365,12 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
         facing: None,
         audience: None,
     };
-    world
-        .ingest(
-            Clock::new(Manual::default()).now().unwrap(),
-            Arc::new(frame),
-            &[edge],
-            |context| {
-                audio
-                    .commits(&context, Audience::Player(0), 0, |_| None)
-                    .unwrap();
-            },
-        )
-        .unwrap();
+    ingest_tick(&mut world, at, frame, vec![edge], |context| {
+        audio
+            .commits(&context, Audience::Player(0), 0, |_| None)
+            .unwrap();
+    })
+    .unwrap();
     audio.commit_until(Sample(1), &media).unwrap();
     let heard = audio
         .drain()

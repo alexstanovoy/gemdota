@@ -5,7 +5,7 @@ use gemdota2_assets::{
     web::{Budget, Manifest},
 };
 use gemdota2_engine::api::{Clock, Instant, Manual};
-use gemdota2_feed::ReplayFeed;
+use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, capture::execute_capture, feed_all_shards};
 use std::{
     fs::{self, File},
@@ -13,12 +13,6 @@ use std::{
     path::Path,
     sync::Arc,
 };
-
-fn at_ns(nanos: u64) -> Instant {
-    Clock::new(Manual { nanos })
-        .now()
-        .expect("valid manual instant")
-}
 
 /// Headless native Vulkan deterministic capture harness.
 pub struct NativeHarness {
@@ -88,13 +82,18 @@ impl CaptureBackend for NativeHarness {
 
     fn capture(&self, spec: &FrameSpec) -> Result<FrameCapture, CaptureError> {
         let replay_bytes = spec.load_replay_bytes()?;
-        let feed = ReplayFeed::open(replay_bytes, at_ns(0), spec.perspective.to_engine())
+        let mut clock = Clock::new(Manual::default());
+        let base = clock
+            .now()
+            .map_err(|e| CaptureError::Present(format!("clock: {e:?}")))?;
+        let session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
             .map_err(|e| CaptureError::Replay(e.to_string()))?;
-        let mut presenter = Presenter::replay(feed, at_ns(0), spec.viewport);
-        mount_pack_any(&mut presenter, &spec.pack_dir)?;
+        let mut presenter = Presenter::new(session, base, spec.viewport);
+        mount_pack_any(&mut presenter, base, &spec.pack_dir)?;
         let cap_spec = spec.to_capture_spec();
         pollster::block_on(execute_capture(
             &mut presenter,
+            base,
             &self.device,
             &self.queue,
             wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -107,10 +106,14 @@ impl CaptureBackend for NativeHarness {
 
 /// Mount either a native `Cache` directory (`pack.desc` + `.index` + `.shard`)
 /// or an HTTP-206 web bundle directory (`pack.desc` + `pack.manifest` + `pack.bin`).
-fn mount_pack_any(presenter: &mut Presenter<Manual>, pack_dir: &Path) -> Result<(), CaptureError> {
+fn mount_pack_any(
+    presenter: &mut Presenter,
+    at: Instant,
+    pack_dir: &Path,
+) -> Result<(), CaptureError> {
     let cache = Cache::new(pack_dir);
     if let Ok((desc, pack)) = cache.open_descriptor() {
-        feed_all_shards(presenter, Arc::new(pack), Some(desc), |p, req| {
+        feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |p, req| {
             cache.load(p, req)
         })
         .map_err(|e| {
@@ -136,7 +139,7 @@ fn mount_pack_any(presenter: &mut Presenter<Manual>, pack_dir: &Path) -> Result<
         ));
     }
     let epoch = presenter
-        .mount_pack(web_pack.shared(), Some(desc))
+        .mount_pack(at, web_pack.shared(), Some(desc))
         .map_err(|e| CaptureError::Pack(format!("mount web pack: {e}")))?;
     let requests: Vec<Request> = web_pack.pack().requests(epoch).collect();
     for req in requests {

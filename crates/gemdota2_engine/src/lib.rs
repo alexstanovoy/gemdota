@@ -22,7 +22,9 @@ mod world;
 
 pub mod api {
     pub use super::app::{
-        AppError, ClientApp, Input, LobbyView, Outcome, Phase, SessionPort, Transmission, Update,
+        AppError, Authority, ClientApp, DraftAction, Egress, Input, LobbyView, MatchSnapshot,
+        Outcome, PauseRight, Perspectives, Phase, PlaybackStatus, Reposition, SessionPort, Start,
+        Transmission, Update, Viewpoint,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::camera::{CameraRig, TerrainGrid};
@@ -31,7 +33,8 @@ pub mod api {
     pub use super::keys::{AbilityKeybind, Chord, Hotkey, KeyError, Keys};
     pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
-        Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, TimingError,
+        Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, Timeline,
+        TimingError,
     };
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};

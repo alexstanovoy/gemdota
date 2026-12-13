@@ -23,7 +23,7 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
     let mut app = ClientApp::new(Session::default());
     let now = Clock::new(Manual::default()).now().unwrap();
     let at = |n| now.after(Duration::from_nanos(n)).unwrap();
-    app.assets_event(now, AssetEvent::Mount(pack.clone()))
+    app.push_asset(now, AssetEvent::Mount(pack.clone()))
         .unwrap();
     app.advance_to(now, |_| {}).unwrap();
     let decode = |app: &ClientApp<Session>| {
@@ -33,12 +33,12 @@ fn completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount() {
             .unwrap()
     };
     let stale = decode(&app);
-    app.assets_event(at(3), AssetEvent::Ready(stale)).unwrap();
-    app.assets_event(at(1), AssetEvent::Mount(pack.clone()))
+    app.push_asset(at(3), AssetEvent::Ready(stale)).unwrap();
+    app.push_asset(at(1), AssetEvent::Mount(pack.clone()))
         .unwrap();
     app.advance_to(at(1), |_| {}).unwrap();
     let fresh = decode(&app);
-    app.assets_event(at(5), AssetEvent::Ready(fresh)).unwrap();
+    app.push_asset(at(5), AssetEvent::Ready(fresh)).unwrap();
     app.advance_to(at(4), |_| {}).unwrap();
     expect(
         matches!(app.assets().unwrap().get(key), AssetState::Pending),
@@ -86,8 +86,7 @@ fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
         .unwrap();
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.assets_event(at, AssetEvent::Mount(web.shared()))
-        .unwrap();
+    app.push_asset(at, AssetEvent::Mount(web.shared())).unwrap();
     app.advance_to(at, |_| {}).unwrap();
     expect(
         std::ptr::eq(app.pack().unwrap(), web.pack()),
@@ -104,7 +103,7 @@ fn range_responses_share_the_verified_index_and_publish_only_at_completion() {
         .decode(request, 206, &range.content_range(), payload)
         .unwrap();
     let ready = at.after(Duration::from_nanos(37)).unwrap();
-    app.assets_event(ready, AssetEvent::Ready(completion))
+    app.push_asset(ready, AssetEvent::Ready(completion))
         .unwrap();
     expect(
         app.assets().unwrap().census().ready,

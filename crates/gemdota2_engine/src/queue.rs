@@ -57,6 +57,9 @@ impl<T, const N: usize> Queue<T, N> {
     pub fn wakeup(&self) -> Option<Instant> {
         self.waiting.last().map(Event::at)
     }
+    pub(crate) fn consumed(&self) -> Option<(Instant, Source)> {
+        self.consumed
+    }
     pub fn overflow_count(&self) -> u64 {
         self.overflow
     }

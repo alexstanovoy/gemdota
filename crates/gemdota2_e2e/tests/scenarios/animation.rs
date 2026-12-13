@@ -1,8 +1,8 @@
 use bota_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
 use gemdota2_anim::{GameTime, OccurrenceId, SequenceGraph};
-use gemdota2_engine::api::{Clock, TickRate, World};
+use gemdota2_engine::api::{Clock, TickRate};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Install, Manual, expect};
-use std::sync::Arc;
 
 #[test]
 fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time() {
@@ -18,8 +18,8 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
         attacker,
         target: None,
     };
-    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 100);
     let now = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 100, now);
     let view = WorldView {
         tick: 50,
         viewer: Some(Team::Radiant),
@@ -30,8 +30,12 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
         ..WorldView::default()
     };
     let mut draws = Vec::new();
-    world
-        .ingest(now, Arc::new(view), &[release.clone(), release], |ctx| {
+    ingest_tick(
+        &mut world,
+        now,
+        view,
+        vec![release.clone(), release],
+        |ctx| {
             for fact in ctx.facts() {
                 let draw = fact.occurrence().animation(attacker, 1, 0, 0);
                 draws.push((ctx.game_tick(), draw.occurrence));
@@ -44,8 +48,9 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
                     ),
                 );
             }
-        })
-        .unwrap();
+        },
+    )
+    .unwrap();
     expect(
         draws,
         Expected::contract(
@@ -71,7 +76,8 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
         generation: 0,
     };
     let level = EventKind::LevelUp { unit, level: 2 };
-    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 2);
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 2, now);
     let view = WorldView {
         tick: 1,
         viewer: Some(Team::Radiant),
@@ -81,17 +87,15 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
         }],
         ..WorldView::default()
     };
-    let now = Clock::new(Manual::default()).now().unwrap();
     let mut effects = EffectStream::default();
     let mut starts = Vec::new();
-    world
-        .ingest(now, Arc::new(view), &[level], |context| {
-            for fact in context.facts() {
-                let start = effects.start(&fact, unit, 1, false).unwrap();
-                starts.push(start.map(|s| (s.id.get(), s.at.micros(), s.held)));
-            }
-        })
-        .unwrap();
+    ingest_tick(&mut world, now, view, vec![level], |context| {
+        for fact in context.facts() {
+            let start = effects.start(&fact, unit, 1, false).unwrap();
+            starts.push(start.map(|s| (s.id.get(), s.at.micros(), s.held)));
+        }
+    })
+    .unwrap();
     expect(
         starts,
         Expected::contract(
@@ -196,15 +200,14 @@ fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commi
             phase,
             elapsed: 1250,
         });
-        let mut world = World::new(TickRate::synthetic(hz).unwrap(), Team::Radiant, 1);
-        world
-            .ingest(now, Arc::new(source.clone()), &[], |context| {
-                expect(
-                    context.casts().count(),
-                    Expected::contract("cast point is no release", 0),
-                );
-            })
-            .unwrap();
+        let mut world = start_live_seat(TickRate::synthetic(hz).unwrap(), Team::Radiant, 1, now);
+        ingest_tick(&mut world, now, source.clone(), vec![], |context| {
+            expect(
+                context.casts().count(),
+                Expected::contract("cast point is no release", 0),
+            );
+        })
+        .unwrap();
         let frame = world.sample(now).unwrap();
         expect(
             frame

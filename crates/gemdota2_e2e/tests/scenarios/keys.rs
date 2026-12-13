@@ -154,19 +154,17 @@ fn alt_ability_toggles_autocast_via_the_installed_key_and_live_admission() {
 #[test]
 fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() {
     use bota_proto::{Aim, Fixed, HeroId, SlotId, Team, Vec2};
-    use gemdota2_engine::api::{Duration, InputError, KeyRoute, World};
+    use gemdota2_engine::api::{Duration, InputError, KeyRoute};
+    use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
     use gemdota2_testkit::Server;
-    use std::sync::Arc;
     let mut router = router();
     let server = Server::demo();
     let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let rate = player.app().rate().unwrap();
     let mut view = player.frame().snapshot().clone();
     let at = player.now();
-    let mut world = World::new(rate, Team::Radiant, 1);
-    world
-        .ingest(at, Arc::new(view.clone()), &[], |_| {})
-        .unwrap();
+    let mut world = start_live_seat(rate, Team::Radiant, 1, at);
+    ingest_tick(&mut world, at, view.clone(), vec![], |_| {}).unwrap();
     let frame = world.sample(at).unwrap();
     let start = router
         .press("W".parse().unwrap(), &frame, SlotId(0))
@@ -182,7 +180,7 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
         .find(|u| u.id == actor)
         .unwrap()
         .ability_layout_epoch += 2;
-    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    ingest_tick(&mut world, at, view, vec![], |_| {}).unwrap();
     let next = world
         .sample(at.after(Duration::from_nanos(500_000_000)).unwrap())
         .unwrap();
@@ -218,17 +216,15 @@ fn targeting_rechecks_the_disclosed_slot_at_release_and_consumes_cancellation() 
 #[test]
 fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is_missing() {
     use bota_proto::{AbilityId, Fixed, HeroId, SlotId, Team, Vec2};
-    use gemdota2_engine::api::{Duration, InputError, KeyRoute, World};
+    use gemdota2_engine::api::{Duration, InputError, KeyRoute};
+    use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
     use gemdota2_testkit::Server;
-    use std::sync::Arc;
     let server = Server::demo();
     let [mut player, _other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
     let mut view = player.frame().snapshot().clone();
-    let mut world = World::new(player.app().rate().unwrap(), Team::Radiant, 1);
     let at = player.now();
-    world
-        .ingest(at, Arc::new(view.clone()), &[], |_| {})
-        .unwrap();
+    let mut world = start_live_seat(player.app().rate().unwrap(), Team::Radiant, 1, at);
+    ingest_tick(&mut world, at, view.clone(), vec![], |_| {}).unwrap();
     let frame = world.sample(at).unwrap();
     let mut router = router();
     let result = router
@@ -247,7 +243,7 @@ fn an_armed_slot_cannot_be_retargeted_to_a_different_spell_even_if_a_revision_is
         .unwrap()
         .abilities[1];
     slot.id = AbilityId::POISON_ATTACK;
-    world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+    ingest_tick(&mut world, at, view, vec![], |_| {}).unwrap();
     let frame = world
         .sample(at.after(Duration::from_nanos(300_000_000)).unwrap())
         .unwrap();

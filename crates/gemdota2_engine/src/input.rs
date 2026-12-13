@@ -104,6 +104,7 @@ impl Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputError {
     WrongPhase,
+    Unauthorized,
     StaleFrame,
     ChangedBinding,
     NoHero,

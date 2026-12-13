@@ -4,7 +4,7 @@
 use crate::{PresentError, Presenter};
 use bota_proto::{SlotId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{
-    AllyClick, Camera, CameraRig, Clock, Control, FrameHeader, Gesture, Instant, Manual,
+    AllyClick, Camera, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant,
     Perspective, Tick,
 };
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
@@ -487,16 +487,16 @@ impl FrameCapture {
     }
 }
 
-fn at_ns(nanos: u64) -> Instant {
-    Clock::new(Manual { nanos })
-        .now()
-        .expect("valid manual instant")
+fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
+    at.after(Duration::from_nanos(nanos))
+        .map_err(|e| PresentError::Ui(format!("capture clock: {e:?}")))
 }
 
-/// Execute `spec` on an already-mounted replay `Presenter` (with pack shards loaded)
+/// Execute `spec` on an already-mounted `Presenter` (with pack shards loaded)
 /// and read back canonical RGBA8 pixels, depth hash, draws, UI draw list, and WorldView.
 pub async fn execute_capture(
-    presenter: &mut Presenter<Manual>,
+    presenter: &mut Presenter,
+    base: Instant,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
@@ -511,35 +511,39 @@ pub async fn execute_capture(
         viewport,
         spec.batching.to_render(),
     );
-    presenter.hydrate_pack(at_ns(0));
+    presenter.hydrate_pack(base);
 
-    let mut nanos = BASE_NANOS;
-    presenter.replay_control(at_ns(nanos), Control::Seek(Tick::from_record(spec.tick)))?;
+    let mut at = advance_ns(base, BASE_NANOS)?;
+    presenter.input(
+        at,
+        Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
+    )?;
     if spec.fraction_q16 > 0 {
         let rate_hz = presenter
-            .replay_status(at_ns(nanos))
-            .map(|s| s.rate_hz)
-            .ok_or_else(|| PresentError::Ui("missing replay status after seek".into()))?;
+            .match_snapshot(at)
+            .frame
+            .map(|f| f.rate().hz())
+            .ok_or_else(|| PresentError::Ui("missing frame after seek".into()))?;
         let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
         let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
             .div_ceil(65536 * u128::from(rate_hz.max(1)))
             .min(tick_span_ns.saturating_sub(1)) as u64;
-        nanos = nanos.saturating_add(advance);
+        at = advance_ns(at, advance)?;
     }
-    presenter.replay_control(at_ns(nanos), Control::Pause)?;
+    presenter.input(at, Input::Transport(Control::Pause))?;
 
-    nanos = nanos.saturating_add(1_000_000);
+    at = advance_ns(at, 1_000_000)?;
     match spec.camera {
         CameraTarget::FocusSeat(seat) => {
-            presenter.set_replay_focus_seat(Some(SlotId(seat)));
-            presenter.center_on_hero(at_ns(nanos));
+            presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
+            presenter.center_on_hero(at);
         }
         CameraTarget::FocusPoint([x, y]) => {
-            presenter.focus_point(at_ns(nanos), Vec2::from_ints(x, y));
+            presenter.focus_point(at, Vec2::from_ints(x, y));
         }
     }
     if spec.zoom_steps != 0 {
-        presenter.on_wheel(at_ns(nanos), spec.zoom_steps);
+        presenter.on_wheel(at, spec.zoom_steps);
     }
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -560,16 +564,16 @@ pub async fn execute_capture(
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
     if !spec.pointer_steps.is_empty() {
-        let initial = presenter.present(at_ns(nanos), &target_view)?;
+        let initial = presenter.present(at, &target_view)?;
         if initial.is_none() {
             return Err(PresentError::Ui(
                 "initial layout present returned None".into(),
             ));
         }
         for (idx, step) in spec.pointer_steps.iter().enumerate() {
-            nanos = nanos.saturating_add(STEP_GAP_NANOS);
+            at = advance_ns(at, STEP_GAP_NANOS)?;
             if step.gesture == PointerGesture::Lost {
-                presenter.on_pointer_lost(at_ns(nanos), Pointer::Mouse);
+                presenter.on_pointer_lost(at, Pointer::Mouse);
                 resolved_pointer_pixels.push(None);
             } else {
                 let pixel = if let Some(px) = step.pixel {
@@ -587,25 +591,19 @@ pub async fn execute_capture(
                     PointerGesture::Context => Gesture::Context(AllyClick::Follow),
                     PointerGesture::Lost => unreachable!(),
                 };
-                let _ = presenter.on_pointer(
-                    at_ns(nanos),
-                    Pointer::Mouse,
-                    gesture,
-                    pixel,
-                    step.shift,
-                )?;
+                let _ = presenter.on_pointer(at, Pointer::Mouse, gesture, pixel, step.shift)?;
                 resolved_pointer_pixels.push(Some(pixel));
             }
             if step.settle_ns > 0 {
-                nanos = nanos.saturating_add(step.settle_ns);
+                at = advance_ns(at, step.settle_ns)?;
                 if idx + 1 < spec.pointer_steps.len() {
-                    let _ = presenter.present(at_ns(nanos), &target_view)?;
+                    let _ = presenter.present(at, &target_view)?;
                 }
             }
         }
     }
 
-    let final_stats = presenter.present(at_ns(nanos), &target_view)?;
+    let final_stats = presenter.present(at, &target_view)?;
     if final_stats.is_none() {
         return Err(PresentError::Ui("final present returned None".into()));
     }
@@ -615,7 +613,7 @@ pub async fn execute_capture(
         .cloned()
         .ok_or_else(|| PresentError::Ui("missing last capture metadata".into()))?;
     let world_view = presenter
-        .world_view(at_ns(nanos))
+        .world_view(at)
         .ok_or_else(|| PresentError::Ui("missing world view for capture".into()))?;
     let ui_snapshot = presenter
         .hud_ui()

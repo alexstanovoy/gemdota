@@ -1,0 +1,310 @@
+//! Test-only synthetic session port compiled strictly under `feature = "snapshot"`.
+//! Drives `ClientApp` with synthetic `WorldView` sequences without constructing `World` directly.
+use bota_proto::{
+    EventKind, LobbySlot, OutgoingOrder, PickPhase, Role, ServerMsg, SlotId, Team, WorldView,
+};
+use gemdota2_engine::api::{
+    AppError, Authority, ClientApp, Instant, LobbyView, Outcome, PauseRight, Perspective,
+    Perspectives, Quote, RoutedOrder, SessionPort, Start, Tick, TickContext, TickRate, Timeline,
+    Update,
+};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntheticFault {
+    IncompleteTick,
+    NotSeated,
+}
+
+pub struct SyntheticSession {
+    authority: Authority,
+    start: Start,
+    seats: Vec<LobbySlot>,
+    heroes: Vec<bota_proto::HeroId>,
+    pick: PickPhase,
+    same_heroes: bool,
+    started: bool,
+    pending_view: Option<WorldView>,
+    last_tick: u32,
+    next_seq: u32,
+    pause: Option<bota_proto::PauseView>,
+}
+
+impl SyntheticSession {
+    pub fn with_authority(authority: Authority, start: Start) -> Self {
+        Self {
+            authority,
+            start,
+            seats: Vec::new(),
+            heroes: Vec::new(),
+            pick: PickPhase::Waiting,
+            same_heroes: true,
+            started: false,
+            pending_view: None,
+            last_tick: 0,
+            next_seq: 1,
+            pause: None,
+        }
+    }
+
+    pub fn live_seat(rate: TickRate, team: Team, pregame: u32) -> Self {
+        Self::with_authority(
+            Authority {
+                seat: Some(SlotId(0)),
+                pause: PauseRight::Request,
+                rate: false,
+                seek: None,
+                perspectives: Perspectives::of(Perspective::Team(team)),
+            },
+            Start {
+                match_id: 0,
+                rate,
+                perspective: Perspective::Team(team),
+                pregame,
+                timeline: Timeline::Arrival,
+            },
+        )
+    }
+
+    pub fn live_spectator(rate: TickRate, pregame: u32) -> Self {
+        Self::with_authority(
+            Authority {
+                seat: None,
+                pause: PauseRight::Denied,
+                rate: false,
+                seek: None,
+                perspectives: Perspectives::ALL,
+            },
+            Start {
+                match_id: 0,
+                rate,
+                perspective: Perspective::Spectator,
+                pregame,
+                timeline: Timeline::Arrival,
+            },
+        )
+    }
+
+    pub fn recorded(
+        rate: TickRate,
+        perspective: Perspective,
+        pregame: u32,
+        first: Tick,
+        last: Tick,
+    ) -> Self {
+        Self::with_authority(
+            Authority {
+                seat: None,
+                pause: PauseRight::Local,
+                rate: true,
+                seek: Some((first, last)),
+                perspectives: Perspectives::ALL,
+            },
+            Start {
+                match_id: 0,
+                rate,
+                perspective,
+                pregame,
+                timeline: Timeline::Recorded { first, last },
+            },
+        )
+    }
+
+    pub fn set_lobby(
+        &mut self,
+        seats: Vec<LobbySlot>,
+        heroes: Vec<bota_proto::HeroId>,
+        pick: PickPhase,
+    ) {
+        self.seats = seats;
+        self.heroes = heroes;
+        self.pick = pick;
+    }
+}
+
+/// Start a synthetic seated `ClientApp` ready to ingest ticks at `at`.
+pub fn start_live_seat(
+    rate: TickRate,
+    team: Team,
+    pregame: u32,
+    at: Instant,
+) -> ClientApp<SyntheticSession> {
+    start_app(SyntheticSession::live_seat(rate, team, pregame), at)
+}
+
+/// Start any synthetic `ClientApp` into `Phase::Starting` at `at`.
+pub fn start_app(session: SyntheticSession, at: Instant) -> ClientApp<SyntheticSession> {
+    let mut app = ClientApp::new(session);
+    app.push_server(at, ServerMsg::Echo { id: 0 })
+        .expect("queue synthetic start");
+    app.advance_to(at, |_| {}).expect("start synthetic world");
+    app
+}
+
+/// Ingest one complete synthetic `(WorldView, events)` tick into `app` at `at`.
+pub fn ingest_tick(
+    app: &mut ClientApp<SyntheticSession>,
+    at: Instant,
+    view: WorldView,
+    events: Vec<EventKind>,
+    on_tick: impl FnMut(TickContext<'_>),
+) -> Result<(), AppError<SyntheticFault>> {
+    let tick = view.tick;
+    app.push_server(at, ServerMsg::Snapshot { view })?;
+    app.push_server(at, ServerMsg::Events { tick, events })?;
+    app.advance_to(at, on_tick)
+}
+
+/// Trigger a live reconnect (`Update::Resume`) on a synthetic `ClientApp`.
+pub fn reconnect_app(
+    app: &mut ClientApp<SyntheticSession>,
+    at: Instant,
+) -> Result<(), AppError<SyntheticFault>> {
+    app.push_server(
+        at,
+        ServerMsg::Welcome {
+            player_id: bota_proto::PlayerId(2),
+            slot: app.authority().seat,
+            tick_rate: app.rate().map_or(20, TickRate::hz),
+            mode: bota_proto::TickMode::Lockstep,
+        },
+    )?;
+    app.advance_to(at, |_| {})
+}
+
+impl SessionPort for SyntheticSession {
+    type Error = SyntheticFault;
+
+    fn authority(&self) -> Authority {
+        self.authority
+    }
+
+    fn lobby(&self) -> LobbyView<'_> {
+        LobbyView {
+            same_heroes: self.same_heroes,
+            slot: self.authority.seat,
+            connection: self.authority.seat.map(|_| bota_proto::PlayerId(1)),
+            seats: &self.seats,
+            heroes: &self.heroes,
+            pick: &self.pick,
+        }
+    }
+
+    fn ingest(&mut self, message: ServerMsg) -> Result<Update, Self::Error> {
+        match message {
+            ServerMsg::Welcome { .. } => {
+                if self.started {
+                    self.pending_view = None;
+                    Ok(Update::Resume)
+                } else {
+                    Ok(Update::Lobby)
+                }
+            }
+            ServerMsg::LobbyState {
+                slots,
+                same_heroes,
+                pick,
+                heroes,
+                ..
+            } => {
+                self.seats = slots;
+                self.same_heroes = same_heroes;
+                self.pick = pick;
+                self.heroes = heroes;
+                Ok(Update::Lobby)
+            }
+            ServerMsg::Echo { id: 0 } if !self.started => {
+                self.started = true;
+                Ok(Update::Start(self.start))
+            }
+            ServerMsg::MatchStart { info } => {
+                for pick in &info.picks {
+                    if !self.seats.iter().any(|s| s.slot == pick.slot) {
+                        self.seats.push(LobbySlot {
+                            slot: pick.slot,
+                            team: pick.team,
+                            name: format!("Player {}", usize::from(pick.slot.0) + 1),
+                            role: Some(Role::Player),
+                            hero: Some(pick.hero),
+                            ready: true,
+                        });
+                    }
+                }
+                self.started = true;
+                Ok(Update::Start(self.start))
+            }
+            ServerMsg::Snapshot { view } => {
+                self.pending_view = Some(view);
+                Ok(Update::Other)
+            }
+            ServerMsg::Events { tick, events } => {
+                let view = self
+                    .pending_view
+                    .take()
+                    .ok_or(SyntheticFault::IncompleteTick)?;
+                if view.tick != tick {
+                    return Err(SyntheticFault::IncompleteTick);
+                }
+                self.last_tick = tick;
+                Ok(Update::Complete {
+                    scan: None,
+                    view: Arc::new(view),
+                    events,
+                })
+            }
+            ServerMsg::Heard(heard) => Ok(Update::Heard(heard)),
+            ServerMsg::PauseChanged { tick, pause } => {
+                self.pause = Some(pause);
+                Ok(Update::Paused(Tick::from_record(tick)))
+            }
+            ServerMsg::MatchOver { winner, .. } => Ok(Update::End(Outcome::Finished(winner))),
+            ServerMsg::MatchAborted { reason, .. } => Ok(Update::End(Outcome::Aborted(reason))),
+            ServerMsg::Ping => Ok(Update::Ping),
+            _ => Ok(Update::Other),
+        }
+    }
+
+    fn quotes<'a>(
+        &'a self,
+        _view: &'a WorldView,
+        seat: SlotId,
+    ) -> Option<impl Fn(bota_proto::ItemId) -> Quote + 'a> {
+        if self.authority.seat != Some(seat) {
+            return None;
+        }
+        Some(|_| Quote {
+            cost: 100,
+            stock: None,
+            owned: false,
+            available: true,
+        })
+    }
+
+    fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error> {
+        if self.authority.seat.is_none() {
+            return Err(SyntheticFault::NotSeated);
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        Ok(OutgoingOrder {
+            seq,
+            unit: order.unit(),
+            order: order.order(),
+            seen: order.seen(),
+            queue: order.queued(),
+        })
+    }
+
+    fn end_turn(&mut self) -> Option<u32> {
+        self.authority.seat.map(|_| self.last_tick)
+    }
+
+    fn pause(&self) -> Option<bota_proto::PauseView> {
+        self.pause
+    }
+
+    fn reset_watching(&mut self) -> Result<(), Self::Error> {
+        self.pending_view = None;
+        Ok(())
+    }
+}

@@ -10,7 +10,14 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
     let mut app = ClientApp::new(Session::default());
     let mut clock = Clock::new(Manual::default());
     let at = clock.now().unwrap();
-    app.input(at, Input::Connect("june".into())).unwrap();
+    app.push_input(
+        at,
+        Input::Connect {
+            name: "june".into(),
+            role: Role::Player,
+        },
+    )
+    .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     let first = app.pop_outgoing().unwrap();
     expect(first.at(), Expected::contract("enqueue in handler", at));
@@ -27,7 +34,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
     );
     clock.port_mut().nanos = 1;
     let at = clock.now().unwrap();
-    app.server(
+    app.push_server(
         at,
         ServerMsg::Welcome {
             player_id: PlayerId(1),
@@ -37,7 +44,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
         },
     )
     .unwrap();
-    app.input(
+    app.push_input(
         at,
         Input::Chat {
             audience: Audience::All,
@@ -61,7 +68,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
     );
     clock.port_mut().nanos = 2;
     let at = clock.now().unwrap();
-    app.server(
+    app.push_server(
         at,
         ServerMsg::Heard(Heard {
             tick: None,
@@ -78,7 +85,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
         app.chat().len(),
         Expected::contract("spectator-only line withheld", 0),
     );
-    app.input(
+    app.push_input(
         at,
         Input::Chat {
             audience: Audience::Team,
@@ -103,7 +110,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
 fn invalid_opening_never_publishes_a_match() {
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.server(
+    app.push_server(
         at,
         ServerMsg::Events {
             tick: 1,
@@ -126,12 +133,21 @@ fn invalid_opening_never_publishes_a_match() {
 
 #[test]
 fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
-    use gemdota2_feed::{Wire, WireError};
-    let mut wire = Wire::new(Manual::default());
-    wire.input(Input::Connect("pilot".into())).unwrap();
+    use gemdota2_feed::{Match, MatchError};
+    let mut clock = Clock::new(Manual::default());
+    let mut session = Match::network();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Connect {
+                name: "pilot".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
     let mut reader = bota_proto::FrameReader::new();
-    reader.push(&wire.next_frame().unwrap().unwrap());
-    reader.push(&wire.next_frame().unwrap().unwrap());
+    reader.push(&session.next_outgoing_frame().unwrap().unwrap());
+    reader.push(&session.next_outgoing_frame().unwrap().unwrap());
     expect(
         matches!(
             reader.next_message::<ClientMsg>().unwrap(),
@@ -150,7 +166,7 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         Expected::contract("catalogue offer", true),
     );
     expect(
-        wire.next_frame().unwrap(),
+        session.next_outgoing_frame().unwrap(),
         Expected::contract("outbox drained", None),
     );
     let mut frame = bota_proto::encode_frame_to_vec(&ServerMsg::Welcome {
@@ -162,14 +178,18 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
     .unwrap();
     frame.push(0);
     expect(
-        wire.frame(&frame).unwrap_err(),
-        Expected::contract("one frame per callback", WireError::Length),
+        session
+            .receive_frame(clock.now().unwrap(), &frame, |_| {})
+            .unwrap_err(),
+        Expected::contract("one frame per callback", MatchError::Length),
     );
     frame.pop();
-    wire.clock_mut().nanos = 1;
-    wire.frame(&frame).unwrap();
+    clock.port_mut().nanos = 1;
+    session
+        .receive_frame(clock.now().unwrap(), &frame, |_| {})
+        .unwrap();
     expect(
-        wire.app().phase(),
+        session.app().phase(),
         Expected::owner("connection reaches lobby", Phase::Lobby),
     );
 }
@@ -180,11 +200,18 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
     let mut app = ClientApp::new(Session::default());
     let mut clock = Clock::new(Manual::default());
     let at = clock.now().unwrap();
-    app.input(at, Input::Connect("seat".into())).unwrap();
+    app.push_input(
+        at,
+        Input::Connect {
+            name: "seat".into(),
+            role: Role::Player,
+        },
+    )
+    .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     clock.port_mut().nanos = 1;
     let at = clock.now().unwrap();
-    app.server(
+    app.push_server(
         at,
         ServerMsg::Welcome {
             player_id: PlayerId(1),
@@ -195,7 +222,7 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
     )
     .unwrap();
     let reason = bota_proto::AbortReason::TimeLimit;
-    app.server(
+    app.push_server(
         at,
         ServerMsg::MatchAborted {
             reason,
@@ -219,39 +246,62 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
 
 #[test]
 fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
-    use gemdota2_engine::api::ClockError;
-    use gemdota2_feed::{Wire, WireError};
+    use gemdota2_engine::api::{ClockError, QueueError};
+    use gemdota2_feed::{Match, MatchError};
 
-    let mut wire = Wire::new(Manual { nanos: 9_000 });
-    wire.input(Input::Connect("pilot".into())).unwrap();
-    wire.send_all::<()>(|_| Ok(())).unwrap();
-    wire.receive(ServerMsg::Welcome {
-        player_id: PlayerId(1),
-        slot: Some(SlotId(0)),
-        tick_rate: 20,
-        mode: TickMode::Lockstep,
-    })
-    .unwrap();
-    wire.input(Input::Chat {
-        audience: Audience::All,
-        text: "here".into(),
-    })
-    .unwrap();
-    wire.receive(ServerMsg::Ping).unwrap();
-    wire.receive(ServerMsg::Ping).unwrap();
+    let mut clock = Clock::new(Manual { nanos: 9_000 });
+    let mut session = Match::network();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Connect {
+                name: "pilot".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
+    session.send_all::<()>(|_| Ok(())).unwrap();
+    session
+        .receive_msg(
+            clock.now().unwrap(),
+            ServerMsg::Welcome {
+                player_id: PlayerId(1),
+                slot: Some(SlotId(0)),
+                tick_rate: 20,
+                mode: TickMode::Lockstep,
+            },
+            |_| {},
+        )
+        .unwrap();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Chat {
+                audience: Audience::All,
+                text: "here".into(),
+            },
+        )
+        .unwrap();
+    session
+        .receive_msg(clock.now().unwrap(), ServerMsg::Ping, |_| {})
+        .unwrap();
+    session
+        .receive_msg(clock.now().unwrap(), ServerMsg::Ping, |_| {})
+        .unwrap();
     expect(
-        wire.app().phase(),
+        session.app().phase(),
         Expected::contract(
             "the first synchronous answer reached the lobby",
             Phase::Lobby,
         ),
     );
     let mut messages = Vec::new();
-    wire.send_all::<()>(|msg| {
-        messages.push(msg.clone());
-        Ok(())
-    })
-    .unwrap();
+    session
+        .send_all::<()>(|msg| {
+            messages.push(msg.clone());
+            Ok(())
+        })
+        .unwrap();
     expect(
         messages,
         Expected::contract(
@@ -267,32 +317,48 @@ fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
         ),
     );
     expect(
-        wire.last_dispatch().unwrap().nanos(),
+        session.last_dispatch().unwrap().nanos(),
         Expected::contract("two causal inversions, same-rank ping stays tied", 9_002),
     );
-    wire.clock_mut().nanos = 8_999;
+    clock.port_mut().nanos = 8_999;
     expect(
-        wire.receive(ServerMsg::Ping),
+        clock.now(),
+        Expected::contract("reject true clock regression", Err(ClockError::Regression)),
+    );
+    let earlier = Clock::new(Manual { nanos: 8_999 }).now().unwrap();
+    expect(
+        session.receive_msg(earlier, ServerMsg::Ping, |_| {}),
         Expected::contract(
-            "reject true clock regression",
-            Err(WireError::Clock(ClockError::Regression)),
+            "reject out-of-order raw timestamp directly on Match",
+            Err(MatchError::App(AppError::Queue(QueueError::Late))),
         ),
     );
-    wire.clock_mut().nanos = 10_000;
-    wire.receive(ServerMsg::Ping).unwrap();
+    clock.port_mut().nanos = 10_000;
+    session
+        .receive_msg(clock.now().unwrap(), ServerMsg::Ping, |_| {})
+        .unwrap();
     expect(
-        wire.last_dispatch().unwrap().nanos(),
+        session.last_dispatch().unwrap().nanos(),
         Expected::contract("no offset persists past the coarse clock interval", 10_000),
     );
 }
 
 #[test]
 fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
-    use gemdota2_feed::Wire;
-    let mut wire = Wire::new(Manual { nanos: 20 });
-    wire.input(Input::Connect("june".into())).unwrap();
+    use gemdota2_feed::Match;
+    let mut clock = Clock::new(Manual { nanos: 20 });
+    let mut session = Match::network();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Connect {
+                name: "june".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
     let mut accepted = Vec::new();
-    let result = wire.send_all(|msg| {
+    let result = session.send_all(|msg| {
         if accepted.is_empty() {
             accepted.push(msg.clone());
             Ok(())
@@ -308,11 +374,12 @@ fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
         accepted.len(),
         Expected::contract("only hello was written", 1),
     );
-    wire.send_all::<()>(|msg| {
-        accepted.push(msg.clone());
-        Ok(())
-    })
-    .unwrap();
+    session
+        .send_all::<()>(|msg| {
+            accepted.push(msg.clone());
+            Ok(())
+        })
+        .unwrap();
     expect(
         matches!(
             accepted.as_slice(),
@@ -330,7 +397,14 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
     let mut app = ClientApp::new(Session::default());
     let mut clock = Clock::new(Manual { nanos: 79 });
     let at = clock.now().unwrap();
-    app.input(at, Input::Connect("pilot".into())).unwrap();
+    app.push_input(
+        at,
+        Input::Connect {
+            name: "pilot".into(),
+            role: Role::Player,
+        },
+    )
+    .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     let blocked = app.send_next(|_| Err::<(), _>("full"));
     expect(blocked, Expected::contract("no acceptance", Err("full")));
@@ -355,4 +429,456 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
         .send_next::<(), ()>(|_| panic!("empty queue called sink"))
         .unwrap();
     expect(empty, Expected::contract("no spurious sink call", None));
+}
+
+#[test]
+fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions() {
+    use bota_proto::{HeroId, ItemId, LobbySlot, PickPhase, Team};
+    use gemdota2_engine::api::{
+        Action, Control, CourierCommand, DraftAction, PauseRight, Perspective, Purchase,
+        Reposition, Speed, Tick,
+    };
+    use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+    use gemdota2_testkit::Server;
+
+    let server = Server::solo();
+    let [mut live_radiant, _live_dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+    let at = live_radiant.now();
+    let rate = live_radiant.app().rate().unwrap();
+    let base_view = live_radiant.frame().snapshot().clone();
+    let hero_id = base_view.player(SlotId(0)).unwrap().unit.unwrap();
+    let courier_id = live_radiant
+        .frame()
+        .courier(SlotId(0))
+        .unwrap()
+        .observation()
+        .id;
+    drop(server);
+
+    let make_view = |viewer: Option<Team>| {
+        let mut v = base_view.clone();
+        v.viewer = viewer;
+        v
+    };
+
+    // --- 1. Network Seated Player ---
+    let mut seated = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), at);
+    ingest_tick(
+        &mut seated,
+        at,
+        make_view(Some(Team::Radiant)),
+        vec![],
+        |_| {},
+    )
+    .unwrap();
+    let stamp = seated.sample(at).unwrap().presented();
+    expect(
+        (
+            seated.authority().seat,
+            seated.authority().pause,
+            seated.authority().rate,
+            seated.authority().seek,
+        ),
+        Expected::contract(
+            "seated authority grants seat & request pause, no rate/seek",
+            (Some(SlotId(0)), PauseRight::Request, false, None),
+        ),
+    );
+    // Pause & Resume -> ClientMsg::Pause / Unpause
+    seated
+        .push_input(at, Input::Transport(Control::Pause))
+        .unwrap();
+    seated.advance_to(at, |_| {}).unwrap();
+    expect(
+        seated.pop_outgoing().map(|t| t.message().clone()),
+        Expected::contract("seated pause emits request", Some(ClientMsg::Pause)),
+    );
+    seated
+        .push_input(at, Input::Transport(Control::Resume))
+        .unwrap();
+    seated.advance_to(at, |_| {}).unwrap();
+    expect(
+        seated.pop_outgoing().map(|t| t.message().clone()),
+        Expected::contract("seated resume emits request", Some(ClientMsg::Unpause)),
+    );
+    // Rate, Seek, Perspective -> Unauthorized
+    for denied in [
+        Input::Transport(Control::Rate(Speed::Double)),
+        Input::Transport(Control::Seek(Tick::from_record(1))),
+        Input::Perspective(Perspective::Team(Team::Radiant)),
+        Input::Perspective(Perspective::Team(Team::Dire)),
+        Input::Perspective(Perspective::Spectator),
+    ] {
+        seated.push_input(at, denied).unwrap();
+        expect(
+            seated.advance_to(at, |_| {}).err(),
+            Expected::contract(
+                "seated player refused replay/perspective controls",
+                Some(AppError::Input(InputError::Unauthorized)),
+            ),
+        );
+    }
+    // Focus, Select, Play, Buy, Courier, EndTurn -> allowed
+    seated
+        .push_input(at, Input::Focus(Some(SlotId(0))))
+        .unwrap();
+    seated
+        .push_input(at, Input::Select(stamp, hero_id))
+        .unwrap();
+    seated
+        .push_input(at, Input::Play(stamp, Action::Stop))
+        .unwrap();
+    seated
+        .push_input(
+            at,
+            Input::Buy(Purchase::synthetic(stamp, SlotId(0), ItemId::TANGO, 100)),
+        )
+        .unwrap();
+    seated
+        .push_input(at, Input::Courier(stamp, CourierCommand::Deliver))
+        .unwrap();
+    seated.push_input(at, Input::EndTurn).unwrap();
+    seated.advance_to(at, |_| {}).unwrap();
+    expect(
+        (seated.viewpoint().focus, seated.selected()),
+        Expected::contract(
+            "focus and selection updated locally",
+            (Some(SlotId(0)), Some(hero_id)),
+        ),
+    );
+    let mut seated_msgs = Vec::new();
+    while let Some(out) = seated.pop_outgoing() {
+        seated_msgs.push(out.message().clone());
+    }
+    expect(
+        (
+            seated_msgs.len(),
+            matches!(
+                seated_msgs.first(),
+                Some(ClientMsg::Order { unit: None, .. })
+            ),
+            matches!(
+                seated_msgs.get(1),
+                Some(ClientMsg::Order { unit: None, .. })
+            ),
+            matches!(seated_msgs.get(2), Some(ClientMsg::Order { unit: Some(u), .. }) if *u == courier_id),
+            matches!(seated_msgs.get(3), Some(ClientMsg::Ack { tick: 1 })),
+        ),
+        Expected::contract(
+            "seated Play, Buy, Courier, EndTurn each emit their wire message",
+            (4, true, true, true, true),
+        ),
+    );
+
+    // Seated Draft in Phase::Selecting -> emits SetCaptain / CmBan / CmPick
+    let mut draft_session = SyntheticSession::live_seat(rate, Team::Radiant, 1);
+    draft_session.set_lobby(
+        vec![LobbySlot {
+            slot: SlotId(0),
+            team: Team::Radiant,
+            name: "p1".into(),
+            role: Some(Role::Player),
+            hero: None,
+            ready: false,
+        }],
+        vec![HeroId::AXE, HeroId::PUDGE],
+        PickPhase::Selecting { left_ms: 30_000 },
+    );
+    let mut seated_draft = ClientApp::new(draft_session);
+    seated_draft
+        .push_server(
+            at,
+            ServerMsg::LobbyState {
+                slots: vec![LobbySlot {
+                    slot: SlotId(0),
+                    team: Team::Radiant,
+                    name: "p1".into(),
+                    role: Some(Role::Player),
+                    hero: None,
+                    ready: false,
+                }],
+                same_heroes: true,
+                pick: PickPhase::Selecting { left_ms: 30_000 },
+                heroes: vec![HeroId::AXE, HeroId::PUDGE],
+                catalogue: bota_proto::CataloguePrefix {
+                    items: 0,
+                    digest: 0,
+                },
+            },
+        )
+        .unwrap();
+    seated_draft
+        .push_input(at, Input::Draft(DraftAction::SetCaptain(SlotId(0))))
+        .unwrap();
+    seated_draft
+        .push_input(at, Input::Draft(DraftAction::CmBan(HeroId::PUDGE)))
+        .unwrap();
+    seated_draft
+        .push_input(at, Input::Draft(DraftAction::CmPick(HeroId::AXE)))
+        .unwrap();
+    seated_draft.advance_to(at, |_| {}).unwrap();
+    let mut draft_msgs = Vec::new();
+    while let Some(out) = seated_draft.pop_outgoing() {
+        draft_msgs.push(out.message().clone());
+    }
+    expect(
+        draft_msgs,
+        Expected::contract(
+            "seated Draft actions emit SetCaptain, CmBan, CmPick",
+            vec![
+                ClientMsg::SetCaptain { slot: SlotId(0) },
+                ClientMsg::CmBan {
+                    hero: HeroId::PUDGE,
+                },
+                ClientMsg::CmPick { hero: HeroId::AXE },
+            ],
+        ),
+    );
+
+    // --- 2. Network Observer (Live Spectator) ---
+    let mut observer = start_app(SyntheticSession::live_spectator(rate, 1), at);
+    ingest_tick(&mut observer, at, make_view(None), vec![], |_| {}).unwrap();
+    let obs_stamp = observer.sample(at).unwrap().presented();
+    expect(
+        (
+            observer.authority().seat,
+            observer.authority().pause,
+            observer.authority().rate,
+            observer.authority().seek,
+        ),
+        Expected::contract(
+            "observer authority has no seat, denied pause, no rate/seek",
+            (None, PauseRight::Denied, false, None),
+        ),
+    );
+    // Select & Focus & Perspective -> allowed (Perspective emits ViewAs)
+    observer
+        .push_input(at, Input::Select(obs_stamp, hero_id))
+        .unwrap();
+    observer
+        .push_input(at, Input::Focus(Some(SlotId(1))))
+        .unwrap();
+    observer
+        .push_input(at, Input::Perspective(Perspective::Team(Team::Dire)))
+        .unwrap();
+    observer
+        .push_input(at, Input::Perspective(Perspective::Spectator))
+        .unwrap();
+    observer
+        .push_input(
+            at,
+            Input::Chat {
+                audience: Audience::Spectators,
+                text: "nice".into(),
+            },
+        )
+        .unwrap();
+    observer.advance_to(at, |_| {}).unwrap();
+    expect(
+        (observer.selected(), observer.viewpoint().focus),
+        Expected::contract(
+            "observer can select units and focus seats",
+            (Some(hero_id), Some(SlotId(1))),
+        ),
+    );
+    let mut obs_msgs = Vec::new();
+    while let Some(out) = observer.pop_outgoing() {
+        obs_msgs.push(out.message().clone());
+    }
+    expect(
+        obs_msgs,
+        Expected::contract(
+            "observer Perspective emits ViewAs and spectator chat sends Say",
+            vec![
+                ClientMsg::ViewAs {
+                    seat: Some(SlotId(1)),
+                },
+                ClientMsg::ViewAs { seat: None },
+                ClientMsg::Say(Line {
+                    to: Audience::Spectators,
+                    body: Body::Text("nice".into()),
+                }),
+            ],
+        ),
+    );
+    // Pause, Resume, Rate, Seek, Play, Buy, Courier, EndTurn, Chat(All), Leave -> Unauthorized
+    for denied in [
+        Input::Transport(Control::Pause),
+        Input::Transport(Control::Resume),
+        Input::Transport(Control::Rate(Speed::Double)),
+        Input::Transport(Control::Seek(Tick::from_record(1))),
+        Input::Play(obs_stamp, Action::Stop),
+        Input::Buy(Purchase::synthetic(
+            obs_stamp,
+            SlotId(0),
+            ItemId::TANGO,
+            100,
+        )),
+        Input::Courier(obs_stamp, CourierCommand::Deliver),
+        Input::EndTurn,
+        Input::Chat {
+            audience: Audience::All,
+            text: "denied".into(),
+        },
+        Input::Leave,
+    ] {
+        observer.push_input(at, denied).unwrap();
+        expect(
+            observer.advance_to(at, |_| {}).err(),
+            Expected::contract(
+                "observer refused player and replay controls",
+                Some(AppError::Input(InputError::Unauthorized)),
+            ),
+        );
+    }
+    // Observer Draft / LockIn in Phase::Selecting -> Unauthorized
+    let mut obs_draft = ClientApp::new(SyntheticSession::live_spectator(rate, 1));
+    obs_draft
+        .push_server(
+            at,
+            ServerMsg::LobbyState {
+                slots: vec![],
+                same_heroes: true,
+                pick: PickPhase::Selecting { left_ms: 30_000 },
+                heroes: vec![HeroId::AXE],
+                catalogue: bota_proto::CataloguePrefix {
+                    items: 0,
+                    digest: 0,
+                },
+            },
+        )
+        .unwrap();
+    obs_draft.advance_to(at, |_| {}).unwrap();
+    for denied in [
+        Input::Draft(DraftAction::SetCaptain(SlotId(0))),
+        Input::Draft(DraftAction::CmBan(HeroId::AXE)),
+        Input::Draft(DraftAction::CmPick(HeroId::AXE)),
+        Input::LockIn(HeroId::AXE),
+    ] {
+        obs_draft.push_input(at, denied).unwrap();
+        expect(
+            obs_draft.advance_to(at, |_| {}).err(),
+            Expected::contract(
+                "observer refused draft and lock-in",
+                Some(AppError::Input(InputError::Unauthorized)),
+            ),
+        );
+    }
+
+    // --- 3. Recorded Session ---
+    let mut rec = start_app(
+        SyntheticSession::recorded(
+            rate,
+            Perspective::Spectator,
+            1,
+            Tick::from_record(1),
+            Tick::from_record(100),
+        ),
+        at,
+    );
+    ingest_tick(&mut rec, at, make_view(None), vec![], |_| {}).unwrap();
+    let rec_stamp = rec.sample(at).unwrap().presented();
+    expect(
+        (
+            rec.authority().seat,
+            rec.authority().pause,
+            rec.authority().rate,
+            rec.authority().seek,
+        ),
+        Expected::contract(
+            "recorded authority grants local pause, rate, and seek, no seat",
+            (
+                None,
+                PauseRight::Local,
+                true,
+                Some((Tick::from_record(1), Tick::from_record(100))),
+            ),
+        ),
+    );
+    // Select, Focus, Pause, Rate, Resume, Seek, Perspective -> all local / Reposition, zero wire egress
+    rec.push_input(at, Input::Select(rec_stamp, hero_id))
+        .unwrap();
+    rec.push_input(at, Input::Focus(Some(SlotId(0)))).unwrap();
+    rec.push_input(at, Input::Transport(Control::Pause))
+        .unwrap();
+    rec.push_input(at, Input::Transport(Control::Rate(Speed::Double)))
+        .unwrap();
+    rec.push_input(at, Input::Transport(Control::Resume))
+        .unwrap();
+    rec.advance_to(at, |_| {}).unwrap();
+    let snap = rec.snapshot(at);
+    let playback = snap.playback.unwrap();
+    expect(
+        (
+            snap.selected_unit,
+            snap.viewpoint.focus,
+            playback.paused,
+            playback.speed,
+            rec.pop_outgoing().is_none(),
+        ),
+        Expected::contract(
+            "recorded session applies transport locally without wire egress",
+            (Some(hero_id), Some(SlotId(0)), false, Speed::Double, true),
+        ),
+    );
+    // Seek emits Reposition
+    rec.push_input(at, Input::Transport(Control::Seek(Tick::from_record(25))))
+        .unwrap();
+    rec.advance_to(at, |_| {}).unwrap();
+    expect(
+        rec.take_reposition(),
+        Expected::contract(
+            "recorded seek emits Reposition egress",
+            Some(Reposition {
+                tick: Tick::from_record(25),
+                perspective: Perspective::Spectator,
+            }),
+        ),
+    );
+    // Perspective switch emits Reposition
+    rec.push_input(at, Input::Perspective(Perspective::Team(Team::Dire)))
+        .unwrap();
+    rec.advance_to(at, |_| {}).unwrap();
+    expect(
+        rec.take_reposition(),
+        Expected::contract(
+            "recorded perspective switch emits Reposition egress",
+            Some(Reposition {
+                tick: Tick::from_record(25),
+                perspective: Perspective::Team(Team::Dire),
+            }),
+        ),
+    );
+    // Re-ingest a tick for Dire so Play/Buy/Courier/EndTurn/Chat/Leave are checked in Phase::Playing
+    ingest_tick(&mut rec, at, make_view(Some(Team::Dire)), vec![], |_| {}).unwrap();
+    let rec_stamp2 = rec.sample(at).unwrap().presented();
+    for denied in [
+        Input::Play(rec_stamp2, Action::Stop),
+        Input::Buy(Purchase::synthetic(
+            rec_stamp2,
+            SlotId(0),
+            ItemId::TANGO,
+            100,
+        )),
+        Input::Courier(rec_stamp2, CourierCommand::Deliver),
+        Input::EndTurn,
+        Input::Chat {
+            audience: Audience::All,
+            text: "nope".into(),
+        },
+        Input::Chat {
+            audience: Audience::Spectators,
+            text: "nope".into(),
+        },
+        Input::Leave,
+    ] {
+        rec.push_input(at, denied).unwrap();
+        expect(
+            rec.advance_to(at, |_| {}).err(),
+            Expected::contract(
+                "recorded session refuses live player actions and chat",
+                Some(AppError::Input(InputError::Unauthorized)),
+            ),
+        );
+    }
 }

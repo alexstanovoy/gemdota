@@ -1,7 +1,7 @@
 use bota_proto::{EntityId, EventKind, SkippedTick, Team, WorldView};
-use gemdota2_engine::api::{Clock, Instant, TickRate, World, WorldError};
+use gemdota2_engine::api::{AppError, ClientApp, Clock, Instant, Phase, TickRate, WorldError};
+use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, expect};
-use std::sync::Arc;
 
 fn at(ms: u64) -> Instant {
     Clock::new(Manual {
@@ -17,16 +17,14 @@ fn view(tick: u32) -> WorldView {
         ..WorldView::default()
     }
 }
-fn world() -> World {
-    World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 100)
+fn world() -> ClientApp<SyntheticSession> {
+    start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 100, at(0))
 }
 
 #[test]
 fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
     let mut world = world();
-    world
-        .ingest(at(0), Arc::new(view(99)), &[], |_| {})
-        .unwrap();
+    ingest_tick(&mut world, at(0), view(99), vec![], |_| {}).unwrap();
     let level = EventKind::LevelUp {
         unit: EntityId {
             idx: 7,
@@ -50,27 +48,14 @@ fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
             ));
         }
     };
-    let next = Arc::new(next);
-    world
-        .ingest(
-            at(100),
-            next.clone(),
-            std::slice::from_ref(&level),
-            &mut fold,
-        )
-        .unwrap();
-    let repeated = world.ingest(at(101), next, &[], &mut fold);
-    expect(
-        repeated,
-        Expected::contract("duplicate tick", Err(WorldError::OutOfOrder)),
-    );
-    expect(
-        received,
-        Expected::contract(
-            "review §7, event-only prefix",
-            vec![(None, 100, 0, level.clone()), (Some(101), 101, 0, level)],
-        ),
-    );
+    ingest_tick(
+        &mut world,
+        at(100),
+        next.clone(),
+        vec![level.clone()],
+        &mut fold,
+    )
+    .unwrap();
     let hold = world.sample(at(120)).unwrap();
     expect(
         hold.header().tick,
@@ -88,15 +73,35 @@ fn skipped_events_are_delivered_once_without_borrowing_a_future_view() {
         world.sample(at(151)).unwrap().game_time().micros(),
         Expected::contract("one tick after horn", 50_000),
     );
+    let repeated = ingest_tick(&mut world, at(101), next, vec![], &mut fold);
+    expect(
+        repeated,
+        Expected::contract(
+            "duplicate tick",
+            Err(AppError::World(WorldError::OutOfOrder)),
+        ),
+    );
+    expect(
+        received,
+        Expected::contract(
+            "review §7, event-only prefix",
+            vec![(None, 100, 0, level.clone()), (Some(101), 101, 0, level)],
+        ),
+    );
 }
 
 #[test]
 fn sampling_uses_the_delayed_cut_and_discrete_edges_are_half_open() {
     let mut world = world();
     for n in 100..=103 {
-        world
-            .ingest(at(u64::from(n - 100) * 50), Arc::new(view(n)), &[], |_| {})
-            .unwrap();
+        ingest_tick(
+            &mut world,
+            at(u64::from(n - 100) * 50),
+            view(n),
+            vec![],
+            |_| {},
+        )
+        .unwrap();
     }
     let between = world.sample(at(151)).unwrap();
     expect(
@@ -124,32 +129,48 @@ fn sampling_uses_the_delayed_cut_and_discrete_edges_are_half_open() {
 
 #[test]
 fn wrong_viewer_and_malformed_skip_are_rejected_before_publication() {
-    let mut world = world();
-    world.ingest(at(0), Arc::new(view(5)), &[], |_| {}).unwrap();
+    let mut wrong_viewer = world();
+    ingest_tick(&mut wrong_viewer, at(0), view(5), vec![], |_| {}).unwrap();
     let mut full = view(6);
     full.viewer = None;
     expect(
-        world.ingest(at(50), Arc::new(full), &[], |_| {}),
+        ingest_tick(&mut wrong_viewer, at(50), full, vec![], |_| {}),
         Expected::contract(
             "never ingest the spectator view",
-            Err(WorldError::WrongViewer),
+            Err(AppError::World(WorldError::WrongViewer)),
         ),
     );
+    expect(
+        (wrong_viewer.phase(), wrong_viewer.sample(at(50)).is_err()),
+        Expected::contract(
+            "rejected viewer disconnects without publishing",
+            (Phase::Disconnected, true),
+        ),
+    );
+
+    let mut malformed_skip = world();
+    ingest_tick(&mut malformed_skip, at(0), view(5), vec![], |_| {}).unwrap();
     let mut bad = view(7);
     bad.skipped_ticks.push(SkippedTick {
         tick: 5,
         events: vec![],
     });
     expect(
-        world.ingest(at(100), Arc::new(bad), &[], |_| {}),
+        ingest_tick(&mut malformed_skip, at(100), bad, vec![], |_| {}),
         Expected::contract(
             "skipped prefix starts after delivered cut",
-            Err(WorldError::OutOfOrder),
+            Err(AppError::World(WorldError::OutOfOrder)),
         ),
     );
     expect(
-        world.sample(at(100)).unwrap().header().tick,
-        Expected::contract("transactional failure", 5),
+        (
+            malformed_skip.phase(),
+            malformed_skip.sample(at(100)).is_err(),
+        ),
+        Expected::contract(
+            "rejected skip disconnects without publishing",
+            (Phase::Disconnected, true),
+        ),
     );
 }
 
@@ -180,9 +201,14 @@ fn extreme_coordinates_and_shortest_arc_interpolate_without_overflow() {
 fn game_clock_keeps_subtick_precision_before_quantizing_the_transform() {
     let mut world = world();
     for n in 100..=101 {
-        world
-            .ingest(at(u64::from(n - 100) * 50), Arc::new(view(n)), &[], |_| {})
-            .unwrap();
+        ingest_tick(
+            &mut world,
+            at(u64::from(n - 100) * 50),
+            view(n),
+            vec![],
+            |_| {},
+        )
+        .unwrap();
     }
     expect(
         world.sample(at(52)).unwrap().game_time().micros(),
@@ -195,19 +221,15 @@ fn delayed_input_samples_its_recorded_mapping_without_reading_future_brackets() 
     use gemdota2_engine::api::SceneReader;
     let mut history = world();
     let mut reader = SceneReader::default();
-    history
-        .ingest(at(0), Arc::new(view(100)), &[], |_| {})
-        .unwrap();
+    ingest_tick(&mut history, at(0), view(100), vec![], |_| {}).unwrap();
     let held = history.sample(at(75)).unwrap().header();
-    let baseline = reader.next(&history).unwrap().playout();
+    let baseline = history.next_scene(&mut reader).unwrap().playout();
     expect(
         baseline.authority().index(),
         Expected::contract("first complete record", 100),
     );
-    history
-        .ingest(at(90), Arc::new(view(101)), &[], |_| {})
-        .unwrap();
-    let delayed = reader.next(&history).unwrap().playout();
+    ingest_tick(&mut history, at(90), view(101), vec![], |_| {}).unwrap();
+    let delayed = history.next_scene(&mut reader).unwrap().playout();
     expect(
         delayed.received(),
         Expected::contract("mapping travels with its batch", at(90)),
@@ -218,14 +240,14 @@ fn delayed_input_samples_its_recorded_mapping_without_reading_future_brackets() 
     );
     let expected = history.sample(at(95)).unwrap().header();
     for n in 2..=40 {
-        history
-            .ingest(
-                at(90 + (n - 1) * 50),
-                Arc::new(view(100 + n as u32)),
-                &[],
-                |_| {},
-            )
-            .unwrap();
+        ingest_tick(
+            &mut history,
+            at(90 + (n - 1) * 50),
+            view(100 + n as u32),
+            vec![],
+            |_| {},
+        )
+        .unwrap();
     }
     expect(
         history.sample(at(75)).unwrap().header(),
@@ -251,9 +273,14 @@ fn rendering_at_arbitrary_cadences_cannot_change_logic_or_a_sample() {
         let mut stamps = Vec::new();
         let mut next = 0;
         for n in 0..=50 {
-            history
-                .ingest(at(n * 50), Arc::new(view(100 + n as u32)), &[], |_| {})
-                .unwrap();
+            ingest_tick(
+                &mut history,
+                at(n * 50),
+                view(100 + n as u32),
+                vec![],
+                |_| {},
+            )
+            .unwrap();
             if let Some(fps) = std::num::NonZeroU64::new(fps) {
                 while next * 1000 / fps < (n + 1) * 50 {
                     let _ = history.sample(at(next * 1000 / fps)).unwrap();

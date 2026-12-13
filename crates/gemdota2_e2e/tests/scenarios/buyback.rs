@@ -1,5 +1,6 @@
 use bota_proto::{Cheat, ClientMsg, DamageKind, HeroId, Order, SlotId, Target, Team};
-use gemdota2_engine::api::{Action, Input, InputError, World};
+use gemdota2_engine::api::{Action, AppError, Input, InputError};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Client, Expected, Server, expect};
 
 fn fallen(server: &Server) -> [Client; 2] {
@@ -144,18 +145,15 @@ fn a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body() {
 
 #[test]
 fn the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback() {
-    use std::sync::Arc;
     let server = Server::demo();
     let [mut local, _other] = fallen(&server);
     let at = local.now();
     let base = local.frame().snapshot().clone();
     for death_changed in [false, true] {
         let mut view = base.clone();
-        let mut world = World::new(local.app().rate().unwrap(), Team::Radiant, 1);
-        world
-            .ingest(at, Arc::new(base.clone()), &[], |_| {})
-            .unwrap();
-        let stamp = world.sample(at).unwrap().presented();
+        let mut app = start_live_seat(local.app().rate().unwrap(), Team::Radiant, 1, at);
+        ingest_tick(&mut app, at, base.clone(), vec![], |_| {}).unwrap();
+        let stamp = app.sample(at).unwrap().presented();
         view.tick += 1;
         let me = view
             .players
@@ -167,12 +165,14 @@ fn the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback() {
         } else {
             me.buyback.as_mut().unwrap().cost += 1;
         }
-        world.ingest(at, Arc::new(view), &[], |_| {}).unwrap();
+        ingest_tick(&mut app, at, view, vec![], |_| {}).unwrap();
+        app.push_input(at, Input::Play(stamp, Action::Buyback))
+            .unwrap();
         expect(
-            world.route(stamp, SlotId(0), Action::Buyback).err(),
+            app.advance_to(at, |_| {}).err(),
             Expected::contract(
                 "cost and fall tick are both part of the observed quote",
-                Some(InputError::ChangedBinding),
+                Some(AppError::Input(InputError::ChangedBinding)),
             ),
         );
     }

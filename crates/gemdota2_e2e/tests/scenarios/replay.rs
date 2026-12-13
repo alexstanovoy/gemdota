@@ -1,10 +1,12 @@
 //! End-to-end replay feed verification over real `.brp` recordings from live `bota_server`:
 //! play, pause, resume, speed changes, backward/forward seeks, and fog-isolated perspective switches.
-use bota_proto::{AbilitySlot, HeroId, SlotId, Target, Team, Vec2};
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+use bota_proto::{AbilitySlot, Target};
+use bota_proto::{HeroId, SlotId, Team, Vec2};
 use gemdota2_engine::api::{
     Action, Clock, Control, Input, Instant, Perspective, Phase, SceneReader, Speed, Tick,
 };
-use gemdota2_feed::ReplayFeed;
+use gemdota2_feed::Match;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 
 fn at(nanos: u64) -> Instant {
@@ -45,8 +47,8 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let ns: u64 = 1_000_000_000;
 
     // 1. Open in Radiant perspective: sees Radiant hero & Radiant gold, conceals Dire hero & Dire gold.
-    let mut feed = ReplayFeed::open(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
-    let f0 = feed.sample(at(0)).unwrap();
+    let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
+    let f0 = feed.snapshot(at(0)).frame.unwrap();
     let rate_hz = u32::from(f0.rate().hz());
     let first_tick = f0.header().tick;
     let rad_gold_visible = f0
@@ -75,7 +77,7 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
     // 2. Advance 0.5 s at 1x speed and verify smooth tick + Q0.16 interpolation.
     feed.advance(at(ns / 2), |_| {}).unwrap();
-    let half_sec = feed.sample(at(ns / 2)).unwrap();
+    let half_sec = feed.snapshot(at(ns / 2)).frame.unwrap();
     expect(
         half_sec.header().tick >= first_tick + rate_hz / 2 - 1,
         Expected::contract("normal 1x playback advances ~R/2 ticks in 0.5 s", true),
@@ -84,9 +86,10 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     // 3. Pause freezes exact tick and Q0.16 fraction across 5 s of elapsed host time.
     let pause_at = ns / 2 + 12_345_678;
     feed.advance(at(pause_at), |_| {}).unwrap();
-    feed.control(at(pause_at), Control::Pause, |_| {}).unwrap();
-    let frozen = feed.sample(at(pause_at)).unwrap().header();
-    let later = feed.sample(at(pause_at + 5 * ns)).unwrap().header();
+    feed.input_with(at(pause_at), Input::Transport(Control::Pause), |_| {})
+        .unwrap();
+    let frozen = feed.snapshot(at(pause_at)).frame.unwrap().header();
+    let later = feed.snapshot(at(pause_at + 5 * ns)).frame.unwrap().header();
     expect(
         (later.tick, later.fraction),
         Expected::contract(
@@ -97,13 +100,17 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
     // 4. Resume at 2x speed advances twice as fast.
     let resume_at = pause_at + 5 * ns;
-    feed.control(at(resume_at), Control::Rate(Speed::Double), |_| {})
-        .unwrap();
-    feed.control(at(resume_at), Control::Resume, |_| {})
+    feed.input_with(
+        at(resume_at),
+        Input::Transport(Control::Rate(Speed::Double)),
+        |_| {},
+    )
+    .unwrap();
+    feed.input_with(at(resume_at), Input::Transport(Control::Resume), |_| {})
         .unwrap();
     let after_2x_at = resume_at + ns / 4;
     feed.advance(at(after_2x_at), |_| {}).unwrap();
-    let after_2x = feed.sample(at(after_2x_at)).unwrap().header();
+    let after_2x = feed.snapshot(at(after_2x_at)).frame.unwrap().header();
     expect(
         after_2x.tick >= frozen.tick + rate_hz / 2 - 1,
         Expected::contract("2x speed advances ~R/2 ticks in 0.25 s", true),
@@ -111,17 +118,17 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
     // 5. Seek backward to opening tick bumps epoch and resets SceneReader to a clean baseline.
     let mut reader = SceneReader::default();
-    let _ = feed.next_scene(&mut reader);
+    let _ = feed.app().next_scene(&mut reader);
     let epoch_before_seek = after_2x.epoch;
     let seek_at = after_2x_at + 1000;
-    feed.control(
+    feed.input_with(
         at(seek_at),
-        Control::Seek(Tick::from_record(first_tick)),
+        Input::Transport(Control::Seek(Tick::from_record(first_tick))),
         |_| {},
     )
     .unwrap();
-    let rewound = feed.sample(at(seek_at)).unwrap().header();
-    let batch = feed.next_scene(&mut reader).unwrap();
+    let rewound = feed.snapshot(at(seek_at)).frame.unwrap().header();
+    let batch = feed.app().next_scene(&mut reader).unwrap();
     expect(
         (
             rewound.tick,
@@ -138,23 +145,27 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     // 6. Seek forward to tick first_tick + 15.
     let fwd_at = seek_at + 1000;
     let target_tick = first_tick + 15;
-    feed.control(
+    feed.input_with(
         at(fwd_at),
-        Control::Seek(Tick::from_record(target_tick)),
+        Input::Transport(Control::Seek(Tick::from_record(target_tick))),
         |_| {},
     )
     .unwrap();
     expect(
-        feed.sample(at(fwd_at)).unwrap().header().tick,
+        feed.snapshot(at(fwd_at)).frame.unwrap().header().tick,
         Expected::contract("forward seek reaches requested tick", target_tick),
     );
 
     // 7. Perspective switch: Radiant -> Dire -> Spectator with strict fog isolation.
     let switch_dire_at = fwd_at + 1000;
-    let epoch_before_dire = feed.sample(at(fwd_at)).unwrap().header().epoch;
-    feed.set_perspective(at(switch_dire_at), Perspective::Team(Team::Dire), |_| {})
-        .unwrap();
-    let dire_view = feed.sample(at(switch_dire_at)).unwrap();
+    let epoch_before_dire = feed.snapshot(at(fwd_at)).frame.unwrap().header().epoch;
+    feed.input_with(
+        at(switch_dire_at),
+        Input::Perspective(Perspective::Team(Team::Dire)),
+        |_| {},
+    )
+    .unwrap();
+    let dire_view = feed.snapshot(at(switch_dire_at)).frame.unwrap();
     let rad_gold_now_hidden = dire_view
         .players()
         .iter()
@@ -182,9 +193,13 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
 
     let switch_spec_at = switch_dire_at + 1000;
     let epoch_before_spec = dire_view.header().epoch;
-    feed.set_perspective(at(switch_spec_at), Perspective::Spectator, |_| {})
-        .unwrap();
-    let spec_view = feed.sample(at(switch_spec_at)).unwrap();
+    feed.input_with(
+        at(switch_spec_at),
+        Input::Perspective(Perspective::Spectator),
+        |_| {},
+    )
+    .unwrap();
+    let spec_view = feed.snapshot(at(switch_spec_at)).frame.unwrap();
     expect(
         (
             spec_view.header().epoch > epoch_before_spec,
@@ -195,6 +210,122 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
         Expected::contract(
             "switching to Spectator bumps epoch and exposes both teams",
             (true, Perspective::Spectator, true, true),
+        ),
+    );
+}
+
+#[test]
+fn replay_preserves_match_end_chat_seat_identities_and_scan_state() {
+    use bota_proto::{Audience, Body, Cheat, Speaker};
+    use gemdota2_engine::api::Outcome;
+
+    let path = std::env::temp_dir().join(format!(
+        "gemdota2_e2e_replay_full_msgs_{}.brp",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    {
+        let server = Server::demo_recording(path.clone());
+        let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+        radiant.act(Input::Chat {
+            audience: Audience::All,
+            text: "glhf".into(),
+        });
+        let stamp = radiant.frame().presented();
+        radiant.act(Input::Play(stamp, Action::Setup(Cheat::Refresh)));
+        for _ in 0..8 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            stamp,
+            Action::Scan(Vec2::from_ints(7104, 10560)),
+        ));
+        for _ in 0..10 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    }
+    let bytes = std::fs::read(&path).expect("server wrote .brp replay");
+    let _ = std::fs::remove_file(&path);
+
+    let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
+    let step_ns: u64 = 100_000_000;
+    let mut saw_charged_scan = false;
+    let mut saw_spent_scan = false;
+    let mut ended_at_ns = 0_u64;
+
+    for i in 1..=60_u64 {
+        let now = at(i * step_ns);
+        feed.advance(now, |_| {}).unwrap();
+        let snap = feed.snapshot(now);
+        if let Some(scan) = snap.frame.as_ref().and_then(|f| f.scan()) {
+            if scan.charges >= 1 && scan.available {
+                saw_charged_scan = true;
+            } else if saw_charged_scan && scan.charges == 0 && !scan.available {
+                saw_spent_scan = true;
+            }
+        }
+        if matches!(snap.phase, Phase::Ended(_)) {
+            ended_at_ns = i * step_ns;
+            break;
+        }
+    }
+
+    let final_snap = feed.snapshot(at(ended_at_ns));
+    let left_name = final_snap
+        .lobby
+        .seats
+        .iter()
+        .find(|s| s.slot == SlotId(0))
+        .map(|s| s.name.as_str());
+    let right_name = final_snap
+        .lobby
+        .seats
+        .iter()
+        .find(|s| s.slot == SlotId(1))
+        .map(|s| s.name.as_str());
+    let has_chat = final_snap.chat.iter().any(|line| {
+        line.heard.from == Speaker::Seat(SlotId(0))
+            && matches!(&line.heard.line.body, Body::Text(t) if t == "glhf")
+    });
+    expect(
+        (
+            final_snap.phase,
+            final_snap.playback.map(|p| p.finished),
+            left_name,
+            right_name,
+            has_chat,
+            saw_charged_scan,
+            saw_spent_scan,
+        ),
+        Expected::contract(
+            "replay reaches MatchOver Phase::Ended, resolves SeatIdentity roster names, keeps match chat, and tracks ScanState",
+            (
+                Phase::Ended(Outcome::Finished(Team::Dire)),
+                Some(true),
+                Some("left"),
+                Some("right"),
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+
+    // Seeking back from Phase::Ended resumes Playing and clears finished.
+    let seek_at = at(ended_at_ns + step_ns);
+    let first_tick = final_snap.playback.unwrap().first_tick;
+    feed.input_with(seek_at, Input::Transport(Control::Seek(first_tick)), |_| {})
+        .unwrap();
+    let rewound = feed.snapshot(seek_at);
+    expect(
+        (rewound.phase, rewound.playback.map(|p| p.finished)),
+        Expected::contract(
+            "seeking back after MatchOver restores Playing",
+            (Phase::Playing, Some(false)),
         ),
     );
 }
@@ -286,7 +417,7 @@ fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
 fn render_and_readback(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    presenter: &mut gemdota2_present::Presenter<Manual>,
+    presenter: &mut gemdota2_present::Presenter,
     at: Instant,
     size: [u32; 2],
     format: wgpu::TextureFormat,
@@ -420,16 +551,20 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .open_descriptor()
         .expect("open verified descriptor + pack");
 
-    // 4. Mount onto Presenter::replay + headless Vulkan device and render into an offscreen target.
+    // 4. Mount onto Presenter + headless Vulkan device and render into an offscreen target.
     let size = [320, 180];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
-    let feed = ReplayFeed::open(replay_bytes.clone(), at(0), Perspective::Spectator)
+    let feed = Match::recording(replay_bytes.clone(), at(0), Perspective::Spectator)
         .expect("open replay feed");
-    let mut presenter = Presenter::replay(feed, at(0), size);
-    feed_all_shards(&mut presenter, Arc::new(pack), Some(desc), |p, req| {
-        cache.load(p, req)
-    })
+    let mut presenter = Presenter::new(feed, at(0), size);
+    feed_all_shards(
+        &mut presenter,
+        at(0),
+        Arc::new(pack),
+        Some(desc),
+        |p, req| cache.load(p, req),
+    )
     .expect("feed all shards");
     presenter.attach_gpu(
         device.clone(),
@@ -443,7 +578,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     // Jump to active mid-lane combat (~36 s in) and center on the hero before rendering.
     let combat_tick = Tick::from_record(1080);
     presenter
-        .replay_control(at(ns), Control::Seek(combat_tick))
+        .input(at(ns), Input::Transport(Control::Seek(combat_tick)))
         .expect("seek to mid combat");
     presenter.center_on_hero(at(ns));
     let pixels = render_and_readback(&device, &queue, &mut presenter, at(ns), size, format);
@@ -477,7 +612,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     // 5. Exercise pause, 0.5x/2x speed, forward/backward seek, and perspective switch with fog isolation.
     let t_pause = 2 * ns;
     presenter
-        .replay_control(at(t_pause), Control::Pause)
+        .input(at(t_pause), Input::Transport(Control::Pause))
         .expect("pause");
     let paused_a = presenter.replay_status(at(t_pause)).unwrap();
     let _ = render_and_readback(
@@ -499,10 +634,10 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
 
     let t_half = t_pause + 2 * ns + 1000;
     presenter
-        .replay_control(at(t_half), Control::Rate(Speed::Half))
+        .input(at(t_half), Input::Transport(Control::Rate(Speed::Half)))
         .expect("0.5x");
     presenter
-        .replay_control(at(t_half), Control::Resume)
+        .input(at(t_half), Input::Transport(Control::Resume))
         .expect("resume");
     let _ = render_and_readback(
         &device,
@@ -516,7 +651,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
 
     let t_double = t_half + ns + 1000;
     presenter
-        .replay_control(at(t_double), Control::Rate(Speed::Double))
+        .input(at(t_double), Input::Transport(Control::Rate(Speed::Double)))
         .expect("2x");
     let _ = render_and_readback(
         &device,
@@ -544,24 +679,33 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     let t_rad = t_double + ns + 1000;
     let opening = after_double.first_tick;
     presenter
-        .replay_control(at(t_rad), Control::Seek(Tick::from_record(opening)))
+        .input(
+            at(t_rad),
+            Input::Transport(Control::Seek(Tick::from_record(opening))),
+        )
         .expect("seek back");
     presenter
-        .replay_perspective(at(t_rad), Perspective::Team(Team::Radiant))
+        .input(
+            at(t_rad),
+            Input::Perspective(Perspective::Team(Team::Radiant)),
+        )
         .expect("radiant view");
     let _ = render_and_readback(&device, &queue, &mut presenter, at(t_rad), size, format);
     let rad_status = presenter.replay_status(at(t_rad)).unwrap();
 
     let t_dire = t_rad + 1000;
     presenter
-        .replay_perspective(at(t_dire), Perspective::Team(Team::Dire))
+        .input(
+            at(t_dire),
+            Input::Perspective(Perspective::Team(Team::Dire)),
+        )
         .expect("dire view");
     let _ = render_and_readback(&device, &queue, &mut presenter, at(t_dire), size, format);
     let dire_status = presenter.replay_status(at(t_dire)).unwrap();
 
     let t_spec = t_dire + 1000;
     presenter
-        .replay_perspective(at(t_spec), Perspective::Spectator)
+        .input(at(t_spec), Input::Perspective(Perspective::Spectator))
         .expect("spectator view");
     let _ = render_and_readback(&device, &queue, &mut presenter, at(t_spec), size, format);
     let spec_status = presenter.replay_status(at(t_spec)).unwrap();

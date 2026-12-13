@@ -1,9 +1,8 @@
 use bota_proto::{HeroId, SlotId, Team, Vec2, WorldView};
-use gemdota2_engine::api::{
-    Clock, InstanceKey, SceneChange, SceneReader, TickRate, Transform, World,
-};
+use gemdota2_engine::api::{Clock, InstanceKey, SceneChange, SceneReader, TickRate, Transform};
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_testkit::{Expected, Manual, Server, expect};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 #[test]
 fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
@@ -16,7 +15,8 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
         generation: own.generation,
     };
     source.units.retain(|unit| unit.id == own);
-    let mut world = World::new(TickRate::synthetic(20).unwrap(), Team::Radiant, 1);
+    let zero = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 1, zero);
     let mut cursor = SceneReader::default();
     let mut mirror = BTreeMap::new();
     let mut stamps = Vec::new();
@@ -38,7 +38,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
         })
         .now()
         .unwrap();
-        world.ingest(now, Arc::new(view), &[], |_| {}).unwrap();
+        ingest_tick(&mut world, now, view, vec![], |_| {}).unwrap();
         if tick == 3 {
             expect(
                 world.sample(now).unwrap().unit(own).is_none(),
@@ -46,7 +46,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
             );
         }
         if tick == 1 || tick == 5 {
-            while let Some(batch) = cursor.next(&world) {
+            while let Some(batch) = world.next_scene(&mut cursor) {
                 let tick = batch.cut().tick;
                 stamps.push((batch.baseline(), batch.cut().sequence, tick));
                 for change in batch.changes() {
@@ -109,7 +109,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
         Expected::contract("revoke exactly once", vec![(3, key)]),
     );
     expect(
-        cursor.next(&world).is_none(),
+        world.next_scene(&mut cursor).is_none(),
         Expected::owner("idle publishes nothing", true),
     );
 }
@@ -117,7 +117,8 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
 #[test]
 fn fallen_behind_reader_gets_an_atomic_baseline_then_contiguous_cuts() {
     let mut reader = SceneReader::default();
-    let mut world = World::new(TickRate::synthetic(10).unwrap(), Team::Radiant, 0);
+    let zero = Clock::new(Manual::default()).now().unwrap();
+    let mut world = start_live_seat(TickRate::synthetic(10).unwrap(), Team::Radiant, 0, zero);
     for tick in 1..=70 {
         let now = Clock::new(Manual {
             nanos: u64::from(tick) * 100_000_000,
@@ -129,12 +130,12 @@ fn fallen_behind_reader_gets_an_atomic_baseline_then_contiguous_cuts() {
             viewer: Some(Team::Radiant),
             ..WorldView::default()
         };
-        world.ingest(now, Arc::new(view), &[], |_| {}).unwrap();
+        ingest_tick(&mut world, now, view, vec![], |_| {}).unwrap();
         if tick == 1 {
-            reader.next(&world).unwrap();
+            world.next_scene(&mut reader).unwrap();
         }
     }
-    let restart = reader.next(&world).unwrap();
+    let restart = world.next_scene(&mut reader).unwrap();
     let first = restart.cut().sequence;
     expect(
         (restart.baseline(), first > 1),
@@ -143,7 +144,7 @@ fn fallen_behind_reader_gets_an_atomic_baseline_then_contiguous_cuts() {
             (true, true),
         ),
     );
-    let next = reader.next(&world).unwrap();
+    let next = world.next_scene(&mut reader).unwrap();
     expect(
         (next.baseline(), next.cut().sequence),
         Expected::contract("continuity restored", (false, first + 1)),

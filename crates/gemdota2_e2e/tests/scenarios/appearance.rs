@@ -46,7 +46,7 @@ fn a_disclosed_template_resolves_its_actual_model_and_animation_source() {
             graph.bind_pose().len(),
         ),
     );
-    app.assets_event(
+    app.push_asset(
         available,
         AssetEvent::Bind {
             epoch,
@@ -201,12 +201,12 @@ pub(super) fn mount(
     let (_, key, template) = fixture.keys[0];
     let mut app = ClientApp::new(Session::default());
     let at = Clock::new(Manual::default()).now().unwrap();
-    app.assets_event(at, AssetEvent::Mount(fixture.index.clone()))
+    app.push_asset(at, AssetEvent::Mount(fixture.index.clone()))
         .unwrap();
     app.advance_to(at, |_| {}).unwrap();
     let epoch = app.assets().unwrap().epoch();
     let available = at.after(Duration::from_nanos(1)).unwrap();
-    fixture.publish(epoch, |event| app.assets_event(available, event).unwrap());
+    fixture.publish(epoch, |event| app.push_asset(available, event).unwrap());
     app.advance_to(available, |_| {}).unwrap();
     (app, key, available, template)
 }

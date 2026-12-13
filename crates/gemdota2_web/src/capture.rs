@@ -5,8 +5,8 @@ use gemdota2_assets::{
     Descriptor, Request,
     web::{Budget, Manifest, WebPack},
 };
-use gemdota2_engine::api::{Clock, Instant, Manual};
-use gemdota2_feed::ReplayFeed;
+use gemdota2_engine::api::{Clock, Manual};
+use gemdota2_feed::Match;
 use gemdota2_present::{
     Presenter,
     capture::{CaptureSpec, execute_capture},
@@ -15,12 +15,6 @@ use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
-
-fn at_ns(nanos: u64) -> Instant {
-    Clock::new(Manual { nanos })
-        .now()
-        .expect("valid manual instant")
-}
 
 /// Captured frame JSON + canonical RGBA8 pixels returned across the wasm-bindgen boundary.
 #[wasm_bindgen]
@@ -221,15 +215,15 @@ impl WebCaptureRunner {
         else {
             return Err(JsValue::from_str("pack must be loaded before capture"));
         };
-        let feed = ReplayFeed::open(
-            replay_bytes.to_vec(),
-            at_ns(0),
-            spec.perspective.to_engine(),
-        )
-        .map_err(|e| JsValue::from_str(&format!("open replay: {e}")))?;
-        let mut presenter = Presenter::replay(feed, at_ns(0), spec.viewport);
+        let mut clock = Clock::new(Manual::default());
+        let base = clock
+            .now()
+            .map_err(|e| JsValue::from_str(&format!("clock: {e:?}")))?;
+        let session = Match::recording(replay_bytes.to_vec(), base, spec.perspective.to_engine())
+            .map_err(|e| JsValue::from_str(&format!("open replay: {e}")))?;
+        let mut presenter = Presenter::new(session, base, spec.viewport);
         let epoch = presenter
-            .mount_pack(web_pack.shared(), Some((**desc).clone()))
+            .mount_pack(base, web_pack.shared(), Some((**desc).clone()))
             .map_err(|e| JsValue::from_str(&format!("mount pack: {e}")))?;
         let reqs: Vec<Request> = web_pack.pack().requests(epoch).collect();
         for (idx, req) in reqs.into_iter().enumerate() {
@@ -249,6 +243,7 @@ impl WebCaptureRunner {
         }
         let capture = execute_capture(
             &mut presenter,
+            base,
             &self.device,
             &self.queue,
             wgpu::TextureFormat::Rgba8UnormSrgb,

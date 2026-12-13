@@ -11,7 +11,7 @@ use gemdota2_engine::api::{
     Action, Clock, Control, Gesture, Hover, Input, InputRouter, Instant, Keys, Perspective, Phase,
     PointerInput, Tick,
 };
-use gemdota2_feed::ReplayFeed;
+use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, feed_all_shards};
 use gemdota2_render::Batching;
 use gemdota2_testkit::{Client, Expected, Install, Manual, Server, expect};
@@ -85,7 +85,7 @@ fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
 fn render_and_readback(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    presenter: &mut Presenter<Manual>,
+    presenter: &mut Presenter,
     at: Instant,
     size: [u32; 2],
     format: wgpu::TextureFormat,
@@ -266,11 +266,15 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let size = [1280, 720];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
-    let feed = ReplayFeed::open(replay_bytes, at(0), Perspective::Spectator).expect("open replay");
-    let mut presenter = Presenter::replay(feed, at(0), size);
-    feed_all_shards(&mut presenter, Arc::new(pack), Some(desc), |p, req| {
-        cache.load(p, req)
-    })
+    let feed = Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay");
+    let mut presenter = Presenter::new(feed, at(0), size);
+    feed_all_shards(
+        &mut presenter,
+        at(0),
+        Arc::new(pack),
+        Some(desc),
+        |p, req| cache.load(p, req),
+    )
     .expect("feed shards");
     presenter.attach_gpu(
         device.clone(),
@@ -284,10 +288,13 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     // Seek right after Axe casts Berserker's Call (active buff + cooldown + mid-lane fight),
     // then pause so hover fade-in transitions run cleanly against a fixed match tick.
     presenter
-        .replay_control(at(ns), Control::Seek(Tick::from_record(1095)))
+        .input(
+            at(ns),
+            Input::Transport(Control::Seek(Tick::from_record(1095))),
+        )
         .expect("seek to active combat");
     presenter
-        .replay_control(at(ns + 1000), Control::Pause)
+        .input(at(ns + 1000), Input::Transport(Control::Pause))
         .expect("pause replay");
     presenter.center_on_hero(at(ns + 2000));
     let normal_rgba =

@@ -44,11 +44,29 @@ impl Server {
         })
     }
 
+    pub fn solo_with_spectators() -> Self {
+        Self::start(ServerOpts {
+            spectators: Spectators::Open,
+            max_connections: Some(4),
+            ..solo_options()
+        })
+    }
+
     pub fn demo() -> Self {
         Self::start(ServerOpts {
             map: bota_core::DEMO_ID,
             rules: RulePreset::HeroDemo,
             cheats: true,
+            ..solo_options()
+        })
+    }
+
+    pub fn demo_recording(replay: std::path::PathBuf) -> Self {
+        Self::start(ServerOpts {
+            map: bota_core::DEMO_ID,
+            rules: RulePreset::HeroDemo,
+            cheats: true,
+            replay: Some(replay),
             ..solo_options()
         })
     }
@@ -93,6 +111,14 @@ impl Server {
     }
 
     pub fn connect(&self, name: &str) -> Client {
+        self.connect_role(name, bota_proto::Role::Player)
+    }
+
+    pub fn connect_spectator(&self, name: &str) -> Client {
+        self.connect_role(name, bota_proto::Role::Spectator)
+    }
+
+    fn connect_role(&self, name: &str, role: bota_proto::Role) -> Client {
         let wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
         wire.set_read_timeout(Some(IO_GUARD)).unwrap();
         wire.set_write_timeout(Some(IO_GUARD)).unwrap();
@@ -106,7 +132,10 @@ impl Server {
             events: Vec::new(),
             network: None,
         };
-        client.act(Input::Connect(name.into()));
+        client.act(Input::Connect {
+            name: name.into(),
+            role,
+        });
         client
     }
 }
@@ -211,7 +240,7 @@ impl Client {
             .after(gemdota2_engine::api::Duration::from_nanos(1))
             .unwrap();
         self.clock.port_mut().nanos = at.nanos();
-        self.app.assets_event(at, event).unwrap();
+        self.app.push_asset(at, event).unwrap();
         self.pump(at, &mut |_| {});
     }
 
@@ -224,9 +253,7 @@ impl Client {
         input: Input,
     ) -> Result<Vec<Transmission>, gemdota2_engine::api::AppError<gemdota2_feed::Fault>> {
         let now = self.now();
-        self.app
-            .input(now, input)
-            .map_err(gemdota2_engine::api::AppError::Queue)?;
+        self.app.push_input(now, input)?;
         self.app.advance_to(now, |_| {})?;
         Ok(self.send())
     }
@@ -319,7 +346,7 @@ impl Client {
             if let Some(trace) = &mut self.network {
                 trace.record(now, &message);
             }
-            self.app.server(now, message).unwrap();
+            self.app.push_server(now, message).unwrap();
             self.pump(now, &mut observe);
         }
         panic!(

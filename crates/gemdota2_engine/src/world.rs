@@ -6,7 +6,10 @@ mod cast;
 pub use cast::{CastCommit, Windup};
 mod occurrence;
 mod scene;
-use crate::api::{Control, Instant, Live, Playback, StreamTime, Tick, TickRate, TimingError};
+use crate::api::{
+    Control, Instant, Live, Perspectives, Playback, PlaybackStatus, Start, Tick, TickRate,
+    Timeline, TimingError,
+};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
@@ -30,6 +33,14 @@ impl Perspective {
         match self {
             Self::Team(team) => Some(team),
             Self::Spectator => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_viewer(viewer: Option<Team>) -> Self {
+        match viewer {
+            Some(team) => Self::Team(team),
+            None => Self::Spectator,
         }
     }
 }
@@ -123,8 +134,13 @@ struct Record {
 }
 
 enum Playout {
-    Live(Live),
-    Replay(Playback),
+    Arrival(Live),
+    Recorded {
+        playback: Playback,
+        first: Tick,
+        last: Tick,
+        finished: bool,
+    },
 }
 
 pub struct World {
@@ -137,49 +153,39 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(rate: TickRate, viewer: Team, pregame: u32) -> Self {
-        Self::live(0, rate, viewer, pregame)
-    }
-
-    pub(crate) fn live(match_id: u64, rate: TickRate, viewer: Team, pregame: u32) -> Self {
-        // Three seconds of catch-up, maximum delay and one second of late input.
-        let history = usize::from(rate.hz()) * 5 + 2;
+    pub(crate) fn start(start: &Start, at: Instant) -> Self {
+        let (playout, history) = match start.timeline {
+            Timeline::Arrival => (
+                // Three seconds of catch-up, maximum delay and one second of late input.
+                Playout::Arrival(Live::new(start.rate)),
+                usize::from(start.rate.hz()) * 5 + 2,
+            ),
+            Timeline::Recorded { first, last } => (
+                Playout::Recorded {
+                    playback: Playback::new(start.rate, at, first),
+                    first,
+                    last: last.max(first),
+                    finished: false,
+                },
+                usize::from(start.rate.hz()) * 4 + 8,
+            ),
+        };
         Self {
             scope: Scope {
-                viewer: Some(viewer),
-                match_id,
+                viewer: start.perspective.viewer(),
+                match_id: start.match_id,
                 epoch: 0,
             },
-            rate,
-            pregame,
-            playout: Playout::Live(Live::new(rate)),
+            rate: start.rate,
+            pregame: start.pregame,
+            playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
         }
     }
 
-    /// Construct a replay world driven by recorded `Playback` controls instead of live jitter.
-    pub fn replay(
-        match_id: u64,
-        rate: TickRate,
-        perspective: Perspective,
-        pregame: u32,
-        at: Instant,
-        start_tick: Tick,
-    ) -> Self {
-        let history = usize::from(rate.hz()) * 4 + 8;
-        Self {
-            scope: Scope {
-                viewer: perspective.viewer(),
-                match_id,
-                epoch: 0,
-            },
-            rate,
-            pregame,
-            playout: Playout::Replay(Playback::new(rate, at, start_tick)),
-            records: VecDeque::with_capacity(history),
-            visible_since: BTreeMap::new(),
-        }
+    pub(crate) fn match_id(&self) -> u64 {
+        self.scope.match_id
     }
 
     pub fn rate(&self) -> TickRate {
@@ -187,14 +193,58 @@ impl World {
     }
 
     pub fn perspective(&self) -> Perspective {
-        match self.scope.viewer {
-            Some(team) => Perspective::Team(team),
-            None => Perspective::Spectator,
-        }
+        Perspective::from_viewer(self.scope.viewer)
     }
 
     pub fn epoch(&self) -> u64 {
         self.scope.epoch
+    }
+
+    pub(crate) fn playback_status(&self) -> Option<PlaybackStatus> {
+        match &self.playout {
+            Playout::Arrival(_) => None,
+            Playout::Recorded {
+                playback,
+                first,
+                last,
+                finished,
+            } => Some(PlaybackStatus {
+                first_tick: *first,
+                last_keyframe: *last,
+                paused: playback.paused(),
+                speed: playback.speed(),
+                finished: *finished,
+            }),
+        }
+    }
+
+    pub(crate) fn mark_recorded_finished(&mut self) {
+        if let Playout::Recorded { finished, .. } = &mut self.playout {
+            *finished = true;
+        }
+    }
+
+    pub(crate) fn horizon(&self, at: Instant) -> Result<Option<Tick>, WorldError> {
+        match &self.playout {
+            Playout::Arrival(_) => Ok(None),
+            Playout::Recorded { playback, .. } => Ok(Some(
+                playback.sample(at).map_err(WorldError::Timing)?.tick(),
+            )),
+        }
+    }
+
+    pub(crate) fn slot_for_team(&self, team: Team, preferred: Option<SlotId>) -> Option<SlotId> {
+        let latest = &self.records.back()?.view;
+        if let Some(slot) = preferred
+            && latest.player(slot).is_some_and(|p| p.team == team)
+        {
+            return Some(slot);
+        }
+        latest
+            .players
+            .iter()
+            .find(|p| p.team == team)
+            .map(|p| p.slot)
     }
 
     fn reset(&mut self) -> Result<(), WorldError> {
@@ -206,54 +256,52 @@ impl World {
 
     pub(crate) fn pause(&mut self, tick: Tick) -> Result<(), WorldError> {
         match &mut self.playout {
-            Playout::Live(live) => live.pause(tick).map_err(WorldError::Timing),
-            Playout::Replay(_) => Err(WorldError::Timing(TimingError::NoBaseline)),
+            Playout::Arrival(live) => live.pause(tick).map_err(WorldError::Timing),
+            Playout::Recorded { .. } => Ok(()),
         }
     }
 
-    pub fn reconnect(&mut self) -> Result<(), WorldError> {
+    pub(crate) fn reconnect(&mut self) -> Result<(), WorldError> {
         self.reset()?;
-        if let Playout::Live(live) = &mut self.playout {
+        if let Playout::Arrival(live) = &mut self.playout {
             live.reconnect();
         }
         Ok(())
     }
 
-    /// Record a replay playback control. Seeking bumps the epoch and clears cached records.
-    pub fn control(&mut self, at: Instant, control: Control) -> Result<bool, WorldError> {
-        let Playout::Replay(playback) = &mut self.playout else {
+    /// Record a recorded-timeline playback control. Seeking bumps the epoch and clears cached records.
+    pub(crate) fn control(&mut self, at: Instant, control: Control) -> Result<bool, WorldError> {
+        let Playout::Recorded {
+            playback, finished, ..
+        } = &mut self.playout
+        else {
             return Err(WorldError::Timing(TimingError::NoBaseline));
         };
         playback.record(at, control).map_err(WorldError::Timing)?;
         if matches!(control, Control::Seek(_)) {
+            *finished = false;
             self.reset()?;
             return Ok(true);
         }
         Ok(false)
     }
 
-    /// Switch replay perspective atomically, bumping epoch and discarding prior team history.
-    pub fn set_perspective(&mut self, perspective: Perspective) -> Result<(), WorldError> {
-        if !matches!(self.playout, Playout::Replay(_)) {
+    /// Switch recorded perspective atomically, bumping epoch and discarding prior team history.
+    pub(crate) fn set_perspective(&mut self, perspective: Perspective) -> Result<(), WorldError> {
+        let Playout::Recorded { finished, .. } = &mut self.playout else {
             return Err(WorldError::WrongViewer);
-        }
+        };
+        *finished = false;
         self.scope.viewer = perspective.viewer();
         self.reset()
     }
 
-    /// Query the replay clock's target stream position at `at`.
-    pub fn playback_time(&self, at: Instant) -> Result<StreamTime, WorldError> {
-        match &self.playout {
-            Playout::Replay(playback) => playback.sample(at).map_err(WorldError::Timing),
-            Playout::Live(live) => live.sample(at).map_err(WorldError::Timing),
-        }
-    }
-
-    fn validate(&self, view: &WorldView, events: &[EventKind]) -> Result<(), WorldError> {
+    fn validate_bounds_and_order(
+        &self,
+        view: &WorldView,
+        events: &[EventKind],
+    ) -> Result<(), WorldError> {
         use bota_proto::limits;
-        if view.viewer != self.scope.viewer {
-            return Err(WorldError::WrongViewer);
-        }
         if view.skipped_ticks.len() > limits::MAX_SKIPPED_TICKS
             || events.len() > limits::MAX_EVENTS_PER_BATCH
             || view.units.len() > limits::MAX_VIEW_UNITS
@@ -277,55 +325,45 @@ impl World {
         Ok(())
     }
 
-    /// Only called after validation and completion by the seat adapter.
-    pub fn ingest(
+    pub(crate) fn ingest(
         &mut self,
         at: Instant,
         view: Arc<WorldView>,
         events: &[EventKind],
-        on_tick: impl FnMut(TickContext<'_>),
-    ) -> Result<(), WorldError> {
-        self.ingest_seat(at, view, events, None, on_tick)
-    }
-
-    /// Ingest one projected replay tick into a replay world without live jitter estimation.
-    pub fn ingest_replay(
-        &mut self,
-        view: Arc<WorldView>,
-        events: &[EventKind],
         scan: Option<ScanState>,
+        allowed_perspectives: Perspectives,
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), WorldError> {
-        if !matches!(self.playout, Playout::Replay(_)) {
-            return Err(WorldError::WrongViewer);
+        let viewer_changed = view.viewer != self.scope.viewer;
+        match &self.playout {
+            Playout::Arrival(_) => {
+                if viewer_changed {
+                    if !allowed_perspectives.contains(Perspective::from_viewer(view.viewer)) {
+                        return Err(WorldError::WrongViewer);
+                    }
+                    self.scope.epoch.checked_add(1).ok_or(WorldError::Limit)?;
+                }
+            }
+            Playout::Recorded { .. } => {
+                if viewer_changed {
+                    return Err(WorldError::WrongViewer);
+                }
+            }
         }
-        self.validate(&view, events)?;
+        self.validate_bounds_and_order(&view, events)?;
         let tick = Tick::from_record(view.tick);
-        self.commit_record(tick, view, events, scan, None, on_tick);
-        Ok(())
-    }
-
-    pub(crate) fn ingest_seat(
-        &mut self,
-        at: Instant,
-        view: Arc<WorldView>,
-        events: &[EventKind],
-        scan: Option<ScanState>,
-        on_tick: impl FnMut(TickContext<'_>),
-    ) -> Result<(), WorldError> {
-        self.validate(&view, events)?;
-        let tick = Tick::from_record(view.tick);
-        let reset = match &mut self.playout {
-            Playout::Live(live) => live.arrive(at, tick).map_err(WorldError::Timing)?,
-            Playout::Replay(_) => return Err(WorldError::WrongViewer),
+        let (reset, mapping) = match &mut self.playout {
+            Playout::Arrival(live) => {
+                let reset = live.arrive(at, tick).map_err(WorldError::Timing)?;
+                let mapping = Some(live.mapping().map_err(WorldError::Timing)?);
+                (reset, mapping)
+            }
+            Playout::Recorded { .. } => (false, None),
         };
-        if reset {
+        if viewer_changed || reset {
+            self.scope.viewer = view.viewer;
             self.reset()?;
         }
-        let mapping = match &self.playout {
-            Playout::Live(live) => Some(live.mapping().map_err(WorldError::Timing)?),
-            Playout::Replay(_) => None,
-        };
         self.commit_record(tick, view, events, scan, mapping, on_tick);
         Ok(())
     }
@@ -385,7 +423,7 @@ impl World {
 
     pub fn sample(&self, at: Instant) -> Result<WorldFrame<'_>, WorldError> {
         let (available, last, time) = match &self.playout {
-            Playout::Live(_) => {
+            Playout::Arrival(_) => {
                 // Input may arrive after a later receipt. Historical authorization
                 // still intersects current visibility, but its time map cannot change.
                 let available = self
@@ -401,7 +439,7 @@ impl World {
                     .map_err(WorldError::Timing)?;
                 (available, last, time)
             }
-            Playout::Replay(playback) => {
+            Playout::Recorded { playback, .. } => {
                 let time = playback.sample(at).map_err(WorldError::Timing)?;
                 let available = self.records.len();
                 let Some(last) = available.checked_sub(1) else {
@@ -748,5 +786,105 @@ impl World {
             queued: false,
             order: action.order(),
         })
+    }
+}
+
+#[cfg(all(test, feature = "snapshot"))]
+mod tests {
+    use super::*;
+    use crate::clock::{Clock, Manual};
+    use alloc::vec;
+    use bota_proto::SkippedTick;
+
+    fn at_ms(ms: u64) -> Instant {
+        Clock::new(Manual {
+            nanos: ms * 1_000_000,
+        })
+        .now()
+        .unwrap()
+    }
+
+    #[test]
+    fn rejected_ingest_preserves_prior_world_transactionally() {
+        let start = Start {
+            match_id: 1,
+            rate: TickRate::synthetic(20).unwrap(),
+            perspective: Perspective::Team(Team::Radiant),
+            pregame: 100,
+            timeline: Timeline::Arrival,
+        };
+        let mut world = World::start(&start, at_ms(0));
+        let allowed = Perspectives::RADIANT;
+        let v5 = WorldView {
+            tick: 5,
+            viewer: Some(Team::Radiant),
+            ..WorldView::default()
+        };
+        world
+            .ingest(at_ms(0), Arc::new(v5), &[], None, allowed, |_| {})
+            .unwrap();
+        let v6_spec = WorldView {
+            tick: 6,
+            viewer: None,
+            ..WorldView::default()
+        };
+        assert_eq!(
+            world.ingest(at_ms(50), Arc::new(v6_spec), &[], None, allowed, |_| {}),
+            Err(WorldError::WrongViewer)
+        );
+        let mut v7_bad = WorldView {
+            tick: 7,
+            viewer: Some(Team::Radiant),
+            ..WorldView::default()
+        };
+        v7_bad.skipped_ticks.push(SkippedTick {
+            tick: 5,
+            events: vec![],
+        });
+        assert_eq!(
+            world.ingest(at_ms(100), Arc::new(v7_bad), &[], None, allowed, |_| {}),
+            Err(WorldError::OutOfOrder)
+        );
+        assert_eq!(world.sample(at_ms(100)).unwrap().header().tick, 5);
+    }
+
+    #[test]
+    fn live_spectator_viewer_transition_updates_scope_and_bumps_epoch() {
+        let start = Start {
+            match_id: 7,
+            rate: TickRate::synthetic(20).unwrap(),
+            perspective: Perspective::Spectator,
+            pregame: 0,
+            timeline: Timeline::Arrival,
+        };
+        let mut world = World::start(&start, at_ms(0));
+        let v1 = WorldView {
+            tick: 1,
+            viewer: None,
+            ..WorldView::default()
+        };
+        world
+            .ingest(at_ms(0), Arc::new(v1), &[], None, Perspectives::ALL, |_| {})
+            .unwrap();
+        assert_eq!(world.perspective(), Perspective::Spectator);
+        assert_eq!(world.epoch(), 0);
+        let v2 = WorldView {
+            tick: 2,
+            viewer: Some(Team::Dire),
+            ..WorldView::default()
+        };
+        world
+            .ingest(
+                at_ms(50),
+                Arc::new(v2),
+                &[],
+                None,
+                Perspectives::ALL,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(world.perspective(), Perspective::Team(Team::Dire));
+        assert_eq!(world.epoch(), 1);
+        assert_eq!(world.sample(at_ms(50)).unwrap().header().epoch, 1);
     }
 }

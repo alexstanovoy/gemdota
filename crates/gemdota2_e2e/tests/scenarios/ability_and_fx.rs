@@ -6,8 +6,9 @@ use bota_proto::{AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team,
 use gemdota2_anim as anim;
 use gemdota2_audio as sound;
 use gemdota2_engine::api::{
-    Action, Clock, EffectStream, Input, OverlayCut, Panorama, TickRate, World, ability_key,
+    Action, Clock, EffectStream, Input, OverlayCut, Panorama, TickRate, ability_key,
 };
+use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 use gemdota2_particles::{
     self as fx,
     gpu::compute::{Evaluator, Launch},
@@ -19,7 +20,6 @@ use gemdota2_render::{
     particles::{LiveParticles, LiveSprite, SpriteDraw},
 };
 use gemdota2_testkit::{Client, Expected, Install, Manual, Server, expect};
-use std::sync::Arc;
 
 use super::effects::device as fx_device;
 
@@ -391,10 +391,6 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         generation: enemy.generation,
     };
 
-    let rate = TickRate::synthetic(20).unwrap();
-    let (mut track, _catalog, media, follow, _name) = local_call(enemy, rate);
-    let mut world = World::new(rate, Team::Radiant, 1);
-
     let at = |ms: u64| {
         Clock::new(Manual {
             nanos: ms * 1_000_000,
@@ -402,6 +398,10 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         .now()
         .unwrap()
     };
+
+    let rate = TickRate::synthetic(20).unwrap();
+    let (mut track, _catalog, media, follow, _name) = local_call(enemy, rate);
+    let mut world = start_live_seat(rate, Team::Radiant, 1, at(0));
 
     // Build minimal Projection pool (1 model, capacity 4) to verify GPU spawn/despawn.
     let (device, _queue) = fx_device::device();
@@ -428,7 +428,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     v1.viewer = Some(Team::Radiant);
     v1.units.retain(|u| u.id == enemy);
     v1.units[0].pos = Vec2::from_ints(1000, 2000);
-    world.ingest(at(0), Arc::new(v1), &[], |_| {}).unwrap();
+    ingest_tick(&mut world, at(0), v1, vec![], |_| {}).unwrap();
     let f1 = world.sample(at(0)).unwrap();
     let origin1 = EffectStream::authorized_origin(&f1, enemy);
     expect(
@@ -479,13 +479,12 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     };
     // Revoke emitter grant on concealment before folding the tick.
     track.project(sound::View::default()).unwrap();
-    world
-        .ingest(at(50), Arc::new(v2), &[hidden_cast], |ctx| {
-            track
-                .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
-                .unwrap();
-        })
-        .unwrap();
+    ingest_tick(&mut world, at(50), v2, vec![hidden_cast], |ctx| {
+        track
+            .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
+            .unwrap();
+    })
+    .unwrap();
     // Even at delayed sampling, concealed unit is immediately revoked!
     let f2 = world.sample(at(50)).unwrap();
     expect(
@@ -524,7 +523,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
     v3.viewer = Some(Team::Radiant);
     v3.units.retain(|u| u.id == enemy);
     v3.units[0].pos = Vec2::from_ints(3000, 4000);
-    world.ingest(at(200), Arc::new(v3), &[], |_| {}).unwrap();
+    ingest_tick(&mut world, at(200), v3, vec![], |_| {}).unwrap();
     let f3 = world.sample(at(200)).unwrap();
     let u3 = f3.unit(enemy).unwrap();
     let body3 = gpu::Body {
@@ -580,8 +579,15 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
 
 #[test]
 fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
+    let at = |ms: u64| {
+        Clock::new(Manual {
+            nanos: ms * 1_000_000,
+        })
+        .now()
+        .unwrap()
+    };
     let rate = TickRate::synthetic(20).unwrap();
-    let mut world = World::new(rate, Team::Radiant, 1);
+    let mut world = start_live_seat(rate, Team::Radiant, 1, at(0));
     let caster_a = EntityId {
         idx: 10,
         generation: 1,
@@ -589,13 +595,6 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
     let caster_b = EntityId {
         idx: 11,
         generation: 2,
-    };
-    let at = |ms: u64| {
-        Clock::new(Manual {
-            nanos: ms * 1_000_000,
-        })
-        .now()
-        .unwrap()
     };
 
     let (mut track, _catalog, media, follow_a, _name) = local_call(caster_a, rate);
@@ -634,29 +633,29 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         level: Some(1),
         audience: None,
     };
-    world
-        .ingest(
-            at(0),
-            Arc::new(WorldView {
-                tick: 2,
-                viewer: Some(Team::Radiant),
-                ..Default::default()
-            }),
-            &[cast_a],
-            |ctx| {
-                track
-                    .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
+    ingest_tick(
+        &mut world,
+        at(0),
+        WorldView {
+            tick: 2,
+            viewer: Some(Team::Radiant),
+            ..Default::default()
+        },
+        vec![cast_a],
+        |ctx| {
+            track
+                .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
+                .unwrap();
+            for cast in ctx.casts() {
+                let s = effects
+                    .begin(cast.fact(), cast.caster(), 1, Some(200_000), true)
+                    .unwrap()
                     .unwrap();
-                for cast in ctx.casts() {
-                    let s = effects
-                        .begin(cast.fact(), cast.caster(), 1, Some(200_000), true)
-                        .unwrap()
-                        .unwrap();
-                    starts.push(s);
-                }
-            },
-        )
-        .unwrap();
+                starts.push(s);
+            }
+        },
+    )
+    .unwrap();
 
     // Tick 3 (50ms later): caster B casts (duration 400ms), overlapping with caster A!
     let cast_b = bota_proto::EventKind::AbilityCast {
@@ -668,29 +667,29 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         level: Some(1),
         audience: None,
     };
-    world
-        .ingest(
-            at(50),
-            Arc::new(WorldView {
-                tick: 3,
-                viewer: Some(Team::Radiant),
-                ..Default::default()
-            }),
-            &[cast_b],
-            |ctx| {
-                track
-                    .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
+    ingest_tick(
+        &mut world,
+        at(50),
+        WorldView {
+            tick: 3,
+            viewer: Some(Team::Radiant),
+            ..Default::default()
+        },
+        vec![cast_b],
+        |ctx| {
+            track
+                .commits(&ctx, sound::Audience::Player(0), 0, |_| None)
+                .unwrap();
+            for cast in ctx.casts() {
+                let s = effects
+                    .begin(cast.fact(), cast.caster(), 1, Some(400_000), true)
+                    .unwrap()
                     .unwrap();
-                for cast in ctx.casts() {
-                    let s = effects
-                        .begin(cast.fact(), cast.caster(), 1, Some(400_000), true)
-                        .unwrap()
-                        .unwrap();
-                    starts.push(s);
-                }
-            },
-        )
-        .unwrap();
+                starts.push(s);
+            }
+        },
+    )
+    .unwrap();
 
     track.commit_until(sound::Sample(48_000), &media).unwrap();
     let audio_a = track.commands().iter().find_map(|c| match c.action {

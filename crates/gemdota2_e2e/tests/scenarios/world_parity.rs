@@ -9,7 +9,7 @@ use gemdota2_assets::{
 use gemdota2_engine::api::{
     Action, CameraRig, Clock, Control, Input, Instant, Perspective, Phase, TerrainGrid, Tick,
 };
-use gemdota2_feed::ReplayFeed;
+use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, feed_all_shards, view};
 use gemdota2_render::{Batching, Sample, Upload};
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
@@ -118,7 +118,7 @@ fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
 fn render_and_readback(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    presenter: &mut Presenter<Manual>,
+    presenter: &mut Presenter,
     at: Instant,
     size: [u32; 2],
     format: wgpu::TextureFormat,
@@ -466,7 +466,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         ),
     );
 
-    // 3. Mount Presenter::replay on headless Vulkan and verify Day/Night & FoW perspective isolation.
+    // 3. Mount Presenter on headless Vulkan and verify Day/Night & FoW perspective isolation.
     let size = if capture_dir.is_some() {
         [1280, 720]
     } else {
@@ -475,11 +475,15 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
     let feed =
-        ReplayFeed::open(replay_bytes, at(0), Perspective::Spectator).expect("open replay feed");
-    let mut presenter = Presenter::replay(feed, at(0), size);
-    feed_all_shards(&mut presenter, Arc::new(pack), Some(desc), |p, req| {
-        cache.load(p, req)
-    })
+        Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay feed");
+    let mut presenter = Presenter::new(feed, at(0), size);
+    feed_all_shards(
+        &mut presenter,
+        at(0),
+        Arc::new(pack),
+        Some(desc),
+        |p, req| cache.load(p, req),
+    )
     .expect("feed shards");
     presenter.attach_gpu(
         device.clone(),
@@ -492,7 +496,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
 
     // A) Day hero framing at tick 1080 (Axe in real mid-lane combat).
     presenter
-        .replay_control(at(ns), Control::Seek(Tick::from_record(1080)))
+        .input(
+            at(ns),
+            Input::Transport(Control::Seek(Tick::from_record(1080))),
+        )
         .expect("seek day 1080");
     presenter.center_on_hero(at(ns));
     let hero_day_px = render_and_readback(&device, &queue, &mut presenter, at(ns), size, format);
@@ -507,7 +514,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         render_and_readback(&device, &queue, &mut presenter, at(2 * ns), size, format);
 
     presenter
-        .replay_control(at(3 * ns), Control::Seek(Tick::from_record(300)))
+        .input(
+            at(3 * ns),
+            Input::Transport(Control::Seek(Tick::from_record(300))),
+        )
         .expect("seek night 300");
     presenter.camera_mut().center_on(at(3 * ns), river_focus);
     let map_night_spec_px =
@@ -543,13 +553,19 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     // C) Real FoW verification in bota coordinates: seek back to day tick 1080 and pause so
     // both perspectives observe the exact same tick and lighting.
     presenter
-        .replay_control(at(4 * ns), Control::Seek(Tick::from_record(1080)))
+        .input(
+            at(4 * ns),
+            Input::Transport(Control::Seek(Tick::from_record(1080))),
+        )
         .expect("seek day 1080 for FoW");
     presenter
-        .replay_control(at(4 * ns), Control::Pause)
+        .input(at(4 * ns), Input::Transport(Control::Pause))
         .expect("pause for deterministic FoW compare");
     presenter
-        .replay_perspective(at(4 * ns), Perspective::Team(Team::Radiant))
+        .input(
+            at(4 * ns),
+            Input::Perspective(Perspective::Team(Team::Radiant)),
+        )
         .expect("radiant perspective");
     // Render wider mid-lane / river / trees / FoW shot in Radiant perspective.
     presenter.camera_mut().center_on(at(4 * ns), river_focus);
@@ -572,7 +588,10 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     let rad_lit_px = render_and_readback(&device, &queue, &mut presenter, at(6 * ns), size, format);
 
     presenter
-        .replay_perspective(at(7 * ns), Perspective::Team(Team::Dire))
+        .input(
+            at(7 * ns),
+            Input::Perspective(Perspective::Team(Team::Dire)),
+        )
         .expect("dire perspective");
     presenter.camera_mut().center_on(at(7 * ns), dire_spot);
     let dire_lit_px =

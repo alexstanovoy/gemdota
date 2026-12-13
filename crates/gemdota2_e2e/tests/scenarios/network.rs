@@ -1,8 +1,8 @@
-use bota_proto::{HeroId, ServerMsg, Vec2};
+use bota_proto::{HeroId, Role, ServerMsg, Vec2};
 use gemdota2_engine::api::{
-    Action, Duration, Input, InstanceKey, Phase, SceneChange, SceneReader, Transform,
+    Action, Clock, Duration, Input, InstanceKey, Phase, SceneChange, SceneReader, Transform,
 };
-use gemdota2_feed::Wire;
+use gemdota2_feed::Match;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::collections::BTreeMap;
 
@@ -41,8 +41,17 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
         }
     });
 
-    let mut wire = Wire::new(Manual::default());
-    wire.input(Input::Connect("left".into())).unwrap();
+    let mut clock = Clock::new(Manual::default());
+    let mut session = Match::network();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Connect {
+                name: "left".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
     let mut snapshots = Vec::new();
     let mut callbacks = Vec::new();
     let mut arrivals = Vec::new();
@@ -50,12 +59,14 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
         if let ServerMsg::Snapshot { view } = bota_proto::decode_payload(&frame[4..]).unwrap() {
             snapshots.push(view);
         }
-        wire.clock_mut().nanos = at.nanos();
-        wire.frame_with(frame, |context| {
-            callbacks.push(context.tick().index());
-            arrivals.push(at);
-        })
-        .unwrap();
+        clock.port_mut().nanos = at.nanos();
+        let now = clock.now().unwrap();
+        session
+            .receive_frame(now, frame, |context| {
+                callbacks.push(context.tick().index());
+                arrivals.push(at);
+            })
+            .unwrap();
     }
     expect(
         callbacks,
@@ -71,11 +82,11 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
             &[release.unwrap(); 6][..],
         ),
     );
-    let at = wire.last_dispatch().unwrap();
-    let frame = wire.app().sample(at).unwrap();
+    let at = session.last_dispatch().unwrap();
+    let frame = session.app().sample(at).unwrap();
     expect(
         (
-            wire.app().latest_tick().unwrap().index(),
+            session.app().latest_tick().unwrap().index(),
             frame.header().tick,
             frame.header().fraction,
         ),
@@ -91,7 +102,7 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
         Expected::contract("one view per lockstep turn", 7),
     );
     for view in snapshots {
-        let batch = wire.app().next_scene(&mut reader).unwrap();
+        let batch = session.app().next_scene(&mut reader).unwrap();
         expect(
             (batch.cut().tick, batch.cut().sequence, batch.baseline()),
             Expected::contract(
@@ -134,7 +145,7 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
         );
     }
     expect(
-        wire.app().next_scene(&mut reader).is_none(),
+        session.app().next_scene(&mut reader).is_none(),
         Expected::contract("no duplicate cut", true),
     );
 }

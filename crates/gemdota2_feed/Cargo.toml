@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+snapshot = ["gemdota2_engine/snapshot"]
+
 [dependencies]
 gemdota2_engine.workspace = true
 bota_client_core.workspace = true
