@@ -20,6 +20,7 @@ dotadem = { path = "../wip/gemdota2-core/dotadem", default-features = false }
 gemdota2_render = { path = "crates/gemdota2_render", default-features = false }
 futures-channel = { version = "0.3.34", default-features = false }
 wgpu = { version = "30.0.1", default-features = false }
+winit = { version = "0.30.13", default-features = false }
 pollster = { version = "0.4", default-features = false }
 png = { version = "0.18", default-features = false }
 resvg = { version = "0.48.1", default-features = false }

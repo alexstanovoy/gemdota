@@ -13,17 +13,23 @@ snapshot = ["gemdota2_engine/snapshot", "gemdota2_render/snapshot"]
 deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render/deterministic-render"]
 
 [dependencies]
-gemdota2_render.workspace = true
-gemdota2_feed.workspace = true
+bota_proto.workspace = true
 gemdota2_engine.workspace = true
+gemdota2_feed.workspace = true
+gemdota2_present.workspace = true
+gemdota2_render.workspace = true
+gemdota2_ui.workspace = true
 
 [lib]
 crate-type = ["cdylib","rlib"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen.workspace = true
-js-sys.workspace = true
 gemdota2_audio.workspace = true
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
+wgpu = { workspace = true, features = ["std", "webgpu"] }
 
 [[example]]
 name = "browser_probe"

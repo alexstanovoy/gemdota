@@ -13,9 +13,15 @@ snapshot = ["gemdota2_engine/snapshot", "gemdota2_render/snapshot"]
 deterministic-render = ["gemdota2_engine/deterministic-render", "gemdota2_render/deterministic-render"]
 
 [dependencies]
-gemdota2_audio.workspace = true
-cpal.workspace = true
-gemdota2_render.workspace = true
-gemdota2_feed.workspace = true
-gemdota2_engine.workspace = true
 bota_client_core.workspace = true
+bota_proto.workspace = true
+cpal.workspace = true
+gemdota2_audio.workspace = true
+gemdota2_engine.workspace = true
+gemdota2_feed.workspace = true
+gemdota2_present.workspace = true
+gemdota2_render.workspace = true
+gemdota2_ui.workspace = true
+pollster.workspace = true
+wgpu = { workspace = true, features = ["std"] }
+winit = { workspace = true, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
