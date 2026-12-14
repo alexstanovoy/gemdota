@@ -77,6 +77,10 @@ pub enum Error {
     Source(#[from] heatel::Error),
     #[error("import of {path} failed: {source}")]
     Import { path: String, source: Box<Error> },
+    #[error("unclassified Panorama tag {tag:?} in {origin}")]
+    UnclassifiedTag { tag: String, origin: String },
+    #[error("missing required Panorama asset {path:?} referenced by {origin}")]
+    MissingPanorama { path: String, origin: String },
     #[error("replay stream: {0}")]
     Replay(String),
     #[error("invalid {0}")]

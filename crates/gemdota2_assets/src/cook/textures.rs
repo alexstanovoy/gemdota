@@ -13,6 +13,19 @@ use heatel::texture::{
 /// `skip` is the requested number of top mips to drop. UI and lookups
 /// always retain their authored resolution.
 pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) -> Result<Texture> {
+    texture_with_svg_size(source, tier, class, role, skip, None)
+}
+
+/// Like [`texture`], but rasterizes `.vsvg` sources at `svg_size` when specified
+/// (honoring XML `texturewidth`/`textureheight` so vector HUD icons stay crisp).
+pub fn texture_with_svg_size(
+    source: &[u8],
+    tier: Tier,
+    class: Class,
+    role: Role,
+    skip: u8,
+    svg_size: Option<[u32; 2]>,
+) -> Result<Texture> {
     if source.starts_with(b"\x89PNG\r\n\x1a\n") {
         return png(source, tier, class, role);
     }
@@ -23,7 +36,7 @@ pub fn texture(source: &[u8], tier: Tier, class: Class, role: Role, skip: u8) ->
             &mut heatel::Budget::new(4 << 20),
         )
     {
-        return svg(vector.text, tier, class, role);
+        return svg(vector.text, svg_size, tier, class, role);
     }
     if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded_image(source)? {
         return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
@@ -147,22 +160,46 @@ fn embedded_jpeg(
     single_image(rgba, extent, Some(&meta), tier, class, role)
 }
 
-fn svg(source: &str, tier: Tier, class: Class, role: Role) -> Result<Texture> {
+fn svg(
+    source: &str,
+    target_size: Option<[u32; 2]>,
+    tier: Tier,
+    class: Class,
+    role: Role,
+) -> Result<Texture> {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_str(source, &usvg::Options::default())
         .map_err(|_| Error::Invalid("SVG document"))?;
-    let int = tree.size().to_int_size();
-    let size = [int.width(), int.height()];
+    let native = tree.size();
+    let int = native.to_int_size();
+    let size = match target_size {
+        Some([w, h]) if w > 0 && h > 0 => [w, h],
+        _ => [int.width(), int.height()],
+    };
     if size.iter().any(|&v| v == 0 || v > 2048) {
         return Err(Error::Limit("SVG dimensions"));
     }
+    let scale_axis = |target: u32, src: f32| -> Result<f32> {
+        let src_q16 = super::fields::wide(src, 16)?;
+        if src_q16 <= 0 {
+            return Err(Error::Invalid("SVG dimensions"));
+        }
+        let num = u128::from(target) << 32;
+        let den = src_q16 as u128;
+        let ratio_q16 = ((num + den / 2) / den).min(u128::from(u32::MAX)) as u32;
+        Ok(libm::ldexpf(ratio_q16 as f32, -16))
+    };
+    let transform = if target_size.is_some() {
+        tiny_skia::Transform::from_scale(
+            scale_axis(size[0], native.width())?,
+            scale_axis(size[1], native.height())?,
+        )
+    } else {
+        tiny_skia::Transform::identity()
+    };
     let mut pixmap =
         tiny_skia::Pixmap::new(size[0], size[1]).ok_or(Error::Invalid("SVG pixmap"))?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::identity(),
-        &mut pixmap.as_mut(),
-    );
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
     let rgba: Vec<u8> = pixmap
         .pixels()
         .iter()

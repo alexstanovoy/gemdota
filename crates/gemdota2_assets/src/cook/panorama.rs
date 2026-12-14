@@ -38,9 +38,6 @@ impl Plan {
                         .trim_end_matches("_c");
                     if path.ends_with(".vtex") || path.ends_with(".vsvg") {
                         self.image(path)?;
-                        if path.ends_with(".vsvg") && install.contains(&compiled(path)) {
-                            self.texture(path, Class::Interface, Role::Colour)?;
-                        }
                     }
                 }
                 panels.extend(&panel.children);
@@ -74,23 +71,20 @@ impl Plan {
             if seen.len() > 8192 {
                 return Err(Error::Limit("stylesheet imports"));
             }
-            self.source_panorama(&path)?;
             if !install.contains(&path) {
-                continue;
+                return Err(Error::MissingPanorama {
+                    path,
+                    origin: "stylesheet import".into(),
+                });
             }
+            self.source_panorama(&path)?;
             let css = read_style(&install.read(&path)?)?;
             queue.extend(css.imports.iter().map(|name| stylesheet(name)));
             if preload(&path) {
                 for image in css.images {
-                    self.image(&image.path)?;
-                    let clean = image
-                        .path
-                        .strip_prefix("s2r://")
-                        .unwrap_or(&image.path)
-                        .trim_end_matches("_c");
-                    if clean.ends_with(".vsvg") && install.contains(&compiled(clean)) {
-                        self.texture(clean, Class::Interface, Role::Colour)?;
-                    }
+                    let dims = (image.width > 0 && image.height > 0)
+                        .then_some([u32::from(image.width), u32::from(image.height)]);
+                    self.image_sized(&image.path, dims)?;
                 }
             }
         }
@@ -98,10 +92,18 @@ impl Plan {
     }
 
     pub fn image(&mut self, path: &str) -> Result<()> {
-        let path = path.strip_prefix("s2r://").unwrap_or(path);
+        self.image_sized(path, None)
+    }
+
+    pub fn image_sized(&mut self, path: &str, svg_size: Option<[u32; 2]>) -> Result<()> {
+        let path = path
+            .strip_prefix("s2r://")
+            .or_else(|| path.strip_prefix("file://"))
+            .unwrap_or(path);
         let name = path.strip_suffix("_c").unwrap_or(path);
         if name.ends_with(".vsvg") {
             self.source_panorama(name)?;
+            self.texture_sized(name, Class::Interface, Role::Colour, svg_size)?;
         } else if name.ends_with(".vmat") {
             self.material(name, Class::Interface)?;
         } else {

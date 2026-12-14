@@ -2,6 +2,7 @@
 mod buffers;
 mod cache;
 mod catalog;
+pub mod closure;
 mod cosmetics;
 mod coverage;
 mod deform;
@@ -23,6 +24,7 @@ mod world;
 
 pub use cache::{cook_cache_key, cook_cache_key_hex, cook_cache_key_with};
 pub use catalog::{Catalog, UnitTemplate};
+pub use closure::PanoramaClosure;
 pub use cosmetics::Cosmetics;
 pub use coverage::Coverage;
 pub use hud::{cook_ability_specials, cook_keymap, cook_shop_catalog};

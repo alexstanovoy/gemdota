@@ -9,7 +9,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 3;
+pub const DESCRIPTOR_VERSION: u16 = 4;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -165,6 +165,9 @@ pub struct Descriptor {
     pub water_flow: Option<Link<Texture>>,
     pub map_frame: Option<MapFrame>,
     pub hud_layouts: Vec<String>,
+    /// Resolved `tag -> layout_path` manifest cooked from the full Panorama closure
+    /// (including aliases where tag name differs from layout root element name).
+    pub hud_layout_manifest: Vec<NamedPath>,
     pub fonts: Vec<String>,
     pub locales: Vec<String>,
     pub hud_art: HudArt,
@@ -185,6 +188,7 @@ wire!(Descriptor {
     water_flow,
     map_frame,
     hud_layouts,
+    hud_layout_manifest,
     fonts,
     locales,
     hud_art,
@@ -236,6 +240,7 @@ impl Descriptor {
     fn validate(&self) -> Result<()> {
         let counts = [
             self.hud_layouts.len(),
+            self.hud_layout_manifest.len(),
             self.fonts.len(),
             self.locales.len(),
             self.sound_manifests.len(),
@@ -256,6 +261,7 @@ impl Descriptor {
         for path in self
             .hud_layouts
             .iter()
+            .chain(self.hud_layout_manifest.iter().map(|entry| &entry.path))
             .chain(&self.fonts)
             .chain(&self.locales)
             .chain(&self.sound_manifests)

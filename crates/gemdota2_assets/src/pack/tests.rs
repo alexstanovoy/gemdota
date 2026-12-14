@@ -152,14 +152,21 @@ fn pack_v7_rejected_with_specific_error() {
     desc_v1.extend(blake3::hash(&desc_v1).as_bytes());
     let desc_err = crate::Descriptor::decode(&desc_v1).unwrap_err();
     assert!(matches!(desc_err, Error::DescriptorVersion(1)));
-    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 3");
+    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 4");
 
     let mut desc_v2 = b"GD2DESC\0".to_vec();
     2_u16.write(&mut desc_v2);
     desc_v2.extend(blake3::hash(&desc_v2).as_bytes());
     let desc_err2 = crate::Descriptor::decode(&desc_v2).unwrap_err();
     assert!(matches!(desc_err2, Error::DescriptorVersion(2)));
-    assert_eq!(desc_err2.to_string(), "descriptor schema 2, expected 3");
+    assert_eq!(desc_err2.to_string(), "descriptor schema 2, expected 4");
+
+    let mut desc_v3 = b"GD2DESC\0".to_vec();
+    3_u16.write(&mut desc_v3);
+    desc_v3.extend(blake3::hash(&desc_v3).as_bytes());
+    let desc_err3 = crate::Descriptor::decode(&desc_v3).unwrap_err();
+    assert!(matches!(desc_err3, Error::DescriptorVersion(3)));
+    assert_eq!(desc_err3.to_string(), "descriptor schema 3, expected 4");
 }
 
 #[test]
@@ -270,6 +277,7 @@ fn pack_v8_wire_schema_roundtrip() {
         water_flow: None,
         map_frame: Some(map_frame),
         hud_layouts: Vec::new(),
+        hud_layout_manifest: Vec::new(),
         fonts: Vec::new(),
         locales: Vec::new(),
         hud_art: HudArt {

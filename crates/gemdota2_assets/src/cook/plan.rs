@@ -4,7 +4,7 @@ use crate::{Appearance, SourcePanorama, SourceParticle, SourceSound};
 use crate::{ParticleSet, SourceMap, SourceSnapshot, World};
 use std::collections::BTreeMap;
 
-use super::{Install, install::compiled, texture};
+use super::{Install, install::compiled, textures::texture_with_svg_size};
 use crate::{
     Asset, Encoded, Error, Identity, Link, Material, Model, Result, SourceModel, Texture, Tier,
     Writer,
@@ -20,6 +20,7 @@ pub struct Plan {
     pending: BTreeMap<Id, Job>,
     ready: BTreeMap<Id, (Link<Appearance>, Appearance)>,
     overviews: BTreeMap<String, Vec<u8>>,
+    svg_sizes: BTreeMap<Id, [u32; 2]>,
 }
 
 struct Job {
@@ -62,6 +63,7 @@ impl Plan {
             pending: BTreeMap::new(),
             ready: BTreeMap::new(),
             overviews: BTreeMap::new(),
+            svg_sizes: BTreeMap::new(),
         }
     }
 
@@ -205,6 +207,32 @@ impl Plan {
         })
     }
 
+    /// Schedule a texture with an explicit minimum SVG rasterization target extent
+    /// (accumulating the maximum requested width and height across all XML references).
+    pub fn texture_sized(
+        &mut self,
+        path: &str,
+        class: Class,
+        role: Role,
+        svg_size: Option<[u32; 2]>,
+    ) -> Result<Link<Texture>> {
+        let link = self.texture(path, class, role)?;
+        if let Some([w, h]) = svg_size
+            && w > 0
+            && h > 0
+        {
+            let clamped = [w.min(2048), h.min(2048)];
+            self.svg_sizes
+                .entry(link.id())
+                .and_modify(|cur| {
+                    cur[0] = cur[0].max(clamped[0]);
+                    cur[1] = cur[1].max(clamped[1]);
+                })
+                .or_insert(clamped);
+        }
+        Ok(link)
+    }
+
     pub fn material(&mut self, path: &str, class: Class) -> Result<Link<Material>> {
         self.schedule(path, &[class as u8], |key| Task::Material(key, class))
     }
@@ -246,6 +274,11 @@ impl Plan {
         for id in self.pending.keys().chain(self.ready.keys()) {
             id.write(&mut bytes);
         }
+        for (id, dims) in &self.svg_sizes {
+            id.write(&mut bytes);
+            dims[0].write(&mut bytes);
+            dims[1].write(&mut bytes);
+        }
         Identity::new(digest, *blake3::hash(&bytes).as_bytes(), self.tier)
     }
 
@@ -260,6 +293,15 @@ impl Plan {
             if !matches!(job.task, Task::Addon(..) | Task::PanoramaBytes(..))
                 && !install.contains(&job.path)
             {
+                if matches!(
+                    job.task,
+                    Task::Panorama(_) | Task::Texture(_, Class::Interface, _)
+                ) {
+                    return Err(Error::MissingPanorama {
+                        path: job.path,
+                        origin: "cook plan".into(),
+                    });
+                }
                 writer.absent(id)?;
                 missing.push(job.path);
                 continue;
@@ -373,7 +415,11 @@ impl Plan {
             }
             Task::Texture(key, class, role) => {
                 let source = install.read(&job.path)?;
-                writer.insert(key, &texture(&source, self.tier, class, role, self.skip)?)
+                let svg_size = self.svg_sizes.get(&key.id()).copied();
+                writer.insert(
+                    key,
+                    &texture_with_svg_size(&source, self.tier, class, role, self.skip, svg_size)?,
+                )
             }
             Task::Material(key, class) => {
                 let material =

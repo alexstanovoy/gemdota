@@ -156,9 +156,24 @@ impl Install {
         )?)
     }
 
-    /// Entries of the main archive only. Use contains/read for layered lookup.
+    /// Entries of the main archive only. Use `all_entries` or `contains`/`read` for layered lookup.
     pub fn entries(&self) -> impl ExactSizeIterator<Item = Entry<'_>> {
         self.index.entries()
+    }
+
+    /// Deduplicated entries across every mounted VPK layer in precedence order
+    /// (`overlays (newest first) -> main archive -> shared core archive`).
+    pub fn all_entries(&self) -> Vec<Entry<'_>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for vpk in self.packages().chain(self.shared()) {
+            for entry in vpk.entries() {
+                if seen.insert(entry.path()) {
+                    out.push(entry);
+                }
+            }
+        }
+        out
     }
 
     /// Apply the same slash, case and compiled-extension normalization as

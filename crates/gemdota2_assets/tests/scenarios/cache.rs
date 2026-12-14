@@ -112,6 +112,10 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
             minimap_bounds: [-256, -256, 18944, 18944],
         }),
         hud_layouts: vec!["panorama/layout/hud/dota_hud_main.vxml_c".into()],
+        hud_layout_manifest: vec![gemdota2_assets::NamedPath {
+            name: "DOTAHud".into(),
+            path: "panorama/layout/hud/dota_hud_main.vxml_c".into(),
+        }],
         fonts: vec!["panorama/fonts/radiance-regular.otf".into()],
         locales: vec!["resource/localization/dota_english.txt".into()],
         hud_art: HudArt::default(),

@@ -1,6 +1,6 @@
 //! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
-    Catalog, Cooked, Cosmetics, Install, Plan,
+    Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     hud::{MapOverview, cook_ability_specials, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
     world::{read_map_overview, resolve_map_frame},
@@ -16,7 +16,6 @@ use heatel::{
     Budget, Resource,
     keyvalues::{parse_ordered, text},
     kv3::Value,
-    panorama::read_layout,
     sound::read_sound_events,
 };
 use std::{
@@ -28,113 +27,7 @@ use std::{
 
 const MAX_REPLAY_BYTES: u64 = 256 << 20;
 const MAX_FONT_BYTES: u64 = 16 << 20;
-
-/// Stock Panorama panel tags required to mount the full HUD and pre-game selection screen.
-const STOCK_PANEL_TAGS: &[&str] = &[
-    "DOTAHud",
-    "DOTATopBar",
-    "DOTATopBarPlayer",
-    "DOTAXP",
-    "DOTAStatsRegion",
-    "DOTAHUDStrAgiInt",
-    "DOTAHealthMana",
-    "DOTAInnateDisplay",
-    "DOTAInnateIcon",
-    "DOTAFacetIcon",
-    "DOTAAghsStatusDisplay",
-    "DOTAHudTalentDisplay",
-    "DOTAAbilityList",
-    "DOTAInventory",
-    "DOTAAbilityPanel",
-    "DOTAQuickBuy",
-    "DOTAHUDShop",
-    "DOTAHUDShopSearchResults",
-    "DOTAShopItem",
-    "DOTAShopItemCombines",
-    "DOTAScoreboard",
-    "DOTAScoreboardPlayer",
-    "DOTAChat",
-    "DOTACourier",
-    "DOTAGlyph",
-    "DOTARadarButton",
-    "DOTARoshanTimer",
-    "DOTATormentorTimer",
-    "DOTAHUDDeathPanel",
-    "DOTAGameEnd",
-    "DOTACombatEvents",
-    "DOTACombatEventRow",
-    "DOTATooltipAbility",
-    "DOTATooltipBuff",
-    "DOTATooltipGold",
-    "DOTATooltipGlyph",
-    "DOTATooltipRadar",
-    "DOTAAbilityDetails",
-    "DOTAPortrait",
-    "DOTABuffList",
-    "DOTABuff",
-    "DOTASpectatorOptions",
-    "DOTAHUDReplayScrubber",
-    "DOTADashboard",
-    "DOTAHomePage",
-    "DOTAProfileBattleStatsPage",
-    "DOTAAvatarImage",
-    "DOTAPlay",
-    "DOTALobbyBrowser",
-    "DOTALobbyBrowserInstance",
-    "DOTALobby",
-    "DOTALobbyPlayerRow",
-    "PopupSettingsReborn",
-    "DOTASettingsSlider",
-    "DOTASettingsEnum",
-    "DOTASettingsKeyBinder",
-    "DOTASettingsKeybinderV2",
-    "DOTAAbilityBarSettings",
-    "DOTAChatWheelSettings",
-    "DOTAChatWheelMessage",
-    "DOTAPingWheelSettings",
-    "DOTAHeroGridNew",
-    "DOTAHudPreGame",
-    "DOTAHeroInspect",
-    "DOTASimpleHeroDescription",
-    "DOTAHudHeroPickingPlayer",
-    "DOTAHeroPickingCaptainsModePicksBans",
-    "DOTAHeroPickingMinimap",
-    "DOTAHeroPickingTeamComposition",
-];
-
-const EXTRA_LAYOUT_PATHS: &[&str] = &[
-    "panorama/layout/tooltips/tooltip_base.vxml_c",
-    "panorama/layout/hud/dota_hud_stat_branch.vxml_c",
-    "panorama/layout/dashboard_background_default.vxml_c",
-];
-
-const EXTRA_STYLESHEET_PATHS: &[&str] = &[
-    "panorama/styles/dashboard_page_profile_battle_stats.vcss_c",
-    "panorama/styles/popups/popups_shared.vcss_c",
-];
-
-const EXTRA_IMAGE_PATHS: &[&str] = &[
-    "panorama/images/textures/playtabbg_bots_psd.vtex_c",
-    "panorama/images/textures/playtabbg_normal_psd.vtex_c",
-    "panorama/images/textures/playtabbg_1v1_psd.vtex_c",
-    "panorama/images/textures/playtabbg_ranked_psd.vtex_c",
-    "panorama/images/backgrounds/background_play_button_2x_png.vtex_c",
-    "panorama/images/control_icons/24px/caret_down.vsvg_c",
-    "panorama/images/control_icons/x_close_grey_psd.vtex_c",
-    "panorama/images/masks/softedge_box_png.vtex_c",
-    "panorama/images/textures/miniprofile_rock_psd.vtex_c",
-    "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",
-    "panorama/images/custom_game/empty_slot_avatar_png.vtex_c",
-];
-
-const PRIORITY_FONTS: &[&str] = &[
-    "radiance-regular.otf",
-    "radiance-semibold.otf",
-    "radiance-bold.otf",
-    "reaver-regular.otf",
-    "reaver-semibold.otf",
-    "reaver-bold.otf",
-];
+const PRIMARY_FONT_FILE: &str = "radiance-regular.otf";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapChoice {
@@ -477,6 +370,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HudArt, ShopCatalog,
     //    DefaultKeymap, and AbilitySpecials.
     let mut hud_layouts = Vec::new();
+    let mut hud_layout_manifest = Vec::new();
     let mut fonts = Vec::new();
     let mut locales = Vec::new();
     let mut hud_art = HudArt::default();
@@ -490,43 +384,50 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     if options.include_hud {
-        hud_layouts = collect_stock_layouts(&install)?;
-        let roots: Vec<&str> = hud_layouts.iter().map(String::as_str).collect();
-        plan.layouts(&install, roots, |_| true)?;
-        let extra_styles: Vec<&str> = EXTRA_STYLESHEET_PATHS
-            .iter()
-            .copied()
-            .filter(|p| install.contains(p))
-            .collect();
-        plan.stylesheets(&install, extra_styles, |_| true)?;
-        for &path in EXTRA_IMAGE_PATHS {
-            if install.contains(path) {
-                plan.image(path)?;
-                let clean = path.trim_end_matches("_c");
-                if clean.ends_with(".vsvg") {
-                    plan.texture(clean, Class::Interface, Role::Colour)?;
-                }
-            }
-        }
+        let closure = PanoramaClosure::walk(&install)?;
+        closure.schedule(&mut plan)?;
+        hud_layouts = closure.layouts;
+        hud_layout_manifest = closure.manifest;
 
-        // Loose OpenType fonts in dota/panorama/fonts (Radiance + Reaver).
+        // Cook ALL loose fonts in dota/panorama/fonts (*.otf / *.ttf, ~1.8 MiB total,
+        // including RadianceM for monospaceNumbersFont), placing radiance-regular.otf first.
         let fonts_dir = dota_dir.join("panorama/fonts");
         if fonts_dir.is_dir() {
-            for name in PRIORITY_FONTS {
-                let file_path = fonts_dir.join(name);
-                if file_path.is_file() {
-                    let meta = fs::metadata(&file_path)?;
-                    if meta.len() <= MAX_FONT_BYTES {
-                        let logical = format!("panorama/fonts/{name}");
-                        let bytes = fs::read(&file_path)?;
-                        plan.panorama_bytes(&logical, bytes)?;
-                        fonts.push(logical.clone());
-                        digest_files.push((logical, file_path));
-                    }
+            let mut font_files: Vec<(String, PathBuf)> = Vec::new();
+            for entry in fs::read_dir(&fonts_dir)? {
+                let entry = entry?;
+                let file_path = entry.path();
+                if !file_path.is_file() {
+                    continue;
+                }
+                let Some(ext) = file_path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !ext.eq_ignore_ascii_case("otf") && !ext.eq_ignore_ascii_case("ttf") {
+                    continue;
+                }
+                if let Some(name) = file_path.file_name().and_then(|n| n.to_str()) {
+                    font_files.push((name.to_owned(), file_path));
                 }
             }
+            font_files.sort_by(|(a, _), (b, _)| {
+                let a_primary = a.eq_ignore_ascii_case(PRIMARY_FONT_FILE);
+                let b_primary = b.eq_ignore_ascii_case(PRIMARY_FONT_FILE);
+                b_primary.cmp(&a_primary).then_with(|| a.cmp(b))
+            });
+            for (name, file_path) in font_files {
+                let meta = fs::metadata(&file_path)?;
+                if meta.len() > MAX_FONT_BYTES {
+                    return Err(Error::Limit("font file size"));
+                }
+                let logical = format!("panorama/fonts/{name}");
+                let bytes = fs::read(&file_path)?;
+                plan.panorama_bytes(&logical, bytes)?;
+                fonts.push(logical.clone());
+                digest_files.push((logical, file_path));
+            }
         }
-        // Fallback fonts from core VPK if present.
+        // Fallback fonts from core VPK if present (includes Courier New for monospaceFont).
         if let Some(shared) = install.shared() {
             let mut fallback: Vec<String> = shared
                 .entries()
@@ -979,6 +880,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         water_flow,
         map_frame,
         hud_layouts,
+        hud_layout_manifest,
         fonts,
         locales,
         hud_art,
@@ -1049,56 +951,6 @@ fn resolve_heroes(catalog: &Catalog, selection: &HeroSelection) -> Result<Vec<St
             Ok(out)
         }
     }
-}
-
-fn collect_stock_layouts(install: &Install) -> Result<Vec<String>> {
-    let mut table: BTreeMap<String, (bool, Option<String>)> = BTreeMap::new();
-    for entry in install
-        .entries()
-        .filter(|e| e.ext() == "vxml_c" && e.dir().starts_with("panorama/layout"))
-    {
-        let path = entry.path();
-        let Ok(bytes) = install.read(&path) else {
-            continue;
-        };
-        let Ok(layout) = read_layout(&bytes) else {
-            continue;
-        };
-        let Some(panel) = &layout.root else {
-            continue;
-        };
-        let file = path
-            .rsplit('/')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(".vxml_c");
-        let key = file.replace('_', "");
-        let named = key.eq_ignore_ascii_case(&panel.kind)
-            || key.eq_ignore_ascii_case(panel.kind.strip_prefix("DOTA").unwrap_or(&panel.kind));
-        table
-            .entry(panel.kind.clone())
-            .and_modify(|(preferred, choice)| {
-                if named && !*preferred {
-                    *choice = Some(path.clone());
-                    *preferred = true;
-                } else if named == *preferred && choice.as_deref() != Some(path.as_str()) {
-                    *choice = None;
-                }
-            })
-            .or_insert_with(|| (named, Some(path)));
-    }
-    let mut selected = BTreeSet::new();
-    for tag in STOCK_PANEL_TAGS {
-        if let Some((_, Some(path))) = table.get(*tag) {
-            selected.insert(path.clone());
-        }
-    }
-    for extra in EXTRA_LAYOUT_PATHS {
-        if install.contains(extra) {
-            selected.insert((*extra).to_owned());
-        }
-    }
-    Ok(selected.into_iter().collect())
 }
 
 fn schedule_minimap_art(install: &Install, plan: &mut Plan) -> Result<crate::MinimapArt> {
@@ -1302,12 +1154,16 @@ mod tests {
     #[test]
     fn recipe_items_resolve_to_stock_recipe_texture_and_boss_innate_layouts_exist() {
         let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
-        let install = Install::open(&dir).expect("open install");
+        let core_dir = dir.parent().expect("dota parent").join("core");
+        let install = Install::open(&dir)
+            .expect("open install")
+            .with_core(&core_dir)
+            .expect("open core");
         assert_eq!(
             resolve_item_icon_path(&install, "item_recipe_magic_wand").as_deref(),
             Some("panorama/images/items/recipe_png.vtex_c")
         );
-        let layouts = collect_stock_layouts(&install).expect("collect stock layouts");
+        let closure = PanoramaClosure::walk(&install).expect("walk panorama closure");
         for expected in [
             "innate_icon.vxml_c",
             "facet_icon.vxml_c",
@@ -1315,7 +1171,7 @@ mod tests {
             "dota_hud_tormentor_timer.vxml_c",
         ] {
             assert!(
-                layouts.iter().any(|p| p.ends_with(expected)),
+                closure.layouts.iter().any(|p| p.ends_with(expected)),
                 "expected cooked layout ending in {expected}"
             );
         }
