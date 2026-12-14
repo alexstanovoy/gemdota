@@ -455,6 +455,9 @@ LAYER_RULES = {
         "gemdota2_render",
         "gemdota2_particles",
         "tokio",
+        "socket2",
+        "getrandom",
+        "dotaoss_wire",
         "heatel_dota",
     },
     "engine": {
