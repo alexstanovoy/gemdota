@@ -781,18 +781,19 @@ pub fn build_menu_from_pack(
     }
 
     let mut image_links = BTreeMap::new();
-    for ui_opt in [
+    for ui in [
         dashboard.as_ref().map(|d| &d.ui),
         settings.as_ref().map(|s| &s.ui),
         selection.as_ref().map(SelectionScreen::ui),
-    ] {
-        if let Some(ui) = ui_opt {
-            let list = ui.draw_list();
-            if draw_list_has_pending_stock_images(pack, assets, &list) {
-                return None;
-            }
-            collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let list = ui.draw_list();
+        if draw_list_has_pending_stock_images(pack, assets, &list) {
+            return None;
         }
+        collect_stock_image_links(pack, assets, &list, &mut image_links, None);
     }
 
     Some(BuiltMenu {

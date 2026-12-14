@@ -118,8 +118,12 @@ impl UiSurface {
         } else {
             Vec::new()
         };
-        let (scene_panels, scene_regions, particle_scenes, particle_regions) =
-            pack_scene_and_particle_panels(&self.list, available);
+        let PackedOffscreenScenes {
+            scene_panels,
+            scene_regions,
+            particle_scenes,
+            particle_regions,
+        } = pack_scene_and_particle_panels(&self.list, available);
         let scene_active = !scene_panels.is_empty();
         let particle_active = !particle_scenes.is_empty();
 
@@ -596,15 +600,17 @@ fn build_blur_pass(
     (pass, resolved)
 }
 
+struct PackedOffscreenScenes {
+    scene_panels: Vec<DetectedScenePanel>,
+    scene_regions: BTreeMap<u32, PaintRegion>,
+    particle_scenes: Vec<DetectedParticleScene>,
+    particle_regions: BTreeMap<u32, PaintRegion>,
+}
+
 fn pack_scene_and_particle_panels(
     list: &DrawList,
     available: OffscreenAvailability,
-) -> (
-    Vec<DetectedScenePanel>,
-    BTreeMap<u32, PaintRegion>,
-    Vec<DetectedParticleScene>,
-    BTreeMap<u32, PaintRegion>,
-) {
+) -> PackedOffscreenScenes {
     let mut scene_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
     let mut particle_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
     let mut scene_panels = Vec::new();
@@ -666,12 +672,12 @@ fn pack_scene_and_particle_panels(
         }
     }
 
-    (
+    PackedOffscreenScenes {
         scene_panels,
         scene_regions,
         particle_scenes,
         particle_regions,
-    )
+    }
 }
 
 pub fn bind_hud_snapshot(

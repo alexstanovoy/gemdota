@@ -97,6 +97,7 @@ impl Scores {
         scoreboard: Option<&Scoreboard>,
         top: &TopBar,
     ) -> Result<(), Error> {
+        let opening = self.current.is_none() && scoreboard.is_some();
         if self.current.is_some() != scoreboard.is_some() {
             ui.toggle(self.host, "ScoreboardClosed", scoreboard.is_none())?;
         }
@@ -113,7 +114,8 @@ impl Scores {
         {
             let score = scoreboard.and_then(|s| s.seat(i));
             let portrait = score.and(player.portrait.as_ref());
-            if self.current.as_ref().and_then(|s| s.seat(i)) == score
+            if !opening
+                && self.current.as_ref().and_then(|s| s.seat(i)) == score
                 && self.portraits[i].as_ref() == portrait
             {
                 continue;

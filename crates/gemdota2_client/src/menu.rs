@@ -112,6 +112,13 @@ pub enum HostCommand {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsPointer {
+    pub source: Pointer,
+    pub gesture: Gesture,
+    pub cursor: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DashboardView {
     Home,
     Play(Queue),
@@ -481,7 +488,7 @@ impl MenuStage {
                     Some(SettingValue::Check(camera.hold_select_to_follow()))
                 }
                 "dota_camera_speed" => {
-                    let speed = (i64::from(camera.pan_speed().raw) * 1000 >> 16)
+                    let speed = ((i64::from(camera.pan_speed().raw) * 1000) >> 16)
                         .clamp(2_000_000, 8_000_000) as i32;
                     Some(SettingValue::Slider(Amount::from_millis(speed)))
                 }
@@ -641,9 +648,7 @@ impl MenuStage {
     pub fn on_settings_key(
         &mut self,
         code: &str,
-        alt: bool,
-        ctrl: bool,
-        shift: bool,
+        modifiers: crate::Modifiers,
         down: bool,
         keys: &mut Keys,
         camera: &CameraRig,
@@ -669,7 +674,8 @@ impl MenuStage {
             return Ok(true);
         }
         if let Some((_, name)) = self.listening_key.take() {
-            if let Some(chord) = Chord::from_w3c_code(code, alt, ctrl, shift)
+            if let Some(chord) =
+                Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
                 && keys.rebind_action(&name, chord).is_err()
             {
                 self.rebind_errors = self.rebind_errors.saturating_add(1);
@@ -689,9 +695,7 @@ impl MenuStage {
     pub fn on_settings_pointer(
         &mut self,
         at: Instant,
-        source: Pointer,
-        gesture: Gesture,
-        cursor: [u32; 2],
+        pointer: SettingsPointer,
         camera: &mut CameraRig,
         audio: &mut AudioStage,
         keys: &Keys,
@@ -702,15 +706,19 @@ impl MenuStage {
         let pt = settings
             .ui
             .viewport()
-            .point(cursor[0] as i32, cursor[1] as i32);
-        let event = match gesture {
+            .point(pointer.cursor[0] as i32, pointer.cursor[1] as i32);
+        let event = match pointer.gesture {
             Gesture::Down => PointerEvent::Down(pt),
             Gesture::Up => PointerEvent::Up(pt),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
         };
         let result = settings
             .ui
-            .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)
+            .pointer(
+                UiTime::from_micros(at.nanos() / 1000),
+                pointer.source,
+                event,
+            )
             .map_err(|e| ClientError::Ui(format!("settings pointer: {e:?}")))?;
         let Some(action) = result.activate.and_then(|t| settings.action(t)) else {
             return Ok(());

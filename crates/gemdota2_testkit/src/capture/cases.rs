@@ -231,6 +231,7 @@ fn base_spec(
         replay_bytes: None,
         pack_dir: pack_dir.to_path_buf(),
         tick,
+        play_from_tick: None,
         fraction_q16: 0,
         perspective,
         viewport: DEFAULT_VIEWPORT,
@@ -419,6 +420,9 @@ fn build_hud_chat_and_kill_feed(replay: &Path, pack: &Path) -> FrameSpec {
         CapturePerspective::Spectator,
         CameraTarget::FocusSeat(0),
     );
+    // Seek to tick 1205 (before the tick-1210 chat & combat kill) and play forward to 1260 so the
+    // kill feed receives the kill through normal playback instead of seek re-feed.
+    spec.play_from_tick = Some(1205);
     // Let `.ToastVisible` entrance transition settle past opacity 0 -> 1.
     spec.pointer_steps
         .push(PointerStep::move_pixel([640, 200], 500_000_000));

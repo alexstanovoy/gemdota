@@ -62,13 +62,13 @@ pub const fn scene_panel_atlas_cell(size_q6: [i32; 2]) -> [u32; 2] {
     if max_dim > SCENE_PANEL_MAX_CELL_SIDE {
         let max_u64 = max_dim as u64;
         let cap_u64 = SCENE_PANEL_MAX_CELL_SIDE as u64;
-        let mut cw = ((w_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        let mut cw = ((w_px as u64) * cap_u64).div_ceil(max_u64);
         if cw < 1 {
             cw = 1;
         } else if cw > cap_u64 {
             cw = cap_u64;
         }
-        let mut ch = ((h_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        let mut ch = ((h_px as u64) * cap_u64).div_ceil(max_u64);
         if ch < 1 {
             ch = 1;
         } else if ch > cap_u64 {
@@ -104,13 +104,13 @@ pub const fn blur_atlas_cell(bounds_q6: [i32; 4]) -> ([u32; 2], [u32; 2]) {
     if max_dim > BLUR_MAX_CELL_SIDE {
         let max_u64 = max_dim as u64;
         let cap_u64 = BLUR_MAX_CELL_SIDE as u64;
-        let mut cw = ((w_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        let mut cw = ((w_px as u64) * cap_u64).div_ceil(max_u64);
         if cw < 1 {
             cw = 1;
         } else if cw > cap_u64 {
             cw = cap_u64;
         }
-        let mut ch = ((h_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        let mut ch = ((h_px as u64) * cap_u64).div_ceil(max_u64);
         if ch < 1 {
             ch = 1;
         } else if ch > cap_u64 {

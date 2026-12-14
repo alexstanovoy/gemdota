@@ -77,6 +77,7 @@ try {
     if (!jobsResp.ok) throw new Error(`jobs.json HTTP ${jobsResp.status}`);
     const jobs = await jobsResp.json();
     const runner = await WebCaptureRunner.init();
+    await fetch("/adapter", { method: "POST", body: runner.adapter_info() });
     let mountedPack = null;
     for (const job of jobs) {
         if (mountedPack !== job.pack_url) {
@@ -493,6 +494,10 @@ fn serve_post(
     path: &str,
     body: &[u8],
 ) -> std::io::Result<()> {
+    if path == "/adapter" {
+        eprintln!("WEB_CAPTURE_ADAPTER: {}", String::from_utf8_lossy(body));
+        return send_simple(stream, 200, "OK", "text/plain", b"ok");
+    }
     if path == "/done" {
         if let Err(err) = state.events.send(ServerEvent::Done) {
             eprintln!("capture /done receiver closed: {err}");

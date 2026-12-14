@@ -70,6 +70,8 @@ pub struct FrameSpec {
     pub replay_bytes: Option<Vec<u8>>,
     pub pack_dir: PathBuf,
     pub tick: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_from_tick: Option<u32>,
     #[serde(default)]
     pub fraction_q16: u16,
     pub perspective: CapturePerspective,
@@ -105,6 +107,7 @@ impl FrameSpec {
             id: self.id.clone(),
             scene: self.scene.clone(),
             tick: self.tick,
+            play_from_tick: self.play_from_tick,
             fraction_q16: self.fraction_q16,
             perspective: self.perspective,
             viewport: self.viewport,

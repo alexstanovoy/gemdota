@@ -153,6 +153,7 @@ fn run(cli: Cli) -> Result<(), CaptureError> {
                 replay_bytes: None,
                 pack_dir: cli.pack,
                 tick: cli.tick,
+                play_from_tick: None,
                 fraction_q16: cli.fraction_q16,
                 perspective: cli.perspective,
                 viewport: cli.viewport,

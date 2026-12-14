@@ -19,7 +19,7 @@ use gemdota2_ui::{
     DocumentId, Pointer, PointerEvent, UiTime, Viewport,
     menu::{Dashboard, Settings},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 fn stock(id: u32) -> gemdota2_ui::Stock<'static> {
     let data = panorama::install();
@@ -359,7 +359,7 @@ fn full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended() {
 #[test]
 fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtrip() {
     use gemdota2_client::audio::AudioStage;
-    use gemdota2_client::menu::{MenuStage, accept_setting_key};
+    use gemdota2_client::menu::{MenuStage, SettingsPointer, accept_setting_key};
     use gemdota2_engine::api::{CameraRig, Keys};
 
     let mut clock = Clock::new(Manual::default());
@@ -446,9 +446,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t2 = t1.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t2,
-        Pointer::Mouse,
-        Gesture::Down,
-        vsync_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Down,
+            cursor: vsync_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -457,9 +459,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t3 = t2.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t3,
-        Pointer::Mouse,
-        Gesture::Up,
-        vsync_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Up,
+            cursor: vsync_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -507,9 +511,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t4 = t3.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t4,
-        Pointer::Mouse,
-        Gesture::Down,
-        edge_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Down,
+            cursor: edge_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -518,9 +524,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t5 = t4.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t5,
-        Pointer::Mouse,
-        Gesture::Up,
-        edge_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Up,
+            cursor: edge_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -577,9 +585,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t6 = t5.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t6,
-        Pointer::Mouse,
-        Gesture::Down,
-        atk_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Down,
+            cursor: atk_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -588,9 +598,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     let t7 = t6.after(Duration::from_nanos(1_000_000)).unwrap();
     menu.on_settings_pointer(
         t7,
-        Pointer::Mouse,
-        Gesture::Up,
-        atk_px,
+        SettingsPointer {
+            source: Pointer::Mouse,
+            gesture: Gesture::Up,
+            cursor: atk_px,
+        },
         &mut camera,
         &mut audio,
         &keys,
@@ -604,7 +616,18 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         ),
     );
     let consumed = menu
-        .on_settings_key("KeyX", true, false, false, true, &mut keys, &camera, &audio)
+        .on_settings_key(
+            "KeyX",
+            Modifiers {
+                alt: true,
+                ctrl: false,
+                shift: false,
+            },
+            true,
+            &mut keys,
+            &camera,
+            &audio,
+        )
         .unwrap();
     let expected_alt_x = Chord::from_w3c_code("KeyX", true, false, false).unwrap();
     expect(
@@ -705,8 +728,6 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
             }],
         ),
     );
-    let _ = Arc::strong_count(&panorama::install().locale);
-    let _ = Modifiers::default();
 }
 
 #[test]

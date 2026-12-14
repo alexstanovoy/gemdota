@@ -336,6 +336,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
         replay_bytes: None,
         pack_dir: fx.pack_dir.clone(),
         tick,
+        play_from_tick: None,
         fraction_q16: 0,
         perspective: CapturePerspective::Spectator,
         viewport: cases::DEFAULT_VIEWPORT,
@@ -516,6 +517,7 @@ fn hud_hover_tooltips_and_camera_stability() {
 #[test]
 fn native_vs_web_deterministic_parity() {
     let native = NativeHarness::new().expect("native Vulkan harness");
+    eprintln!("NATIVE_CAPTURE_ADAPTER: {:?}", native.adapter_info());
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
     let fx = fixture(&native);
 
@@ -666,6 +668,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         id: "live_vs_recorded_unified_capture".to_owned(),
         scene: gemdota2_testkit::capture::CaptureScene::Match,
         tick: target_tick,
+        play_from_tick: None,
         fraction_q16: 0,
         perspective: CapturePerspective::Spectator,
         viewport,

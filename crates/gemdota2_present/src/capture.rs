@@ -270,6 +270,11 @@ pub struct CaptureSpec {
     #[serde(default)]
     pub scene: CaptureScene,
     pub tick: u32,
+    /// Optional earlier tick to seek to and play forward from (stepping tick-by-tick through normal
+    /// playback so transient events like combat kills fire at their real timestamps without relying
+    /// on pre-target seek re-feed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_from_tick: Option<u32>,
     #[serde(default)]
     pub fraction_q16: u16,
     pub perspective: CapturePerspective,
@@ -729,10 +734,35 @@ pub async fn execute_capture(
             } else {
                 base
             };
+            let seek_tick = spec
+                .play_from_tick
+                .filter(|&start| start < spec.tick)
+                .unwrap_or(spec.tick);
             presenter.input(
                 t,
-                Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
+                Input::Transport(Control::Seek(Tick::from_record(seek_tick))),
             )?;
+            if seek_tick < spec.tick {
+                let rate_hz = presenter
+                    .match_snapshot(t)
+                    .frame
+                    .map(|f| f.rate().hz())
+                    .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
+                let tick_span_ns = 1_000_000_000_u64.div_ceil(u64::from(rate_hz.max(1)));
+                let max_steps = spec.tick.saturating_sub(seek_tick).saturating_add(8);
+                for _ in 0..max_steps {
+                    let cur = presenter
+                        .match_snapshot(t)
+                        .frame
+                        .map(|f| f.header().tick)
+                        .unwrap_or(seek_tick);
+                    if cur >= spec.tick {
+                        break;
+                    }
+                    t = advance_ns(t, tick_span_ns)?;
+                    presenter.step_headless(t)?;
+                }
+            }
             if spec.fraction_q16 > 0 {
                 let rate_hz = presenter
                     .match_snapshot(t)

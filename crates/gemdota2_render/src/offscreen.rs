@@ -347,20 +347,17 @@ impl Offscreen {
     fn blit_region_slot(
         &self,
         encoder: &mut CommandEncoder,
-        label: &'static str,
         target: &TextureView,
         bind: &BindGroup,
-        slot: u32,
-        atlas_rect: [u32; 4],
-        clear_first: bool,
+        blit: RegionBlit,
     ) -> u32 {
-        let load = if clear_first {
+        let load = if blit.clear_first {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         } else {
             wgpu::LoadOp::Load
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(label),
+            label: Some(blit.label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -372,12 +369,12 @@ impl Offscreen {
             })],
             ..Default::default()
         });
-        let [rx, ry, rw, rh] = atlas_rect;
+        let [rx, ry, rw, rh] = blit.atlas_rect;
         pass.set_viewport(rx as f32, ry as f32, rw as f32, rh as f32, 0.0, 1.0);
         pass.set_scissor_rect(rx, ry, rw, rh);
         pass.set_pipeline(&self.blur_pipeline);
         pass.set_bind_group(0, bind, &[]);
-        let v0 = slot * 3;
+        let v0 = blit.slot * 3;
         pass.draw(v0..v0 + 3, 0..1);
         1
     }
@@ -708,12 +705,14 @@ impl Offscreen {
             }
             calls += self.blit_region_slot(
                 encoder,
-                "offscreen-portrait-blit",
                 &self.portrait_out_2d,
                 &self.portrait_blit_bind,
-                (SCENE_BLIT_BASE + slot_i) as u32,
-                atlas_rect,
-                slot_i == 0,
+                RegionBlit {
+                    label: "offscreen-portrait-blit",
+                    slot: (SCENE_BLIT_BASE + slot_i) as u32,
+                    atlas_rect,
+                    clear_first: slot_i == 0,
+                },
             );
         }
         Ok((calls, uploaded))
@@ -818,14 +817,23 @@ impl Offscreen {
             }
             calls += self.blit_region_slot(
                 encoder,
-                "offscreen-particle-blit",
                 &self.particle_out_2d,
                 &self.particle_blit_bind,
-                (PARTICLE_BLIT_BASE + slot_i) as u32,
-                atlas_rect,
-                slot_i == 0,
+                RegionBlit {
+                    label: "offscreen-particle-blit",
+                    slot: (PARTICLE_BLIT_BASE + slot_i) as u32,
+                    atlas_rect,
+                    clear_first: slot_i == 0,
+                },
             );
         }
         Ok((calls, uploaded))
     }
+}
+
+struct RegionBlit {
+    label: &'static str,
+    slot: u32,
+    atlas_rect: [u32; 4],
+    clear_first: bool,
 }

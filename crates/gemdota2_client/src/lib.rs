@@ -1236,9 +1236,7 @@ impl Client {
         }
         if self.menu.on_settings_key(
             code,
-            modifiers.alt,
-            modifiers.ctrl,
-            modifiers.shift,
+            modifiers,
             down,
             self.router.keys_mut(),
             &self.camera,
@@ -1494,9 +1492,11 @@ impl Client {
         if self.menu.settings_open() {
             self.menu.on_settings_pointer(
                 at,
-                source,
-                gesture,
-                self.cursor,
+                menu::SettingsPointer {
+                    source,
+                    gesture,
+                    cursor: self.cursor,
+                },
                 &mut self.camera,
                 &mut self.audio,
                 self.router.keys(),
