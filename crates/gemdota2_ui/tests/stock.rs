@@ -312,12 +312,13 @@ fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
 #[test]
 fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
     use gemdota2_ui::{
-        PlayerText,
+        PlayerText, UiText,
         hud::{Kill, Participant, Side},
     };
     let at = UiTime::from_micros;
     let participant = |s| Participant {
-        name: PlayerText::new(s).unwrap(),
+        team_prefix: None,
+        name: UiText::Player(PlayerText::new(s).unwrap()),
         icon: None,
     };
     let mut hud = Hud::mount(mount(5), 4).unwrap();
@@ -328,6 +329,7 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
             victim: participant("B"),
             bounty: Some(203),
             side: Side::Ally,
+            streak: None,
         },
         Kill {
             at: at(920_000),
@@ -335,6 +337,7 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
             victim: participant("C"),
             bounty: None,
             side: Side::Enemy,
+            streak: None,
         },
     ];
     let facts = HudFacts {

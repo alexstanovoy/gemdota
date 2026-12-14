@@ -7,8 +7,8 @@ use crate::{
     gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
-    OverlayClip, OverlayGradient, OverlayMask, OverlayOpacityMask, OverlayQuad, OverlayRange,
-    OverlaySummary, PaintRegion, PaintSource,
+    MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, OverlayClip, OverlayGradient, OverlayMask,
+    OverlayOpacityMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
 };
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -164,6 +164,19 @@ impl Panorama {
         list: &DrawList,
         mut resolve: impl FnMut(&Source) -> Option<PaintRegion>,
     ) -> Result<(), PanoramaError> {
+        self.begin_refresh(cut, list, &mut resolve)?;
+        self.finish_refresh(cut, list, false, resolve)
+    }
+
+    /// Phase 1 of a refresh: validate main op/clip/gradient metadata and compile every
+    /// per-panel blur layer so callers can budget and schedule `BlurPass` BEFORE resolving
+    /// main-pass `LayerBlur` composite quads in [`Self::finish_refresh`].
+    pub fn begin_refresh(
+        &mut self,
+        cut: &mut OverlayCut,
+        list: &DrawList,
+        mut resolve: impl FnMut(&Source) -> Option<PaintRegion>,
+    ) -> Result<(), PanoramaError> {
         if self.document != list.document() || !Arc::ptr_eq(&self.fonts, list.font_set()) {
             return Err(PanoramaError::Invalid("new Panorama baseline required"));
         }
@@ -193,13 +206,7 @@ impl Panorama {
                         .clips()
                         .get(i as usize)
                         .ok_or(PanoramaError::Invalid("Panorama clip index"))?;
-                    let [a, b, c, d] = clip.corners;
-                    let complex = clip.radii.iter().any(|&r| r > 0)
-                        || a[1] != b[1]
-                        || b[0] != c[0]
-                        || c[1] != d[1]
-                        || d[0] != a[0];
-                    if complex {
+                    if draw::is_complex_clip(clip) {
                         cut.complex_clips += 1;
                         if cut.clips.len() >= 256 {
                             return Err(PanoramaError::Limit("complex clip count"));
@@ -276,12 +283,27 @@ impl Panorama {
 
         // Compile every per-panel blur layer using the shared glyph atlas and resolver.
         for layer in list.blur_layers() {
-            let compiled = self.compile_blur_layer(layer, cut, &mut resolve)?;
+            let compiled = match self.compile_blur_layer(layer, cut, &mut resolve) {
+                Ok(compiled) => compiled,
+                Err(PanoramaError::Limit(_)) => OverlayBlurLayer::default(),
+                Err(other) => return Err(other),
+            };
             cut.blur_layers.push(compiled);
         }
+        Ok(())
+    }
 
+    /// Phase 2 of a refresh: compile main-pass quads after `BlurPass` budgeting has decided
+    /// which blur layers are actually scheduled for rendering.
+    pub fn finish_refresh(
+        &mut self,
+        cut: &mut OverlayCut,
+        list: &DrawList,
+        force_full: bool,
+        mut resolve: impl FnMut(&Source) -> Option<PaintRegion>,
+    ) -> Result<(), PanoramaError> {
         let full = 0..cut.length;
-        let ranges = if self.baseline || cut.clips_changed || cut.gradients_changed {
+        let ranges = if self.baseline || cut.clips_changed || cut.gradients_changed || force_full {
             std::slice::from_ref(&full)
         } else {
             list.updates()
@@ -333,14 +355,8 @@ impl Panorama {
                         .clips
                         .get(i as usize)
                         .ok_or(PanoramaError::Invalid("blur layer clip index"))?;
-                    let [a, b, c, d] = clip.corners;
-                    let complex = clip.radii.iter().any(|&r| r > 0)
-                        || a[1] != b[1]
-                        || b[0] != c[0]
-                        || c[1] != d[1]
-                        || d[0] != a[0];
-                    if complex {
-                        if clips.len() >= 64 {
+                    if draw::is_complex_clip(clip) {
+                        if clips.len() >= MAX_BLUR_CLIPS {
                             return Err(PanoramaError::Limit("blur layer clip count"));
                         }
                         clips.push(OverlayClip {
@@ -393,6 +409,9 @@ impl Panorama {
                 resolve,
                 &mut missing_flag,
             )?;
+            if gradients.len() > MAX_BLUR_GRADIENTS {
+                return Err(PanoramaError::Limit("blur layer gradient count"));
+            }
             quads.push(quad);
         }
         Ok(OverlayBlurLayer {

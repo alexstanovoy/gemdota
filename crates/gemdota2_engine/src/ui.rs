@@ -346,7 +346,8 @@ impl MatchHud {
     }
 
     pub fn chat_push_char(&mut self, ch: char) {
-        if self.chat_active && self.chat_draft.chars().count() < 120 {
+        let limit = self.hud.chat_max_chars();
+        if self.chat_active && self.chat_draft.chars().count() < limit {
             self.chat_draft.push(ch);
         }
     }
@@ -530,7 +531,7 @@ impl MatchHud {
                 .take(self.hud.chat_capacity()),
         );
         self.messages.reverse();
-        if snap.authority.seat.is_none() && self.chat_active {
+        if snap.authority.seek.is_some() && self.chat_active {
             self.close_chat();
         }
         let chat_draft = if self.chat_active && !self.chat_draft.is_empty() {
@@ -544,6 +545,14 @@ impl MatchHud {
             Perspective::Team(team) => Some(team),
             Perspective::Spectator => player.map(|p| p.team),
         };
+        let team_token = |team: Team| -> Option<LocKey> {
+            let key = match team {
+                Team::Radiant => "DOTA_GoodGuysShort",
+                Team::Dire => "DOTA_BadGuysShort",
+                Team::Neutral | Team::Demo => "DOTA_Location_Name_Neutral",
+            };
+            self.hud.ui.token(key).ok()
+        };
         for rec in snap.kills {
             if rec.at > snap.at {
                 continue;
@@ -555,8 +564,56 @@ impl MatchHud {
                         .or_else(|| self.hero_portraits.get(&h))
                         .cloned()
                 });
+                let (team_prefix, name) = match &p.kind {
+                    crate::api::KillPartyKind::Hero { name } => {
+                        (None, UiText::Player(PlayerText::new(name)?))
+                    }
+                    crate::api::KillPartyKind::Team(team) => (
+                        None,
+                        UiText::Token(
+                            team_token(*team).ok_or(Error::InvalidBinding("missing team token"))?,
+                        ),
+                    ),
+                    crate::api::KillPartyKind::Courier(team) => (
+                        team_token(*team),
+                        UiText::Token(self.hud.ui.token("DOTA_Glossary_Items_Courier")?),
+                    ),
+                    crate::api::KillPartyKind::Roshan => (
+                        None,
+                        UiText::Token(
+                            self.hud
+                                .ui
+                                .token("dota_page_match_details_kill_info_roshan")?,
+                        ),
+                    ),
+                    crate::api::KillPartyKind::Tower { team, .. } => (
+                        team_token(*team),
+                        UiText::Token(
+                            self.hud
+                                .ui
+                                .token("dota_page_match_details_kill_info_tower")?,
+                        ),
+                    ),
+                    crate::api::KillPartyKind::Barracks(team) => (
+                        team_token(*team),
+                        UiText::Token(
+                            self.hud
+                                .ui
+                                .token("dota_page_match_details_kill_info_barracks")?,
+                        ),
+                    ),
+                    crate::api::KillPartyKind::Ancient(team) => (
+                        team_token(*team),
+                        UiText::Token(self.hud.ui.token("DOTA_Location_Name_Ancient")?),
+                    ),
+                    crate::api::KillPartyKind::Outpost(team) => (
+                        team_token(*team),
+                        UiText::Token(self.hud.ui.token("DOTA_OutpostName_Default")?),
+                    ),
+                };
                 Ok(hud::Participant {
-                    name: PlayerText::new(&p.name)?,
+                    team_prefix,
+                    name,
                     icon,
                 })
             };
@@ -566,21 +623,24 @@ impl MatchHud {
                 _ => hud::Side::Neutral,
             };
             let killer = rec.killer.as_ref().map(make_party).transpose()?;
-            let mut victim = make_party(&rec.victim)?;
-            if rec.streak >= 2 {
-                let suffix = match rec.streak {
-                    2 => " [DOUBLE]",
-                    3 => " [TRIPLE]",
-                    4 => " [ULTRA]",
-                    _ => " [RAMPAGE]",
+            let victim = make_party(&rec.victim)?;
+            let streak = if rec.streak >= 2 && killer.is_some() {
+                let key = match rec.streak {
+                    2 => "TE_MK_DOUBLE_KILL",
+                    3 => "TE_MK_TRIPLE_KILL",
+                    4 => "TE_MK_QUAD_KILL",
+                    _ => "TE_MK_QUINTUPLE_KILL",
                 };
-                victim.name = PlayerText::new(&format!("{}{suffix}", victim.name.as_str()))?;
-            }
+                self.hud.ui.token(key).ok()
+            } else {
+                None
+            };
             self.kills.push(hud::Kill {
                 at: ui_time(rec.at),
                 killer,
                 victim,
                 bounty: rec.bounty,
+                streak,
                 side,
             });
         }
@@ -629,8 +689,9 @@ impl MatchHud {
         });
         let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
         let map = self.build_minimap(frame, snap.at);
+        let shop_seat = snap.authority.seat.or(inspected_seat);
         self.shop
-            .sync(frame, inspected_seat, can_command, quotes, &self.item_icons)?;
+            .sync(frame, shop_seat, can_command, quotes, &self.item_icons)?;
         let shop_toggle = self.shop.toggle_action();
         let talents = self.build_talents(frame, player, can_command);
         let transport = self.build_transport(snap, frame, player);
@@ -953,19 +1014,18 @@ impl MatchHud {
                 ])
             };
             let snap_view = frame.shop_view();
-            // Low-resolution FoW tinting under team POV (Spectator has viewer == None -> clear map).
-            if let Some(viewer) = snap_view.viewer {
+            // Unified FoW overlay using the exact same `collect_team_sight`, `perspective`,
+            // and `all_vision` source of truth as the 3D world Fog-of-War grid.
+            if let Perspective::Team(viewer) = frame.perspective()
+                && !frame.all_vision()
+            {
                 const GRID: u8 = 16;
                 let mut alpha = alloc::vec![135u8; usize::from(GRID) * usize::from(GRID)];
-                for unit in &snap_view.units {
-                    if unit.team != viewer {
-                        continue;
-                    }
-                    let radius = unit
-                        .vision_radius
-                        .map_or(800i64, |r| i64::from(r.to_int()).max(256));
-                    let ux = i64::from(unit.pos.x.to_int());
-                    let uy = i64::from(unit.pos.y.to_int());
+                let sources = crate::api::collect_team_sight(frame, viewer);
+                for src in sources {
+                    let radius = i64::from(src.radius.to_int());
+                    let ux = i64::from(src.pos.x.to_int());
+                    let uy = i64::from(src.pos.y.to_int());
                     let r2 = radius * radius;
                     for row in 0..i64::from(GRID) {
                         let cy = i64::from(min_y) + span_y_i64

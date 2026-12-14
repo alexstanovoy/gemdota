@@ -204,6 +204,9 @@ impl Hud {
     pub fn chat_capacity(&self) -> usize {
         self.chat.capacity()
     }
+    pub fn chat_max_chars(&self) -> usize {
+        self.chat.max_chars()
+    }
     pub fn minimap_frame(&self) -> PanelId {
         self.minimap_frame
     }

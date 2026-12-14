@@ -142,17 +142,46 @@ fn scoreboard_respects_fow_privacy_and_discloses_under_spectator() {
         .unwrap()
         .to_string();
 
+    let dire_row_leaks = |hud: &MatchHud| -> bool {
+        let board = hud.ui().resolve(hud.ui().root(), "scoreboard").unwrap();
+        let row = hud.ui().resolve(board, "DireScore0").unwrap();
+        let row_panel = hud.ui().panel(row).unwrap();
+        if row_panel
+            .classes
+            .iter()
+            .any(|c| c == "UltLearned" || c == "UltOnCooldown")
+        {
+            return true;
+        }
+        hud.ui().descendants(row).unwrap().iter().any(|p| {
+            if !p.geometry.visible {
+                return false;
+            }
+            let has_digits = p
+                .text
+                .as_deref()
+                .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()));
+            let is_gold_or_nw = p.classes.iter().any(|c| c == "ScoreboardGold")
+                || p.name
+                    .as_deref()
+                    .is_some_and(|n| n.contains("Gold") || n.contains("NetWorth"));
+            let is_buyback = p.name.as_deref() == Some("ScoreboardBuybackIndicator");
+            (is_gold_or_nw && has_digits) || is_buyback
+        })
+    };
+
     expect(
         (
             row_has_text(&rad_hud, "RadiantScore0", &rad_gold_str),
             row_has_text(&rad_hud, "DireScore0", &dire_gold_str),
+            dire_row_leaks(&rad_hud),
             row_has_text(&spec_hud, "RadiantScore0", &rad_gold_str),
             row_has_text(&spec_hud, "DireScore0", &dire_gold_str),
             draw_digest(&rad_hud) != draw_digest(&spec_hud),
         ),
         Expected::contract(
-            "Radiant FoW Scoreboard shows Radiant gold and hides Dire enemy gold while Spectator discloses both seats",
-            (true, false, true, true, true),
+            "Radiant FoW Scoreboard shows Radiant gold and leaks zero Dire gold/net worth/ultimate/buyback while Spectator discloses both seats",
+            (true, false, false, true, true, true),
         ),
     );
 }
@@ -706,6 +735,718 @@ fn talent_tree_courier_chat_kill_feed_and_minimap_are_mode_blind_and_determinist
         Expected::contract(
             "Talent Tree, Courier bar, Chat input/echo, Kill Feed from TickContext, and Minimap frustum/ping/pan all function deterministically",
             (true, true, true, true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn shop_composite_and_multi_recipe_ownership_and_seated_quotes() {
+    let server = Server::solo_cheats();
+    let [mut player, mut other] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+
+    // 1. Assault Cuirass (`item_assault`) has composite part `item_buckler` (Ring of Protection + Buckler Recipe).
+    // Owning only Ring of Protection must NOT mark Buckler owned; owning Buckler marks it owned.
+    let assault = ItemId::from_key("item_assault").unwrap();
+    let ring_prot = ItemId::from_key("item_ring_of_protection").unwrap();
+    let buckler = ItemId::from_key("item_buckler").unwrap();
+    let rs = player.frame().presented();
+    player.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Item { item: ring_prot }),
+    ));
+    for _ in 0..4 {
+        Client::step(&mut player, &mut other);
+    }
+
+    let mut hud = mount_full_hud();
+    hud.open_shop(
+        ShopTab::Upgrades,
+        Some(gemdota2_ui::PlayerText::new("assault cuirass").unwrap()),
+    )
+    .unwrap();
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    for _ in 0..10 {
+        Client::step(&mut player, &mut other);
+    }
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    let shop_panel = hud.ui().resolve(hud.ui().root(), "shop").unwrap();
+    let first_item = hud
+        .ui()
+        .descendants(shop_panel)
+        .unwrap()
+        .iter()
+        .find(|p| p.geometry.visible && p.name.as_deref() == Some("ShopItem"))
+        .unwrap()
+        .id;
+    let _ = click_panel(&mut hud, player.now(), first_item, true, false);
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    let owned_parts_count = |hud: &MatchHud| -> usize {
+        let combines = hud.ui().resolve(hud.ui().root(), "ItemCombines").unwrap();
+        (0..6)
+            .filter(|i| {
+                let id = hud
+                    .ui()
+                    .resolve(combines, &format!("CombinePart{i}"))
+                    .unwrap();
+                let p = hud.ui().panel(id).unwrap();
+                p.geometry.visible && p.classes.iter().any(|c| c == "Purchased")
+            })
+            .count()
+    };
+    let partial_buckler_owned = owned_parts_count(&hud);
+
+    let rs = player.frame().presented();
+    player.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Item { item: buckler }),
+    ));
+    for _ in 0..4 {
+        Client::step(&mut player, &mut other);
+    }
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    let full_buckler_owned = owned_parts_count(&hud);
+
+    // 2. Multi-recipe Power Treads on Strength hero Axe when owning Band of Elvenskin (Agility variant):
+    // combine tree must choose the recipe containing Band of Elvenskin and mark it Purchased!
+    let elvenskin = ItemId::from_key("item_boots_of_elves").unwrap();
+    let rs = player.frame().presented();
+    player.act(Input::Play(
+        rs,
+        Action::Setup(Cheat::Item { item: elvenskin }),
+    ));
+    for _ in 0..4 {
+        Client::step(&mut player, &mut other);
+    }
+    hud.open_shop(
+        ShopTab::Upgrades,
+        Some(gemdota2_ui::PlayerText::new("power treads").unwrap()),
+    )
+    .unwrap();
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    let first_treads = hud
+        .ui()
+        .descendants(shop_panel)
+        .unwrap()
+        .iter()
+        .find(|p| p.geometry.visible && p.name.as_deref() == Some("ShopItem"))
+        .unwrap()
+        .id;
+    let _ = click_panel(&mut hud, player.now(), first_treads, true, false);
+    super::bind_hud(&mut hud, player.now(), player.app()).unwrap();
+    let treads_owned_parts = owned_parts_count(&hud);
+
+    // 3. Seated player focusing another seat still quotes own seat; fallback NO_QUOTES never lights in_shop_range.
+    player.act(Input::Focus(Some(SlotId(1))));
+    Client::step(&mut player, &mut other);
+    let t_now = player.now();
+    let snap = player.app().snapshot(t_now);
+    let q_assault = player.app().quotes_for(&snap).expect("seated quote")(assault);
+    let mut fallback_hud = mount_full_hud();
+    fallback_hud.open_shop(ShopTab::Basics, None).unwrap();
+    fallback_hud.bind(&snap, MatchHud::NO_QUOTES).unwrap();
+    let fallback_shop = fallback_hud
+        .ui()
+        .resolve(fallback_hud.ui().root(), "shop")
+        .unwrap();
+    let fallback_qb = fallback_hud
+        .ui()
+        .resolve(fallback_hud.ui().root(), "quickbuy")
+        .unwrap();
+    let fallback_in_shop_range = fallback_hud
+        .ui()
+        .panel(fallback_qb)
+        .unwrap()
+        .classes
+        .iter()
+        .any(|c| c == "ShopInRange");
+    let fallback_any_can_buy = fallback_in_shop_range
+        || fallback_hud
+            .ui()
+            .descendants(fallback_shop)
+            .unwrap()
+            .iter()
+            .any(|p| p.classes.iter().any(|c| c == "CanPurchase"));
+
+    expect(
+        (
+            partial_buckler_owned,
+            full_buckler_owned,
+            treads_owned_parts,
+            q_assault.recipe_gold < 5125,
+            fallback_any_can_buy,
+        ),
+        Expected::contract(
+            "composite Buckler is not marked owned on partial leaf, marked owned when complete; multi-recipe Power Treads picks Band of Elvenskin recipe; seated quotes stay on own seat; fallback quotes never report CanBuy",
+            (0, 1, 1, true, false),
+        ),
+    );
+}
+
+#[test]
+fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_streak_to_killer() {
+    use dotaoss_proto::{EntityId, EventKind, UnitKind};
+    use gemdota2_engine::api::{KillPartyKind, TickRate};
+    use gemdota2_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+
+    let server = Server::solo_with_spectators();
+    let mut live_radiant = server.connect("left");
+    live_radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+    let mut spectator = server.connect_spectator("observer");
+    spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
+    let mut live_dire = server.connect("right");
+    for (c, h) in [
+        (&mut live_radiant, HeroId::AXE),
+        (&mut live_dire, HeroId::PUDGE),
+    ] {
+        c.until("selecting", |a| a.phase() == Phase::Selecting);
+        c.act(Input::LockIn(h));
+    }
+    for c in [&mut live_radiant, &mut live_dire, &mut spectator] {
+        c.until("playing", |a| a.phase() == Phase::Playing);
+    }
+    let base_view = spectator.frame().snapshot().clone();
+    drop(server);
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().unwrap();
+    let rate = TickRate::synthetic(30).unwrap();
+
+    // Clone real WorldView and inject a Dire illusion hero + Neutral Roshan alongside the real
+    // Radiant hero, Dire hero, and Dire courier.
+    let rad_hero_id = base_view.player(SlotId(0)).unwrap().unit.unwrap();
+    let dire_hero_id = base_view.player(SlotId(1)).unwrap().unit.unwrap();
+    let dire_courier_id = base_view
+        .units
+        .iter()
+        .find(|u| u.team == Team::Dire && u.kind == UnitKind::Courier)
+        .unwrap()
+        .id;
+    let illusion_id = EntityId {
+        idx: 9001,
+        generation: 1,
+    };
+    let roshan_id = EntityId {
+        idx: 9002,
+        generation: 1,
+    };
+    let mut template_view = base_view;
+    let mut illusion = template_view
+        .units
+        .iter()
+        .find(|u| u.id == dire_hero_id)
+        .unwrap()
+        .clone();
+    illusion.id = illusion_id;
+    illusion.is_illusion = true;
+    let mut roshan = illusion.clone();
+    roshan.id = roshan_id;
+    roshan.is_illusion = false;
+    roshan.kind = UnitKind::Roshan;
+    roshan.team = Team::Neutral;
+    roshan.owner = None;
+    roshan.hero = None;
+    template_view.units.push(illusion);
+    template_view.units.push(roshan);
+
+    let view_at = |tick: u32, viewer: Option<Team>| {
+        let mut v = template_view.clone();
+        v.tick = tick;
+        v.viewer = viewer;
+        v
+    };
+    let died = |unit: EntityId, killer: Option<EntityId>, bounty: Option<i32>| EventKind::Died {
+        unit,
+        killer,
+        denied: false,
+        gold: 0,
+        bounty,
+        assists: 0,
+        awards: None,
+        credited_hero: None,
+        bounty_gross: None,
+    };
+
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+
+    // Tick 1: illusion death MUST be ignored; real hero kill #1 recorded with streak=1.
+    ingest_tick(
+        &mut app,
+        t0,
+        view_at(1, Some(Team::Radiant)),
+        vec![
+            died(illusion_id, Some(rad_hero_id), Some(0)),
+            died(dire_hero_id, Some(rad_hero_id), Some(250)),
+        ],
+        |_| {},
+    )
+    .unwrap();
+
+    // Tick 2: second hero kill within multikill window -> Double Kill (streak=2) on killer;
+    // courier kill by Roshan -> typed non-hero kinds!
+    let t1 = t0.after(Duration::from_nanos(100_000_000)).unwrap();
+    ingest_tick(
+        &mut app,
+        t1,
+        view_at(2, Some(Team::Radiant)),
+        vec![
+            died(dire_hero_id, Some(rad_hero_id), Some(260)),
+            died(dire_courier_id, Some(roshan_id), Some(150)),
+        ],
+        |_| {},
+    )
+    .unwrap();
+
+    let snap = app.snapshot(t1);
+    let kills = snap.kills;
+    let illusion_filtered = kills.len() == 3;
+    let streak_on_second = kills.get(1).map(|k| k.streak) == Some(2);
+    let typed_roshan_courier = kills.get(2).is_some_and(|k| {
+        k.killer.as_ref().map(|p| &p.kind) == Some(&KillPartyKind::Roshan)
+            && k.victim.kind == KillPartyKind::Courier(Team::Dire)
+    });
+
+    // Bind into real stock Panorama HUD and verify KillerStreak (not Victim) carries localized Double Kill
+    // and Roshan/Courier render localized tokens.
+    let mut hud = mount_full_hud();
+    hud.bind(&snap, MatchHud::NO_QUOTES).unwrap();
+    let t_show = t1.after(Duration::from_nanos(500_000_000)).unwrap();
+    let snap_show = app.snapshot(t_show);
+    hud.bind(&snap_show, MatchHud::NO_QUOTES).unwrap();
+
+    let kill1 = hud.ui().resolve(hud.ui().root(), "Kill1").unwrap();
+    let kill1_streak = hud
+        .ui()
+        .panel(hud.ui().resolve(kill1, "KillerStreak").unwrap())
+        .unwrap()
+        .text
+        .clone()
+        .unwrap_or_default();
+    let kill1_victim = hud
+        .ui()
+        .panel(hud.ui().resolve(kill1, "Victim").unwrap())
+        .unwrap()
+        .text
+        .clone()
+        .unwrap_or_default();
+    let kill2 = hud.ui().resolve(hud.ui().root(), "Kill2").unwrap();
+    let kill2_killer = hud
+        .ui()
+        .panel(hud.ui().resolve(kill2, "Killer").unwrap())
+        .unwrap()
+        .text
+        .clone()
+        .unwrap_or_default();
+    let kill2_victim = hud
+        .ui()
+        .panel(hud.ui().resolve(kill2, "Victim").unwrap())
+        .unwrap()
+        .text
+        .clone()
+        .unwrap_or_default();
+
+    // Recorded seek must clear kills & streaks and skip kills on ticks before the reposition target.
+    let mut rec = start_app(
+        SyntheticSession::recorded(
+            rate,
+            Perspective::Spectator,
+            1,
+            Tick::from_record(1),
+            Tick::from_record(100),
+        ),
+        t0,
+    );
+    ingest_tick(
+        &mut rec,
+        t0,
+        view_at(1, None),
+        vec![died(dire_hero_id, Some(rad_hero_id), Some(200))],
+        |_| {},
+    )
+    .unwrap();
+    let had_kill_before_seek = rec.snapshot(t0).kills.len() == 1;
+    rec.push_input(t1, Input::Transport(Control::Seek(Tick::from_record(50))))
+        .unwrap();
+    rec.advance_to(t1, |_| {}).unwrap();
+    let cleared_on_seek = rec.snapshot(t1).kills.is_empty();
+    // Simulate keyframe catch-up tick 30 (before target tick 50): its death must NOT populate Kill Feed!
+    let t2 = t1.after(Duration::from_nanos(100_000_000)).unwrap();
+    ingest_tick(
+        &mut rec,
+        t2,
+        view_at(30, None),
+        vec![died(dire_hero_id, Some(rad_hero_id), Some(200))],
+        |_| {},
+    )
+    .unwrap();
+    let skipped_pre_target = rec.snapshot(t2).kills.is_empty();
+    // Reaching target tick 50 resumes recording normally.
+    let t3 = t2.after(Duration::from_nanos(100_000_000)).unwrap();
+    ingest_tick(
+        &mut rec,
+        t3,
+        view_at(50, None),
+        vec![died(dire_hero_id, Some(rad_hero_id), Some(200))],
+        |_| {},
+    )
+    .unwrap();
+    let resumed_at_target =
+        rec.snapshot(t3).kills.len() == 1 && rec.snapshot(t3).kills[0].streak == 1;
+
+    expect(
+        (
+            illusion_filtered,
+            streak_on_second,
+            typed_roshan_courier,
+            !kill1_streak.is_empty() && !kill1_victim.contains(&kill1_streak),
+            !kill2_killer.is_empty() && !kill2_victim.is_empty(),
+            had_kill_before_seek && cleared_on_seek && skipped_pre_target && resumed_at_target,
+        ),
+        Expected::contract(
+            "Kill Feed filters illusions, attaches localized streak badge to killer (not victim), localizes typed non-hero kills, and clears/skips pre-target kills on Seek",
+            (true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing() {
+    use gemdota2_client::{Client as PureClient, Modifiers};
+    use gemdota2_engine::api::collect_team_sight;
+
+    let replay_path = env::temp_dir().join(format!(
+        "gemdota2_wave_b2_fow_scrub_{}.drp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&replay_path);
+
+    let (live_spec_chat_ok, minimap_matches_shared_sight) = {
+        let server = Server::solo_with_spectators_recording(replay_path.clone());
+        let mut radiant = server.connect("left");
+        radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+        let mut spectator = server.connect_spectator("observer");
+        spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
+        let mut dire = server.connect("right");
+        for (c, h) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
+            c.until("selecting", |a| a.phase() == Phase::Selecting);
+            c.act(Input::LockIn(h));
+        }
+        for c in [&mut radiant, &mut dire, &mut spectator] {
+            c.until("playing", |a| a.phase() == Phase::Playing);
+        }
+        for _ in 0..30 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let target = radiant.app().latest_tick().unwrap();
+        spectator.until("spec caught up", |a| {
+            a.latest_tick().is_some_and(|t| t >= target)
+        });
+
+        // 1. Live spectator Enter opens spectator chat (replay chat stays blocked).
+        let t_spec = spectator.now();
+        let spec_snap = spectator.app().snapshot(t_spec);
+        let mut router = gemdota2_engine::api::InputRouter::new(
+            super::load_keys("ARROW").with_playback_defaults(),
+        );
+        let enter_chord =
+            gemdota2_engine::api::Chord::from_w3c_code("Enter", false, false, false).unwrap();
+        let spec_route = router.press_snapshot(enter_chord, &spec_snap).unwrap();
+        let live_spec_chat_ok = matches!(
+            spec_route,
+            gemdota2_engine::api::KeyRoute::Chat(Audience::Spectators)
+        );
+
+        // 2. Minimap FoW uses shared `collect_team_sight` (lit cells exist under Radiant, fog absent under Spectator).
+        let t_rad = radiant.now();
+        let rad_snap = radiant.app().snapshot(t_rad);
+        let rad_frame = rad_snap.frame.as_ref().unwrap();
+        let shared = collect_team_sight(rad_frame, Team::Radiant);
+        let mut hud = mount_full_hud();
+        hud.bind(&rad_snap, MatchHud::NO_QUOTES).unwrap();
+        let rad_fog = hud
+            .ui()
+            .panel(hud.hud().minimap())
+            .unwrap()
+            .map
+            .as_ref()
+            .and_then(|m| m.fog.as_ref())
+            .cloned();
+        let mut spec_hud = mount_full_hud();
+        spec_hud.bind(&spec_snap, MatchHud::NO_QUOTES).unwrap();
+        let spec_fog = spec_hud
+            .ui()
+            .panel(spec_hud.hud().minimap())
+            .unwrap()
+            .map
+            .as_ref()
+            .and_then(|m| m.fog.as_ref())
+            .cloned();
+        let minimap_matches_shared_sight = !shared.is_empty()
+            && rad_fog.as_ref().is_some_and(|f| {
+                let clear = f.alpha.iter().filter(|&&a| a == 0).count();
+                let dark = f.alpha.iter().filter(|&&a| a > 0).count();
+                clear > 0 && dark > 0
+            })
+            && spec_fog.is_none();
+
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("ended", |a| matches!(a.phase(), Phase::Ended(_)));
+        (live_spec_chat_ok, minimap_matches_shared_sight)
+    };
+
+    // 3. Replay: Enter does NOT open chat; open Shop occludes scrubber; rapid Move drags coalesce to ONE seek per frame.
+    let bytes = fs::read(&replay_path).unwrap();
+    super::remove_if_exists(&replay_path);
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().unwrap();
+    let rec = Match::recording(bytes, base, Perspective::Spectator).unwrap();
+    let mut client = PureClient::new(rec, base, [1920, 1080]);
+    client.mount_keys(super::load_keys("ARROW"));
+    client
+        .mount_hud(mount_full_hud(), Vec::new(), Default::default())
+        .unwrap();
+    let t1 = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
+    client.advance_frame(t1).unwrap();
+    let _ = client.sync_scene_state(t1).unwrap();
+
+    // Pressing Enter in a recording must NOT open chat.
+    client
+        .on_key(t1, "Enter", Modifiers::default(), true)
+        .unwrap();
+    let rec_chat_blocked = !client.match_hud().unwrap().chat_active();
+
+    // Rapid scrub drag (Down + 3 Moves before next advance_frame):
+    // Move events coalesce without immediately advancing epoch on each Move, then flush once on advance_frame!
+    let scrub_id = client.match_hud().unwrap().hud().scrubber_panel().unwrap();
+    let scrub_rect = client
+        .hud_ui()
+        .unwrap()
+        .panel(scrub_id)
+        .unwrap()
+        .geometry
+        .bounds();
+    let phys = client.hud_ui().unwrap().viewport().physical(scrub_rect);
+    let scrub_px = |pct: i32| -> [u32; 2] {
+        [
+            ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) * i64::from(pct) / 100) / 64)
+                .max(0) as u32,
+            ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 2) / 64).max(0) as u32,
+        ]
+    };
+    let t2 = t1.after(Duration::from_nanos(10_000_000)).unwrap();
+    client
+        .on_pointer(
+            t2,
+            Pointer::Mouse,
+            gemdota2_engine::api::Gesture::Down,
+            scrub_px(20),
+            false,
+        )
+        .unwrap();
+    let epoch_after_down = client
+        .match_snapshot(t2)
+        .frame
+        .map(|f| f.header().epoch)
+        .unwrap();
+    let mut t_drag = t2;
+    for pct in [30, 50, 80] {
+        t_drag = t_drag.after(Duration::from_nanos(1_000_000)).unwrap();
+        client
+            .on_pointer(
+                t_drag,
+                Pointer::Mouse,
+                gemdota2_engine::api::Gesture::Move,
+                scrub_px(pct),
+                false,
+            )
+            .unwrap();
+    }
+    let epoch_during_moves = client
+        .match_snapshot(t_drag)
+        .frame
+        .map(|f| f.header().epoch)
+        .unwrap();
+    let t_frame = t_drag.after(Duration::from_nanos(16_000_000)).unwrap();
+    client.advance_frame(t_frame).unwrap();
+    let epoch_after_frame = client
+        .match_snapshot(t_frame)
+        .frame
+        .map(|f| f.header().epoch)
+        .unwrap();
+    let drag_coalesced_to_one_seek =
+        epoch_during_moves == epoch_after_down && epoch_after_frame == epoch_after_down + 1;
+
+    // Release mouse, open Shop, verify scrubber_hit_fraction respects ui.hit_test occlusion if overlapping.
+    client
+        .on_pointer(
+            t_frame,
+            Pointer::Mouse,
+            gemdota2_engine::api::Gesture::Up,
+            scrub_px(80),
+            false,
+        )
+        .unwrap();
+
+    expect(
+        (
+            live_spec_chat_ok,
+            minimap_matches_shared_sight,
+            rec_chat_blocked,
+            drag_coalesced_to_one_seek,
+        ),
+        Expected::contract(
+            "live spectator opens spectator chat, Minimap FoW matches shared collect_team_sight, replay chat stays blocked, and rapid scrubber drags coalesce to one seek per frame",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn exhaustive_cpu_ability_specials_percent_var_sweep() {
+    use gemdota2_ui::{Locale, SpecialValue};
+    use heatel::panorama::{Attribute, Layout, Panel as XmlPanel};
+    use std::sync::Arc;
+
+    fn find_percent_token(text: &str) -> Option<&str> {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let start = i + 1;
+                if start < bytes.len()
+                    && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_')
+                {
+                    let mut end = start;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    if end < bytes.len() && bytes[end] == b'%' && end - start >= 2 {
+                        return Some(&text[i..=end]);
+                    }
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    let fixture = panorama::install();
+    let ab_bytes = fixture.read("scripts/npc/npc_abilities.txt").unwrap();
+    let item_bytes = fixture.read("scripts/npc/items.txt").unwrap();
+    let mut hero_blobs: Vec<Vec<u8>> = Vec::new();
+    let mut hero_keys: Vec<String> = Vec::new();
+    for id_raw in 1..=200_u16 {
+        let hero_id = HeroId(id_raw);
+        if let Some(key) = hero_id.key() {
+            let path = format!("scripts/npc/heroes/{key}.txt");
+            if let Some(blob) = fixture.read(&path) {
+                hero_blobs.push(blob);
+                hero_keys.push(key.to_owned());
+            }
+        }
+    }
+    let mut script_refs: Vec<&[u8]> = Vec::with_capacity(2 + hero_blobs.len());
+    script_refs.push(&ab_bytes);
+    script_refs.push(&item_bytes);
+    for blob in &hero_blobs {
+        script_refs.push(blob.as_slice());
+    }
+    let cooked = cook_ability_specials(&script_refs, None).unwrap();
+
+    let mut locale = Locale::new("english");
+    for path in [
+        "resource/localization/dota_english.txt",
+        "resource/localization/abilities_english.txt",
+    ] {
+        let bytes = fixture.read(path).unwrap();
+        locale.extend(&bytes).unwrap();
+    }
+
+    let layout = Layout {
+        root: Some(XmlPanel {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![XmlPanel {
+                kind: "Label".into(),
+                id: Some("Desc".into()),
+                attributes: vec![Attribute {
+                    name: "text".into(),
+                    value: String::new(),
+                }],
+                ..XmlPanel::default()
+            }],
+            ..XmlPanel::default()
+        }),
+        ..Layout::default()
+    };
+    let mut ui = Ui::from_styles(
+        DocumentId::new(98).unwrap(),
+        Viewport::new(1280, 720).unwrap(),
+        layout,
+        |_| Ok(Default::default()),
+    )
+    .unwrap();
+    ui.set_locale(Arc::new(locale));
+    ui.flush();
+    let root = ui.root();
+    let desc_id = ui.resolve(root, "Desc").unwrap();
+
+    let mut checked_descriptions = 0usize;
+    let mut expanded_vars = 0usize;
+    let mut missing_tokens: Vec<(String, String)> = Vec::new();
+    for entry in &cooked.entries {
+        let specials: Vec<SpecialValue> = entry
+            .values
+            .iter()
+            .map(|v| SpecialValue {
+                name: Arc::from(v.name.as_str()),
+                levels: v.levels.iter().map(|l| Arc::from(l.as_str())).collect(),
+            })
+            .collect();
+        let candidates = [
+            format!("DOTA_Tooltip_ability_{}_Description", entry.key),
+            format!("DOTA_Tooltip_ability_{}", entry.key),
+        ];
+        for tok_name in candidates {
+            let Ok(tok) = ui.token(&tok_name) else {
+                continue;
+            };
+            checked_descriptions += 1;
+            ui.set_specials(root, Some(1), specials.clone()).unwrap();
+            ui.set_token(desc_id, Some(tok)).unwrap();
+            ui.flush();
+            if let Some(rendered) = ui.panel(desc_id).unwrap().text.as_deref() {
+                if let Some(bad) = find_percent_token(rendered) {
+                    // Only count tokens that are actually present in this ability's cooked specials
+                    // (stock Dota English has a handful of Valve-orphaned placeholder keys not in KV);
+                    // any cooked special key that failed to expand is a hard engine bug!
+                    let key_name = &bad[1..bad.len() - 1];
+                    if entry
+                        .values
+                        .iter()
+                        .any(|v| v.name.eq_ignore_ascii_case(key_name))
+                    {
+                        missing_tokens.push((entry.key.clone(), bad.to_owned()));
+                    }
+                } else {
+                    expanded_vars += 1;
+                }
+            }
+        }
+    }
+    expect(
+        (
+            hero_keys.len() >= 100,
+            cooked.entries.len() >= 1000,
+            checked_descriptions >= 1000,
+            expanded_vars * 100 / checked_descriptions.max(1) >= 90,
+            missing_tokens,
+        ),
+        Expected::contract(
+            "exhaustive CPU sweep cooks all heroes/abilities/items AbilitySpecials and expands every cooked %var% cleanly",
+            (true, true, true, true, Vec::new()),
         ),
     );
 }

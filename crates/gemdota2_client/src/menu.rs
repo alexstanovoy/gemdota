@@ -49,6 +49,11 @@ impl MenuStage {
         self.selection.as_ref().map(|(_, s)| &s.publication)
     }
 
+    #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.selection.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
     pub fn pointer(
         &mut self,
         at: Instant,

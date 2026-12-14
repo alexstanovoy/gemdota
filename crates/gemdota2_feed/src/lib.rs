@@ -10,8 +10,9 @@ use dotaoss_client::{
     order_legality::Verdict,
 };
 use dotaoss_proto::{
-    ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, RejectReason, Role,
-    SeatIdentity, ServerMsg, SlotId, WorkshopCastabilityView, decode_payload, encode_frame_to_vec,
+    ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, PREAMBLE_LEN, PreambleError,
+    RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId, WIRE_PREAMBLE_MAGIC,
+    WorkshopCastabilityView, check_preamble, decode_payload, encode_frame_to_vec, encode_preamble,
 };
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
@@ -20,6 +21,9 @@ use gemdota2_engine::api::{
     WorldError,
 };
 use std::sync::Arc;
+
+/// Current simulation/wire build identifier required by the 40-byte W3 preamble.
+pub const WIRE_BUILD_ID: [u8; 32] = dotaoss_core::BUILD_ID;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -46,6 +50,7 @@ impl Fault {
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatchError {
     Length,
+    Preamble(PreambleError),
     Codec(CodecError),
     App(AppError<Fault>),
     World(WorldError),
@@ -59,6 +64,7 @@ impl std::fmt::Display for MatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Length => f.write_str("malformed wire frame length"),
+            Self::Preamble(err) => write!(f, "wire preamble: {err}"),
             Self::Codec(err) => write!(f, "codec: {err:?}"),
             Self::App(err) => write!(f, "app: {err:?}"),
             Self::World(err) => write!(f, "world: {err:?}"),
@@ -95,6 +101,7 @@ pub struct Session {
     initial_perspective: Perspective,
     lobby: Lobby,
     seat: Option<Seat>,
+    rejoin: Option<SeatKey>,
     pending: Option<Box<Pending>>,
 }
 
@@ -117,6 +124,7 @@ impl Session {
             initial_perspective: Perspective::Spectator,
             lobby: Lobby::default(),
             seat: None,
+            rejoin: None,
             pending: None,
         }
     }
@@ -132,8 +140,15 @@ impl Session {
             initial_perspective: perspective,
             lobby: Lobby::default(),
             seat: Some(Seat::watching(SessionOptions::default())),
+            rejoin: None,
             pending: None,
         }
+    }
+
+    /// Server-minted rejoin key received in `ServerMsg::Welcome::rejoin`.
+    #[must_use]
+    pub fn rejoin_key(&self) -> Option<SeatKey> {
+        self.rejoin
     }
 
     #[must_use]
@@ -263,11 +278,9 @@ impl Session {
 
     fn welcome(&mut self, message: &ServerMsg) -> Result<(), Fault> {
         match message {
-            ServerMsg::Welcome { .. } => self.lobby.observe(message),
-            ServerMsg::WireMismatch { server_fingerprint } => {
-                return Err(Fault::Session(SessionError::WireMismatch {
-                    server: *server_fingerprint,
-                }));
+            ServerMsg::Welcome { rejoin, .. } => {
+                self.rejoin = Some(*rejoin);
+                self.lobby.observe(message);
             }
             ServerMsg::Refused { reason } => {
                 return Err(Fault::Session(SessionError::Refused(*reason)));
@@ -372,8 +385,16 @@ impl SessionPort for Session {
         let has_session = seat.session().is_some();
         Ok(match result {
             Ingested::Passed(msg) => match *msg {
-                ServerMsg::Welcome { .. } if has_session => Update::Resume,
-                ServerMsg::Welcome { .. } | ServerMsg::LobbyState { .. } => {
+                ServerMsg::Welcome { rejoin, .. } if has_session => {
+                    self.rejoin = Some(rejoin);
+                    Update::Resume
+                }
+                ServerMsg::Welcome { rejoin, .. } => {
+                    self.rejoin = Some(rejoin);
+                    self.lobby.observe(&msg);
+                    Update::Lobby
+                }
+                ServerMsg::LobbyState { .. } => {
                     self.lobby.observe(&msg);
                     Update::Lobby
                 }
@@ -480,7 +501,11 @@ impl SessionPort for Session {
         })
     }
 
-    fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Fault> {
+    fn issue<E>(
+        &mut self,
+        order: RoutedOrder,
+        enqueue: impl FnOnce(OutgoingOrder) -> Result<(), E>,
+    ) -> Result<Result<(), E>, Fault> {
         let session = self
             .seat
             .as_mut()
@@ -494,21 +519,15 @@ impl SessionPort for Session {
         if order.queued() {
             request = request.queued();
         }
-        let mut sent = None;
-        ready
-            .issue(
-                request,
-                dotaoss_proto::Tick::new(order.seen()),
-                |outgoing| {
-                    sent = Some(*outgoing);
-                    Ok::<(), std::convert::Infallible>(())
-                },
-            )
-            .map_err(|err| match err {
-                SubmitError::Issue(issue) => Fault::from_issue(issue),
-                SubmitError::Enqueue(never) => match never {},
-            })?;
-        sent.ok_or(Fault::IncompleteTick)
+        match ready.issue(
+            request,
+            dotaoss_proto::Tick::new(order.seen()),
+            |outgoing| enqueue(*outgoing),
+        ) {
+            Ok(_seq) => Ok(Ok(())),
+            Err(SubmitError::Issue(issue)) => Err(Fault::from_issue(issue)),
+            Err(SubmitError::Enqueue(err)) => Ok(Err(err)),
+        }
     }
 
     fn pause(&self) -> Option<dotaoss_proto::PauseView> {
@@ -530,7 +549,10 @@ impl SessionPort for Session {
 }
 
 enum Link {
-    Network,
+    Network {
+        preamble_sent: bool,
+        preamble_verified: bool,
+    },
     Recording(Box<replay::Recording>),
 }
 
@@ -545,7 +567,10 @@ impl Match {
     pub fn network() -> Self {
         Self {
             app: ClientApp::new(Session::network()),
-            link: Link::Network,
+            link: Link::Network {
+                preamble_sent: false,
+                preamble_verified: false,
+            },
         }
     }
 
@@ -605,8 +630,18 @@ impl Match {
         frame: &[u8],
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        if !matches!(self.link, Link::Network) {
+        let Link::Network {
+            preamble_verified, ..
+        } = &mut self.link
+        else {
             return Err(MatchError::WrongLink);
+        };
+        if !*preamble_verified {
+            let raw: &[u8; PREAMBLE_LEN] = frame.try_into().map_err(|_| MatchError::Length)?;
+            check_preamble(raw, WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID)
+                .map_err(MatchError::Preamble)?;
+            *preamble_verified = true;
+            return Ok(());
         }
         let (size, payload) = frame.split_first_chunk::<4>().ok_or(MatchError::Length)?;
         if payload.len() > MAX_PAYLOAD_LEN || u32::from_le_bytes(*size) as usize != payload.len() {
@@ -625,7 +660,7 @@ impl Match {
         msg: ServerMsg,
         on_tick: impl FnMut(TickContext<'_>),
     ) -> Result<(), MatchError> {
-        if !matches!(self.link, Link::Network) {
+        if !matches!(self.link, Link::Network { .. }) {
             return Err(MatchError::WrongLink);
         }
         self.app.push_server(at, msg)?;
@@ -649,6 +684,14 @@ impl Match {
     }
 
     pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
+        if let Link::Network { preamble_sent, .. } = &mut self.link
+            && !*preamble_sent
+        {
+            *preamble_sent = true;
+            return Ok(Some(
+                encode_preamble(WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID).to_vec(),
+            ));
+        }
         self.app
             .send_next(|out| encode_frame_to_vec(out.message()).map_err(MatchError::Codec))
     }

@@ -179,14 +179,20 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
         )
         .unwrap();
 
-    // Verify opening frames (Hello + Catalogue) emerge through Presenter::next_outgoing_frame.
+    // Verify opening frames (40-byte W3 BUILD_ID preamble + framed Hello) emerge through Presenter::next_outgoing_frame.
+    let preamble = presenter.next_outgoing_frame().unwrap();
     let hello = presenter.next_outgoing_frame().unwrap();
-    let catalogue = presenter.next_outgoing_frame().unwrap();
     let empty = presenter.next_outgoing_frame().unwrap();
     expect(
-        (hello.is_some(), catalogue.is_some(), empty.is_none()),
+        (
+            preamble
+                .as_deref()
+                .is_some_and(|p| p.len() == dotaoss_proto::PREAMBLE_LEN),
+            hello.is_some(),
+            empty.is_none(),
+        ),
         Expected::contract(
-            "shared presenter queues framed Hello and Catalogue",
+            "shared presenter queues 40-byte W3 preamble and framed Hello",
             (true, true, true),
         ),
     );

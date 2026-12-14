@@ -193,12 +193,35 @@ def thin_hosts(name, path, text):
         )
 
 
+ALLOWED_WEB_EXPORTS = {
+    "new",
+    "open_recording",
+    "incoming",
+    "outgoing",
+    "phase",
+    "select_keymap",
+    "resize",
+    "key_event",
+    "pointer_event",
+    "wheel_event",
+    "begin_pack",
+    "mount_pack_index",
+    "push_pack_shard",
+    "pack_shard_failed",
+    "hydrate_pack",
+    "pack_status",
+    "attach_canvas",
+    "present",
+    "attach_audio",
+}
+
+
 def no_host_transport_chrome_web(path, text):
     forbid(
         path,
         text,
         "G33 no host replay transport chrome",
-        r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|center_hero|playPause|seekBack|seekFwd|centerHero|updateControls|fmtClock)\b|data-side\b",
+        r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|center_hero|playPause|seekBack|seekFwd|centerHero|updateControls|fmtClock)\b|data-side\b|<input\b[^>]*type\s*=\s*[\"']?range\b|\bdocument\.title\b",
     )
 
 
@@ -210,6 +233,14 @@ def no_host_transport_chrome(name, path, text):
             "G33 no host replay transport chrome",
             r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|set_transport_speed|center_hero|update_title|set_title|TransportStatus|SessionMode)\b",
         )
+    if path == "crates/gemdota2_web/src/lib.rs":
+        for match in re.finditer(r"\bpub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(", text):
+            fn_name = match.group(1)
+            if fn_name not in ALLOWED_WEB_EXPORTS:
+                line = text.count("\n", 0, match.start()) + 1
+                raise SystemExit(
+                    f"{path}:{line}: G33 unreviewed web export not in allowlist: {fn_name}"
+                )
 
 
 def single_gpu_bootstrap(name, path, text):

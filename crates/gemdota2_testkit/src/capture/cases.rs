@@ -51,7 +51,14 @@ impl TestCase {
     /// Return an empty list if all structural & contract invariants pass.
     #[must_use]
     pub fn verify(&self, capture: &FrameCapture) -> Vec<String> {
-        (self.verify)(capture)
+        let mut errs = (self.verify)(capture);
+        if capture.ui.clamped_frames != 0 {
+            errs.push(format!(
+                "expected clamped_frames == 0, got {}",
+                capture.ui.clamped_frames
+            ));
+        }
+        errs
     }
 }
 
@@ -852,12 +859,15 @@ fn verify_hud_scoreboard_spectator(cap: &FrameCapture) -> Vec<String> {
     errs
 }
 
-/// Cross-case invariant: Spectator Tab Scoreboard discloses enemy gold/items withheld in Radiant FoW.
+/// Cross-case invariant: Spectator Tab Scoreboard discloses enemy gold/items withheld in Radiant FoW,
+/// and per Dire row in Radiant FoW NO gold, net worth, ultimate status, or buyback indicator is shown.
 #[must_use]
 pub fn verify_scoreboard_fow_privacy(
     spectator: &FrameCapture,
     radiant: &FrameCapture,
 ) -> Vec<String> {
+    use std::collections::BTreeMap;
+
     let mut errs = Vec::new();
     let count_gold_labels = |cap: &FrameCapture| {
         cap.ui
@@ -883,6 +893,74 @@ pub fn verify_scoreboard_fow_privacy(
         errs.push(
             "expected Radiant FoW and Spectator scoreboards to differ in UI draw list".into(),
         );
+    }
+
+    // Per-Dire-row privacy check under Radiant FoW: no gold, net worth, ultimate, or buyback leaked.
+    let by_slot: BTreeMap<u32, &PanelSnapshot> =
+        radiant.ui.panels.iter().map(|p| (p.slot, p)).collect();
+    let dire_rows: Vec<&PanelSnapshot> = radiant
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible && p.id.starts_with("DireScore"))
+        .collect();
+    if dire_rows.is_empty() {
+        errs.push("expected at least one visible DireScore* row under Radiant FoW".into());
+    }
+    fn ancestor_dire_row<'a>(
+        panel: &'a PanelSnapshot,
+        by_slot: &BTreeMap<u32, &'a PanelSnapshot>,
+    ) -> Option<&'a str> {
+        let mut cursor = Some(panel);
+        for _ in 0..32 {
+            let p = cursor?;
+            if p.id.starts_with("DireScore") {
+                return Some(p.id.as_str());
+            }
+            cursor = p.parent_slot.and_then(|s| by_slot.get(&s).copied());
+        }
+        None
+    }
+    for row in &dire_rows {
+        if row
+            .classes
+            .iter()
+            .any(|c| c == "UltLearned" || c == "UltOnCooldown")
+        {
+            errs.push(format!(
+                "Radiant FoW leaked ultimate status classes on Dire row {}: {:?}",
+                row.id, row.classes
+            ));
+        }
+    }
+    for panel in &radiant.ui.panels {
+        if !panel.visible {
+            continue;
+        }
+        let Some(row_id) = ancestor_dire_row(panel, &by_slot) else {
+            continue;
+        };
+        let has_digits = panel
+            .text
+            .as_deref()
+            .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()));
+        if (panel.id == "ScoreboardGold" || panel.id.contains("NetWorth")) && has_digits {
+            errs.push(format!(
+                "Radiant FoW leaked {} ({:?}) on Dire row {row_id}",
+                panel.id, panel.text
+            ));
+        }
+        if panel.id == "ScoreboardBuybackIndicator" {
+            errs.push(format!(
+                "Radiant FoW leaked visible ScoreboardBuybackIndicator on Dire row {row_id}"
+            ));
+        }
+        if (panel.id.contains("Ultimate") || panel.id.contains("UltCooldown")) && has_digits {
+            errs.push(format!(
+                "Radiant FoW leaked ultimate indicator {} ({:?}) on Dire row {row_id}",
+                panel.id, panel.text
+            ));
+        }
     }
     errs
 }

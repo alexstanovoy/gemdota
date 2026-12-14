@@ -51,7 +51,7 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
                 workspace_parent
                     .as_ref()
                     .map(|p| p.join("sample.drp"))
-                    .filter(|p| p.is_file())
+                    .filter(|p| p.is_file() && inspect_replay(p).is_ok())
             })
             .unwrap_or_else(|| {
                 let dir = env::temp_dir().join(format!(
@@ -1217,4 +1217,292 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
         save_capture_pair(&out.join("single"), spec_tc.id, &spec_cap)
             .expect("save spec scoreboard");
     }
+}
+
+#[test]
+fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
+    use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
+    use gemdota2_draw::{GameMicros, OwnedPage, PageFormat, Sample};
+    use gemdota2_engine::api::FrameHeader;
+    use gemdota2_render::{
+        Batching, Config, Epoch, OffscreenPlan, OffscreenScenePanel, Overlay, Page, Projection,
+        Renderer, Scene, View, from_wgpu_format,
+    };
+    use gemdota2_ui::{DocumentId, Ui, Viewport};
+    use heatel::panorama::{Attribute, Layout, Panel as XmlPanel, StyleInclude, parse_css};
+    use std::collections::BTreeMap;
+
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let size = [640_u32, 360];
+    let vp = Viewport::new(size[0] as i32, size[1] as i32).expect("viewport");
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let page_format = from_wgpu_format(format).expect("page format");
+
+    let render_ui_rgba = |css: &str,
+                          root_children: Vec<XmlPanel>,
+                          target_id: &str,
+                          with_scene_panel: bool|
+     -> (Vec<u8>, [usize; 4]) {
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "ab.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: root_children,
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let sheet = parse_css(css).expect("parse css");
+        let mut ui = Ui::from_styles(DocumentId::new(111).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .expect("mount ui");
+        ui.flush();
+        let panel = ui.resolve(ui.root(), target_id).expect("target panel");
+        let phys = vp.physical(ui.panel(panel).unwrap().geometry.bounds());
+        let rect_px = [
+            (phys[0].raw() / 64).max(0) as usize,
+            (phys[1].raw() / 64).max(0) as usize,
+            ((phys[0].raw() + phys[2].raw()) / 64).max(0) as usize,
+            ((phys[1].raw() + phys[3].raw()) / 64).max(0) as usize,
+        ];
+        let mut surface = UiSurface::new(&ui, Vec::new(), BTreeMap::new()).expect("surface");
+        let detected = surface
+            .refresh_with_offscreen(
+                &ui,
+                OffscreenAvailability {
+                    blur: true,
+                    scene_panel: with_scene_panel,
+                    particle_scene: false,
+                },
+            )
+            .expect("refresh surface");
+
+        let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
+        let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
+        let glyph_atlas = Page {
+            size: [glyph_side; 2],
+            display: [glyph_side; 2],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &glyph_bytes,
+        };
+        let blank_page = OwnedPage {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: vec![0, 0, 0, 0],
+        };
+        let mut overlay_pages = vec![glyph_atlas];
+        for _ in 1..5 {
+            overlay_pages.push(blank_page.as_page());
+        }
+        let scene = Scene {
+            epoch: Epoch::new(0),
+            first_sequence: 0,
+            pages: &[],
+            materials: &[],
+            models: &[],
+            fog_size: [1, 1],
+            overlay: Some(Overlay {
+                pages: &overlay_pages,
+                capacity: 256,
+            }),
+        };
+        let mut renderer = Renderer::new(
+            native.device(),
+            native.queue(),
+            Config {
+                format: page_format,
+                size,
+                shadow_size: 256,
+                batching: Batching::Indirect,
+                timestamps: false,
+                max_bytes: 64 << 20,
+            },
+            &scene,
+        )
+        .expect("renderer");
+        let limits = gemdota2_present::gpu::limits();
+        let mut projection = Projection::new(&scene, &limits).expect("projection");
+        let cut = FrameHeader {
+            epoch: 0,
+            sequence: 1,
+            tick: 1,
+            fraction: 0,
+        };
+        let mut deltas = Vec::new();
+        projection
+            .publish_with(
+                cut,
+                &[],
+                surface.publication.changes(),
+                &mut deltas,
+                |batch| renderer.apply(batch),
+            )
+            .expect("publish overlay");
+
+        let view = View {
+            environment: None,
+            sample: Sample::START,
+            view_projection: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            light_projection: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ],
+            eye: [0; 3],
+            light_direction: [0.0, 0.0, 1.0],
+            sun: [1.0; 3],
+            ambient: [0.2; 3],
+            fog_bounds: [0.0, 0.0, 1.0, 1.0],
+            fog_light: 1.0,
+            exposure: 1.0,
+        };
+        let plan = OffscreenPlan {
+            blur: detected.blur,
+            scene_panel: with_scene_panel.then_some(OffscreenScenePanel {
+                view,
+                instances: Vec::new(),
+                clear_color: [0.15, 0.55, 0.95, 1.0],
+            }),
+            particle_scene: None,
+        };
+        let target = native.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("blur-ab-target"),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        renderer.set_offscreen(plan);
+        renderer
+            .draw_at(view, GameMicros::new(0), &target_view)
+            .expect("render");
+        let rgba = pollster::block_on(renderer.snapshot(&target))
+            .expect("snapshot")
+            .color;
+        (rgba, rect_px)
+    };
+
+    // 1. A/B Blur halo check: bright white box WITHOUT vs WITH blur: gaussian(12px).
+    let box_child = || {
+        vec![XmlPanel {
+            kind: "Panel".into(),
+            id: Some("Box".into()),
+            ..XmlPanel::default()
+        }]
+    };
+    let (rgba_off, box_rect) = render_ui_rgba(
+        "#Root { width: 1920px; height: 1080px; }
+         #Box { x: 600px; y: 300px; width: 300px; height: 300px; background-color: #ffffffff; }",
+        box_child(),
+        "Box",
+        false,
+    );
+    let (rgba_on, _box_rect_on) = render_ui_rgba(
+        "#Root { width: 1920px; height: 1080px; }
+         #Box { x: 600px; y: 300px; width: 300px; height: 300px; background-color: #ffffffff; blur: gaussian(12px); }",
+        box_child(),
+        "Box",
+        false,
+    );
+
+    let ring_non_black = |rgba: &[u8]| -> (usize, f64) {
+        let [x0, y0, x1, y1] = box_rect;
+        let mut count = 0usize;
+        let mut sum = 0.0_f64;
+        let mut total = 0usize;
+        // Sample halo band strictly OUTSIDE the box rect: 6px left and 6px right.
+        for y in (y0 + 10)..(y1 - 10) {
+            for x in (x0.saturating_sub(6)..x0.saturating_sub(1)).chain((x1 + 1)..(x1 + 6)) {
+                let idx = (y * size[0] as usize + x) * 4;
+                let luma = 0.2126 * f64::from(rgba[idx])
+                    + 0.7152 * f64::from(rgba[idx + 1])
+                    + 0.0722 * f64::from(rgba[idx + 2]);
+                if rgba[idx] > 4 || rgba[idx + 1] > 4 || rgba[idx + 2] > 4 {
+                    count += 1;
+                }
+                sum += luma;
+                total += 1;
+            }
+        }
+        (count, sum / total.max(1) as f64)
+    };
+    let (off_halo_px, off_halo_luma) = ring_non_black(&rgba_off);
+    let (on_halo_px, on_halo_luma) = ring_non_black(&rgba_on);
+
+    // 2. Portrait-before-blur single-isolated-frame check:
+    // A fresh Renderer on Frame 1 blurs a container wrapping a <DOTAScenePanel> whose scene_panel
+    // pass clears to bright blue [0.15, 0.55, 0.95, 1.0]. Because execute_scene_panel runs BEFORE
+    // execute_blur, the single isolated frame MUST produce visible blue-dominant pixels inside the panel!
+    let (rgba_portrait, p_rect) = render_ui_rgba(
+        "#Root { width: 1920px; height: 1080px; }
+         #PortraitWrap { x: 450px; y: 240px; width: 360px; height: 360px; blur: gaussian(6px); }
+         #portraitHUD { width: 360px; height: 360px; }",
+        vec![XmlPanel {
+            kind: "Panel".into(),
+            id: Some("PortraitWrap".into()),
+            children: vec![XmlPanel {
+                kind: "DOTAScenePanel".into(),
+                id: Some("portraitHUD".into()),
+                attributes: vec![Attribute {
+                    name: "unit".into(),
+                    value: "hero".into(),
+                }],
+                ..XmlPanel::default()
+            }],
+            ..XmlPanel::default()
+        }],
+        "PortraitWrap",
+        true,
+    );
+    let mut blue_dominant_px = 0usize;
+    for y in (p_rect[1] + 20)..(p_rect[3] - 20) {
+        for x in (p_rect[0] + 20)..(p_rect[2] - 20) {
+            let idx = (y * size[0] as usize + x) * 4;
+            let (r, g, b) = (
+                rgba_portrait[idx],
+                rgba_portrait[idx + 1],
+                rgba_portrait[idx + 2],
+            );
+            if b > 120 && b > r + 40 && g > r {
+                blue_dominant_px += 1;
+            }
+        }
+    }
+
+    expect(
+        (
+            off_halo_px == 0,
+            off_halo_luma < 0.5,
+            on_halo_px > 200,
+            on_halo_luma > 10.0,
+            blue_dominant_px > 1000,
+        ),
+        Expected::contract(
+            "A/B blur emits zero pixels outside panel rect when off, bright Gaussian halo outside rect when on, and executes scene_panel before blur on frame 1 in isolation",
+            (true, true, true, true, true),
+        ),
+    );
 }

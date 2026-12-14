@@ -30,8 +30,8 @@ use gemdota2_draw::{
     Bone, MAX_PARTICLE_DRAWS, OverlayPageId, PORTABLE_MAX_BUFFER_BYTES, SpriteDraw,
 };
 use gemdota2_engine::api::{
-    AllyClick, CameraRig, Control, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
-    MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, Speed, TerrainGrid,
+    AllyClick, CameraRig, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
+    MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, TerrainGrid,
 };
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
@@ -225,16 +225,6 @@ impl Presenter {
 
     pub fn input(&mut self, at: Instant, input: Input) -> Result<(), PresentError> {
         Ok(self.client.input(at, input)?)
-    }
-
-    /// Set playback rate in quarter-speed increments (`1` = 0.25x .. `32` = 8x).
-    pub fn set_transport_speed(&mut self, at: Instant, quarters: u8) -> Result<(), PresentError> {
-        let speed = Speed::from_quarters(quarters).ok_or_else(|| {
-            PresentError::Client(ClientError::Ui("unsupported transport speed".into()))
-        })?;
-        Ok(self
-            .client
-            .input(at, Input::Transport(Control::Rate(speed)))?)
     }
 
     pub fn on_server_frame(&mut self, at: Instant, frame: &[u8]) -> Result<(), PresentError> {
@@ -539,6 +529,16 @@ impl Presenter {
     #[must_use]
     pub fn overlay_upload_fallbacks(&self) -> u64 {
         self.overlay_upload_fallbacks
+    }
+
+    #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.client.clamped_frames()
+    }
+
+    #[must_use]
+    pub fn rejoin_key(&self) -> Option<dotaoss_proto::SeatKey> {
+        self.client.rejoin_key()
     }
 
     #[must_use]

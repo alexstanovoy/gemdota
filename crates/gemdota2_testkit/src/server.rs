@@ -1,7 +1,10 @@
 //! Real in-process dotaoss listener. Only the wire crosses the test boundary.
 //! TCP arrival time never drives either the simulation or the presentation clock.
 use crate::{Manual, ScriptedNetwork};
-use dotaoss_proto::{EventKind, FrameReader, RulePreset, ServerMsg, TickMode, encode_frame_to_vec};
+use dotaoss_proto::{
+    EventKind, FrameReader, PREAMBLE_LEN, RulePreset, ServerMsg, TickMode, WIRE_PREAMBLE_MAGIC,
+    check_preamble, encode_frame_to_vec, encode_preamble,
+};
 use dotaoss_server::{
     chat::ChatOpts,
     game_loop::{self, MatchEnd, ServerOpts},
@@ -143,12 +146,25 @@ impl Server {
     }
 
     fn connect_role(&self, name: &str, role: dotaoss_proto::Role) -> Client {
-        let wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
+        let mut wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
         wire.set_read_timeout(Some(IO_GUARD)).unwrap();
         wire.set_write_timeout(Some(IO_GUARD)).unwrap();
         wire.set_nodelay(true).unwrap();
+        let client_preamble = encode_preamble(WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID);
+        wire.write_all(&client_preamble)
+            .expect("send client wire preamble");
+        let mut server_preamble = [0_u8; PREAMBLE_LEN];
+        wire.read_exact(&mut server_preamble)
+            .expect("read server wire preamble");
+        check_preamble(
+            &server_preamble,
+            WIRE_PREAMBLE_MAGIC,
+            dotaoss_core::BUILD_ID,
+        )
+        .expect("server wire preamble must match client BUILD_ID");
         let mut client = Client {
             wire,
+            server_preamble,
             match_start: 0,
             frames: FrameReader::new(),
             clock: Clock::new(Manual::default()),
@@ -219,6 +235,7 @@ fn solo_options() -> ServerOpts {
 
 pub struct Client {
     wire: TcpStream,
+    server_preamble: [u8; PREAMBLE_LEN],
     match_start: u64,
     frames: FrameReader,
     clock: Clock<Manual>,
@@ -230,7 +247,10 @@ pub struct Client {
 impl Client {
     pub fn record_network(&mut self) {
         assert!(self.network.is_none(), "recording already active");
-        self.network = Some(ScriptedNetwork::default());
+        let mut trace = ScriptedNetwork::default();
+        let now = self.now();
+        trace.record_raw(now, self.server_preamble.to_vec());
+        self.network = Some(trace);
     }
 
     pub fn take_network(&mut self) -> ScriptedNetwork {
@@ -316,7 +336,7 @@ impl Client {
             }
             let n = self.wire.read(&mut bytes).expect("server read guard");
             assert!(n > 0, "server closed before the expected event");
-            self.frames.push(&bytes[..n]);
+            self.frames.push(&bytes[..n]).expect("server frame buffer");
         }
         panic!("oversized server message");
     }

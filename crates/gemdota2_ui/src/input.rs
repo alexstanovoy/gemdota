@@ -211,7 +211,6 @@ impl Ui {
 
     fn set_active_chain(&mut self, panel: PanelId, active: bool) {
         let mark_self = self.css.has_active();
-        let mark_ancestors = self.css.has_ancestor_active();
         let mut next = Some(panel);
         while let Some(id) = next {
             let i = id.index();
@@ -221,7 +220,7 @@ impl Ui {
                     if mark_self {
                         self.mark_style(i);
                     }
-                } else if mark_ancestors {
+                } else if self.css.matches_ancestor_active(&self.rows[i]) {
                     self.mark_style(i);
                 }
             }
@@ -288,5 +287,110 @@ impl Ui {
         let hit = self.input.pointer.and_then(|(_, p)| self.hit_test(p));
         self.hover(hit);
         activated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DocumentId, Viewport};
+    use heatel::panorama::{Layout, Panel as XmlPanel, StyleInclude, parse_css};
+
+    #[test]
+    fn active_chain_only_restyles_ancestors_matching_ancestor_active_rules() {
+        let css = r#"
+            #Root { width: 1280px; height: 720px; }
+            #Wrap { width: 400px; height: 400px; }
+            #Btn { width: 100px; height: 40px; background-color: #202020ff; }
+            #Btn:active { background-color: #00ff00ff; }
+            #Scroll { x: 200px; width: 40px; height: 200px; }
+            VerticalScrollBar:active .ScrollThumb { background-color: #ff0000ff; }
+            .ScrollThumb { width: 40px; height: 60px; background-color: #404040ff; }
+        "#;
+        let sheet = parse_css(css).unwrap();
+        let vp = Viewport::new(1280, 720).unwrap();
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "a.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![
+                    XmlPanel {
+                        kind: "Panel".into(),
+                        id: Some("Wrap".into()),
+                        children: vec![XmlPanel {
+                            kind: "Button".into(),
+                            id: Some("Btn".into()),
+                            ..XmlPanel::default()
+                        }],
+                        ..XmlPanel::default()
+                    },
+                    XmlPanel {
+                        kind: "VerticalScrollBar".into(),
+                        id: Some("Scroll".into()),
+                        children: vec![XmlPanel {
+                            kind: "Panel".into(),
+                            id: Some("Thumb".into()),
+                            classes: vec!["ScrollThumb".into()],
+                            ..XmlPanel::default()
+                        }],
+                        ..XmlPanel::default()
+                    },
+                ],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui = Ui::from_styles(DocumentId::new(7).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui.flush();
+        let root = ui.root();
+        let wrap = ui.resolve(root, "Wrap").unwrap();
+        let btn = ui.resolve(root, "Btn").unwrap();
+        let scroll = ui.resolve(root, "Scroll").unwrap();
+        let thumb = ui.resolve(root, "Thumb").unwrap();
+
+        assert!(!ui.css.matches_ancestor_active(ui.panel(root).unwrap()));
+        assert!(!ui.css.matches_ancestor_active(ui.panel(wrap).unwrap()));
+        assert!(!ui.css.matches_ancestor_active(ui.panel(btn).unwrap()));
+        assert!(ui.css.matches_ancestor_active(ui.panel(scroll).unwrap()));
+
+        // Direct set_active_chain check before flush: only #Btn is marked dirty, never #Root/#Wrap.
+        ui.set_active_chain(btn, true);
+        assert!(ui.nodes[btn.index()].own_dirty);
+        assert!(!ui.nodes[wrap.index()].own_dirty);
+        assert!(!ui.nodes[root.index()].own_dirty);
+        ui.set_active_chain(btn, false);
+        ui.flush();
+
+        // Direct set_active_chain on #Thumb marks #Scroll (matches VerticalScrollBar:active), not #Root.
+        ui.set_active_chain(thumb, true);
+        assert!(ui.nodes[scroll.index()].own_dirty);
+        assert!(!ui.nodes[root.index()].own_dirty);
+        ui.set_active_chain(thumb, false);
+        ui.flush();
+
+        // Full pointer Down/Up end-to-end restyling verification.
+        let btn_pt = [LayoutUnit::px(10), LayoutUnit::px(10)];
+        ui.pointer(UiTime::ZERO, Pointer::Mouse, PointerEvent::Down(btn_pt))
+            .unwrap();
+        assert_eq!(
+            ui.panel(btn).unwrap().style.background,
+            Some([0, 255, 0, 255])
+        );
+        ui.pointer(UiTime::ZERO, Pointer::Mouse, PointerEvent::Up(btn_pt))
+            .unwrap();
+
+        let thumb_pt = [LayoutUnit::px(210), LayoutUnit::px(20)];
+        ui.pointer(UiTime::ZERO, Pointer::Mouse, PointerEvent::Down(thumb_pt))
+            .unwrap();
+        assert_eq!(
+            ui.panel(thumb).unwrap().style.background,
+            Some([255, 0, 0, 255])
+        );
     }
 }

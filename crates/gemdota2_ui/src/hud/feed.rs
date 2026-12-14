@@ -1,5 +1,5 @@
 use crate::{
-    Document, Error, Image, PanelId, PlayerText, Stock, Ui, UiText, UiTime,
+    Document, Error, Image, LocKey, PanelId, Stock, Ui, UiText, UiTime,
     stock::{element, root, widget},
 };
 
@@ -12,7 +12,8 @@ pub enum Side {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Participant {
-    pub name: PlayerText,
+    pub team_prefix: Option<LocKey>,
+    pub name: UiText,
     pub icon: Option<Image>,
 }
 
@@ -24,6 +25,7 @@ pub struct Kill {
     pub killer: Option<Participant>,
     pub victim: Participant,
     pub bounty: Option<u32>,
+    pub streak: Option<LocKey>,
     pub side: Side,
 }
 
@@ -48,9 +50,12 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     // panels styled by the same VCSS declarations as the real combat row.
     for (name, class) in [
         ("KillerIcon", "CombatEventHeroIcon"),
+        ("KillerTeam", ""),
         ("Killer", ""),
+        ("KillerStreak", ""),
         ("KillIcon", "CombatEventKillIcon"),
         ("VictimIcon", "CombatEventHeroIcon"),
+        ("VictimTeam", ""),
         ("Victim", ""),
         ("Bounty", ""),
         ("GoldIcon", "CombatEventGoldIcon"),
@@ -137,17 +142,25 @@ impl Feed {
         ui.trigger_class(host, "ToastVisible")?;
         ui.toggle(host, "AllyEvent", kill.side == Side::Ally)?;
         ui.toggle(host, "EnemyEvent", kill.side == Side::Enemy)?;
-        for (name, icon, who) in [
-            ("Killer", "KillerIcon", kill.killer.as_ref()),
-            ("Victim", "VictimIcon", Some(&kill.victim)),
+        for (team_id, name, icon, who) in [
+            ("KillerTeam", "Killer", "KillerIcon", kill.killer.as_ref()),
+            ("VictimTeam", "Victim", "VictimIcon", Some(&kill.victim)),
         ] {
+            let team_run = ui.resolve(host, team_id)?;
+            let prefix = who.and_then(|p| p.team_prefix.clone()).map(UiText::Token);
+            ui.set_visible(team_run, prefix.is_some())?;
+            ui.native_text(team_run, prefix)?;
             let text = ui.resolve(host, name)?;
-            ui.native_text(text, who.map(|p| UiText::Player(p.name.clone())))?;
+            ui.native_text(text, who.map(|p| p.name.clone()))?;
             let picture = ui.resolve(host, icon)?;
             let source = who.and_then(|p| p.icon.clone());
             ui.set_visible(picture, source.is_some())?;
             ui.bind_image(picture, source)?;
         }
+        let streak = ui.resolve(host, "KillerStreak")?;
+        let streak_text = kill.streak.clone().map(UiText::Token);
+        ui.set_visible(streak, streak_text.is_some())?;
+        ui.native_text(streak, streak_text)?;
         ui.native_text(
             ui.resolve(host, "Bounty")?,
             kill.bounty.map(UiText::Unsigned),

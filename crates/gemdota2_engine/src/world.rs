@@ -849,6 +849,46 @@ impl World {
     }
 }
 
+/// One authorized circular vision source in fixed-point world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SightCircle {
+    pub pos: dotaoss_proto::Vec2,
+    pub radius: dotaoss_proto::Fixed,
+}
+
+/// Collect sight circles strictly authorized for `team` from `frame`.
+/// Shared by both 3D world Fog-of-War rasterization and the Minimap FoW overlay.
+/// Excludes dead units (`hp <= 0`), honors `vision_radius`, and honors `vision_grant`.
+#[must_use]
+pub fn collect_team_sight(frame: &WorldFrame<'_>, team: Team) -> Vec<SightCircle> {
+    let mut out = Vec::new();
+    for unit in frame.units() {
+        let obs = unit.observation();
+        if obs.hp <= 0 {
+            continue;
+        }
+        if obs.team == team
+            && let Some(radius) = obs.vision_radius
+            && radius.raw > 0
+        {
+            out.push(SightCircle {
+                pos: obs.pos,
+                radius,
+            });
+        }
+        if let Some((granted_team, radius)) = obs.vision_grant
+            && granted_team == team
+            && radius.raw > 0
+        {
+            out.push(SightCircle {
+                pos: obs.pos,
+                radius,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(all(test, feature = "snapshot"))]
 mod tests {
     use super::*;

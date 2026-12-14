@@ -40,12 +40,7 @@ impl StreamState {
         let player = match offset {
             Some(off) if off > 0 => ReplayPlayer::from_keyframe(Cursor::new(bytes.clone()), off)
                 .map_err(|e| MatchError::Io(e.to_string()))?,
-            _ => {
-                let mut p = ReplayPlayer::from_reader(Cursor::new(bytes.clone()));
-                p.require_current_wire()
-                    .map_err(|e| MatchError::Io(e.to_string()))?;
-                p
-            }
+            _ => ReplayPlayer::from_reader(Cursor::new(bytes.clone())),
         };
         let projector = match perspective {
             Perspective::Team(team) => Some(TeamProjector::new(team)),
@@ -315,9 +310,6 @@ fn feed_message(
 
 fn probe_first_tick(bytes: &Arc<[u8]>) -> Result<u32, MatchError> {
     let mut player = ReplayPlayer::from_reader(Cursor::new(bytes.clone()));
-    player
-        .require_current_wire()
-        .map_err(|e| MatchError::Io(e.to_string()))?;
     let mut saw_start = false;
     for _ in 0..MAX_POLLS_PER_ADVANCE {
         let records = player.read_through(u32::MAX);

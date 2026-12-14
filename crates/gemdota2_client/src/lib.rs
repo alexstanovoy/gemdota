@@ -18,7 +18,7 @@ pub mod view;
 
 pub use input::{HostEvent, Modifiers, TransportStatus};
 
-use dotaoss_proto::{ClientMsg, EntityId, ServerMsg, SlotId, Vec2};
+use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_assets::{
     Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Pack, Request, Texture,
 };
@@ -30,10 +30,10 @@ use gemdota2_draw::{
     ParticleFrame, ParticleScenePass, ResidencyKey, Sample, ScenePanelPass, overlay::Publication,
 };
 use gemdota2_engine::api::{
-    AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, FrameHeader, Gesture, Hover, Input,
-    InputRouter, Instant, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion, Phase,
-    PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid, TickContext, WorldError,
-    WorldFrame,
+    AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
+    Hover, Input, InputRouter, Instant, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
+    Phase, PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid, Tick, TickContext,
+    WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_ui::{Pointer, Viewport};
@@ -147,6 +147,7 @@ pub struct Client {
     scene_revision: u64,
     last_digest: Option<FrameDigest>,
     input_errors: u64,
+    pending_scrub_seek: Option<(Instant, Tick)>,
 }
 
 impl Client {
@@ -179,6 +180,7 @@ impl Client {
             scene_revision: 1,
             last_digest: None,
             input_errors: 0,
+            pending_scrub_seek: None,
         }
     }
 
@@ -644,6 +646,28 @@ impl Client {
     }
 
     #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.hud.clamped_frames() + self.menu.clamped_frames()
+    }
+
+    #[must_use]
+    pub fn rejoin_key(&self) -> Option<SeatKey> {
+        self.session.app().session().rejoin_key()
+    }
+
+    fn flush_pending_scrub_seek(&mut self, at: Instant) -> Result<(), ClientError> {
+        if let Some((seek_at, tick)) = self.pending_scrub_seek.take() {
+            let stamp = if at.nanos() >= seek_at.nanos() {
+                at
+            } else {
+                seek_at
+            };
+            self.input(stamp, Input::Transport(Control::Seek(tick)))?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
     pub fn actor_rig_count(&self) -> usize {
         self.cast.rig_count()
     }
@@ -912,6 +936,7 @@ impl Client {
     }
 
     pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), ClientError> {
+        self.flush_pending_scrub_seek(at)?;
         self.camera.clear_edge_pan(at);
         if let Some((hud, _)) = &mut self.hud.hud {
             self.router
@@ -965,6 +990,9 @@ impl Client {
         modifiers: Modifiers,
         down: bool,
     ) -> Result<(), ClientError> {
+        if down {
+            self.flush_pending_scrub_seek(at)?;
+        }
         let alt_now = if matches!(code, "AltLeft" | "AltRight") {
             down
         } else {
@@ -1105,7 +1133,7 @@ impl Client {
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
             }
-            KeyRoute::Chat(audience) if auth.seat.is_some() => {
+            KeyRoute::Chat(audience) if auth.seek.is_none() => {
                 if let Some(hud) = self.hud.match_hud_mut() {
                     hud.open_chat(audience);
                 }
@@ -1312,6 +1340,17 @@ impl Client {
         if let Some((hover, route)) = outcome {
             match route {
                 KeyRoute::Issue(input) => {
+                    if matches!(gesture, Gesture::Move)
+                        && let Input::Transport(Control::Seek(tick)) = input
+                    {
+                        self.pending_scrub_seek = Some((at, tick));
+                        return Ok(hover);
+                    }
+                    if matches!(input, Input::Transport(Control::Seek(_))) {
+                        self.pending_scrub_seek = None;
+                    } else {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
                     let recenter_focus = matches!(input, Input::Focus(Some(_)));
                     self.input(at, input)?;
                     if let Some(slot) = follow_focus {
@@ -1325,16 +1364,30 @@ impl Client {
                     return Ok(hover);
                 }
                 KeyRoute::FocusWorld(pos) => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
                     self.focus_point(at, pos);
                     return Ok(hover);
                 }
                 KeyRoute::MinimapPing(_) | KeyRoute::HudStateChanged => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
                     let next_snap = self.session.snapshot(at);
                     self.hud.bind_snapshot(self.session.app(), &next_snap)?;
                     return Ok(hover);
                 }
-                _ => return Ok(hover),
+                _ => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
+                    return Ok(hover);
+                }
             }
+        }
+        if !matches!(gesture, Gesture::Move) {
+            self.flush_pending_scrub_seek(at)?;
         }
         Ok(None)
     }
@@ -1369,6 +1422,7 @@ impl Client {
 
     /// Advance hydration, match timeline, tick observers (audio + effects), and audio horizon.
     pub fn advance_frame(&mut self, at: Instant) -> Result<(), ClientError> {
+        self.flush_pending_scrub_seek(at)?;
         self.hydrate_pack(at);
         self.update_audio_listener(at);
         if self.audio.soundtrack.is_some() && self.audio.world_epoch.is_none() {

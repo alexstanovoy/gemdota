@@ -441,6 +441,7 @@ class Gates(unittest.TestCase):
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn set_perspective(&mut self) {}"),
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_status(&mut self) {}"),
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn center_hero(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn secret_chrome_button(&mut self) {}"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.no_host_transport_chrome(crate, path, bad)
@@ -448,9 +449,11 @@ class Gates(unittest.TestCase):
             ("crates/gemdota2_web/index.html", '<button id="playPause">Pause</button>'),
             ("crates/gemdota2_web/index.html", '<button id="seekBack">-5s</button>'),
             ("crates/gemdota2_web/index.html", '<button data-side="radiant">Radiant</button>'),
+            ("crates/gemdota2_web/index.html", '<input id="scrubber" type="range">'),
             ("crates/gemdota2_web/index.html", "client.transport_seek(t, 10);"),
             ("crates/gemdota2_web/client.js", "client.set_perspective(t, side);"),
             ("crates/gemdota2_web/client.js", "function fmtClock(ms) { return ''; }"),
+            ("crates/gemdota2_web/client.js", "document.title = 'Paused';"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.check_non_rust(path, bad)

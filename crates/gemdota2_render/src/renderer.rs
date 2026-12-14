@@ -603,11 +603,9 @@ impl Renderer {
         }
         let mut offscreen_draws = 0u32;
         if let Some(offscreen) = &mut self.offscreen {
-            if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
-                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, paint, blur);
-                offscreen_draws += d;
-                uploaded_bytes += b;
-            }
+            // Run 3D scene-panel & UI particle passes BEFORE per-panel blur so blurred
+            // portrait layers (e.g. `.UnitSilenced #portraitHUD`, `.UnitDead #portraitHUDOverlay`)
+            // sample the current frame's portrait deterministically.
             if let Some(panel) = &self.offscreen_plan.scene_panel {
                 let ctx = offscreen::ScenePanelContext {
                     state: &self.state,
@@ -626,6 +624,11 @@ impl Renderer {
             }
             if let Some(scene) = &self.offscreen_plan.particle_scene {
                 let (d, b) = offscreen.execute_particle_scene(&self.queue, &mut encoder, scene)?;
+                offscreen_draws += d;
+                uploaded_bytes += b;
+            }
+            if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
+                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, paint, blur);
                 offscreen_draws += d;
                 uploaded_bytes += b;
             }

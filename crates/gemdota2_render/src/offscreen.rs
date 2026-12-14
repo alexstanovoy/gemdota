@@ -348,6 +348,22 @@ impl Offscreen {
         1
     }
 
+    fn clear_blur_output(&self, encoder: &mut CommandEncoder) {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("offscreen-blur-clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.blur_out_2d,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+    }
+
     pub fn execute_blur(
         &mut self,
         queue: &Queue,
@@ -356,6 +372,7 @@ impl Offscreen {
         blur: &OffscreenBlur,
     ) -> (u32, u64) {
         if blur.regions.is_empty() || blur.quads.is_empty() {
+            self.clear_blur_output(encoder);
             return (0, 0);
         }
         let (mut draws, mut uploaded) =
@@ -409,6 +426,7 @@ impl Offscreen {
             }
         }
         if self.params_scratch.is_empty() {
+            self.clear_blur_output(encoder);
             return (draws, uploaded);
         }
         let params_bytes = bytemuck::cast_slice(&self.params_scratch);

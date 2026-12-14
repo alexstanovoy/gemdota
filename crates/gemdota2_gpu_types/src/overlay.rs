@@ -4,6 +4,69 @@
 /// Maximum number of color stops carried by one [`OverlayGradient`].
 pub const MAX_GRADIENT_STOPS: usize = 8;
 
+/// Fixed bounded offscreen atlas size for per-panel layer `blur: gaussian(...)` passes.
+pub const BLUR_ATLAS_SIZE: [u32; 2] = [1024, 1024];
+
+/// Maximum side length (in texels) allocated to any single blurred layer in the blur atlas.
+pub const BLUR_MAX_CELL_SIDE: u32 = 512;
+
+/// Gutter in texels separating packed blur regions inside the blur atlas.
+pub const BLUR_GUTTER: u32 = 2;
+
+/// Maximum distinct blurred panels packed into the offscreen blur atlas in one frame.
+pub const MAX_BLUR_REGIONS: usize = 16;
+
+/// Maximum source quads across all active per-panel blur layers in one frame.
+pub const MAX_BLUR_QUADS: usize = 4096;
+
+/// Maximum complex clips across all active per-panel blur layers in one frame.
+pub const MAX_BLUR_CLIPS: usize = 64;
+
+/// Maximum analytical CSS gradients across all active per-panel blur layers in one frame.
+pub const MAX_BLUR_GRADIENTS: usize = 128;
+
+/// Compute the pixel dimensions `[cell_w, cell_h]` and source pixel extent `[w_px, h_px]`
+/// for one blurred layer's `bounds_q6` in the blur atlas using exact integer arithmetic.
+#[must_use]
+pub const fn blur_atlas_cell(bounds_q6: [i32; 4]) -> ([u32; 2], [u32; 2]) {
+    let raw_w = bounds_q6[2] as i64 - bounds_q6[0] as i64;
+    let raw_h = bounds_q6[3] as i64 - bounds_q6[1] as i64;
+    let mut w_px = (raw_w + 63) / 64;
+    if w_px < 1 {
+        w_px = 1;
+    } else if w_px > 4096 {
+        w_px = 4096;
+    }
+    let mut h_px = (raw_h + 63) / 64;
+    if h_px < 1 {
+        h_px = 1;
+    } else if h_px > 4096 {
+        h_px = 4096;
+    }
+    let w_px = w_px as u32;
+    let h_px = h_px as u32;
+    let max_dim = if w_px > h_px { w_px } else { h_px };
+    if max_dim > BLUR_MAX_CELL_SIDE {
+        let max_u64 = max_dim as u64;
+        let cap_u64 = BLUR_MAX_CELL_SIDE as u64;
+        let mut cw = ((w_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        if cw < 1 {
+            cw = 1;
+        } else if cw > cap_u64 {
+            cw = cap_u64;
+        }
+        let mut ch = ((h_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        if ch < 1 {
+            ch = 1;
+        } else if ch > cap_u64 {
+            ch = cap_u64;
+        }
+        ([cw as u32, ch as u32], [w_px, h_px])
+    } else {
+        ([w_px, h_px], [w_px, h_px])
+    }
+}
+
 /// A resolved stock image or bound texture on a resident GPU page.
 /// `uv_q16` stores `[u0, v0, u1, v1]` in unsigned Q16.16 (`0..=65536` for `[0, 1]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,5 +1,6 @@
 use dotaoss_proto::{
-    Audience, Body, ClientMsg, Heard, Line, PlayerId, Role, ServerMsg, SlotId, Speaker, TickMode,
+    Audience, Body, ClientMsg, Heard, Line, PREAMBLE_LEN, PlayerId, PreambleError, Role, SeatKey,
+    ServerMsg, SlotId, Speaker, TickMode, WIRE_PREAMBLE_MAGIC, check_preamble, encode_preamble,
 };
 use gemdota2_engine::api::{AppError, ClientApp, Clock, Input, InputError, Phase};
 use gemdota2_feed::Session;
@@ -26,11 +27,8 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
         Expected::contract("seat hello", true),
     );
     expect(
-        matches!(
-            app.pop_outgoing().unwrap().message(),
-            ClientMsg::Catalogue(_)
-        ),
-        Expected::contract("catalogue immediately follows hello", true),
+        app.pop_outgoing().is_none(),
+        Expected::contract("only hello is queued under W3 BUILD_ID preamble", true),
     );
     clock.port_mut().nanos = 1;
     let at = clock.now().unwrap();
@@ -41,6 +39,7 @@ fn chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded() {
             slot: Some(SlotId(0)),
             tick_rate: 20,
             mode: TickMode::Lockstep,
+            rejoin: SeatKey([7; 32]),
         },
     )
     .unwrap();
@@ -145,9 +144,27 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
             },
         )
         .unwrap();
+    let preamble_out = session.next_outgoing_frame().unwrap().unwrap();
+    let preamble_arr: [u8; PREAMBLE_LEN] = preamble_out.as_slice().try_into().unwrap();
+    expect(
+        (
+            preamble_out.len(),
+            check_preamble(
+                &preamble_arr,
+                WIRE_PREAMBLE_MAGIC,
+                gemdota2_feed::WIRE_BUILD_ID,
+            )
+            .is_ok(),
+        ),
+        Expected::contract(
+            "first outgoing network frame is the 40-byte W3 BUILD_ID wire preamble",
+            (PREAMBLE_LEN, true),
+        ),
+    );
     let mut reader = dotaoss_proto::FrameReader::new();
-    reader.push(&session.next_outgoing_frame().unwrap().unwrap());
-    reader.push(&session.next_outgoing_frame().unwrap().unwrap());
+    reader
+        .push(&session.next_outgoing_frame().unwrap().unwrap())
+        .unwrap();
     expect(
         matches!(
             reader.next_message::<ClientMsg>().unwrap(),
@@ -159,21 +176,29 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         Expected::contract("actor greeting", true),
     );
     expect(
-        matches!(
-            reader.next_message::<ClientMsg>().unwrap(),
-            Some(ClientMsg::Catalogue(_))
-        ),
-        Expected::contract("catalogue offer", true),
-    );
-    expect(
         session.next_outgoing_frame().unwrap(),
         Expected::contract("outbox drained", None),
     );
+    let bad_preamble = encode_preamble(WIRE_PREAMBLE_MAGIC, [0xAA; 32]);
+    expect(
+        matches!(
+            session
+                .receive_frame(clock.now().unwrap(), &bad_preamble, |_| {})
+                .unwrap_err(),
+            MatchError::Preamble(PreambleError::BuildMismatch { .. })
+        ),
+        Expected::contract("mismatched server BUILD_ID preamble is rejected", true),
+    );
+    let good_preamble = encode_preamble(WIRE_PREAMBLE_MAGIC, gemdota2_feed::WIRE_BUILD_ID);
+    session
+        .receive_frame(clock.now().unwrap(), &good_preamble, |_| {})
+        .unwrap();
     let mut frame = dotaoss_proto::encode_frame_to_vec(&ServerMsg::Welcome {
         player_id: PlayerId(1),
         slot: Some(SlotId(0)),
         tick_rate: 20,
         mode: TickMode::Lockstep,
+        rejoin: SeatKey([9; 32]),
     })
     .unwrap();
     frame.push(0);
@@ -189,8 +214,11 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         .receive_frame(clock.now().unwrap(), &frame, |_| {})
         .unwrap();
     expect(
-        session.app().phase(),
-        Expected::owner("connection reaches lobby", Phase::Lobby),
+        (session.app().phase(), session.app().session().rejoin_key()),
+        Expected::owner(
+            "connection reaches lobby and stores server-minted rejoin key",
+            (Phase::Lobby, Some(SeatKey([9; 32]))),
+        ),
     );
 }
 
@@ -218,6 +246,7 @@ fn abort_before_selection_keeps_its_reason_and_never_names_a_winner() {
             slot: Some(SlotId(0)),
             tick_rate: 20,
             mode: TickMode::Lockstep,
+            rejoin: SeatKey([0; 32]),
         },
     )
     .unwrap();
@@ -269,6 +298,7 @@ fn coarse_clock_callbacks_do_not_drop_a_causally_later_server_reply() {
                 slot: Some(SlotId(0)),
                 tick_rate: 20,
                 mode: TickMode::Lockstep,
+                rejoin: SeatKey([0; 32]),
             },
             |_| {},
         )
@@ -357,6 +387,28 @@ fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
             },
         )
         .unwrap();
+    session
+        .receive_msg(
+            clock.now().unwrap(),
+            ServerMsg::Welcome {
+                player_id: PlayerId(1),
+                slot: Some(SlotId(0)),
+                tick_rate: 20,
+                mode: TickMode::Lockstep,
+                rejoin: SeatKey([0; 32]),
+            },
+            |_| {},
+        )
+        .unwrap();
+    session
+        .input(
+            clock.now().unwrap(),
+            Input::Chat {
+                audience: Audience::All,
+                text: "ready".into(),
+            },
+        )
+        .unwrap();
     let mut accepted = Vec::new();
     let result = session.send_all(|msg| {
         if accepted.is_empty() {
@@ -368,7 +420,7 @@ fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
     });
     expect(
         result,
-        Expected::contract("the sink did not take the catalogue", Err("busy")),
+        Expected::contract("the sink did not take the second message", Err("busy")),
     );
     expect(
         accepted.len(),
@@ -383,10 +435,10 @@ fn an_unaccepted_frame_stays_at_the_front_of_the_wire() {
     expect(
         matches!(
             accepted.as_slice(),
-            [ClientMsg::Hello { .. }, ClientMsg::Catalogue(_)]
+            [ClientMsg::Hello { .. }, ClientMsg::Say(_)]
         ),
         Expected::contract(
-            "unaccepted catalogue is retained and hello is never duplicated",
+            "unaccepted chat is retained and hello is never duplicated",
             true,
         ),
     );
@@ -406,6 +458,31 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
     )
     .unwrap();
     app.advance_to(at, |_| {}).unwrap();
+    clock.port_mut().nanos += 1;
+    let at_welcome = clock.now().unwrap();
+    app.push_server(
+        at_welcome,
+        ServerMsg::Welcome {
+            player_id: PlayerId(1),
+            slot: Some(SlotId(0)),
+            tick_rate: 20,
+            mode: TickMode::Lockstep,
+            rejoin: SeatKey([0; 32]),
+        },
+    )
+    .unwrap();
+    app.advance_to(at_welcome, |_| {}).unwrap();
+    clock.port_mut().nanos += 1;
+    let at_chat = clock.now().unwrap();
+    app.push_input(
+        at_chat,
+        Input::Chat {
+            audience: Audience::All,
+            text: "second".into(),
+        },
+    )
+    .unwrap();
+    app.advance_to(at_chat, |_| {}).unwrap();
     let blocked = app.send_next(|_| Err::<(), _>("full"));
     expect(blocked, Expected::contract("no acceptance", Err("full")));
     clock.port_mut().nanos += 1_000_000_000;
@@ -419,12 +496,9 @@ fn retaining_the_outbox_head_does_not_retime_input_or_discard_the_tail() {
         ),
     );
     let next = app
-        .send_next::<_, ()>(|t| Ok(matches!(t.message(), ClientMsg::Catalogue(_))))
+        .send_next::<_, ()>(|t| Ok(matches!(t.message(), ClientMsg::Say(_))))
         .unwrap();
-    expect(
-        next,
-        Expected::contract("catalogue remains second", Some(true)),
-    );
+    expect(next, Expected::contract("chat remains second", Some(true)));
     let empty = app
         .send_next::<(), ()>(|_| panic!("empty queue called sink"))
         .unwrap();
@@ -600,10 +674,6 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 same_heroes: true,
                 pick: PickPhase::Selecting { left_ms: 30_000 },
                 heroes: vec![HeroId::AXE, HeroId::PUDGE],
-                catalogue: dotaoss_proto::CataloguePrefix {
-                    items: 0,
-                    digest: 0,
-                },
             },
         )
         .unwrap();
@@ -741,10 +811,6 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 same_heroes: true,
                 pick: PickPhase::Selecting { left_ms: 30_000 },
                 heroes: vec![HeroId::AXE],
-                catalogue: dotaoss_proto::CataloguePrefix {
-                    items: 0,
-                    digest: 0,
-                },
             },
         )
         .unwrap();

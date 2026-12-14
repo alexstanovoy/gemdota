@@ -189,9 +189,6 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
     }
     let bytes = fs::read(path)?;
     let mut player = ReplayPlayer::from_reader(Cursor::new(bytes));
-    player
-        .require_current_wire()
-        .map_err(|_| Error::Invalid("replay wire version"))?;
 
     let mut map = None;
     let mut heroes = BTreeSet::new();

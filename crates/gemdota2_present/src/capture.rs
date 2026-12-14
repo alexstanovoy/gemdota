@@ -496,6 +496,8 @@ pub struct WorldSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelSnapshot {
     pub slot: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_slot: Option<u32>,
     pub id: String,
     pub kind: String,
     pub classes: Vec<String>,
@@ -548,6 +550,8 @@ pub struct UiSnapshot {
     pub text_count: usize,
     pub clip_count: usize,
     pub draw_list_blake3: String,
+    #[serde(default)]
+    pub clamped_frames: u64,
     #[serde(default)]
     pub offscreen_blur: bool,
     #[serde(default)]
@@ -841,6 +845,7 @@ pub async fn execute_capture(
             )
         })
         .unwrap_or_else(empty_ui_snapshot);
+    ui_snapshot.clamped_frames = presenter.clamped_frames();
     ui_snapshot.offscreen_blur = last.offscreen_blur;
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
     let mut blur_regions = last.blur_regions;
@@ -1055,6 +1060,7 @@ fn empty_ui_snapshot() -> UiSnapshot {
         text_count: 0,
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
+        clamped_frames: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
         blur_regions: Vec::new(),
@@ -1118,8 +1124,24 @@ fn snapshot_ui(
                     .and_then(|p| ui.image_dimensions(p))
             });
         let slot = panel.id.slot();
+        let mut parent_slot = None;
+        let mut ancestor = panel.parent;
+        while let Some(pid) = ancestor {
+            if let Ok(ap) = ui.panel(pid) {
+                if ap.geometry.visible
+                    && (ap.name.is_some() || ap.classes.iter().any(|c| c == "ScoreboardGold"))
+                {
+                    parent_slot = Some(ap.id.slot());
+                    break;
+                }
+                ancestor = ap.parent;
+            } else {
+                break;
+            }
+        }
         panels.push(PanelSnapshot {
             slot,
+            parent_slot,
             id: name.to_owned(),
             kind: panel.kind.clone(),
             classes: panel.classes.clone(),
@@ -1153,6 +1175,7 @@ fn snapshot_ui(
         text_count: list.text().len(),
         clip_count: list.clips().len(),
         draw_list_blake3,
+        clamped_frames: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
         blur_regions: Vec::new(),

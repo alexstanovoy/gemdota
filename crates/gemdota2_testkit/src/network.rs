@@ -10,14 +10,18 @@ pub struct ScriptedNetwork {
 }
 
 impl ScriptedNetwork {
-    pub(crate) fn record(&mut self, at: Instant, message: &ServerMsg) {
-        let frame = encode_frame_to_vec(message).expect("server frame");
+    pub(crate) fn record_raw(&mut self, at: Instant, frame: Vec<u8>) {
         self.bytes += frame.len();
         assert!(
             self.bytes <= 32 << 20 && self.packets.len() < 4096,
             "scenario trace limit"
         );
         self.packets.push((at, frame));
+    }
+
+    pub(crate) fn record(&mut self, at: Instant, message: &ServerMsg) {
+        let frame = encode_frame_to_vec(message).expect("server frame");
+        self.record_raw(at, frame);
     }
 
     /// Delay is per packet. A TCP stream cannot overtake a stalled predecessor.

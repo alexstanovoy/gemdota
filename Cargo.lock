@@ -724,7 +724,6 @@ name = "dotaoss_wire"
 version = "0.1.0"
 dependencies = [
  "dotaoss_proto",
- "getrandom",
  "miniz_oxide 0.9.1",
  "socket2",
 ]
@@ -1007,6 +1006,7 @@ name = "gemdota2_feed"
 version = "0.1.0"
 dependencies = [
  "dotaoss_client",
+ "dotaoss_core",
  "dotaoss_proto",
  "dotaoss_replay",
  "gemdota2_engine",
@@ -1177,7 +1177,6 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi",
- "rand_core",
  "wasm-bindgen",
 ]
 

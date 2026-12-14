@@ -22,9 +22,9 @@ mod world;
 
 pub mod api {
     pub use super::app::{
-        AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty, KillRecord,
-        LobbyView, MatchSnapshot, Outcome, PauseRight, Perspectives, Phase, PlaybackStatus,
-        Reposition, SessionPort, Start, Transmission, Update, Viewpoint,
+        AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty, KillPartyKind,
+        KillRecord, LobbyView, MatchSnapshot, Outcome, PauseRight, Perspectives, Phase,
+        PlaybackStatus, Reposition, SessionPort, Start, Transmission, Update, Viewpoint,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::camera::{CameraRig, TerrainGrid};
@@ -46,8 +46,8 @@ pub mod api {
     };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
-        Perspective, ScanState, SceneBatch, SceneReader, TickContext, UnitSample, Windup, World,
-        WorldError, WorldFrame, ability_key,
+        Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,
+        Windup, World, WorldError, WorldFrame, ability_key, collect_team_sight,
     };
     pub use dotaoss_core::ShopAccess;
     pub const PRODUCT_SAFE: bool =

@@ -52,6 +52,16 @@ impl NativeHarness {
         gpu::asset_tier(self.tier)
     }
 
+    #[must_use]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    #[must_use]
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
     /// Execute `spec` on an already-constructed `Presenter` (live `dotaoss_server` or `.drp` recording)
     /// through the ONE unified `execute_capture` pipeline.
     pub fn capture_presenter(

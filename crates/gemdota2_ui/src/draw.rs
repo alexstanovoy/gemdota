@@ -9,7 +9,8 @@ use crate::{
     geometry::div_round, gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
-    BlendMode, OverlayGradient, PaintRegion, RadialClip, ShadowMode,
+    BLUR_ATLAS_SIZE, BLUR_GUTTER, BlendMode, MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS,
+    MAX_BLUR_REGIONS, OverlayGradient, PaintRegion, RadialClip, ShadowMode, blur_atlas_cell,
 };
 pub use retained::{OverlayBlurLayer, OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
@@ -17,7 +18,7 @@ use std::{ops::Range, sync::Arc};
 pub const FORMAT_VERSION: u32 = 1;
 pub type Corners = [[i32; 2]; 4];
 const MAX_REPEAT_TILES: usize = 64;
-pub const MAX_BLUR_LAYERS: usize = 16;
+pub const MAX_BLUR_LAYERS: usize = MAX_BLUR_REGIONS;
 const MAX_BLUR_PAD_PX: i32 = 96;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub enum OffscreenSource {
 }
 
 /// Self-contained draw sub-stream for one blurred panel and its descendants.
+/// Nested `blur:` declarations inside an already-captured blurred subtree are flattened
+/// into the enclosing blur layer so each subtree composites once in paint order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlurLayer {
     pub panel: PanelId,
@@ -299,6 +302,7 @@ impl DrawList {
         self.ranges.resize(ui.rows.len(), Default::default());
         self.stack.clear();
         let order = ui.paint_order();
+        let mut blur_budget = BlurBudget::default();
         let mut idx = 0usize;
         while idx < order.len() {
             let i = order[idx].index();
@@ -315,6 +319,7 @@ impl DrawList {
                 && panel.style.blur.is_active()
                 && self.blur_layers.len() < MAX_BLUR_LAYERS
             {
+                let start_idx = idx;
                 let subtree_end = ui.nodes[i].end;
                 let sigma_q6 = [
                     ui.viewport.scale(panel.style.blur.sigma[0]).raw().max(0),
@@ -334,7 +339,6 @@ impl DrawList {
                     if k < i || k >= subtree_end {
                         break;
                     }
-                    self.in_blur[k] = true;
                     while layer_stack
                         .last()
                         .is_some_and(|&j| k <= j || k >= ui.nodes[j].end)
@@ -359,9 +363,23 @@ impl DrawList {
                 while layer_stack.pop().is_some() {
                     layer_stream.ops.push(Op::PopClip);
                 }
+                if layer_stream.quads.is_empty() {
+                    continue;
+                }
+                let complex_clips = count_complex_clips(&layer_stream);
+                let unique_gradients = count_unique_gradients(&layer_stream);
                 if let Some(bounds_q6) =
                     blur_layer_bounds(&layer_stream.quads, sigma_q6, passes, ui.viewport)
+                    && blur_budget.try_reserve(
+                        layer_stream.quads.len(),
+                        complex_clips,
+                        unique_gradients,
+                        bounds_q6,
+                    )
                 {
+                    for &member in &order[start_idx..idx] {
+                        self.in_blur[member.index()] = true;
+                    }
                     let layer_index = self.blur_layers.len() as u16;
                     self.blur_layers.push(BlurLayer {
                         panel: panel.id,
@@ -383,8 +401,10 @@ impl DrawList {
                         bounds_q6,
                     );
                     self.ranges[i] = (start, self.data.span(start));
+                    continue;
                 }
-                continue;
+                // Budget or atlas limit exceeded: fall back to sharp rendering for this subtree.
+                idx = start_idx;
             }
             let start = self.data.end();
             emit(
@@ -409,6 +429,107 @@ impl DrawList {
         if end > 0 {
             self.updates.push(0..end);
         }
+    }
+}
+
+#[derive(Default)]
+struct BlurBudget {
+    quads: usize,
+    clips: usize,
+    gradients: usize,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_h: u32,
+}
+
+impl BlurBudget {
+    fn try_reserve(
+        &mut self,
+        quad_count: usize,
+        clip_count: usize,
+        gradient_count: usize,
+        bounds_q6: [i32; 4],
+    ) -> bool {
+        if self.quads + quad_count > MAX_BLUR_QUADS
+            || self.clips + clip_count > MAX_BLUR_CLIPS
+            || self.gradients + gradient_count > MAX_BLUR_GRADIENTS
+        {
+            return false;
+        }
+        let ([cell_w, cell_h], _) = blur_atlas_cell(bounds_q6);
+        let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
+        let mut cx = self.cursor_x;
+        let mut cy = self.cursor_y;
+        let mut rh = self.row_h;
+        if cx + cell_w > atlas_w {
+            cx = 0;
+            cy = cy.saturating_add(rh).saturating_add(BLUR_GUTTER);
+            rh = 0;
+        }
+        if cy + cell_h > atlas_h {
+            return false;
+        }
+        self.cursor_x = cx.saturating_add(cell_w).saturating_add(BLUR_GUTTER);
+        self.cursor_y = cy;
+        self.row_h = rh.max(cell_h);
+        self.quads += quad_count;
+        self.clips += clip_count;
+        self.gradients += gradient_count;
+        true
+    }
+}
+
+pub(crate) fn is_complex_clip(clip: &Clip) -> bool {
+    let [a, b, c, d] = clip.corners;
+    clip.radii.iter().any(|&r| r > 0)
+        || a[1] != b[1]
+        || b[0] != c[0]
+        || c[1] != d[1]
+        || d[0] != a[0]
+}
+
+fn count_complex_clips(stream: &Stream) -> usize {
+    stream
+        .ops
+        .iter()
+        .filter(|op| match **op {
+            Op::PushClip(i) => stream.clips.get(i as usize).is_some_and(is_complex_clip),
+            _ => false,
+        })
+        .count()
+}
+
+fn count_unique_gradients(stream: &Stream) -> usize {
+    let mut seen: Vec<OverlayGradient> = Vec::new();
+    let mut push = |grad: OverlayGradient| {
+        if !seen.contains(&grad) {
+            seen.push(grad);
+        }
+    };
+    for q in &stream.quads {
+        if let Source::Gradient(expr) = &q.source
+            && let Some(grad) = q.gradient.or_else(|| parse_gradient(expr))
+        {
+            push(grad);
+        }
+        if let Some(brush) = q.opacity_brush {
+            push(brush);
+        }
+    }
+    seen.len()
+}
+
+/// Panorama `wash-color` uses alpha as blend strength toward RGB tint, preserving panel alpha.
+fn wash_tint(wash: Option<Color>) -> Color {
+    match wash {
+        Some([r, g, b, a]) => {
+            let blend = |ch: u8| -> u8 {
+                let inv = 255 - i64::from(a);
+                div_round(inv * 255 + i64::from(a) * i64::from(ch), 255).clamp(0, 255) as u8
+            };
+            [blend(r), blend(g), blend(b), 255]
+        }
+        None => [255; 4],
     }
 }
 
@@ -536,7 +657,7 @@ fn emit_blur_composite(
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
         return;
     }
-    let mut tint = style.wash.unwrap_or([255; 4]);
+    let mut tint = wash_tint(style.wash);
     let opacity_brush = match style.opacity_brush {
         Some(Brush::Solid(c)) => {
             for ch in 0..4 {
@@ -977,7 +1098,7 @@ fn emit(
         let tint = if suppress_root_effects {
             [255; 4]
         } else {
-            style.wash.unwrap_or([255; 4])
+            wash_tint(style.wash)
         };
         if let Some(path) = style.property("background-image").and_then(url) {
             let mut bg_tint = tint;
@@ -1105,13 +1226,19 @@ fn emit(
                 for row in 0..rows {
                     let y0 = map_box.origin[1] + map_box.size[1].scaled(row, rows);
                     let y1 = map_box.origin[1] + map_box.size[1].scaled(row + 1, rows);
-                    for col in 0..cols {
+                    let mut col = 0;
+                    while col < cols {
                         let a = fog.alpha[(row * cols + col) as usize];
                         if a == 0 {
+                            col += 1;
                             continue;
                         }
-                        let x0 = map_box.origin[0] + map_box.size[0].scaled(col, cols);
-                        let x1 = map_box.origin[0] + map_box.size[0].scaled(col + 1, cols);
+                        let start = col;
+                        while col < cols && fog.alpha[(row * cols + col) as usize] == a {
+                            col += 1;
+                        }
+                        let x0 = map_box.origin[0] + map_box.size[0].scaled(start, cols);
+                        let x1 = map_box.origin[0] + map_box.size[0].scaled(col, cols);
                         w.rect(
                             Rect {
                                 origin: [x0, y0],
@@ -1803,5 +1930,142 @@ impl Writer<'_> {
                 self.rect(rect, Source::Solid, col, [0; 4]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DocumentId, Ui, Viewport};
+    use heatel::panorama::{Layout, Panel as XmlPanel, StyleInclude, parse_css};
+
+    #[test]
+    fn wash_color_blends_rgb_by_alpha_without_multiplying_panel_alpha() {
+        assert_eq!(wash_tint(None), [255, 255, 255, 255]);
+        // Dashboard PopupBackgroundBlur wash-color: #657b7baa (alpha = 170/255 = 2/3 blend strength).
+        let blended = wash_tint(Some([0x65, 0x7b, 0x7b, 0xaa]));
+        assert_eq!(blended[3], 255);
+        assert!(blended[0] > 0x65 && blended[0] < 0xff);
+        assert!(blended[1] > 0x7b && blended[1] < 0xff);
+        assert_eq!(blended[1], blended[2]);
+        // Fully opaque wash replaces RGB directly.
+        assert_eq!(wash_tint(Some([10, 20, 30, 255])), [10, 20, 30, 255]);
+        // Zero alpha wash is a no-op.
+        assert_eq!(wash_tint(Some([10, 20, 30, 0])), [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn blur_layer_falls_back_to_sharp_when_quad_clip_or_atlas_budget_exceeded() {
+        let css = r#"
+            #Root { width: 1280px; height: 720px; }
+            .BigBlur { width: 1200px; height: 680px; blur: gaussian(6px); }
+            .SmallBlur { width: 20px; height: 20px; blur: gaussian(4px); background-color: #ff0000ff; }
+            .ClipChild { width: 12px; height: 12px; border-radius: 4px; overflow: clip; background-color: #336699ff; }
+        "#;
+        let sheet = parse_css(css).unwrap();
+        let vp = Viewport::new(1280, 720).unwrap();
+
+        // 1. Clip budget overflow (> MAX_BLUR_CLIPS rounded clipping children inside a single blurred panel).
+        let clip_children: Vec<XmlPanel> = (0..=MAX_BLUR_CLIPS)
+            .map(|i| XmlPanel {
+                kind: "Panel".into(),
+                id: Some(format!("c{i}")),
+                classes: vec!["ClipChild".into()],
+                ..XmlPanel::default()
+            })
+            .collect();
+        let layout_clips = Layout {
+            styles: vec![StyleInclude {
+                path: "t.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![XmlPanel {
+                    kind: "Panel".into(),
+                    id: Some("OverflowClipBlur".into()),
+                    classes: vec!["BigBlur".into()],
+                    children: clip_children,
+                    ..XmlPanel::default()
+                }],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui = Ui::from_styles(DocumentId::new(1).unwrap(), vp, layout_clips, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui.flush();
+        let list = ui.draw_list();
+        assert!(
+            list.blur_layers().is_empty(),
+            "clip-overflowing blurred subtree must fall back to sharp"
+        );
+        assert!(
+            list.quads().len() > MAX_BLUR_CLIPS,
+            "sharp fallback must still emit the panel subtree's quads"
+        );
+        assert!(
+            !list.quads().iter().any(|q| matches!(
+                q.source,
+                Source::Offscreen(OffscreenSource::LayerBlur { .. })
+            )),
+            "no dangling LayerBlur composite quad when falling back to sharp"
+        );
+        let mut adapter = Panorama::new(&list, 256).unwrap();
+        adapter
+            .prepare(&list, |_| None)
+            .expect("Panorama::prepare must succeed without Limit error on sharp fallback");
+
+        // 2. Region budget overflow (> MAX_BLUR_REGIONS distinct blurred panels):
+        // first MAX_BLUR_REGIONS blur cleanly, excess panels fall back to sharp instead of vanishing!
+        let many_blurs: Vec<XmlPanel> = (0..MAX_BLUR_REGIONS + 4)
+            .map(|i| XmlPanel {
+                kind: "Panel".into(),
+                id: Some(format!("b{i}")),
+                classes: vec!["SmallBlur".into()],
+                ..XmlPanel::default()
+            })
+            .collect();
+        let layout_regions = Layout {
+            styles: vec![StyleInclude {
+                path: "t.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: many_blurs,
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui2 = Ui::from_styles(DocumentId::new(2).unwrap(), vp, layout_regions, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui2.flush();
+        let list2 = ui2.draw_list();
+        assert_eq!(list2.blur_layers().len(), MAX_BLUR_REGIONS);
+        let blur_composites = list2
+            .quads()
+            .iter()
+            .filter(|q| {
+                matches!(
+                    q.source,
+                    Source::Offscreen(OffscreenSource::LayerBlur { .. })
+                )
+            })
+            .count();
+        let sharp_solids = list2
+            .quads()
+            .iter()
+            .filter(|q| matches!(q.source, Source::Solid))
+            .count();
+        assert_eq!(blur_composites, MAX_BLUR_REGIONS);
+        assert_eq!(
+            sharp_solids, 4,
+            "excess blurred panels past MAX_BLUR_REGIONS must render sharp instead of vanishing"
+        );
     }
 }

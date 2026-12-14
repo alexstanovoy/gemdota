@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use heatel::panorama::{
     self, Combinator, CompoundSelector, Declaration, MAX_LAYOUT_DEPTH, MAX_RULES, PseudoClass,
@@ -78,7 +81,10 @@ pub(crate) struct Cascade {
     any: Vec<usize>,
     scratch: Vec<usize>,
     has_active: bool,
-    has_ancestor_active: bool,
+    ancestor_active_ids: BTreeSet<String>,
+    ancestor_active_classes: BTreeSet<String>,
+    ancestor_active_tags: BTreeSet<String>,
+    ancestor_active_any: bool,
 }
 
 impl Cascade {
@@ -105,12 +111,20 @@ impl Cascade {
                 if compound_uses_active(&last.compound) {
                     css.has_active = true;
                 }
-                if ancestors
-                    .iter()
-                    .any(|seg| compound_uses_active(&seg.compound))
-                {
-                    css.has_active = true;
-                    css.has_ancestor_active = true;
+                for seg in ancestors {
+                    if compound_uses_active(&seg.compound) {
+                        css.has_active = true;
+                        let c = &seg.compound;
+                        if let Some(id) = &c.id {
+                            css.ancestor_active_ids.insert(id.clone());
+                        } else if let Some(class) = c.classes.first() {
+                            css.ancestor_active_classes.insert(class.clone());
+                        } else if let Some(tag) = &c.tag {
+                            css.ancestor_active_tags.insert(tag.to_ascii_lowercase());
+                        } else {
+                            css.ancestor_active_any = true;
+                        }
+                    }
                 }
             }
             let Some(last) = rule.selector.segments.last() else {
@@ -228,8 +242,26 @@ impl Cascade {
         self.has_active
     }
 
-    pub fn has_ancestor_active(&self) -> bool {
-        self.has_ancestor_active
+    /// True iff any ancestor-`:active` selector compound in loaded stylesheets could match `panel`.
+    pub fn matches_ancestor_active(&self, panel: &Panel) -> bool {
+        if self.ancestor_active_any {
+            return true;
+        }
+        if panel
+            .name
+            .as_ref()
+            .is_some_and(|name| self.ancestor_active_ids.contains(name))
+        {
+            return true;
+        }
+        if panel
+            .classes
+            .iter()
+            .any(|class| self.ancestor_active_classes.contains(class))
+        {
+            return true;
+        }
+        self.ancestor_active_tags.contains(&panel.tag)
     }
 
     fn matching(

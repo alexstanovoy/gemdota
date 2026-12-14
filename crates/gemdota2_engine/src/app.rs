@@ -25,12 +25,25 @@ const CHAT_HISTORY: usize = 128;
 const KILL_FEED_HISTORY: usize = 16;
 const MULTIKILL_WINDOW_MICROS: i64 = 18_000_000;
 
+/// Typed participant identity for kill/objective announcements; UI resolves localized tokens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KillPartyKind {
+    Hero { name: String },
+    Team(Team),
+    Courier(Team),
+    Roshan,
+    Tower { team: Team, tier: Option<u8> },
+    Barracks(Team),
+    Ancient(Team),
+    Outpost(Team),
+}
+
 /// One participant in a kill or objective feed announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KillParty {
     pub seat: Option<SlotId>,
     pub hero: Option<HeroId>,
-    pub name: String,
+    pub kind: KillPartyKind,
     pub team: Option<Team>,
 }
 
@@ -273,7 +286,11 @@ pub trait SessionPort {
         view: &'a WorldView,
         seat: SlotId,
     ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a>;
-    fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error>;
+    fn issue<E>(
+        &mut self,
+        order: RoutedOrder,
+        enqueue: impl FnOnce(OutgoingOrder) -> Result<(), E>,
+    ) -> Result<Result<(), E>, Self::Error>;
     fn end_turn(&mut self) -> Option<u32>;
     fn pause(&self) -> Option<dotaoss_proto::PauseView>;
     fn reset_watching(&mut self) -> Result<(), Self::Error>;
@@ -319,8 +336,9 @@ pub struct ClientApp<S> {
     viewpoint: Viewpoint,
     chat: VecDeque<ChatLine>,
     kills: VecDeque<KillRecord>,
-    known_heroes: BTreeMap<EntityId, (SlotId, HeroId, Team)>,
+    known_heroes: BTreeMap<SlotId, (EntityId, HeroId, Team)>,
     multikills: BTreeMap<SlotId, (GameTime, u8)>,
+    reposition_target: Option<Tick>,
     world: Option<World>,
     selected: Option<EntityId>,
     rejection: Option<(u32, RejectReason)>,
@@ -346,6 +364,7 @@ impl<S: SessionPort> ClientApp<S> {
             kills: VecDeque::with_capacity(KILL_FEED_HISTORY),
             known_heroes: BTreeMap::new(),
             multikills: BTreeMap::new(),
+            reposition_target: None,
             world: None,
             selected: None,
             rejection: None,
@@ -369,9 +388,9 @@ impl<S: SessionPort> ClientApp<S> {
     ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a> {
         let frame = snap.frame.as_ref()?;
         let seat = snap
-            .viewpoint
-            .focus
-            .or(snap.authority.seat)
+            .authority
+            .seat
+            .or(snap.viewpoint.focus)
             .or_else(|| frame.players().first().map(|p| p.slot))?;
         self.session.quotes(frame.shop_view(), seat)
     }
@@ -553,6 +572,11 @@ impl<S: SessionPort> ClientApp<S> {
         self.session.pause()
     }
 
+    #[must_use]
+    pub fn session(&self) -> &S {
+        &self.session
+    }
+
     pub fn receipt(&self) -> Option<(u32, Tick)> {
         self.receipt
     }
@@ -690,17 +714,23 @@ impl<S: SessionPort> ClientApp<S> {
                 let prev_epoch = world.epoch();
                 let known_heroes = &mut self.known_heroes;
                 let multikills = &mut self.multikills;
+                let reposition_target = &mut self.reposition_target;
                 let mut new_kills = Vec::new();
                 world
                     .ingest(at, view, &events, scan, allowed, |ctx| {
-                        collect_kill_records(
-                            at,
-                            &ctx,
-                            lobby,
-                            known_heroes,
-                            multikills,
-                            &mut new_kills,
-                        );
+                        update_known_heroes(ctx.view(), known_heroes);
+                        let suppress = reposition_target.is_some_and(|target| ctx.tick() < target);
+                        if !suppress {
+                            *reposition_target = None;
+                            collect_kill_records(
+                                at,
+                                &ctx,
+                                lobby,
+                                known_heroes,
+                                multikills,
+                                &mut new_kills,
+                            );
+                        }
                         on_tick(ctx);
                     })
                     .map_err(AppError::World)?;
@@ -709,6 +739,7 @@ impl<S: SessionPort> ClientApp<S> {
                     self.selected = None;
                     self.kills.clear();
                     self.multikills.clear();
+                    self.known_heroes.clear();
                 } else {
                     self.selected = self.selected.filter(|id| world.still_visible(*id));
                 }
@@ -778,15 +809,11 @@ impl<S: SessionPort> ClientApp<S> {
                 if dotaoss_core::name_fault(&name).is_some() {
                     return Err(InputError::InvalidText.into());
                 }
-                if self.outbox.len() + 2 > OUTBOX {
+                if self.outbox.len() + 1 > OUTBOX {
                     return Err(AppError::Backpressure);
                 }
                 self.phase = Phase::Connecting;
-                self.enqueue(
-                    at,
-                    ClientMsg::hello(role, name, None, dotaoss_core::WIRE_FINGERPRINT),
-                )?;
-                Egress::Send(ClientMsg::Catalogue(dotaoss_core::Catalogue::FULL.prefix()))
+                Egress::Send(ClientMsg::hello(role, name, None))
             }
             Input::Chat { audience, text } if lobby || playing || self.phase == Phase::Starting => {
                 if auth.seek.is_some() {
@@ -841,9 +868,6 @@ impl<S: SessionPort> ClientApp<S> {
             }
             Input::Play(stamp, action) | Input::QueueOrder(stamp, action) if playing => {
                 let slot = auth.seat.ok_or(InputError::Unauthorized)?;
-                if self.outbox.len() + 1 > OUTBOX {
-                    return Err(AppError::Backpressure);
-                }
                 let mut routed = self
                     .world
                     .as_ref()
@@ -851,46 +875,64 @@ impl<S: SessionPort> ClientApp<S> {
                     .route(stamp, slot, action)?;
                 routed.queued = matches!(input, Input::QueueOrder(..))
                     && dotaoss_core::order_queues(routed.order());
-                Egress::Send(
-                    self.session
-                        .issue(routed)
-                        .map_err(AppError::Session)?
-                        .message(),
-                )
+                let outbox = &mut self.outbox;
+                self.session
+                    .issue(routed, |outgoing| {
+                        if outbox.len() >= OUTBOX {
+                            return Err(AppError::Backpressure);
+                        }
+                        outbox.push_back(Transmission {
+                            at,
+                            message: outgoing.message(),
+                        });
+                        Ok(())
+                    })
+                    .map_err(AppError::Session)??;
+                return Ok(());
             }
             Input::Buy(purchase) if playing => {
                 let seat = auth.seat.ok_or(InputError::Unauthorized)?;
-                if self.outbox.len() + 1 > OUTBOX {
-                    return Err(AppError::Backpressure);
-                }
                 let routed = self
                     .world
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .purchase(purchase, seat, &self.session)?;
-                Egress::Send(
-                    self.session
-                        .issue(routed)
-                        .map_err(AppError::Session)?
-                        .message(),
-                )
+                let outbox = &mut self.outbox;
+                self.session
+                    .issue(routed, |outgoing| {
+                        if outbox.len() >= OUTBOX {
+                            return Err(AppError::Backpressure);
+                        }
+                        outbox.push_back(Transmission {
+                            at,
+                            message: outgoing.message(),
+                        });
+                        Ok(())
+                    })
+                    .map_err(AppError::Session)??;
+                return Ok(());
             }
             Input::Courier(stamp, command) if playing => {
                 let seat = auth.seat.ok_or(InputError::Unauthorized)?;
-                if self.outbox.len() + 1 > OUTBOX {
-                    return Err(AppError::Backpressure);
-                }
                 let routed = self
                     .world
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .route_courier(stamp, seat, command)?;
-                Egress::Send(
-                    self.session
-                        .issue(routed)
-                        .map_err(AppError::Session)?
-                        .message(),
-                )
+                let outbox = &mut self.outbox;
+                self.session
+                    .issue(routed, |outgoing| {
+                        if outbox.len() >= OUTBOX {
+                            return Err(AppError::Backpressure);
+                        }
+                        outbox.push_back(Transmission {
+                            at,
+                            message: outgoing.message(),
+                        });
+                        Ok(())
+                    })
+                    .map_err(AppError::Session)??;
+                return Ok(());
             }
             Input::EndTurn if playing => {
                 if auth.seat.is_none() {
@@ -973,6 +1015,10 @@ impl<S: SessionPort> ClientApp<S> {
                 let perspective = world.perspective();
                 self.selected = None;
                 self.chat.clear();
+                self.kills.clear();
+                self.multikills.clear();
+                self.known_heroes.clear();
+                self.reposition_target = Some(clamped);
                 if matches!(self.phase, Phase::Ended(_)) {
                     self.phase = Phase::Starting;
                 }
@@ -1012,6 +1058,8 @@ impl<S: SessionPort> ClientApp<S> {
             self.chat.clear();
             self.kills.clear();
             self.multikills.clear();
+            self.known_heroes.clear();
+            self.reposition_target = Some(tick);
             if matches!(self.phase, Phase::Ended(_)) {
                 self.phase = Phase::Starting;
             }
@@ -1055,74 +1103,63 @@ fn seat_name(lobby: LobbyView<'_>, slot: SlotId) -> String {
         .unwrap_or_else(|| format!("Player {}", usize::from(slot.0) + 1))
 }
 
+fn update_known_heroes(
+    view: Option<&WorldView>,
+    known: &mut BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+) {
+    let Some(v) = view else { return };
+    for p in &v.players {
+        if let Some(id) = p.unit {
+            known.insert(p.slot, (id, p.hero, p.team));
+        }
+    }
+}
+
 fn resolve_hero_party(
     entity: EntityId,
     view: Option<&WorldView>,
     lobby: LobbyView<'_>,
-    known: &BTreeMap<EntityId, (SlotId, HeroId, Team)>,
+    known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
 ) -> Option<KillParty> {
     if let Some(v) = view {
+        if v.units
+            .iter()
+            .find(|u| u.id == entity)
+            .is_some_and(|u| u.is_illusion)
+        {
+            return None;
+        }
         if let Some(p) = v.players.iter().find(|p| p.unit == Some(entity)) {
             return Some(KillParty {
                 seat: Some(p.slot),
                 hero: Some(p.hero),
-                name: seat_name(lobby, p.slot),
+                kind: KillPartyKind::Hero {
+                    name: seat_name(lobby, p.slot),
+                },
                 team: Some(p.team),
             });
         }
-        if let Some(u) = v.units.iter().find(|u| u.id == entity)
-            && u.kind == UnitKind::Hero
-            && let (Some(slot), Some(hero)) = (u.owner, u.hero)
-        {
-            return Some(KillParty {
-                seat: Some(slot),
-                hero: Some(hero),
-                name: seat_name(lobby, slot),
-                team: Some(u.team),
-            });
-        }
     }
-    let &(slot, hero, team) = known.get(&entity)?;
+    let (&slot, &(_, hero, team)) = known.iter().find(|(_, (id, _, _))| *id == entity)?;
     Some(KillParty {
         seat: Some(slot),
         hero: Some(hero),
-        name: seat_name(lobby, slot),
+        kind: KillPartyKind::Hero {
+            name: seat_name(lobby, slot),
+        },
         team: Some(team),
     })
-}
-
-fn team_label(team: Team) -> &'static str {
-    match team {
-        Team::Radiant => "Radiant",
-        Team::Dire => "Dire",
-        Team::Neutral => "Neutral",
-        Team::Demo => "Demo",
-    }
 }
 
 fn collect_kill_records(
     at: Instant,
     ctx: &TickContext<'_>,
     lobby: LobbyView<'_>,
-    known_heroes: &mut BTreeMap<EntityId, (SlotId, HeroId, Team)>,
+    known_heroes: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
     multikills: &mut BTreeMap<SlotId, (GameTime, u8)>,
     out: &mut Vec<KillRecord>,
 ) {
     let view = ctx.view();
-    if let Some(v) = view {
-        for p in &v.players {
-            if let Some(id) = p.unit {
-                known_heroes.insert(id, (p.slot, p.hero, p.team));
-            }
-        }
-        for u in &v.units {
-            if u.kind == UnitKind::Hero
-                && let (Some(slot), Some(hero)) = (u.owner, u.hero)
-            {
-                known_heroes.insert(u.id, (slot, hero, u.team));
-            }
-        }
-    }
     let game_time = ctx.game_time();
     for fact in ctx.facts() {
         match fact.event() {
@@ -1138,17 +1175,18 @@ fn collect_kill_records(
                 {
                     hero
                 } else if let Some(u) = view.and_then(|v| v.units.iter().find(|u| u.id == *unit))
+                    && !u.is_illusion
                     && matches!(u.kind, UnitKind::Courier | UnitKind::Roshan)
                 {
-                    let name = match u.kind {
-                        UnitKind::Courier => format!("{} Courier", team_label(u.team)),
-                        UnitKind::Roshan => String::from("Roshan"),
+                    let kind = match u.kind {
+                        UnitKind::Courier => KillPartyKind::Courier(u.team),
+                        UnitKind::Roshan => KillPartyKind::Roshan,
                         _ => continue,
                     };
                     KillParty {
                         seat: u.owner,
                         hero: None,
-                        name,
+                        kind,
                         team: Some(u.team),
                     }
                 } else {
@@ -1158,10 +1196,22 @@ fn collect_kill_records(
                 let killer_party = killer_entity.and_then(|k| {
                     resolve_hero_party(k, view, lobby, known_heroes).or_else(|| {
                         let u = view?.units.iter().find(|u| u.id == k)?;
+                        let kind = match u.kind {
+                            UnitKind::Roshan => KillPartyKind::Roshan,
+                            UnitKind::Courier => KillPartyKind::Courier(u.team),
+                            UnitKind::Tower => KillPartyKind::Tower {
+                                team: u.team,
+                                tier: None,
+                            },
+                            UnitKind::Barracks => KillPartyKind::Barracks(u.team),
+                            UnitKind::Ancient => KillPartyKind::Ancient(u.team),
+                            UnitKind::Outpost => KillPartyKind::Outpost(u.team),
+                            _ => KillPartyKind::Team(u.team),
+                        };
                         Some(KillParty {
                             seat: u.owner,
-                            hero: u.hero,
-                            name: String::from(team_label(u.team)),
+                            hero: (!u.is_illusion).then_some(u.hero).flatten(),
+                            kind,
                             team: Some(u.team),
                         })
                     })
@@ -1172,8 +1222,8 @@ fn collect_kill_records(
                 {
                     let next = match multikills.get(&seat).copied() {
                         Some((prev_t, count))
-                            if gt.micros().saturating_sub(prev_t.micros())
-                                <= MULTIKILL_WINDOW_MICROS =>
+                            if gt.micros() >= prev_t.micros()
+                                && gt.micros() - prev_t.micros() <= MULTIKILL_WINDOW_MICROS =>
                         {
                             count.saturating_add(1)
                         }
@@ -1195,13 +1245,13 @@ fn collect_kill_records(
             EventKind::StructureDestroyed {
                 team, kind, tier, ..
             } => {
-                let structure = match kind {
-                    UnitKind::Tower => match tier {
-                        Some(t) => format!("{} Tier {t} Tower", team_label(*team)),
-                        None => format!("{} Tower", team_label(*team)),
+                let party_kind = match kind {
+                    UnitKind::Tower => KillPartyKind::Tower {
+                        team: *team,
+                        tier: *tier,
                     },
-                    UnitKind::Barracks => format!("{} Barracks", team_label(*team)),
-                    UnitKind::Ancient => format!("{} Ancient", team_label(*team)),
+                    UnitKind::Barracks => KillPartyKind::Barracks(*team),
+                    UnitKind::Ancient => KillPartyKind::Ancient(*team),
                     _ => continue,
                 };
                 out.push(KillRecord {
@@ -1210,7 +1260,7 @@ fn collect_kill_records(
                     victim: KillParty {
                         seat: None,
                         hero: None,
-                        name: structure,
+                        kind: party_kind,
                         team: Some(*team),
                     },
                     bounty: None,
@@ -1225,7 +1275,7 @@ fn collect_kill_records(
                     victim: KillParty {
                         seat: None,
                         hero: None,
-                        name: format!("{} Outpost", team_label(*team)),
+                        kind: KillPartyKind::Outpost(*team),
                         team: Some(*team),
                     },
                     bounty: None,

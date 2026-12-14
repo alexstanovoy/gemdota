@@ -255,25 +255,27 @@ impl Transport {
         Ratio::fraction(rel.raw() as u32, rect.size[0].raw() as u32)
     }
 
-    /// Map a HUD layout point to a `[0..=1]` seek ratio only when the scrubber is visible and hit.
+    /// Map a HUD layout point to a `[0..=1]` seek ratio only when the scrubber is visible
+    /// and topmost under `ui.hit_test` (occluding overlays such as open Shop or modals block it).
     pub fn scrubber_hit_fraction(&self, ui: &Ui, point: [LayoutUnit; 2]) -> Option<Ratio> {
         if !self.visible() || self.last.as_ref().is_some_and(|v| v.collapsed) {
             return None;
         }
         let scrubber = self.scrubber_panel()?;
-        let panel = ui.panel(scrubber).ok()?;
-        if panel.style.layout.visibility != crate::Visibility::Visible {
+        let mut cursor = ui.hit_test(point);
+        let mut hit_scrubber = false;
+        while let Some(id) = cursor {
+            if id == scrubber {
+                hit_scrubber = true;
+                break;
+            }
+            cursor = ui.panel(id).ok().and_then(|p| p.parent);
+        }
+        if !hit_scrubber {
             return None;
         }
-        let rect = panel.geometry.rect;
+        let rect = ui.panel(scrubber).ok()?.geometry.rect;
         if rect.size[0] <= LayoutUnit::ZERO || rect.size[1] <= LayoutUnit::ZERO {
-            return None;
-        }
-        if point[0] < rect.origin[0]
-            || point[0] >= rect.origin[0] + rect.size[0]
-            || point[1] < rect.origin[1]
-            || point[1] >= rect.origin[1] + rect.size[1]
-        {
             return None;
         }
         let rel = (point[0] - rect.origin[0]).clamp(LayoutUnit::ZERO, rect.size[0]);

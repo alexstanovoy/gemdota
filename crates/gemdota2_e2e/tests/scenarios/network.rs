@@ -56,7 +56,12 @@ fn one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once
     let mut callbacks = Vec::new();
     let mut arrivals = Vec::new();
     for (at, frame) in packets {
-        if let ServerMsg::Snapshot { view } = dotaoss_proto::decode_payload(&frame[4..]).unwrap() {
+        let is_preamble = frame.len() == dotaoss_proto::PREAMBLE_LEN
+            && frame.starts_with(&dotaoss_proto::WIRE_PREAMBLE_MAGIC);
+        if !is_preamble
+            && let ServerMsg::Snapshot { view } =
+                dotaoss_proto::decode_payload(&frame[4..]).unwrap()
+        {
             snapshots.push(view);
         }
         clock.port_mut().nanos = at.nanos();

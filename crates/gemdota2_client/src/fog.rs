@@ -129,40 +129,18 @@ impl FogGrid {
     }
 }
 
-/// Collect sight circles strictly authorized for `team` from `frame`.
-/// Opposing units never have `vision_radius` and are also excluded by team check.
+/// Collect sight circles strictly authorized for `team` from `frame` using the
+/// single shared fixed-point sight source in `gemdota2_engine`.
 #[must_use]
 pub fn collect_team_sight(frame: &WorldFrame<'_>, team: Team) -> Vec<SightSource> {
-    let mut out = Vec::new();
-    for unit in frame.units() {
-        let obs = unit.observation();
-        if obs.hp <= 0 {
-            continue;
-        }
-        let x = obs.pos.x.raw as f32 * Q16_INV;
-        let y = obs.pos.y.raw as f32 * Q16_INV;
-        if obs.team == team
-            && let Some(radius) = obs.vision_radius
-            && radius.raw > 0
-        {
-            out.push(SightSource {
-                x,
-                y,
-                radius: radius.raw as f32 * Q16_INV,
-            });
-        }
-        if let Some((granted_team, radius)) = obs.vision_grant
-            && granted_team == team
-            && radius.raw > 0
-        {
-            out.push(SightSource {
-                x,
-                y,
-                radius: radius.raw as f32 * Q16_INV,
-            });
-        }
-    }
-    out
+    gemdota2_engine::api::collect_team_sight(frame, team)
+        .into_iter()
+        .map(|circle| SightSource {
+            x: circle.pos.x.raw as f32 * Q16_INV,
+            y: circle.pos.y.raw as f32 * Q16_INV,
+            radius: circle.radius.raw as f32 * Q16_INV,
+        })
+        .collect()
 }
 
 /// Rasterize circular vision sources into row-major R8 `out` (`row 0` = minimum world Y),

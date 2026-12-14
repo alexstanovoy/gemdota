@@ -167,6 +167,7 @@ pub fn reconnect_app(
             slot: app.authority().seat,
             tick_rate: app.rate().map_or(20, TickRate::hz),
             mode: dotaoss_proto::TickMode::Lockstep,
+            rejoin: dotaoss_proto::SeatKey([0; 32]),
         },
     )?;
     app.advance_to(at, |_| {})
@@ -286,19 +287,27 @@ impl SessionPort for SyntheticSession {
         })
     }
 
-    fn issue(&mut self, order: RoutedOrder) -> Result<OutgoingOrder, Self::Error> {
+    fn issue<E>(
+        &mut self,
+        order: RoutedOrder,
+        enqueue: impl FnOnce(OutgoingOrder) -> Result<(), E>,
+    ) -> Result<Result<(), E>, Self::Error> {
         if self.authority.seat.is_none() {
             return Err(SyntheticFault::NotSeated);
         }
         let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-        Ok(OutgoingOrder {
+        let outgoing = OutgoingOrder {
             seq,
             unit: order.unit(),
             order: order.order(),
             seen: order.seen(),
             queue: order.queued(),
-        })
+        };
+        if let Err(err) = enqueue(outgoing) {
+            return Ok(Err(err));
+        }
+        self.next_seq = self.next_seq.saturating_add(1);
+        Ok(Ok(()))
     }
 
     fn end_turn(&mut self) -> Option<u32> {

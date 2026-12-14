@@ -2,8 +2,9 @@
 use crate::{ClientError, hydrate::panorama_image_path};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_draw::{
-    BLUR_ATLAS_SIZE, BlurPass, BlurRegion, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS,
-    OverlayFrame, OverlayPageId, ResidencyKey,
+    BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, BlurPass, BlurRegion, MAX_BLUR_CLIPS,
+    MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS, OverlayFrame,
+    OverlayPageId, ResidencyKey, blur_atlas_cell,
     overlay::{Publication, convert_clip, convert_gradient, convert_quad},
 };
 use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama};
@@ -91,27 +92,15 @@ impl UiSurface {
         } else {
             Vec::new()
         };
-        let blur_uvs: Vec<Option<[u32; 4]>> = packed_blur
-            .iter()
-            .map(|slot| slot.map(|p| p.region.uv_q16))
-            .collect();
-        let has_blur = packed_blur.iter().any(Option::is_some);
         let (scene_panel_aspect, particle_scene) = scan_scene_panels(&self.list);
-        let active = [
-            has_blur && available.blur,
-            scene_panel_aspect.is_some() && available.scene_panel,
-            particle_scene.is_some() && available.particle_scene,
-        ];
-        if active != self.prev_offscreen_active || blur_uvs != self.prev_blur_uvs {
-            self.prev_offscreen_active = active;
-            self.prev_blur_uvs = blur_uvs;
-            self.invalidate(ui)?;
-        }
+        let scene_active = scene_panel_aspect.is_some() && available.scene_panel;
+        let particle_active = particle_scene.is_some() && available.particle_scene;
+
         let paths = &self.paths;
         let texture_regions = &self.texture_regions;
         let regions = &self.regions;
-        self.adapter
-            .refresh(&mut self.raw, &self.list, |source| match source {
+        let resolve_base = |source: &Source| -> Option<PaintRegion> {
+            match source {
                 Source::Gradient(expr) => regions.get(expr.as_ref()).copied(),
                 Source::Image(ImageSource::Texture(id)) => {
                     let index = (id.get() as usize).saturating_sub(1);
@@ -125,35 +114,62 @@ impl UiSurface {
                     .get(path.as_ref())
                     .or_else(|| regions.get(&panorama_image_path(path)))
                     .copied(),
-                Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
-                    if !active[0] {
-                        return None;
-                    }
-                    packed_blur
-                        .get(usize::from(*layer))
-                        .copied()
-                        .flatten()
-                        .map(|p| p.region)
-                }
-                Source::Offscreen(OffscreenSource::ScenePanel { .. }) => active[1].then_some(
+                Source::Offscreen(OffscreenSource::ScenePanel { .. }) => scene_active.then_some(
                     PaintRegion::full(OverlayPageId::SCENE_PORTRAIT.get(), 0, false),
                 ),
-                Source::Offscreen(OffscreenSource::ParticleScene { .. }) => active[2].then_some(
-                    PaintRegion::full(OverlayPageId::SCENE_PARTICLE.get(), 0, false),
-                ),
+                Source::Offscreen(OffscreenSource::ParticleScene { .. }) => particle_active
+                    .then_some(PaintRegion::full(
+                        OverlayPageId::SCENE_PARTICLE.get(),
+                        0,
+                        false,
+                    )),
                 _ => None,
-            })
+            }
+        };
+
+        // Phase 1: compile blur-layer quads/clips/gradients BEFORE resolving main LayerBlur quads.
+        self.adapter
+            .begin_refresh(&mut self.raw, &self.list, resolve_base)
+            .map_err(|e| e.to_string())?;
+
+        let (blur, resolved_blur) = if available.blur {
+            build_blur_pass(self.raw.blur_layers(), &packed_blur, self.raw.side())
+        } else {
+            (None, Vec::new())
+        };
+        let blur_uvs: Vec<Option<[u32; 4]>> = resolved_blur
+            .iter()
+            .map(|slot| slot.map(|r| r.uv_q16))
+            .collect();
+        let active = [blur.is_some(), scene_active, particle_active];
+        let force_full = active != self.prev_offscreen_active || blur_uvs != self.prev_blur_uvs;
+        if force_full {
+            self.prev_offscreen_active = active;
+            self.prev_blur_uvs = blur_uvs;
+        }
+
+        // Phase 2: resolve main quads, mapping LayerBlur ONLY for layers actually scheduled in BlurPass.
+        self.adapter
+            .finish_refresh(
+                &mut self.raw,
+                &self.list,
+                force_full,
+                |source| match source {
+                    Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
+                        if !active[0] {
+                            return None;
+                        }
+                        resolved_blur.get(usize::from(*layer)).copied().flatten()
+                    }
+                    other => resolve_base(other),
+                },
+            )
             .map_err(|e| e.to_string())?;
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
         if self.publication.clamp_to_max_runs(MAX_OVERLAY_DRAWS) {
             self.clamped_frames = self.clamped_frames.saturating_add(1);
         }
-        let blur = if active[0] {
-            build_blur_pass(self.raw.blur_layers(), &packed_blur, self.raw.side())
-        } else {
-            None
-        };
         Ok(DetectedOffscreen {
             blur,
             scene_panel_aspect,
@@ -264,6 +280,11 @@ impl HudStage {
         self.hud.as_ref().map(|(_, s)| &s.publication)
     }
 
+    #[must_use]
+    pub fn clamped_frames(&self) -> u64 {
+        self.hud.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
     pub fn bind_snapshot(
         &mut self,
         app: &ClientApp<Session>,
@@ -322,8 +343,6 @@ struct PackedBlur {
 }
 
 fn pack_blur_layers(layers: &[gemdota2_ui::draw::BlurLayer]) -> Vec<Option<PackedBlur>> {
-    const GUTTER: u32 = 2;
-    const MAX_CELL_SIDE: u32 = 512;
     let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
     let mut cursor_x = 0u32;
     let mut cursor_y = 0u32;
@@ -333,20 +352,16 @@ fn pack_blur_layers(layers: &[gemdota2_ui::draw::BlurLayer]) -> Vec<Option<Packe
         ((u64::from(px) * 65536 + u64::from(dim) / 2) / u64::from(dim.max(1))).min(65536) as u32
     };
     for layer in layers.iter().take(MAX_BLUR_REGIONS) {
-        let [bx0, by0, bx1, by1] = layer.bounds_q6;
-        let w_px = ((i64::from(bx1) - i64::from(bx0) + 63) / 64).clamp(1, 4096) as u32;
-        let h_px = ((i64::from(by1) - i64::from(by0) + 63) / 64).clamp(1, 4096) as u32;
+        let ([cell_w, cell_h], [w_px, h_px]) = blur_atlas_cell(layer.bounds_q6);
         let max_dim = w_px.max(h_px);
-        let scale = if max_dim > MAX_CELL_SIDE {
-            MAX_CELL_SIDE as f32 / max_dim as f32
+        let scale = if max_dim > BLUR_MAX_CELL_SIDE {
+            BLUR_MAX_CELL_SIDE as f32 / max_dim as f32
         } else {
             1.0
         };
-        let cell_w = (libm::ceilf(w_px as f32 * scale) as u32).clamp(1, MAX_CELL_SIDE);
-        let cell_h = (libm::ceilf(h_px as f32 * scale) as u32).clamp(1, MAX_CELL_SIDE);
         if cursor_x + cell_w > atlas_w {
             cursor_x = 0;
-            cursor_y = cursor_y.saturating_add(row_h).saturating_add(GUTTER);
+            cursor_y = cursor_y.saturating_add(row_h).saturating_add(BLUR_GUTTER);
             row_h = 0;
         }
         if cursor_y + cell_h > atlas_h {
@@ -355,7 +370,7 @@ fn pack_blur_layers(layers: &[gemdota2_ui::draw::BlurLayer]) -> Vec<Option<Packe
         }
         let ax = cursor_x;
         let ay = cursor_y;
-        cursor_x = cursor_x.saturating_add(cell_w).saturating_add(GUTTER);
+        cursor_x = cursor_x.saturating_add(cell_w).saturating_add(BLUR_GUTTER);
         row_h = row_h.max(cell_h);
         out.push(Some(PackedBlur {
             atlas_rect: [ax, ay, cell_w, cell_h],
@@ -380,15 +395,24 @@ fn build_blur_pass(
     layers: &[gemdota2_ui::draw::OverlayBlurLayer],
     packed: &[Option<PackedBlur>],
     glyph_side: u32,
-) -> Option<BlurPass> {
+) -> (Option<BlurPass>, Vec<Option<PaintRegion>>) {
     let inv_side = 1.0 / glyph_side.max(1) as f32;
     let mut quads = Vec::new();
     let mut clips = Vec::new();
     let mut gradients = Vec::new();
     let mut regions = Vec::new();
-    for (layer, pack_opt) in layers.iter().zip(packed) {
-        let Some(pack) = *pack_opt else { continue };
-        if layer.quads.is_empty() || quads.len() + layer.quads.len() > MAX_BLUR_QUADS {
+    let mut resolved = Vec::with_capacity(layers.len());
+    for (idx, layer) in layers.iter().enumerate() {
+        let Some(pack) = packed.get(idx).copied().flatten() else {
+            resolved.push(None);
+            continue;
+        };
+        if layer.quads.is_empty()
+            || quads.len() + layer.quads.len() > MAX_BLUR_QUADS
+            || clips.len() + layer.clips.len() > MAX_BLUR_CLIPS
+            || gradients.len() + layer.gradients.len() > MAX_BLUR_GRADIENTS
+        {
+            resolved.push(None);
             continue;
         }
         let [bx0, by0, _, _] = layer.bounds_q6;
@@ -456,21 +480,27 @@ fn build_blur_pass(
             passes: layer.passes,
             quad_range: [q_start, q_end],
         });
+        resolved.push(Some(pack.region));
     }
-    (!regions.is_empty()).then_some(BlurPass {
+    let pass = (!regions.is_empty()).then_some(BlurPass {
         target_page: OverlayPageId::BLUR,
         atlas_size: BLUR_ATLAS_SIZE,
         quads,
         clips,
         gradients,
         regions,
-    })
+    });
+    (pass, resolved)
 }
 
 fn scan_scene_panels(list: &DrawList) -> (Option<f32>, Option<(Option<String>, f32)>) {
     let mut scene_panel_aspect = None;
     let mut particle_scene = None;
-    for q in list.quads() {
+    for q in list
+        .quads()
+        .iter()
+        .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
+    {
         match &q.source {
             Source::Offscreen(OffscreenSource::ScenePanel { .. })
                 if scene_panel_aspect.is_none() =>

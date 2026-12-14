@@ -81,6 +81,17 @@ impl InputRouter {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
             Hotkey::ShopToggle => return Ok(KeyRoute::ShopToggle),
             Hotkey::TalentTree => return Ok(KeyRoute::TalentTree),
+            Hotkey::TeamChat | Hotkey::AllChat if snap.authority.seek.is_none() => {
+                self.cancel();
+                let audience = if snap.authority.seat.is_none() {
+                    Audience::Spectators
+                } else if key == Hotkey::TeamChat {
+                    Audience::Team
+                } else {
+                    Audience::All
+                };
+                return Ok(KeyRoute::Chat(audience));
+            }
             Hotkey::Cancel => {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);

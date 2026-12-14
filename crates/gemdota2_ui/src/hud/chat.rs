@@ -95,16 +95,12 @@ impl Chat {
     pub fn capacity(&self) -> usize {
         self.rows.len()
     }
+    pub fn max_chars(&self) -> usize {
+        self.limit
+    }
     pub fn validate(&self, view: &ChatView<'_>) -> Result<(), Error> {
         if view.messages.len() > self.rows.len() {
             return Err(Error::Limit("chat window"));
-        }
-        if view
-            .draft
-            .as_ref()
-            .is_some_and(|s| s.as_str().chars().count() > self.limit)
-        {
-            return Err(Error::Limit("chat input"));
         }
         Ok(())
     }
@@ -115,7 +111,15 @@ impl Chat {
             ui.string(self.prompt, "target", UiText::Token(view.target.token(ui)?))?;
             self.target = Some(view.target);
         }
-        ui.native_text(self.input, view.draft.clone().map(UiText::Player))?;
+        let draft = match &view.draft {
+            Some(text) if text.as_str().chars().count() > self.limit => {
+                let truncated: String = text.as_str().chars().take(self.limit).collect();
+                Some(UiText::Player(PlayerText::new(&truncated)?))
+            }
+            Some(text) => Some(UiText::Player(text.clone())),
+            None => None,
+        };
+        ui.native_text(self.input, draft)?;
         ui.bind_action(self.input, view.submit.filter(|_| view.active))?;
         for ((id, old), message) in self.rows.iter_mut().zip(
             view.messages

@@ -63,6 +63,12 @@ impl QuoteParts {
     #[must_use]
     pub fn from_slice(slice: &[ItemId]) -> Self {
         let mut items = [ItemId(0); dotaoss_core::MAX_PURCHASE_TREE];
+        debug_assert!(
+            slice.len() <= items.len(),
+            "QuoteParts truncated: {} > {}",
+            slice.len(),
+            items.len()
+        );
         let len = slice.len().min(items.len());
         items[..len].copy_from_slice(&slice[..len]);
         Self {
@@ -431,23 +437,24 @@ impl Shop {
                 .is_none_or(|(old, _, _)| old.sequence != stamp.sequence);
 
         if needs_refresh {
+            let primary = seat
+                .and_then(|s| frame.shop_view().player(s))
+                .and_then(|p| dotaoss_core::hero_def(p.hero))
+                .and_then(|h| h.unit.primary);
             let eval_quote = |id: ItemId| -> Quote {
                 if let Some(q) = &quotes {
                     q(id)
                 } else {
                     let def = dotaoss_core::item_def(id);
                     let cost = def.map_or(0, |d| d.cost.max(0) as u32);
-                    let secret = def.is_some_and(|d| d.secret_shop);
-                    let parts = def
-                        .and_then(|d| d.recipes().next())
-                        .map_or(QuoteParts::EMPTY, |r| QuoteParts::from_slice(r.parts));
+                    let parts = fallback_leaf_parts(id, primary);
                     Quote {
                         gold: cost,
                         recipe_gold: cost,
                         parts,
                         access: ShopAccess {
-                            base: !secret,
-                            secret,
+                            base: false,
+                            secret: false,
                         },
                         availability: PurchaseAvailability::NoBuyer,
                         stock: None,
@@ -459,13 +466,16 @@ impl Shop {
                 |id: ItemId| dotaoss_core::item_def(id).is_some_and(|d| d.secret_shop);
 
             // Quick-buy + Sticky Slot update (always active even when shop panel is closed).
-            self.in_shop_range = self
-                .sticky
-                .map(|id| {
-                    let q = eval_quote(id);
-                    q.access.base || q.access.secret
-                })
-                .unwrap_or(false);
+            self.in_shop_range = if quotes.is_some() {
+                self.sticky
+                    .map(|id| {
+                        let q = eval_quote(id);
+                        q.access.base || q.access.secret
+                    })
+                    .unwrap_or(false)
+            } else {
+                false
+            };
             self.qb_slots.clear();
             self.qb_item_costs.clear();
             if let Some(target_item) = self.quick_buy {
@@ -573,19 +583,22 @@ impl Shop {
                         Some(ActionId::new(SHOP_COMBINE_SELECTED, self.revision)),
                     );
                     let mut parts = Vec::new();
-                    if let Some(def) = dotaoss_core::item_def(sel_id)
-                        && let Some(recipe) = def.recipes().next()
+                    if let Some(recipe) =
+                        select_recipe_for_quote(sel_id, &sel_q, primary, &eval_quote)
                     {
                         for (idx, &part_id) in
                             recipe.parts.iter().take(hud::MAX_COMBINE_PARTS).enumerate()
                         {
                             let pq = eval_quote(part_id);
-                            let missing_pos = remaining.iter().position(|&p| p == part_id);
-                            let part_owned = if let Some(pos) = missing_pos {
-                                remaining.remove(pos);
+                            let part_owned = if quotes.is_none() {
                                 false
+                            } else if sel_q.parts.is_empty() {
+                                sel_q.owned
+                                    || sel_q.availability == PurchaseAvailability::NothingToBuy
+                                    || pq.owned
                             } else {
-                                !sel_q.parts.is_empty() || pq.owned
+                                let any_missing = consume_part_leaves(part_id, &mut remaining);
+                                !any_missing
                             };
                             parts.push(make_node(
                                 part_id,
@@ -801,4 +814,136 @@ impl Shop {
             cost,
         })))
     }
+}
+
+fn first_recipe_parts(def: &dotaoss_core::ItemDef) -> &'static [ItemId] {
+    if !def.components.is_empty() {
+        def.components
+    } else if !def.alternatives.is_empty() {
+        def.alternatives[0].parts
+    } else if !def.charge_recipes.is_empty() {
+        def.charge_recipes[0]
+    } else {
+        &[]
+    }
+}
+
+/// Depth-first leaf expansion matching `dotaoss_core::economy::parts_beyond` (bounded, no recursion).
+fn expand_item_leaves(root: ItemId, out: &mut Vec<ItemId>) {
+    let mut stack = [ItemId(0); dotaoss_core::MAX_PURCHASE_TREE];
+    stack[0] = root;
+    let mut len = 1usize;
+    for _ in 0..dotaoss_core::MAX_PURCHASE_TREE {
+        if len == 0 {
+            break;
+        }
+        len -= 1;
+        let cur = stack[len];
+        let children = dotaoss_core::item_def(cur).map_or(&[][..], first_recipe_parts);
+        if children.is_empty() {
+            out.push(cur);
+        } else {
+            for &child in children.iter().rev() {
+                if len < stack.len() {
+                    stack[len] = child;
+                    len += 1;
+                }
+            }
+        }
+    }
+}
+
+fn fallback_leaf_parts(item: ItemId, primary: Option<dotaoss_proto::Attribute>) -> QuoteParts {
+    let Some(def) = dotaoss_core::item_def(item) else {
+        return QuoteParts::EMPTY;
+    };
+    let recipe = def
+        .recipes()
+        .find(|r| r.mode.is_some() && r.mode == primary)
+        .or_else(|| def.recipes().next());
+    let Some(recipe) = recipe else {
+        return QuoteParts::EMPTY;
+    };
+    let mut leaves = Vec::new();
+    for &part in recipe.parts {
+        expand_item_leaves(part, &mut leaves);
+    }
+    QuoteParts::from_slice(&leaves)
+}
+
+fn multiset_contains(superset: &[ItemId], subset: &[ItemId]) -> bool {
+    let mut pool = superset.to_vec();
+    for &need in subset {
+        let Some(pos) = pool.iter().position(|&p| p == need) else {
+            return false;
+        };
+        pool.remove(pos);
+    }
+    true
+}
+
+/// Pick the recipe of `sel_id` that matches the quote's recursive leaf parts (`sel_q.parts`),
+/// preferring recipes whose non-missing components are owned and matching `primary` attribute.
+fn select_recipe_for_quote(
+    sel_id: ItemId,
+    sel_q: &Quote,
+    primary: Option<dotaoss_proto::Attribute>,
+    eval_quote: &impl Fn(ItemId) -> Quote,
+) -> Option<dotaoss_core::Recipe<'static>> {
+    let def = dotaoss_core::item_def(sel_id)?;
+    let mut recipes = def.recipes();
+    let first = recipes.next()?;
+    let second = recipes.next();
+    let Some(second) = second else {
+        return Some(first);
+    };
+    let missing = sel_q.parts.as_slice();
+    let mut best: Option<(bool, usize, bool, dotaoss_core::Recipe<'static>)> = None;
+    for recipe in core::iter::once(first)
+        .chain(core::iter::once(second))
+        .chain(recipes)
+    {
+        let mut leaves = Vec::new();
+        for &part in recipe.parts {
+            expand_item_leaves(part, &mut leaves);
+        }
+        let compatible =
+            missing.is_empty() || missing == [sel_id] || multiset_contains(&leaves, missing);
+        let owned_parts = recipe
+            .parts
+            .iter()
+            .filter(|&&part| eval_quote(part).owned)
+            .count();
+        let matches_primary = recipe.mode.is_some() && recipe.mode == primary;
+        let better = match &best {
+            None => true,
+            Some((best_compat, best_owned, best_primary, _)) => {
+                (compatible, owned_parts, matches_primary)
+                    > (*best_compat, *best_owned, *best_primary)
+            }
+        };
+        if better {
+            best = Some((compatible, owned_parts, matches_primary, recipe));
+        }
+    }
+    best.map(|(_, _, _, recipe)| recipe)
+}
+
+/// Consume all leaves of `part_id` (or `part_id` itself) present in `remaining`.
+/// Returns `true` if at least one leaf of `part_id` was still missing.
+fn consume_part_leaves(part_id: ItemId, remaining: &mut Vec<ItemId>) -> bool {
+    if let Some(pos) = remaining.iter().position(|&p| p == part_id) {
+        remaining.remove(pos);
+        return true;
+    }
+    let mut leaves = Vec::new();
+    expand_item_leaves(part_id, &mut leaves);
+    let mut any_missing = false;
+    for leaf in leaves {
+        if let Some(pos) = remaining.iter().position(|&p| p == leaf) {
+            remaining.remove(pos);
+            any_missing = true;
+        }
+    }
+    any_missing
 }
