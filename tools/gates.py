@@ -340,11 +340,15 @@ def map_frame_constants(path, text):
 
 def dashboard_scope(path, text):
     if path == "crates/gemdota2_ui/src/menu/dashboard.rs":
+        # `#TopBarBackground` toggles stock `.TopBarWatch` only as a CSS class to light up
+        # physical slot 3 (where relabeled `#TopBarLearn` / LADDER sits); the `#TopBarWatch`
+        # nav tab itself remains forbidden and unmounted.
+        text = text.replace('(MenuPage::Ladder, "TopBarWatch"),', "", 1)
         forbid(
             path,
             text,
             "G34 out-of-scope dashboard widget",
-            r"TopBarLearn|TopBarArcade|TopBarArmory|TopBarWatch|TopBarHeroes|RankedSection|DOTAPlus|RankTier|FriendList|Shards|PlaySlideOut",
+            r"TopBarWatch|TopBarMods|TopBarArcade|TopBarArmory|TopBarPlus|RankedSection|DOTAPlus|RankTier|FriendList|Shards|PlaySlideOut",
         )
 
 

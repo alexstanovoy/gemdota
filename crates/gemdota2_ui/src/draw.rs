@@ -1607,7 +1607,7 @@ fn emit(
     }
 }
 
-fn url(s: &str) -> Option<&str> {
+pub(crate) fn url(s: &str) -> Option<&str> {
     let path = s
         .strip_prefix("url(")?
         .split_once(')')?

@@ -400,6 +400,21 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         panel("DashboardPages").geometry.rect,
         Rect::px(0, 0, 1920, 1080)
     );
+    assert!(
+        ui.panel(ui.root())
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "HighResTopBar"),
+        "DOTADashboard root must carry stock HighResTopBar class"
+    );
+    assert!(
+        panel("TopBarBackground")
+            .classes
+            .iter()
+            .any(|c| c == "TopBarHome"),
+        "TopBarBackground must carry TopBarHome on initial Home page"
+    );
     for id in [
         "QueuePage",
         "solo_mid_unranked",
@@ -411,11 +426,12 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "QueueAction2",
         "QueueAction3",
         "TopBarHome",
-        "NavHeroes",
-        "NavLobbies",
-        "NavLadder",
-        "DOTASettingsRebornButton",
+        "TopBarHeroes",
+        "TopBarCollection",
+        "TopBarLearn",
+        "DOTASettingsButton",
         "DOTAQuitButton",
+        "TopBarDefaultBackground",
         "ProfileDock",
     ] {
         let p = panel(id);
@@ -427,6 +443,40 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             p.geometry.rect
         );
     }
+    // Stock TopBar tabs keep 164px CSS width and custom relabeled text (HEROES / LOBBIES / LADDER).
+    for (id, expected_label) in [
+        ("TopBarHeroes", "HEROES"),
+        ("TopBarCollection", "LOBBIES"),
+        ("TopBarLearn", "LADDER"),
+    ] {
+        let tab = panel(id);
+        assert_eq!(
+            tab.geometry.rect.size[0],
+            U::px(164),
+            "stock tab {id} must keep 164px width from dashboard.vcss"
+        );
+        let label = ui
+            .descendants(tab.id)
+            .unwrap()
+            .iter()
+            .find(|p| p.kind == "Label")
+            .expect("tab label");
+        assert!(
+            label
+                .text
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case(expected_label)),
+            "stock tab {id} expected label {expected_label:?}, got {:?}",
+            label.text
+        );
+    }
+    // Right-side TopBarDefaultBackground must be clipped to Exit-slot width (77px) + stock opacity-mask.
+    let exit_bg = panel("TopBarDefaultBackground");
+    assert_eq!(exit_bg.geometry.rect.size[0], U::px(77));
+    assert!(
+        exit_bg.style.opacity_mask.is_some(),
+        "TopBarDefaultBackground must carry stock Exit-slot opacity-mask"
+    );
     // ActiveMatchDock must be collapsed when idle.
     assert!(
         !panel("ActiveMatchDock").geometry.visible,
@@ -437,11 +487,21 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "Play",
         "PlaySlideOut",
         "PlayButton",
-        "TopBarHeroes",
         "TopBarWatch",
-        "TopBarLearn",
+        "TopBarMods",
+        "TopBarArcade",
         "TopBarArmory",
         "TopBarPlus",
+        "TopBarViolators",
+        "TopBarDescendingContent",
+        "LeftTopBarPostGame",
+        "DOTASettingsRebornButton",
+        "DOTASettingsViolator",
+        "TopBarArmoryBackground",
+        "TopBarPlusBackground",
+        "TopBarArmoryHover",
+        "TopBarNotificationsHover",
+        "TopBarPlusHover",
         "ShardsButton",
         "RankedSection",
     ] {
@@ -450,7 +510,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
             "out-of-scope / side-drawer panel {forbidden} must not be mounted"
         );
     }
-    // Verify TopBarMainNav contains strictly the 4 allowed tabs (Home crest, HEROES, LOBBIES, LADDER).
+    // Verify TopBarMainNav contains strictly the 4 stock tabs (Home crest, HEROES, LOBBIES, LADDER).
     let nav_id = ui.resolve(ui.root(), "TopBarMainNav").unwrap();
     let nav_children: Vec<&str> = ui
         .descendants(nav_id)
@@ -461,10 +521,15 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         .collect();
     assert_eq!(
         nav_children,
-        ["TopBarHome", "NavHeroes", "NavLobbies", "NavLadder"]
+        [
+            "TopBarHome",
+            "TopBarHeroes",
+            "TopBarCollection",
+            "TopBarLearn"
+        ]
     );
 
-    // Web capability hides DOTAQuitButton; PopupBackgroundBlur toggles cleanly on root.
+    // Web capability hides DOTAQuitButton and its Exit backer; PopupBackgroundBlur toggles cleanly on root.
     screen.set_can_quit(false).unwrap();
     screen.ui.flush();
     assert!(
@@ -474,6 +539,19 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
                 screen
                     .ui
                     .resolve(screen.ui.root(), "DOTAQuitButton")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "TopBarDefaultBackground")
                     .unwrap()
             )
             .unwrap()
@@ -593,10 +671,16 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         Some("0:12")
     );
 
-    // Heroes grid & showcase.
+    // Heroes grid & showcase + TopBarBackground active page highlight classes across all 5 pages.
+    let bg_classes = |s: &Dashboard| -> Vec<String> {
+        let bg = s.ui.resolve(s.ui.root(), "TopBarBackground").unwrap();
+        s.ui.panel(bg).unwrap().classes.clone()
+    };
     s_home.page = MenuPage::Heroes;
     s_home.selected_hero = Some(0);
     screen.bind(at(20), &s_home, 2).unwrap();
+    assert!(bg_classes(&screen).iter().any(|c| c == "TopBarHeroes"));
+    assert!(!bg_classes(&screen).iter().any(|c| c == "TopBarHome"));
     assert!(
         screen
             .ui
@@ -623,6 +707,22 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let mut s_lobbies = base_state(MenuPage::Lobbies);
     s_lobbies.lobbies = std::slice::from_ref(&browser_row);
     screen.bind(at(30), &s_lobbies, 3).unwrap();
+    assert!(bg_classes(&screen).iter().any(|c| c == "TopBarCollection"));
+    // Verify Ladder lights up physical slot 3 (`TopBarWatch`) and Profile clears page highlight.
+    let s_ladder = base_state(MenuPage::Ladder);
+    screen.bind(at(31), &s_ladder, 301).unwrap();
+    assert!(bg_classes(&screen).iter().any(|c| c == "TopBarWatch"));
+    let s_profile = base_state(MenuPage::Profile);
+    screen.bind(at(32), &s_profile, 302).unwrap();
+    for cls in [
+        "TopBarHome",
+        "TopBarHeroes",
+        "TopBarCollection",
+        "TopBarWatch",
+    ] {
+        assert!(!bg_classes(&screen).iter().any(|c| c == cls));
+    }
+    screen.bind(at(33), &s_lobbies, 303).unwrap();
     // Advance past DOTALobbyBrowser's stock `.NoSearchMatches` opacity fade-in transition.
     screen.ui.present(at(1_000_000)).unwrap();
     let entry = screen.ui.resolve(screen.ui.root(), "LobbyRow0").unwrap();
@@ -1898,6 +1998,125 @@ fn background_size_contain_cover_and_image_scaling_preserve_aspect_in_nonsquare_
         .expect("scaled image quad");
     assert_eq!(iq.corners[2][1] - iq.corners[1][1], 40 * 64);
     assert!(((iq.corners[1][0] - iq.corners[0][0]) - 39 * 64).abs() <= 64);
+}
+
+#[test]
+fn late_register_image_sizes_discovers_css_urls_and_refreshes_cover_uvs() {
+    use gemdota2_ui::{Ui, draw::Source};
+    use heatel::panorama::{Attribute, Layout, Panel as Xml, StyleInclude, parse_css};
+
+    let layout = Layout {
+        styles: vec![StyleInclude {
+            path: "s2r://panorama/styles/test.css".into(),
+        }],
+        scripts: Vec::new(),
+        snippets: Vec::new(),
+        root: Some(Xml {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![
+                Xml {
+                    kind: "Panel".into(),
+                    id: Some("Portrait".into()),
+                    classes: vec!["QueuePortrait".into()],
+                    ..Xml::default()
+                },
+                Xml {
+                    kind: "Image".into(),
+                    id: Some("AutoIcon".into()),
+                    attributes: vec![
+                        Attribute {
+                            name: "src".into(),
+                            value: "s2r://panorama/images/test_icon_png.vtex".into(),
+                        },
+                        Attribute {
+                            name: "scaling".into(),
+                            value: "stretch-to-fit-preserve-aspect".into(),
+                        },
+                    ],
+                    ..Xml::default()
+                },
+            ],
+            ..Xml::default()
+        }),
+    };
+    let css = parse_css(
+        r#"
+        #Root { width: 1920px; height: 1080px; }
+        #Portrait {
+            width: 492px;
+            height: 345px;
+            background-image: url("s2r://panorama/images/textures/playtabbg_bots_psd.vtex");
+            background-size: cover;
+            background-position: 50% 13%;
+            opacity-mask: url("s2r://panorama/images/masks/softedge_box_png.vtex") 1.0;
+        }
+        #AutoIcon { height: 40px; }
+        "#,
+    )
+    .unwrap();
+    let mut ui = Ui::from_styles(
+        DocumentId::new(903).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(css.clone()),
+    )
+    .unwrap();
+
+    // `stock_image_paths` must discover plain-CSS background-image, opacity-mask, and XML src.
+    let paths = ui.stock_image_paths();
+    for expected in [
+        "panorama/images/textures/playtabbg_bots_psd.vtex",
+        "panorama/images/masks/softedge_box_png.vtex",
+        "panorama/images/test_icon_png.vtex",
+    ] {
+        assert!(
+            paths.iter().any(|p| p == expected),
+            "stock_image_paths missing {expected}: {paths:?}"
+        );
+    }
+
+    // Before dimensions arrive, DrawList stretches the cover quad with full [0,0,65536,65536] UVs.
+    let mut list = ui.draw_list();
+    let portrait_id = ui.resolve(ui.root(), "Portrait").unwrap();
+    let before = list
+        .quads()
+        .iter()
+        .find(|q| q.panel == portrait_id && matches!(q.source, Source::Image(_)))
+        .expect("portrait quad before");
+    assert_eq!(before.uv_q16, [0, 0, 65_536, 65_536]);
+
+    // Late shard arrival registers dimensions: DrawList::refresh must rebuild with cropped UVs
+    // and <Image> must re-measure its intrinsic width from the registered aspect ratio.
+    assert!(ui.register_image_sizes([
+        (
+            "panorama/images/textures/playtabbg_bots_psd.vtex",
+            [595, 992]
+        ),
+        ("panorama/images/test_icon_png.vtex", [80, 40]),
+    ]));
+    assert!(!ui.register_image_sizes([(
+        "panorama/images/textures/playtabbg_bots_psd.vtex",
+        [595, 992]
+    ),]));
+    list.refresh(&ui);
+    let after = list
+        .quads()
+        .iter()
+        .find(|q| q.panel == portrait_id && matches!(q.source, Source::Image(_)))
+        .expect("portrait quad after");
+    assert_eq!(after.uv_q16[0], 0);
+    assert_eq!(after.uv_q16[2], 65_536);
+    assert!(
+        after.uv_q16[1] > 0 && after.uv_q16[3] < 65_536,
+        "expected vertical cover crop for 595x992 in 492x345 box, got {:?}",
+        after.uv_q16
+    );
+    let icon_id = ui.resolve(ui.root(), "AutoIcon").unwrap();
+    assert_eq!(
+        ui.panel(icon_id).unwrap().geometry.rect.size,
+        [U::px(80), U::px(40)]
+    );
 }
 
 #[test]

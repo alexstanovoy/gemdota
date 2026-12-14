@@ -1589,6 +1589,93 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
             save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
         }
     }
+
+    // Regression check: late pack shard arrival propagates newly resident texture dimensions into
+    // already-mounted Menu/Settings UI surfaces without remounting.
+    let cache = gemdota2_assets::Cache::new(&fx.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open capture descriptor");
+    let pack = std::sync::Arc::new(pack);
+    let mut clock = gemdota2_engine::api::Clock::new(gemdota2_testkit::Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut cpu_client =
+        gemdota2_client::Client::new(gemdota2_feed::Match::network(), t0, cases::DEFAULT_VIEWPORT);
+    let epoch = cpu_client
+        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    let probe_path = "panorama/images/textures/playtabbg_bots_psd.vtex_c";
+    let probe_link =
+        gemdota2_assets::Link::<gemdota2_assets::Texture>::interface_texture(probe_path)
+            .expect("probe texture link");
+    let probe_key = pack.key(probe_link).expect("probe texture in pack");
+    let probe_req = pack
+        .request(probe_key, epoch)
+        .expect("probe texture shard request");
+    let mut held_back = None;
+    for req in pack.requests(epoch) {
+        if req == probe_req {
+            held_back = Some(req);
+            continue;
+        }
+        let completion = cache.load(&pack, req).expect("load shard");
+        cpu_client
+            .on_pack_ready(t0, completion)
+            .expect("deliver shard");
+    }
+    cpu_client.open_settings(true);
+    cpu_client.hydrate_pack(t0);
+    // Once the held-back texture shard arrives, hydrate_pack must populate image_dimensions on
+    // Dashboard & Settings and produce cover-cropped non-full UVs on all 4 .QueuePortrait panels.
+    let late_req = held_back.expect("held back texture shard");
+    let late_completion = cache.load(&pack, late_req).expect("load late shard");
+    clock.port_mut().nanos += 16_000_000;
+    let t1 = clock.now().expect("t1");
+    cpu_client
+        .on_pack_ready(t1, late_completion)
+        .expect("deliver late shard");
+    cpu_client.hydrate_pack(t1);
+    let dash_ui = cpu_client
+        .base_ui()
+        .expect("Dashboard mounted after late shard");
+    expect(
+        dash_ui.image_dimensions(probe_path),
+        Expected::contract(
+            "Dashboard UI received playtabbg_bots_psd.vtex display dimensions after late shard",
+            Some([595, 992]),
+        ),
+    );
+    let list = dash_ui.draw_list();
+    let cropped_portraits = dash_ui
+        .panels()
+        .iter()
+        .filter(|p| p.geometry.visible && p.classes.iter().any(|c| c == "QueuePortrait"))
+        .filter(|p| {
+            list.quads().iter().any(|q| {
+                q.panel == p.id
+                    && matches!(q.source, gemdota2_ui::draw::Source::Image(_))
+                    && q.uv_q16 != [0, 0, 65_536, 65_536]
+            })
+        })
+        .count();
+    expect(
+        cropped_portraits,
+        Expected::contract(
+            "all 4 Dashboard .QueuePortrait panels compute non-stretched cover UVs after hydration",
+            4,
+        ),
+    );
+    let settings_ui = cpu_client
+        .active_ui()
+        .expect("Settings modal mounted after late shard");
+    expect(
+        settings_ui
+            .image_dimensions("panorama/images/control_icons/24px/settings.vsvg")
+            .is_some()
+            || settings_ui
+                .image_dimensions("panorama/images/control_icons/x_close_grey_psd.vtex")
+                .is_some()
+            || !settings_ui.stock_image_paths().is_empty(),
+        Expected::contract("Settings UI hydrated stock image paths & dimensions", true),
+    );
 }
 
 #[test]

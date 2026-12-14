@@ -293,6 +293,9 @@ pub struct Dashboard {
     controls: Controls<MenuAction>,
     pages: [PanelId; 5],
     nav_buttons: [PanelId; 4],
+    top_bar_bg: PanelId,
+    top_exit_bg: Option<PanelId>,
+    top_exit_hover: Option<PanelId>,
     back_button: Option<PanelId>,
     forward_button: Option<PanelId>,
     quit_button: PanelId,
@@ -566,14 +569,77 @@ fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     Ok((layout.styles, root_xml))
 }
 
+/// Derive the stock right-side Exit slot box and slant opacity-mask directly from `dashboard.vcss_c`
+/// (`#TopBarExitHover` width & picture, `.TopBarRightBackground` art height) so `#TopBarDefaultBackground`
+/// shows only the slanted Exit slot without unused Valve slots.
+fn exit_slot_inline_style(
+    stock: &mut Stock<'_>,
+    styles: &[StyleInclude],
+) -> Result<Option<String>, Error> {
+    let mut exit_width: Option<String> = None;
+    let mut exit_shape: Option<String> = None;
+    let mut right_height: Option<String> = None;
+    for include in styles {
+        let Ok(sheet) = stock.stylesheet(&include.path) else {
+            continue;
+        };
+        for rule in &sheet.rules {
+            let is_exit_hover = rule.selectors.iter().any(|sel| {
+                matches!(
+                    sel.segments.as_slice(),
+                    [only]
+                        if only.compound.id.as_deref() == Some("TopBarExitHover")
+                            && only.compound.classes.is_empty()
+                            && only.compound.pseudos.is_empty()
+                )
+            });
+            let is_right_bg = rule.selectors.iter().any(|sel| {
+                matches!(
+                    sel.segments.as_slice(),
+                    [only]
+                        if only.compound.id.is_none()
+                            && only.compound.classes == ["TopBarRightBackground"]
+                            && only.compound.pseudos.is_empty()
+                )
+            });
+            for decl in &rule.declarations {
+                if is_exit_hover {
+                    if decl.property == "width" {
+                        exit_width = Some(decl.value.trim().to_owned());
+                    } else if decl.property == "background-image" {
+                        exit_shape = Some(decl.value.trim().to_owned());
+                    }
+                }
+                if is_right_bg && decl.property == "background-size" {
+                    let mut parts = decl.value.split_ascii_whitespace();
+                    let _ = parts.next();
+                    if let Some(h) = parts.next() {
+                        right_height = Some(h.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(match (exit_width, right_height, exit_shape) {
+        (Some(w), Some(h), Some(shape)) => Some(format!(
+            "width: {w}; height: {h}; opacity-mask: {shape} 1.0;"
+        )),
+        _ => None,
+    })
+}
+
 fn build_shell(
     stock: &mut Stock<'_>,
     browser_capacity: u16,
     heroes: &[Hero],
 ) -> Result<Document, Error> {
     let mut layout = stock.layout("DOTADashboard")?;
+    let exit_slot_style = exit_slot_inline_style(stock, &layout.styles)?;
     let dashboard = root(&mut layout)?;
     dashboard.classes.retain(|s| s != "InitialDisplay");
+    if !dashboard.classes.iter().any(|s| s == "HighResTopBar") {
+        dashboard.classes.push("HighResTopBar".into());
+    }
     keep(element(dashboard, "DashboardCenter")?, &["DashboardCore"]);
 
     let backdrop = element(dashboard, "DashboardBackgroundManager")?;
@@ -627,57 +693,46 @@ fn build_shell(
     remove(
         top,
         &[
+            "LeftTopBarPostGame",
             "TopBarViolators",
             "PlusButtonParticlesOverlay",
             "TopBarDescendingContent",
+            "DOTASettingsRebornButton",
             "DOTASettingsViolator",
-            "DOTASettingsButton",
         ],
     );
-    // Keep stock `#TopBarHome` Dota crest and populate 3 cleanly-styled stock `.TopBarMenuItem`
-    // tabs (HEROES, LOBBIES, LADDER) cloned from stock's own menu item template.
+    // Keep stock `#TopBarHome`, `#TopBarHeroes`, `#TopBarCollection` (relabeled LOBBIES), and
+    // `#TopBarLearn` (relabeled LADDER) so every stock `dashboard.vcss` width, slanted divider,
+    // spacing, and selection rule applies natively; drop all unused Valve tabs.
     let nav = element(top, "TopBarMainNav")?;
-    let tab_template = nav
-        .children
-        .iter()
-        .find(|c| {
-            c.id.as_deref() != Some("TopBarHome")
-                && c.classes.iter().any(|cl| cl == "TopBarMenuItem")
-        })
-        .cloned()
-        .unwrap_or_else(|| {
-            let mut btn = widget("RadioButton", String::new());
-            btn.classes.push("TopBarMenuItem".into());
-            btn.children.push(widget("Label", String::new()));
-            btn
-        });
-    keep(nav, &["TopBarHome"]);
+    keep(
+        nav,
+        &[
+            "TopBarHome",
+            "TopBarHeroes",
+            "TopBarCollection",
+            "TopBarLearn",
+        ],
+    );
     for (id, token) in [
-        ("NavHeroes", "#DOTA_MainMenu_Heroes"),
-        ("NavLobbies", "#DotaOSS_Nav_Lobbies"),
-        ("NavLadder", "#DotaOSS_Nav_Ladder"),
+        ("TopBarHeroes", "#DOTA_MainMenu_Heroes"),
+        ("TopBarCollection", "#DotaOSS_Nav_Lobbies"),
+        ("TopBarLearn", "#DotaOSS_Nav_Ladder"),
     ] {
-        let mut tab = tab_template.clone();
-        tab.id = Some(id.into());
+        let tab = element(nav, id)?;
         tab.attributes.retain(|a| {
             !a.name.eq_ignore_ascii_case("onactivate") && !a.name.eq_ignore_ascii_case("text")
         });
         tab.children.retain(|c| c.kind == "Label");
         if let Some(label) = tab.children.first_mut() {
-            label.id = Some(format!("{id}Label"));
             label
                 .attributes
                 .retain(|a| !a.name.eq_ignore_ascii_case("text"));
             label.attributes.push(attr("text", token));
         } else {
-            tab.children.push(text_panel(
-                "Label",
-                Some(&format!("{id}Label")),
-                &[],
-                Some(token),
-            ));
+            tab.children
+                .push(text_panel("Label", None, &[], Some(token)));
         }
-        nav.children.push(tab);
     }
 
     if let Ok(msg) = element(top, "TopBarStatusMessage") {
@@ -685,9 +740,24 @@ fn build_shell(
             .retain(|a| !a.name.eq_ignore_ascii_case("text"));
     }
     keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);
-    element(top, "DOTASettingsRebornButton")?
+    let top_bg = element(top, "TopBarBackground")?;
+    keep(top_bg, &["TopBarDefaultBackground", "TopBarExitHover"]);
+    if let Some(style) = &exit_slot_style
+        && let Ok(default_bg) = element(top_bg, "TopBarDefaultBackground")
+    {
+        default_bg
+            .attributes
+            .retain(|a| !a.name.eq_ignore_ascii_case("style"));
+        default_bg.attributes.push(attr("style", style));
+    }
+    let settings_btn = element(top, "DOTASettingsButton")?;
+    if !settings_btn
         .classes
-        .push("ActiveSettingsButton".into());
+        .iter()
+        .any(|c| c == "ActiveSettingsButton")
+    {
+        settings_btn.classes.push("ActiveSettingsButton".into());
+    }
 
     let mut doc = Document::from(layout);
 
@@ -752,10 +822,13 @@ impl Dashboard {
         ];
         let nav_buttons = [
             ui.named("TopBarHome")?,
-            ui.named("NavHeroes")?,
-            ui.named("NavLobbies")?,
-            ui.named("NavLadder")?,
+            ui.named("TopBarHeroes")?,
+            ui.named("TopBarCollection")?,
+            ui.named("TopBarLearn")?,
         ];
+        let top_bar_bg = ui.named("TopBarBackground")?;
+        let top_exit_bg = ui.named("TopBarDefaultBackground").ok();
+        let top_exit_hover = ui.named("TopBarExitHover").ok();
         let back_button = ui.named("NavigateBackButton").ok();
         let forward_button = ui.named("NavigateForwardButton").ok();
         let quit_button = ui.named("DOTAQuitButton")?;
@@ -893,7 +966,7 @@ impl Dashboard {
             (nav_buttons[1], MenuAction::OpenPage(MenuPage::Heroes)),
             (nav_buttons[2], MenuAction::OpenPage(MenuPage::Lobbies)),
             (nav_buttons[3], MenuAction::OpenPage(MenuPage::Ladder)),
-            (ui.named("DOTASettingsRebornButton")?, MenuAction::Settings),
+            (ui.named("DOTASettingsButton")?, MenuAction::Settings),
             (quit_button, MenuAction::Quit),
             (profile_dock, MenuAction::OpenPage(MenuPage::Profile)),
             (return_btn, MenuAction::ReturnToGame),
@@ -996,6 +1069,9 @@ impl Dashboard {
             controls,
             pages,
             nav_buttons,
+            top_bar_bg,
+            top_exit_bg,
+            top_exit_hover,
             back_button,
             forward_button,
             quit_button,
@@ -1081,10 +1157,18 @@ impl Dashboard {
         self.ui.toggle(root, "PopupBackgroundBlur", blurred)
     }
 
-    /// Show or hide the Quit button based on host capability (enabled on Native, hidden on Web).
+    /// Show or hide the Quit button and its right-side Exit slot backer based on host capability
+    /// (enabled on Native, hidden on Web).
     pub fn set_can_quit(&mut self, can_quit: bool) -> Result<(), Error> {
         self.ui.set_visible(self.quit_button, can_quit)?;
-        self.ui.set_enabled(self.quit_button, can_quit)
+        self.ui.set_enabled(self.quit_button, can_quit)?;
+        if let Some(bg) = self.top_exit_bg {
+            self.ui.set_visible(bg, can_quit)?;
+        }
+        if let Some(hover) = self.top_exit_hover {
+            self.ui.set_visible(hover, can_quit)?;
+        }
+        Ok(())
     }
 
     pub fn action(&self, target: Target) -> Option<MenuAction> {
@@ -1104,6 +1188,10 @@ impl Dashboard {
             self.update(state, revision)?;
             self.revision = Some(revision);
         }
+        if let Some(hover_panel) = self.top_exit_hover {
+            let quit_hovered = self.ui.panel(self.quit_button)?.state.hovered;
+            self.ui.toggle(hover_panel, "Hover", quit_hovered)?;
+        }
         if let Some((card, elapsed_seconds)) = state.searching {
             self.ui.native_text(
                 self.queue_elapsed[card.index()],
@@ -1114,7 +1202,7 @@ impl Dashboard {
     }
 
     fn update(&mut self, state: &DashboardState<'_>, revision: u64) -> Result<(), Error> {
-        // 1. Active page visibility & top-bar selection + history buttons.
+        // 1. Active page visibility & top-bar selection + background highlight + history buttons.
         let active_idx = match state.page {
             MenuPage::Home => 0,
             MenuPage::Heroes => 1,
@@ -1134,6 +1222,14 @@ impl Dashboard {
         for (i, &btn) in self.nav_buttons.iter().enumerate() {
             self.ui.set_selected(btn, nav_selected[i])?;
         }
+        for (page, class) in [
+            (MenuPage::Home, "TopBarHome"),
+            (MenuPage::Heroes, "TopBarHeroes"),
+            (MenuPage::Lobbies, "TopBarCollection"),
+            (MenuPage::Ladder, "TopBarWatch"),
+        ] {
+            self.ui.toggle(self.top_bar_bg, class, state.page == page)?;
+        }
         if let Some(back) = self.back_button {
             self.ui.set_enabled(back, state.can_back)?;
         }
@@ -1142,8 +1238,11 @@ impl Dashboard {
         }
 
         // Top-bar status banner (shown only on connection error / offline status).
+        let show_bar = state.status_is_error && state.status_message.is_some();
+        let root_id = self.ui.root();
+        self.ui.toggle(root_id, "GCStatusVisible", show_bar)?;
+        self.ui.toggle(root_id, "GCStatusScary", show_bar)?;
         if let Some(bar) = self.top_status_bar {
-            let show_bar = state.status_is_error && state.status_message.is_some();
             self.ui.set_visible(bar, show_bar)?;
             if show_bar && let Some(msg_panel) = self.top_status_msg {
                 self.ui

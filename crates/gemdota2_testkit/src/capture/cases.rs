@@ -62,7 +62,59 @@ impl TestCase {
                 capture.ui.clamped_frames
             ));
         }
+        verify_aspect_preserving_images(capture, &mut errs);
         errs
+    }
+}
+
+/// Generic structural invariant across EVERY UI surface (HUD, Dashboard, Settings, Hero Pick):
+/// every visible panel using `background-size: cover/contain` or aspect-preserving `<Image>`
+/// must have resolved `image_dimensions` and compute non-stretched aspect-preserving UVs / quads
+/// whenever source aspect differs from box aspect.
+fn verify_aspect_preserving_images(capture: &FrameCapture, errs: &mut Vec<String>) {
+    const FULL_UV: [u32; 4] = [0, 0, 65_536, 65_536];
+    for p in &capture.ui.panels {
+        let Some(fit) = p.image_fit.as_deref() else {
+            continue;
+        };
+        if !p.visible || p.opacity_q16 <= 0 {
+            continue;
+        }
+        let Some([qw, qh]) = p.image_quad_size_q6 else {
+            continue;
+        };
+        if qw <= 0 || qh <= 0 {
+            continue;
+        }
+        let Some([nw, nh]) = p.image_dimensions else {
+            errs.push(format!(
+                "aspect-preserving panel id={:?} classes={:?} (fit={fit}) missing image_dimensions",
+                p.id, p.classes
+            ));
+            continue;
+        };
+        let bw = p.rect_q6[2];
+        let bh = p.rect_q6[3];
+        if bw <= 0 || bh <= 0 {
+            continue;
+        }
+        let lhs = u128::from(nw) * u128::from(bh as u64);
+        let rhs = u128::from(nh) * u128::from(bw as u64);
+        let aspect_differs = lhs.abs_diff(rhs) * 20 > lhs.max(rhs);
+        if !aspect_differs {
+            continue;
+        }
+        if fit == "cover" && p.image_uv_q16 == Some(FULL_UV) {
+            errs.push(format!(
+                "cover image panel id={:?} classes={:?} (nat={}x{}, box_q6={}x{}) stretched with full UV {:?}",
+                p.id, p.classes, nw, nh, bw, bh, FULL_UV
+            ));
+        } else if fit == "contain" && qw == bw && qh == bh && p.image_uv_q16 == Some(FULL_UV) {
+            errs.push(format!(
+                "contain image panel id={:?} classes={:?} (nat={}x{}, box_q6={}x{}) stretched to full box",
+                p.id, p.classes, nw, nh, bw, bh
+            ));
+        }
     }
 }
 
@@ -1826,15 +1878,30 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
     if cap.ui.quad_count == 0 {
         errs.push("Dashboard emitted 0 UI quads".into());
     }
-    // Custom original-gemdota Home screen: 4 queue cards directly on Home, TopBar allowed tabs,
+    // Custom original-gemdota Home screen: 4 queue cards directly on Home, stock TopBar chrome
+    // (`TopBarHome`, `TopBarHeroes`, `TopBarCollection` -> LOBBIES, `TopBarLearn` -> LADDER),
     // compact bottom-left ProfileDock, and ZERO Valve PlaySlideOut side drawer.
+    if !cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.kind == "DOTADashboard" && p.classes.iter().any(|c| c == "HighResTopBar"))
+    {
+        errs.push("DOTADashboard root missing stock HighResTopBar class".into());
+    }
+    if !find_panel(&cap.ui.panels, "TopBarBackground")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "TopBarHome"))
+    {
+        errs.push("TopBarBackground missing active TopBarHome highlight class on Home".into());
+    }
     for required in [
         "TopBarHome",
-        "NavHeroes",
-        "NavLobbies",
-        "NavLadder",
-        "DOTASettingsRebornButton",
+        "TopBarHeroes",
+        "TopBarCollection",
+        "TopBarLearn",
+        "DOTASettingsButton",
         "DOTAQuitButton",
+        "TopBarDefaultBackground",
         "ProfileDock",
         "QueuePage",
         "solo_mid_unranked",
@@ -1852,6 +1919,73 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
     ] {
         if find_panel(&cap.ui.panels, required).is_none() {
             errs.push(format!("missing visible Dashboard panel {required}"));
+        }
+    }
+    // Stock TopBar tabs must keep stock 164px widths (scaled by viewport height / 1080) and
+    // relabeled text (`HEROES`, `LOBBIES`, `LADDER`) without jamming together.
+    let expected_tab_w_q6 = ((164_i64 * i64::from(cap.meta.viewport[1]) * 64) + 540) / 1080;
+    for (tab_id, expected_label) in [
+        ("TopBarHeroes", "HEROES"),
+        ("TopBarCollection", "LOBBIES"),
+        ("TopBarLearn", "LADDER"),
+    ] {
+        if let Some(tab) = find_panel(&cap.ui.panels, tab_id) {
+            if (i64::from(tab.rect_q6[2]) - expected_tab_w_q6).abs() > 128 {
+                errs.push(format!(
+                    "{tab_id} width_q6 {} does not match stock 164px scaled ({expected_tab_w_q6})",
+                    tab.rect_q6[2]
+                ));
+            }
+            let has_label = cap.ui.panels.iter().any(|p| {
+                p.parent_slot == Some(tab.slot)
+                    && p.text
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(expected_label))
+            });
+            if !has_label {
+                errs.push(format!(
+                    "{tab_id} missing relabeled text {expected_label:?}"
+                ));
+            }
+        }
+    }
+    // Right-side TopBarDefaultBackground must be clipped to the slanted Exit slot (~77px at 1080p)
+    // with its stock opacity-mask, never exposing unused Notification/Armory/DotaPlus slots (365px).
+    let expected_exit_w_q6 = ((77_i64 * i64::from(cap.meta.viewport[1]) * 64) + 540) / 1080;
+    if let Some(bg) = find_panel(&cap.ui.panels, "TopBarDefaultBackground") {
+        if (i64::from(bg.rect_q6[2]) - expected_exit_w_q6).abs() > 128 {
+            errs.push(format!(
+                "TopBarDefaultBackground width_q6 {} expected Exit-slot width ({expected_exit_w_q6})",
+                bg.rect_q6[2]
+            ));
+        }
+        if !bg.has_opacity_mask {
+            errs.push("TopBarDefaultBackground missing stock Exit-slot opacity-mask".into());
+        }
+    }
+    // All 4 Home queue card hero portraits must have resolved dimensions and cover-cropped UVs.
+    let portraits: Vec<&PanelSnapshot> = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.classes.iter().any(|c| c == "QueuePortrait"))
+        .collect();
+    if portraits.len() != 4 {
+        errs.push(format!(
+            "expected 4 visible .QueuePortrait panels, found {}",
+            portraits.len()
+        ));
+    }
+    for portrait in portraits {
+        if portrait.image_dimensions.is_none() {
+            errs.push("QueuePortrait missing resolved pack image_dimensions".into());
+        }
+        if portrait.image_uv_q16 == Some([0, 0, 65_536, 65_536]) || portrait.image_uv_q16.is_none()
+        {
+            errs.push(format!(
+                "QueuePortrait UVs not cover-cropped: {:?}",
+                portrait.image_uv_q16
+            ));
         }
     }
     for label_id in [
@@ -1878,17 +2012,26 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
     {
         errs.push("ActiveMatchDock must remain hidden when idle".into());
     }
-    // Strict G34 + no-PlaySlideOut invariant: none of these Valve panels may ever be mounted.
+    // Strict G34 + no-PlaySlideOut invariant: none of these out-of-scope Valve panels may ever be mounted.
     for forbidden in [
         "Play",
         "PlaySlideOut",
         "PlayButton",
-        "TopBarHeroes",
         "TopBarWatch",
-        "TopBarLearn",
+        "TopBarMods",
         "TopBarArcade",
         "TopBarArmory",
         "TopBarPlus",
+        "TopBarViolators",
+        "TopBarDescendingContent",
+        "LeftTopBarPostGame",
+        "DOTASettingsRebornButton",
+        "DOTASettingsViolator",
+        "TopBarArmoryBackground",
+        "TopBarPlusBackground",
+        "TopBarArmoryHover",
+        "TopBarNotificationsHover",
+        "TopBarPlusHover",
         "ShardsButton",
         "RankedSection",
         "DOTAPlus",

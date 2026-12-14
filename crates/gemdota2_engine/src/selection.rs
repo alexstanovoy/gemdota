@@ -97,6 +97,10 @@ impl SelectionScreen {
         &self.screen.ui
     }
 
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.screen.ui
+    }
+
     pub fn resize(&mut self, viewport: gemdota2_ui::Viewport) {
         self.screen.ui.resize(viewport);
     }

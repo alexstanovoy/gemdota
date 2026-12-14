@@ -725,14 +725,26 @@ impl MenuStage {
         self.dashboard.as_ref().map(|(d, _)| &d.ui)
     }
 
+    pub fn dashboard_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.dashboard.as_mut().map(|(d, _)| &mut d.ui)
+    }
+
     #[must_use]
     pub fn settings_ui(&self) -> Option<&Ui> {
         self.settings.as_ref().map(|(s, _)| &s.ui)
     }
 
+    pub fn settings_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.settings.as_mut().map(|(s, _)| &mut s.ui)
+    }
+
     #[must_use]
     pub fn selection_ui(&self) -> Option<&Ui> {
         self.selection.as_ref().map(|(s, _)| s.ui())
+    }
+
+    pub fn selection_ui_mut(&mut self) -> Option<&mut Ui> {
+        self.selection.as_mut().map(|(s, _)| s.ui_mut())
     }
 
     pub fn selection_mut(&mut self) -> Option<&mut SelectionScreen> {
@@ -747,6 +759,13 @@ impl MenuStage {
         self.base_ui(phase)
     }
 
+    pub fn active_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
+        if self.settings_open() {
+            return self.settings_ui_mut();
+        }
+        self.base_ui_mut(phase)
+    }
+
     /// Underlying menu UI behind an open modal (Dashboard or SelectionScreen), or `None` for match HUD.
     #[must_use]
     pub fn base_ui(&self, phase: Phase) -> Option<&Ui> {
@@ -757,6 +776,53 @@ impl MenuStage {
             }
             Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
         }
+    }
+
+    pub fn base_ui_mut(&mut self, phase: Phase) -> Option<&mut Ui> {
+        match phase {
+            Phase::Selecting => self.selection_ui_mut(),
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
+                self.dashboard_ui_mut()
+            }
+            Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
+        }
+    }
+
+    /// Propagate newly resident pack image display dimensions into every mounted menu `Ui`,
+    /// invalidating any screen whose dimensions changed.
+    pub fn sync_stock_image_sizes(
+        &mut self,
+        pack: &gemdota2_assets::Pack,
+        assets: &gemdota2_assets::Assets,
+        shared: Option<&crate::hydrate::PanoramaShared>,
+    ) -> Result<bool, ClientError> {
+        let mut changed = false;
+        if let Some((dash, surface)) = &mut self.dashboard
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut dash.ui, shared)
+        {
+            surface.invalidate(&dash.ui).map_err(ClientError::Ui)?;
+            changed = true;
+        }
+        if let Some((settings, surface)) = &mut self.settings
+            && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut settings.ui, shared)
+        {
+            surface.invalidate(&settings.ui).map_err(ClientError::Ui)?;
+            changed = true;
+        }
+        if let Some((selection, surface)) = &mut self.selection
+            && crate::hydrate::register_ui_stock_image_sizes(
+                pack,
+                assets,
+                selection.ui_mut(),
+                shared,
+            )
+        {
+            surface
+                .invalidate(selection.ui())
+                .map_err(ClientError::Ui)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 
     pub fn present_settings(&mut self, at: Instant) -> Result<Option<&Ui>, ClientError> {

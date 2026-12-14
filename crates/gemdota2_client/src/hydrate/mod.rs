@@ -79,13 +79,14 @@ impl HydrationErrors {
     }
 }
 
-/// Immutable pack-derived Panorama metadata (`LayoutIndex`, `Fonts`, `Locale`) shared
-/// between Match HUD and Menu screens without duplicate parsing.
+/// Immutable pack-derived Panorama metadata (`LayoutIndex`, `Fonts`, `Locale`) plus a
+/// pack-scoped display-dimension cache shared between Match HUD and Menu screens.
 pub struct PanoramaShared {
     pub index: Arc<LayoutIndex>,
     pub fonts: Arc<Fonts>,
     pub locale: Arc<Locale>,
     pub errors: HydrationErrors,
+    pub image_dimensions: Mutex<BTreeMap<String, [u16; 2]>>,
 }
 
 /// Immutable pack-derived compiled audio catalog, bindings, and decoded clips.
@@ -532,6 +533,7 @@ pub fn build_panorama_shared(
         fonts: Arc::new(fonts),
         locale: Arc::new(locale),
         errors: local_errors,
+        image_dimensions: Mutex::new(BTreeMap::new()),
     })))
 }
 
@@ -764,6 +766,7 @@ pub fn build_hud_with_shared(
     {
         return None;
     }
+    let _ = register_ui_stock_image_sizes(pack, assets, match_hud.ui_mut(), Some(shared));
     let initial_list = match_hud.ui().draw_list();
     if draw_list_has_pending_stock_images(pack, assets, &initial_list) {
         return None;
@@ -771,14 +774,15 @@ pub fn build_hud_with_shared(
 
     let mut image_links = BTreeMap::new();
     for raw in &stock_paths {
-        register_stock_image_link(pack, assets, raw, &mut image_links, &mut match_hud);
+        register_stock_image_link(pack, assets, raw, &mut image_links, match_hud.ui_mut());
     }
     collect_stock_image_links(
         pack,
         assets,
         &initial_list,
         &mut image_links,
-        Some(&mut match_hud),
+        Some(match_hud.ui_mut()),
+        Some(shared),
     );
 
     errors.merge(local_errors);
@@ -917,7 +921,7 @@ pub fn build_dashboard_with_shared(
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
-    let dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
+    let mut dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
         Ok(mut dash) => {
             if dash.set_can_quit(options.can_quit).is_ok() {
                 dash.ui.flush();
@@ -939,8 +943,22 @@ pub fn build_dashboard_with_shared(
     if draw_list_has_pending_stock_images(pack, assets, &list) {
         return None;
     }
+    let sizes_changed =
+        register_ui_stock_image_sizes(pack, assets, &mut dashboard.ui, Some(shared));
+    let list = if sizes_changed {
+        dashboard.ui.draw_list()
+    } else {
+        list
+    };
     let mut image_links = BTreeMap::new();
-    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut image_links,
+        Some(&mut dashboard.ui),
+        Some(shared),
+    );
     Some(Some(BuiltDashboard {
         dashboard,
         locale: Arc::clone(&shared.locale),
@@ -976,7 +994,7 @@ pub fn build_settings_with_shared(
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
-    let settings = match Settings::mount(stock, accept_setting) {
+    let mut settings = match Settings::mount(stock, accept_setting) {
         Ok(s) => s,
         Err(_) => {
             if saw_pending.get() {
@@ -993,8 +1011,21 @@ pub fn build_settings_with_shared(
     if draw_list_has_pending_stock_images(pack, assets, &list) {
         return None;
     }
+    let sizes_changed = register_ui_stock_image_sizes(pack, assets, &mut settings.ui, Some(shared));
+    let list = if sizes_changed {
+        settings.ui.draw_list()
+    } else {
+        list
+    };
     let mut image_links = BTreeMap::new();
-    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut image_links,
+        Some(&mut settings.ui),
+        Some(shared),
+    );
     Some(Some(BuiltSettings {
         settings,
         locale: Arc::clone(&shared.locale),
@@ -1067,7 +1098,7 @@ pub fn build_selection_with_shared(
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
     let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
-    let selection = match SelectionScreen::mount(stock, &shared.locale, &roster, |id| {
+    let mut selection = match SelectionScreen::mount(stock, &shared.locale, &roster, |id| {
         selection_portraits.get(&id).cloned()
     }) {
         Ok(sel) => sel,
@@ -1086,8 +1117,22 @@ pub fn build_selection_with_shared(
     if draw_list_has_pending_stock_images(pack, assets, &list) {
         return None;
     }
+    let sizes_changed =
+        register_ui_stock_image_sizes(pack, assets, selection.ui_mut(), Some(shared));
+    let list = if sizes_changed {
+        selection.ui().draw_list()
+    } else {
+        list
+    };
     let mut image_links = BTreeMap::new();
-    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    collect_stock_image_links(
+        pack,
+        assets,
+        &list,
+        &mut image_links,
+        Some(selection.ui_mut()),
+        Some(shared),
+    );
     Some(Some(BuiltSelection {
         selection,
         locale: Arc::clone(&shared.locale),
@@ -1167,14 +1212,75 @@ pub fn build_menu_with_shared(
     })
 }
 
+fn texture_display_u16(tex: &Texture) -> [u16; 2] {
+    tex.display()
+        .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1))
+}
+
+/// Populate display dimensions for every ready pack texture referenced by `ui`
+/// (stylesheets, inline styles, XML `src`, opacity masks, and inline label images).
+/// Returns `true` if any stored dimension on `ui` changed.
+pub fn register_ui_stock_image_sizes(
+    pack: &Pack,
+    assets: &Assets,
+    ui: &mut Ui,
+    shared: Option<&PanoramaShared>,
+) -> bool {
+    let paths = ui.stock_image_paths();
+    if paths.is_empty() {
+        return false;
+    }
+    let cache = (assets.census().pending == 0).then_some(shared).flatten();
+    let mut resolved: Vec<(String, [u16; 2])> = Vec::with_capacity(paths.len());
+    let mut missed: Vec<(String, String)> = Vec::new();
+    if let Some(shared) = cache
+        && let Ok(dims) = shared.image_dimensions.lock()
+    {
+        for raw in paths {
+            let norm = panorama_image_path(&raw);
+            if let Some(&display) = dims.get(&norm) {
+                resolved.push((raw, display));
+            } else {
+                missed.push((raw, norm));
+            }
+        }
+    } else {
+        for raw in paths {
+            let norm = panorama_image_path(&raw);
+            missed.push((raw, norm));
+        }
+    }
+    let mut newly_cached: Vec<(String, [u16; 2])> = Vec::new();
+    for (raw, norm) in missed {
+        if let Ok(link) = Link::<Texture>::interface_texture(&norm)
+            && let Some(key) = pack.key(link)
+            && let AssetState::Ready(tex) = assets.get(key)
+        {
+            let display = texture_display_u16(tex);
+            resolved.push((raw, display));
+            newly_cached.push((norm, display));
+        }
+    }
+    if !newly_cached.is_empty()
+        && let Some(shared) = cache
+        && let Ok(mut dims) = shared.image_dimensions.lock()
+    {
+        for (norm, display) in newly_cached {
+            dims.insert(norm, display);
+        }
+    }
+    ui.register_image_sizes(resolved)
+}
+
 pub fn collect_stock_image_links_for_ui(
     pack: &Pack,
     assets: &Assets,
-    ui: &Ui,
+    ui: &mut Ui,
     out: &mut BTreeMap<String, Link<Texture>>,
+    shared: Option<&PanoramaShared>,
 ) -> bool {
     let list = ui.draw_list();
-    collect_stock_image_links(pack, assets, &list, out, None)
+    collect_stock_image_links(pack, assets, &list, out, Some(ui), shared)
 }
 
 fn register_stock_image_link(
@@ -1182,18 +1288,16 @@ fn register_stock_image_link(
     assets: &Assets,
     raw: &str,
     out: &mut BTreeMap<String, Link<Texture>>,
-    hud: &mut MatchHud,
+    ui: &mut Ui,
 ) {
     let norm = panorama_image_path(raw);
     if let Ok(link) = Link::<Texture>::interface_texture(&norm)
         && let Some(key) = pack.key(link)
         && let AssetState::Ready(tex) = assets.get(key)
     {
-        let display = tex
-            .display()
-            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-        hud.register_image_size(raw, display);
-        hud.register_image_size(&norm, display);
+        let display = texture_display_u16(tex);
+        ui.register_image_size(raw, display);
+        ui.register_image_size(&norm, display);
         out.entry(norm).or_insert(link);
     }
 }
@@ -1223,25 +1327,25 @@ pub fn collect_stock_image_links(
     assets: &Assets,
     list: &DrawList,
     out: &mut BTreeMap<String, Link<Texture>>,
-    mut hud: Option<&mut MatchHud>,
+    ui: Option<&mut Ui>,
+    shared: Option<&PanoramaShared>,
 ) -> bool {
     if draw_list_has_pending_stock_images(pack, assets, list) {
         return false;
     }
     let before = out.len();
+    let cache = (assets.census().pending == 0).then_some(shared).flatten();
+    let mut dims: Vec<(String, [u16; 2])> = Vec::new();
+    let mut newly_cached: Vec<(String, [u16; 2])> = Vec::new();
     let mut record = |raw: &str| {
         let norm = panorama_image_path(raw);
         if let Ok(link) = Link::<Texture>::interface_texture(&norm)
             && let Some(key) = pack.key(link)
             && let AssetState::Ready(tex) = assets.get(key)
         {
-            if let Some(h) = hud.as_deref_mut() {
-                let display = tex
-                    .display()
-                    .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
-                h.register_image_size(raw, display);
-                h.register_image_size(&norm, display);
-            }
+            let display = texture_display_u16(tex);
+            dims.push((raw.to_owned(), display));
+            newly_cached.push((norm.clone(), display));
             out.entry(norm).or_insert(link);
         }
     };
@@ -1257,7 +1361,16 @@ pub fn collect_stock_image_links(
             record(mask_path);
         }
     }
-    out.len() != before
+    if !newly_cached.is_empty()
+        && let Some(shared) = cache
+        && let Ok(mut cached) = shared.image_dimensions.lock()
+    {
+        for (norm, display) in newly_cached {
+            cached.entry(norm).or_insert(display);
+        }
+    }
+    let sizes_changed = ui.is_some_and(|u| u.register_image_sizes(dims));
+    out.len() != before || sizes_changed
 }
 
 /// Register HUD texture links and stock image links into the client-wide append-only

@@ -124,11 +124,59 @@ impl Ui {
     /// Register display dimensions of a pack texture so CSS `background-size: contain/cover`
     /// and `<Image scaling="...">` preserve exact aspect ratios even when not listed in `.vcss_c`.
     pub fn register_image_size(&mut self, path: &str, display: [u16; 2]) {
-        if display[0] == 0 || display[1] == 0 {
-            return;
+        let _ = self.register_image_sizes([(path, display)]);
+    }
+
+    /// Batch-register display dimensions of pack textures. Returns `true` if any stored size changed,
+    /// invalidating cached draw lists and re-measuring any stock `<Image>` panels without explicit sizes.
+    pub fn register_image_sizes<I, P>(&mut self, entries: I) -> bool
+    where
+        I: IntoIterator<Item = (P, [u16; 2])>,
+        P: AsRef<str>,
+    {
+        let mut changed: std::collections::BTreeMap<String, [u16; 2]> =
+            std::collections::BTreeMap::new();
+        for (path, display) in entries {
+            if display[0] == 0 || display[1] == 0 {
+                continue;
+            }
+            let key = normalize_image_key(path.as_ref());
+            if self.css.images.insert(key.clone(), display) != Some(display) {
+                changed.insert(key, display);
+            }
         }
-        let key = normalize_image_key(path);
-        self.css.images.insert(key, display);
+        if changed.is_empty() {
+            return false;
+        }
+        self.order_revision = self.order_revision.wrapping_add(1);
+        let mut layout_changed = false;
+        for i in 0..self.rows.len() {
+            let new_size = self.rows[i].image.as_ref().and_then(|img| {
+                let ImageSource::Stock(p) = img.source() else {
+                    return None;
+                };
+                let display = *changed.get(&normalize_image_key(p))?;
+                (img.dimensions() != Some(display)).then_some(display)
+            });
+            let Some(display) = new_size else {
+                continue;
+            };
+            let explicit = parse_xml_texture_size(
+                self.rows[i].attr("texturewidth"),
+                self.rows[i].attr("textureheight"),
+            );
+            if explicit.is_none() {
+                if let Some(img) = &mut self.rows[i].image {
+                    img.natural = Some(display);
+                }
+                self.invalidate(i, true);
+                layout_changed = true;
+            }
+        }
+        if layout_changed {
+            self.flush();
+        }
+        true
     }
 
     pub fn image_dimensions(&self, path: &str) -> Option<[u16; 2]> {
@@ -137,11 +185,15 @@ impl Ui {
     }
 
     /// All stock image paths declared across mounted stylesheets (including
-    /// backgrounds, opacity masks, and hidden tooltips) and XML `src` attributes.
+    /// backgrounds, opacity masks, inline styles, and hidden tooltips) and XML `src` attributes.
     pub fn stock_image_paths(&self) -> Vec<String> {
         let mut out = std::collections::BTreeSet::new();
         for key in self.css.images.keys() {
             out.insert(key.clone());
+        }
+        self.css.block_image_paths(&mut out);
+        for node in &self.nodes {
+            node.inline.image_paths(&mut out);
         }
         for row in &self.rows {
             if let Some(src) = row.attr("src").filter(|s| !s.is_empty()) {
@@ -149,6 +201,19 @@ impl Ui {
             }
             if let Some(mask) = &row.style.opacity_mask {
                 out.insert(normalize_image_key(&mask.path));
+            }
+            if let Some(bg) = row
+                .style
+                .property("background-image")
+                .and_then(crate::draw::url)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert(normalize_image_key(bg));
+            }
+            for run in &row.runs {
+                if let Some(img) = run.image.as_deref().filter(|s| !s.is_empty()) {
+                    out.insert(normalize_image_key(img));
+                }
             }
         }
         out.into_iter().collect()

@@ -410,7 +410,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         .expect("sync initial settings");
 
     // Click Settings button on Dashboard -> opens modal and sets PopupBackgroundBlur!
-    let settings_btn_px = panel_center_px(menu.dashboard_ui().unwrap(), "DOTASettingsRebornButton");
+    let settings_btn_px = panel_center_px(menu.dashboard_ui().unwrap(), "DOTASettingsButton");
     menu.on_dashboard_pointer(
         t0,
         Phase::Offline,
@@ -439,7 +439,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     expect(
         (menu.settings_open(), dash_blurred),
         Expected::contract(
-            "clicking DOTASettingsRebornButton opens Settings modal and activates Dashboard PopupBackgroundBlur",
+            "clicking DOTASettingsButton opens Settings modal and activates Dashboard PopupBackgroundBlur",
             (true, true),
         ),
     );
@@ -836,39 +836,68 @@ fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_comman
     };
 
     // 1. Navigate across all 5 custom Panorama pages via TopBar / ProfileDock + Back/Forward history.
+    let topbar_bg_has = |menu: &gemdota2_client::menu::MenuStage, class: &str| -> bool {
+        let ui = menu.dashboard_ui().expect("dashboard ui");
+        let bg = ui
+            .resolve(ui.root(), "TopBarBackground")
+            .expect("TopBarBackground");
+        ui.panel(bg)
+            .expect("TopBarBackground panel")
+            .classes
+            .iter()
+            .any(|c| c == class)
+    };
     refresh(&mut menu, &mut clock);
     expect(
-        menu.dashboard_view(),
-        Expected::contract("Dashboard opens on Home", DashboardView::Home),
-    );
-    click_dash(&mut menu, &mut clock, "NavHeroes");
-    refresh(&mut menu, &mut clock);
-    expect(
-        menu.dashboard_view(),
-        Expected::contract("NavHeroes navigates to Heroes page", DashboardView::Heroes),
-    );
-    click_dash(&mut menu, &mut clock, "NavLobbies");
-    refresh(&mut menu, &mut clock);
-    expect(
-        menu.dashboard_view(),
+        (menu.dashboard_view(), topbar_bg_has(&menu, "TopBarHome")),
         Expected::contract(
-            "NavLobbies navigates to Lobbies(Service) page",
-            DashboardView::Lobbies(LobbiesTab::Service),
+            "Dashboard opens on Home with TopBarBackground.TopBarHome",
+            (DashboardView::Home, true),
         ),
     );
-    click_dash(&mut menu, &mut clock, "NavLadder");
+    click_dash(&mut menu, &mut clock, "TopBarHeroes");
     refresh(&mut menu, &mut clock);
     expect(
-        menu.dashboard_view(),
-        Expected::contract("NavLadder navigates to Ladder page", DashboardView::Ladder),
+        (menu.dashboard_view(), topbar_bg_has(&menu, "TopBarHeroes")),
+        Expected::contract(
+            "TopBarHeroes navigates to Heroes page with TopBarBackground.TopBarHeroes",
+            (DashboardView::Heroes, true),
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "TopBarCollection");
+    refresh(&mut menu, &mut clock);
+    expect(
+        (
+            menu.dashboard_view(),
+            topbar_bg_has(&menu, "TopBarCollection"),
+        ),
+        Expected::contract(
+            "TopBarCollection (LOBBIES) navigates to Lobbies(Service) page with TopBarBackground.TopBarCollection",
+            (DashboardView::Lobbies(LobbiesTab::Service), true),
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "TopBarLearn");
+    refresh(&mut menu, &mut clock);
+    expect(
+        (menu.dashboard_view(), topbar_bg_has(&menu, "TopBarWatch")),
+        Expected::contract(
+            "TopBarLearn (LADDER) navigates to Ladder page with TopBarBackground.TopBarWatch (slot 3 highlight)",
+            (DashboardView::Ladder, true),
+        ),
     );
     click_dash(&mut menu, &mut clock, "ProfileDock");
     refresh(&mut menu, &mut clock);
     expect(
-        menu.dashboard_view(),
+        (
+            menu.dashboard_view(),
+            topbar_bg_has(&menu, "TopBarHome")
+                || topbar_bg_has(&menu, "TopBarHeroes")
+                || topbar_bg_has(&menu, "TopBarCollection")
+                || topbar_bg_has(&menu, "TopBarWatch"),
+        ),
         Expected::contract(
-            "ProfileDock navigates to Profile(History) page",
-            DashboardView::Profile(ProfileTab::History),
+            "ProfileDock navigates to Profile(History) page and clears TopBarBackground tab highlight",
+            (DashboardView::Profile(ProfileTab::History), false),
         ),
     );
     click_dash(&mut menu, &mut clock, "NavigateBackButton");

@@ -802,8 +802,27 @@ impl Client {
                 self.hydrated.audio_hydrated = true;
             }
         }
+        // 5. Propagate newly resident pack image display dimensions to every mounted UI surface
+        //    whenever late pack shards advance residency_version.
+        let mut ui_sizes_updated = false;
+        if self.hydrated.last_residency_version != version {
+            let shared_ref = self.hydrated.panorama_shared.as_deref();
+            if !hud_mounted
+                && let Some((hud, surface)) = &mut self.hud.hud
+                && hydrate::register_ui_stock_image_sizes(pack, assets, hud.ui_mut(), shared_ref)
+                && surface.invalidate(hud.ui()).is_ok()
+            {
+                ui_sizes_updated = true;
+            }
+            if let Ok(true) = self.menu.sync_stock_image_sizes(pack, assets, shared_ref) {
+                ui_sizes_updated = true;
+            }
+            if ui_sizes_updated {
+                self.modal_surface = None;
+            }
+        }
         self.hydrated.last_residency_version = version;
-        if hud_mounted || menu_mounted || particles_changed {
+        if hud_mounted || menu_mounted || particles_changed || ui_sizes_updated {
             self.bump_scene_revision();
         }
         if let Some((routing, media, track, audio_epoch, world_epoch, seat)) = mounted_audio {
@@ -2066,23 +2085,26 @@ impl Client {
                 revision_bumped = true;
             }
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
+                let shared_ref = self.hydrated.panorama_shared.as_deref();
                 let mut menu_links_added = false;
-                if let Some(ui) = self.menu.active_ui(snap.phase) {
+                if let Some(ui) = self.menu.active_ui_mut(snap.phase) {
                     menu_links_added |= hydrate::collect_stock_image_links_for_ui(
                         pack,
                         assets,
                         ui,
                         &mut self.hydrated.hud_image_links,
+                        shared_ref,
                     );
                 }
                 if self.menu.settings_open()
-                    && let Some(base_ui) = self.menu.base_ui(snap.phase)
+                    && let Some(base_ui) = self.menu.base_ui_mut(snap.phase)
                 {
                     menu_links_added |= hydrate::collect_stock_image_links_for_ui(
                         pack,
                         assets,
                         base_ui,
                         &mut self.hydrated.hud_image_links,
+                        shared_ref,
                     );
                 }
                 if menu_links_added {
@@ -2104,13 +2126,15 @@ impl Client {
                 && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
                 && let Some((hud, _)) = &mut self.hud.hud
             {
+                let shared_ref = self.hydrated.panorama_shared.as_deref();
                 let list = hud.ui().draw_list();
                 if hydrate::collect_stock_image_links(
                     pack,
                     assets,
                     &list,
                     &mut self.hydrated.hud_image_links,
-                    Some(hud),
+                    Some(hud.ui_mut()),
+                    shared_ref,
                 ) {
                     let (texture_regions, regions) = hydrate::register_overlay_textures(
                         &mut self.overlay_pages,

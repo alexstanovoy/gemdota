@@ -484,14 +484,19 @@ class Gates(unittest.TestCase):
                 gates.check_non_rust(path, bad)
 
     def test_g34_enforces_dashboard_scope(self):
-        good = 'keep(element(top, "TopBarMainNav")?, &["TopBarHome"]); keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);'
+        good = (
+            'keep(element(top, "TopBarMainNav")?, &["TopBarHome", "TopBarHeroes", '
+            '"TopBarCollection", "TopBarLearn"]); '
+            'keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]); '
+            'let _ = (MenuPage::Ladder, "TopBarWatch"),;'
+        )
         gates.dashboard_scope("crates/gemdota2_ui/src/menu/dashboard.rs", good)
         for bad in (
-            '"TopBarLearn"',
+            '"TopBarWatch"',
+            '"TopBarMods"',
             '"TopBarArcade"',
             '"TopBarArmory"',
-            '"TopBarWatch"',
-            '"TopBarHeroes"',
+            '"TopBarPlus"',
             '"RankedSection"',
             '"DOTAPlus"',
             '"RankTier"',

@@ -572,6 +572,12 @@ pub struct PanelSnapshot {
     pub clip_q6: [i32; 4],
     pub image_dimensions: Option<[u16; 2]>,
     pub image_quad_size_q6: Option<[i32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_uv_q16: Option<[u32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_fit: Option<String>,
+    #[serde(default)]
+    pub has_opacity_mask: bool,
     pub has_gradient_quad: bool,
     pub has_image: bool,
     pub minimap_marker_count: usize,
@@ -1762,18 +1768,31 @@ fn snapshot_ui(
         gemdota2_client::hud::hash_draw_list(&list, texture_links, image_paths).to_hex();
 
     let mut image_quad_sizes: BTreeMap<u32, [i32; 2]> = BTreeMap::new();
+    let mut image_quad_uvs: BTreeMap<u32, [u32; 4]> = BTreeMap::new();
     let mut gradient_panels: BTreeSet<u32> = BTreeSet::new();
     let mut panel_quad_counts: BTreeMap<u32, u32> = BTreeMap::new();
     for q in list.quads() {
         let slot = q.panel.slot();
         *panel_quad_counts.entry(slot).or_insert(0) += 1;
-        if matches!(q.source, DrawSource::Image(_)) {
+        if matches!(q.source, DrawSource::Image(_)) && !q.silhouette {
             let w = (q.corners[1][0] - q.corners[0][0]).abs();
             let h = (q.corners[2][1] - q.corners[1][1]).abs();
-            image_quad_sizes.entry(slot).or_insert([w, h]);
+            // Later quads for the same panel are foreground `panel.image` (emitted after CSS
+            // `background-image`), matching the precedence of `image_dimensions` and `image_fit`.
+            image_quad_sizes.insert(slot, [w, h]);
+            image_quad_uvs.insert(slot, q.uv_q16);
         }
         if matches!(q.source, DrawSource::Gradient(_)) && q.gradient.is_some() {
             gradient_panels.insert(slot);
+        }
+    }
+    for q in list.blur_layers().iter().flat_map(|l| l.quads.iter()) {
+        let slot = q.panel.slot();
+        if matches!(q.source, DrawSource::Image(_)) && !q.silhouette {
+            let w = (q.corners[1][0] - q.corners[0][0]).abs();
+            let h = (q.corners[2][1] - q.corners[1][1]).abs();
+            image_quad_sizes.insert(slot, [w, h]);
+            image_quad_uvs.insert(slot, q.uv_q16);
         }
     }
     let mut panel_clip_radii: BTreeMap<u32, [i32; 4]> = BTreeMap::new();
@@ -1783,13 +1802,45 @@ fn snapshot_ui(
             .or_insert(clip.radii);
     }
 
+    fn panel_image_fit(panel: &gemdota2_ui::Panel) -> Option<&'static str> {
+        if panel.image.is_some() {
+            return match gemdota2_ui::ImageScaling::parse(panel.attr("scaling"), &panel.kind) {
+                gemdota2_ui::ImageScaling::Stretch => None,
+                gemdota2_ui::ImageScaling::Contain => Some("contain"),
+                gemdota2_ui::ImageScaling::Cover => Some("cover"),
+                gemdota2_ui::ImageScaling::FitX => Some("fit-x"),
+                gemdota2_ui::ImageScaling::FitY => Some("fit-y"),
+                gemdota2_ui::ImageScaling::None => Some("none"),
+            };
+        }
+        if panel
+            .style
+            .property("background-image")
+            .and_then(extract_css_url)
+            .is_some()
+        {
+            return match panel.style.background_size {
+                gemdota2_ui::BackgroundSize::Cover => Some("cover"),
+                gemdota2_ui::BackgroundSize::Contain => Some("contain"),
+                _ => None,
+            };
+        }
+        None
+    }
+
     fn snapshot_label(panel: &gemdota2_ui::Panel) -> Option<&str> {
         if let Some(name) = panel.name.as_deref() {
             Some(name)
         } else if panel.classes.iter().any(|c| c == "ScoreboardGold") {
             Some("ScoreboardGold")
-        } else if panel.classes.iter().any(|c| c == "PopupBackgroundBlur") {
+        } else if panel
+            .classes
+            .iter()
+            .any(|c| c == "PopupBackgroundBlur" || c == "HighResTopBar")
+        {
             Some(panel.kind.as_str())
+        } else if panel_image_fit(panel).is_some() {
+            Some(panel.classes.first().map(String::as_str).unwrap_or(""))
         } else if panel.classes.iter().any(|c| {
             matches!(
                 c.as_str(),
@@ -1846,6 +1897,7 @@ fn snapshot_ui(
                 break;
             }
         }
+        let image_fit = panel_image_fit(panel).map(str::to_owned);
         panels.push(PanelSnapshot {
             slot,
             parent_slot,
@@ -1856,6 +1908,9 @@ fn snapshot_ui(
             clip_q6,
             image_dimensions,
             image_quad_size_q6: image_quad_sizes.get(&slot).copied(),
+            image_uv_q16: image_quad_uvs.get(&slot).copied(),
+            image_fit,
+            has_opacity_mask: panel.style.opacity_mask.is_some(),
             has_gradient_quad: gradient_panels.contains(&slot),
             has_image: panel.image.is_some(),
             minimap_marker_count: panel.map.as_ref().map_or(0, |m| m.markers.len()),

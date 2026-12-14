@@ -43,6 +43,16 @@ impl Block {
             }
         }
     }
+
+    pub(crate) fn image_paths(&self, out: &mut BTreeSet<String>) {
+        for prop in &self.0 {
+            if matches!(prop.name.as_ref(), "background-image" | "opacity-mask")
+                && let Some(path) = crate::draw::url(&prop.value).filter(|p| !p.is_empty())
+            {
+                out.insert(crate::image::normalize_image_key(path));
+            }
+        }
+    }
 }
 
 /// A bounded set of sheets inherited from enclosing VXML documents.
@@ -238,6 +248,12 @@ impl Cascade {
         self.classes.contains_key(name)
     }
 
+    pub(crate) fn block_image_paths(&self, out: &mut BTreeSet<String>) {
+        for block in &self.blocks {
+            block.image_paths(out);
+        }
+    }
+
     pub fn has_active(&self) -> bool {
         self.has_active
     }
@@ -408,7 +424,7 @@ impl<'a> From<&'a Panel> for Subject<'a> {
     }
 }
 
-fn style_path(raw: &str) -> Result<String, Error> {
+pub(crate) fn style_path(raw: &str) -> Result<String, Error> {
     let path = raw
         .strip_prefix("s2r://")
         .or_else(|| raw.strip_prefix("file://"))

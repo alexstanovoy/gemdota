@@ -456,6 +456,10 @@ impl MatchHud {
         &self.hud.ui
     }
 
+    pub fn ui_mut(&mut self) -> &mut Ui {
+        &mut self.hud.ui
+    }
+
     pub fn resize(&mut self, viewport: Viewport) {
         self.hud.resize(viewport);
     }
