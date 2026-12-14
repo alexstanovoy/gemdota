@@ -12,6 +12,8 @@ use std::path::Path;
 pub const DEFAULT_VIEWPORT: [u32; 2] = [1280, 720];
 pub const MID_CENTER: i32 = 9216;
 pub const TOOLTIP_SETTLE_NS: u64 = 500_000_000;
+/// `150ms` Panorama hover-delay + `87.5ms` (midpoint of `tooltip_base.vcss_c` `0.175s` opacity transition).
+pub const TOOLTIP_MID_FADE_NS: u64 = 237_500_000;
 
 /// Core testcase IDs run on BOTH Native Vulkan and Chromium WebGPU for parity verification.
 pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
@@ -21,6 +23,8 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "hud_hover_ability_tooltip",
     "hud_hover_gold_tooltip",
     "hud_minimap_hero_positions",
+    "hud_tooltip_mid_fade",
+    "hud_offscreen_blur_and_scene_panel",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -65,7 +69,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 8] = [
+static ALL_CASES: [TestCase; 10] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -86,7 +90,7 @@ static ALL_CASES: [TestCase; 8] = [
     },
     TestCase {
         id: "hud_hover_ability_tooltip",
-        description: "Hover Ability 0 (Berserker's Call): DOTATooltipAbility localized title inside viewport, zero camera drift",
+        description: "Hover Ability 0 (Berserker's Call): DOTATooltipAbility localized title inside viewport, zero camera drift, zero raw %var% tokens",
         build: build_hud_hover_ability_tooltip,
         verify: verify_hud_hover_ability_tooltip,
     },
@@ -98,13 +102,13 @@ static ALL_CASES: [TestCase; 8] = [
     },
     TestCase {
         id: "hud_hover_glyph_tooltip",
-        description: "Hover Glyph button: DOTATooltipGlyph inside viewport, zero camera drift",
+        description: "Hover Glyph button: DOTATooltipGlyph inside viewport with rules-driven cooldowns, zero camera drift",
         build: build_hud_hover_glyph_tooltip,
         verify: verify_hud_hover_glyph_tooltip,
     },
     TestCase {
         id: "hud_hover_item_tooltip",
-        description: "Hover TP Scroll slot: DOTATooltipAbility (Item) with TOWN PORTAL SCROLL inside viewport, zero camera drift",
+        description: "Hover TP Scroll slot: DOTATooltipAbility (Item) with TOWN PORTAL SCROLL and cooked channel time, zero raw %var% tokens",
         build: build_hud_hover_item_tooltip,
         verify: verify_hud_hover_item_tooltip,
     },
@@ -113,6 +117,18 @@ static ALL_CASES: [TestCase; 8] = [
         description: "Minimap hero icon projection (tick 60, Spectator): cooked MapFrame bounds, SW Radiant & NE Dire icons with zero half-map shift",
         build: build_hud_minimap_hero_positions,
         verify: verify_hud_minimap_hero_positions,
+    },
+    TestCase {
+        id: "hud_tooltip_mid_fade",
+        description: "Hover Ability 0 at mid-fade (150ms delay + 87.5ms fade): partially transparent .TooltipVisible transition (0 < alpha < 1)",
+        build: build_hud_tooltip_mid_fade,
+        verify: verify_hud_tooltip_mid_fade,
+    },
+    TestCase {
+        id: "hud_offscreen_blur_and_scene_panel",
+        description: "Offscreen separable Gaussian backdrop blur and live 3D <DOTAScenePanel>/<DOTAPortrait> hero portrait with clip/mask & Native-vs-Web parity",
+        build: build_hud_offscreen_blur_and_scene_panel,
+        verify: verify_hud_offscreen_blur_and_scene_panel,
     },
 ];
 
@@ -222,6 +238,22 @@ fn build_hud_minimap_hero_positions(replay: &Path, pack: &Path) -> FrameSpec {
         CapturePerspective::Spectator,
         CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
     )
+}
+
+fn build_hud_tooltip_mid_fade(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_tooltip_mid_fade".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        TOOLTIP_MID_FADE_NS,
+    ));
+    spec
+}
+
+fn build_hud_offscreen_blur_and_scene_panel(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_offscreen_blur_and_scene_panel".to_owned();
+    spec
 }
 
 /// Build a dedicated FoW probe spec focused on a specific world point and perspective.
@@ -368,6 +400,13 @@ fn verify_hud_hover_ability_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled ability tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
         let joined = tip.body_texts.join(" ").to_ascii_uppercase();
         if !joined.contains("BERSERKER") {
             errs.push(format!(
@@ -383,6 +422,12 @@ fn verify_hud_hover_gold_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipGold", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled gold tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
         let joined = tip.body_texts.join(" ").to_ascii_uppercase();
         if !joined.contains("RELIABLE") && !joined.contains("GOLD") && !joined.contains("BUYBACK") {
             errs.push(format!(
@@ -397,6 +442,22 @@ fn verify_hud_hover_gold_tooltip(cap: &FrameCapture) -> Vec<String> {
 fn verify_hud_hover_glyph_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipGlyph", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled glyph tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        let joined = tip.body_texts.join(" ");
+        if !joined.contains('7') || !joined.contains('6') {
+            errs.push(format!(
+                "expected Glyph tooltip to include rules-driven duration/cooldown (7s / 6m), got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
     errs
 }
 
@@ -404,15 +465,162 @@ fn verify_hud_hover_item_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
-        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
-        if !joined.contains("TOWN PORTAL SCROLL") {
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled item tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        let joined = tip.body_texts.join(" ");
+        if !joined.to_ascii_uppercase().contains("TOWN PORTAL SCROLL") {
             errs.push(format!(
                 "expected TP scroll tooltip text to contain TOWN PORTAL SCROLL, got {:?}",
                 tip.body_texts
             ));
         }
+        if !joined.contains('3') {
+            errs.push(format!(
+                "expected TP scroll tooltip to expand %tooltip_channel_time% to 3, got {:?}",
+                tip.body_texts
+            ));
+        }
     }
     errs
+}
+
+fn verify_hud_tooltip_mid_fade(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        if !(tip.opacity_q16 > 0 && tip.opacity_q16 < 65536) {
+            errs.push(format!(
+                "expected mid-fade tooltip opacity strictly in (0, 65536), got {}",
+                tip.opacity_q16
+            ));
+        }
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+    }
+    errs
+}
+
+fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_hero_mid_day_spectator(cap);
+    if !cap.ui.offscreen_blur {
+        errs.push("expected offscreen separable Gaussian blur pass to be active".into());
+    }
+    if !cap.ui.offscreen_scene_panel {
+        errs.push("expected offscreen 3D <DOTAScenePanel>/<DOTAPortrait> pass to be active".into());
+    }
+    if let Some(portrait) = find_panel(&cap.ui.panels, "portraitHUD") {
+        if let Some(rect) = clipped_panel_px(portrait, cap.meta.viewport) {
+            let (mean_luma, std_luma, non_black) = region_pixel_stats(cap, rect);
+            if non_black == 0 || mean_luma < 8.0 || std_luma < 8.0 {
+                errs.push(format!(
+                    "expected non-blank shaded 3D hero portrait inside portraitHUD {rect:?}, got mean_luma={mean_luma:.2} std_luma={std_luma:.2} non_black={non_black}"
+                ));
+            }
+        } else {
+            errs.push("portraitHUD clipped rect is empty".into());
+        }
+    } else {
+        errs.push("missing visible portraitHUD panel".into());
+    }
+    let mut checked_blur = 0usize;
+    for blur_id in ["RightSideHeroBlur", "CircularXPProgressBlur"] {
+        if let Some(panel) = find_panel(&cap.ui.panels, blur_id)
+            && let Some(rect) = clipped_panel_px(panel, cap.meta.viewport)
+        {
+            checked_blur += 1;
+            let (mean_luma, _std_luma, non_black) = region_pixel_stats(cap, rect);
+            if non_black == 0 || mean_luma < 4.0 {
+                errs.push(format!(
+                    "expected non-blank offscreen blur pixels inside {blur_id} {rect:?}, got mean_luma={mean_luma:.2} non_black={non_black}"
+                ));
+            }
+        }
+    }
+    if checked_blur == 0 {
+        errs.push("expected at least one visible HUD blur: gaussian(...) panel".into());
+    }
+    errs
+}
+
+/// Detect any unexpanded `%var_name%` ability/item special placeholder in rendered tooltip text.
+#[must_use]
+pub fn find_unexpanded_percent_token(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let start = i + 1;
+            if start < bytes.len() && (bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+                let mut end = start;
+                while end < bytes.len()
+                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                {
+                    end += 1;
+                }
+                if end < bytes.len() && bytes[end] == b'%' && end - start >= 2 {
+                    return Some(&text[i..=end]);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn check_no_unexpanded_percent_tokens(texts: &[String], errs: &mut Vec<String>) {
+    for line in texts {
+        if let Some(tok) = find_unexpanded_percent_token(line) {
+            errs.push(format!(
+                "unexpanded ability/item special token {tok:?} in tooltip text {line:?}"
+            ));
+        }
+    }
+}
+
+fn clipped_panel_px(panel: &PanelSnapshot, viewport: [u32; 2]) -> Option<[u32; 4]> {
+    let x0 = (panel.rect_q6[0].max(panel.clip_q6[0]) / 64).clamp(0, viewport[0] as i32) as u32;
+    let y0 = (panel.rect_q6[1].max(panel.clip_q6[1]) / 64).clamp(0, viewport[1] as i32) as u32;
+    let x1 = ((panel.rect_q6[0] + panel.rect_q6[2]).min(panel.clip_q6[0] + panel.clip_q6[2]) / 64)
+        .clamp(0, viewport[0] as i32) as u32;
+    let y1 = ((panel.rect_q6[1] + panel.rect_q6[3]).min(panel.clip_q6[1] + panel.clip_q6[3]) / 64)
+        .clamp(0, viewport[1] as i32) as u32;
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+}
+
+fn region_pixel_stats(cap: &FrameCapture, rect: [u32; 4]) -> (f64, f64, usize) {
+    let w = cap.image.width as usize;
+    let mut sum = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+    let mut count = 0usize;
+    let mut non_black = 0usize;
+    for y in rect[1]..rect[3] {
+        for x in rect[0]..rect[2] {
+            let idx = (y as usize * w + x as usize) * 4;
+            if idx + 3 >= cap.rgba8.len() {
+                continue;
+            }
+            let r = cap.rgba8[idx];
+            let g = cap.rgba8[idx + 1];
+            let b = cap.rgba8[idx + 2];
+            if r > 4 || g > 4 || b > 4 {
+                non_black += 1;
+            }
+            let luma = 0.2126 * f64::from(r) + 0.7152 * f64::from(g) + 0.0722 * f64::from(b);
+            sum += luma;
+            sum_sq += luma * luma;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return (0.0, 0.0, 0);
+    }
+    let mean = sum / count as f64;
+    let var = (sum_sq / count as f64 - mean * mean).max(0.0);
+    (mean, libm::sqrt(var), non_black)
 }
 
 /// Verify that every visible hero in `cap.world.units` maps analytically onto a matching

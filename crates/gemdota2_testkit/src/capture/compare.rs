@@ -166,6 +166,18 @@ pub fn compare_captures(
     );
     check_eq(
         &mut structural_mismatches,
+        "ui.offscreen_blur",
+        &left.ui.offscreen_blur,
+        &right.ui.offscreen_blur,
+    );
+    check_eq(
+        &mut structural_mismatches,
+        "ui.offscreen_scene_panel",
+        &left.ui.offscreen_scene_panel,
+        &right.ui.offscreen_scene_panel,
+    );
+    check_eq(
+        &mut structural_mismatches,
         "ui.active_tooltip",
         &left.ui.active_tooltip,
         &right.ui.active_tooltip,

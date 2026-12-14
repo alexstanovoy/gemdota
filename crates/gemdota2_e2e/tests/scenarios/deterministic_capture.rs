@@ -648,3 +648,457 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         ),
     );
 }
+
+#[test]
+fn hud_tooltip_fade_and_hover_delay() {
+    use gemdota2_testkit::capture::PointerStep;
+
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+    let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
+    let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
+
+    let mut at_zero = base_spec.clone();
+    at_zero.id = "hud_tooltip_delay_t0".to_owned();
+    at_zero.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        0,
+    ));
+
+    let mut mid_in = base_spec.clone();
+    mid_in.id = "hud_tooltip_fade_in_mid".to_owned();
+    mid_in.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        cases::TOOLTIP_MID_FADE_NS,
+    ));
+
+    let mut settled = base_spec.clone();
+    settled.id = "hud_tooltip_fade_in_settled".to_owned();
+    settled.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        cases::TOOLTIP_SETTLE_NS,
+    ));
+
+    let mut mid_out = base_spec.clone();
+    mid_out.id = "hud_tooltip_fade_out_mid".to_owned();
+    mid_out.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        cases::TOOLTIP_SETTLE_NS,
+    ));
+    mid_out
+        .pointer_steps
+        .push(PointerStep::move_pixel([640, 260], 87_500_000));
+
+    let mut done_out = base_spec;
+    done_out.id = "hud_tooltip_fade_out_done".to_owned();
+    done_out.pointer_steps.push(PointerStep::hover_panel(
+        &["abilities", "Ability0", "AbilityButton"],
+        cases::TOOLTIP_SETTLE_NS,
+    ));
+    done_out
+        .pointer_steps
+        .push(PointerStep::move_pixel([640, 260], 300_000_000));
+
+    let caps = native
+        .capture_batch(&[at_zero, mid_in, settled, mid_out, done_out])
+        .expect("capture tooltip fade timeline");
+    let [c_zero, c_mid_in, c_settled, c_mid_out, c_done_out] = caps.as_slice() else {
+        panic!("expected 5 captures");
+    };
+
+    let op_zero = c_zero.ui.active_tooltip.as_ref().map(|t| t.opacity_q16);
+    let op_mid_in = c_mid_in.ui.active_tooltip.as_ref().map(|t| t.opacity_q16);
+    let op_settled = c_settled.ui.active_tooltip.as_ref().map(|t| t.opacity_q16);
+    let op_mid_out = c_mid_out.ui.active_tooltip.as_ref().map(|t| t.opacity_q16);
+    let op_done_out = c_done_out.ui.active_tooltip.as_ref().map(|t| t.opacity_q16);
+
+    expect(
+        (
+            op_zero.is_none(),
+            op_mid_in.is_some_and(|a| a > 0 && a < 65536),
+            op_settled == Some(65536),
+            op_mid_out.is_some_and(|a| a > 0 && a < 65536),
+            op_done_out.is_none(),
+            c_mid_in.frame_digest_blake3 != c_settled.frame_digest_blake3,
+            c_mid_in.rgba8 != c_zero.rgba8 && c_mid_in.rgba8 != c_settled.rgba8,
+            c_mid_out.rgba8 != c_settled.rgba8 && c_mid_out.rgba8 != c_done_out.rgba8,
+        ),
+        Expected::contract(
+            "tooltip respects hover-delay at t=0, fades smoothly in (0 < alpha < 1 -> 1), and fades smoothly out on pointer leave (1 -> 0 < alpha < 1 -> hidden)",
+            (true, true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
+    use gemdota2_testkit::capture::PointerStep;
+
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+    let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
+    let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
+
+    let targets: &[(&str, CapturePerspective, &[&str], &str)] = &[
+        (
+            "tp_scroll",
+            CapturePerspective::Spectator,
+            &["inventory_tpscroll_slot", "AbilityButton"],
+            "3",
+        ),
+        (
+            "ability_0",
+            CapturePerspective::Spectator,
+            &["abilities", "Ability0", "AbilityButton"],
+            "",
+        ),
+        (
+            "ability_1",
+            CapturePerspective::Spectator,
+            &["abilities", "Ability1", "AbilityButton"],
+            "",
+        ),
+        (
+            "ability_2",
+            CapturePerspective::Spectator,
+            &["abilities", "Ability2", "AbilityButton"],
+            "",
+        ),
+        (
+            "ability_3",
+            CapturePerspective::Spectator,
+            &["abilities", "Ability3", "AbilityButton"],
+            "",
+        ),
+        ("glyph", CapturePerspective::Spectator, &["glyph"], "7"),
+        (
+            "scan",
+            CapturePerspective::Radiant,
+            &["RadarButton"],
+            "3:30",
+        ),
+    ];
+    let specs: Vec<_> = targets
+        .iter()
+        .map(|(name, persp, path, _)| {
+            let mut spec = base_spec.clone();
+            spec.id = format!("tooltip_tokens_{name}");
+            spec.perspective = *persp;
+            spec.pointer_steps
+                .push(PointerStep::hover_panel(path, cases::TOOLTIP_SETTLE_NS));
+            spec
+        })
+        .collect();
+    let caps = native
+        .capture_batch(&specs)
+        .expect("capture ability/item/glyph/scan tooltips");
+
+    let mut errors = Vec::new();
+    for ((name, _, _, required), cap) in targets.iter().zip(&caps) {
+        let Some(tip) = &cap.ui.active_tooltip else {
+            errors.push(format!("{name}: expected visible tooltip"));
+            continue;
+        };
+        if tip.body_texts.is_empty() {
+            errors.push(format!("{name}: tooltip had no body texts"));
+        }
+        for line in &tip.body_texts {
+            if let Some(tok) = cases::find_unexpanded_percent_token(line) {
+                errors.push(format!("{name}: raw unexpanded token {tok:?} in {line:?}"));
+            }
+        }
+        if !required.is_empty() {
+            let joined = tip.body_texts.join(" ");
+            if !joined.contains(required) {
+                errors.push(format!(
+                    "{name}: expected cooked value {required:?} in tooltip text, got {:?}",
+                    tip.body_texts
+                ));
+            }
+        }
+    }
+    expect(
+        errors,
+        Expected::contract(
+            "TP Scroll, all hero abilities, Glyph, and Scan tooltips expand cooked AbilitySpecials and rules cleanly with zero raw %...% tokens",
+            Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn panorama_motion_colors_shadows_keyframes() {
+    use gemdota2_client::hud::{OffscreenAvailability, UiSurface};
+    use gemdota2_draw::{
+        DrawFrame, GameMicros, OverlayShadow, ParticleFrame, ResidencyKey, Sample, View,
+    };
+    use gemdota2_ui::{DocumentId, Pointer, PointerEvent, Ui, UiTime, Viewport};
+    use heatel::panorama::{Layout, Panel, StyleInclude};
+    use std::collections::BTreeMap;
+
+    let css = r#"
+        @keyframes pulse {
+            0% {
+                color: #ff0000;
+                background-color: #102030ff;
+                wash-color: #ff4040ff;
+                border-color: #00ff00ff;
+                hue-rotation: 0deg;
+                box-shadow: 0px 0px 4px 0px #000000ff;
+                blur: gaussian(2px);
+            }
+            100% {
+                color: #0000ff;
+                background-color: #306090ff;
+                wash-color: #4040ffff;
+                border-color: #ff00ffff;
+                hue-rotation: 180deg;
+                box-shadow: 4px 8px 12px 2px #ffffffff;
+                blur: gaussian(10px);
+            }
+        }
+        .Root { width: 1280px; height: 720px; }
+        .Box {
+            width: 200px;
+            height: 100px;
+            border: 2px solid #00ff00ff;
+            animation: pulse 1.0s linear 0.0s infinite normal forwards;
+        }
+        .Btn {
+            x: 300px;
+            width: 120px;
+            height: 60px;
+            background-color: #202020ff;
+            border: 2px solid #404040ff;
+            transition-property: background-color, border-color;
+            transition-duration: 0.4s;
+            transition-timing-function: linear;
+        }
+        .Btn:hover {
+            background-color: #808080ff;
+            border-color: #c0c0c0ff;
+        }
+        .Btn:active {
+            background-color: #ffffffff;
+        }
+        .Btn:selected {
+            border-color: #ffff00ff;
+        }
+    "#;
+
+    let vp = Viewport::new(1280, 720).expect("viewport");
+    let layout = Layout {
+        styles: vec![StyleInclude {
+            path: "test.css".into(),
+        }],
+        root: Some(Panel {
+            kind: "Panel".into(),
+            id: Some("root".into()),
+            classes: vec!["Root".into()],
+            children: vec![
+                Panel {
+                    kind: "Panel".into(),
+                    id: Some("anim".into()),
+                    classes: vec!["Box".into()],
+                    ..Panel::default()
+                },
+                Panel {
+                    kind: "Panel".into(),
+                    id: Some("btn".into()),
+                    classes: vec!["Btn".into()],
+                    ..Panel::default()
+                },
+            ],
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let sheet = heatel::panorama::parse_css(css).expect("parse css");
+    let mut ui = Ui::from_styles(DocumentId::new(91).unwrap(), vp, layout.clone(), |_| {
+        Ok(sheet.clone())
+    })
+    .expect("mount motion doc");
+    ui.flush();
+    let anim_id = ui.resolve(ui.root(), "anim").expect("anim");
+    let btn_id = ui.resolve(ui.root(), "btn").expect("btn");
+
+    let mut surface = UiSurface::new(&ui, Vec::new(), BTreeMap::new()).expect("surface");
+    let page_keys = vec![
+        ResidencyKey::from_bytes(b"atlas"),
+        ResidencyKey::from_bytes(b"blur"),
+    ];
+    let make_frame = |surface: &mut UiSurface, ui: &Ui, micros: i64| {
+        let detected = surface
+            .refresh_with_offscreen(
+                ui,
+                OffscreenAvailability {
+                    blur: true,
+                    scene_panel: false,
+                    particle_scene: false,
+                },
+            )
+            .expect("refresh surface");
+        let mut overlay = surface.overlay_frame(&page_keys);
+        overlay.offscreen.blur = detected.blur;
+        let frame = DrawFrame {
+            viewport: [1280, 720],
+            game_micros: GameMicros::new(micros),
+            view: View {
+                environment: None,
+                sample: Sample::START,
+                view_projection: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                light_projection: [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                eye: [0; 3],
+                light_direction: [0.0, 0.0, 1.0],
+                sun: [1.0; 3],
+                ambient: [0.2; 3],
+                fog_bounds: [0.0, 0.0, 1.0, 1.0],
+                fog_light: 1.0,
+                exposure: 1.0,
+            },
+            world_key: None,
+            sim_offset_q16: [0, 0],
+            actors: Vec::new(),
+            fog_size: [1, 1],
+            fog_visibility: vec![255],
+            particles: ParticleFrame::default(),
+            overlay,
+        };
+        let digest = frame.digest().expect("digest");
+        (frame, digest)
+    };
+
+    ui.present(UiTime::from_micros(0)).expect("t=0");
+    let (f0, d0) = make_frame(&mut surface, &ui, 0);
+    let s0 = ui.panel(anim_id).unwrap().style.clone();
+
+    ui.present(UiTime::from_micros(500_000)).expect("t=500ms");
+    let (f1, d1) = make_frame(&mut surface, &ui, 500_000);
+    let s1 = ui.panel(anim_id).unwrap().style.clone();
+
+    // Verify all 7 interpolated properties moved smoothly at t = 0.5s.
+    let color_mid = s1.text.color[0] > 0 && s1.text.color[0] < 255 && s1.text.color[2] > 0;
+    let bg_mid = s1.background.is_some_and(|c| c[0] > 0x10 && c[0] < 0x30);
+    let wash_mid = s1
+        .wash
+        .is_some_and(|c| c[0] > 0x40 && c[0] < 0xff && c[2] > 0x40);
+    let border_mid = s1.border_color[0].is_some_and(|c| c[0] > 0 && c[1] < 255);
+    let hue_mid = s1.hue_rotation > 0 && s1.hue_rotation < 32768;
+    let shadow_mid = s1.box_shadow.is_some_and(|sh| {
+        sh.offset[0] > s0.box_shadow.unwrap().offset[0]
+            && sh.blur > s0.box_shadow.unwrap().blur
+            && sh.color[0] > 0
+            && sh.color[0] < 255
+    });
+    let blur_mid = s1.blur > s0.blur
+        && f1.overlay.offscreen.blur.unwrap().radius_px
+            > f0.overlay.offscreen.blur.unwrap().radius_px;
+    let has_shadow_quad = f1
+        .overlay
+        .quads
+        .iter()
+        .any(|q| q.shadow_mode != OverlayShadow::None);
+
+    // Verify :hover, :active, and :selected transitions on interactive button.
+    let btn_phys = vp.physical(ui.panel(btn_id).unwrap().geometry.bounds());
+    let btn_pt = vp.point(
+        (btn_phys[0].raw() + btn_phys[2].raw() / 2) / 64,
+        (btn_phys[1].raw() + btn_phys[3].raw() / 2) / 64,
+    );
+    let _ = ui
+        .pointer(
+            UiTime::from_micros(500_000),
+            Pointer::Mouse,
+            PointerEvent::Move(btn_pt),
+        )
+        .expect("hover btn");
+    ui.present(UiTime::from_micros(700_000)).expect("t=700ms");
+    let (_, d_hover_mid) = make_frame(&mut surface, &ui, 700_000);
+    let btn_hover_bg = ui.panel(btn_id).unwrap().style.background.unwrap()[0];
+
+    let _ = ui
+        .pointer(
+            UiTime::from_micros(900_000),
+            Pointer::Mouse,
+            PointerEvent::Down(btn_pt),
+        )
+        .expect("active btn");
+    ui.present(UiTime::from_micros(1_100_000))
+        .expect("t=1100ms");
+    let btn_active_bg = ui.panel(btn_id).unwrap().style.background.unwrap()[0];
+
+    ui.set_selected(btn_id, true).expect("select btn");
+    ui.present(UiTime::from_micros(1_100_000))
+        .expect("start selected transition");
+    ui.present(UiTime::from_micros(1_500_000))
+        .expect("t=1500ms");
+    let btn_selected_border = ui.panel(btn_id).unwrap().style.border_color[0].unwrap();
+
+    // Exact determinism: rebuilding an identical document at t=500ms yields identical FrameDigest.
+    let mut ui_repeat = Ui::from_styles(DocumentId::new(91).unwrap(), vp, layout, |_| {
+        Ok(sheet.clone())
+    })
+    .expect("mount repeat");
+    ui_repeat.flush();
+    ui_repeat
+        .present(UiTime::from_micros(500_000))
+        .expect("repeat t=500ms");
+    let mut surface_repeat =
+        UiSurface::new(&ui_repeat, Vec::new(), BTreeMap::new()).expect("repeat surface");
+    let (_, d1_repeat) = make_frame(&mut surface_repeat, &ui_repeat, 500_000);
+
+    expect(
+        [
+            color_mid,
+            bg_mid,
+            wash_mid,
+            border_mid,
+            hue_mid,
+            shadow_mid,
+            blur_mid,
+            has_shadow_quad,
+            d0 != d1,
+            d1 == d1_repeat,
+            d_hover_mid != d1,
+            btn_hover_bg > 0x20 && btn_hover_bg < 0x80,
+            btn_active_bg > 0x80,
+            btn_selected_border == [0xff, 0xff, 0x00, 0xff],
+        ],
+        Expected::contract(
+            "Panorama motion interpolates color, background-color, wash-color, border-color, hue-rotation, box-shadow, blur, @keyframes, and :hover/:active/:selected deterministically with distinct FrameDigests",
+            [true; 14],
+        ),
+    );
+}
+
+#[test]
+fn hud_offscreen_blur_and_scene_panel() {
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+    let tc = cases::find_case("hud_offscreen_blur_and_scene_panel")
+        .expect("registered offscreen blur/scene panel case");
+    let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
+    let capture = assert_repeat_deterministic(&native, &spec)
+        .expect("hud_offscreen_blur_and_scene_panel must be bitwise repeat-deterministic");
+    let errs = tc.verify(&capture);
+    expect(
+        errs,
+        Expected::contract(
+            "offscreen blur: gaussian(...) and 3D <DOTAScenePanel>/<DOTAPortrait> render non-blank shaded pixels inside clipped panel rects deterministically",
+            Vec::new(),
+        ),
+    );
+    if let Some(out) = capture_out_dir() {
+        save_capture_pair(&out.join("single"), tc.id, &capture).expect("save capture pair");
+    }
+}
