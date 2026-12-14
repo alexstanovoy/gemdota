@@ -4,25 +4,54 @@ mod controls;
 mod shop;
 mod tooltip;
 use crate::api::{
-    Action, Input, Instant, LobbyView, MatchSnapshot, Outcome, Phase, Presented, TickRate,
-    WorldFrame,
+    Action, Input, Instant, LobbyView, MatchSnapshot, Outcome, Perspective, Phase, Presented,
+    TickRate, WorldFrame,
 };
 use crate::input::Binding;
-use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, Inflictor,
-    ItemId, ItemView, PlayerView, SlotId, Speaker, Target, Team, UnitView,
+    ItemId, ItemView, PlayerView, SlotId, Speaker, TalentSlot, Target, Team, UnitKind, UnitView,
+    Vec2,
 };
 use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{
-    ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
-    Viewport, Work, hud,
+    ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
+    Ui, UiTime, Viewport, Work, hud,
 };
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 
 // Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
-// shop products use 1<<16 + item, and native controls use u32::MAX - idx.
+// shop products use 1<<16 + item, shop UI controls use 1<<17 + idx,
+// talent controls use TALENT_BASE + idx, and native controls use u32::MAX - idx.
 const TOP_FOCUS_BASE: u32 = 1 << 15;
+const TALENT_TOGGLE_KEY: u32 = (1 << 18) + 1;
+const TALENT_ATTR_KEY: u32 = (1 << 18) + 2;
+const TALENT_SLOT_BASE: u32 = (1 << 18) + 16;
+const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
+const PING_DURATION_NANOS: u64 = 2_500_000_000;
+const MAX_MINIMAP_PINGS: usize = 8;
+
+/// Resolved stock minimap marker sprites passed from a mounted pack's `HudArt::minimap_art`.
+#[derive(Clone, Debug, Default)]
+pub struct MinimapSprites {
+    pub tower: Option<Image>,
+    pub barracks: Option<Image>,
+    pub ancient: Option<Image>,
+    pub building: Option<Image>,
+    pub ward_obs: Option<Image>,
+    pub ward_sentry: Option<Image>,
+    pub courier: Option<Image>,
+    pub rune: Option<Image>,
+    pub ping: Option<Image>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TimedPing {
+    at: Instant,
+    world: Vec2,
+    color: [u8; 4],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DisplayedHud {
@@ -34,6 +63,9 @@ pub enum HudPress {
     Scan(Presented, dotaoss_proto::SlotId),
     Ability(AbilityPress),
     Command(Input),
+    FocusWorld(Vec2),
+    MinimapPing(Vec2),
+    HudStateChanged,
 }
 
 pub struct AbilityPress {
@@ -95,6 +127,7 @@ pub struct MatchHud {
     controls: controls::Controls,
     shop: shop::Shop,
     messages: Vec<hud::Message>,
+    kills: Vec<hud::Kill>,
     hud: hud::Hud,
     buttons: Vec<Button>,
     ability_hosts: Vec<PanelId>,
@@ -106,16 +139,24 @@ pub struct MatchHud {
     shown: Option<DisplayedHud>,
     top_slots: [Option<SlotId>; 10],
     top_revision: u64,
+    talent_open: bool,
+    talent_revision: u64,
+    chat_active: bool,
+    chat_channel: hud::Channel,
+    chat_draft: String,
     scores: Option<hud::Scoreboard>,
     hero_names: BTreeMap<u16, LocKey>,
     hero_portraits: BTreeMap<HeroId, Image>,
     hud_portraits: BTreeMap<HeroId, Image>,
     minimap_icons: BTreeMap<HeroId, Image>,
+    minimap_sprites: MinimapSprites,
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
     ability_specials: BTreeMap<String, Vec<gemdota2_ui::SpecialValue>>,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
+    minimap_frustum: Option<[[Ratio; 2]; 4]>,
+    pings: Vec<TimedPing>,
     flipped: bool,
 }
 
@@ -142,6 +183,7 @@ impl MatchHud {
             controls: Default::default(),
             shop: Default::default(),
             messages: Vec::with_capacity(hud.chat_capacity()),
+            kills: Vec::new(),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
             buffs: Vec::new(),
@@ -153,16 +195,24 @@ impl MatchHud {
             shown: None,
             top_slots: [None; 10],
             top_revision: 0,
+            talent_open: false,
+            talent_revision: 1,
+            chat_active: false,
+            chat_channel: hud::Channel::Allies,
+            chat_draft: String::new(),
             scores: None,
             hero_names: BTreeMap::new(),
             hero_portraits: BTreeMap::new(),
             hud_portraits: BTreeMap::new(),
             minimap_icons: BTreeMap::new(),
+            minimap_sprites: MinimapSprites::default(),
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
             ability_specials: BTreeMap::new(),
             minimap: None,
             map_bounds: None,
+            minimap_frustum: None,
+            pings: Vec::new(),
             flipped: false,
         }
     }
@@ -191,6 +241,102 @@ impl MatchHud {
         self.minimap_icons = minimap_icons;
         self.item_icons = item_icons;
         self.map_bounds = map_bounds;
+    }
+
+    /// Supply stock minimap sprites (towers, barracks, ancient, wards, runes, courier, ping).
+    pub fn set_minimap_sprites(&mut self, sprites: MinimapSprites) {
+        self.minimap_sprites = sprites;
+    }
+
+    /// Supply the 4 ground-plane camera frustum corners projected into normalized `[0..1, 0..1]`
+    /// minimap space for the current frame.
+    pub fn set_minimap_frustum(&mut self, frustum: Option<[[Ratio; 2]; 4]>) {
+        self.minimap_frustum = frustum;
+    }
+
+    /// Add a timed ping on the minimap at `world` stamped with `at`.
+    pub fn add_minimap_ping(&mut self, at: Instant, world: Vec2, color: [u8; 4]) {
+        if self.pings.len() >= MAX_MINIMAP_PINGS {
+            self.pings.remove(0);
+        }
+        self.pings.push(TimedPing { at, world, color });
+    }
+
+    /// Toggle the interactive Talent Tree drawer (`StatBranchDrawer`).
+    pub fn set_talents_open(&mut self, open: bool) {
+        self.talent_open = open;
+    }
+
+    #[must_use]
+    pub fn talents_open(&self) -> bool {
+        self.talent_open
+    }
+
+    /// Open interactive chat input for a seated player (`Team` or `All`).
+    pub fn open_chat(&mut self, audience: Audience) {
+        self.chat_active = true;
+        self.chat_channel = match audience {
+            Audience::All => hud::Channel::All,
+            Audience::Team => hud::Channel::Allies,
+            Audience::Spectators => hud::Channel::Spectator,
+        };
+        self.chat_draft.clear();
+    }
+
+    pub fn close_chat(&mut self) {
+        self.chat_active = false;
+        self.chat_draft.clear();
+    }
+
+    #[must_use]
+    pub fn chat_active(&self) -> bool {
+        self.chat_active
+    }
+
+    pub fn chat_push_char(&mut self, ch: char) {
+        if self.chat_active && self.chat_draft.chars().count() < 120 {
+            self.chat_draft.push(ch);
+        }
+    }
+
+    pub fn chat_backspace(&mut self) {
+        if self.chat_active {
+            self.chat_draft.pop();
+        }
+    }
+
+    /// Close chat and return an `Input::Chat` if a non-empty draft was typed.
+    pub fn submit_chat(&mut self) -> Option<Input> {
+        if !self.chat_active {
+            return None;
+        }
+        self.chat_active = false;
+        let text = core::mem::take(&mut self.chat_draft);
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let audience = match self.chat_channel {
+            hud::Channel::All => Audience::All,
+            hud::Channel::Allies => Audience::Team,
+            hud::Channel::Spectator => Audience::Spectators,
+        };
+        Some(Input::Chat {
+            audience,
+            text: String::from(trimmed),
+        })
+    }
+
+    /// Convert a normalized minimap UV `[0..1, 0..1]` into world coordinates via cooked `MapFrame`.
+    #[must_use]
+    pub fn minimap_uv_to_world(&self, uv: [Ratio; 2]) -> Option<Vec2> {
+        let [min_x, min_y, span_x, span_y] = self.map_bounds?;
+        if span_x <= 0 || span_y <= 0 {
+            return None;
+        }
+        let wx = min_x + ((i64::from(uv[0].raw()) * i64::from(span_x)) >> 16) as i32;
+        let wy = min_y + span_y - ((i64::from(uv[1].raw()) * i64::from(span_y)) >> 16) as i32;
+        Some(Vec2::from_ints(wx, wy))
     }
 
     /// Supply cooked ability/item KV special values for generic `%var%` tooltip expansion.
@@ -306,6 +452,7 @@ impl MatchHud {
                 board,
                 &self.hud.ui,
                 &mut self.hero_names,
+                &self.item_icons,
                 frame,
                 snap.lobby,
                 player,
@@ -322,14 +469,76 @@ impl MatchHud {
                 .iter()
                 .rev()
                 .filter(|line| line.at <= snap.at && line.heard.tick.is_some())
-                .filter_map(|line| line.message.as_ref())
-                .take(self.hud.chat_capacity())
-                .cloned(),
+                .filter_map(|line| {
+                    let mut msg = line.message.clone()?;
+                    msg.expired =
+                        snap.at.nanos().saturating_sub(line.at.nanos()) >= CHAT_EXPIRE_NANOS;
+                    Some(msg)
+                })
+                .take(self.hud.chat_capacity()),
         );
         self.messages.reverse();
-        let (courier, death, glyph, scan) = if can_command && let Some(active_player) = player {
+        if snap.authority.seat.is_none() && self.chat_active {
+            self.close_chat();
+        }
+        let chat_draft = if self.chat_active && !self.chat_draft.is_empty() {
+            Some(PlayerText::new(&self.chat_draft)?)
+        } else {
+            None
+        };
+
+        self.kills.clear();
+        let viewer_team = match snap.viewpoint.perspective {
+            Perspective::Team(team) => Some(team),
+            Perspective::Spectator => player.map(|p| p.team),
+        };
+        for rec in snap.kills {
+            if rec.at > snap.at {
+                continue;
+            }
+            let make_party = |p: &crate::api::KillParty| -> Result<hud::Participant, Error> {
+                let icon = p.hero.and_then(|h| {
+                    self.minimap_icons
+                        .get(&h)
+                        .or_else(|| self.hero_portraits.get(&h))
+                        .cloned()
+                });
+                Ok(hud::Participant {
+                    name: PlayerText::new(&p.name)?,
+                    icon,
+                })
+            };
+            let side = match (viewer_team, rec.victim.team) {
+                (Some(vt), Some(victim_t)) if vt == victim_t => hud::Side::Enemy,
+                (Some(_), Some(_)) => hud::Side::Ally,
+                _ => hud::Side::Neutral,
+            };
+            let killer = rec.killer.as_ref().map(make_party).transpose()?;
+            let mut victim = make_party(&rec.victim)?;
+            if rec.streak >= 2 {
+                let suffix = match rec.streak {
+                    2 => " [DOUBLE]",
+                    3 => " [TRIPLE]",
+                    4 => " [ULTRA]",
+                    _ => " [RAMPAGE]",
+                };
+                victim.name = PlayerText::new(&format!("{}{suffix}", victim.name.as_str()))?;
+            }
+            self.kills.push(hud::Kill {
+                at: ui_time(rec.at),
+                killer,
+                victim,
+                bounty: rec.bounty,
+                side,
+            });
+        }
+
+        let courier = match player {
+            Some(active_player) => self.controls.courier(frame, active_player, can_command)?,
+            None => None,
+        };
+        let (death, glyph, scan) = if can_command && let Some(active_player) = player {
             (
-                self.controls.courier(frame, active_player)?,
                 self.controls.death(frame, active_player)?,
                 self.controls.glyph(frame)?,
                 self.controls.scan(frame, active_player)?,
@@ -349,15 +558,11 @@ impl MatchHud {
                 charges: Some(u16::from(s.charges)),
                 ..Default::default()
             });
-            (None, None, glyph, scan)
+            (None, glyph, scan)
         };
-        if !can_command {
-            self.close_shop();
-        }
         let mut top = scoreboard(frame)?;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(unit);
-        let tip = self.resolve_tooltip(frame, player, unit);
         let portrait = player.and_then(|p| {
             self.hud_portraits
                 .get(&p.hero)
@@ -371,19 +576,24 @@ impl MatchHud {
             p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
         });
         let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
-        let map = self.build_minimap(frame);
-        let shop = if can_command && let Some(seat) = snap.authority.seat {
-            self.shop.bind(frame, seat, quotes)?
-        } else {
-            hud::ShopView::default()
-        };
+        let map = self.build_minimap(frame, snap.at);
+        self.shop
+            .sync(frame, inspected_seat, can_command, quotes, &self.item_icons)?;
+        let shop_toggle = self.shop.toggle_action();
+        let talents = self.build_talents(frame, player, can_command);
+        let tip = self.resolve_tooltip(frame, player, unit);
+        let shop = self.shop.view();
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
             chat: hud::ChatView {
+                active: self.chat_active,
+                target: self.chat_channel,
+                draft: chat_draft,
+                submit: None,
                 messages: &self.messages,
-                ..Default::default()
             },
+            kills: &self.kills,
             map,
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {
@@ -396,7 +606,7 @@ impl MatchHud {
                     continue_action: None,
                     signout_delayed: false,
                 }),
-                ..Default::default()
+                shop: shop_toggle,
             },
             gold,
             flipped: self.flipped,
@@ -412,7 +622,7 @@ impl MatchHud {
             shard,
             buffs: &self.buffs,
             top,
-            ..Default::default()
+            talents,
         };
         let work = self.hud.bind(now, &facts)?;
         self.shown = Some(DisplayedHud {
@@ -439,9 +649,103 @@ impl MatchHud {
             abilities: &self.abilities,
             item_hosts: &self.item_hosts,
             item_buttons: &self.item_buttons,
+            shop: &self.shop,
             flipped: self.flipped,
         };
         tooltip::resolve(&self.hud, frame, player, unit, &art)
+    }
+
+    fn build_talents(
+        &self,
+        frame: &WorldFrame<'_>,
+        player: Option<&PlayerView>,
+        can_command: bool,
+    ) -> hud::TalentTreeView {
+        let Some(p) = player else {
+            return hud::TalentTreeView::default();
+        };
+        let Some(hero_def) = dotaoss_core::hero_def(p.hero) else {
+            return hud::TalentTreeView::default();
+        };
+        let Some(tree) = hero_def.talents else {
+            return hud::TalentTreeView::default();
+        };
+        let tv = frame.shop_view().talents.iter().find(|t| t.slot == p.slot);
+        let learned = tv.map_or(Default::default(), |t| t.learned);
+        let may_learn = tv.and_then(|t| t.may_learn).unwrap_or_default();
+        let attr_level = tv.map_or(0, |t| t.attribute_bonus);
+        let attr_avail = tv
+            .and_then(|t| t.may_learn_attribute_bonus)
+            .unwrap_or(false);
+        let hovered_branch = self.hud.ui.hovered().is_some_and(|mut cur| {
+            let Some(sb) = self.hud.stat_branch_panel() else {
+                return false;
+            };
+            loop {
+                if cur == sb {
+                    return true;
+                }
+                let Some(parent) = self.hud.ui.panel(cur).ok().and_then(|row| row.parent) else {
+                    return false;
+                };
+                cur = parent;
+            }
+        });
+        let make_choice = |slot_idx: u8| -> hud::TalentChoice {
+            let slot = TalentSlot(slot_idx);
+            let talent = tree[usize::from(slot_idx)];
+            let key = talent.key();
+            let token_key = format!("DOTA_Tooltip_ability_{key}");
+            let name = self.hud.ui.token(&token_key).ok();
+            let specials = self
+                .ability_specials
+                .get(&key.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default();
+            let is_learned = learned.has(slot);
+            let is_learnable = may_learn.has(slot);
+            let action = (can_command && is_learnable).then(|| {
+                ActionId::new(TALENT_SLOT_BASE + u32::from(slot_idx), self.talent_revision)
+            });
+            hud::TalentChoice {
+                name,
+                specials,
+                learned: is_learned,
+                learnable: is_learnable,
+                action,
+            }
+        };
+        let tiers = [
+            hud::TalentTier {
+                left: make_choice(0),
+                right: make_choice(1),
+            },
+            hud::TalentTier {
+                left: make_choice(2),
+                right: make_choice(3),
+            },
+            hud::TalentTier {
+                left: make_choice(4),
+                right: make_choice(5),
+            },
+            hud::TalentTier {
+                left: make_choice(6),
+                right: make_choice(7),
+            },
+        ];
+        let progress = Ratio::fraction(u32::from(p.level.min(25)), 25);
+        hud::TalentTreeView {
+            has_tree: true,
+            open: self.talent_open,
+            hover_preview: hovered_branch,
+            toggle_action: Some(ActionId::new(TALENT_TOGGLE_KEY, self.talent_revision)),
+            tiers,
+            level_progress: progress,
+            attribute_bonus_level: attr_level,
+            attribute_bonus_available: attr_avail,
+            attribute_bonus_action: (can_command && attr_avail)
+                .then(|| ActionId::new(TALENT_ATTR_KEY, self.talent_revision)),
+        }
     }
 
     fn collect_buffs(&mut self, unit: Option<&UnitView>) {
@@ -473,15 +777,149 @@ impl MatchHud {
         }
     }
 
-    fn build_minimap(&self, frame: &WorldFrame<'_>) -> Option<Arc<hud::Minimap>> {
+    fn build_minimap(&mut self, frame: &WorldFrame<'_>, at: Instant) -> Option<Arc<hud::Minimap>> {
         let terrain = self.minimap.as_ref()?;
+        self.pings
+            .retain(|p| at.nanos().saturating_sub(p.at.nanos()) < PING_DURATION_NANOS);
         let mut markers = Vec::new();
+        let mut pings = Vec::new();
+        let mut fog = None;
         if let Some([min_x, min_y, span_x, span_y]) = self.map_bounds
             && span_x > 0
             && span_y > 0
         {
-            let span_x = i64::from(span_x);
-            let span_y = i64::from(span_y);
+            let span_x_i64 = i64::from(span_x);
+            let span_y_i64 = i64::from(span_y);
+            let project = |pos: Vec2| -> Option<[Ratio; 2]> {
+                let wx = i64::from(pos.x.to_int());
+                let wy = i64::from(pos.y.to_int());
+                let nx = (wx - i64::from(min_x)).clamp(0, span_x_i64) as u32;
+                let ny = (i64::from(min_y) + span_y_i64 - wy).clamp(0, span_y_i64) as u32;
+                Some([
+                    Ratio::fraction(nx, span_x_i64 as u32)?,
+                    Ratio::fraction(ny, span_y_i64 as u32)?,
+                ])
+            };
+            let snap_view = frame.shop_view();
+            // Low-resolution FoW tinting under team POV (Spectator has viewer == None -> clear map).
+            if let Some(viewer) = snap_view.viewer {
+                const GRID: u8 = 16;
+                let mut alpha = alloc::vec![135u8; usize::from(GRID) * usize::from(GRID)];
+                for unit in &snap_view.units {
+                    if unit.team != viewer {
+                        continue;
+                    }
+                    let radius = unit
+                        .vision_radius
+                        .map_or(800i64, |r| i64::from(r.to_int()).max(256));
+                    let ux = i64::from(unit.pos.x.to_int());
+                    let uy = i64::from(unit.pos.y.to_int());
+                    let r2 = radius * radius;
+                    for row in 0..i64::from(GRID) {
+                        let cy = i64::from(min_y) + span_y_i64
+                            - ((row * 2 + 1) * span_y_i64) / (2 * i64::from(GRID));
+                        let dy = cy - uy;
+                        for col in 0..i64::from(GRID) {
+                            let cx = i64::from(min_x)
+                                + ((col * 2 + 1) * span_x_i64) / (2 * i64::from(GRID));
+                            let dx = cx - ux;
+                            if dx * dx + dy * dy <= r2 {
+                                alpha[(row * i64::from(GRID) + col) as usize] = 0;
+                            }
+                        }
+                    }
+                }
+                fog = Some(hud::MinimapFog {
+                    cols: GRID,
+                    rows: GRID,
+                    alpha,
+                });
+            }
+
+            let team_tint = |team: Team| -> [u8; 4] {
+                match team {
+                    Team::Radiant => [102, 230, 102, 255],
+                    Team::Dire => [238, 76, 66, 255],
+                    Team::Neutral | Team::Demo => [230, 210, 120, 255],
+                }
+            };
+
+            // 1. Buildings (towers, barracks, ancient, outpost/other), wards, and couriers.
+            for unit in &snap_view.units {
+                let Some(center) = project(unit.pos) else {
+                    continue;
+                };
+                let (sprite, size_px, tint): (Option<&Image>, [u16; 2], [u8; 4]) = match unit.kind {
+                    UnitKind::Tower => (
+                        self.minimap_sprites.tower.as_ref(),
+                        [11, 11],
+                        team_tint(unit.team),
+                    ),
+                    UnitKind::Barracks => (
+                        self.minimap_sprites.barracks.as_ref(),
+                        [10, 10],
+                        team_tint(unit.team),
+                    ),
+                    UnitKind::Ancient => (
+                        self.minimap_sprites.ancient.as_ref(),
+                        [16, 16],
+                        team_tint(unit.team),
+                    ),
+                    UnitKind::Outpost
+                    | UnitKind::Fountain
+                    | UnitKind::Filler
+                    | UnitKind::Watcher
+                    | UnitKind::Shrine
+                    | UnitKind::LotusPool
+                    | UnitKind::TwinGate => (
+                        self.minimap_sprites.building.as_ref(),
+                        [9, 9],
+                        team_tint(unit.team),
+                    ),
+                    UnitKind::Ward => (
+                        self.minimap_sprites.ward_obs.as_ref(),
+                        [12, 12],
+                        [255, 224, 96, 255],
+                    ),
+                    UnitKind::WardSentry => (
+                        self.minimap_sprites.ward_sentry.as_ref(),
+                        [12, 12],
+                        [96, 188, 255, 255],
+                    ),
+                    UnitKind::Courier => (
+                        self.minimap_sprites.courier.as_ref(),
+                        [11, 11],
+                        team_tint(unit.team),
+                    ),
+                    _ => continue,
+                };
+                if let Some(image) = sprite.cloned() {
+                    markers.push(hud::Marker {
+                        center,
+                        image,
+                        tint,
+                        size_px: Some(size_px),
+                        action: None,
+                    });
+                }
+            }
+
+            // 2. Visible runes.
+            if let Some(rune_img) = self.minimap_sprites.rune.as_ref() {
+                for rune in &snap_view.runes {
+                    if let Some(center) = project(rune.pos) {
+                        markers.push(hud::Marker {
+                            center,
+                            image: rune_img.clone(),
+                            tint: [255, 215, 64, 255],
+                            size_px: Some([9, 9]),
+                            action: None,
+                        });
+                    }
+                }
+            }
+
+            // 3. Visible heroes (top paint layer).
             for player in frame.players() {
                 let Some(hero) = frame.hero(player.slot) else {
                     continue;
@@ -489,19 +927,58 @@ impl MatchHud {
                 let Some(icon) = self.minimap_icons.get(&player.hero).cloned() else {
                     continue;
                 };
-                let pos = hero.observation().pos;
-                let wx = i64::from(pos.x.to_int());
-                let wy = i64::from(pos.y.to_int());
-                let nx = (wx - i64::from(min_x)).clamp(0, span_x) as u32;
-                let ny = (i64::from(min_y) + span_y - wy).clamp(0, span_y) as u32;
-                if let (Some(rx), Some(ry)) = (
-                    Ratio::fraction(nx, span_x as u32),
-                    Ratio::fraction(ny, span_y as u32),
-                ) {
+                if let Some(center) = project(hero.observation().pos) {
                     markers.push(hud::Marker {
-                        center: [rx, ry],
+                        center,
                         image: icon,
+                        tint: [255; 4],
+                        size_px: None,
                         action: None,
+                    });
+                }
+            }
+
+            // 4. Active user pings + Scan radars + active Teleports (UiTime-driven animation).
+            for p in &self.pings {
+                if let Some(center) = project(p.world) {
+                    let elapsed = at.nanos().saturating_sub(p.at.nanos());
+                    let prog = Ratio::fraction(
+                        (elapsed / 1000).min(u64::from(u32::MAX)) as u32,
+                        (PING_DURATION_NANOS / 1000) as u32,
+                    )
+                    .unwrap_or(Ratio::ONE);
+                    pings.push(hud::MinimapPing {
+                        center,
+                        icon: self.minimap_sprites.ping.clone(),
+                        color: p.color,
+                        progress: prog,
+                    });
+                }
+            }
+            for radar in frame.radars() {
+                if let Some(center) = project(radar.at) {
+                    let color = if radar.found {
+                        [255, 64, 64, 255]
+                    } else {
+                        [96, 235, 128, 255]
+                    };
+                    let phase = ((at.nanos() / 1_000_000) % 1000) as u32;
+                    pings.push(hud::MinimapPing {
+                        center,
+                        icon: self.minimap_sprites.ping.clone(),
+                        color,
+                        progress: Ratio::fraction(phase, 1000).unwrap_or(Ratio::ZERO),
+                    });
+                }
+            }
+            for tp in &snap_view.teleports {
+                if let Some(center) = project(tp.destination) {
+                    let phase = ((at.nanos() / 1_000_000) % 1000) as u32;
+                    pings.push(hud::MinimapPing {
+                        center,
+                        icon: self.minimap_sprites.ping.clone(),
+                        color: [160, 210, 255, 255],
+                        progress: Ratio::fraction(phase, 1000).unwrap_or(Ratio::ZERO),
                     });
                 }
             }
@@ -509,7 +986,10 @@ impl MatchHud {
         Some(Arc::new(hud::Minimap {
             terrain: terrain.clone(),
             sight: None,
+            fog,
             markers,
+            pings,
+            frustum: self.minimap_frustum,
         }))
     }
 
@@ -642,12 +1122,61 @@ impl MatchHud {
         source: Pointer,
         event: PointerEvent,
     ) -> Result<Option<HudPress>, Error> {
+        self.pointer_with_modifiers(at, source, event, false, false)
+    }
+
+    pub fn pointer_with_modifiers(
+        &mut self,
+        at: Instant,
+        source: Pointer,
+        event: PointerEvent,
+        shift: bool,
+        alt: bool,
+    ) -> Result<Option<HudPress>, Error> {
+        if let PointerEvent::Down(pt) | PointerEvent::Up(pt) = event
+            && let Some(uv) = self.hud.minimap_uv(pt)
+            && let Some(world) = self.minimap_uv_to_world(uv)
+        {
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            if matches!(event, PointerEvent::Down(_)) {
+                if alt {
+                    self.add_minimap_ping(at, world, [255, 224, 64, 255]);
+                    return Ok(Some(HudPress::MinimapPing(world)));
+                }
+                return Ok(Some(HudPress::FocusWorld(world)));
+            }
+            return Ok(None);
+        }
         let Some(target) = self.hud.ui.pointer(ui_time(at), source, event)?.activate else {
             return Ok(None);
         };
         if let Some(action) = target.action {
             if !self.hud.ui.is_current(target) {
                 return Ok(None);
+            }
+            if action.key() == TALENT_TOGGLE_KEY {
+                self.talent_open = !self.talent_open;
+                return Ok(Some(HudPress::HudStateChanged));
+            }
+            if action.key() == TALENT_ATTR_KEY {
+                return Ok(self.shown.and_then(|displayed| {
+                    displayed.command_seat?;
+                    Some(HudPress::Command(Input::Play(
+                        displayed.stamp,
+                        Action::LearnAttributeBonus,
+                    )))
+                }));
+            }
+            if let Some(slot_idx) = action.key().checked_sub(TALENT_SLOT_BASE)
+                && slot_idx < u32::from(TalentSlot::COUNT)
+            {
+                return Ok(self.shown.and_then(|displayed| {
+                    displayed.command_seat?;
+                    Some(HudPress::Command(Input::Play(
+                        displayed.stamp,
+                        Action::LearnTalent(TalentSlot(slot_idx as u8)),
+                    )))
+                }));
             }
             if let Some(offset) = action.key().checked_sub(TOP_FOCUS_BASE)
                 && offset < 256
@@ -661,10 +1190,12 @@ impl MatchHud {
             }
             let Some(button) = self.buttons.get(action.key() as usize) else {
                 return Ok(self.shown.and_then(|displayed| {
-                    let seat = displayed.command_seat?;
                     self.shop
-                        .resolve(action, displayed.stamp, seat)
-                        .or_else(|| self.controls.resolve(action, displayed.stamp))
+                        .resolve(action, displayed.stamp, displayed.command_seat, shift)
+                        .or_else(|| {
+                            displayed.command_seat?;
+                            self.controls.resolve(action, displayed.stamp)
+                        })
                 }));
             };
             if button.panel != target.panel || action.revision() != button.revision {
@@ -692,6 +1223,30 @@ impl MatchHud {
             cursor = self.hud.ui.panel(id).ok().and_then(|p| p.parent);
         }
         Ok(None)
+    }
+
+    /// Context (right) click on HUD surfaces: buy hovered shop/quick-buy/sticky item,
+    /// or issue Move/Attack order onto a minimap world location when authorized.
+    pub fn context_click(&mut self, point: [LayoutUnit; 2], shift: bool) -> Option<HudPress> {
+        let displayed = self.shown?;
+        let seat = displayed.command_seat?;
+        if let Some(uv) = self.hud.minimap_uv(point)
+            && let Some(world) = self.minimap_uv_to_world(uv)
+        {
+            let cmd = Input::Play(displayed.stamp, Action::Move(world));
+            return Some(HudPress::Command(if shift {
+                cmd.with_shift()
+            } else {
+                cmd
+            }));
+        }
+        if let Some(hovered) = self.hud.ui.hovered()
+            && let Some(shop_item) = self.hud.shop_item_at_panel(hovered)
+            && let Ok(raw) = u16::try_from(shop_item.get().checked_sub(1)?)
+        {
+            return self.shop.buy_hovered(ItemId(raw), displayed.stamp, seat);
+        }
+        None
     }
 }
 
@@ -826,10 +1381,17 @@ fn score_rows(
     board: &mut hud::Scoreboard,
     ui: &Ui,
     names: &mut BTreeMap<u16, LocKey>,
+    item_icons: &BTreeMap<ItemId, Image>,
     frame: &WorldFrame<'_>,
     lobby: LobbyView<'_>,
     local: Option<&PlayerView>,
 ) -> Result<(), Error> {
+    let viewer = match frame.perspective() {
+        Perspective::Team(team) => Some(team),
+        Perspective::Spectator => None,
+    };
+    let tick = frame.header().tick;
+    let hz = u32::from(frame.rate().hz());
     for (side, rows) in [
         (Team::Radiant, &mut board.radiant),
         (Team::Dire, &mut board.dire),
@@ -840,6 +1402,7 @@ fn score_rows(
                 *slot = None;
                 continue;
             };
+            let disclosed = viewer.is_none() || viewer == Some(player.team);
             let name = lobby
                 .seats
                 .iter()
@@ -864,7 +1427,56 @@ fn score_rows(
             row.kills = player.kills;
             row.deaths = player.deaths;
             row.assists = player.assists;
-            row.gold = player.gold.map(|v| v.max(0) as u32);
+            row.gold = if disclosed {
+                player.gold.map(|v| v.max(0) as u32)
+            } else {
+                None
+            };
+            row.net_worth = if disclosed {
+                player.current_net_worth.map(|v| v.max(0) as u32)
+            } else {
+                None
+            };
+            row.respawn_seconds = (player.respawn_left > 0)
+                .then(|| player.respawn_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16);
+            // Ultimate status & buyback readiness are strictly FoW-private (own team or Spectator only).
+            row.ultimate_seconds = if disclosed {
+                frame
+                    .hero(player.slot)
+                    .and_then(|h| h.observation().abilities.iter().rfind(|a| a.visible))
+                    .filter(|ult| ult.level.unwrap_or(0) > 0)
+                    .map(|ult| ult.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16)
+            } else {
+                None
+            };
+            row.buyback = if disclosed {
+                player.buyback.and_then(|bb| {
+                    let gold = player.gold?;
+                    Some(
+                        dotaoss_core::buyback_refusal(
+                            true,
+                            gold,
+                            bb.cost,
+                            tick,
+                            bb.ready_at,
+                            false,
+                        )
+                        .is_ok(),
+                    )
+                })
+            } else {
+                None
+            };
+            row.items = Default::default();
+            if let Some(hero) = frame.hero(player.slot) {
+                for (dst, src) in row.items.iter_mut().zip(&hero.observation().items) {
+                    *dst = src.as_ref().and_then(|it| item_icons.get(&it.id).cloned());
+                }
+            } else if disclosed && let Some(kit) = &player.kit {
+                for (dst, src) in row.items.iter_mut().zip(&kit.items) {
+                    *dst = src.as_ref().and_then(|it| item_icons.get(&it.id).cloned());
+                }
+            }
         }
     }
     Ok(())

@@ -30,7 +30,7 @@ pub use cache::Cache;
 pub use descriptor::{Descriptor, NamedPath, ParticleBinding};
 pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
-    KeymapTemplate, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
+    KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
 pub use material::Material;
 pub use model::Model;

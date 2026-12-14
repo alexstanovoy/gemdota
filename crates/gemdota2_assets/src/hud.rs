@@ -102,17 +102,44 @@ pub struct IconArt {
 }
 wire!(IconArt { id, texture });
 
+/// Cooked stock Dota minimap marker textures (`materials/vgui/hud/minimap_*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MinimapArt {
+    pub tower: Option<Link<Texture>>,
+    pub barracks: Option<Link<Texture>>,
+    pub ancient: Option<Link<Texture>>,
+    pub building: Option<Link<Texture>>,
+    pub ward_obs: Option<Link<Texture>>,
+    pub ward_sentry: Option<Link<Texture>>,
+    pub courier: Option<Link<Texture>>,
+    pub rune: Option<Link<Texture>>,
+    pub ping: Option<Link<Texture>>,
+}
+wire!(MinimapArt {
+    tower,
+    barracks,
+    ancient,
+    building,
+    ward_obs,
+    ward_sentry,
+    courier,
+    rune,
+    ping
+});
+
 /// Cooked HUD art index mapping hero/ability/item registry IDs and the minimap overview
 /// directly to their `Link<Texture>` handles.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudArt {
     pub minimap: Option<Link<Texture>>,
+    pub minimap_art: MinimapArt,
     pub heroes: Vec<HeroArt>,
     pub abilities: Vec<IconArt>,
     pub items: Vec<IconArt>,
 }
 wire!(HudArt {
     minimap,
+    minimap_art,
     heroes,
     abilities,
     items

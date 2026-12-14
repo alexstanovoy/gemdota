@@ -18,6 +18,16 @@ pub struct CourierAbility {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CourierState {
+    #[default]
+    Idle,
+    DeliveringToHero,
+    GoingToFountain,
+    GoingToSecretShop,
+    Moving,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Courier {
     pub select: Option<ActionId>,
     pub deliver: Option<ActionId>,
@@ -25,6 +35,7 @@ pub struct Courier {
     pub shield: Option<CourierAbility>,
     pub items: u16,
     pub respawn_seconds: Option<u16>,
+    pub state: CourierState,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,6 +172,23 @@ impl Controls {
         ui.toggle(id, "NoCourier", fact.is_none())?;
         ui.toggle(id, "CourierDead", state.respawn_seconds.is_some())?;
         ui.toggle(id, "HasItemsOnCourier", state.items > 0)?;
+        ui.toggle(id, "NoItemsOnCourier", state.items == 0)?;
+        ui.toggle(
+            id,
+            "DeliveringToHero",
+            state.state == CourierState::DeliveringToHero,
+        )?;
+        ui.toggle(
+            id,
+            "GoingToFountain",
+            state.state == CourierState::GoingToFountain,
+        )?;
+        ui.toggle(
+            id,
+            "GoingToSecretShop",
+            state.state == CourierState::GoingToSecretShop,
+        )?;
+        ui.toggle(id, "Moving", state.state == CourierState::Moving)?;
         ui.number(id, "num_courier_items", i32::from(state.items))?;
         ui.optional(
             id,

@@ -267,6 +267,8 @@ fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
             stock: Some(3),
             owned: false,
             can_purchase: true,
+            secret_shop: false,
+            at_other_shop: false,
             action: ActionId::new(p.id.get(), 82),
         })
         .collect::<Vec<_>>();
@@ -276,6 +278,7 @@ fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
             tab: ShopTab::Upgrades,
             query: Some(PlayerText::new("HEX").unwrap()),
             offers: &offers,
+            ..ShopView::default()
         },
         ..HudFacts::default()
     };
@@ -865,6 +868,7 @@ fn all_main_shop_products_have_painted_hit_targets_in_the_stock_grid() {
                 tab,
                 offers: &offers,
                 query: None,
+                ..ShopView::default()
             },
             ..HudFacts::default()
         };
@@ -1104,13 +1108,18 @@ fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
     let marker = |n| Marker {
         image: tex(n, 16),
         center: [Ratio::fraction(1, 2).unwrap(); 2],
+        tint: [255; 4],
+        size_px: None,
         action: Some(ActionId::new(n, 1)),
     };
     let mut facts = HudFacts {
         map: Some(Arc::new(Minimap {
             terrain: tex(1, 512),
             sight: Some(tex(2, 64)),
+            fog: None,
             markers: vec![marker(3), marker(4)],
+            pings: Vec::new(),
+            frustum: None,
         })),
         ..Default::default()
     };
@@ -1272,11 +1281,16 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
     let map = Minimap {
         terrain: image(11, 512),
         sight: Some(image(12, 64)),
+        fog: None,
         markers: vec![Marker {
             image: image(13, 16),
             center: [Ratio::fraction(1, 2).unwrap(); 2],
+            tint: [255; 4],
+            size_px: None,
             action: None,
         }],
+        pings: Vec::new(),
+        frustum: None,
     };
     let slots = vec![AbilitySlot::default(); 4];
     let mut facts = HudFacts {

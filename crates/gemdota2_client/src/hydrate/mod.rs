@@ -17,7 +17,7 @@ use gemdota2_audio::{
     Routing, Seed,
 };
 use gemdota2_draw::Blend;
-use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TickRate};
+use gemdota2_engine::api::{Instant, MatchHud, MinimapSprites, PaintRegion, Soundtrack, TickRate};
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
     DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, UiTime, Viewport,
@@ -466,6 +466,24 @@ pub fn build_hud_from_pack(
         Some(link) => register_texture(link).ok()?,
         None => None,
     };
+    let ma = desc.hud_art.minimap_art;
+    let mut reg_opt = |opt: Option<Link<Texture>>| -> Option<Option<UiImage>> {
+        match opt {
+            Some(link) => register_texture(link).ok(),
+            None => Some(None),
+        }
+    };
+    let minimap_sprites = MinimapSprites {
+        tower: reg_opt(ma.tower)?,
+        barracks: reg_opt(ma.barracks)?,
+        ancient: reg_opt(ma.ancient)?,
+        building: reg_opt(ma.building)?,
+        ward_obs: reg_opt(ma.ward_obs)?,
+        ward_sentry: reg_opt(ma.ward_sentry)?,
+        courier: reg_opt(ma.courier)?,
+        rune: reg_opt(ma.rune)?,
+        ping: reg_opt(ma.ping)?,
+    };
 
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
@@ -516,6 +534,7 @@ pub fn build_hud_from_pack(
     let map_bounds = ready_map_frame(pack, assets, Some(desc)).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
+    match_hud.set_minimap_sprites(minimap_sprites);
     match_hud.set_ability_specials(desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();

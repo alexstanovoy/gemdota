@@ -186,6 +186,8 @@ impl Install {
                     stock: None,
                     owned: false,
                     can_purchase: item.purchasable,
+                    secret_shop: false,
+                    at_other_shop: false,
                     action: ActionId::new(id.get(), 1),
                 });
             }

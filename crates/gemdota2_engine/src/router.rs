@@ -6,7 +6,7 @@ use crate::api::{
     MatchSnapshot, PauseRight, Picker, PlaybackKey, Presented, Tick, WorldFrame,
 };
 use crate::input::Binding;
-use dotaoss_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target};
+use dotaoss_proto::{AbilitySlot, Aim, AlternateAction, Audience, EntityId, SlotId, Target, Vec2};
 pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 
 #[must_use]
@@ -16,7 +16,14 @@ pub enum KeyRoute {
     Cancelled,
     Chat(Audience),
     Scoreboard(bool),
+    ShopToggle,
+    PurchaseQuickbuy,
+    PurchaseSticky,
+    TalentTree,
     CenterHero,
+    FocusWorld(Vec2),
+    MinimapPing(Vec2),
+    HudStateChanged,
     Learn,
     Aim(Aim),
     Quick(Aim),
@@ -72,6 +79,8 @@ impl InputRouter {
         };
         match key {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
+            Hotkey::ShopToggle => return Ok(KeyRoute::ShopToggle),
+            Hotkey::TalentTree => return Ok(KeyRoute::TalentTree),
             Hotkey::Cancel => {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
@@ -165,6 +174,10 @@ impl InputRouter {
     ) -> Result<KeyRoute, InputError> {
         match key {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
+            Hotkey::ShopToggle => return Ok(KeyRoute::ShopToggle),
+            Hotkey::PurchaseQuickbuy => return Ok(KeyRoute::PurchaseQuickbuy),
+            Hotkey::PurchaseSticky => return Ok(KeyRoute::PurchaseSticky),
+            Hotkey::TalentTree => return Ok(KeyRoute::TalentTree),
             Hotkey::Cancel => {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);

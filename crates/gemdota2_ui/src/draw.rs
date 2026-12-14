@@ -1083,7 +1083,7 @@ fn emit(
             );
         }
 
-        // 5. Minimap sight & markers.
+        // 5. Minimap sight, FoW tinting, markers, pings, and camera frustum trapezoid.
         if let Some(map) = &panel.map {
             if let Some(sight) = &map.sight {
                 w.rect(
@@ -1094,13 +1094,127 @@ fn emit(
                 );
             }
             w.clip = scissor(viewport, g.clip.intersect(g.bounds()));
+            if let Some(fog) = &map.fog
+                && fog.cols > 0
+                && fog.rows > 0
+                && fog.alpha.len() == usize::from(fog.cols) * usize::from(fog.rows)
+            {
+                let cols = i32::from(fog.cols);
+                let rows = i32::from(fog.rows);
+                let map_box = g.content_box;
+                for row in 0..rows {
+                    let y0 = map_box.origin[1] + map_box.size[1].scaled(row, rows);
+                    let y1 = map_box.origin[1] + map_box.size[1].scaled(row + 1, rows);
+                    for col in 0..cols {
+                        let a = fog.alpha[(row * cols + col) as usize];
+                        if a == 0 {
+                            continue;
+                        }
+                        let x0 = map_box.origin[0] + map_box.size[0].scaled(col, cols);
+                        let x1 = map_box.origin[0] + map_box.size[0].scaled(col + 1, cols);
+                        w.rect(
+                            Rect {
+                                origin: [x0, y0],
+                                size: [(x1 - x0).max(U::ZERO), (y1 - y0).max(U::ZERO)],
+                            },
+                            Source::Solid,
+                            [0, 0, 0, a],
+                            [0; 4],
+                        );
+                    }
+                }
+            }
             for marker in &map.markers {
                 if let Some(rect) = marker.rect(panel) {
                     w.rect(
                         rect,
                         Source::Image(marker.image.source().clone()),
-                        [255; 4],
+                        marker.tint,
                         [0; 4],
+                    );
+                }
+            }
+            let map_box = g.content_box;
+            for ping in &map.pings {
+                let p = ping.progress.raw().clamp(0, 65536);
+                let alpha = div_round(i64::from(ping.color[3]) * i64::from(65536 - p), 65536)
+                    .clamp(0, 255) as u8;
+                if alpha == 0 {
+                    continue;
+                }
+                let side_px = 14 + div_round(i64::from(p) * 22, 65536);
+                let size = [
+                    style.scale[0].apply(U::px(side_px)),
+                    style.scale[1].apply(U::px(side_px)),
+                ];
+                let origin = std::array::from_fn(|i| {
+                    map_box.origin[i] + ping.center[i].apply(map_box.size[i]) - size[i].scaled(1, 2)
+                });
+                let rect = Rect { origin, size };
+                let color = [ping.color[0], ping.color[1], ping.color[2], alpha];
+                if let Some(icon) = &ping.icon {
+                    w.rect(rect, Source::Image(icon.source().clone()), color, [0; 4]);
+                } else {
+                    let r = viewport.scale(size[0].scaled(1, 2)).raw().max(64);
+                    let thick = viewport.scale(U::px(2)).raw().max(64);
+                    w.emit_rect(
+                        rect,
+                        Source::Solid,
+                        color,
+                        QuadSpec {
+                            uv_q16: PaintRegion::FULL_UV,
+                            radii: [r; 4],
+                            border: [thick; 4],
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: None,
+                            mask_rect: rect,
+                        },
+                    );
+                }
+            }
+            if let Some(frustum) = map.frustum {
+                let pts: [[i32; 2]; 4] = std::array::from_fn(|k| {
+                    let local = [
+                        map_box.origin[0] + frustum[k][0].apply(map_box.size[0]),
+                        map_box.origin[1] + frustum[k][1].apply(map_box.size[1]),
+                    ];
+                    physical(viewport, g.transform.map(local))
+                });
+                let half_w = viewport.scale(U::px(1)).raw().clamp(48, 192);
+                for edge in 0..4 {
+                    let a = pts[edge];
+                    let b = pts[(edge + 1) % 4];
+                    let dx = i64::from(b[0]) - i64::from(a[0]);
+                    let dy = i64::from(b[1]) - i64::from(a[1]);
+                    let dist2 = (dx as i128 * dx as i128 + dy as i128 * dy as i128) as u128;
+                    let len = dist2.isqrt() as i64;
+                    if len == 0 {
+                        continue;
+                    }
+                    let nx = ((-dy * i64::from(half_w)) / len) as i32;
+                    let ny = ((dx * i64::from(half_w)) / len) as i32;
+                    let quad_corners = [
+                        [a[0] + nx, a[1] + ny],
+                        [b[0] + nx, b[1] + ny],
+                        [b[0] - nx, b[1] - ny],
+                        [a[0] - nx, a[1] - ny],
+                    ];
+                    w.quad(
+                        quad_corners,
+                        Source::Solid,
+                        [255, 255, 255, 220],
+                        QuadSpec {
+                            uv_q16: PaintRegion::FULL_UV,
+                            radii: [0; 4],
+                            border: [0; 4],
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: None,
+                            mask_rect: map_box,
+                        },
                     );
                 }
             }

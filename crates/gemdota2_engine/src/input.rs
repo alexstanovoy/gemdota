@@ -1,5 +1,6 @@
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, Order, SlotId, Target, UnitView, Vec2,
+    AbilityId, AbilitySlot, Aim, AlternateAction, EntityId, Order, SlotId, TalentSlot, Target,
+    UnitView, Vec2,
 };
 
 /// A displayed revision, never reconstructed from the latest receipt.
@@ -59,6 +60,8 @@ pub enum Action {
     ToggleAuto(AbilitySlot),
     Attack(Target),
     Learn(AbilitySlot),
+    LearnTalent(TalentSlot),
+    LearnAttributeBonus,
     Cast(AbilitySlot, Target),
 }
 
@@ -85,6 +88,8 @@ impl Action {
             Self::ToggleAuto(slot) => Order::ToggleAuto { slot },
             Self::Attack(target) => Order::Attack { target },
             Self::Learn(slot) => Order::Learn { slot },
+            Self::LearnTalent(talent) => Order::LearnTalent { talent },
+            Self::LearnAttributeBonus => Order::LearnAttributeBonus,
             Self::Cast(slot, target) => Order::Cast { slot, target },
         }
     }

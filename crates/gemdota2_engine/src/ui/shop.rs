@@ -2,13 +2,24 @@
 //! never a search row index. Costs come from the displayed seat's inventory.
 use super::{HudPress, MatchHud};
 use crate::api::{Input, Presented, WorldFrame};
-use alloc::{format, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use dotaoss_core::ShopAccess;
 use dotaoss_proto::{ItemId, SlotId};
 use gemdota2_assets::{ShopCatalog, ShopTab};
 use gemdota2_ui::{ActionId, Error, Image, PlayerText, Stock, hud};
 
 // Ability slots use u8 keys. The small native controls use descending keys.
 const FIRST_PRODUCT: u32 = 1 << 16;
+const SHOP_TOGGLE_KEY: u32 = (1 << 17) + 1;
+const SHOP_TAB_BASICS_KEY: u32 = (1 << 17) + 2;
+const SHOP_TAB_UPGRADES_KEY: u32 = (1 << 17) + 3;
+const SHOP_SEARCH_KEY: u32 = (1 << 17) + 4;
+const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
+const SHOP_STICKY_KEY: u32 = (1 << 17) + 6;
+const SHOP_QB_BASE: u32 = (1 << 17) + 16;
+const SHOP_COMBINE_SELECTED: u32 = (1 << 17) + 32;
+const SHOP_COMBINE_PART_BASE: u32 = (1 << 17) + 40;
+const SHOP_COMBINE_INTO_BASE: u32 = (1 << 17) + 48;
 
 /// Whether a buyer can receive and pay for an item on the current snapshot.
 #[must_use]
@@ -126,15 +137,52 @@ impl Purchase {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Shop {
     ids: Vec<ItemId>,
+    secret_flags: Vec<bool>,
     offers: Vec<hud::Offer>,
     open: bool,
     tab: hud::ShopTab,
     query: Option<PlayerText>,
+    search_text: String,
+    search_focused: bool,
+    selected: Option<ItemId>,
+    quick_buy: Option<ItemId>,
+    sticky: Option<ItemId>,
+    combines: Option<hud::CombineTree>,
+    qb_slots: Vec<hud::QuickBuySlot>,
+    qb_item_costs: Vec<(ItemId, u32, bool)>,
+    sticky_slot: Option<hud::QuickBuySlot>,
+    sticky_cost: u32,
+    in_shop_range: bool,
     revision: u64,
-    last: Option<(Presented, SlotId)>,
+    last: Option<(Presented, SlotId, bool)>,
+}
+
+impl Default for Shop {
+    fn default() -> Self {
+        Self {
+            ids: Vec::new(),
+            secret_flags: Vec::new(),
+            offers: Vec::new(),
+            open: false,
+            tab: hud::ShopTab::Basics,
+            query: None,
+            search_text: String::new(),
+            search_focused: false,
+            selected: None,
+            quick_buy: None,
+            sticky: Some(ItemId::TOWN_PORTAL_SCROLL),
+            combines: None,
+            qb_slots: Vec::new(),
+            qb_item_costs: Vec::new(),
+            sticky_slot: None,
+            sticky_cost: 0,
+            in_shop_range: false,
+            revision: 1,
+            last: None,
+        }
+    }
 }
 
 impl MatchHud {
@@ -147,6 +195,7 @@ impl MatchHud {
     ) -> Result<Self, Error> {
         let mut products = Vec::new();
         let mut ids = Vec::new();
+        let mut secret_flags = Vec::new();
         let locale = stock.locale();
         for column in &catalog.categories {
             let tab = match column.tab {
@@ -169,6 +218,7 @@ impl MatchHud {
                     icon(item),
                 )?);
                 ids.push(item);
+                secret_flags.push(entry.secret_shop);
             }
         }
         let mut result = Self::new(hud::Hud::with_history(
@@ -176,6 +226,7 @@ impl MatchHud {
         )?);
         result.shop.offers = Vec::with_capacity(ids.len());
         result.shop.ids = ids;
+        result.shop.secret_flags = secret_flags;
         Ok(result)
     }
 
@@ -184,21 +235,140 @@ impl MatchHud {
             return Err(Error::InvalidBinding("no mounted products"));
         }
         if !self.shop.open || self.shop.tab != tab || self.shop.query != query {
-            self.shop.revision = self
-                .shop
-                .revision
-                .checked_add(1)
-                .ok_or(Error::Limit("shop revision"))?;
+            self.shop.bump_revision()?;
             self.shop.last = None;
         }
         self.shop.open = true;
         self.shop.tab = tab;
+        self.shop.search_text = query
+            .as_ref()
+            .map(|q| String::from(q.as_str()))
+            .unwrap_or_default();
         self.shop.query = query;
         Ok(())
     }
 
+    pub fn toggle_shop(&mut self) -> Result<(), Error> {
+        if self.shop.open {
+            self.close_shop();
+            Ok(())
+        } else if !self.shop.ids.is_empty() {
+            self.open_shop(self.shop.tab, None)
+        } else {
+            Ok(())
+        }
+    }
+
+    #[must_use]
+    pub fn shop_open(&self) -> bool {
+        self.shop.open
+    }
+
+    #[must_use]
+    pub fn shop_search_focused(&self) -> bool {
+        self.shop.open && self.shop.search_focused
+    }
+
+    pub fn set_shop_search_focused(&mut self, focused: bool) {
+        self.shop.search_focused = self.shop.open && focused;
+    }
+
+    pub fn shop_search_push_char(&mut self, ch: char) -> Result<(), Error> {
+        if !self.shop.open || self.shop.search_text.len() >= 64 {
+            return Ok(());
+        }
+        self.shop.search_text.push(ch);
+        self.shop.query = if self.shop.search_text.is_empty() {
+            None
+        } else {
+            Some(PlayerText::new(&self.shop.search_text)?)
+        };
+        Ok(())
+    }
+
+    pub fn shop_search_backspace(&mut self) -> Result<(), Error> {
+        if !self.shop.open {
+            return Ok(());
+        }
+        self.shop.search_text.pop();
+        self.shop.query = if self.shop.search_text.is_empty() {
+            None
+        } else {
+            Some(PlayerText::new(&self.shop.search_text)?)
+        };
+        Ok(())
+    }
+
+    pub fn select_shop_item(&mut self, item: Option<ItemId>) {
+        if self.shop.selected != item {
+            self.shop.selected = item;
+            self.shop.last = None;
+        }
+    }
+
+    #[must_use]
+    pub fn selected_shop_item(&self) -> Option<ItemId> {
+        self.shop.selected
+    }
+
+    pub fn set_quick_buy(&mut self, item: Option<ItemId>) {
+        if self.shop.quick_buy != item {
+            self.shop.quick_buy = item;
+            self.shop.last = None;
+        }
+    }
+
+    #[must_use]
+    pub fn quick_buy_item(&self) -> Option<ItemId> {
+        self.shop.quick_buy
+    }
+
+    pub fn set_sticky_item(&mut self, item: Option<ItemId>) {
+        if self.shop.sticky != item {
+            self.shop.sticky = item;
+            self.shop.last = None;
+        }
+    }
+
+    #[must_use]
+    pub fn sticky_item(&self) -> Option<ItemId> {
+        self.shop.sticky
+    }
+
+    pub fn buy_quickbuy_input(&self) -> Option<Input> {
+        let displayed = self.shown?;
+        let seat = displayed.command_seat?;
+        let (item, cost, _) = self
+            .shop
+            .qb_item_costs
+            .iter()
+            .copied()
+            .find(|&(_, _, avail)| avail)
+            .or_else(|| self.shop.qb_item_costs.first().copied())?;
+        Some(Input::Buy(Purchase {
+            shown: displayed.stamp,
+            seat,
+            item,
+            cost,
+        }))
+    }
+
+    pub fn buy_sticky_input(&self) -> Option<Input> {
+        let displayed = self.shown?;
+        let seat = displayed.command_seat?;
+        let item = self.shop.sticky?;
+        Some(Input::Buy(Purchase {
+            shown: displayed.stamp,
+            seat,
+            item,
+            cost: self.shop.sticky_cost,
+        }))
+    }
+
     pub fn close_shop(&mut self) {
         self.shop.open = false;
+        self.shop.search_focused = false;
+        self.shop.search_text.clear();
         self.shop.query = None;
         self.shop.last = None;
     }
@@ -209,81 +379,423 @@ fn handle(item: ItemId) -> hud::ItemId {
 }
 
 impl Shop {
-    pub fn bind<F>(
+    pub fn toggle_action(&self) -> Option<ActionId> {
+        (!self.ids.is_empty()).then(|| ActionId::new(SHOP_TOGGLE_KEY, self.revision))
+    }
+
+    pub fn offer_cost(&self, item: ItemId) -> Option<u32> {
+        let target = handle(item);
+        if let Some(o) = self.offers.iter().find(|o| o.item == target) {
+            return Some(o.cost);
+        }
+        if let Some((_, cost, _)) = self.qb_item_costs.iter().find(|&&(id, _, _)| id == item) {
+            return Some(*cost);
+        }
+        if self.sticky == Some(item) {
+            return Some(self.sticky_cost);
+        }
+        None
+    }
+
+    fn bump_revision(&mut self) -> Result<(), Error> {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .ok_or(Error::Limit("shop revision"))?;
+        Ok(())
+    }
+
+    pub fn sync<F>(
         &mut self,
         frame: &WorldFrame<'_>,
-        seat: SlotId,
+        seat: Option<SlotId>,
+        can_command: bool,
         quotes: Option<F>,
-    ) -> Result<hud::ShopView<'_>, Error>
+        item_icons: &BTreeMap<ItemId, Image>,
+    ) -> Result<(), Error>
     where
         F: Fn(ItemId) -> Quote,
     {
-        if !self.open {
-            return Ok(hud::ShopView::default());
-        }
         let stamp = frame.presented();
-        let same_buyer = self.last.is_some_and(|(old, owner)| {
-            owner == seat
+        let owner_seat = seat.unwrap_or(SlotId(0));
+        let same_buyer = self.last.is_some_and(|(old, owner, prev_cmd)| {
+            owner == owner_seat
+                && prev_cmd == can_command
                 && old.match_id == stamp.match_id
                 && old.viewer == stamp.viewer
                 && old.epoch == stamp.epoch
         });
-        if !same_buyer
+        let needs_refresh = !same_buyer
             || self
                 .last
-                .is_none_or(|(old, _)| old.sequence != stamp.sequence)
-        {
-            let quote = quotes.ok_or(Error::InvalidBinding("missing buyer"))?;
-            for (index, &id) in self.ids.iter().enumerate() {
-                let terms = quote(id);
-                let item = handle(id);
-                let mut offer = hud::Offer {
-                    item,
-                    cost: terms.display_cost(),
-                    stock: terms.stock.map(u16::from),
-                    owned: terms.owned,
-                    can_purchase: terms.available(),
-                    action: ActionId::new(FIRST_PRODUCT + u32::from(id.0), self.revision),
-                };
-                if let Some(old) = self.offers.get_mut(index) {
-                    if same_buyer
-                        && old.cost == offer.cost
-                        && old.can_purchase == offer.can_purchase
-                    {
-                        offer.action = old.action;
-                    } else {
-                        self.revision = self
-                            .revision
-                            .checked_add(1)
-                            .ok_or(Error::Limit("shop revision"))?;
-                        offer.action = ActionId::new(offer.action.key(), self.revision);
-                    }
-                    *old = offer;
+                .is_none_or(|(old, _, _)| old.sequence != stamp.sequence);
+
+        if needs_refresh {
+            let eval_quote = |id: ItemId| -> Quote {
+                if let Some(q) = &quotes {
+                    q(id)
                 } else {
-                    self.offers.push(offer);
+                    let def = dotaoss_core::item_def(id);
+                    let cost = def.map_or(0, |d| d.cost.max(0) as u32);
+                    let secret = def.is_some_and(|d| d.secret_shop);
+                    Quote {
+                        gold: cost,
+                        recipe_gold: cost,
+                        parts: QuoteParts::EMPTY,
+                        access: ShopAccess {
+                            base: !secret,
+                            secret,
+                        },
+                        availability: PurchaseAvailability::NoBuyer,
+                        stock: None,
+                        owned: false,
+                    }
+                }
+            };
+            let is_secret_item =
+                |id: ItemId| dotaoss_core::item_def(id).is_some_and(|d| d.secret_shop);
+
+            // Quick-buy + Sticky Slot update (always active even when shop panel is closed).
+            self.in_shop_range = self
+                .sticky
+                .map(|id| {
+                    let q = eval_quote(id);
+                    q.access.base || q.access.secret
+                })
+                .unwrap_or(false);
+            self.qb_slots.clear();
+            self.qb_item_costs.clear();
+            if let Some(target_item) = self.quick_buy {
+                let root_q = eval_quote(target_item);
+                let parts = root_q.parts.as_slice();
+                if parts.is_empty() && root_q.owned {
+                    self.quick_buy = None;
+                } else {
+                    let slice = if parts.is_empty() {
+                        core::slice::from_ref(&target_item)
+                    } else {
+                        parts
+                    };
+                    for (idx, &part_id) in slice.iter().take(hud::MAX_QUICKBUY_SLOTS).enumerate() {
+                        let pq = eval_quote(part_id);
+                        let secret = is_secret_item(part_id);
+                        let at_other = pq.availability == PurchaseAvailability::NoShop;
+                        let avail = can_command && pq.available();
+                        self.qb_item_costs.push((part_id, pq.display_cost(), avail));
+                        self.qb_slots.push(hud::QuickBuySlot {
+                            item: handle(part_id),
+                            icon: item_icons.get(&part_id).cloned(),
+                            can_purchase: avail,
+                            secret_shop: secret,
+                            at_other_shop: at_other,
+                            out_of_stock: pq.stock == Some(0),
+                            action: can_command
+                                .then(|| ActionId::new(SHOP_QB_BASE + idx as u32, self.revision)),
+                        });
+                    }
                 }
             }
-            self.last = Some((stamp, seat));
+            self.sticky_slot = self.sticky.map(|id| {
+                let sq = eval_quote(id);
+                self.sticky_cost = sq.display_cost();
+                hud::QuickBuySlot {
+                    item: handle(id),
+                    icon: item_icons.get(&id).cloned(),
+                    can_purchase: can_command && sq.available(),
+                    secret_shop: is_secret_item(id),
+                    at_other_shop: sq.availability == PurchaseAvailability::NoShop,
+                    out_of_stock: sq.stock == Some(0),
+                    action: can_command.then(|| ActionId::new(SHOP_STICKY_KEY, self.revision)),
+                }
+            });
+
+            if self.open {
+                if quotes.is_none() && can_command {
+                    return Err(Error::InvalidBinding("missing buyer"));
+                }
+                for index in 0..self.ids.len() {
+                    let id = self.ids[index];
+                    let terms = eval_quote(id);
+                    let item = handle(id);
+                    let secret_shop = self.secret_flags.get(index).copied().unwrap_or(false)
+                        || is_secret_item(id);
+                    let at_other_shop = terms.availability == PurchaseAvailability::NoShop;
+                    let mut offer = hud::Offer {
+                        item,
+                        cost: terms.display_cost(),
+                        stock: terms.stock.map(u16::from),
+                        owned: terms.owned,
+                        can_purchase: can_command && terms.available(),
+                        secret_shop,
+                        at_other_shop,
+                        action: ActionId::new(FIRST_PRODUCT + u32::from(id.0), self.revision),
+                    };
+                    if let Some(old) = self.offers.get(index) {
+                        if same_buyer
+                            && old.cost == offer.cost
+                            && old.can_purchase == offer.can_purchase
+                        {
+                            offer.action = old.action;
+                        } else {
+                            self.bump_revision()?;
+                            offer.action = ActionId::new(offer.action.key(), self.revision);
+                        }
+                        self.offers[index] = offer;
+                    } else {
+                        self.offers.push(offer);
+                    }
+                }
+                self.combines = self.selected.map(|sel_id| {
+                    let sel_q = eval_quote(sel_id);
+                    let mut remaining = sel_q.parts.as_slice().to_vec();
+                    let make_node = |item_id: ItemId,
+                                     q: Quote,
+                                     owned_override: Option<bool>,
+                                     action: Option<ActionId>| {
+                        hud::CombineNode {
+                            item: handle(item_id),
+                            icon: item_icons.get(&item_id).cloned(),
+                            cost: q.display_cost(),
+                            owned: owned_override.unwrap_or(q.owned),
+                            can_purchase: can_command && q.available(),
+                            secret_shop: is_secret_item(item_id),
+                            at_other_shop: q.availability == PurchaseAvailability::NoShop,
+                            action,
+                        }
+                    };
+                    let selected_node = make_node(
+                        sel_id,
+                        sel_q,
+                        None,
+                        Some(ActionId::new(SHOP_COMBINE_SELECTED, self.revision)),
+                    );
+                    let mut parts = Vec::new();
+                    if let Some(def) = dotaoss_core::item_def(sel_id)
+                        && let Some(recipe) = def.recipes().next()
+                    {
+                        for (idx, &part_id) in
+                            recipe.parts.iter().take(hud::MAX_COMBINE_PARTS).enumerate()
+                        {
+                            let pq = eval_quote(part_id);
+                            let missing_pos = remaining.iter().position(|&p| p == part_id);
+                            let part_owned = if let Some(pos) = missing_pos {
+                                remaining.remove(pos);
+                                false
+                            } else {
+                                !sel_q.parts.is_empty() || pq.owned
+                            };
+                            parts.push(make_node(
+                                part_id,
+                                pq,
+                                Some(part_owned),
+                                Some(ActionId::new(
+                                    SHOP_COMBINE_PART_BASE + idx as u32,
+                                    self.revision,
+                                )),
+                            ));
+                        }
+                    }
+                    let mut builds_into = Vec::new();
+                    for &cand_id in &self.ids {
+                        if builds_into.len() >= hud::MAX_COMBINE_UPGRADES {
+                            break;
+                        }
+                        if cand_id == sel_id {
+                            continue;
+                        }
+                        let uses = dotaoss_core::item_def(cand_id)
+                            .is_some_and(|d| d.recipes().any(|r| r.parts.contains(&sel_id)));
+                        if uses {
+                            let cq = eval_quote(cand_id);
+                            let idx = builds_into.len() as u32;
+                            builds_into.push(make_node(
+                                cand_id,
+                                cq,
+                                None,
+                                Some(ActionId::new(SHOP_COMBINE_INTO_BASE + idx, self.revision)),
+                            ));
+                        }
+                    }
+                    hud::CombineTree {
+                        selected: Some(selected_node),
+                        parts,
+                        builds_into,
+                        recipe_gold: sel_q.display_cost(),
+                    }
+                });
+            }
+            self.last = Some((stamp, owner_seat, can_command));
         }
-        Ok(hud::ShopView {
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn view(&self) -> hud::ShopView<'_> {
+        let quickbuy = hud::QuickBuyView {
+            slots: &self.qb_slots,
+            sticky: self.sticky_slot.clone(),
+            clear_action: self
+                .quick_buy
+                .map(|_| ActionId::new(SHOP_CLEAR_QB_KEY, self.revision)),
+            in_shop_range: self.in_shop_range,
+        };
+        if !self.open {
+            return hud::ShopView {
+                quickbuy,
+                ..hud::ShopView::default()
+            };
+        }
+        hud::ShopView {
             open: true,
             tab: self.tab,
             query: self.query.clone(),
             offers: &self.offers,
-        })
+            basics_tab_action: Some(ActionId::new(SHOP_TAB_BASICS_KEY, self.revision)),
+            upgrades_tab_action: Some(ActionId::new(SHOP_TAB_UPGRADES_KEY, self.revision)),
+            search_action: Some(ActionId::new(SHOP_SEARCH_KEY, self.revision)),
+            search_focused: self.search_focused,
+            combines: self.combines.as_ref(),
+            quickbuy,
+        }
     }
 
-    pub fn resolve(&self, action: ActionId, shown: Presented, seat: SlotId) -> Option<HudPress> {
+    pub fn resolve(
+        &mut self,
+        action: ActionId,
+        shown: Presented,
+        seat: Option<SlotId>,
+        shift: bool,
+    ) -> Option<HudPress> {
+        let key = action.key();
+        if key == SHOP_TOGGLE_KEY {
+            if self.open {
+                self.open = false;
+                self.search_focused = false;
+                self.search_text.clear();
+                self.query = None;
+            } else if !self.ids.is_empty() {
+                self.open = true;
+            }
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_CLEAR_QB_KEY {
+            self.quick_buy = None;
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_STICKY_KEY {
+            let seat = seat?;
+            let item = self.sticky?;
+            return Some(HudPress::Command(Input::Buy(Purchase {
+                shown,
+                seat,
+                item,
+                cost: self.sticky_cost,
+            })));
+        }
+        if let Some(idx) = key.checked_sub(SHOP_QB_BASE)
+            && (idx as usize) < hud::MAX_QUICKBUY_SLOTS
+        {
+            let seat = seat?;
+            let &(item, cost, _) = self.qb_item_costs.get(idx as usize)?;
+            return Some(HudPress::Command(Input::Buy(Purchase {
+                shown,
+                seat,
+                item,
+                cost,
+            })));
+        }
         if !self.open {
             return None;
         }
+        if key == SHOP_TAB_BASICS_KEY {
+            self.tab = hud::ShopTab::Basics;
+            self.search_focused = false;
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_TAB_UPGRADES_KEY {
+            self.tab = hud::ShopTab::Upgrades;
+            self.search_focused = false;
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_SEARCH_KEY {
+            self.search_focused = true;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_COMBINE_SELECTED {
+            let item = self.selected?;
+            if shift {
+                self.quick_buy = Some(item);
+                self.last = None;
+                return Some(HudPress::HudStateChanged);
+            }
+            if let Some(seat) = seat {
+                let cost = self.combines.as_ref().map_or(0, |c| c.recipe_gold);
+                return Some(HudPress::Command(Input::Buy(Purchase {
+                    shown,
+                    seat,
+                    item,
+                    cost,
+                })));
+            }
+            return Some(HudPress::HudStateChanged);
+        }
+        if let Some(idx) = key.checked_sub(SHOP_COMBINE_PART_BASE)
+            && (idx as usize) < hud::MAX_COMBINE_PARTS
+        {
+            let node = self.combines.as_ref()?.parts.get(idx as usize)?;
+            let item = ItemId(u16::try_from(node.item.get().checked_sub(1)?).ok()?);
+            self.selected = Some(item);
+            if shift {
+                self.quick_buy = Some(item);
+            }
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if let Some(idx) = key.checked_sub(SHOP_COMBINE_INTO_BASE)
+            && (idx as usize) < hud::MAX_COMBINE_UPGRADES
+        {
+            let node = self.combines.as_ref()?.builds_into.get(idx as usize)?;
+            let item = ItemId(u16::try_from(node.item.get().checked_sub(1)?).ok()?);
+            self.selected = Some(item);
+            if shift {
+                self.quick_buy = Some(item);
+            }
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
         let row = self.offers.iter().find(|offer| offer.action == action)?;
-        let item = ItemId(u16::try_from(action.key().checked_sub(FIRST_PRODUCT)?).ok()?);
+        let item = ItemId(u16::try_from(key.checked_sub(FIRST_PRODUCT)?).ok()?);
+        self.selected = Some(item);
+        if shift {
+            self.quick_buy = Some(item);
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if let Some(seat) = seat {
+            return Some(HudPress::Command(Input::Buy(Purchase {
+                shown,
+                seat,
+                item,
+                cost: row.cost,
+            })));
+        }
+        self.last = None;
+        Some(HudPress::HudStateChanged)
+    }
+
+    pub fn buy_hovered(&self, item: ItemId, shown: Presented, seat: SlotId) -> Option<HudPress> {
+        let cost = self
+            .offer_cost(item)
+            .or_else(|| dotaoss_core::item_def(item).map(|d| d.cost.max(0) as u32))?;
         Some(HudPress::Command(Input::Buy(Purchase {
             shown,
             seat,
             item,
-            cost: row.cost,
+            cost,
         })))
     }
 }

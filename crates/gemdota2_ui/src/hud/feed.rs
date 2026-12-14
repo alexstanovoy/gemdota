@@ -134,7 +134,7 @@ impl Feed {
     }
 
     fn fill(ui: &mut Ui, host: PanelId, kill: &Kill) -> Result<(), Error> {
-        ui.toggle(host, "ToastVisible", true)?;
+        ui.trigger_class(host, "ToastVisible")?;
         ui.toggle(host, "AllyEvent", kill.side == Side::Ally)?;
         ui.toggle(host, "EnemyEvent", kill.side == Side::Enemy)?;
         for (name, icon, who) in [

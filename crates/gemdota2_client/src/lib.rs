@@ -955,6 +955,65 @@ impl Client {
         modifiers: Modifiers,
         down: bool,
     ) -> Result<(), ClientError> {
+        // Intercept text typing when interactive Chat or Shop Search is focused.
+        if let Some(hud) = self.hud.match_hud_mut() {
+            if hud.chat_active() {
+                if !down {
+                    return Ok(());
+                }
+                let submitted = match code {
+                    "Escape" => {
+                        hud.close_chat();
+                        None
+                    }
+                    "Enter" | "NumpadEnter" => hud.submit_chat(),
+                    "Backspace" => {
+                        hud.chat_backspace();
+                        None
+                    }
+                    _ => {
+                        if let Some(ch) = w3c_printable_char(code, modifiers) {
+                            hud.chat_push_char(ch);
+                        }
+                        None
+                    }
+                };
+                if let Some(cmd) = submitted {
+                    self.input(at, cmd)?;
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+                return Ok(());
+            }
+            if hud.shop_search_focused() {
+                if !down {
+                    return Ok(());
+                }
+                match code {
+                    "Escape" => {
+                        hud.set_shop_search_focused(false);
+                        hud.close_shop();
+                    }
+                    "Enter" | "NumpadEnter" => {
+                        hud.set_shop_search_focused(false);
+                    }
+                    "Backspace" => {
+                        hud.shop_search_backspace()
+                            .map_err(|e| ClientError::Ui(format!("shop search: {e:?}")))?;
+                    }
+                    _ => {
+                        if let Some(ch) = w3c_printable_char(code, modifiers) {
+                            hud.shop_search_push_char(ch)
+                                .map_err(|e| ClientError::Ui(format!("shop search: {e:?}")))?;
+                        }
+                    }
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+                return Ok(());
+            }
+        }
+
         let (auth, hero_pos, route) = {
             let snap = self.session.snapshot(at);
             let auth = snap.authority;
@@ -994,7 +1053,58 @@ impl Client {
 
         match route {
             KeyRoute::Scoreboard(show) => self.hud.show_scores(show),
+            KeyRoute::ShopToggle => {
+                if let Some(hud) = self.hud.match_hud_mut() {
+                    hud.toggle_shop()
+                        .map_err(|e| ClientError::Ui(format!("shop toggle: {e:?}")))?;
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+            }
+            KeyRoute::PurchaseQuickbuy => {
+                let cmd = self
+                    .hud
+                    .match_hud()
+                    .and_then(gemdota2_engine::api::MatchHud::buy_quickbuy_input);
+                if let Some(cmd) = cmd {
+                    self.input(at, cmd)?;
+                }
+            }
+            KeyRoute::PurchaseSticky => {
+                let cmd = self
+                    .hud
+                    .match_hud()
+                    .and_then(gemdota2_engine::api::MatchHud::buy_sticky_input);
+                if let Some(cmd) = cmd {
+                    self.input(at, cmd)?;
+                }
+            }
+            KeyRoute::TalentTree => {
+                if let Some(hud) = self.hud.match_hud_mut() {
+                    let open = !hud.talents_open();
+                    hud.set_talents_open(open);
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+            }
+            KeyRoute::Chat(audience) if auth.seat.is_some() => {
+                if let Some(hud) = self.hud.match_hud_mut() {
+                    hud.open_chat(audience);
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+            }
+            KeyRoute::Cancelled => {
+                if let Some(hud) = self.hud.match_hud_mut() {
+                    hud.close_chat();
+                    hud.close_shop();
+                    hud.set_talents_open(false);
+                }
+                let snap = self.session.snapshot(at);
+                self.hud.bind_snapshot(self.session.app(), &snap)?;
+            }
             KeyRoute::CenterHero => self.center_on_hero(at),
+            KeyRoute::FocusWorld(pos) => self.focus_point(at, pos),
             KeyRoute::Issue(input) => {
                 let recenter_focus = matches!(input, Input::Focus(Some(_)));
                 if let Input::Select(_, _) = input
@@ -1014,10 +1124,11 @@ impl Client {
             }
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
-            | KeyRoute::Cancelled
             | KeyRoute::Chat(_)
             | KeyRoute::Learn
-            | KeyRoute::Aim(_) => {}
+            | KeyRoute::Aim(_)
+            | KeyRoute::MinimapPing(_)
+            | KeyRoute::HudStateChanged => {}
         }
         Ok(())
     }
@@ -1180,20 +1291,34 @@ impl Client {
                     .set_edge_pan(at, self.cursor, self.viewport, EDGE_PAN_MARGIN_PX);
             }
         }
-        if let Some((hover, KeyRoute::Issue(input))) = outcome {
-            let recenter_focus = matches!(input, Input::Focus(Some(_)));
-            self.input(at, input)?;
-            if let Some(slot) = follow_focus {
-                self.input(at, Input::Focus(Some(slot)))?;
+        if let Some((hover, route)) = outcome {
+            match route {
+                KeyRoute::Issue(input) => {
+                    let recenter_focus = matches!(input, Input::Focus(Some(_)));
+                    self.input(at, input)?;
+                    if let Some(slot) = follow_focus {
+                        self.input(at, Input::Focus(Some(slot)))?;
+                    }
+                    if recenter_focus {
+                        self.center_on_hero(at);
+                    }
+                    let next_snap = self.session.snapshot(at);
+                    self.hud.bind_snapshot(self.session.app(), &next_snap)?;
+                    return Ok(hover);
+                }
+                KeyRoute::FocusWorld(pos) => {
+                    self.focus_point(at, pos);
+                    return Ok(hover);
+                }
+                KeyRoute::MinimapPing(_) | KeyRoute::HudStateChanged => {
+                    let next_snap = self.session.snapshot(at);
+                    self.hud.bind_snapshot(self.session.app(), &next_snap)?;
+                    return Ok(hover);
+                }
+                _ => return Ok(hover),
             }
-            if recenter_focus {
-                self.center_on_hero(at);
-            }
-            let next_snap = self.session.snapshot(at);
-            self.hud.bind_snapshot(self.session.app(), &next_snap)?;
-            return Ok(hover);
         }
-        Ok(outcome.and_then(|(hover, _)| hover))
+        Ok(None)
     }
 
     fn update_audio_listener(&mut self, at: Instant) {
@@ -1388,6 +1513,8 @@ impl Client {
                 ),
             }
         } else if snap.frame.is_some() {
+            let frustum = self.project_minimap_frustum(at, hero_pos);
+            self.hud.set_minimap_frustum(frustum);
             let refreshed = if bind_hud {
                 self.hud
                     .bind_and_refresh(self.session.app(), &snap, page_keys, offscreen_avail)?
@@ -1542,6 +1669,97 @@ impl Client {
         }
         Ok(())
     }
+
+    fn project_minimap_frustum(
+        &self,
+        at: Instant,
+        hero_pos: Option<Vec2>,
+    ) -> Option<[[gemdota2_ui::Ratio; 2]; 4]> {
+        let app = self.session.app();
+        let [min_x, min_y, span_x, span_y] = app
+            .pack()
+            .zip(app.assets())
+            .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()))
+            .map(|f| f.minimap_bounds)?;
+        if span_x <= 0 || span_y <= 0 || self.viewport[0] < 2 || self.viewport[1] < 2 {
+            return None;
+        }
+        let cam = self
+            .camera
+            .camera(at, self.viewport, &self.terrain, hero_pos)
+            .ok()?;
+        let (w, h) = (self.viewport[0] - 1, self.viewport[1] - 1);
+        let corners = [[0, 0], [w, 0], [w, h], [0, h]];
+        let span_x_i64 = i64::from(span_x);
+        let span_y_i64 = i64::from(span_y);
+        let mut out = [[gemdota2_ui::Ratio::ZERO; 2]; 4];
+        for (idx, px) in corners.into_iter().enumerate() {
+            let depth = self.terrain.ray_depth(&cam, px).ok()?;
+            let xyz = cam.world_point_at(px, depth).ok()?;
+            let wx = xyz[0] >> 16;
+            let wy = xyz[1] >> 16;
+            let nx = (wx - i64::from(min_x)).clamp(0, span_x_i64) as u32;
+            let ny = (i64::from(min_y) + span_y_i64 - wy).clamp(0, span_y_i64) as u32;
+            out[idx] = [
+                gemdota2_ui::Ratio::fraction(nx, span_x_i64 as u32)?,
+                gemdota2_ui::Ratio::fraction(ny, span_y_i64 as u32)?,
+            ];
+        }
+        Some(out)
+    }
+}
+
+fn w3c_printable_char(code: &str, modifiers: Modifiers) -> Option<char> {
+    if modifiers.ctrl || modifiers.alt {
+        return None;
+    }
+    if let Some(letter) = code.strip_prefix("Key")
+        && letter.len() == 1
+    {
+        let ch = letter.chars().next()?;
+        return Some(if modifiers.shift {
+            ch.to_ascii_uppercase()
+        } else {
+            ch.to_ascii_lowercase()
+        });
+    }
+    if let Some(digit) = code.strip_prefix("Digit")
+        && digit.len() == 1
+    {
+        let ch = digit.chars().next()?;
+        if !modifiers.shift {
+            return Some(ch);
+        }
+        return Some(match ch {
+            '1' => '!',
+            '2' => '@',
+            '3' => '#',
+            '4' => '$',
+            '5' => '%',
+            '6' => '^',
+            '7' => '&',
+            '8' => '*',
+            '9' => '(',
+            '0' => ')',
+            _ => return None,
+        });
+    }
+    Some(match (code, modifiers.shift) {
+        ("Space", _) => ' ',
+        ("Minus", false) => '-',
+        ("Minus", true) => '_',
+        ("Equal", false) => '=',
+        ("Equal", true) => '+',
+        ("Comma", false) => ',',
+        ("Period", false) => '.',
+        ("Slash", false) => '/',
+        ("Slash", true) => '?',
+        ("Semicolon", false) => ';',
+        ("Semicolon", true) => ':',
+        ("Quote", false) => '\'',
+        ("Quote", true) => '"',
+        _ => return None,
+    })
 }
 
 fn observe_tick(

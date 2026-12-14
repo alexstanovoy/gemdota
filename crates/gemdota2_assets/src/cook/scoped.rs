@@ -48,6 +48,7 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTAHUDShop",
     "DOTAHUDShopSearchResults",
     "DOTAShopItem",
+    "DOTAShopItemCombines",
     "DOTAScoreboard",
     "DOTAScoreboardPlayer",
     "DOTAChat",
@@ -67,12 +68,17 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTAPortrait",
     "DOTABuffList",
     "DOTABuff",
+    "DOTASpectatorOptions",
+    "DOTAHUDReplayScrubber",
     "DOTAHeroGridNew",
     "DOTAHudPreGame",
     "DOTAHeroInspect",
 ];
 
-const EXTRA_LAYOUT_PATHS: &[&str] = &["panorama/layout/tooltips/tooltip_base.vxml_c"];
+const EXTRA_LAYOUT_PATHS: &[&str] = &[
+    "panorama/layout/tooltips/tooltip_base.vxml_c",
+    "panorama/layout/hud/dota_hud_stat_branch.vxml_c",
+];
 
 const PRIORITY_FONTS: &[&str] = &[
     "radiance-regular.otf",
@@ -499,8 +505,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             shop_catalog = cook_shop_catalog(&shops_bytes, &items_bytes, &neutral_bytes)?;
         }
 
-        // Minimap overview texture resolved from `resource/overviews/<map>.txt`.
+        // Minimap overview texture resolved from `resource/overviews/<map>.txt`
+        // plus stock minimap icon sprites (`materials/vgui/hud/minimap_*`).
         hud_art.minimap = schedule_minimap(&install, map_overview.as_ref(), &mut plan)?;
+        hud_art.minimap_art = schedule_minimap_art(&install, &mut plan)?;
 
         // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
         // indexed directly into `HudArt` (zero runtime path synthesis).
@@ -608,6 +616,16 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             HeroSelection::List(_) => {
                 let mut allowed: BTreeSet<String> =
                     abilities.iter().map(|k| k.to_ascii_lowercase()).collect();
+                for hero_name in &selected_heroes {
+                    if let Some(hero_id) = dotaoss_core::hero_by_key(hero_name)
+                        && let Some(def) = dotaoss_core::hero_def(hero_id)
+                        && let Some(talents) = def.talents
+                    {
+                        for talent in talents {
+                            allowed.insert(talent.key().to_ascii_lowercase());
+                        }
+                    }
+                }
                 for def in &dotaoss_core::ITEMS {
                     if !def.key.is_empty() {
                         allowed.insert(def.key.to_ascii_lowercase());
@@ -1006,6 +1024,35 @@ fn collect_stock_layouts(install: &Install) -> Result<Vec<String>> {
         }
     }
     Ok(selected.into_iter().collect())
+}
+
+fn schedule_minimap_art(install: &Install, plan: &mut Plan) -> Result<crate::MinimapArt> {
+    let mut hud_textures: Vec<(String, String)> = install
+        .entries()
+        .filter(|e| e.dir() == "materials/vgui/hud" && e.ext() == "vtex_c")
+        .map(|e| (e.name().to_owned(), e.path()))
+        .collect();
+    hud_textures.sort();
+    let mut pick = |prefix: &str| -> Result<Option<Link<Texture>>> {
+        let Some((_, path)) = hud_textures
+            .iter()
+            .find(|(name, _)| name.starts_with(prefix))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(plan.texture(path, Class::Interface, Role::Colour)?))
+    };
+    Ok(crate::MinimapArt {
+        tower: pick("minimap_tower_psd_")?,
+        barracks: pick("minimap_racks90_psd_")?,
+        ancient: pick("minimap_ancient_psd_")?,
+        building: pick("minimap_miscbuilding_psd_")?,
+        ward_obs: pick("minimap_ward_obs_psd_")?,
+        ward_sentry: pick("minimap_ward_invis_psd_")?,
+        courier: pick("minimap_courier_psd_")?,
+        rune: pick("minimap_plaincircle_psd_")?,
+        ping: pick("ping_minimap_psd_")?,
+    })
 }
 
 fn schedule_minimap(

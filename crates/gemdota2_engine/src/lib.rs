@@ -22,9 +22,9 @@ mod world;
 
 pub mod api {
     pub use super::app::{
-        AppError, Authority, ClientApp, DraftAction, Egress, Input, LobbyView, MatchSnapshot,
-        Outcome, PauseRight, Perspectives, Phase, PlaybackStatus, Reposition, SessionPort, Start,
-        Transmission, Update, Viewpoint,
+        AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty, KillRecord,
+        LobbyView, MatchSnapshot, Outcome, PauseRight, Perspectives, Phase, PlaybackStatus,
+        Reposition, SessionPort, Start, Transmission, Update, Viewpoint,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::camera::{CameraRig, TerrainGrid};
@@ -41,8 +41,8 @@ pub mod api {
     pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{
-        AbilityPress, ChatLine, HudPress, MatchHud, Purchase, PurchaseAvailability, Quote,
-        QuoteParts,
+        AbilityPress, ChatLine, HudPress, MatchHud, MinimapSprites, Purchase, PurchaseAvailability,
+        Quote, QuoteParts,
     };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,

@@ -3,10 +3,11 @@
 mod chat;
 mod minimap;
 pub use chat::{Channel, ChatView, Message};
-pub use minimap::{Marker, Minimap};
+pub use minimap::{Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 pub use controls::{
-    Buyback, Courier, CourierAbility, Death, GameEnd, HudControls, TeamAbility, Winner,
+    Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls, TeamAbility,
+    Winner,
 };
 mod feed;
 mod scoreboard;
@@ -14,8 +15,12 @@ mod shop;
 pub use scoreboard::{ScoreRow, Scoreboard};
 mod slots;
 pub use feed::{Kill, Participant, Side};
-pub use shop::{Offer, Product, ShopTab, ShopView};
+pub use shop::{
+    CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
+    Product, QuickBuySlot, QuickBuyView, ShopTab, ShopView,
+};
 mod status;
+mod talents;
 mod tooltip;
 pub use crate::SpecialValue;
 use crate::{
@@ -25,6 +30,7 @@ use crate::{
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{BuffSlot, HeroStats, Resource, Stats, TopBar, TopPlayer};
+pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody};
 
 macro_rules! id {
@@ -64,6 +70,7 @@ pub struct HudFacts<'a> {
     pub shard: bool,
     pub buffs: &'a [BuffSlot],
     pub top: TopBar,
+    pub talents: TalentTreeView,
     pub gold: i32,
     pub flipped: bool,
 }
@@ -78,6 +85,7 @@ pub struct Hud {
     chat: chat::Chat,
     tooltips: tooltip::Tooltips,
     status: status::Status,
+    talents: talents::Talents,
     minimap: PanelId,
     minimap_frame: PanelId,
     coin: PanelId,
@@ -147,6 +155,7 @@ impl Hud {
         controls::compose(&mut stock, &mut doc)?;
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
+        talents::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
         // This binding presents a single inspected unit. The native group
@@ -163,6 +172,7 @@ impl Hud {
         let minimap_frame = ui.named("minimap_block")?;
         let coin = ui.named("GoldLabel")?;
         let status = status::Status::new(&mut ui)?;
+        let talents = talents::Talents::new(&mut ui)?;
         Ok(Self {
             ui,
             slots,
@@ -173,6 +183,7 @@ impl Hud {
             tooltips,
             chat,
             status,
+            talents,
             minimap,
             minimap_frame,
             coin,
@@ -234,6 +245,12 @@ impl Hud {
     pub fn debuff_panels(&self) -> &[PanelId] {
         self.status.debuff_panels()
     }
+    pub fn stat_branch_panel(&self) -> Option<PanelId> {
+        self.talents.stat_branch_panel()
+    }
+    pub fn shop_item_at_panel(&self, panel: PanelId) -> Option<ItemId> {
+        self.shop.item_at_panel(&self.ui, panel)
+    }
 
     pub fn resize(&mut self, viewport: crate::Viewport) {
         self.ui.resize(viewport);
@@ -262,6 +279,7 @@ impl Hud {
         self.shop.bind(&mut self.ui, &facts.shop)?;
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.status.bind(&mut self.ui, facts)?;
+        self.talents.bind(&mut self.ui, &facts.talents)?;
         if self.last_gold != Some(facts.gold) {
             self.ui.number(self.coin, "gold", facts.gold)?;
             self.last_gold = Some(facts.gold);

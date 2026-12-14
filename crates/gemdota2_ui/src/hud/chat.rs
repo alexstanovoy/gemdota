@@ -131,6 +131,9 @@ impl Chat {
             }
             ui.set_visible(*id, message.is_some())?;
             if let Some(message) = message {
+                let fresh = old
+                    .as_ref()
+                    .is_none_or(|prev| prev.sender != message.sender || prev.body != message.body);
                 ui.set_token(*id, Some(ui.token("DOTA_ChatMessage_Default")?))?;
                 ui.string(*id, "target", UiText::Token(message.channel.token(ui)?))?;
                 for key in ["event_crest", "battle_cup_icon", "new_player_icon"] {
@@ -139,6 +142,9 @@ impl Chat {
                 ui.string(*id, "persona", UiText::Player(message.sender.clone()))?;
                 ui.string(*id, "message", UiText::Player(message.body.clone()))?;
                 ui.toggle(*id, "Expired", message.expired)?;
+                if fresh {
+                    ui.restart_animation(*id)?;
+                }
             } else {
                 ui.set_token(*id, None)?;
                 for key in ["message", "persona"] {

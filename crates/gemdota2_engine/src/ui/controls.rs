@@ -169,6 +169,7 @@ impl Controls {
         &mut self,
         frame: &WorldFrame<'_>,
         player: &PlayerView,
+        can_command: bool,
     ) -> Result<Option<hud::Courier>, Error> {
         let hz = u32::from(frame.rate().hz());
         let Some(body) = frame.courier(player.slot) else {
@@ -189,10 +190,41 @@ impl Controls {
                         .map_err(|_| Error::Limit("courier respawn"))?,
                 ),
                 items,
+                state: hud::CourierState::Idle,
                 ..Default::default()
             }));
         };
         let body = body.observation();
+        let state = infer_courier_state(frame, player, body);
+        let items = body.items.iter().flatten().count() as u16;
+        if !can_command {
+            for slot in &mut self.controls[..4] {
+                slot.command = None;
+            }
+            let burst =
+                CourierCommand::SpeedBurst
+                    .button(body)
+                    .map(|(_, ab)| hud::CourierAbility {
+                        action: None,
+                        cooldown_seconds: ab.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX))
+                            as u16,
+                    });
+            let shield = CourierCommand::Shield
+                .button(body)
+                .map(|(_, ab)| hud::CourierAbility {
+                    action: None,
+                    cooldown_seconds: ab.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16,
+                });
+            return Ok(Some(hud::Courier {
+                select: None,
+                deliver: None,
+                burst,
+                shield,
+                items,
+                respawn_seconds: None,
+                state,
+            }));
+        }
         Ok(Some(hud::Courier {
             select: Some(self.bind(0, Command::Select(body.id))?),
             deliver: self
@@ -200,8 +232,52 @@ impl Controls {
                 .and_then(|a| a.action),
             burst: self.courier_key(2, body, CourierCommand::SpeedBurst, hz)?,
             shield: self.courier_key(3, body, CourierCommand::Shield, hz)?,
-            items: body.items.iter().flatten().count() as u16,
+            items,
             respawn_seconds: None,
+            state,
         }))
     }
+}
+
+fn infer_courier_state(
+    frame: &WorldFrame<'_>,
+    player: &PlayerView,
+    courier: &UnitView,
+) -> hud::CourierState {
+    if let Some(order) = courier.queue.first() {
+        match order {
+            dotaoss_proto::Order::Move {
+                target: dotaoss_proto::Target::Unit(id),
+            } if player.unit == Some(*id) => return hud::CourierState::DeliveringToHero,
+            dotaoss_proto::Order::Cast { slot, .. } => {
+                if let Some(ab) = courier.abilities.get(usize::from(slot.0)) {
+                    match ab.courier_role {
+                        Some(
+                            dotaoss_proto::CourierAbilityRole::Deliver
+                            | dotaoss_proto::CourierAbilityRole::RetrieveAndDeliver,
+                        ) => return hud::CourierState::DeliveringToHero,
+                        Some(dotaoss_proto::CourierAbilityRole::ReturnToBase) => {
+                            return hud::CourierState::GoingToFountain;
+                        }
+                        Some(dotaoss_proto::CourierAbilityRole::GoToSecretShop) => {
+                            return hud::CourierState::GoingToSecretShop;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            dotaoss_proto::Order::Move {
+                target: dotaoss_proto::Target::Pos(_),
+            } => return hud::CourierState::Moving,
+            _ => {}
+        }
+    }
+    if courier.items.iter().any(Option::is_some)
+        && frame
+            .hero(player.slot)
+            .is_some_and(|h| h.observation().pos != courier.pos)
+    {
+        return hud::CourierState::Moving;
+    }
+    hud::CourierState::Idle
 }

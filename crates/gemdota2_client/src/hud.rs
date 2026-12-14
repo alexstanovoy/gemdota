@@ -203,6 +203,21 @@ impl HudStage {
         }
     }
 
+    pub fn set_minimap_frustum(&mut self, frustum: Option<[[gemdota2_ui::Ratio; 2]; 4]>) {
+        if let Some((hud, _)) = &mut self.hud {
+            hud.set_minimap_frustum(frustum);
+        }
+    }
+
+    pub fn match_hud_mut(&mut self) -> Option<&mut MatchHud> {
+        self.hud.as_mut().map(|(h, _)| h)
+    }
+
+    #[must_use]
+    pub fn match_hud(&self) -> Option<&MatchHud> {
+        self.hud.as_ref().map(|(h, _)| h)
+    }
+
     pub fn resize(&mut self, viewport: Viewport) {
         if let Some((hud, _)) = &mut self.hud {
             hud.resize(viewport);

@@ -9,7 +9,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 2;
+pub const DESCRIPTOR_VERSION: u16 = 3;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 

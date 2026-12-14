@@ -15,6 +15,7 @@ pub(super) struct TooltipArt<'a> {
     pub abilities: &'a [hud::AbilitySlot],
     pub item_hosts: &'a [PanelId],
     pub item_buttons: &'a [PanelId],
+    pub shop: &'a super::shop::Shop,
     pub flipped: bool,
 }
 
@@ -80,6 +81,23 @@ pub(super) fn resolve(
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, cursor, anchor, hud::Edge::Above),
+                body: hud::TooltipBody::Item(details),
+            });
+        }
+        if let Some(shop_item) = hud.shop_item_at_panel(cursor) {
+            let raw_id = ItemId(u16::try_from(shop_item.get().checked_sub(1)?).ok()?);
+            let mut details = item_details(ui, raw_id, Some(1), None, None, rate, art)?;
+            if let Some(cost) = art.shop.offer_cost(raw_id) {
+                details.cost = Some(cost as i32);
+            }
+            let fallback = if art.flipped {
+                hud::Edge::Right
+            } else {
+                hud::Edge::Left
+            };
+            return Some(hud::Tooltip {
+                target: target(ui, cursor)?,
+                side: edge(ui, cursor, cursor, fallback),
                 body: hud::TooltipBody::Item(details),
             });
         }

@@ -18,8 +18,11 @@ pub struct ScoreRow {
     pub deaths: u16,
     pub assists: u16,
     pub gold: Option<u32>,
+    pub net_worth: Option<u32>,
+    pub respawn_seconds: Option<u16>,
     pub ultimate_seconds: Option<u16>,
     pub buyback: Option<bool>,
+    pub items: [Option<Image>; 6],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,6 +153,14 @@ impl Scores {
         ui.toggle(row, "UltOnCooldown", ultimate.is_some_and(|s| s > 0))?;
         let buyback = ui.resolve(row, "ScoreboardBuybackIndicator")?;
         ui.set_visible(buyback, line.is_some_and(|v| v.buyback == Some(true)))?;
+        if let Ok(hero_img) = ui.resolve(row, "HeroImage") {
+            let dead = line.is_some_and(|v| v.respawn_seconds.is_some());
+            if let Err(err) = ui.toggle(hero_img, "HeroDead", dead)
+                && !matches!(err, Error::UnknownClass(_))
+            {
+                return Err(err);
+            }
+        }
         for (key, value) in [
             ("level", line.and_then(|v| v.level)),
             ("kills", line.map(|v| v.kills)),

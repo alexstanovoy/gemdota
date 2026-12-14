@@ -79,7 +79,7 @@ impl InputRouter {
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(point),
         };
         let button = hud
-            .pointer(input.at, input.source, event)
+            .pointer_with_modifiers(input.at, input.source, event, input.shift, false)
             .map_err(PointerError::Ui)?;
         let hover = if let Some(panel) = hud.ui().hovered() {
             Hover::Panel(panel)
@@ -98,7 +98,11 @@ impl InputRouter {
         let route = match input.gesture {
             Gesture::Down => {
                 self.captured.get_or_insert((input.source, hover));
-                KeyRoute::Ignored
+                match button {
+                    Some(crate::api::HudPress::FocusWorld(pos)) => KeyRoute::FocusWorld(pos),
+                    Some(crate::api::HudPress::MinimapPing(pos)) => KeyRoute::MinimapPing(pos),
+                    _ => KeyRoute::Ignored,
+                }
             }
             Gesture::Up => match self.captured.take() {
                 Some((_, Hover::Panel(_))) => {
@@ -111,6 +115,9 @@ impl InputRouter {
                         crate::api::HudPress::Ability(ability) => {
                             self.ability(ability, input.shift)
                         }
+                        crate::api::HudPress::FocusWorld(pos) => KeyRoute::FocusWorld(pos),
+                        crate::api::HudPress::MinimapPing(pos) => KeyRoute::MinimapPing(pos),
+                        crate::api::HudPress::HudStateChanged => KeyRoute::HudStateChanged,
                     })
                 }
                 Some((_, origin)) if !matches!(hover, Hover::Panel(_)) => {
@@ -124,10 +131,16 @@ impl InputRouter {
                 }
                 _ => KeyRoute::Ignored,
             },
-            Gesture::Context(allies)
-                if self.captured.is_none() && !matches!(hover, Hover::Panel(_)) =>
-            {
-                if self.pending.is_some() || self.learn {
+            Gesture::Context(allies) if self.captured.is_none() => {
+                if matches!(hover, Hover::Panel(_)) {
+                    match hud.context_click(point, input.shift) {
+                        Some(crate::api::HudPress::Command(cmd)) => {
+                            self.cancel();
+                            KeyRoute::Issue(cmd)
+                        }
+                        _ => KeyRoute::Ignored,
+                    }
+                } else if self.pending.is_some() || self.learn {
                     self.cancel();
                     KeyRoute::Cancelled
                 } else if let Some(seat) = displayed.command_seat {

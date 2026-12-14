@@ -178,7 +178,10 @@ impl Display {
             map: Some(Arc::new(Minimap {
                 terrain,
                 sight: None,
+                fog: None,
                 markers: vec![],
+                pings: vec![],
+                frustum: None,
             })),
             ..Default::default()
         };

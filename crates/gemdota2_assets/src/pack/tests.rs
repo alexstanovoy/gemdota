@@ -152,7 +152,14 @@ fn pack_v7_rejected_with_specific_error() {
     desc_v1.extend(blake3::hash(&desc_v1).as_bytes());
     let desc_err = crate::Descriptor::decode(&desc_v1).unwrap_err();
     assert!(matches!(desc_err, Error::DescriptorVersion(1)));
-    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 2");
+    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 3");
+
+    let mut desc_v2 = b"GD2DESC\0".to_vec();
+    2_u16.write(&mut desc_v2);
+    desc_v2.extend(blake3::hash(&desc_v2).as_bytes());
+    let desc_err2 = crate::Descriptor::decode(&desc_v2).unwrap_err();
+    assert!(matches!(desc_err2, Error::DescriptorVersion(2)));
+    assert_eq!(desc_err2.to_string(), "descriptor schema 2, expected 3");
 }
 
 #[test]
@@ -267,6 +274,7 @@ fn pack_v8_wire_schema_roundtrip() {
         locales: Vec::new(),
         hud_art: HudArt {
             minimap: Some(tex_link),
+            minimap_art: crate::MinimapArt::default(),
             heroes: vec![HeroArt {
                 hero_id: 2,
                 portrait: Some(tex_link),

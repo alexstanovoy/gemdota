@@ -5,6 +5,13 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+/// Fixed slot capacity for the `DOTAShopItemCombines` recipe component breakdown.
+pub const MAX_COMBINE_PARTS: usize = 6;
+/// Fixed slot capacity for the `DOTAShopItemCombines` builds-into row.
+pub const MAX_COMBINE_UPGRADES: usize = 6;
+/// Fixed slot capacity matching stock `DOTAQuickBuy` (`QuickBuySlot0..7`).
+pub const MAX_QUICKBUY_SLOTS: usize = 8;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShopTab {
     #[default]
@@ -53,7 +60,52 @@ pub struct Offer {
     pub stock: Option<u16>,
     pub owned: bool,
     pub can_purchase: bool,
+    pub secret_shop: bool,
+    pub at_other_shop: bool,
     pub action: ActionId,
+}
+
+/// One node inside `DOTAShopItemCombines` (selected item, direct recipe part, or upgrade target).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombineNode {
+    pub item: ItemId,
+    pub icon: Option<Image>,
+    pub cost: u32,
+    pub owned: bool,
+    pub can_purchase: bool,
+    pub secret_shop: bool,
+    pub at_other_shop: bool,
+    pub action: Option<ActionId>,
+}
+
+/// Recipe component tree displayed inside `#ItemCombines` (`DOTAShopItemCombines`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CombineTree {
+    pub selected: Option<CombineNode>,
+    pub parts: Vec<CombineNode>,
+    pub builds_into: Vec<CombineNode>,
+    pub recipe_gold: u32,
+}
+
+/// One slot in `DOTAQuickBuy` (`QuickBuySlot0..7` or `StickySlot`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickBuySlot {
+    pub item: ItemId,
+    pub icon: Option<Image>,
+    pub can_purchase: bool,
+    pub secret_shop: bool,
+    pub at_other_shop: bool,
+    pub out_of_stock: bool,
+    pub action: Option<ActionId>,
+}
+
+/// Quick-Buy queue & Sticky Slot presentation facts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuickBuyView<'a> {
+    pub slots: &'a [QuickBuySlot],
+    pub sticky: Option<QuickBuySlot>,
+    pub clear_action: Option<ActionId>,
+    pub in_shop_range: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +115,12 @@ pub struct ShopView<'a> {
     pub query: Option<PlayerText>,
     /// One current offer per product in catalog order when open.
     pub offers: &'a [Offer],
+    pub basics_tab_action: Option<ActionId>,
+    pub upgrades_tab_action: Option<ActionId>,
+    pub search_action: Option<ActionId>,
+    pub search_focused: bool,
+    pub combines: Option<&'a CombineTree>,
+    pub quickbuy: QuickBuyView<'a>,
 }
 
 pub(super) fn compose(
@@ -132,6 +190,34 @@ pub(super) fn compose(
     }
     doc.register(sheet)?;
     doc.register(search)?;
+    if let Ok(mut combines) = stock.layout("DOTAShopItemCombines") {
+        let items_box = element(root(&mut combines)?, "ItemsContainer")?;
+        let mut up_row = widget("Panel", "CombineUpgradesRow".into());
+        up_row.classes.push("LeftRightFlow".into());
+        for i in 0..MAX_COMBINE_UPGRADES {
+            up_row
+                .children
+                .push(widget("DOTAShopItem", format!("CombineInto{i}")));
+        }
+        let mut sel_row = widget("Panel", "CombineSelectedRow".into());
+        sel_row.classes.push("LeftRightFlow".into());
+        sel_row
+            .children
+            .push(widget("DOTAShopItem", "CombineSelected".into()));
+        sel_row
+            .children
+            .push(widget("Label", "CombineRecipeCost".into()));
+        let mut parts_row = widget("Panel", "CombinePartsRow".into());
+        parts_row.classes.push("LeftRightFlow".into());
+        for i in 0..MAX_COMBINE_PARTS {
+            parts_row
+                .children
+                .push(widget("DOTAShopItem", format!("CombinePart{i}")));
+        }
+        items_box.classes.push("TopBottomFlow".into());
+        items_box.children.extend([up_row, sel_row, parts_row]);
+        doc.register(combines)?;
+    }
     doc.register(stock.layout("DOTAShopItem")?)
 }
 
@@ -144,20 +230,57 @@ struct Listing {
     last: Option<Offer>,
 }
 
+struct CombinePanels {
+    host: PanelId,
+    selected: PanelId,
+    cost_label: PanelId,
+    parts_row: PanelId,
+    parts: Vec<PanelId>,
+    upgrades_row: PanelId,
+    upgrades: Vec<PanelId>,
+}
+
+struct QuickBuyPanels {
+    host: PanelId,
+    row0: PanelId,
+    row1: PanelId,
+    sticky: PanelId,
+    clear: PanelId,
+    slots: Vec<PanelId>,
+}
+
+#[derive(PartialEq, Eq)]
+struct QuickBuyKey {
+    slots: Vec<QuickBuySlot>,
+    sticky: Option<QuickBuySlot>,
+    clear_action: Option<ActionId>,
+    in_shop_range: bool,
+}
+
 pub(super) struct Shop {
     host: PanelId,
     grid: PanelId,
+    basics_tab: PanelId,
+    upgrades_tab: PanelId,
     search: PanelId,
     results: PanelId,
     listings: Vec<Listing>,
+    combines: Option<CombinePanels>,
+    quickbuy: Option<QuickBuyPanels>,
     filter: Option<(ShopTab, Option<PlayerText>)>,
     open: Option<bool>,
+    last_combines: Option<Option<CombineTree>>,
+    last_quickbuy: Option<QuickBuyKey>,
+    combine_items: Vec<(PanelId, ItemId)>,
+    quickbuy_items: Vec<(PanelId, ItemId)>,
 }
 
 impl Shop {
     pub fn new(ui: &mut Ui, catalog: &[Product]) -> Result<Self, Error> {
         let host = ui.named("shop")?;
         let grid = ui.resolve(host, "GridMainShop")?;
+        let basics_tab = ui.resolve(grid, "GridBasicsTab")?;
+        let upgrades_tab = ui.resolve(grid, "GridUpgradesTab")?;
         let search = ui.resolve(host, "SearchTextEntry")?;
         let results = ui.resolve(host, "SearchResults")?;
         let mut listings = Vec::new();
@@ -193,15 +316,84 @@ impl Shop {
                 last: None,
             });
         }
+        let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
+            let selected = ui.resolve(c, "CombineSelected").ok()?;
+            let cost_label = ui.resolve(c, "CombineRecipeCost").ok()?;
+            let parts_row = ui.resolve(c, "CombinePartsRow").ok()?;
+            let upgrades_row = ui.resolve(c, "CombineUpgradesRow").ok()?;
+            let parts = (0..MAX_COMBINE_PARTS)
+                .filter_map(|i| ui.resolve(c, &format!("CombinePart{i}")).ok())
+                .collect();
+            let upgrades = (0..MAX_COMBINE_UPGRADES)
+                .filter_map(|i| ui.resolve(c, &format!("CombineInto{i}")).ok())
+                .collect();
+            Some(CombinePanels {
+                host: c,
+                selected,
+                cost_label,
+                parts_row,
+                parts,
+                upgrades_row,
+                upgrades,
+            })
+        });
+        let quickbuy = ui.named("quickbuy").ok().and_then(|qb| {
+            let row0 = ui.resolve(qb, "Row0").ok()?;
+            let row1 = ui.resolve(qb, "Row1").ok()?;
+            let sticky = ui.resolve(qb, "StickySlot").ok()?;
+            let clear = ui.resolve(qb, "ClearQuickBuy").ok()?;
+            let slots = (0..MAX_QUICKBUY_SLOTS)
+                .filter_map(|i| ui.resolve(qb, &format!("QuickBuySlot{i}")).ok())
+                .collect();
+            Some(QuickBuyPanels {
+                host: qb,
+                row0,
+                row1,
+                sticky,
+                clear,
+                slots,
+            })
+        });
         Ok(Self {
             host,
             grid,
+            basics_tab,
+            upgrades_tab,
             search,
             results,
             listings,
+            combines,
+            quickbuy,
             filter: None,
             open: None,
+            last_combines: None,
+            last_quickbuy: None,
+            combine_items: Vec::new(),
+            quickbuy_items: Vec::new(),
         })
+    }
+
+    /// Resolve which `ItemId` is bound to a hovered `DOTAShopItem` (or its child) across
+    /// the main shop grid, search results, recipe component tree, quick-buy, and sticky slot.
+    pub fn item_at_panel(&self, ui: &Ui, panel: PanelId) -> Option<ItemId> {
+        let mut cursor = Some(panel);
+        while let Some(id) = cursor {
+            if let Some(row) = self
+                .listings
+                .iter()
+                .find(|r| r.grid == id || r.purchase == id || r.result == id)
+            {
+                return Some(row.item);
+            }
+            if let Some((_, item)) = self.combine_items.iter().find(|&&(p, _)| p == id) {
+                return Some(*item);
+            }
+            if let Some((_, item)) = self.quickbuy_items.iter().find(|&&(p, _)| p == id) {
+                return Some(*item);
+            }
+            cursor = ui.panel(id).ok().and_then(|p| p.parent);
+        }
+        None
     }
 
     pub fn validate(&self, view: &ShopView<'_>) -> Result<(), Error> {
@@ -221,6 +413,7 @@ impl Shop {
     }
 
     pub fn bind(&mut self, ui: &mut Ui, view: &ShopView<'_>) -> Result<(), Error> {
+        self.bind_quickbuy(ui, &view.quickbuy)?;
         if self.open != Some(view.open) {
             ui.toggle(self.host, "ShopOpen", view.open)?;
             self.open = Some(view.open);
@@ -228,6 +421,10 @@ impl Shop {
         if !view.open {
             return Ok(());
         }
+        ui.bind_action(self.basics_tab, view.basics_tab_action)?;
+        ui.bind_action(self.upgrades_tab, view.upgrades_tab_action)?;
+        ui.bind_action(self.search, view.search_action)?;
+        ui.set_selected(self.search, view.search_focused)?;
         if self
             .filter
             .as_ref()
@@ -242,15 +439,133 @@ impl Shop {
             }
             for cell in [row.grid, row.purchase] {
                 ui.bind_action(cell, Some(fact.action))?;
-                ui.toggle(cell, "CanPurchase", fact.can_purchase)?;
-                ui.toggle(cell, "OutOfStock", fact.stock == Some(0))?;
-                ui.toggle(cell, "Purchased", fact.owned)?;
-                ui.toggle(cell, "ShowStockAmount", fact.stock.is_some())?;
-                ui.number(cell, "stock_amount", i32::from(fact.stock.unwrap_or(0)))?;
+                bind_shop_item_classes(
+                    ui,
+                    cell,
+                    ShopItemState {
+                        can_purchase: fact.can_purchase,
+                        secret_shop: fact.secret_shop,
+                        at_other_shop: fact.at_other_shop,
+                        out_of_stock: fact.stock == Some(0),
+                        owned: fact.owned,
+                        stock: fact.stock,
+                    },
+                )?;
             }
             ui.number(row.result, "item_cost", fact.cost as i32)?;
             row.last = Some(fact);
         }
+        self.bind_combines(ui, view.combines)?;
+        Ok(())
+    }
+
+    fn bind_combines(&mut self, ui: &mut Ui, tree: Option<&CombineTree>) -> Result<(), Error> {
+        let Some(panels) = &self.combines else {
+            return Ok(());
+        };
+        let owned_tree = tree.cloned();
+        if self.last_combines.as_ref() == Some(&owned_tree) {
+            return Ok(());
+        }
+        self.combine_items.clear();
+        let Some(tree) = tree.filter(|t| t.selected.is_some()) else {
+            ui.set_visible(panels.host, false)?;
+            self.last_combines = Some(None);
+            return Ok(());
+        };
+        ui.set_visible(panels.host, true)?;
+        if let Some(sel) = &tree.selected {
+            bind_combine_node(ui, panels.selected, Some(sel))?;
+            self.combine_items.push((panels.selected, sel.item));
+            ui.native_text(panels.cost_label, Some(UiText::Unsigned(tree.recipe_gold)))?;
+        }
+        ui.set_visible(panels.parts_row, !tree.parts.is_empty())?;
+        for (idx, &slot_panel) in panels.parts.iter().enumerate() {
+            let node = tree.parts.get(idx);
+            bind_combine_node(ui, slot_panel, node)?;
+            if let Some(n) = node {
+                self.combine_items.push((slot_panel, n.item));
+            }
+        }
+        ui.set_visible(panels.upgrades_row, !tree.builds_into.is_empty())?;
+        for (idx, &slot_panel) in panels.upgrades.iter().enumerate() {
+            let node = tree.builds_into.get(idx);
+            bind_combine_node(ui, slot_panel, node)?;
+            if let Some(n) = node {
+                self.combine_items.push((slot_panel, n.item));
+            }
+        }
+        self.last_combines = Some(owned_tree);
+        Ok(())
+    }
+
+    fn bind_quickbuy(&mut self, ui: &mut Ui, qb: &QuickBuyView<'_>) -> Result<(), Error> {
+        let Some(panels) = &self.quickbuy else {
+            return Ok(());
+        };
+        let key = QuickBuyKey {
+            slots: qb.slots.to_vec(),
+            sticky: qb.sticky.clone(),
+            clear_action: qb.clear_action,
+            in_shop_range: qb.in_shop_range,
+        };
+        if self.last_quickbuy.as_ref() == Some(&key) {
+            return Ok(());
+        }
+        self.quickbuy_items.clear();
+        let empty = qb.slots.is_empty();
+        set_optional_class(ui.toggle(panels.host, "ShowHint", empty))?;
+        set_optional_class(ui.toggle(panels.host, "ShopInRange", qb.in_shop_range))?;
+        ui.set_visible(panels.row0, !empty)?;
+        ui.set_visible(panels.row1, qb.slots.len() > 4)?;
+        ui.bind_action(panels.clear, qb.clear_action)?;
+        ui.set_visible(panels.clear, !empty && qb.clear_action.is_some())?;
+
+        for (idx, &slot_panel) in panels.slots.iter().enumerate() {
+            let entry = qb.slots.get(idx);
+            ui.set_visible(slot_panel, entry.is_some())?;
+            if let Some(s) = entry {
+                ui.bind_image(ui.resolve(slot_panel, "ItemImage")?, s.icon.clone())?;
+                ui.bind_action(slot_panel, s.action)?;
+                bind_shop_item_classes(
+                    ui,
+                    slot_panel,
+                    ShopItemState {
+                        can_purchase: s.can_purchase,
+                        secret_shop: s.secret_shop,
+                        at_other_shop: s.at_other_shop,
+                        out_of_stock: s.out_of_stock,
+                        owned: false,
+                        stock: None,
+                    },
+                )?;
+                self.quickbuy_items.push((slot_panel, s.item));
+            } else {
+                ui.bind_action(slot_panel, None)?;
+            }
+        }
+
+        ui.set_visible(panels.sticky, qb.sticky.is_some())?;
+        if let Some(s) = &qb.sticky {
+            ui.bind_image(ui.resolve(panels.sticky, "ItemImage")?, s.icon.clone())?;
+            ui.bind_action(panels.sticky, s.action)?;
+            bind_shop_item_classes(
+                ui,
+                panels.sticky,
+                ShopItemState {
+                    can_purchase: s.can_purchase,
+                    secret_shop: s.secret_shop,
+                    at_other_shop: s.at_other_shop,
+                    out_of_stock: s.out_of_stock,
+                    owned: false,
+                    stock: None,
+                },
+            )?;
+            self.quickbuy_items.push((panels.sticky, s.item));
+        } else {
+            ui.bind_action(panels.sticky, None)?;
+        }
+        self.last_quickbuy = Some(key);
         Ok(())
     }
 
@@ -297,5 +612,66 @@ impl Shop {
             )?;
         }
         Ok(())
+    }
+}
+
+struct ShopItemState {
+    can_purchase: bool,
+    secret_shop: bool,
+    at_other_shop: bool,
+    out_of_stock: bool,
+    owned: bool,
+    stock: Option<u16>,
+}
+
+fn bind_shop_item_classes(ui: &mut Ui, cell: PanelId, s: ShopItemState) -> Result<(), Error> {
+    set_optional_class(ui.toggle(cell, "MainShopItem", !s.secret_shop))?;
+    set_optional_class(ui.toggle(cell, "SecretShopItem", s.secret_shop))?;
+    ui.toggle(cell, "CanPurchase", s.can_purchase)?;
+    set_optional_class(ui.toggle(
+        cell,
+        "AvailableAtOtherShop",
+        s.at_other_shop && !s.secret_shop,
+    ))?;
+    set_optional_class(ui.toggle(
+        cell,
+        "AvailableAtOtherShopSecretShop",
+        s.at_other_shop && s.secret_shop,
+    ))?;
+    ui.toggle(cell, "OutOfStock", s.out_of_stock)?;
+    ui.toggle(cell, "Purchased", s.owned)?;
+    ui.toggle(cell, "ShowStockAmount", s.stock.is_some())?;
+    ui.number(cell, "stock_amount", i32::from(s.stock.unwrap_or(0)))?;
+    Ok(())
+}
+
+fn bind_combine_node(ui: &mut Ui, panel: PanelId, node: Option<&CombineNode>) -> Result<(), Error> {
+    ui.set_visible(panel, node.is_some())?;
+    set_optional_class(ui.toggle(panel, "Visible", node.is_some()))?;
+    if let Some(n) = node {
+        ui.bind_image(ui.resolve(panel, "ItemImage")?, n.icon.clone())?;
+        ui.bind_action(panel, n.action)?;
+        bind_shop_item_classes(
+            ui,
+            panel,
+            ShopItemState {
+                can_purchase: n.can_purchase,
+                secret_shop: n.secret_shop,
+                at_other_shop: n.at_other_shop,
+                out_of_stock: false,
+                owned: n.owned,
+                stock: None,
+            },
+        )?;
+    } else {
+        ui.bind_action(panel, None)?;
+    }
+    Ok(())
+}
+
+fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
+        Err(err) => Err(err),
     }
 }

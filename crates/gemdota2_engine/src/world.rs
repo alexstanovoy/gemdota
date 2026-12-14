@@ -13,6 +13,7 @@ use crate::api::{
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
+    vec::Vec,
 };
 use dotaoss_proto::{EntityId, EventKind, Team, UnitView, WorldView};
 use gemdota2_gpu_types::{FrameHeader, InstanceKey, Transform};
@@ -166,6 +167,7 @@ pub struct ScanState {
 
 struct Record {
     scan: Option<ScanState>,
+    radars: Vec<dotaoss_proto::RadarView>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -447,12 +449,23 @@ impl World {
                 _ => None,
             })
             .collect();
+        let mut radars = Vec::new();
+        for event in events {
+            if let EventKind::Scan {
+                radars: scan_radars,
+                ..
+            } = event
+            {
+                radars.extend_from_slice(scan_radars);
+            }
+        }
         let sequence = self.records.back().map_or(0, |r| r.sequence + 1);
         if self.records.len() == self.records.capacity() {
             self.records.pop_front();
         }
         self.records.push_back(Record {
             scan,
+            radars,
             playout,
             sequence,
             view,
@@ -517,6 +530,7 @@ impl World {
         };
         Ok(WorldFrame {
             scan: earlier.scan,
+            radars: &earlier.radars,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -532,6 +546,7 @@ impl World {
 /// This borrow never exposes a complete historical view to the renderer.
 pub struct WorldFrame<'a> {
     scan: Option<ScanState>,
+    radars: &'a [dotaoss_proto::RadarView],
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -560,6 +575,9 @@ impl<'a> WorldFrame<'a> {
     }
     pub fn scan(&self) -> Option<ScanState> {
         self.scan
+    }
+    pub fn radars(&self) -> &[dotaoss_proto::RadarView] {
+        self.radars
     }
     pub fn glyph(&self) -> Option<dotaoss_proto::GlyphView> {
         let team = self.scope.viewer?;
