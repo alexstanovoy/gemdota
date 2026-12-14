@@ -938,7 +938,10 @@ impl MenuStage {
                         })
                     })
                 {
-                    let _ = settings.ui.set_dropdown_selected(field.panel, opt_id);
+                    settings
+                        .ui
+                        .set_dropdown_selected(field.panel, opt_id)
+                        .map_err(|e| ClientError::Ui(format!("settings dropdown: {e:?}")))?;
                 }
                 continue;
             }
@@ -1055,14 +1058,16 @@ impl MenuStage {
             .choices
             .get("dota_minimap_secondary_option")
             .map_or("3", String::as_str);
-        settings.sync_dependent_states(
-            use_custom_res,
-            use_advanced_video,
-            direct_cast,
-            bg,
-            primary,
-            secondary,
-        );
+        settings
+            .sync_dependent_states(
+                use_custom_res,
+                use_advanced_video,
+                direct_cast,
+                bg,
+                primary,
+                secondary,
+            )
+            .map_err(|e| ClientError::Ui(format!("settings dependent state: {e:?}")))?;
         settings.ui.flush();
         Ok(())
     }
@@ -1482,7 +1487,10 @@ impl MenuStage {
                 settings
                     .set_search("")
                     .map_err(|e| ClientError::Ui(format!("settings search clear: {e:?}")))?;
-                let _ = settings.ui.set_focus(None);
+                settings
+                    .ui
+                    .set_focus(None)
+                    .map_err(|e| ClientError::Ui(format!("settings focus: {e:?}")))?;
                 settings.ui.flush();
             } else {
                 self.open_settings(false);
@@ -1517,7 +1525,10 @@ impl MenuStage {
         {
             match code {
                 "Enter" | "NumpadEnter" => {
-                    let _ = settings.ui.set_focus(None);
+                    settings
+                        .ui
+                        .set_focus(None)
+                        .map_err(|e| ClientError::Ui(format!("settings focus: {e:?}")))?;
                     settings.ui.flush();
                 }
                 "Backspace" => {
@@ -1804,7 +1815,8 @@ impl MenuStage {
         }
         match code {
             "Escape" | "Enter" | "NumpadEnter" => {
-                let _ = dash.ui.set_focus(None);
+                let res = dash.ui.set_focus(None);
+                debug_assert!(res.is_ok(), "clearing dashboard focus cannot fail");
                 dash.ui.flush();
                 self.bump_dashboard_revision();
             }

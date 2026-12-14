@@ -485,57 +485,69 @@ fn resolve_token_or_player(ui: &Ui, raw: &str) -> Option<UiText> {
         .map(UiText::Player)
 }
 
+fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
     // Collapse KeybinderV2 modal overlay until activated.
     if let Ok(kv2) = ui.named("DOTASettingsKeybinderV2") {
         ui.set_visible(kv2, false)?;
-        let _ = ui.string(
+        set_optional_var(ui.string(
             kv2,
             "keybind_label",
             UiText::Player(PlayerText::new("").expect("empty player text")),
-        );
-        let _ = ui.string(
+        ))?;
+        set_optional_var(ui.string(
             kv2,
             "key_pressed",
             UiText::Player(PlayerText::new("").expect("empty player text")),
-        );
+        ))?;
     }
     // Bind AbilityBarSettings slot labels and default hero selector text.
     if let Ok(ability_bar) = ui.named("AbilityBarSettings") {
         let hero_text = resolve_token_or_player(ui, "#dota_settings_abilitybar_default")
             .unwrap_or_else(|| UiText::Player(PlayerText::new("Default").expect("valid label")));
-        let _ = ui.string(ability_bar, "selected_hero", hero_text);
+        set_optional_var(ui.string(ability_bar, "selected_hero", hero_text))?;
         for &(bind_name, symbol) in &ABILITY_BAR_SLOTS {
             if let Ok(slot_id) = ui.resolve(ability_bar, bind_name) {
-                let _ = ui.string(
+                set_optional_var(ui.string(
                     slot_id,
                     "ability_text",
                     UiText::Player(PlayerText::new(symbol).expect("valid symbol")),
-                );
-                let _ = ui.string(
+                ))?;
+                set_optional_var(ui.string(
                     slot_id,
                     "key",
                     UiText::Player(PlayerText::new("").expect("empty key")),
-                );
+                ))?;
             }
         }
         for inv_id in INVENTORY_BAR_SLOTS {
             if let Ok(slot_id) = ui.resolve(ability_bar, inv_id) {
-                let _ = ui.string(
+                set_optional_var(ui.string(
                     slot_id,
                     "key",
                     UiText::Player(PlayerText::new("").expect("empty key")),
-                );
+                ))?;
             }
         }
     }
     // Bind HealthbarsPreview ally name so `{s:name}` never renders blank.
     if let Ok(preview) = ui.named("HealthbarsPreview") {
-        let ally_name = resolve_token_or_player(ui, "#npc_dota_hero_legion_commander")
-            .unwrap_or_else(|| {
-                UiText::Player(PlayerText::new("Legion Commander").expect("valid ally name"))
-            });
-        let _ = ui.string(preview, "name", ally_name);
+        let ally_name = resolve_token_or_player(ui, "#DOTA_ChatTarget_GameAllies")
+            .unwrap_or_else(|| UiText::Player(PlayerText::new("Allies").expect("valid ally name")));
+        set_optional_var(ui.string(preview, "name", ally_name))?;
     }
     // Bind ChatWheelSettings1 / ChatWheelSettings2 names and default wheel slot labels.
     for (id_name, title_tok) in [
@@ -544,17 +556,17 @@ fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
     ] {
         if let Ok(wheel) = ui.named(id_name) {
             if let Some(title) = resolve_token_or_player(ui, title_tok) {
-                let _ = ui.string(wheel, "chat_wheel_name", title);
+                set_optional_var(ui.string(wheel, "chat_wheel_name", title))?;
             }
             for (slot_idx, phrase_tok) in DEFAULT_CHAT_WHEEL_TOKENS.iter().enumerate() {
                 if let Ok(btn) = ui.resolve(wheel, &format!("ChatWheelButton{slot_idx}")) {
-                    let _ = ui.string(
+                    set_optional_var(ui.string(
                         btn,
                         "chat_wheel_all_prefix",
                         UiText::Player(PlayerText::new("").expect("empty prefix")),
-                    );
+                    ))?;
                     if let Some(label) = resolve_token_or_player(ui, phrase_tok) {
-                        let _ = ui.string(btn, "chat_wheel_label", label);
+                        set_optional_var(ui.string(btn, "chat_wheel_label", label))?;
                     }
                 }
             }
@@ -566,7 +578,7 @@ fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
             resolve_token_or_player(ui, "#dota_settings_no_search_results").unwrap_or_else(|| {
                 UiText::Player(PlayerText::new("No settings found").expect("valid label"))
             });
-        let _ = ui.string(no_res, "no_result", text);
+        set_optional_var(ui.string(no_res, "no_result", text))?;
     }
     Ok(())
 }
@@ -1304,24 +1316,25 @@ impl Settings {
         minimap_bg: &str,
         minimap_primary: &str,
         minimap_secondary: &str,
-    ) {
+    ) -> Result<(), Error> {
         if let Ok(panel) = self.ui.named("CustomVideoResolution") {
-            let _ = self.ui.set_enabled(panel, use_custom_res);
+            self.ui.set_enabled(panel, use_custom_res)?;
         }
         if let Ok(panel) = self.ui.named("BasicVideo") {
-            let _ = self.ui.set_enabled(panel, !use_advanced_video);
+            self.ui.set_enabled(panel, !use_advanced_video)?;
         }
         if let Ok(panel) = self.ui.named("AdvancedVideo") {
-            let _ = self.ui.set_enabled(panel, use_advanced_video);
+            self.ui.set_enabled(panel, use_advanced_video)?;
         }
         if let Ok(bar) = self.ui.named("AbilityBarSettings") {
-            let _ = self.ui.toggle(bar, "DirectCastEnabled", direct_cast);
+            set_optional_class(self.ui.toggle(bar, "DirectCastEnabled", direct_cast))?;
         }
         if let Ok(minimap) = self.ui.named("MinimapContainer") {
-            let _ = self.ui.toggle(minimap, "NoBackground", minimap_bg == "0");
-            let _ = self
-                .ui
-                .toggle(minimap, "SimpleBackground", minimap_bg == "1");
+            set_optional_class(self.ui.toggle(minimap, "NoBackground", minimap_bg == "0"))?;
+            set_optional_class(
+                self.ui
+                    .toggle(minimap, "SimpleBackground", minimap_bg == "1"),
+            )?;
             for (val, class) in [
                 ("0", "PrimaryUseHeroIconsWithArrow"),
                 ("1", "PrimaryArrowPlayerColors"),
@@ -1329,7 +1342,7 @@ impl Settings {
                 ("3", "PrimaryUseHeroIconsOnly"),
                 ("4", "PrimaryUseHeroNames"),
             ] {
-                let _ = self.ui.toggle(minimap, class, minimap_primary == val);
+                set_optional_class(self.ui.toggle(minimap, class, minimap_primary == val))?;
             }
             for (val, class) in [
                 ("0", "SecondaryUseHeroIconsWithArrow"),
@@ -1338,9 +1351,10 @@ impl Settings {
                 ("3", "SecondaryUseHeroIconsOnly"),
                 ("4", "SecondaryUseHeroNames"),
             ] {
-                let _ = self.ui.toggle(minimap, class, minimap_secondary == val);
+                set_optional_class(self.ui.toggle(minimap, class, minimap_secondary == val))?;
             }
         }
+        Ok(())
     }
 
     pub fn set(&mut self, id: PanelId, value: SettingValue<'_>) -> Result<(), Error> {

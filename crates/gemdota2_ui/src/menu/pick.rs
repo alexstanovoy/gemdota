@@ -539,10 +539,10 @@ impl HeroPick {
             Some(ui.token("DOTA_Hero_Selection_ChooseHero")?),
         )?;
         if let Ok(tok) = ui.token("game_mode_22") {
-            let _ = ui.string(ui.root(), "game_mode", UiText::Token(tok));
+            set_optional_var(ui.string(ui.root(), "game_mode", UiText::Token(tok)))?;
         }
         if let Ok(tok) = ui.token("DOTA_Hero_Selection_AllPick_PickPhase_Label") {
-            let _ = ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok));
+            set_optional_var(ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok)))?;
         }
         if let Ok(grid_panel) = ui.named("HeroGrid") {
             let arrange_text = ui
@@ -551,23 +551,23 @@ impl HeroPick {
                 .unwrap_or_else(|_| {
                     UiText::Player(PlayerText::new("Attributes").expect("valid label"))
                 });
-            let _ = ui.string(grid_panel, "selected_config_name", arrange_text);
+            set_optional_var(ui.string(grid_panel, "selected_config_name", arrange_text))?;
         }
         let mut inspect_abilities = Vec::with_capacity(6);
         if let Ok(abilities_box) = ui.named("HeroAbilities") {
             for idx in 0..6 {
                 if let Ok(slot) = ui.resolve(abilities_box, &format!("InspectAbility{idx}")) {
-                    let _ = ui.set_visible(slot, false);
+                    ui.set_visible(slot, false)?;
                     inspect_abilities.push(slot);
                 }
             }
         }
         if let Ok(desc_panel) = ui.named("HeroSimpleDescription") {
-            let _ = ui.string(
+            set_optional_var(ui.string(
                 desc_panel,
                 "hero_desc1",
                 UiText::Player(PlayerText::new("").expect("empty desc")),
-            );
+            ))?;
         }
 
         // Bind Team Composition role row titles and initial counts.
@@ -577,13 +577,13 @@ impl HeroPick {
             for (idx, &(tok_name, role, _)) in TEAM_COMP_ROLES.iter().enumerate() {
                 if let Ok(row) = ui.resolve(comp, &format!("TeamCompRoleRow{idx}")) {
                     if let Ok(tok) = ui.token(tok_name) {
-                        let _ = ui.string(row, "role_name", UiText::Token(tok));
+                        set_optional_var(ui.string(row, "role_name", UiText::Token(tok)))?;
                     }
                     team_comp_rows.push((role, row));
                 }
             }
-            let _ = ui.number(comp, "melee_count", 0);
-            let _ = ui.number(comp, "ranged_count", 0);
+            set_optional_var(ui.number(comp, "melee_count", 0))?;
+            set_optional_var(ui.number(comp, "ranged_count", 0))?;
         }
 
         // Bind PreGameChat (`DOTAChat.PreGameChat`).
@@ -596,16 +596,16 @@ impl HeroPick {
             }
             if let Ok(prompt) = ui.resolve(chat_host, "ChatTargetLabel") {
                 if let Ok(tok) = ui.token("DOTA_ChatTarget_Prompt_Default") {
-                    let _ = ui.set_token(prompt, Some(tok));
+                    ui.set_token(prompt, Some(tok))?;
                 }
                 if let Ok(target_tok) = ui.token("DOTA_ChatTarget_GameAllies") {
-                    let _ = ui.string(prompt, "target", UiText::Token(target_tok));
+                    set_optional_var(ui.string(prompt, "target", UiText::Token(target_tok)))?;
                 }
                 chat_prompt = Some(prompt);
             }
             for n in 0..PREGAME_CHAT_CAPACITY {
                 if let Ok(row_id) = ui.resolve(chat_host, &format!("ChatLine{n}")) {
-                    let _ = ui.set_visible(row_id, false);
+                    ui.set_visible(row_id, false)?;
                     chat_rows.push((row_id, None));
                 }
             }
@@ -739,7 +739,8 @@ impl HeroPick {
 
     pub fn focus_chat(&mut self, focused: bool) {
         let target = focused.then_some(self.chat_input).flatten();
-        let _ = self.ui.set_focus(target);
+        let result = self.ui.set_focus(target);
+        debug_assert!(result.is_ok(), "chat input handle belongs to HeroPick UI");
     }
 
     #[must_use]
@@ -757,7 +758,7 @@ impl HeroPick {
         if let Some(prompt) = self.chat_prompt
             && let Ok(target_tok) = ui.token("DOTA_ChatTarget_GameAllies")
         {
-            let _ = ui.string(prompt, "target", UiText::Token(target_tok));
+            set_optional_var(ui.string(prompt, "target", UiText::Token(target_tok)))?;
         }
         if let Some(input) = self.chat_input {
             let draft_text = draft
@@ -793,7 +794,7 @@ impl HeroPick {
                     ui.string(*id, "target", UiText::Token(tok))?;
                 }
                 for key in ["event_crest", "battle_cup_icon", "new_player_icon"] {
-                    let _ = ui.string(*id, key, UiText::Player(PlayerText::default()));
+                    set_optional_var(ui.string(*id, key, UiText::Player(PlayerText::default())))?;
                 }
                 ui.string(*id, "persona", UiText::Player(msg.sender.clone()))?;
                 ui.string(*id, "message", UiText::Player(msg.body.clone()))?;
@@ -897,7 +898,7 @@ impl HeroPick {
             // Stage/phase header banner and subtitle tokens.
             let mode_tok = if is_cm { "game_mode_2" } else { "game_mode_22" };
             if let Ok(tok) = ui.token(mode_tok) {
-                let _ = ui.string(ui.root(), "game_mode", UiText::Token(tok));
+                set_optional_var(ui.string(ui.root(), "game_mode", UiText::Token(tok)))?;
             }
             let (phase_label_tok, banner_tok) = match stage {
                 DraftStage::AllPick => (
@@ -936,7 +937,7 @@ impl HeroPick {
                 ),
             };
             if let Ok(tok) = ui.token(phase_label_tok) {
-                let _ = ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok));
+                set_optional_var(ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok)))?;
             }
             if let Ok(tok) = ui.token(banner_tok) {
                 ui.set_token(self.selection_text, Some(tok))?;
@@ -1033,7 +1034,7 @@ impl HeroPick {
                         .unwrap_or_else(|| {
                             UiText::Player(PlayerText::new("").expect("empty desc"))
                         });
-                    let _ = ui.string(desc_panel, "hero_desc1", desc_text);
+                    set_optional_var(ui.string(desc_panel, "hero_desc1", desc_text))?;
                     let similar = self.similar_icons.get(&card.id);
                     let any_similar = similar.is_some_and(|s| s.iter().any(Option::is_some));
                     for (idx, name) in ["SimilarHero1", "SimilarHero2", "SimilarHero3"]
@@ -1153,8 +1154,8 @@ impl HeroPick {
                         }
                     }
                 }
-                let _ = ui.number(comp, "melee_count", melee_count);
-                let _ = ui.number(comp, "ranged_count", ranged_count);
+                set_optional_var(ui.number(comp, "melee_count", melee_count))?;
+                set_optional_var(ui.number(comp, "ranged_count", ranged_count))?;
                 let inspected_roles = selected
                     .and_then(|c| c.stats)
                     .map(|s| s.roles)
@@ -1164,12 +1165,16 @@ impl HeroPick {
                     let base = role_totals[r].min(9);
                     let with_selected = (role_totals[r] + u32::from(inspected_roles[r])).min(9);
                     for level in 1..=9 {
-                        let _ = ui.toggle(row_panel, &format!("RoleLevel{level}"), base == level);
-                        let _ = ui.toggle(
+                        set_optional_class(ui.toggle(
+                            row_panel,
+                            &format!("RoleLevel{level}"),
+                            base == level,
+                        ))?;
+                        set_optional_class(ui.toggle(
                             row_panel,
                             &format!("SelectedRoleLevel{level}"),
                             with_selected == level && with_selected > base,
-                        );
+                        ))?;
                     }
                 }
             }

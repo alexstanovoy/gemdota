@@ -302,7 +302,6 @@ fn complex_clip_limit_falls_back_to_rect_clip_instead_of_blanking() {
                 classes: vec!["Fill".into()],
                 ..Panel::default()
             }],
-            ..Panel::default()
         });
     }
     let root = Panel {

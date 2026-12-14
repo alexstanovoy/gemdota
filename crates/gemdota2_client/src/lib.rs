@@ -1515,7 +1515,8 @@ impl Client {
 
     pub fn on_wheel(&mut self, _at: Instant, steps: i32) {
         if self.menu.settings_open() {
-            let _ = self.menu.on_settings_wheel(steps);
+            let res = self.menu.on_settings_wheel(steps);
+            debug_assert!(res.is_ok(), "settings scroll failed: {res:?}");
             return;
         }
         self.camera.zoom(steps);
