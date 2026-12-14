@@ -184,7 +184,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
         Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay feed");
     let mut presenter = Presenter::new(feed, at(0), size);
     feed_all_shards(
-        &mut presenter,
+        presenter.client_mut(),
         at(0),
         Arc::new(pack),
         Some(desc),
@@ -331,13 +331,15 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     }
 
     // 3. Attach headless Vulkan GPU and verify Day/Night & FoW perspective isolation.
-    presenter.attach_gpu(
-        device.clone(),
-        queue.clone(),
-        format,
-        size,
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            device.clone(),
+            queue.clone(),
+            format,
+            size,
+            Batching::Direct,
+        )
+        .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 
     // A) Day hero framing at tick 1080 (Axe in real mid-lane combat).

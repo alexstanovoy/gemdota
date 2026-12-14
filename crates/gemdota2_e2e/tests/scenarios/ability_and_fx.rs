@@ -2,7 +2,9 @@
 //! rendering + HUD overlay), concealment / fog-of-war transitions, and
 //! overlapping effect/cast lifetimes.
 use super::{appearance::ActorPack, audio::local_call, device::verify_actor, ui};
-use dotaoss_proto::{AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, EntityId, HeroId, SlotId, Target, Team, Vec2, WorldView,
+};
 use gemdota2_anim as anim;
 use gemdota2_audio as sound;
 use gemdota2_engine::api::{

@@ -147,6 +147,34 @@ pub struct SurfaceState<'window> {
     supported_present_modes: Vec<wgpu::PresentMode>,
 }
 
+/// Pick the first supported 8-bit swapchain format (preferring sRGB directly, then
+/// linear 8-bit paired with an sRGB view format).
+/// Returns `(surface_config_format, render_view_format)`.
+#[must_use]
+pub fn select_surface_format(
+    formats: &[wgpu::TextureFormat],
+) -> Option<(wgpu::TextureFormat, wgpu::TextureFormat)> {
+    let is_8bit_srgb = |f: wgpu::TextureFormat| {
+        matches!(
+            f,
+            wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+        ) && gemdota2_render::from_wgpu_format(f).is_ok()
+    };
+    if let Some(&fmt) = formats.iter().find(|&&f| is_8bit_srgb(f)) {
+        return Some((fmt, fmt));
+    }
+    let is_8bit_unorm = |f: wgpu::TextureFormat| {
+        matches!(
+            f,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+        ) && gemdota2_render::from_wgpu_format(f.add_srgb_suffix()).is_ok()
+    };
+    formats
+        .iter()
+        .find(|&&f| is_8bit_unorm(f))
+        .map(|&fmt| (fmt, fmt.add_srgb_suffix()))
+}
+
 impl<'window> SurfaceState<'window> {
     /// Configure `surface` from a compatible `GpuContext` and initial physical size.
     pub fn new(
@@ -156,10 +184,14 @@ impl<'window> SurfaceState<'window> {
     ) -> Result<Self, GpuError> {
         let dims = [size[0].max(1), size[1].max(1)];
         let caps = surface.get_capabilities(&ctx.adapter);
+        let (surface_format, format) = select_surface_format(&caps.formats).ok_or_else(|| {
+            GpuError::Surface("no supported 8-bit swapchain surface format".into())
+        })?;
         let mut config = surface
             .get_default_config(&ctx.adapter, dims[0], dims[1])
             .ok_or_else(|| GpuError::Surface("unsupported swapchain surface".into()))?;
-        let format = config.format.add_srgb_suffix();
+        config.format = surface_format;
+        config.view_formats.clear();
         if config.format != format {
             config.view_formats.push(format);
         }
@@ -252,5 +284,31 @@ impl<'window> SurfaceState<'window> {
         let result = draw(&target);
         self.queue.present(frame);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_surface_format;
+    use wgpu::TextureFormat;
+
+    #[test]
+    fn surface_format_selection_skips_10bit_hdr_and_prefers_8bit_srgb() {
+        assert_eq!(
+            select_surface_format(&[
+                TextureFormat::Rgb10a2Unorm,
+                TextureFormat::Bgra8Unorm,
+                TextureFormat::Bgra8UnormSrgb,
+            ]),
+            Some((TextureFormat::Bgra8UnormSrgb, TextureFormat::Bgra8UnormSrgb))
+        );
+        assert_eq!(
+            select_surface_format(&[TextureFormat::Rgb10a2Unorm, TextureFormat::Bgra8Unorm]),
+            Some((TextureFormat::Bgra8Unorm, TextureFormat::Bgra8UnormSrgb))
+        );
+        assert_eq!(
+            select_surface_format(&[TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba16Float]),
+            None
+        );
     }
 }

@@ -129,7 +129,11 @@ type Key = gemdota2_assets::AssetKey<gemdota2_assets::Appearance>;
 pub(super) struct ActorPack {
     index: Arc<Pack>,
     shards: Vec<Vec<u8>>,
-    keys: Vec<(dotaoss_proto::UnitTemplateId, Key, gemdota2_assets::TemplateId)>,
+    keys: Vec<(
+        dotaoss_proto::UnitTemplateId,
+        Key,
+        gemdota2_assets::TemplateId,
+    )>,
 }
 
 impl ActorPack {

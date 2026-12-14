@@ -183,9 +183,8 @@ impl Renderer {
         staging
             .slice(..)
             .map_async(wgpu::MapMode::Read, move |result| {
-                if tx.send(result).is_err() {
-                    // Receiver was dropped because the readback future was canceled.
-                }
+                // Drop result explicitly if the readback future was canceled before completion.
+                drop(tx.send(result));
             });
         self.device
             .poll(wgpu::PollType::Wait {

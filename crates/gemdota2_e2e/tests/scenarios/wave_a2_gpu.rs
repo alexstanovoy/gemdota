@@ -88,13 +88,15 @@ fn resize_preserves_hud_and_scene() {
     presenter
         .mount_hud(hud, Vec::new(), BTreeMap::new())
         .unwrap();
-    presenter.attach_gpu(
-        ctx.device.clone(),
-        ctx.queue.clone(),
-        format,
-        initial,
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            format,
+            initial,
+            Batching::Direct,
+        )
+        .unwrap();
     presenter
         .input(
             at(1_000_000),
@@ -231,20 +233,26 @@ fn entity_id_keyed_actors_do_not_clobber() {
     let actor_pack = ActorPack::cook([shared_template]);
     let pack = actor_pack.index();
     let shards = actor_pack.shards();
-    feed_all_shards(&mut presenter, at(2_000_000), pack, None, |p, req| {
-        p.decode(req, &shards[req.ordinal()])
-    })
+    feed_all_shards(
+        presenter.client_mut(),
+        at(2_000_000),
+        pack,
+        None,
+        |p, req| p.decode(req, &shards[req.ordinal()]),
+    )
     .unwrap();
 
     let ctx = pollster::block_on(gpu::request_headless(Some("wave-a2-actors"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    presenter.attach_gpu(
-        ctx.device.clone(),
-        ctx.queue.clone(),
-        format,
-        [640, 360],
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            format,
+            [640, 360],
+            Batching::Direct,
+        )
+        .unwrap();
     let _rgba = render_and_readback(
         &ctx.device,
         &ctx.queue,
@@ -302,41 +310,77 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
     presenter
         .mount_hud(hud, Vec::new(), BTreeMap::new())
         .unwrap();
-    presenter.attach_gpu(
-        ctx.device.clone(),
-        ctx.queue.clone(),
-        format,
-        size,
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            format,
+            size,
+            Batching::Direct,
+        )
+        .unwrap();
     presenter
         .input(
             at(1_000_000),
             Input::Transport(Control::Seek(Tick::from_record(target_tick))),
         )
         .unwrap();
-    let p1 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(2_000_000), size, format)
-        .unwrap();
+    let p1 = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        at(2_000_000),
+        size,
+        format,
+    )
+    .unwrap();
 
     // Switch Radiant -> Dire -> Spectator and seek back to tick 1: every epoch change must rebase
     // in place without triggering a full GPU scene rebuild.
     presenter
-        .input(at(3_000_000), Input::Perspective(Perspective::Team(Team::Dire)))
+        .input(
+            at(3_000_000),
+            Input::Perspective(Perspective::Team(Team::Dire)),
+        )
         .unwrap();
-    let p2 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(4_000_000), size, format)
-        .unwrap();
+    let p2 = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        at(4_000_000),
+        size,
+        format,
+    )
+    .unwrap();
 
     presenter
         .input(at(5_000_000), Input::Perspective(Perspective::Spectator))
         .unwrap();
-    let p3 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(6_000_000), size, format)
-        .unwrap();
+    let p3 = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        at(6_000_000),
+        size,
+        format,
+    )
+    .unwrap();
 
     presenter
-        .input(at(7_000_000), Input::Transport(Control::Seek(Tick::from_record(1))))
+        .input(
+            at(7_000_000),
+            Input::Transport(Control::Seek(Tick::from_record(1))),
+        )
         .unwrap();
-    let p4 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(8_000_000), size, format)
-        .unwrap();
+    let p4 = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        at(8_000_000),
+        size,
+        format,
+    )
+    .unwrap();
 
     expect(
         (
@@ -406,7 +450,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
             },
         )
         .unwrap();
-    feed_all_shards(&mut presenter, at(0), pack, None, |p, req| {
+    feed_all_shards(presenter.client_mut(), at(0), pack, None, |p, req| {
         p.decode(req, &shards[req.ordinal()])
     })
     .unwrap();
@@ -449,13 +493,15 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
 
     let ctx = pollster::block_on(gpu::request_headless(Some("wave-a4-clones"), true)).unwrap();
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    presenter.attach_gpu(
-        ctx.device.clone(),
-        ctx.queue.clone(),
-        format,
-        [640, 360],
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            format,
+            [640, 360],
+            Batching::Direct,
+        )
+        .unwrap();
     let present_at = last_at.after(Duration::from_nanos(16_666_667)).unwrap();
     let pixels = render_and_readback(
         &ctx.device,

@@ -5,7 +5,7 @@ use gemdota2_assets::Cache;
 use gemdota2_native::NativeDevice;
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HostEvent, HostTime, Input, Instant as EngineInstant,
-    Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, feed_all_shards,
+    Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
     gpu::{self, SurfaceState},
 };
 use std::{io, sync::Arc, time::Instant};
@@ -232,13 +232,15 @@ impl ApplicationHandler for WindowHost {
         ))
         .expect("GPU device");
         let state = SurfaceState::new(surface, ctx, dims).expect("surface config");
-        self.presenter.attach_gpu(
-            state.device().clone(),
-            state.queue().clone(),
-            state.format(),
-            dims,
-            Batching::Indirect,
-        );
+        self.presenter
+            .attach_gpu(
+                state.device().clone(),
+                state.queue().clone(),
+                state.format(),
+                dims,
+                Batching::Indirect,
+            )
+            .expect("attach GPU surface");
         match NativeDevice::open(self.presenter.supervisor_mut()) {
             Ok(audio) => {
                 if let Err(err) = audio.play() {
@@ -387,10 +389,11 @@ fn mount_pack_dir(presenter: &mut Presenter, dir: &str, at: EngineInstant) -> io
     let (desc, pack) = cache
         .open_descriptor()
         .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
-    feed_all_shards(presenter, at, Arc::new(pack), Some(desc), |pack, req| {
-        cache.load(pack, req)
-    })
-    .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
+    presenter
+        .feed_all_shards(at, Arc::new(pack), Some(desc), |pack, req| {
+            cache.load(pack, req)
+        })
+        .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
     presenter.hydrate_pack(at);
     if let Some(census) = presenter.pack_census() {
         let stats = presenter.mount_stats();

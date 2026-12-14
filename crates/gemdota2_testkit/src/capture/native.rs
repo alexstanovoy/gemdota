@@ -87,7 +87,7 @@ impl CaptureBackend for NativeHarness {
         let session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
             .map_err(|e| CaptureError::Replay(e.to_string()))?;
         let mut presenter = Presenter::new(session, base, spec.viewport);
-        mount_pack_any(&mut presenter, base, &spec.pack_dir)?;
+        mount_pack_any(presenter.client_mut(), base, &spec.pack_dir)?;
         let cap_spec = spec.to_capture_spec();
         self.capture_presenter(&mut presenter, base, &cap_spec)
     }

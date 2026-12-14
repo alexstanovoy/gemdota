@@ -175,7 +175,9 @@ impl LobbyView<'_> {
             can_start: false,
             can_edit: false,
         };
-        let (left, right) = room.seats.split_at_mut(dotaoss_proto::limits::MAX_SEATS / 2);
+        let (left, right) = room
+            .seats
+            .split_at_mut(dotaoss_proto::limits::MAX_SEATS / 2);
         let mut radiant = left.iter_mut();
         let mut dire = right.iter_mut();
         for seat in self.seats {

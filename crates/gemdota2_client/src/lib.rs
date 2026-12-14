@@ -51,6 +51,7 @@ const EDGE_PAN_MARGIN_PX: u32 = 24;
 pub struct MountStats {
     pub has_pack: bool,
     pub census: Census,
+    pub has_keys: bool,
     pub has_world: bool,
     pub has_terrain_grid: bool,
     pub actor_count: usize,
@@ -58,6 +59,7 @@ pub struct MountStats {
     pub has_audio: bool,
     pub particle_defs: usize,
     pub active_particles: usize,
+    pub errors: hydrate::HydrationErrors,
 }
 
 #[derive(Debug)]
@@ -144,6 +146,7 @@ pub struct Client {
     initial_camera_framed: bool,
     scene_revision: u64,
     last_digest: Option<FrameDigest>,
+    input_errors: u64,
 }
 
 impl Client {
@@ -175,6 +178,7 @@ impl Client {
             initial_camera_framed: false,
             scene_revision: 1,
             last_digest: None,
+            input_errors: 0,
         }
     }
 
@@ -283,15 +287,18 @@ impl Client {
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return MountStats {
+                has_keys: self.custom_keys || self.hydrated.keys_hydrated,
                 has_hud: self.hud.is_mounted(),
                 has_audio: self.audio.soundtrack.is_some(),
                 has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
+                errors: self.hydrated.errors,
                 ..MountStats::default()
             };
         };
         MountStats {
             has_pack: true,
             census: assets.census(),
+            has_keys: self.custom_keys || self.hydrated.keys_hydrated,
             has_world: hydrate::ready_world(pack, assets, app.descriptor()).is_some(),
             has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
             actor_count: self.cast.rig_count(),
@@ -299,6 +306,7 @@ impl Client {
             has_audio: self.audio.soundtrack.is_some(),
             particle_defs: self.effects.def_count(),
             active_particles: self.effects.active_particle_count(),
+            errors: self.hydrated.errors,
         }
     }
 
@@ -336,9 +344,9 @@ impl Client {
             return;
         };
         let version = app.residency_version();
-        let all_hydrated = self.hydrated.keys_hydrated
-            && self.hydrated.terrain_hydrated
-            && self.hydrated.hud_hydrated
+        let all_hydrated = (self.hydrated.keys_hydrated || self.hydrated.keys_failed)
+            && (self.hydrated.terrain_hydrated || self.hydrated.terrain_failed)
+            && (self.hydrated.hud_hydrated || self.hydrated.hud_failed)
             && self.hydrated.particles_hydrated
             && self.hydrated.audio_hydrated;
         if all_hydrated && self.hydrated.last_residency_version == version {
@@ -347,29 +355,45 @@ impl Client {
         let desc = app.descriptor();
 
         // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).
-        if !self.hydrated.keys_hydrated && !self.custom_keys {
-            if let Some(desc) = desc
-                && !desc.default_keymap.templates.is_empty()
-                && let Ok(keys) =
-                    Keys::from_keymap(&desc.default_keymap, self.keymap_template.as_deref())
-            {
-                self.router = InputRouter::new(keys.with_playback_defaults());
+        if !self.hydrated.keys_hydrated
+            && !self.hydrated.keys_failed
+            && !self.custom_keys
+            && let Some(desc) = desc
+        {
+            if desc.default_keymap.templates.is_empty() {
                 self.hydrated.keys_hydrated = true;
-            } else if desc.is_some() {
-                self.hydrated.keys_hydrated = true;
+            } else {
+                match Keys::from_keymap(&desc.default_keymap, self.keymap_template.as_deref()) {
+                    Ok(keys) => {
+                        self.router = InputRouter::new(keys.with_playback_defaults());
+                        self.hydrated.keys_hydrated = true;
+                    }
+                    Err(_) => {
+                        self.hydrated.errors.keymap = self.hydrated.errors.keymap.saturating_add(1);
+                        self.hydrated.keys_failed = true;
+                    }
+                }
             }
         }
 
         // 1. Cooked HeightField + MapFrame camera bounds from World / Descriptor.
-        if !self.hydrated.terrain_hydrated && !self.custom_terrain {
+        if !self.hydrated.terrain_hydrated && !self.hydrated.terrain_failed && !self.custom_terrain
+        {
             if let Some(frame) = hydrate::ready_map_frame(pack, assets, desc) {
                 self.camera.set_map_frame(frame);
             }
-            if let Some(hf) = hydrate::ready_heightfield(pack, assets, desc)
-                && let Ok(grid) = TerrainGrid::from_heightfield(hf)
-            {
-                self.terrain = grid;
-                self.hydrated.terrain_hydrated = true;
+            if let Some(hf) = hydrate::ready_heightfield(pack, assets, desc) {
+                match TerrainGrid::from_heightfield(hf) {
+                    Ok(grid) => {
+                        self.terrain = grid;
+                        self.hydrated.terrain_hydrated = true;
+                    }
+                    Err(_) => {
+                        self.hydrated.errors.terrain =
+                            self.hydrated.errors.terrain.saturating_add(1);
+                        self.hydrated.terrain_failed = true;
+                    }
+                }
             } else if hydrate::ready_world(pack, assets, desc).is_some() {
                 self.hydrated.terrain_hydrated = true;
             }
@@ -378,11 +402,19 @@ impl Client {
         // 2. Stock Panorama HUD from cooked layouts/CSS/fonts/locales/ShopCatalog/HudArt.
         let mut hud_mounted = false;
         if !self.hydrated.hud_hydrated
+            && !self.hydrated.hud_failed
             && !self.hud.is_mounted()
             && let Some(desc) = desc
         {
-            if let Some(built) = hydrate::build_hud_from_pack(pack, assets, desc, self.viewport, at)
-            {
+            let before_errors = self.hydrated.errors.total();
+            if let Some(built) = hydrate::build_hud_from_pack(
+                pack,
+                assets,
+                desc,
+                self.viewport,
+                at,
+                &mut self.hydrated.errors,
+            ) {
                 let (texture_regions, regions) = hydrate::register_overlay_textures(
                     &mut self.overlay_pages,
                     pack,
@@ -399,7 +431,13 @@ impl Client {
                     }
                     self.hydrated.hud_hydrated = true;
                     hud_mounted = true;
+                } else {
+                    self.hydrated.errors.hud_layout =
+                        self.hydrated.errors.hud_layout.saturating_add(1);
+                    self.hydrated.hud_failed = true;
                 }
+            } else if self.hydrated.errors.total() > before_errors {
+                self.hydrated.hud_failed = true;
             } else if assets.census().pending == 0 {
                 self.hydrated.hud_hydrated = true;
             }
@@ -411,12 +449,9 @@ impl Client {
             && let Some(desc) = desc
         {
             let before_tex = self.hydrated.particle_textures.len();
-            let saw_pending = self.effects.hydrate(
-                pack,
-                assets,
-                desc,
-                &mut self.hydrated.particle_textures,
-            );
+            let saw_pending =
+                self.effects
+                    .hydrate(pack, assets, desc, &mut self.hydrated.particle_textures);
             if !saw_pending && assets.census().pending == 0 {
                 self.hydrated.particles_hydrated = true;
             }
@@ -450,16 +485,17 @@ impl Client {
                     seed,
                     game_tick,
                 },
+                &mut self.hydrated.errors,
             ) {
                 if let Some(pb) = snap.playback {
                     let speed = (!pb.paused).then_some(pb.speed);
                     if track.speed(speed).is_err() {
-                        // Rate clamped or unavailable during initial hydration.
+                        self.audio.speed_errors = self.audio.speed_errors.saturating_add(1);
                     }
                 }
                 mounted_audio = Some((routing, media, track, audio_epoch, world_epoch, seat));
                 self.hydrated.audio_hydrated = true;
-            } else if assets.census().pending == 0 {
+            } else {
                 self.hydrated.audio_hydrated = true;
             }
         }
@@ -587,6 +623,24 @@ impl Client {
     #[must_use]
     pub fn audio_commands_drained(&self) -> u64 {
         self.audio.commands_drained
+    }
+
+    #[must_use]
+    pub fn audio_commit_errors(&self) -> u64 {
+        self.audio.commit_errors
+    }
+
+    #[must_use]
+    pub fn audio_errors(&self) -> u64 {
+        self.audio.reproject_errors
+            + self.audio.project_errors
+            + self.audio.commit_errors
+            + self.audio.speed_errors
+    }
+
+    #[must_use]
+    pub fn input_errors(&self) -> u64 {
+        self.input_errors
     }
 
     #[must_use]
@@ -930,7 +984,10 @@ impl Client {
                 .map(|h| h.observation().pos);
             let route = match self.router.press_snapshot(chord, &snap) {
                 Ok(route) => route,
-                Err(_) => KeyRoute::Ignored,
+                Err(_) => {
+                    self.input_errors = self.input_errors.saturating_add(1);
+                    KeyRoute::Ignored
+                }
             };
             (auth, hero_pos, route)
         };
@@ -998,7 +1055,7 @@ impl Client {
         if phase == Phase::Selecting {
             let submitted =
                 self.menu
-                    .pointer(at, self.session.app().lobby(), source, gesture, self.cursor);
+                    .pointer(at, self.session.app().lobby(), source, gesture, self.cursor)?;
             if let Some(input) = submitted {
                 self.input(at, input)?;
             }
@@ -1072,7 +1129,10 @@ impl Client {
                         }
                         Some((hover, route))
                     }
-                    Err(_) => None,
+                    Err(_) => {
+                        self.input_errors = self.input_errors.saturating_add(1);
+                        None
+                    }
                 }
             } else {
                 let route = match gesture {
@@ -1440,7 +1500,10 @@ pub fn feed_all_shards(
     for request in requests {
         match load_shard(&pack, request) {
             Ok(completion) => client.on_pack_ready(at, completion)?,
-            Err(_) => client.on_pack_failed(at, request, false)?,
+            Err(err) => {
+                let rejected = !matches!(err, gemdota2_assets::Error::Io(_));
+                client.on_pack_failed(at, request, rejected)?;
+            }
         }
     }
     Ok(epoch)

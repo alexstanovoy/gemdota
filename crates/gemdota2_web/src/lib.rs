@@ -8,7 +8,7 @@ use gemdota2_assets::{
 };
 use gemdota2_present::api::{
     AllyClick, Clock, Control, Gesture, HostEvent, HostTime, Input, Instant, Match, Modifiers,
-    PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Speed, Tick,
+    PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Tick,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -218,11 +218,9 @@ impl WebClient {
 
     /// `quarters`: 1 = 0.25x, 2 = 0.5x, 4 = 1x, 8 = 2x, 16 = 4x, 32 = 8x.
     pub fn transport_speed(&mut self, micros: u64, quarters: u8) -> Result<(), String> {
-        let speed = Speed::from_quarters(quarters)
-            .ok_or_else(|| "unsupported transport speed".to_owned())?;
         let at = self.stamp(micros)?;
         self.presenter
-            .input(at, Input::Transport(Control::Rate(speed)))
+            .set_transport_speed(at, quarters)
             .map_err(|e| e.to_string())
     }
 
@@ -386,13 +384,15 @@ impl WebClient {
             .await
             .map_err(|e| e.to_string())?;
         let state = SurfaceState::new(surface, ctx, dims).map_err(|e| e.to_string())?;
-        self.presenter.attach_gpu(
-            state.device().clone(),
-            state.queue().clone(),
-            state.format(),
-            dims,
-            Batching::Indirect,
-        );
+        self.presenter
+            .attach_gpu(
+                state.device().clone(),
+                state.queue().clone(),
+                state.format(),
+                dims,
+                Batching::Indirect,
+            )
+            .map_err(|e| e.to_string())?;
         self.surface = Some(state);
         Ok(())
     }

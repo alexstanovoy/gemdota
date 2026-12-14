@@ -363,15 +363,14 @@ fn buff_tooltip(
     ) {
         (Some(n), Some(d)) => (n, d),
         (n, d) => {
-            let fallback_prefix = effect.inflictor.and_then(|inf| match inf {
-                Inflictor::Ability(ab) => {
-                    dotaoss_core::ability_def(ab).map(|a| format!("DOTA_Tooltip_ability_{}", a.key))
-                }
-                Inflictor::Item(it) => {
-                    dotaoss_core::item_def(it).map(|i| format!("DOTA_Tooltip_ability_{}", i.key))
-                }
-                _ => None,
-            });
+            let fallback_prefix =
+                effect.inflictor.and_then(|inf| match inf {
+                    Inflictor::Ability(ab) => dotaoss_core::ability_def(ab)
+                        .map(|a| format!("DOTA_Tooltip_ability_{}", a.key)),
+                    Inflictor::Item(it) => dotaoss_core::item_def(it)
+                        .map(|i| format!("DOTA_Tooltip_ability_{}", i.key)),
+                    _ => None,
+                });
             let name = n.or_else(|| fallback_prefix.as_deref().and_then(|p| opt_token(ui, p)))?;
             let desc = d
                 .or_else(|| {

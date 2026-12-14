@@ -28,6 +28,10 @@ pub struct AudioStage {
     pub(crate) listener: AudioListener,
     pub(crate) frames_produced: u64,
     pub(crate) commands_drained: u64,
+    pub(crate) reproject_errors: u64,
+    pub(crate) project_errors: u64,
+    pub(crate) commit_errors: u64,
+    pub(crate) speed_errors: u64,
     last_audio_at: Option<Instant>,
 }
 
@@ -53,6 +57,10 @@ impl AudioStage {
             listener: AudioListener::default(),
             frames_produced: 0,
             commands_drained: 0,
+            reproject_errors: 0,
+            project_errors: 0,
+            commit_errors: 0,
+            speed_errors: 0,
             last_audio_at: Some(at),
         }
     }
@@ -198,34 +206,39 @@ impl AudioStage {
                 ctx.match_id(),
                 game_tick,
             )
-            .is_ok()
-            && let (Some(view), Some(track)) = (ctx.view(), &mut self.soundtrack)
+            .is_err()
         {
-            let mut grant = AudioView {
-                listener: self.listener,
-                ..AudioView::default()
-            };
-            for unit in &view.units {
-                let z = terrain.height_at(unit.pos);
-                let pos =
-                    [unit.pos.x, unit.pos.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
-                grant.emitters.insert(
-                    Soundtrack::emitter(unit.id, 0),
-                    Emitter {
-                        point: Point(pos),
-                        ..Emitter::default()
-                    },
-                );
-            }
-            if track.project(grant).is_ok() {
-                let (_, _, audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
-                if track
-                    .commits(ctx, audience, 0, |pos| Some(terrain.height_at(pos)))
-                    .is_err()
-                {
-                    // Ignore per-tick audio commit saturation rather than halting sim ingest.
-                }
-            }
+            self.reproject_errors = self.reproject_errors.saturating_add(1);
+            return;
+        }
+        let (Some(view), Some(track)) = (ctx.view(), &mut self.soundtrack) else {
+            return;
+        };
+        let mut grant = AudioView {
+            listener: self.listener,
+            ..AudioView::default()
+        };
+        for unit in &view.units {
+            let z = terrain.height_at(unit.pos);
+            let pos = [unit.pos.x, unit.pos.y, z].map(|v| ((i64::from(v.raw) * 1000) >> 16) as i32);
+            grant.emitters.insert(
+                Soundtrack::emitter(unit.id, 0),
+                Emitter {
+                    point: Point(pos),
+                    ..Emitter::default()
+                },
+            );
+        }
+        if track.project(grant).is_err() {
+            self.project_errors = self.project_errors.saturating_add(1);
+            return;
+        }
+        let (_, _, audience) = audio_identity(ctx.perspective(), self.seat, ctx.match_id());
+        if track
+            .commits(ctx, audience, 0, |pos| Some(terrain.height_at(pos)))
+            .is_err()
+        {
+            self.commit_errors = self.commit_errors.saturating_add(1);
         }
     }
 

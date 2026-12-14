@@ -30,16 +30,61 @@ use std::{
     sync::Arc,
 };
 
+/// Assertable hydration/parse failure counters surfaced through `MountStats`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HydrationErrors {
+    pub keymap: u32,
+    pub terrain: u32,
+    pub hud_layout: u32,
+    pub font: u32,
+    pub locale: u32,
+    pub shop: u32,
+    pub audio_manifest: u32,
+    pub audio_script: u32,
+    pub audio_clip: u32,
+}
+
+impl HydrationErrors {
+    #[must_use]
+    pub const fn total(self) -> u32 {
+        self.keymap
+            + self.terrain
+            + self.hud_layout
+            + self.font
+            + self.locale
+            + self.shop
+            + self.audio_manifest
+            + self.audio_script
+            + self.audio_clip
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.keymap = self.keymap.saturating_add(other.keymap);
+        self.terrain = self.terrain.saturating_add(other.terrain);
+        self.hud_layout = self.hud_layout.saturating_add(other.hud_layout);
+        self.font = self.font.saturating_add(other.font);
+        self.locale = self.locale.saturating_add(other.locale);
+        self.shop = self.shop.saturating_add(other.shop);
+        self.audio_manifest = self.audio_manifest.saturating_add(other.audio_manifest);
+        self.audio_script = self.audio_script.saturating_add(other.audio_script);
+        self.audio_clip = self.audio_clip.saturating_add(other.audio_clip);
+    }
+}
+
 /// Derived CPU presentation caches watching `ClientApp::residency_version()`.
 /// Pack/asset residency itself lives exclusively in `engine::assets::Resources`.
 #[derive(Default)]
 pub struct Hydrated {
     pub last_residency_version: u64,
     pub keys_hydrated: bool,
+    pub keys_failed: bool,
     pub terrain_hydrated: bool,
+    pub terrain_failed: bool,
     pub hud_hydrated: bool,
+    pub hud_failed: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
+    pub errors: HydrationErrors,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
@@ -252,14 +297,17 @@ pub fn build_hud_from_pack(
     desc: &Descriptor,
     viewport: [u32; 2],
     at: Instant,
+    errors: &mut HydrationErrors,
 ) -> Option<BuiltHud> {
     if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
         return None;
     }
+    let mut local_errors = HydrationErrors::default();
     let mut index = LayoutIndex::default();
     let mut observed = 0usize;
     for path in &desc.hud_layouts {
         let Ok(link) = Link::<SourcePanorama>::panorama(path) else {
+            local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
             continue;
         };
         let Some(key) = pack.key(link) else {
@@ -268,16 +316,21 @@ pub fn build_hud_from_pack(
         match assets.get(key) {
             AssetState::Pending => return None,
             AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => {
-                if let Ok(layout) = heatel::panorama::read_layout(&src.bytes)
-                    && index.observe(path, &layout).is_ok()
-                {
-                    observed += 1;
+            AssetState::Ready(src) => match heatel::panorama::read_layout(&src.bytes) {
+                Ok(layout) => match index.observe(path, &layout) {
+                    Ok(()) => observed += 1,
+                    Err(_) => {
+                        local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+                    }
+                },
+                Err(_) => {
+                    local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
                 }
-            }
+            },
         }
     }
     if observed == 0 {
+        errors.merge(local_errors);
         return None;
     }
 
@@ -285,6 +338,7 @@ pub fn build_hud_from_pack(
     let mut loaded_fonts = 0usize;
     for path in &desc.fonts {
         let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
+            local_errors.font = local_errors.font.saturating_add(1);
             continue;
         };
         let Some(key) = pack.key(link) else {
@@ -293,14 +347,16 @@ pub fn build_hud_from_pack(
         match assets.get(key) {
             AssetState::Pending => return None,
             AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => {
-                if fonts.add_opentype(src.bytes.clone().into()).is_ok() {
-                    loaded_fonts += 1;
+            AssetState::Ready(src) => match fonts.add_opentype(src.bytes.clone().into()) {
+                Ok(_) => loaded_fonts += 1,
+                Err(_) => {
+                    local_errors.font = local_errors.font.saturating_add(1);
                 }
-            }
+            },
         }
     }
     if loaded_fonts == 0 {
+        errors.merge(local_errors);
         return None;
     }
 
@@ -325,7 +381,10 @@ pub fn build_hud_from_pack(
             })
             .is_err()
     {
-        // Partial or malformed localization tables fall back to token keys.
+        if saw_pending.get() {
+            return None;
+        }
+        local_errors.locale = local_errors.locale.saturating_add(1);
     }
     if saw_pending.get() {
         return None;
@@ -424,13 +483,31 @@ pub fn build_hud_from_pack(
         )
     };
     let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
-        MatchHud::with_shop(make_stock(), 6, 8, &desc.shop_catalog, |id| {
+        match MatchHud::with_shop(make_stock(), 6, 8, &desc.shop_catalog, |id| {
             item_icons.get(&id).cloned()
-        })
-        .or_else(|_| Hud::with_history(make_stock(), 6, &[], 8).map(MatchHud::new))
-        .ok()?
+        }) {
+            Ok(hud) => hud,
+            Err(_) => {
+                if saw_pending.get() {
+                    return None;
+                }
+                local_errors.shop = local_errors.shop.saturating_add(1);
+                errors.merge(local_errors);
+                return None;
+            }
+        }
     } else {
-        MatchHud::new(Hud::with_history(make_stock(), 6, &[], 8).ok()?)
+        match Hud::with_history(make_stock(), 6, &[], 8) {
+            Ok(hud) => MatchHud::new(hud),
+            Err(_) => {
+                if saw_pending.get() {
+                    return None;
+                }
+                local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+                errors.merge(local_errors);
+                return None;
+            }
+        }
     };
     if saw_pending.get() {
         return None;
@@ -464,6 +541,7 @@ pub fn build_hud_from_pack(
         Some(&mut match_hud),
     );
 
+    errors.merge(local_errors);
     Some(BuiltHud {
         hud: match_hud,
         texture_links,
@@ -584,6 +662,7 @@ pub fn build_audio_from_pack(
     assets: &Assets,
     desc: &Descriptor,
     init: AudioInit,
+    errors: &mut HydrationErrors,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
     if pack
         .keys::<SourceSound>()
@@ -591,6 +670,7 @@ pub fn build_audio_from_pack(
     {
         return None;
     }
+    let mut local_errors = HydrationErrors::default();
     let saw_pending = Cell::new(false);
     let mixers_path = desc.sound_mixers.as_deref()?;
     let mixers_bytes = read_sound_entry_checked(pack, assets, mixers_path, &saw_pending).ok()?;
@@ -610,6 +690,7 @@ pub fn build_audio_from_pack(
             if saw_pending.get() {
                 return None;
             }
+            local_errors.audio_manifest = local_errors.audio_manifest.saturating_add(1);
             continue;
         }
     }
@@ -618,6 +699,7 @@ pub fn build_audio_from_pack(
             if saw_pending.get() {
                 return None;
             }
+            local_errors.audio_script = local_errors.audio_script.saturating_add(1);
             continue;
         }
     }
@@ -648,6 +730,7 @@ pub fn build_audio_from_pack(
         }
     }
     if event_names.is_empty() {
+        errors.merge(local_errors);
         return None;
     }
 
@@ -657,15 +740,21 @@ pub fn build_audio_from_pack(
     let mut media = Media::new(64 << 20);
     for clip_id in catalog.clips() {
         match read_sound_entry_checked(pack, assets, catalog.path(clip_id), &saw_pending) {
-            Ok(bytes) => {
-                if let Ok(clip) = Clip::decode(&bytes)
-                    && media.insert(clip_id, clip).is_err()
-                {
-                    break;
+            Ok(bytes) => match Clip::decode(&bytes) {
+                Ok(clip) => {
+                    if media.insert(clip_id, clip).is_err() {
+                        local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
+                        break;
+                    }
                 }
-            }
+                Err(_) => {
+                    local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
+                }
+            },
             Err(_) if saw_pending.get() => return None,
-            Err(_) => {}
+            Err(_) => {
+                local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
+            }
         }
     }
     if saw_pending.get() {
@@ -681,6 +770,7 @@ pub fn build_audio_from_pack(
         init.game_tick,
     );
     soundtrack.bind_casts(&bindings, &bound_abilities).ok()?;
+    errors.merge(local_errors);
     Some((shared_routing, media, soundtrack))
 }
 

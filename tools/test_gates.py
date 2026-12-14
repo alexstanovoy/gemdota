@@ -138,6 +138,7 @@ class Gates(unittest.TestCase):
         for bad in (
             "let l = device.limits();",
             "let cap = limits.max_buffer_size;",
+            "let lim = Limits::from_device(&device);",
         ):
             gates.no_device_limits("present", "crates/gemdota2_present/src/gpu.rs", bad)
             gates.no_device_limits("render", "crates/gemdota2_render/src/device.rs", bad)
@@ -201,6 +202,10 @@ class Gates(unittest.TestCase):
             "fn format_replay_title() {}",
             "KeyCode::KeyA => \"A\",",
             "const SPEED_STEPS: [u8; 6] = [1,2,4,8,16,32];",
+            'match s { "radiant" => 1, _ => 0 }',
+            'match s { "dire" => 1, _ => 0 }',
+            'match s { "spectator" => 1, _ => 0 }',
+            "let s = Speed::from_quarters(4);",
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G31"):
                 gates.thin_hosts("native", "crates/gemdota2_native/src/main.rs", bad)
@@ -211,12 +216,16 @@ class Gates(unittest.TestCase):
     def test_g32_enforces_single_gpu_bootstrap(self):
         gates.single_gpu_bootstrap("present", "crates/gemdota2_present/src/gpu.rs", "instance.request_adapter(&o);")
         gates.single_gpu_bootstrap("testkit", "crates/gemdota2_testkit/src/capture/native.rs", "adapter.request_device(&d);")
+        gates.single_gpu_bootstrap("render", "crates/gemdota2_render/tests/support/gpu.rs", "adapter.request_device(&d);")
+        gates.single_gpu_bootstrap("particles", "crates/gemdota2_particles/tests/support/device.rs", "instance.request_adapter(&o);")
         for crate, path, bad in (
             ("native", "crates/gemdota2_native/src/main.rs", "instance.request_adapter(&o);"),
             ("web", "crates/gemdota2_web/src/lib.rs", "adapter.request_device(&d);"),
             ("web", "crates/gemdota2_web/src/capture.rs", "instance.request_adapter(&o);"),
             ("e2e", "crates/gemdota2_e2e/tests/scenarios/device.rs", "adapter.request_device(&d);"),
             ("present", "crates/gemdota2_present/src/lib.rs", "instance.request_adapter(&o);"),
+            ("render", "crates/gemdota2_render/src/device.rs", "adapter.request_device(&d);"),
+            ("particles", "crates/gemdota2_particles/src/compute.rs", "instance.request_adapter(&o);"),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G32"):
                 gates.single_gpu_bootstrap(crate, path, bad)
@@ -252,7 +261,11 @@ class Gates(unittest.TestCase):
                 gates.world_ownership("engine", "crates/gemdota2_engine/src/world.rs", bad_pub)
 
     def test_g23_forbids_clocks_in_feed_and_present_src(self):
-        for source in ("struct Foo<P>(Clock<P>);", "let c = Clock::new(Manual::default());"):
+        for source in (
+            "struct Foo<P>(Clock<P>);",
+            "let c = Clock::new(Manual::default());",
+            "let c = Clock::<Manual>::new(Manual::default());",
+        ):
             gates.single_host_clock("native", "crates/gemdota2_native/src/main.rs", source)
             gates.single_host_clock("web", "crates/gemdota2_web/src/capture.rs", source)
             gates.single_host_clock("testkit", "crates/gemdota2_testkit/src/capture/native.rs", source)
@@ -263,6 +276,21 @@ class Gates(unittest.TestCase):
             ):
                 with self.subTest(path=path, source=source), self.assertRaisesRegex(SystemExit, "G23"):
                     gates.single_host_clock(crate, path, source)
+
+    def test_l1_forbids_empty_error_discards_in_src(self):
+        for bad in (
+            "if foo().is_err() {}",
+            "if foo().is_err() {\n    \n}",
+            "match bar() { Ok(v) => v, Err(_) => {} }",
+            "match bar() { Ok(_) => (), Err(_err) => () }",
+        ):
+            gates.no_empty_err_discard("crates/gemdota2_e2e/tests/scenarios/wave_a4.rs", bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "L1"):
+                gates.no_empty_err_discard("crates/gemdota2_client/src/lib.rs", bad)
+        gates.no_empty_err_discard(
+            "crates/gemdota2_client/src/lib.rs",
+            "if foo().is_err() { self.errors += 1; }",
+        )
 
     def test_g27b_forbids_floats_in_feed_src(self):
         for source in ("let x: f32 = 1.0;", "let y: f64 = 2.0;", "fn step(dt: f64) {}"):
@@ -329,6 +357,9 @@ class Gates(unittest.TestCase):
             ("client", "heatel_dota"),
             ("render", "gemdota2_client"),
             ("render", "heatel_dota"),
+            ("ui", "wgpu"),
+            ("ui", "gemdota2_render"),
+            ("ui", "gemdota2_draw"),
             ("ui", "gemdota2_client"),
             ("ui", "heatel_dota"),
             ("feed", "wgpu"),
@@ -366,6 +397,9 @@ class Gates(unittest.TestCase):
             ("feed", "heatel"),
             ("feed", "gemdota2_ui"),
             ("render", "heatel"),
+            ("ui", "wgpu"),
+            ("ui", "gemdota2_render"),
+            ("ui", "gemdota2_draw"),
         ):
             with self.subTest(direct=(crate, dep)), self.assertRaisesRegex(SystemExit, f"G30 {crate} directly depends on {dep}"):
                 gates.direct_layer_deps(crate, {"dependencies": {dep: {"workspace": True}}})

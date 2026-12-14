@@ -15,13 +15,24 @@ pub use gemdota2_client::{
 };
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
-use gemdota2_assets::{AssetState, Assets, Link, Model, Pack, Texture};
+use gemdota2_assets::{
+    AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Model, Pack,
+    Request, Texture,
+};
+use gemdota2_audio::{
+    DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Routing,
+};
 use gemdota2_client::{
     cast::{HERO_MODEL_POOL_CAPACITY, UNIT_MODEL_POOL_CAPACITY},
     overlay_pages::OverlayPageSource,
 };
-use gemdota2_draw::{MAX_PARTICLE_DRAWS, PORTABLE_MAX_BUFFER_BYTES, SpriteDraw};
-use gemdota2_engine::api::{FrameHeader, Hover, Instant};
+use gemdota2_draw::{
+    Bone, MAX_PARTICLE_DRAWS, OverlayPageId, PORTABLE_MAX_BUFFER_BYTES, SpriteDraw,
+};
+use gemdota2_engine::api::{
+    AllyClick, CameraRig, Control, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
+    MatchSnapshot, PaintRegion, Phase, SelectionScreen, Soundtrack, Speed, TerrainGrid,
+};
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
@@ -29,10 +40,8 @@ use gemdota2_render::{
     Projection, Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance,
     from_wgpu_format, texture_page,
 };
-use std::{
-    collections::BTreeMap,
-    ops::{Deref, DerefMut},
-};
+use gemdota2_ui::Pointer;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub const PRODUCT_SAFE: bool = gemdota2_client::PRODUCT_SAFE && gemdota2_render::PRODUCT_SAFE;
 
@@ -128,20 +137,6 @@ pub struct Presenter {
     last_capture: Option<capture::LastPresent>,
 }
 
-impl Deref for Presenter {
-    type Target = Client;
-
-    fn deref(&self) -> &Self::Target {
-        &self.client
-    }
-}
-
-impl DerefMut for Presenter {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.client
-    }
-}
-
 impl Presenter {
     #[must_use]
     pub fn new(session: Match, at: Instant, viewport: [u32; 2]) -> Self {
@@ -186,10 +181,9 @@ impl Presenter {
         format: wgpu::TextureFormat,
         size: [u32; 2],
         batching: Batching,
-    ) {
+    ) -> Result<(), PresentError> {
         let clamped = [size[0].max(1), size[1].max(1)];
-        let page_format =
-            from_wgpu_format(format).expect("supported WebGPU render output texture format");
+        let page_format = from_wgpu_format(format)?;
         self.client.resize(clamped);
         self.gpu = Some(GpuTarget {
             device,
@@ -199,6 +193,307 @@ impl Presenter {
             batching,
         });
         self.scene = None;
+        Ok(())
+    }
+
+    // --- Narrow explicit host-safe forwarding methods (no Deref to Client) ---
+
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.client.phase()
+    }
+
+    #[must_use]
+    pub fn viewport(&self) -> [u32; 2] {
+        self.client.viewport()
+    }
+
+    #[must_use]
+    pub fn session(&self) -> &Match {
+        self.client.session()
+    }
+
+    #[must_use]
+    pub fn match_snapshot(&self, at: Instant) -> MatchSnapshot<'_> {
+        self.client.match_snapshot(at)
+    }
+
+    #[must_use]
+    pub fn transport_status(&self, at: Instant) -> Option<TransportStatus> {
+        self.client.transport_status(at)
+    }
+
+    pub fn input(&mut self, at: Instant, input: Input) -> Result<(), PresentError> {
+        Ok(self.client.input(at, input)?)
+    }
+
+    /// Set playback rate in quarter-speed increments (`1` = 0.25x .. `32` = 8x).
+    pub fn set_transport_speed(&mut self, at: Instant, quarters: u8) -> Result<(), PresentError> {
+        let speed = Speed::from_quarters(quarters).ok_or_else(|| {
+            PresentError::Client(ClientError::Ui("unsupported transport speed".into()))
+        })?;
+        Ok(self
+            .client
+            .input(at, Input::Transport(Control::Rate(speed)))?)
+    }
+
+    pub fn on_server_frame(&mut self, at: Instant, frame: &[u8]) -> Result<(), PresentError> {
+        Ok(self.client.on_server_frame(at, frame)?)
+    }
+
+    pub fn on_server_msg(
+        &mut self,
+        at: Instant,
+        msg: dotaoss_proto::ServerMsg,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_server_msg(at, msg)?)
+    }
+
+    pub fn next_outgoing_frame(&mut self) -> Result<Option<Vec<u8>>, MatchError> {
+        self.client.next_outgoing_frame()
+    }
+
+    pub fn send_all<E>(
+        &mut self,
+        write: impl FnMut(&dotaoss_proto::ClientMsg) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.client.send_all(write)
+    }
+
+    pub fn mount_pack(
+        &mut self,
+        at: Instant,
+        pack: Arc<Pack>,
+        descriptor: Option<Descriptor>,
+    ) -> Result<AssetEpoch, PresentError> {
+        Ok(self.client.mount_pack(at, pack, descriptor)?)
+    }
+
+    pub fn feed_all_shards(
+        &mut self,
+        at: Instant,
+        pack: Arc<Pack>,
+        descriptor: Option<Descriptor>,
+        load_shard: impl FnMut(&Pack, Request) -> Result<Completion, gemdota2_assets::Error>,
+    ) -> Result<AssetEpoch, PresentError> {
+        Ok(feed_all_shards(
+            &mut self.client,
+            at,
+            pack,
+            descriptor,
+            load_shard,
+        )?)
+    }
+
+    pub fn on_pack_ready(
+        &mut self,
+        at: Instant,
+        completion: Completion,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_pack_ready(at, completion)?)
+    }
+
+    pub fn on_pack_failed(
+        &mut self,
+        at: Instant,
+        request: Request,
+        rejected: bool,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_pack_failed(at, request, rejected)?)
+    }
+
+    pub fn hydrate_pack(&mut self, at: Instant) {
+        self.client.hydrate_pack(at);
+    }
+
+    #[must_use]
+    pub fn pack_census(&self) -> Option<Census> {
+        self.client.pack_census()
+    }
+
+    #[must_use]
+    pub fn mount_stats(&self) -> MountStats {
+        self.client.mount_stats()
+    }
+
+    pub fn select_keymap(&mut self, template: &str) -> Result<(), PresentError> {
+        Ok(self.client.select_keymap(template)?)
+    }
+
+    pub fn mount_keys(&mut self, keys: Keys) {
+        self.client.mount_keys(keys);
+    }
+
+    pub fn mount_terrain(&mut self, terrain: TerrainGrid) {
+        self.client.mount_terrain(terrain);
+    }
+
+    pub fn set_ally_click(&mut self, policy: AllyClick) {
+        self.client.set_ally_click(policy);
+    }
+
+    pub fn center_on_hero(&mut self, at: Instant) {
+        self.client.center_on_hero(at);
+    }
+
+    pub fn focus_point(&mut self, at: Instant, pos: dotaoss_proto::Vec2) {
+        self.client.focus_point(at, pos);
+    }
+
+    pub fn on_wheel(&mut self, at: Instant, steps: i32) {
+        self.client.on_wheel(at, steps);
+    }
+
+    pub fn on_pointer_lost(&mut self, at: Instant, source: Pointer) -> Result<(), PresentError> {
+        Ok(self.client.on_pointer_lost(at, source)?)
+    }
+
+    pub fn on_pointer(
+        &mut self,
+        at: Instant,
+        source: Pointer,
+        gesture: Gesture,
+        pixel: [u32; 2],
+        shift: bool,
+    ) -> Result<Option<Hover>, PresentError> {
+        Ok(self.client.on_pointer(at, source, gesture, pixel, shift)?)
+    }
+
+    pub fn on_key(
+        &mut self,
+        at: Instant,
+        code: &str,
+        modifiers: Modifiers,
+        down: bool,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.on_key(at, code, modifiers, down)?)
+    }
+
+    #[must_use]
+    pub fn camera(&self) -> &CameraRig {
+        self.client.camera()
+    }
+
+    pub fn camera_mut(&mut self) -> &mut CameraRig {
+        self.client.camera_mut()
+    }
+
+    pub fn supervisor_mut(&mut self) -> &mut DeviceSupervisor {
+        self.client.supervisor_mut()
+    }
+
+    pub fn mount_audio(&mut self, routing: Arc<Routing>, media: Media, soundtrack: Soundtrack) {
+        self.client.mount_audio(routing, media, soundtrack);
+    }
+
+    #[must_use]
+    pub fn audio_perspective(&self) -> Option<AudioPerspective> {
+        self.client.audio_perspective()
+    }
+
+    #[must_use]
+    pub fn audio_epoch(&self) -> Option<AudioEpoch> {
+        self.client.audio_epoch()
+    }
+
+    #[must_use]
+    pub fn audio_pending_commands(&self) -> usize {
+        self.client.audio_pending_commands()
+    }
+
+    #[must_use]
+    pub fn audio_frames_produced(&self) -> u64 {
+        self.client.audio_frames_produced()
+    }
+
+    #[must_use]
+    pub fn audio_commands_drained(&self) -> u64 {
+        self.client.audio_commands_drained()
+    }
+
+    #[must_use]
+    pub fn audio_commit_errors(&self) -> u64 {
+        self.client.audio_commit_errors()
+    }
+
+    #[must_use]
+    pub fn audio_errors(&self) -> u64 {
+        self.client.audio_errors()
+    }
+
+    pub fn mount_hud(
+        &mut self,
+        hud: MatchHud,
+        image_paths: Vec<String>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.mount_hud(hud, image_paths, regions)?)
+    }
+
+    pub fn mount_selection(
+        &mut self,
+        screen: SelectionScreen,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.mount_selection(screen, regions)?)
+    }
+
+    pub fn register_overlay_page(&mut self, page: OwnedPage) -> OverlayPageId {
+        self.client.register_overlay_page(page)
+    }
+
+    pub fn mount_overlay_pages(&mut self, pages: Vec<OwnedPage>) -> Vec<OverlayPageId> {
+        self.client.mount_overlay_pages(pages)
+    }
+
+    #[must_use]
+    pub fn hud_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.client.hud_ui()
+    }
+
+    #[must_use]
+    pub fn hud_texture_links(&self) -> &[Link<Texture>] {
+        self.client.hud_texture_links()
+    }
+
+    #[must_use]
+    pub fn hud_image_paths(&self) -> &[String] {
+        self.client.hud_image_paths()
+    }
+
+    #[must_use]
+    pub fn scores_open(&self) -> bool {
+        self.client.scores_open()
+    }
+
+    #[must_use]
+    pub fn actor_rig_count(&self) -> usize {
+        self.client.actor_rig_count()
+    }
+
+    #[must_use]
+    pub fn actor_pose_count(&self) -> usize {
+        self.client.actor_pose_count()
+    }
+
+    #[must_use]
+    pub fn actor_pose_palette(&self, id: dotaoss_proto::EntityId) -> Option<&[Bone]> {
+        self.client.actor_pose_palette(id)
+    }
+
+    #[must_use]
+    pub fn last_frame_digest(&self) -> Option<FrameDigest> {
+        self.client.last_frame_digest()
+    }
+
+    pub fn step_headless(&mut self, at: Instant) -> Result<(), PresentError> {
+        Ok(self.client.step_headless(at)?)
+    }
+
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn world_view(&self, at: Instant) -> Option<dotaoss_proto::WorldView> {
+        self.client.world_view(at)
     }
 
     /// Non-destructively resize viewport targets and UI layouts in place without
@@ -600,9 +895,7 @@ fn rebuild_gpu_scene(
             .overlay_page_entries()
             .iter()
             .skip(1)
-            .map(|entry| {
-                stage_overlay_page(entry, pack_opt, assets_opt, overlay_upload_fallbacks)
-            })
+            .map(|entry| stage_overlay_page(entry, pack_opt, assets_opt, overlay_upload_fallbacks))
             .collect()
     } else {
         Vec::new()
@@ -676,16 +969,16 @@ fn rebuild_gpu_scene(
         }
 
         // Fixed deterministic world budget independent of how many unit templates have been seen.
-        let world_budget = Upload::max_draws()
-            .saturating_sub(ACTOR_BUCKET_BUDGET + RESERVED_BUCKET_HEADROOM);
-        let (world_model, world_instances) =
-            if let Some(world) = gemdota2_client::hydrate::ready_world(pack, assets, desc) {
-                let uploaded =
-                    upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?;
-                (uploaded.static_model, uploaded.instances)
-            } else {
-                (None, Vec::new())
-            };
+        let world_budget =
+            Upload::max_draws().saturating_sub(ACTOR_BUCKET_BUDGET + RESERVED_BUCKET_HEADROOM);
+        let (world_model, world_instances) = if let Some(world) =
+            gemdota2_client::hydrate::ready_world(pack, assets, desc)
+        {
+            let uploaded = upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?;
+            (uploaded.static_model, uploaded.instances)
+        } else {
+            (None, Vec::new())
+        };
 
         let mut particle_pages = BTreeMap::new();
         for &link in client.particle_texture_links() {

@@ -2,8 +2,8 @@
 //! products before narrowing to map Q16.16 and Q2.30 basis vectors.
 use crate::api::{Action, Input, Presented, ResidentAppearance, WorldFrame};
 use alloc::vec::Vec;
-use dotaoss_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
 use core::array::from_fn;
+use dotaoss_proto::{Angle, EntityId, Fixed, UnitTemplateId, Vec2};
 use gemdota2_anim::{BonePose, Rotation, SequenceGraph};
 use gemdota2_assets::model::Lod;
 
@@ -422,7 +422,11 @@ impl Picker<'_, '_> {
         ))
     }
 
-    pub fn context(&self, seat: dotaoss_proto::SlotId, allies: AllyClick) -> Result<Input, PickError> {
+    pub fn context(
+        &self,
+        seat: dotaoss_proto::SlotId,
+        allies: AllyClick,
+    ) -> Result<Input, PickError> {
         let actor = self
             .frame
             .hero(seat)

@@ -634,6 +634,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut particle_count = 0usize;
 
     let mut hero_sound_banks = BTreeSet::new();
+    let mut hero_voice_banks = BTreeSet::new();
     let mut precached_particles = BTreeSet::new();
     let mut particle_folders = BTreeSet::new();
     let mut ability_particle_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -649,10 +650,13 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             && let Ok(tree) = parse_ordered(raw)
             && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(hero_name))
         {
-            if options.include_audio
-                && let Some(bank) = block.nonempty("GameSoundsFile").filter(|s| *s != "0")
-            {
-                hero_sound_banks.insert(compiled(bank));
+            if options.include_audio {
+                if let Some(bank) = block.nonempty("GameSoundsFile").filter(|s| *s != "0") {
+                    hero_sound_banks.insert(compiled(bank));
+                }
+                if let Some(voice) = block.nonempty("VoiceFile").filter(|s| *s != "0") {
+                    hero_voice_banks.insert(compiled(voice));
+                }
             }
             if options.include_particles
                 && let Some(pfile) = block.nonempty("ParticleFile").filter(|s| *s != "0")
@@ -846,6 +850,12 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                             }
                         }
                     }
+                }
+            }
+            for voice in &hero_voice_banks {
+                if !event_banks.contains(voice) && install.contains(voice) {
+                    plan.source_sound(voice)?;
+                    sound_count += 1;
                 }
             }
         }

@@ -164,7 +164,7 @@ def no_device_limits(name, path, text):
             path,
             text,
             "G28 device-dependent limits branching",
-            r"\.limits\s*\(\s*\)|\bmax_buffer_size\b",
+            r"\.limits\s*\(\s*\)|\bmax_buffer_size\b|\bLimits\s*::\s*from_device\b",
         )
 
 
@@ -187,12 +187,14 @@ def thin_hosts(name, path, text):
             path,
             text,
             "G31 thin host table",
-            r"\bfn\s+(?:key_name|parse_perspective|format_replay_title)\b|\bKeyCode\s*::\s*KeyA\b|\bSPEED_STEPS\b",
+            r'\bfn\s+(?:key_name|parse_perspective|format_replay_title)\b|\bKeyCode\s*::\s*KeyA\b|\bSPEED_STEPS\b|"(?:radiant|dire|spectator)"|\bSpeed\s*::',
         )
 
 
 def single_gpu_bootstrap(name, path, text):
-    if name in ("draw", "client", "present", "native", "web", "testkit", "e2e"):
+    if name in ("draw", "client", "present", "native", "web", "testkit", "e2e") or (
+        name in ("render", "particles") and "/src/" in path
+    ):
         if path != "crates/gemdota2_present/src/gpu.rs" and not path.startswith(
             "crates/gemdota2_testkit/src/capture/"
         ):
@@ -218,7 +220,17 @@ def world_ownership(name, path, text):
 
 def single_host_clock(name, path, text):
     if name in ("feed", "draw", "client", "present") and "/src/" in path:
-        forbid(path, text, "G23 single host clock", r"\bClock\s*<|\bClock::new\b")
+        forbid(path, text, "G23 single host clock", r"\bClock\s*(?:::\s*)?<|\bClock\s*::\s*new\b")
+
+
+def no_empty_err_discard(path, text):
+    if "/src/" in path:
+        forbid(
+            path,
+            text,
+            "L1 empty error discard",
+            r"\.is_err\s*\(\s*\)\s*\{\s*\}|\bErr\s*\([^)]*\)\s*=>\s*(?:\{\s*\}|\(\s*\))",
+        )
 
 
 def feed_no_floats(name, path, text):
@@ -318,6 +330,7 @@ def sources():
             single_gpu_bootstrap(name, path, text)
             world_ownership(name, path, text)
             single_host_clock(name, path, text)
+            no_empty_err_discard(path, text)
             feed_no_floats(name, path, text)
             map_frame_constants(path, text)
             if name != "feed":
@@ -380,6 +393,16 @@ DIRECT_LAYER_RULES = {
         "gemdota2_particles",
     },
     "render": {"gemdota2_client", "heatel", "heatel_dota"},
+    "ui": {
+        "wgpu",
+        "gemdota2_render",
+        "gemdota2_draw",
+        "gemdota2_client",
+        "gemdota2_engine",
+        "dotaoss_proto",
+        "dotaoss_core",
+        "heatel_dota",
+    },
     "feed": {"gemdota2_client", "gemdota2_ui", "heatel", "heatel_dota"},
     "engine": {"gemdota2_client", "heatel", "heatel_dota"},
 }
@@ -417,6 +440,9 @@ LAYER_RULES = {
         "heatel_dota",
     },
     "ui": {
+        "wgpu",
+        "gemdota2_render",
+        "gemdota2_draw",
         "gemdota2_client",
         "gemdota2_engine",
         "dotaoss_proto",

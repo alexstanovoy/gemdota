@@ -1,11 +1,11 @@
 //! Wave A4 pure-CPU verification (zero `wgpu`, zero `gemdota2_render`, zero `gemdota2_present`):
 //! proves that a live `dotaoss_server` stream and its `.drp` recording fed into two independent
-//! pure-CPU `gemdota2_client::Client` instances produce bit-exact `DrawFrame` and `FrameDigest`.
-use super::ui;
-use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Team, UnitTemplateId, Vec2};
+//! pure-CPU `gemdota2_client::Client` instances with a full cooked Descriptor + Pack produce
+//! bit-exact `DrawFrame` and `FrameDigest`, and verifies shard-order determinism and parse errors.
+use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Target, Team, Vec2};
 use gemdota2_assets::{
-    Pack, Tier,
-    cook::{Catalog, Cosmetics, Install, Plan},
+    Descriptor, Pack, Tier,
+    cook::{cook_pack, inspect_replay, options_from_replay},
 };
 use gemdota2_client::{Client as PureCpuClient, feed_all_shards};
 use gemdota2_engine::api::{
@@ -13,22 +13,24 @@ use gemdota2_engine::api::{
 };
 use gemdota2_feed::Match;
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
-use std::{collections::BTreeMap, env, fs, sync::Arc};
+use std::{env, fs, path::PathBuf, sync::Arc};
 
-fn cook_hero_pack(templates: [UnitTemplateId; 2]) -> Option<(Arc<Pack>, Vec<Vec<u8>>)> {
-    let dota_dir = env::var_os("DOTA_DIR")?;
-    let install = Install::open(&dota_dir).ok()?;
-    let catalog = Catalog::read(&install).ok()?;
-    let cosmetics = Cosmetics::read(&install).ok()?;
-    let mut plan = Plan::new(Tier::Bc, 0);
-    for template in templates {
-        let tpl = catalog.named(template.key()?)?;
-        let appearance = cosmetics.assemble(&install, tpl, &[], &mut plan).ok()?;
-        plan.appearance(appearance).ok()?;
-    }
-    let cooked = plan.cook(&install, [0; 32]).ok()?;
-    let pack = Arc::new(Pack::open(&cooked.bytes.index, cooked.identity).ok()?);
-    Some((pack, cooked.bytes.shards))
+fn require_dota_dir() -> PathBuf {
+    PathBuf::from(env::var_os("DOTA_DIR").expect("DOTA_DIR must be set to game/dota"))
+}
+
+fn cook_full_scoped_pack(replay_path: &std::path::Path) -> (Arc<Pack>, Vec<Vec<u8>>, Descriptor) {
+    let dota_dir = require_dota_dir();
+    let summary = inspect_replay(replay_path).expect("inspect recorded replay");
+    let mut options = options_from_replay(dota_dir, &summary);
+    options.tier = Tier::Bc;
+    options.skip_mips = 1;
+    options.include_all_units = false;
+    let report = cook_pack(&options).expect("cook full scoped pack");
+    let pack = Arc::new(
+        Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open cooked pack"),
+    );
+    (pack, report.cooked.bytes.shards, report.descriptor)
 }
 
 pub(super) fn find_exact_tick_boundary(
@@ -73,7 +75,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     ));
     super::remove_if_exists(&replay_path);
 
-    let (trace, templates) = {
+    let trace = {
         let server = Server::solo_with_spectators_recording(replay_path.clone());
         let mut radiant = server.connect("left");
         radiant.until("first player seated", |app| {
@@ -91,21 +93,22 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
             client.until("opening record", |app| app.phase() == Phase::Playing);
         }
 
-        let templates = {
-            let f = spectator.frame();
-            [
-                f.hero(SlotId(0)).unwrap().observation().template.unwrap(),
-                f.hero(SlotId(1)).unwrap().observation().template.unwrap(),
-            ]
-        };
-
-        // Real gameplay orders so both heroes are actively moving (bracket[0] != bracket[1])
-        // with live ACT_DOTA_RUN poses and abilities leveled.
+        // Real gameplay orders: learn abilities, cast Berserker's Call, and move both heroes.
         let rs = radiant.frame().presented();
         radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
         let ds = dire.frame().presented();
         dire.act(Input::Play(ds, Action::Learn(AbilitySlot(0))));
         Client::step(&mut radiant, &mut dire);
+
+        let rs = radiant.frame().presented();
+        radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+        for _ in 0..8 {
+            Client::step(&mut radiant, &mut dire);
+            let target = radiant.app().latest_tick().expect("radiant tick");
+            spectator.until("spectator caught up on cast", |app| {
+                app.latest_tick().is_some_and(|t| t >= target)
+            });
+        }
 
         let rs = radiant.frame().presented();
         radiant.act(Input::Play(rs, Action::Move(Vec2::from_ints(8600, 8600))));
@@ -133,27 +136,26 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         radiant.act(Input::Leave);
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
-        (trace, templates)
+        trace
     };
 
+    let (pack, shards, desc) = cook_full_scoped_pack(&replay_path);
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
 
-    let cooked_pack = cook_hero_pack(templates);
     let viewport = [1280, 720];
     let mut clock = Clock::new(Manual::default());
     let base = clock.now().expect("base clock");
 
     let mount_common = |client: &mut PureCpuClient| {
-        if let Some((pack, shards)) = &cooked_pack {
-            feed_all_shards(client, base, Arc::clone(pack), None, |p, req| {
-                p.decode(req, &shards[req.ordinal()])
-            })
-            .expect("mount hero pack on CPU client");
-        }
-        client
-            .mount_hud(ui::bar(4), Vec::new(), BTreeMap::new())
-            .expect("mount HUD on CPU client");
+        feed_all_shards(
+            client,
+            base,
+            Arc::clone(&pack),
+            Some(desc.clone()),
+            |p, req| p.decode(req, &shards[req.ordinal()]),
+        )
+        .expect("mount full cooked pack with descriptor on CPU client");
     };
 
     // Two independent pure-CPU clients: one live network, one .drp recording.
@@ -235,19 +237,35 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
             (spec_tick, 0, spec_tick, 0),
         ),
     );
+    let live_stats = live_client.mount_stats();
     expect(
-        live_spec.draw.overlay.quads.is_empty(),
-        Expected::contract("pure-CPU DrawFrame includes real Panorama HUD quads", false),
-    );
-    if cooked_pack.is_some() {
-        expect(
+        (
+            live_stats.has_world,
+            live_stats.has_terrain_grid,
+            live_stats.has_hud,
+            live_stats.has_audio,
+            live_stats.particle_defs >= 1,
+            live_stats.errors,
+            live_spec.draw.overlay.quads.is_empty(),
+            live_spec.draw.overlay.page_keys.len()
+                > gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize,
             live_spec.draw.actors.len() >= 2,
-            Expected::contract(
-                "pure-CPU DrawFrame stages posed hero ActorDraws with bone palettes",
+        ),
+        Expected::contract(
+            "pure-CPU DrawFrame mounts full stock Descriptor (world, terrain, HUD, audio, particles, posed heroes, overlay page keys) with zero hydration errors",
+            (
+                true,
+                true,
+                true,
+                true,
+                true,
+                Default::default(),
+                false,
+                true,
                 true,
             ),
-        );
-    }
+        ),
+    );
     expect(
         live_spec.digest,
         Expected::contract(
@@ -256,10 +274,10 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         ),
     );
     expect(
-        live_spec.draw,
+        &live_spec.draw,
         Expected::contract(
             "live dotaoss_server and .drp recording produce identical DrawFrame under Spectator perspective",
-            rec_spec.draw,
+            &rec_spec.draw,
         ),
     );
 
@@ -333,29 +351,28 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         ),
     );
     expect(
-        live_rad.draw,
+        &live_rad.draw,
         Expected::contract(
             "live dotaoss_server and .drp recording produce identical DrawFrame under Radiant perspective",
-            rec_rad.draw,
+            &rec_rad.draw,
         ),
     );
     expect(
-        live_rad.digest != live_spec.digest,
+        (
+            live_rad.digest != live_spec.digest,
+            live_rad.draw.fog_visibility != live_spec.draw.fog_visibility,
+            live_rad.draw.fog_visibility.contains(&0),
+            live_rad.draw.fog_visibility.iter().any(|&v| v > 0),
+        ),
         Expected::contract(
-            "Radiant FoW perspective yields a distinct FrameDigest from Spectator",
-            true,
+            "Radiant FoW perspective with full MapFrame exercises real fog occlusion and differs from Spectator",
+            (true, true, true, true),
         ),
     );
 }
 
 #[test]
 fn shard_arrival_order_and_remount_are_deterministic() {
-    use dotaoss_proto::Target;
-    use gemdota2_assets::cook::{cook_pack, inspect_replay, options_from_replay};
-
-    let dota_dir = std::path::PathBuf::from(
-        env::var_os("DOTA_DIR").expect("DOTA_DIR must be set for shard-order hydration test"),
-    );
     let replay_path = env::temp_dir().join(format!(
         "gemdota2_wave_a4_shard_order_{}.drp",
         std::process::id()
@@ -388,17 +405,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
 
-    let summary = inspect_replay(&replay_path).expect("inspect recorded replay");
-    let mut options = options_from_replay(dota_dir, &summary);
-    options.tier = Tier::Bc;
-    options.skip_mips = 1;
-    options.include_all_units = false;
-    let report = cook_pack(&options).expect("cook full scoped pack");
-    let pack = Arc::new(
-        Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open cooked pack"),
-    );
-    let shards = report.cooked.bytes.shards;
-    let desc = report.descriptor;
+    let (pack, shards, desc) = cook_full_scoped_pack(&replay_path);
 
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
@@ -509,9 +516,13 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     );
 
     // 3. Remounting a pack cleanly resets and re-hydrates HUD, audio, rigs, and overlay pages.
-    feed_all_shards(&mut bulk, eval_at, Arc::clone(&pack), Some(desc), |p, req| {
-        p.decode(req, &shards[req.ordinal()])
-    })
+    feed_all_shards(
+        &mut bulk,
+        eval_at,
+        Arc::clone(&pack),
+        Some(desc.clone()),
+        |p, req| p.decode(req, &shards[req.ordinal()]),
+    )
     .expect("remount pack");
     let remounted_frame = bulk
         .prepare_frame(eval_at)
@@ -522,6 +533,29 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         Expected::contract(
             "remounting a pack cleanly re-hydrates all subsystems to identical MountStats and FrameDigest",
             (bulk_stats, bulk_frame.digest),
+        ),
+    );
+
+    // 4. Keymap parse errors surface in MountStats.errors.keymap instead of marking keys hydrated.
+    let mut err_client = PureCpuClient::new(Match::network(), base, viewport);
+    err_client
+        .select_keymap("MISSING_TEMPLATE")
+        .expect("select template before mount");
+    feed_all_shards(
+        &mut err_client,
+        base,
+        Arc::clone(&pack),
+        Some(desc),
+        |p, req| p.decode(req, &shards[req.ordinal()]),
+    )
+    .expect("mount pack with unknown keymap template");
+    err_client.hydrate_pack(base);
+    let err_stats = err_client.mount_stats();
+    expect(
+        (err_stats.has_keys, err_stats.errors.keymap >= 1),
+        Expected::contract(
+            "invalid keymap template surfaces in MountStats.errors.keymap without silently marking keys hydrated",
+            (false, true),
         ),
     );
 }

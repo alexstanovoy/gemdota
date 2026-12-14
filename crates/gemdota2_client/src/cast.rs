@@ -75,6 +75,7 @@ impl ActorPose {
         rig: &ActorRig,
         unit: &UnitSample<'_>,
         frame: &WorldFrame<'_>,
+        pose_errors: &mut u64,
     ) -> &[BonePose] {
         let mut sampler = PoseSampler::new(&rig.graph);
         let inputs = PoseInputs::new(&rig.graph);
@@ -103,7 +104,7 @@ impl ActorPose {
                 .layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs)
                 .is_err()
             {
-                // Fall back to bind pose if sequence layering fails for this graph.
+                *pose_errors = pose_errors.saturating_add(1);
             }
         }
         self.local.clear();
@@ -111,24 +112,27 @@ impl ActorPose {
         &self.local
     }
 
-    pub fn update_palette(&mut self, rig: &ActorRig) {
-        if self.matrices.solve(&rig.graph, &self.local).is_ok() {
-            self.palette.clear();
-            for m in self.matrices.palette() {
-                if let Ok(bone) = Bone::from_columns(m.to_cols_array_2d()) {
-                    self.palette.push(bone);
-                } else {
-                    self.palette.push(Bone::IDENTITY);
-                }
+    pub fn update_palette(&mut self, rig: &ActorRig, pose_errors: &mut u64) {
+        if self.matrices.solve(&rig.graph, &self.local).is_err() {
+            *pose_errors = pose_errors.saturating_add(1);
+            return;
+        }
+        self.palette.clear();
+        for m in self.matrices.palette() {
+            if let Ok(bone) = Bone::from_columns(m.to_cols_array_2d()) {
+                self.palette.push(bone);
+            } else {
+                *pose_errors = pose_errors.saturating_add(1);
+                self.palette.push(Bone::IDENTITY);
             }
-            for (wearable, palette) in rig.wearables.iter().zip(&mut self.wearable_palettes) {
-                palette.clear();
-                for mapped in &wearable.bone_merge {
-                    let bone = mapped
-                        .and_then(|idx| self.palette.get(usize::from(idx)).copied())
-                        .unwrap_or(Bone::IDENTITY);
-                    palette.push(bone);
-                }
+        }
+        for (wearable, palette) in rig.wearables.iter().zip(&mut self.wearable_palettes) {
+            palette.clear();
+            for mapped in &wearable.bone_merge {
+                let bone = mapped
+                    .and_then(|idx| self.palette.get(usize::from(idx)).copied())
+                    .unwrap_or(Bone::IDENTITY);
+                palette.push(bone);
             }
         }
     }
@@ -157,6 +161,8 @@ pub struct Cast {
     attempted_templates: BTreeSet<UnitTemplateId>,
     last_residency_version: u64,
     actors_capped: u64,
+    pose_errors: u64,
+    pick_errors: u64,
 }
 
 impl Cast {
@@ -166,11 +172,23 @@ impl Cast {
         self.attempted_templates.clear();
         self.last_residency_version = 0;
         self.actors_capped = 0;
+        self.pose_errors = 0;
+        self.pick_errors = 0;
     }
 
     #[must_use]
     pub fn actors_capped(&self) -> u64 {
         self.actors_capped
+    }
+
+    #[must_use]
+    pub fn pose_errors(&self) -> u64 {
+        self.pose_errors
+    }
+
+    #[must_use]
+    pub fn pick_errors(&self) -> u64 {
+        self.pick_errors
     }
 
     #[must_use]
@@ -224,7 +242,9 @@ impl Cast {
                 let Some(template) = unit.observation().template else {
                     continue;
                 };
-                let chosen_key = template.key().and_then(|key| app.appearance_key_by_name(key));
+                let chosen_key = template
+                    .key()
+                    .and_then(|key| app.appearance_key_by_name(key));
                 let needs_rebuild = self
                     .rigs
                     .get(&template)
@@ -294,8 +314,8 @@ impl Cast {
             if pose.template != template {
                 *pose = ActorPose::new(template, rig);
             }
-            pose.evaluate(rig, &unit, frame);
-            pose.update_palette(rig);
+            pose.evaluate(rig, &unit, frame, &mut self.pose_errors);
+            pose.update_palette(rig, &mut self.pose_errors);
 
             let z: Fixed = terrain.height_at(obs.pos);
             let mut transform = DrawTransform::IDENTITY;
@@ -370,6 +390,8 @@ impl Cast {
     ) {
         let rigs = &mut self.rigs;
         let poses = &mut self.poses;
+        let pose_errors = &mut self.pose_errors;
+        let pick_errors = &mut self.pick_errors;
         for unit in frame.units() {
             let obs = unit.observation();
             let Some(template) = obs.template else {
@@ -384,11 +406,11 @@ impl Cast {
             if pose_entry.template != template {
                 *pose_entry = ActorPose::new(template, rig);
             }
-            let local_pose = pose_entry.evaluate(rig, &unit, frame);
+            let local_pose = pose_entry.evaluate(rig, &unit, frame, pose_errors);
             if let Some(mesh) = &mut rig.pick_mesh {
                 let z: Fixed = terrain.height_at(obs.pos);
                 if picker.consider(obs.id, mesh, local_pose, z, 0).is_err() {
-                    // Skip unit if its posed pick mesh cannot be sampled on this frame.
+                    *pick_errors = pick_errors.saturating_add(1);
                 }
             }
         }

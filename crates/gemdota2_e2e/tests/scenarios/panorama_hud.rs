@@ -168,20 +168,22 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     let feed = Match::recording(replay_bytes, at(0), Perspective::Spectator).expect("open replay");
     let mut presenter = Presenter::new(feed, at(0), size);
     feed_all_shards(
-        &mut presenter,
+        presenter.client_mut(),
         at(0),
         Arc::new(pack),
         Some(desc),
         |p, req| cache.load(p, req),
     )
     .expect("feed shards");
-    presenter.attach_gpu(
-        device.clone(),
-        queue.clone(),
-        format,
-        size,
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            device.clone(),
+            queue.clone(),
+            format,
+            size,
+            Batching::Direct,
+        )
+        .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 
     // Seek right after Axe casts Berserker's Call (active buff + cooldown + mid-lane fight),

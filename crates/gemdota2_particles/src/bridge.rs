@@ -697,23 +697,31 @@ fn record(unsupported: &mut BTreeMap<String, usize>, class: &impl Class) {
             .or_default() += 1;
         return;
     }
-    struct Name(String);
+    struct Name {
+        text: String,
+        done: bool,
+    }
     impl Write for Name {
         fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            if self.done {
+                return Ok(());
+            }
             for character in text.chars() {
-                if matches!(character, '(' | '{' | ' ') || self.0.len() >= 128 {
-                    return Err(std::fmt::Error);
+                if matches!(character, '(' | '{' | ' ') || self.text.len() >= 128 {
+                    self.done = true;
+                    break;
                 }
-                self.0.push(character);
+                self.text.push(character);
             }
             Ok(())
         }
     }
-    let mut name = Name(String::new());
-    if write!(&mut name, "{class:?}").is_err() {
-        // Intentional early stop after the enum variant identifier.
-    }
-    *unsupported.entry(name.0).or_default() += 1;
+    let mut name = Name {
+        text: String::new(),
+        done: false,
+    };
+    write!(&mut name, "{class:?}").expect("Name::write_str is infallible");
+    *unsupported.entry(name.text).or_default() += 1;
 }
 
 trait Class: std::fmt::Debug {

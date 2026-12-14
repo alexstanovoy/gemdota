@@ -40,8 +40,7 @@ impl Ring {
         }
         for (index, [left, right]) in block.iter().enumerate() {
             let bits = u64::from(left.to_bits()) | (u64::from(right.to_bits()) << 32);
-            self.data[((at + index as u64) % self.data.len() as u64) as usize]
-                .store(bits, Relaxed);
+            self.data[((at + index as u64) % self.data.len() as u64) as usize].store(bits, Relaxed);
         }
         self.written.store(at + block.len() as u64, Release);
     }

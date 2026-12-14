@@ -464,20 +464,22 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .expect("open replay feed");
     let mut presenter = Presenter::new(feed, at(0), size);
     feed_all_shards(
-        &mut presenter,
+        presenter.client_mut(),
         at(0),
         Arc::new(pack),
         Some(desc),
         |p, req| cache.load(p, req),
     )
     .expect("feed all shards");
-    presenter.attach_gpu(
-        device.clone(),
-        queue.clone(),
-        format,
-        size,
-        Batching::Direct,
-    );
+    presenter
+        .attach_gpu(
+            device.clone(),
+            queue.clone(),
+            format,
+            size,
+            Batching::Direct,
+        )
+        .expect("attach GPU");
     presenter.hydrate_pack(at(0));
 
     // Jump to active mid-lane combat (~36 s in) and center on the hero before rendering.

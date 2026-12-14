@@ -257,6 +257,8 @@ pub struct CaptureMeta {
     pub tick: u32,
     pub fraction_q16: u16,
     pub game_micros: i64,
+    #[serde(default)]
+    pub capture_at_ns: u64,
     pub perspective: CapturePerspective,
     pub viewport: [u32; 2],
     pub resolved_pointer_pixels: Vec<Option<[u32; 2]>>,
@@ -518,12 +520,19 @@ pub async fn execute_capture(
         format,
         viewport,
         spec.batching.to_render(),
-    );
+    )?;
     presenter.hydrate_pack(base);
 
     let auth = presenter.match_snapshot(base).authority;
     let mut at = if auth.seek.is_some() {
-        let mut t = advance_ns(base, BASE_NANOS)?;
+        // When the caller passes an explicit non-zero timestamp `base` (e.g. matching a live
+        // capture instant), seek and pause directly at `base` so both Live and Recorded run at
+        // the exact same host `UiTime`. When starting at 0, advance to `BASE_NANOS` as before.
+        let mut t = if base.nanos() == 0 {
+            advance_ns(base, BASE_NANOS)?
+        } else {
+            base
+        };
         presenter.input(
             t,
             Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
@@ -541,7 +550,11 @@ pub async fn execute_capture(
             t = advance_ns(t, advance)?;
         }
         presenter.input(t, Input::Transport(Control::Pause))?;
-        advance_ns(t, 1_000_000)?
+        if base.nanos() == 0 {
+            advance_ns(t, 1_000_000)?
+        } else {
+            t
+        }
     } else {
         base
     };
@@ -630,7 +643,13 @@ pub async fn execute_capture(
         .ok_or_else(|| PresentError::Capture("missing world view for capture".into()))?;
     let ui_snapshot = presenter
         .hud_ui()
-        .map(|ui| snapshot_ui(ui, presenter.hud_texture_links(), presenter.hud_image_paths()))
+        .map(|ui| {
+            snapshot_ui(
+                ui,
+                presenter.hud_texture_links(),
+                presenter.hud_image_paths(),
+            )
+        })
         .unwrap_or_else(empty_ui_snapshot);
     let actual_perspective =
         CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
@@ -650,6 +669,7 @@ pub async fn execute_capture(
             tick: last.tick,
             fraction_q16: last.fraction_q16,
             game_micros: last.game_micros,
+            capture_at_ns: at.nanos(),
             perspective: actual_perspective,
             viewport,
             resolved_pointer_pixels,

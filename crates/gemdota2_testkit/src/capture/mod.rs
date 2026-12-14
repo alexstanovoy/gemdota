@@ -224,9 +224,7 @@ pub fn render_and_readback(
     let slice = staging.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |res| {
-        if tx.send(res).is_err() {
-            // Receiver dropped.
-        }
+        tx.send(res).expect("map_async receiver live");
     });
     device
         .poll(wgpu::PollType::wait_indefinitely())

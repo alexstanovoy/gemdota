@@ -589,7 +589,8 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
             },
         )
         .expect("connect live presenter spectator");
-    mount_pack_any(&mut live_presenter, base, &fx.pack_dir).expect("mount pack on live presenter");
+    mount_pack_any(live_presenter.client_mut(), base, &fx.pack_dir)
+        .expect("mount pack on live presenter");
     let mut last_at = base;
     for (at, bytes) in trace.deliveries(|_| Duration::from_nanos(0)) {
         live_presenter
@@ -600,7 +601,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     // Find an exact mid-match tick boundary (fraction == 0, with next = Some(T + 1)
     // present in BOTH live and recorded timelines).
     let (live_capture_at, target_tick) =
-        super::wave_a4::find_exact_tick_boundary(&live_presenter, last_at)
+        super::wave_a4::find_exact_tick_boundary(live_presenter.client(), last_at)
             .expect("live presenter reaches an exact tick boundary");
 
     let spec = CaptureSpec {
@@ -621,35 +622,29 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 
     let replay_bytes = fs::read(&replay_path).expect("read recorded drp");
     super::remove_if_exists(&replay_path);
-    let rec_spec = FrameSpec {
-        id: spec.id.clone(),
-        replay_path: None,
-        replay_bytes: Some(replay_bytes),
-        pack_dir: fx.pack_dir.clone(),
-        tick: live_cap.meta.tick,
-        fraction_q16: live_cap.meta.fraction_q16,
-        perspective: CapturePerspective::Spectator,
-        viewport,
-        camera: spec.camera,
-        zoom_steps: 0,
-        pointer_steps: Vec::new(),
-        batching: CaptureBatching::Indirect,
-    };
+    // Execute the recorded path at the EXACT SAME host capture timestamp `live_capture_at`
+    // so Live and Recorded share identical HUD `UiTime` (future-proof for B1 looping animations).
+    let rec_session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
+        .expect("open recorded Match");
+    let mut rec_presenter = Presenter::new(rec_session, base, viewport);
+    mount_pack_any(rec_presenter.client_mut(), base, &fx.pack_dir)
+        .expect("mount pack on recorded presenter");
     let rec_cap = native
-        .capture(&rec_spec)
+        .capture_presenter(&mut rec_presenter, live_capture_at, &spec)
         .expect("execute_capture on recorded .drp Presenter");
 
     let cmp = compare_captures(&live_cap, &rec_cap, &ParityPolicy::bitwise_identical());
     expect(
         (
             live_cap.frame_digest_blake3.len(),
+            live_cap.meta.capture_at_ns == rec_cap.meta.capture_at_ns,
             live_cap.frame_digest_blake3 == rec_cap.frame_digest_blake3,
             cmp.passed,
             cmp.failures,
         ),
         Expected::contract(
-            "execute_capture on live dotaoss_server and its .drp recording produce bit-exact FrameDigest, structure, and pixels through one unified pipeline",
-            (64, true, true, Vec::new()),
+            "execute_capture on live dotaoss_server and its .drp recording produce bit-exact FrameDigest, host capture timestamp, structure, and pixels through one unified pipeline",
+            (64, true, true, true, Vec::new()),
         ),
     );
 }

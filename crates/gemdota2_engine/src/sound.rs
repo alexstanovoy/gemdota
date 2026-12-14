@@ -2,8 +2,8 @@
 //! authorized binding at the logical marker, never a device play cursor.
 use crate::api::{Speed, TickRate};
 use alloc::{collections::BTreeMap, sync::Arc};
-use dotaoss_proto::{AbilityId, EntityId};
 use core::num::NonZeroU32;
+use dotaoss_proto::{AbilityId, EntityId};
 use gemdota2_audio::{
     self as audio, AudioEngine, Catalog, Command, Cue, Epoch, Error, GameTime, Media, Perspective,
     Rate, Request, Sample, Seed, Time,
@@ -63,7 +63,9 @@ impl Soundtrack {
         }
         let mut names = BTreeMap::new();
         for &id in abilities {
-            let key = dotaoss_core::ability_def(id).ok_or(Error::UnknownAsset)?.key;
+            let key = dotaoss_core::ability_def(id)
+                .ok_or(Error::UnknownAsset)?
+                .key;
             if names.insert(key, id).is_some() {
                 return Err(Error::DuplicateId);
             }

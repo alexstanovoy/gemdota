@@ -153,7 +153,13 @@ fn perspective_switch_reprojects_audio() {
         ),
         Expected::contract(
             "Spectator perspective switch re-projects audio listener, bumps epoch, and preserves active device generation",
-            (Some(AudioPerspective::Spectator), true, true, initial_gen, false),
+            (
+                Some(AudioPerspective::Spectator),
+                true,
+                true,
+                initial_gen,
+                false,
+            ),
         ),
     );
     drop(reader);

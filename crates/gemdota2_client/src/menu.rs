@@ -53,8 +53,10 @@ impl MenuStage {
         source: Pointer,
         gesture: Gesture,
         cursor: [u32; 2],
-    ) -> Option<Input> {
-        let (screen, _) = self.selection.as_mut()?;
+    ) -> Result<Option<Input>, ClientError> {
+        let Some((screen, _)) = self.selection.as_mut() else {
+            return Ok(None);
+        };
         let pt = screen
             .ui()
             .viewport()
@@ -64,9 +66,12 @@ impl MenuStage {
             Gesture::Up => PointerEvent::Up(pt),
             Gesture::Move | Gesture::Context(_) => PointerEvent::Move(pt),
         };
-        match screen.pointer(at, lobby, source, event) {
-            Ok(Some(SelectionAction::Submit(input))) => Some(input),
-            _ => None,
+        match screen
+            .pointer(at, lobby, source, event)
+            .map_err(|e| ClientError::Ui(format!("selection pointer: {e:?}")))?
+        {
+            Some(SelectionAction::Submit(input)) => Ok(Some(input)),
+            _ => Ok(None),
         }
     }
 
