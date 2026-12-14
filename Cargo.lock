@@ -707,13 +707,12 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dotaoss_core",
- "dotaoss_derive",
  "dotaoss_proto",
  "dotaoss_replay",
  "dotaoss_wire",
+ "dotaoss_world",
  "getrandom",
  "rand_chacha",
- "rustc-hash 2.1.4",
  "rustix 1.1.6",
  "signal-hook",
  "socket2",
@@ -726,6 +725,17 @@ dependencies = [
  "dotaoss_proto",
  "miniz_oxide 0.9.1",
  "socket2",
+]
+
+[[package]]
+name = "dotaoss_world"
+version = "0.1.0"
+dependencies = [
+ "dotaoss_core",
+ "dotaoss_derive",
+ "dotaoss_proto",
+ "rand_chacha",
+ "rustc-hash 2.1.4",
 ]
 
 [[package]]
