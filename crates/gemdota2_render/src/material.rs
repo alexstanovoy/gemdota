@@ -14,6 +14,17 @@ pub fn format(texture: &Texture) -> PageFormat {
 pub(crate) fn linear(value: f32) -> f32 {
     gemdota2_draw::overlay::srgb_to_linear(value)
 }
+
+/// Dota 2 build 7029 rational filmic tonemapper (`r_dota_tonemap = 1`).
+#[must_use]
+pub fn dota_filmic(value: f32) -> f32 {
+    if value.is_nan() || value <= 0.0 {
+        return 0.0;
+    }
+    let x = 0.6 * value.min(65504.0);
+    let mapped = (x * (15.8 * x + 2.12)) / (x * (1.2 * x + 5.92) + 1.9);
+    mapped.clamp(0.0, 1.0)
+}
 fn normal((image, packing): (Image, Packing)) -> (Image, NormalPacking) {
     (
         image,
@@ -450,5 +461,34 @@ impl<'a> Surfaces<'a> {
             m.surface = Surface::Unlit;
         }
         Ok(m)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dota_filmic;
+
+    #[test]
+    fn dota_filmic_is_monotonic_clamped_and_matches_7029_points() {
+        assert_eq!(dota_filmic(0.0), 0.0);
+        assert_eq!(dota_filmic(-1.0), 0.0);
+        assert_eq!(dota_filmic(f32::NAN), 0.0);
+        assert_eq!(dota_filmic(f32::NEG_INFINITY), 0.0);
+        assert_eq!(dota_filmic(f32::INFINITY), 1.0);
+        assert_eq!(dota_filmic(1.0e6), 1.0);
+
+        // Verified Dota 2 build 7029 points: shadows deepen, midtones lift.
+        assert!((dota_filmic(0.05) - 0.037_446).abs() < 1e-4);
+        assert!((dota_filmic(0.10) - 0.081_489).abs() < 1e-4);
+        assert!((dota_filmic(0.50) - 0.543_869).abs() < 1e-4);
+
+        let mut prev = 0.0_f32;
+        for step in 0..=2000 {
+            let x = step as f32 * 0.01;
+            let y = dota_filmic(x);
+            assert!(y.is_finite() && (0.0..=1.0).contains(&y));
+            assert!(y >= prev, "non-monotonic at x={x}: {y} < {prev}");
+            prev = y;
+        }
     }
 }

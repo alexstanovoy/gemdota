@@ -161,9 +161,17 @@ fn decode_color(color: vec4f, ycocg: bool) -> vec4f {
     return vec4f(linear, 1.0);
 }
 
+// Dota 2 build 7029 rational filmic tonemapper (`r_dota_tonemap = 1`).
+fn dota_filmic(color: vec3f) -> vec3f {
+    let x = 0.6 * clamp(color, vec3f(0.0), vec3f(65504.0));
+    let mapped = (x * (15.8 * x + 2.12)) / (x * (1.2 * x + 5.92) + 1.9);
+    return clamp(mapped, vec3f(0.0), vec3f(1.0));
+}
+
 fn display(linear: vec3f, encode_srgb: u32) -> vec3f {
     if encode_srgb == 0u { return linear; }
-    return select(1.055 * pow(linear, vec3f(1.0 / 2.4)) - 0.055, 12.92 * linear, linear <= vec3f(0.0031308));
+    let c = max(linear, vec3f(0.0));
+    return select(1.055 * pow(max(c, vec3f(1e-6)), vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308));
 }
 
 // Eight 16-byte rows in gemdota2_particles::gpu::Particle order.

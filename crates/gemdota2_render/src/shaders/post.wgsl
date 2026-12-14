@@ -23,7 +23,7 @@ fn border(p:vec2i)->vec4f{
 
 @fragment fn composite(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = textureLoad(hdr, vec2i(position.xy), 0);
-    let linear = max(pixel.rgb * frame.sun_exposure.w, vec3f(0.0));
+    let linear = dota_filmic(max(pixel.rgb * frame.sun_exposure.w, vec3f(0.0)));
     let edge=border(vec2i(position.xy));
     return vec4f(display(mix(linear,edge.rgb,edge.a), frame.encode_srgb),max(edge.a,pixel.a));
 }

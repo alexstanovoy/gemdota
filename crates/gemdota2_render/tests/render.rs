@@ -448,7 +448,31 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     .unwrap();
     renderer.draw(camera(), &target).unwrap();
     let cut = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(cut.color, expected.repeat(9));
+    // Dota 7029 filmic tonemapping runs on the linear HDR buffer before sRGB encoding.
+    let srgb_filmic = |channel: u8| -> u8 {
+        let lin = gemdota2_draw::overlay::srgb_to_linear(f32::from(channel) / 255.0);
+        let mapped = material::dota_filmic(lin);
+        let enc = if mapped <= 0.003_130_8 {
+            12.92 * mapped
+        } else {
+            1.055 * libm::powf(mapped, 1.0 / 2.4) - 0.055
+        };
+        (enc.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    let expected_filmic = [
+        srgb_filmic(expected[0]),
+        srgb_filmic(expected[1]),
+        srgb_filmic(expected[2]),
+        expected[3],
+    ];
+    for px in cut.color.as_chunks::<4>().0 {
+        for c in 0..4 {
+            assert!(
+                px[c].abs_diff(expected_filmic[c]) <= 1,
+                "cut pixel {px:?} vs expected filmic {expected_filmic:?}"
+            );
+        }
+    }
     assert_eq!(cut.depth, [0.5f32.to_bits(); 9]);
     apply(&mut renderer, 1, &[Delta::Keyframe(front_id, pose(cutoff))]).unwrap();
     renderer.draw(camera(), &target).unwrap();
@@ -1557,4 +1581,138 @@ fn particle_pipelines_compiled_once() {
         after_resize.color.iter().any(|&b| b > 0),
         "particle draw should produce visible pixels after targets-only resize"
     );
+}
+
+#[test]
+fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [Model {
+        capacity: 1,
+        bones: 1,
+        parts: &parts,
+    }];
+    let glyph = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let overlay_pages = vec![glyph; gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[unlit(0)],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 2,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let linear_to_srgb8 = |v: f32| -> u8 {
+        let enc = if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * libm::powf(v, 1.0 / 2.4) - 0.055
+        };
+        (enc.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+
+    // Unlit white quad tinted to linear 0.10 (shadow deepening) and 0.50 (midtone lift).
+    let mut seq = 0_u64;
+    for (gen_idx, tint_lin) in [(1_u32, 0.10_f32), (2_u32, 0.50_f32)] {
+        let actor = Instance {
+            tint: [tint_lin, tint_lin, tint_lin, 1.0],
+            ..instance(0)
+        };
+        apply(
+            &mut renderer,
+            seq,
+            &[
+                Delta::Spawn(id(0, gen_idx), actor, &[Bone::IDENTITY]),
+                fog(&[255]),
+            ],
+        )
+        .unwrap();
+        seq += 1;
+        renderer.draw(camera(), &target).unwrap();
+        let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let expected_filmic = linear_to_srgb8(material::dota_filmic(tint_lin));
+        let expected_linear = linear_to_srgb8(tint_lin);
+        let px = snap.color[0];
+        assert!(
+            px.abs_diff(expected_filmic) <= 1,
+            "main composite at linear {tint_lin}: got {px}, expected filmic {expected_filmic} (unmapped {expected_linear})"
+        );
+        assert_ne!(
+            px, expected_linear,
+            "main composite at linear {tint_lin} must apply filmic curve rather than linear passthrough"
+        );
+
+        // Verify portrait HDR->sRGB blit (`blur.wgsl` mode 0) applies the same filmic curve.
+        let mut plan = OffscreenPlan::default();
+        plan.scene_panels.push(OffscreenScenePanel {
+            atlas_rect: [0, 0, 8, 8],
+            view: camera(),
+            instances: vec![id(0, gen_idx)],
+            clear_color: [0.0, 0.0, 0.0, 1.0],
+        });
+        renderer.set_offscreen(plan);
+        let portrait_quad = Quad {
+            page: Some(OverlayPageId::SCENE_PORTRAIT),
+            corners: [[0, 0], [512, 0], [512, 512], [0, 512]],
+            clip: [0, 0, 512, 512],
+            uv: [
+                0.0,
+                0.0,
+                8.0 / gemdota2_draw::SCENE_PANEL_ATLAS_SIZE[0] as f32,
+                8.0 / gemdota2_draw::SCENE_PANEL_ATLAS_SIZE[1] as f32,
+            ],
+            tint: [1.0; 4],
+            ..Quad::default()
+        };
+        apply(
+            &mut renderer,
+            seq,
+            &[Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[portrait_quad],
+            }],
+        )
+        .unwrap();
+        seq += 1;
+        renderer.draw(camera(), &target).unwrap();
+        let p_snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        let p_px = p_snap.color[(4 * 8 + 4) * 4];
+        assert!(
+            p_px.abs_diff(expected_filmic) <= 1,
+            "portrait blit at linear {tint_lin}: got {p_px}, expected filmic {expected_filmic}"
+        );
+        renderer.set_offscreen(OffscreenPlan::default());
+        apply(
+            &mut renderer,
+            seq,
+            &[
+                Delta::TruncateQuads(0),
+                Delta::Despawn(id(0, gen_idx)),
+            ],
+        )
+        .unwrap();
+        seq += 1;
+    }
 }
