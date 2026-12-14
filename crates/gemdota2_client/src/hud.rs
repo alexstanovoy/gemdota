@@ -13,7 +13,7 @@ use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, Paint
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 use gemdota2_ui::{
-    ImageSource, Ui, Viewport,
+    ImageSource, PanelId, Ui, Viewport,
     draw::{DrawList, OffscreenSource, Op, ScenePanelAttrs, Source},
 };
 use std::collections::BTreeMap;
@@ -32,6 +32,7 @@ pub struct OffscreenAvailability {
 /// One `<DOTAScenePanel>` / `<DOTAPortrait>` packed into the dynamic scene-panel atlas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectedScenePanel {
+    pub doc_id: u32,
     pub panel_id: u32,
     pub kind: String,
     pub attrs: ScenePanelAttrs,
@@ -42,6 +43,7 @@ pub struct DetectedScenePanel {
 /// One `<DOTAParticleScenePanel>` packed into the dynamic particle-scene atlas.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectedParticleScene {
+    pub doc_id: u32,
     pub panel_id: u32,
     pub particle: Option<String>,
     pub attrs: ScenePanelAttrs,
@@ -71,8 +73,8 @@ pub struct UiSurface {
     pub clamped_frames: u64,
     prev_offscreen_active: [bool; 3],
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
-    prev_scene_uvs: Vec<(u32, [u32; 4])>,
-    prev_particle_uvs: Vec<(u32, [u32; 4])>,
+    prev_scene_uvs: Vec<(PanelId, [u32; 4])>,
+    prev_particle_uvs: Vec<(PanelId, [u32; 4])>,
 }
 
 impl UiSurface {
@@ -81,7 +83,14 @@ impl UiSurface {
         paths: Vec<String>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<Self, String> {
-        let list = ui.draw_list();
+        Self::from_draw_list(ui.draw_list(), paths, regions)
+    }
+
+    pub fn from_draw_list(
+        list: DrawList,
+        paths: Vec<String>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<Self, String> {
         let adapter = Panorama::new(&list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
         Ok(Self {
             list,
@@ -113,6 +122,29 @@ impl UiSurface {
         available: OffscreenAvailability,
     ) -> Result<DetectedOffscreen, String> {
         self.list.refresh(ui);
+        self.finish_refresh_offscreen(available, false)
+    }
+
+    pub fn refresh_draw_list_with_offscreen(
+        &mut self,
+        list: DrawList,
+        available: OffscreenAvailability,
+    ) -> Result<DetectedOffscreen, String> {
+        let reset = self.list.document() != list.document()
+            || !std::sync::Arc::ptr_eq(self.list.font_set(), list.font_set());
+        self.list = list;
+        if reset {
+            self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
+            self.publication = Publication::default();
+        }
+        self.finish_refresh_offscreen(available, true)
+    }
+
+    fn finish_refresh_offscreen(
+        &mut self,
+        available: OffscreenAvailability,
+        always_full: bool,
+    ) -> Result<DetectedOffscreen, String> {
         let packed_blur = if available.blur {
             pack_blur_layers(self.list.blur_layers())
         } else {
@@ -146,10 +178,10 @@ impl UiSurface {
                     .or_else(|| regions.get(&panorama_image_path(path)))
                     .copied(),
                 Source::Offscreen(OffscreenSource::ScenePanel { panel, .. }) => {
-                    scene_regions.get(&panel.slot()).copied()
+                    scene_regions.get(panel).copied()
                 }
                 Source::Offscreen(OffscreenSource::ParticleScene { panel, .. }) => {
-                    particle_regions.get(&panel.slot()).copied()
+                    particle_regions.get(panel).copied()
                 }
                 _ => None,
             }
@@ -169,16 +201,17 @@ impl UiSurface {
             .iter()
             .map(|slot| slot.map(|r| r.uv_q16))
             .collect();
-        let scene_uvs: Vec<(u32, [u32; 4])> = scene_regions
+        let scene_uvs: Vec<(PanelId, [u32; 4])> = scene_regions
             .iter()
             .map(|(&id, r)| (id, r.uv_q16))
             .collect();
-        let particle_uvs: Vec<(u32, [u32; 4])> = particle_regions
+        let particle_uvs: Vec<(PanelId, [u32; 4])> = particle_regions
             .iter()
             .map(|(&id, r)| (id, r.uv_q16))
             .collect();
         let active = [blur.is_some(), scene_active, particle_active];
-        let force_full = active != self.prev_offscreen_active
+        let force_full = always_full
+            || active != self.prev_offscreen_active
             || blur_uvs != self.prev_blur_uvs
             || scene_uvs != self.prev_scene_uvs
             || particle_uvs != self.prev_particle_uvs;
@@ -602,9 +635,9 @@ fn build_blur_pass(
 
 struct PackedOffscreenScenes {
     scene_panels: Vec<DetectedScenePanel>,
-    scene_regions: BTreeMap<u32, PaintRegion>,
+    scene_regions: BTreeMap<PanelId, PaintRegion>,
     particle_scenes: Vec<DetectedParticleScene>,
-    particle_regions: BTreeMap<u32, PaintRegion>,
+    particle_regions: BTreeMap<PanelId, PaintRegion>,
 }
 
 fn pack_scene_and_particle_panels(
@@ -627,7 +660,7 @@ fn pack_scene_and_particle_panels(
             Source::Offscreen(OffscreenSource::ScenePanel { panel, kind, attrs })
                 if available.scene_panel =>
             {
-                let id = panel.slot();
+                let id = *panel;
                 if scene_regions.contains_key(&id) || scene_panels.len() >= MAX_SCENE_PANELS {
                     continue;
                 }
@@ -636,7 +669,8 @@ fn pack_scene_and_particle_panels(
                     let region = scene_packer.paint_region(OverlayPageId::SCENE_PORTRAIT, rect);
                     scene_regions.insert(id, region);
                     scene_panels.push(DetectedScenePanel {
-                        panel_id: id,
+                        doc_id: id.document().get(),
+                        panel_id: id.slot(),
                         kind: kind.to_string(),
                         attrs: attrs.clone(),
                         atlas_rect: rect,
@@ -649,7 +683,7 @@ fn pack_scene_and_particle_panels(
                 particle,
                 attrs,
             }) if available.particle_scene => {
-                let id = panel.slot();
+                let id = *panel;
                 if particle_regions.contains_key(&id)
                     || particle_scenes.len() >= MAX_PARTICLE_SCENES
                 {
@@ -660,7 +694,8 @@ fn pack_scene_and_particle_panels(
                     let region = particle_packer.paint_region(OverlayPageId::SCENE_PARTICLE, rect);
                     particle_regions.insert(id, region);
                     particle_scenes.push(DetectedParticleScene {
-                        panel_id: id,
+                        doc_id: id.document().get(),
+                        panel_id: id.slot(),
                         particle: particle.as_deref().map(str::to_owned),
                         attrs: attrs.clone(),
                         atlas_rect: rect,

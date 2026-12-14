@@ -588,6 +588,12 @@ impl MenuStage {
         if self.settings_open() {
             return self.settings_ui();
         }
+        self.base_ui(phase)
+    }
+
+    /// Underlying menu UI behind an open modal (Dashboard or SelectionScreen), or `None` for match HUD.
+    #[must_use]
+    pub fn base_ui(&self, phase: Phase) -> Option<&Ui> {
         match phase {
             Phase::Selecting => self.selection_ui(),
             Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
@@ -595,6 +601,134 @@ impl MenuStage {
             }
             Phase::Starting | Phase::Playing | Phase::Ended(_) => None,
         }
+    }
+
+    pub fn present_settings(&mut self, at: Instant) -> Result<Option<&Ui>, ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(None);
+        };
+        settings
+            .ui
+            .present(UiTime::from_micros(at.nanos() / 1000))
+            .map_err(|e| ClientError::Ui(format!("settings present: {e:?}")))?;
+        Ok(Some(&settings.ui))
+    }
+
+    pub fn bind_selection_for_frame(
+        &mut self,
+        at: Instant,
+        lobby: LobbyView<'_>,
+    ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
+        let Some((screen, surface)) = &mut self.selection else {
+            return Ok(None);
+        };
+        screen
+            .bind(at, lobby)
+            .map_err(|e| ClientError::Ui(format!("selection bind: {e:?}")))?;
+        Ok(Some((screen.ui(), surface)))
+    }
+
+    pub fn bind_dashboard_for_frame(
+        &mut self,
+        at: Instant,
+        phase: Phase,
+        lobby: LobbyView<'_>,
+    ) -> Result<Option<(&Ui, &UiSurface)>, ClientError> {
+        let Some((dash, surface)) = &mut self.dashboard else {
+            return Ok(None);
+        };
+        let ui_time = UiTime::from_micros(at.nanos() / 1000);
+        let mode_tok = self
+            .locale
+            .as_ref()
+            .and_then(|l| l.token("DotaOSS_Local_Replays").ok())
+            .or_else(|| dash.ui.token("DotaOSS_Local_Replays").ok());
+        let region_tok = self
+            .locale
+            .as_ref()
+            .and_then(|l| l.token("DOTA_GoodGuys").ok())
+            .or_else(|| dash.ui.token("DOTA_GoodGuys").ok());
+
+        if phase == Phase::Lobby && !lobby.seats.is_empty() {
+            let title = PlayerText::new(&self.connect_address)
+                .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid lobby title"));
+            let host = PlayerText::new(&self.player_name)
+                .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host name"));
+            let room = lobby
+                .local_room(title, host)
+                .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
+            dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
+                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+        } else {
+            match self.view {
+                DashboardView::Home => {
+                    dash.bind(ui_time, Page::Home, self.dashboard_revision)
+                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+                DashboardView::Play(q) => {
+                    dash.bind(ui_time, Page::Play(q), self.dashboard_revision)
+                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+                DashboardView::Searching { started_at } => {
+                    let secs = at
+                        .since(started_at)
+                        .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
+                    dash.bind(
+                        ui_time,
+                        Page::Searching {
+                            elapsed_seconds: secs,
+                        },
+                        self.dashboard_revision,
+                    )
+                    .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+                DashboardView::Lobbies => {
+                    dash.bind(ui_time, Page::Lobbies, self.dashboard_revision)
+                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+                DashboardView::Recordings => {
+                    let rows: Vec<LobbyRow> =
+                        if let (Some(mode), Some(region)) = (mode_tok, region_tok) {
+                            self.recordings
+                                .iter()
+                                .take(16)
+                                .filter_map(|rec| {
+                                    let name = PlayerText::new(&rec.label).ok()?;
+                                    Some(LobbyRow {
+                                        name,
+                                        players: rec.players,
+                                        capacity: rec.capacity,
+                                        mode: mode.clone(),
+                                        region: region.clone(),
+                                        locked: false,
+                                    })
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                    dash.bind(ui_time, Page::Browser(&rows), self.dashboard_revision)
+                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+                DashboardView::Room => {
+                    let title = PlayerText::new(&self.connect_address)
+                        .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid title"));
+                    let host = PlayerText::new(&self.player_name)
+                        .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host"));
+                    let room = lobby
+                        .local_room(title, host)
+                        .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
+                    dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
+                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+                }
+            }
+        }
+        Ok(Some((&dash.ui, surface)))
+    }
+
+    #[must_use]
+    pub fn settings_regions(&self) -> Option<&BTreeMap<String, PaintRegion>> {
+        self.settings.as_ref().map(|(_, s)| &s.regions)
     }
 
     #[must_use]

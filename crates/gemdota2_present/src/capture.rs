@@ -1508,20 +1508,33 @@ async fn execute_capture_from_prepared(
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
     let mut blur_regions = last.blur_regions;
     let mut scene_panel_regions = last.scene_panel_regions;
-    if let Some(ui) = presenter.active_ui() {
-        let list = ui.draw_list();
-        for (region, layer) in blur_regions.iter_mut().zip(list.blur_layers()) {
-            if let Ok(panel) = ui.panel(layer.panel)
-                && let Some(name) = panel.name.as_deref()
-            {
-                region.panel_id = name.to_owned();
+    let ui_layers: Vec<&gemdota2_ui::Ui> = presenter
+        .base_ui()
+        .into_iter()
+        .chain(presenter.active_ui())
+        .collect();
+    if !ui_layers.is_empty() {
+        let mut blur_idx = 0usize;
+        for &ui in &ui_layers {
+            let list = ui.draw_list();
+            for layer in list.blur_layers() {
+                if let Some(region) = blur_regions.get_mut(blur_idx)
+                    && let Ok(panel) = ui.panel(layer.panel)
+                    && let Some(name) = panel.name.as_deref()
+                {
+                    region.panel_id = name.to_owned();
+                }
+                blur_idx += 1;
             }
         }
         for sp in &mut scene_panel_regions {
-            if let Some(panel) = ui.panels().iter().find(|p| p.id.slot() == sp.panel_slot)
-                && let Some(name) = panel.name.as_deref()
-            {
-                sp.panel_id = name.to_owned();
+            for &ui in &ui_layers {
+                if let Some(panel) = ui.panels().iter().find(|p| p.id.slot() == sp.panel_slot)
+                    && let Some(name) = panel.name.as_deref()
+                {
+                    sp.panel_id = name.to_owned();
+                    break;
+                }
             }
         }
     }
@@ -1777,7 +1790,7 @@ fn snapshot_ui(
         } else if panel.classes.iter().any(|c| {
             matches!(
                 c.as_str(),
-                "InnateIcon" | "Connector" | "ShopItemRowContainer"
+                "InnateIcon" | "Connector" | "ShopItemRowContainer" | "TickBox" | "RadioBox"
             )
         }) || panel.kind == "DOTAHotkey"
             || (panel.kind == "Label"

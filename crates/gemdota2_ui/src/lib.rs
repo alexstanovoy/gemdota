@@ -94,6 +94,10 @@ impl DocumentId {
     pub fn new(generation: u32) -> Option<Self> {
         NonZeroU32::new(generation).map(Self)
     }
+
+    pub fn get(self) -> u32 {
+        self.0.get()
+    }
 }
 
 /// Stable for the lifetime of a mounted document, including collapsed rows.

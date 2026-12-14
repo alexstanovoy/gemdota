@@ -1976,6 +1976,142 @@ fn settings_vsync_toggle_respects_host_capability_gating() {
 }
 
 #[test]
+fn settings_prunes_all_unwired_valve_controls_and_stays_within_container() {
+    use gemdota2_ui::menu::Settings;
+    let screen = Settings::mount(mount(48), |key| {
+        matches!(
+            key,
+            "VSyncToggle"
+                | "volume"
+                | "snd_gamevolume"
+                | "snd_musicvolume"
+                | "snd_voipvolume"
+                | "snd_gamevoicevolume"
+                | "dota_camera_edgemove"
+                | "dota_camera_speed"
+                | "dota_camera_disable_zoom"
+                | "dota_camera_hold_select_to_follow"
+                | "dota_minimap_position_option"
+                | "HeroAttack"
+                | "HeroMove"
+                | "HeroStop"
+                | "HeroHold"
+                | "SpectatorPause"
+                | "SpectatorStats"
+        )
+    })
+    .unwrap();
+    let section_names: Vec<(String, String)> = screen
+        .sections()
+        .iter()
+        .map(|&(sec, btn)| {
+            let p = screen.ui.panel(sec).unwrap();
+            let text = screen
+                .ui
+                .descendants(btn)
+                .unwrap()
+                .iter()
+                .find_map(|c| c.text.as_deref().map(str::to_owned))
+                .unwrap_or_default();
+            (p.name.as_deref().unwrap_or("?").to_owned(), text)
+        })
+        .collect();
+    assert_eq!(
+        section_names,
+        [
+            ("HotkeysSection".into(), "HOTKEYS".into()),
+            ("OptionsSection".into(), "OPTIONS".into()),
+            ("AudioSection".into(), "AUDIO".into()),
+            ("GraphicsSection".into(), "VIDEO".into()),
+        ],
+        "Settings must expose the clean 4-tab layout: {section_names:?}"
+    );
+    let vsync = screen.ui.resolve(screen.ui.root(), "VSyncToggle").unwrap();
+    let vp = screen.ui.panel(vsync).unwrap();
+    assert!(
+        vp.geometry.visible && vp.geometry.rect.size[0] >= U::px(60),
+        "VSyncToggle inside fit-children flow container must not collapse to zero width: {:?}",
+        vp.geometry.rect
+    );
+    assert!(
+        screen
+            .ui
+            .descendants(vsync)
+            .unwrap()
+            .iter()
+            .any(|c| c.geometry.visible
+                && c.classes.iter().any(|cl| cl == "TickBox")
+                && c.geometry.rect.size[0] >= U::px(16)),
+        "VSyncToggle must display a non-zero visible .TickBox child"
+    );
+    // Every section keeps its visible `.SettingsSectionTitle` heading (never accidentally pruned),
+    // and GraphicsSection has zero orphan trailing dividers.
+    for &(sec, _) in screen.sections() {
+        assert!(
+            screen.ui.descendants(sec).unwrap().iter().any(|c| {
+                c.geometry.visible
+                    && c.classes.iter().any(|cl| cl == "SettingsSectionTitle")
+                    && c.text.as_deref().is_some_and(|t| !t.is_empty())
+            }),
+            "section {:?} missing visible .SettingsSectionTitle heading",
+            screen.ui.panel(sec).unwrap().name
+        );
+    }
+    let gfx = screen
+        .ui
+        .resolve(screen.ui.root(), "GraphicsSection")
+        .unwrap();
+    assert!(
+        !screen
+            .ui
+            .descendants(gfx)
+            .unwrap()
+            .iter()
+            .any(|d| d.classes.iter().any(|c| c == "SettingsSectionDivider")),
+        "GraphicsSection should not retain orphan SettingsSectionDivider lines after pruning"
+    );
+    for dead in [
+        "UseBasicVideoButton",
+        "UseAdvancedVideoButton",
+        "VideoPresetsSlider",
+        "NormalMapToggle",
+        "GrassToggle",
+        "FSRToggle",
+        "ResetDefaultsButton",
+    ] {
+        assert!(
+            screen.ui.resolve(screen.ui.root(), dead).is_err(),
+            "unwired Valve control {dead} must be pruned from Settings"
+        );
+    }
+    let container_id = screen
+        .ui
+        .resolve(screen.ui.root(), "SettingsContainer")
+        .unwrap();
+    let container = screen.ui.panel(container_id).unwrap().geometry.rect;
+    let container_right = container.origin[0] + container.size[0];
+    let body = screen.ui.resolve(screen.ui.root(), "SettingsBody").unwrap();
+    let body_rect = screen.ui.panel(body).unwrap().geometry.rect;
+    assert!(
+        body_rect.origin[0] + body_rect.size[0] <= container_right + U::px(1),
+        "#SettingsBody overflows #SettingsContainer: body={body_rect:?} container={container:?}"
+    );
+    for child in screen.ui.descendants(body).unwrap() {
+        if child.geometry.visible && child.geometry.rect.size[0] > U::ZERO {
+            let right = child.geometry.rect.origin[0] + child.geometry.rect.size[0];
+            assert!(
+                right <= container_right + U::px(2),
+                "Settings descendant {:?} ({}) overflows #SettingsContainer: rect={:?} container={:?}",
+                child.name,
+                child.kind,
+                child.geometry.rect,
+                container
+            );
+        }
+    }
+}
+
+#[test]
 fn pick_supports_captains_mode_draft_team_slots_and_hero_search() {
     use gemdota2_ui::{
         PlayerText, Pointer, PointerEvent,

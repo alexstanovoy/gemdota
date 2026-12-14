@@ -245,6 +245,111 @@ impl DrawList {
         &self.updates
     }
 
+    /// Composite a modal `DrawList` above a `base` `DrawList`, inserting an optional
+    /// full-viewport translucent backdrop scrim (`#PopupManager` dimmer) between them.
+    /// Both lists share the same `Viewport` and `Arc<Fonts>` so one `Panorama` adapter
+    /// compiles base blur/scene layers, scrim, and modal into a single `Publication`.
+    #[must_use]
+    pub fn composite_over(base: &DrawList, modal: &DrawList, scrim: Option<Color>) -> Self {
+        let mut data = Stream {
+            ops: Vec::with_capacity(base.data.ops.len() + modal.data.ops.len() + 1),
+            quads: Vec::with_capacity(base.data.quads.len() + modal.data.quads.len() + 1),
+            text: Vec::with_capacity(base.data.text.len() + modal.data.text.len()),
+            clips: Vec::with_capacity(base.data.clips.len() + modal.data.clips.len()),
+        };
+        data.ops.extend_from_slice(&base.data.ops);
+        data.quads.extend(base.data.quads.iter().cloned());
+        data.text.extend(base.data.text.iter().cloned());
+        data.clips.extend_from_slice(&base.data.clips);
+
+        let mut blur_layers = base.blur_layers.clone();
+        if let Some(tint) = scrim
+            && tint[3] > 0
+        {
+            let ([ox, oy], [sw, sh]) = modal.viewport.physical_bounds();
+            let x0 = ox.saturating_mul(64);
+            let y0 = oy.saturating_mul(64);
+            let x1 = ox.saturating_add(sw).saturating_mul(64);
+            let y1 = oy.saturating_add(sh).saturating_mul(64);
+            let scrim_idx = data.quads.len() as u32;
+            data.quads.push(Quad {
+                panel: PanelId {
+                    document: modal.document,
+                    slot: 0,
+                },
+                source: Source::Solid,
+                corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                clip: [ox, oy, ox.saturating_add(sw), oy.saturating_add(sh)],
+                uv_q16: PaintRegion::FULL_UV,
+                tint,
+                brightness: Ratio::ONE,
+                saturation: Ratio::ONE,
+                contrast: Ratio::ONE,
+                hue_turn: 0,
+                radius: 0,
+                radii: [0; 4],
+                border: [0; 4],
+                progress: None,
+                radial_clip: None,
+                shadow_blur: 0,
+                shadow_mode: ShadowMode::None,
+                silhouette: false,
+                blend: BlendMode::Normal,
+                gradient: None,
+                opacity_mask: None,
+                opacity_brush: None,
+            });
+            data.ops.push(Op::Quad(scrim_idx));
+        }
+
+        let quad_off = data.quads.len() as u32;
+        let text_off = data.text.len() as u32;
+        let clip_off = data.clips.len() as u32;
+        let blur_off = blur_layers.len() as u16;
+
+        for layer in &modal.blur_layers {
+            if blur_layers.len() < MAX_BLUR_LAYERS {
+                blur_layers.push(layer.clone());
+            }
+        }
+        data.clips.extend_from_slice(&modal.data.clips);
+        for q in &modal.data.quads {
+            let mut shifted = q.clone();
+            if let Source::Offscreen(OffscreenSource::LayerBlur { layer }) = &mut shifted.source {
+                *layer = layer.saturating_add(blur_off);
+            }
+            data.quads.push(shifted);
+        }
+        for t in &modal.data.text {
+            let mut shifted = t.clone();
+            shifted.quads = (shifted.quads.start + quad_off)..(shifted.quads.end + quad_off);
+            data.text.push(shifted);
+        }
+        for &op in &modal.data.ops {
+            data.ops.push(match op {
+                Op::PushClip(c) => Op::PushClip(c + clip_off),
+                Op::Quad(q) => Op::Quad(q + quad_off),
+                Op::Text(t) => Op::Text(t + text_off),
+                Op::PopClip => Op::PopClip,
+            });
+        }
+
+        Self {
+            document: modal.document,
+            viewport: modal.viewport,
+            revision: 0,
+            order_revision: 0,
+            fonts: base.fonts.clone(),
+            data,
+            blur_layers,
+            in_blur: Vec::new(),
+            ranges: Vec::new(),
+            updates: Vec::new(),
+            scratch: Stream::default(),
+            stack: Vec::new(),
+        }
+    }
+
     pub fn refresh(&mut self, ui: &Ui) {
         self.updates.clear();
         if self.ranges.len() != ui.rows.len()
@@ -2389,5 +2494,96 @@ mod tests {
             !list.clips().iter().any(|c| c.panel == slot),
             "rounded panel with explicit overflow: noclip must skip pushing a clip"
         );
+    }
+
+    #[test]
+    fn composite_over_merges_base_scrim_and_modal_with_shifted_indices() {
+        let base_css = r#"
+            #BaseRoot { width: 100%; height: 100%; background-color: #102030ff; }
+            #BaseCard { width: 200px; height: 120px; border-radius: 12px; background-color: #304050ff; }
+            #BaseInner { width: 100px; height: 60px; background-color: #506070ff; }
+        "#;
+        let modal_css = r#"
+            #ModalRoot { width: 100%; height: 100%; }
+            #ModalBox { width: 400px; height: 300px; border-radius: 8px; background-color: #1f2123ff; }
+            #ModalBtn { width: 120px; height: 40px; background-color: #2c4a6eff; }
+        "#;
+        let base_sheet = parse_css(base_css).unwrap();
+        let modal_sheet = parse_css(modal_css).unwrap();
+        let vp = Viewport::new(1280, 720).unwrap();
+        let fonts = Arc::new(Fonts::default());
+        let base_layout = Layout {
+            styles: vec![StyleInclude {
+                path: "base.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("BaseRoot".into()),
+                children: vec![XmlPanel {
+                    kind: "Panel".into(),
+                    id: Some("BaseCard".into()),
+                    children: vec![XmlPanel {
+                        kind: "Panel".into(),
+                        id: Some("BaseInner".into()),
+                        ..XmlPanel::default()
+                    }],
+                    ..XmlPanel::default()
+                }],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let modal_layout = Layout {
+            styles: vec![StyleInclude {
+                path: "modal.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("ModalRoot".into()),
+                children: vec![XmlPanel {
+                    kind: "Panel".into(),
+                    id: Some("ModalBox".into()),
+                    children: vec![XmlPanel {
+                        kind: "Panel".into(),
+                        id: Some("ModalBtn".into()),
+                        ..XmlPanel::default()
+                    }],
+                    ..XmlPanel::default()
+                }],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut base_ui = Ui::from_styles(DocumentId::new(21).unwrap(), vp, base_layout, |_| {
+            Ok(base_sheet.clone())
+        })
+        .unwrap();
+        base_ui.set_fonts(fonts.clone());
+        base_ui.flush();
+        let mut modal_ui = Ui::from_styles(DocumentId::new(22).unwrap(), vp, modal_layout, |_| {
+            Ok(modal_sheet.clone())
+        })
+        .unwrap();
+        modal_ui.set_fonts(fonts);
+        modal_ui.flush();
+
+        let base_list = base_ui.draw_list();
+        let modal_list = modal_ui.draw_list();
+        let scrim = [6, 6, 6, 168];
+        let composed = DrawList::composite_over(&base_list, &modal_list, Some(scrim));
+
+        assert_eq!(
+            composed.quads().len(),
+            base_list.quads().len() + 1 + modal_list.quads().len()
+        );
+        assert_eq!(
+            composed.clips().len(),
+            base_list.clips().len() + modal_list.clips().len()
+        );
+        assert_eq!(composed.quads()[base_list.quads().len()].tint, scrim);
+
+        let mut adapter = Panorama::new(&composed, 128).unwrap();
+        let cut = adapter.prepare(&composed, |_| None).unwrap();
+        assert_eq!(cut.length as usize, composed.quads().len());
     }
 }

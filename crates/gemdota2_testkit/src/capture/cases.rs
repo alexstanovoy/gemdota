@@ -1897,16 +1897,89 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
     if cap.ui.quad_count == 0 {
         errs.push("Settings modal emitted 0 UI quads".into());
     }
-    for required in ["SettingsContainer", "VSyncToggle", "HotkeysSection"] {
+    for required in [
+        "SettingsContainer",
+        "VSyncToggle",
+        "HotkeysSection",
+        "OptionsSection",
+        "AudioSection",
+        "GraphicsSection",
+    ] {
         if !cap.ui.panels.iter().any(|p| p.id == required) {
             errs.push(format!("missing Settings panel {required}"));
         }
     }
-    if find_panel(&cap.ui.panels, "VSyncToggle").is_none() {
+    for dead in [
+        "UseBasicVideoButton",
+        "UseAdvancedVideoButton",
+        "VideoPresetsSlider",
+        "NormalMapToggle",
+        "GrassToggle",
+        "FSRToggle",
+    ] {
+        if cap.ui.panels.iter().any(|p| p.id == dead) {
+            errs.push(format!(
+                "unwired Valve control {dead} must not be mounted in Settings"
+            ));
+        }
+    }
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if let Some(vsync) = find_panel(&cap.ui.panels, "VSyncToggle") {
+        let has_tickbox = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.classes.iter().any(|c| c == "TickBox")
+                && is_descendant_of(p, vsync.slot, &by_slot)
+        });
+        if !has_tickbox {
+            errs.push("VSyncToggle should display a visible .TickBox child".into());
+        }
+    } else {
         errs.push(
             "VSyncToggle should be visible in Video section when native capabilities enabled"
                 .into(),
         );
+    }
+    if let (Some(container), Some(body)) = (
+        find_panel(&cap.ui.panels, "SettingsContainer"),
+        find_panel(&cap.ui.panels, "SettingsBody"),
+    ) {
+        let container_right = container.rect_q6[0] + container.rect_q6[2];
+        for p in &cap.ui.panels {
+            if p.visible
+                && p.rect_q6[2] > 0
+                && is_descendant_of(p, body.slot, &by_slot)
+                && p.rect_q6[0] + p.rect_q6[2] > container_right + 128
+            {
+                errs.push(format!(
+                    "Settings panel {:?} ({}) overflows #SettingsContainer right edge ({} > {})",
+                    p.id,
+                    p.kind,
+                    p.rect_q6[0] + p.rect_q6[2],
+                    container_right
+                ));
+                break;
+            }
+        }
+    }
+    // Modal compositing invariant (M5): outer backdrop margins around #SettingsContainer must be
+    // opaque (alpha == 255) and darkened/blurred Dashboard backdrop (never transparent or solid white).
+    let w = cap.image.width as usize;
+    let h = cap.image.height as usize;
+    if w >= 32 && h >= 32 && cap.rgba8.len() == w * h * 4 {
+        for (cx, cy) in [(8, 8), (w - 9, 8), (8, h - 9), (w - 9, h - 9)] {
+            let off = (cy * w + cx) * 4;
+            let px = &cap.rgba8[off..off + 4];
+            if px[3] != 255 {
+                errs.push(format!(
+                    "Settings modal outer margin pixel ({cx},{cy}) must be opaque (alpha==255), got {px:?}"
+                ));
+            }
+            if px[0] >= 220 && px[1] >= 220 && px[2] >= 220 {
+                errs.push(format!(
+                    "Settings modal outer margin pixel ({cx},{cy}) is white ({px:?}) instead of dimmed blurred backdrop"
+                ));
+            }
+        }
     }
     let has_raw_token = cap
         .ui

@@ -67,6 +67,82 @@ fn key(p: &Xml) -> Option<&str> {
         .or_else(|| (p.id.as_deref() == Some("VSyncToggle")).then_some("VSyncToggle"))
 }
 
+fn is_interactive_widget(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ToggleButton"
+            | "RadioButton"
+            | "Button"
+            | "TextButton"
+            | "TabButton"
+            | "Slider"
+            | "SlottedSlider"
+            | "DropDown"
+            | "TextEntry"
+            | "DOTASettingsCheckbox"
+            | "DOTASettingsSlider"
+            | "DOTASettingsEnum"
+            | "DOTASettingsEnumDropDown"
+            | "DOTASettingsKeyBinder"
+            | "DOTASettingsKeybinderV2"
+    ) || kind.starts_with("DOTASettings")
+}
+
+fn has_controls_or_subsections(node: &Xml) -> bool {
+    if key(node).is_some()
+        || is_interactive_widget(&node.kind)
+        || node.attr("subsection").is_some()
+    {
+        return true;
+    }
+    node.children.iter().any(has_controls_or_subsections)
+}
+
+fn is_section_header(node: &Xml) -> bool {
+    node.classes
+        .iter()
+        .any(|c| c == "SettingsSectionTitleContainer" || c == "SettingsSectionTitle")
+}
+
+fn is_divider_or_spacer(node: &Xml) -> bool {
+    node.kind == "Panel"
+        && node.children.is_empty()
+        && node.attr("src").is_none()
+        && node.attr("text").is_none()
+        && (node.classes.is_empty()
+            || node
+                .classes
+                .iter()
+                .all(|c| c.contains("Divider") || c.contains("Spacer")))
+}
+
+fn prune_unwired_widgets(node: &mut Xml) {
+    node.children
+        .retain_mut(|child| {
+            if is_interactive_widget(&child.kind) && key(child).is_none() {
+                return false;
+            }
+            prune_unwired_widgets(child);
+            true
+        });
+}
+
+fn trim_orphan_dividers(children: &mut Vec<Xml>) {
+    let mut cleaned: Vec<Xml> = Vec::with_capacity(children.len());
+    for child in children.drain(..) {
+        if is_divider_or_spacer(&child) {
+            if cleaned.is_empty() || cleaned.last().is_some_and(is_divider_or_spacer) {
+                continue;
+            }
+        }
+        cleaned.push(child);
+    }
+    while cleaned.last().is_some_and(is_divider_or_spacer) {
+        cleaned.pop();
+    }
+    *children = cleaned;
+}
+
 fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Locale) -> bool {
     if let Some(name) = key(node) {
         if !accept(name) {
@@ -84,13 +160,34 @@ fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Loc
         }
         return true;
     }
+    // Prune every unwired interactive widget (`RadioButton`, `ToggleButton`, `SlottedSlider`,
+    // `DropDown`, `Button`, etc.) instead of leaving dead Valve controls in the modal.
+    if is_interactive_widget(&node.kind) {
+        return false;
+    }
+    let mut keep_flags = Vec::with_capacity(node.children.len());
     let mut any = false;
-    node.children.retain_mut(|child| {
+    for child in &mut node.children {
+        if is_section_header(child) {
+            // Keep section title banners whenever their parent section survives, while still
+            // stripping any unwired auxiliary buttons (such as ResetDefaultsButton) inside them.
+            prune_unwired_widgets(child);
+            keep_flags.push(true);
+            continue;
+        }
+        let had_controls = has_controls_or_subsections(child);
         let found = supported(child, accept, locale);
         any |= found;
-        found || (key(child).is_none() && child.attr("subsection").is_none())
-    });
-    any
+        keep_flags.push(found || !had_controls);
+    }
+    if !any {
+        node.children.clear();
+        return false;
+    }
+    let mut flags = keep_flags.into_iter();
+    node.children.retain(|_| flags.next().unwrap_or(false));
+    trim_orphan_dividers(&mut node.children);
+    true
 }
 
 fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Document, Error> {
@@ -108,6 +205,58 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
     let body = element(tree, "SettingsBody")?;
     body.children.retain_mut(|section| {
         section.attr("section").is_some() && supported(section, &accept, stock.locale())
+    });
+    // Fold Spectator Hotkeys under the Hotkeys tab so Settings presents the clean 4-tab
+    // structure (Hotkeys, Options, Audio, Video) matching Dota 7.42a + original gemdota.
+    if let Some(spec_idx) = body
+        .children
+        .iter()
+        .position(|s| s.id.as_deref() == Some("SpectatorHotkeysSection"))
+        && body
+            .children
+            .iter()
+            .any(|s| s.id.as_deref() == Some("HotkeysSection"))
+    {
+        let mut spec = body.children.remove(spec_idx);
+        spec.attributes.retain(|a| a.name != "section");
+        if let Some(hotkeys) = body
+            .children
+            .iter_mut()
+            .find(|s| s.id.as_deref() == Some("HotkeysSection"))
+        {
+            hotkeys.children.push(spec);
+        }
+    }
+    // Use the stock `#dota_settings_options` title on OptionsSection so the 4 tabs read
+    // HOTKEYS, OPTIONS, AUDIO, VIDEO across all installed languages.
+    if stock.locale().token("#dota_settings_options").is_ok()
+        && let Some(options) = body
+            .children
+            .iter_mut()
+            .find(|s| s.id.as_deref() == Some("OptionsSection"))
+    {
+        if let Some(attr) = options.attributes.iter_mut().find(|a| a.name == "section") {
+            attr.value = "#dota_settings_options".into();
+        }
+        fn set_section_title(node: &mut Xml, token: &str) {
+            if node.classes.iter().any(|c| c == "SettingsSectionTitle")
+                && let Some(a) = node.attributes.iter_mut().find(|a| a.name == "text")
+            {
+                a.value = token.into();
+            }
+            for child in &mut node.children {
+                set_section_title(child, token);
+            }
+        }
+        set_section_title(options, "#dota_settings_options");
+    }
+    // Canonical 4-tab order: Hotkeys, Options, Audio, Video.
+    body.children.sort_by_key(|s| match s.id.as_deref() {
+        Some("HotkeysSection") => 0u8,
+        Some("OptionsSection") => 1,
+        Some("AudioSection") => 2,
+        Some("GraphicsSection") => 3,
+        _ => 4,
     });
     let mut tabs = Vec::new();
     for (n, section) in body.children.iter().enumerate() {

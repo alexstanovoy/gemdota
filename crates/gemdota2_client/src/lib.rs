@@ -47,6 +47,9 @@ use std::{
 pub const PRODUCT_SAFE: bool = gemdota2_engine::api::PRODUCT_SAFE && gemdota2_draw::PRODUCT_SAFE;
 
 const EDGE_PAN_MARGIN_PX: u32 = 24;
+/// Stock `#PopupManager` translucent dark backdrop scrim composited between the blurred
+/// base surface (`Dashboard`/`Selection`/`Hud`) and an open modal such as Settings.
+const MODAL_SCRIM_RGBA: [u8; 4] = [6, 6, 6, 168];
 
 /// Diagnostic summary of subsystems hydrated from the mounted pack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -128,8 +131,20 @@ enum ActiveSurface {
     None,
     Dashboard,
     Settings,
+    ModalOverDashboard,
+    ModalOverSelection,
+    ModalOverHud,
     Selection,
     Hud,
+}
+
+impl ActiveSurface {
+    const fn is_composed_modal(self) -> bool {
+        matches!(
+            self,
+            Self::ModalOverDashboard | Self::ModalOverSelection | Self::ModalOverHud
+        )
+    }
 }
 
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
@@ -144,6 +159,7 @@ pub struct Client {
     custom_terrain: bool,
     hud: hud::HudStage,
     menu: menu::MenuStage,
+    modal_surface: Option<hud::UiSurface>,
     last_active_surface: ActiveSurface,
     cast: cast::Cast,
     effects: effects::EffectStage,
@@ -181,6 +197,7 @@ impl Client {
             custom_terrain: false,
             hud: hud::HudStage::default(),
             menu: menu::MenuStage::default(),
+            modal_surface: None,
             last_active_surface: ActiveSurface::None,
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
@@ -246,6 +263,7 @@ impl Client {
         self.effects.reset_compiled();
         self.hud.clear();
         self.menu.clear();
+        self.modal_surface = None;
         self.last_active_surface = ActiveSurface::None;
         self.settings_requested = false;
         self.last_at = at;
@@ -384,11 +402,10 @@ impl Client {
             || self.menu.settings_needs_remount();
         let want_hud = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
         let want_selection = phase == Phase::Selecting;
-        let want_dashboard = !want_settings
-            && matches!(
-                phase,
-                Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
-            );
+        let want_dashboard = matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        );
 
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
@@ -854,6 +871,11 @@ impl Client {
 
     #[must_use]
     pub fn active_publication(&self, phase: Phase) -> Option<&Publication> {
+        if self.last_active_surface.is_composed_modal()
+            && let Some(surface) = &self.modal_surface
+        {
+            return Some(&surface.publication);
+        }
         if let Some(pub_ref) = self.menu.publication(phase) {
             return Some(pub_ref);
         }
@@ -864,6 +886,16 @@ impl Client {
     pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
         let phase = self.phase();
         self.menu.active_ui(phase).or_else(|| self.hud.ui())
+    }
+
+    /// Underlying base UI behind an open modal overlay (Dashboard, SelectionScreen, or MatchHud).
+    #[must_use]
+    pub fn base_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        if !self.menu.settings_open() {
+            return None;
+        }
+        let phase = self.phase();
+        self.menu.base_ui(phase).or_else(|| self.hud.ui())
     }
 
     #[must_use]
@@ -1058,7 +1090,9 @@ impl Client {
 
     #[must_use]
     pub fn clamped_frames(&self) -> u64 {
-        self.hud.clamped_frames() + self.menu.clamped_frames()
+        self.hud.clamped_frames()
+            + self.menu.clamped_frames()
+            + self.modal_surface.as_ref().map_or(0, |s| s.clamped_frames)
     }
 
     #[must_use]
@@ -1964,47 +1998,61 @@ impl Client {
             {
                 revision_bumped = true;
             }
-            if self.menu.active_ui(snap.phase).is_some()
-                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
-                && let Some(ui) = self.menu.active_ui(snap.phase)
-                && hydrate::collect_stock_image_links_for_ui(
-                    pack,
-                    assets,
-                    ui,
-                    &mut self.hydrated.hud_image_links,
-                )
-            {
-                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
-                    &mut self.overlay_pages,
-                    pack,
-                    assets,
-                    &self.hydrated.menu_texture_links,
-                    &self.hydrated.hud_image_links,
-                );
-                self.menu.set_regions(&menu_tex_regions, &regions)?;
-            } else if snap.phase != Phase::Selecting
-                && snap.frame.is_some()
-                && self.hud.bind_snapshot(app, &snap)?
-                && self.hydrated.hud_hydrated
-                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
-                && let Some((hud, _)) = &mut self.hud.hud
-            {
-                let list = hud.ui().draw_list();
-                if hydrate::collect_stock_image_links(
-                    pack,
-                    assets,
-                    &list,
-                    &mut self.hydrated.hud_image_links,
-                    Some(hud),
-                ) {
-                    let (texture_regions, regions) = hydrate::register_overlay_textures(
+            if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
+                let mut menu_links_added = false;
+                if let Some(ui) = self.menu.active_ui(snap.phase) {
+                    menu_links_added |= hydrate::collect_stock_image_links_for_ui(
+                        pack,
+                        assets,
+                        ui,
+                        &mut self.hydrated.hud_image_links,
+                    );
+                }
+                if self.menu.settings_open()
+                    && let Some(base_ui) = self.menu.base_ui(snap.phase)
+                {
+                    menu_links_added |= hydrate::collect_stock_image_links_for_ui(
+                        pack,
+                        assets,
+                        base_ui,
+                        &mut self.hydrated.hud_image_links,
+                    );
+                }
+                if menu_links_added {
+                    let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                         &mut self.overlay_pages,
                         pack,
                         assets,
-                        &self.hydrated.hud_texture_links,
+                        &self.hydrated.menu_texture_links,
                         &self.hydrated.hud_image_links,
                     );
-                    self.hud.set_regions(texture_regions, regions)?;
+                    self.menu.set_regions(&menu_tex_regions, &regions)?;
+                    self.modal_surface = None;
+                }
+                if snap.phase != Phase::Selecting
+                    && snap.frame.is_some()
+                    && self.hud.bind_snapshot(app, &snap)?
+                    && self.hydrated.hud_hydrated
+                    && let Some((hud, _)) = &mut self.hud.hud
+                {
+                    let list = hud.ui().draw_list();
+                    if hydrate::collect_stock_image_links(
+                        pack,
+                        assets,
+                        &list,
+                        &mut self.hydrated.hud_image_links,
+                        Some(hud),
+                    ) {
+                        let (texture_regions, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &self.hydrated.hud_texture_links,
+                            &self.hydrated.hud_image_links,
+                        );
+                        self.hud.set_regions(texture_regions, regions)?;
+                        self.modal_surface = None;
+                    }
                 }
             }
             snap.frame.as_ref().map_or(
@@ -2034,6 +2082,7 @@ impl Client {
         self.fog.invalidate();
         self.hud.invalidate()?;
         self.menu.invalidate()?;
+        self.modal_surface = None;
         Ok(())
     }
 
@@ -2090,7 +2139,19 @@ impl Client {
         };
 
         let target_surface = if self.menu.settings_open() {
-            ActiveSurface::Settings
+            if phase == Phase::Selecting && self.menu.has_selection() {
+                ActiveSurface::ModalOverSelection
+            } else if matches!(
+                phase,
+                Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+            ) && self.menu.has_dashboard()
+            {
+                ActiveSurface::ModalOverDashboard
+            } else if snap.frame.is_some() && self.hud.is_mounted() {
+                ActiveSurface::ModalOverHud
+            } else {
+                ActiveSurface::Settings
+            }
         } else if phase == Phase::Selecting && self.menu.has_selection() {
             ActiveSurface::Selection
         } else if matches!(
@@ -2105,12 +2166,16 @@ impl Client {
             ActiveSurface::None
         };
         if target_surface != self.last_active_surface {
+            self.modal_surface = None;
             match target_surface {
                 ActiveSurface::Dashboard => self.menu.invalidate_dashboard()?,
                 ActiveSurface::Settings => self.menu.invalidate_settings()?,
                 ActiveSurface::Selection => self.menu.invalidate_selection()?,
                 ActiveSurface::Hud => self.hud.invalidate()?,
-                ActiveSurface::None => {}
+                ActiveSurface::ModalOverDashboard
+                | ActiveSurface::ModalOverSelection
+                | ActiveSurface::ModalOverHud
+                | ActiveSurface::None => {}
             }
             self.last_active_surface = target_surface;
         }
@@ -2131,6 +2196,105 @@ impl Client {
                         OverlayFrame::default(),
                         hud::DetectedOffscreen::default(),
                     ),
+                }
+            }
+            ActiveSurface::ModalOverDashboard
+            | ActiveSurface::ModalOverSelection
+            | ActiveSurface::ModalOverHud => {
+                let (base_list, paths, tex_links, tex_regions, mut regions) = match target_surface {
+                    ActiveSurface::ModalOverDashboard => {
+                        let Some((ui, surf)) =
+                            self.menu.bind_dashboard_for_frame(at, phase, snap.lobby)?
+                        else {
+                            return Ok(None);
+                        };
+                        (
+                            ui.draw_list(),
+                            surf.paths.clone(),
+                            surf.texture_links.clone(),
+                            surf.texture_regions.clone(),
+                            surf.regions.clone(),
+                        )
+                    }
+                    ActiveSurface::ModalOverSelection => {
+                        let Some((ui, surf)) = self.menu.bind_selection_for_frame(at, snap.lobby)?
+                        else {
+                            return Ok(None);
+                        };
+                        (
+                            ui.draw_list(),
+                            surf.paths.clone(),
+                            surf.texture_links.clone(),
+                            surf.texture_regions.clone(),
+                            surf.regions.clone(),
+                        )
+                    }
+                    ActiveSurface::ModalOverHud => {
+                        let frustum = self.project_minimap_frustum(at, hero_pos);
+                        self.hud.set_minimap_frustum(frustum);
+                        if let Some(hud) = self.hud.match_hud_mut() {
+                            hud.set_keys(self.router.keys());
+                        }
+                        if bind_hud {
+                            self.hud.bind_snapshot(self.session.app(), &snap)?;
+                        }
+                        let Some((hud, surf)) = &self.hud.hud else {
+                            return Ok(None);
+                        };
+                        (
+                            hud.ui().draw_list(),
+                            surf.paths.clone(),
+                            surf.texture_links.clone(),
+                            surf.texture_regions.clone(),
+                            surf.regions.clone(),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                if let Some(settings_regions) = self.menu.settings_regions() {
+                    regions.extend(settings_regions.clone());
+                }
+                if let Some(settings_ui) = self.menu.present_settings(at)? {
+                    let modal_list = settings_ui.draw_list();
+                    let composed = gemdota2_ui::draw::DrawList::composite_over(
+                        &base_list,
+                        &modal_list,
+                        Some(MODAL_SCRIM_RGBA),
+                    );
+                    let surface = match &mut self.modal_surface {
+                        Some(s) => {
+                            s.paths = paths;
+                            s.texture_links = tex_links;
+                            s.texture_regions = tex_regions;
+                            s.regions = regions;
+                            s
+                        }
+                        slot @ None => {
+                            let mut s = hud::UiSurface::from_draw_list(
+                                gemdota2_ui::draw::DrawList::composite_over(
+                                    &base_list,
+                                    &modal_list,
+                                    Some(MODAL_SCRIM_RGBA),
+                                ),
+                                paths,
+                                regions,
+                            )
+                            .map_err(ClientError::Ui)?;
+                            s.texture_links = tex_links;
+                            s.texture_regions = tex_regions;
+                            slot.insert(s)
+                        }
+                    };
+                    let detected = surface
+                        .refresh_draw_list_with_offscreen(composed, offscreen_avail)
+                        .map_err(ClientError::Ui)?;
+                    (true, surface.overlay_frame(page_keys), detected)
+                } else {
+                    (
+                        false,
+                        OverlayFrame::default(),
+                        hud::DetectedOffscreen::default(),
+                    )
                 }
             }
             ActiveSurface::Hud => {
@@ -2169,6 +2333,7 @@ impl Client {
             for panel in detected_offscreen.scene_panels {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.scene_panel.",
+                    panel.doc_id,
                     panel.panel_id,
                     &panel.kind,
                     &panel.attrs,
@@ -2214,6 +2379,7 @@ impl Client {
                 // preview particle systems outside world entities arrive in Phase C1 `Resident`.
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
+                    ps.doc_id,
                     ps.panel_id,
                     ps.particle.as_deref().unwrap_or(""),
                     &ps.attrs,
@@ -2427,12 +2593,14 @@ fn w3c_printable_char(code: &str, modifiers: Modifiers) -> Option<char> {
 
 fn scene_panel_residency_key(
     tag: &[u8],
+    doc_id: u32,
     panel_id: u32,
     primary: &str,
     attrs: &gemdota2_ui::draw::ScenePanelAttrs,
 ) -> ResidencyKey {
     let mut h = blake3::Hasher::new();
     h.update(tag);
+    h.update(&doc_id.to_le_bytes());
     h.update(&panel_id.to_le_bytes());
     h.update(&(primary.len() as u64).to_le_bytes());
     h.update(primary.as_bytes());

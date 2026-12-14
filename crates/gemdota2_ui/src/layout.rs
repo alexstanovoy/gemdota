@@ -515,12 +515,18 @@ impl Ui {
             }
             let cache = &self.nodes[child].cache;
             // A percentage waits for intrinsic siblings. A full-size wrapper
-            // with no intrinsic extent inherits its containing constraint.
+            // with no intrinsic extent inherits its containing constraint (both axes
+            // for Flow::None, and horizontal width for a bounded Flow::Down column
+            // whose children are all width: 100%).
             // Internal CircularProgressBar _BG/_FG pieces fill their host
             // instead of expanding an unsized CircularProgressBar.
-            if flow == Flow::None && self.rows[i].kind != "CircularProgressBar" {
+            let bounded = self.nodes[i].cache.bounded;
+            if self.rows[i].kind != "CircularProgressBar" {
                 for axis in 0..2 {
-                    fills[axis] |= fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
+                    if flow == Flow::None || (flow == Flow::Down && axis == 0 && bounded[0]) {
+                        fills[axis] |=
+                            fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
+                    }
                 }
             }
             let extent = |axis: usize| {
