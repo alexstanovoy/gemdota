@@ -112,7 +112,7 @@ fn terrain_sample(page:texture_2d_array<f32>, bump:texture_2d_array<f32>, uv:vec
 }
 
 fn modulation(x:f32,mask:f32,softness:f32)->f32{
-    let s=max(0.5*softness,0.0001);
+    let s=max(softness,0.0001);
     return smoothstep(max(0.0,mask-s),min(1.0,mask+s),x);
 }
 
@@ -180,6 +180,7 @@ struct Surface {
     exponent: f32,
     rim: vec3f,
     emission: vec3f,
+    self_illum: f32,
     diffuse: vec3f,
 }
 
@@ -205,10 +206,11 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3
     var tint = m.tint.rgb * i.tint.rgb;
     var specular = m.specular_exponent.rgb;
     var exponent = m.specular_exponent.w;
-    var emission = m.emission.rgb;
+    var emission = vec3f(0.0);
+    var self_illum = 0.0;
     var rim = m.rim.rgb;
     let nl = dot(n, frame.light.xyz);
-    var diffuse = vec3f(saturate(nl));
+    var diffuse = vec3f(select(saturate(nl), nl * 0.5 + 0.5, m.flags.x == 1u));
     if m.flags.x == 1u {
         let paint = base * tint;
         let metal = max(a.b, m.floors.x);
@@ -226,15 +228,19 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3
         }
         specular = mix(paint, specular, b.b) * m.hero.x * max(b.r, m.floors.z) * max(fresnel.b, metal);
         exponent *= max(b.a, m.floors.w);
-        rim *= max(b.g,m.hero.y) * fresnel.r * (1.0 - metal);
-        emission *= max(a.a, m.floors.y);
+        rim *= max(b.g,m.hero.y) * max(0.0, n.z) * fresnel.r * (1.0 - metal);
+        self_illum = saturate(max(a.a, m.floors.y));
+        emission = select(paint, paint * m.emission.rgb, any(m.emission.rgb > vec3f(0.0)));
         tint *= 1.0 - metal;
     } else if m.flags.x == 2u {
         if m.flags.z != 0u { tint = mix(m.secondary_cutoff.rgb, tint, a.g); }
         specular *= b.r;
-        emission *= b.g;
+        if m.flags.w != 0u {
+            self_illum = saturate(b.b);
+            emission = base * tint;
+        }
     }
-    return Surface(base * tint, n, specular, max(1.0, exponent), rim, base * emission, diffuse);
+    return Surface(base * tint, n, specular, max(1.0, exponent), rim, emission, self_illum, diffuse);
 }
 
 fn shadow_visibility(world: vec3f) -> f32 {
@@ -332,7 +338,20 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let shadow_factor = shadow_visibility(i.world);
     let s=evaluate(i,m,base.rgb,front,eye,ts,shadow_factor);
     var color = s.color;
-    if m.flags.x == 4u {color=water(i,m,eye);} else if m.flags.x != 0u {
+    if m.flags.x == 4u {color=water(i,m,eye);} else if m.flags.x == 1u {
+        let reach=shadow_factor*s.diffuse;
+        let direct=frame.sun_exposure.rgb*reach;
+        var indirect=frame.ambient_fog.rgb;
+        if frame.shade.w>0. {
+            indirect=frame.ambient_fog.rgb*saturate(dot(s.normal,frame.ambient_direction.xyz));
+        }
+        let nl=saturate(dot(s.normal,frame.light.xyz));
+        let r_dot_l=saturate(dot(frame.light.xyz,reflect(-eye,s.normal)));
+        let spec=nl*pow(max(0.001,r_dot_l),s.exponent);
+        let spec_light=frame.sun_exposure.rgb*shadow_factor;
+        let lit=s.color*(indirect*m.factors.y+direct)+spec_light*spec*s.specular+s.rim;
+        color=mix(lit,s.emission,s.self_illum);
+    } else if m.flags.x != 0u {
         let reach=shadow_factor*s.diffuse;
         let direct=frame.sun_exposure.rgb*reach;
         var indirect=frame.ambient_fog.rgb;
@@ -345,11 +364,10 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
             spec_dir=frame.specular_direction.xyz;
             spec_light=frame.specular.rgb*shadow_factor;
         }
-        let half_vector=spec_dir+eye;
-        let blinn=dot(s.normal,half_vector)*inverseSqrt(max(dot(half_vector,half_vector),1e-12));
-        let phong=dot(spec_dir,reflect(-eye,s.normal));
-        let spec=pow(saturate(select(phong,blinn,m.flags.x==1u)),s.exponent);
-        color = s.color * (indirect*m.factors.y+direct) + spec_light*spec*s.specular + s.rim + s.emission;
+        let r_dot_l=saturate(dot(spec_dir,reflect(-eye,s.normal)));
+        let spec=select(0.0,pow(max(r_dot_l,1e-6),s.exponent),r_dot_l>0.0);
+        let lit=s.color*(indirect*m.factors.y+direct)+spec_light*spec*s.specular+s.rim;
+        color=mix(lit,s.emission,s.self_illum);
     }
     if base.a < m.secondary_cutoff.w { discard; }
     let is_opaque = m.lookups.w == 1u;

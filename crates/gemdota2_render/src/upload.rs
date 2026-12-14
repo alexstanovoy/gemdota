@@ -1553,6 +1553,13 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
                 weights[start..start + 4].copy_from_slice(&row.weights);
             }
         }
+        let mut color = [1.0_f32; 4];
+        if let Some(p) = paint {
+            for (k, c) in color[..3].iter_mut().enumerate() {
+                *c = crate::material::linear(p.values[i][k]);
+            }
+            color[3] = p.values[i][3];
+        }
         output.push(Vertex {
             position: data
                 .position_q16(i)
@@ -1564,7 +1571,7 @@ fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
             weights,
             blend: blend.map_or([0.; 4], |a| a.values[i]),
             softness: softness.map_or([0.5; 4], |a| a.values[i]),
-            paint: paint.map_or([1.; 4], |a| a.values[i]),
+            paint: color,
         });
     }
     Ok(output)
@@ -1983,5 +1990,36 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn actor_vertices_linearize_vertex_paint_rgb_and_preserve_alpha() {
+        let data = asset::model::VertexBuffer {
+            positions: asset::model::Positions::Compact(vec![[0, 0, 0]]),
+            normals: vec![[0.0, 0.0, 1.0]],
+            tangents: vec![[1.0, 0.0, 0.0, 1.0]],
+            attributes: vec![
+                asset::model::Attribute {
+                    semantic: "TEXCOORD".to_owned(),
+                    index: 0,
+                    values: vec![[0.5, 0.5, 0.0, 0.0]],
+                },
+                asset::model::Attribute {
+                    semantic: "COLOR".to_owned(),
+                    index: 0,
+                    values: vec![[0.5, 0.25, 1.0, 0.5]],
+                },
+            ],
+            skin: Vec::new(),
+            secondary: Vec::new(),
+        };
+        let out = vertices(&data).expect("valid actor vertex");
+        assert_eq!(out.len(), 1);
+        let paint = out[0].paint;
+        assert!((paint[0] - crate::material::linear(0.5)).abs() < 1e-6);
+        assert!((paint[1] - crate::material::linear(0.25)).abs() < 1e-6);
+        assert!((paint[2] - 1.0).abs() < 1e-6);
+        assert_eq!(paint[3], 0.5);
+        assert!(paint[0] < 0.25, "sRGB 0.5 must linearize to ~0.214");
     }
 }

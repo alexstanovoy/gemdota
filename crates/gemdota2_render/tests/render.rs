@@ -2090,3 +2090,465 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
         &amb1_px[0..4]
     );
 }
+
+#[test]
+fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 4], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let mid_gray = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &[128, 128, 128, 255],
+    };
+    let full_self_illum = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[0, 0, 0, 255], // masks1.a = 1.0 (full self-illum), masks1.b = 0 (non-metal)
+    };
+    let full_masks2 = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[255, 255, 255, 255], // spec=1, rim=1, tint_by_spec=1, exp_scale=1
+    };
+
+    let hero_base = Material {
+        surface: Surface::Hero,
+        double_sided: true,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(2),
+                layer: 0,
+            }),
+        ],
+        specular: [1.0; 3],
+        specular_scale: 1.0,
+        exponent: 16.0,
+        rim: [0.0; 3],
+        emission: [1.0; 3],
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let hero_rim = Material {
+        rim: [4.0, 4.0, 4.0],
+        specular_scale: 0.0,
+        ..hero_base
+    };
+    let hero_self_illum = Material {
+        masks: [
+            Some(Image {
+                page: PageId::new(1),
+                layer: 0,
+            }),
+            Some(Image {
+                page: PageId::new(2),
+                layer: 0,
+            }),
+        ],
+        specular_scale: 0.0,
+        ..hero_base
+    };
+
+    let make_quad = |normal: [f32; 3]| {
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex { normal, ..vertex(p) })
+    };
+    let up_verts = make_quad([0.0, 0.0, 1.0]);
+    let down_verts = make_quad([0.0, 0.0, -1.0]);
+    // Slightly tilted normal (45 deg off view) so fresnel.r = 1 - N.V > 0 and N.z > 0.
+    let tilt_up_verts = make_quad([0.707_106_77, 0.0, 0.707_106_77]);
+    let parts = [
+        [Part {
+            vertices: &up_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(0),
+            near: 0,
+            far: None,
+        }],
+        [Part {
+            vertices: &down_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(1),
+            near: 0,
+            far: None,
+        }],
+        [Part {
+            vertices: &tilt_up_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(1),
+            near: 0,
+            far: None,
+        }],
+        [Part {
+            vertices: &up_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(2),
+            near: 0,
+            far: None,
+        }],
+    ];
+    let models = parts.each_ref().map(|p| Model {
+        capacity: 1,
+        bones: 1,
+        parts: p,
+    });
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[mid_gray, full_self_illum, full_masks2],
+        materials: &[hero_base, hero_rim, hero_self_illum],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mid = |m: u32, gen_idx: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: gen_idx,
+    };
+
+    // 1. Half-Lambert with F_DIFFUSE_WARP=0 + zero world hemisphere on hero:
+    //    grazing light along +X (dot(N, L) = 0) yields Half-Lambert = 0.5 -> non-zero lit diffuse;
+    //    with sun=0, bright world shade/ground hemisphere must produce exact 0 on Hero.
+    let mut v = camera();
+    v.light_direction = [1.0, 0.0, 0.0];
+    v.sun = [0.8, 0.8, 0.8];
+    v.ambient = [0.0; 3];
+    v.environment = Some(Environment {
+        shade: [0.0, 0.0, 2.0],
+        ground: [2.0, 0.0, 0.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(mid(0, 1), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let hl_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert!(
+        hl_px[0] > 50 && hl_px[0] == hl_px[1] && hl_px[1] == hl_px[2],
+        "Half-Lambert at dot(N,L)=0 must be neutral grey (zero red/blue world hemisphere), got {:?}",
+        &hl_px[0..4]
+    );
+
+    v.sun = [0.0; 3];
+    renderer.draw(v, &target).unwrap();
+    let no_hemi_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert_eq!(
+        &no_hemi_px[0..3],
+        &[0, 0, 0],
+        "Hero must not receive world shade/ground hemisphere"
+    );
+
+    // 2. Hero Phong specular uses sun dir/color, NOT Environment.specular/specular_direction.
+    v.light_direction = [0.0, 0.0, 1.0];
+    v.sun = [0.0, 0.6, 0.0]; // green sun -> specular must be green, not red
+    v.environment = Some(Environment {
+        specular: [5.0, 0.0, 0.0],
+        specular_direction: [0.0, 0.0, 1.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    renderer.draw(v, &target).unwrap();
+    let spec_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let center = &spec_px[(2 * 4 + 2) * 4..][..4];
+    let corner = &spec_px[0..4];
+    assert!(
+        center[1] > 180 && center[0] == 0 && center[1] > corner[1] + 50,
+        "Hero Phong specular must peak at on-axis center using green sun (zero red Environment.specular): center={center:?} corner={corner:?}"
+    );
+
+    // 3. Rim light masked by max(0, N.z): downward N=-Z gets exact 0, tilted upward N gets > 0.
+    v.sun = [0.0; 3];
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(mid(0, 1)),
+            Delta::Spawn(mid(1, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let rim_down = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert_eq!(
+        &rim_down[0..3],
+        &[0, 0, 0],
+        "downward-facing hero normal (N.z < 0) must receive exact 0 rim"
+    );
+
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(mid(1, 1)),
+            Delta::Spawn(mid(2, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let rim_up = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert!(
+        rim_up[0] > 150,
+        "upward-tilted hero normal (N.z > 0, N.V < 1) must receive rim, got {:?}",
+        &rim_up[0..4]
+    );
+
+    // 4. Self-illum uses mix(lit, base_albedo, mask): with masks1.a=1.0, output is invariant to sun!
+    apply(
+        &mut renderer,
+        3,
+        &[
+            Delta::Despawn(mid(2, 1)),
+            Delta::Spawn(mid(3, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    v.sun = [0.0; 3];
+    renderer.draw(v, &target).unwrap();
+    let si_dark = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    v.sun = [6.0, 6.0, 6.0];
+    renderer.draw(v, &target).unwrap();
+    let si_bright = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert_eq!(
+        si_dark, si_bright,
+        "masks1.a == 1.0 must mix() to exact unlit albedo rather than adding onto lit color"
+    );
+    assert!(
+        si_dark[0] > 90 && si_dark[0] < 160,
+        "mid-gray self-illum albedo must stay unlit mid-gray (~126), got {:?}",
+        &si_dark[0..4]
+    );
+}
+
+#[test]
+fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 4], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let black_layer = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &[0, 0, 0, 255],
+    };
+    // Layer 1 color = white, alpha = 128 (~0.502 mask height for modulation()).
+    let white_half_alpha = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &[255, 255, 255, 128],
+    };
+    let spec_green_only = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[0, 255, 0, 255], // G = bloom, B = 0 (no self-illum)
+    };
+    let spec_blue_self_illum = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[0, 0, 255, 255], // B = 1.0 (full self-illum)
+    };
+    let layer = |page_idx: u32| Layer {
+        color: Image {
+            page: PageId::new(page_idx),
+            layer: 0,
+        },
+        ycocg: false,
+        scale: 1.0,
+        rotation_degrees: 0.0,
+        tint: [1.0; 3],
+        secondary: [0.0; 3],
+        normal: None,
+        offset: [0.0; 2],
+        scroll: [0.0; 2],
+    };
+    let multiblend = Material {
+        surface: Surface::MultiBlend,
+        terrain: Some([layer(0), layer(1), layer(0), layer(0)]),
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let gl_bloom_only = Material {
+        surface: Surface::GlobalLit,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(2),
+                layer: 0,
+            }),
+        ],
+        ..Material::unlit(Image {
+            page: PageId::new(1),
+            layer: 0,
+        })
+    };
+    let gl_self_illum = Material {
+        surface: Surface::GlobalLit,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(3),
+                layer: 0,
+            }),
+        ],
+        ..Material::unlit(Image {
+            page: PageId::new(1),
+            layer: 0,
+        })
+    };
+
+    // With blend=0.7, mask=0.502, softness=0.4:
+    //   raw softness: smoothstep(0.102, 0.902, 0.7) ~= 0.844 (< 1.0, strictly intermediate!)
+    //   buggy 0.5*softness: smoothstep(0.302, 0.702, 0.7) ~= 0.9999 (~255 white!)
+    let mb_verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex {
+        blend: [0.7, 0.0, 0.0, 0.0],
+        softness: [0.4, 0.4, 0.4, 0.4],
+        ..vertex(p)
+    });
+    let plain_verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [
+        [Part {
+            vertices: &mb_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(0),
+            near: 0,
+            far: None,
+        }],
+        [Part {
+            vertices: &plain_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(1),
+            near: 0,
+            far: None,
+        }],
+        [Part {
+            vertices: &plain_verts,
+            indices: &[0, 1, 2, 0, 2, 3],
+            material: MaterialId::new(2),
+            near: 0,
+            far: None,
+        }],
+    ];
+    let models = parts.each_ref().map(|p| Model {
+        capacity: 1,
+        bones: 1,
+        parts: p,
+    });
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[
+            black_layer,
+            white_half_alpha,
+            spec_green_only,
+            spec_blue_self_illum,
+        ],
+        materials: &[multiblend, gl_bloom_only, gl_self_illum],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mid = |m: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: 1,
+    };
+
+    // 1. Multiblend softness uses full softness (not 0.5*softness): partial blend at x=0.7.
+    let mut v = camera();
+    v.sun = [0.6, 0.6, 0.6]; // keep linear below filmic clip (~0.506 -> ~0.55)
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let mb_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+    // Full blend (1.0 * 0.6) -> dota_filmic(0.6) = 0.665 -> sRGB ~212.
+    // Partial blend (0.844 * 0.6 = 0.506) -> dota_filmic(0.506) = 0.551 -> sRGB ~195.
+    assert!(
+        mb_px > 180 && mb_px < 204,
+        "multiblend softness without 0.5* factor must produce partial blend ~195, got {mb_px}"
+    );
+
+    // 2. GlobalLit self-illum reads b.b (TextureSelfIllumMask), NOT b.g (bloom).
+    v.sun = [0.0; 3];
+    v.ambient = [0.0; 3];
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(mid(0)),
+            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let bloom_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert_eq!(
+        &bloom_px[0..3],
+        &[0, 0, 0],
+        "GlobalLit g_tSpecular.g (bloom) must not trigger self-illum"
+    );
+
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(mid(1)),
+            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(v, &target).unwrap();
+    let si_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert_eq!(
+        &si_px[0..3],
+        &[255, 255, 255],
+        "GlobalLit g_tSpecular.b == 1.0 must mix() to full unlit albedo"
+    );
+}
