@@ -40,9 +40,9 @@ pub use layout::Geometry;
 
 pub use geometry::{LayoutUnit, PhysicalPx, Rect, Viewport};
 pub use style::{
-    Align, BackgroundAxis, BackgroundPos, BackgroundSize, BorderStyle, BoxShadow, Brush, Case,
-    Color, CssClip, DropShadow, Flow, LayoutStyle, Length, OpacityMask, Overflow, Ratio, Style,
-    TextStyle, Visibility,
+    Align, BackgroundAxis, BackgroundPos, BackgroundSize, Blur, BorderStyle, BoxShadow, Brush,
+    Case, Color, CssClip, DropShadow, Flow, LayoutStyle, Length, OpacityMask, Overflow, Ratio,
+    Style, TextStyle, Visibility,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -215,6 +215,7 @@ pub struct Ui {
     rows: Vec<Panel>,
     nodes: Vec<Node>,
     dirty: Vec<usize>,
+    pending_transitions: Vec<usize>,
     input: input::Input,
     pending: Vec<PanelId>,
     time: UiTime,
@@ -262,6 +263,7 @@ impl Ui {
             rows: Vec::new(),
             nodes: Vec::new(),
             dirty: vec![0],
+            pending_transitions: Vec::new(),
             input: input::Input::default(),
             pending: Vec::new(),
             time: document.mount_time,
@@ -310,6 +312,7 @@ impl Ui {
     ) -> Result<(), Error> {
         let i = self.check(id)?;
         self.nodes[i].pending_transition = Some((trigger, extra_delay_micros.max(0)));
+        self.pending_transitions.push(i);
         Ok(())
     }
 
@@ -318,9 +321,31 @@ impl Ui {
         self.nodes[i].tracks.clear();
         self.nodes[i].pending_transition = None;
         self.nodes[i].snap_transition = true;
+        self.pending_transitions.push(i);
         self.nodes[i].animation = None;
         self.mark_style(i);
         self.invalidate(i, false);
+        Ok(())
+    }
+
+    /// Restart any active CSS `@keyframes` animation on `id` from `t = 0` on the next present.
+    pub fn restart_animation(&mut self, id: PanelId) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.nodes[i].animation = None;
+        self.mark_style(i);
+        Ok(())
+    }
+
+    /// Panorama `TriggerClass` equivalent: ensure `name` is set on `id` and restart its
+    /// `@keyframes` animation from `t = 0` at the next present.
+    pub fn trigger_class(&mut self, id: PanelId, name: &str) -> Result<(), Error> {
+        let i = self.check(id)?;
+        if !self.rows[i].classes.iter().any(|c| c == name) {
+            let class = self.class(name)?;
+            self.set_class(id, &class, true)?;
+        }
+        self.nodes[i].animation = None;
+        self.mark_style(i);
         Ok(())
     }
 
@@ -528,8 +553,76 @@ impl Ui {
         if !self.dirty.is_empty() {
             self.active.retain(|&i| self.nodes[i].moving());
         }
+        for i in self.pending_transitions.drain(..) {
+            self.nodes[i].pending_transition = None;
+            self.nodes[i].snap_transition = false;
+        }
         self.dirty.clear();
         self.update_labels(work);
         self.layout(work);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DocumentId, Ratio, Ui, UiTime, Viewport};
+    use heatel::panorama::{Layout, Panel, StyleInclude, parse_css};
+
+    #[test]
+    fn pending_transition_is_cleared_when_not_consumed() {
+        let css = r#"
+            #Root { width: 1920px; height: 1080px; }
+            #Box {
+                width: 100px; height: 100px;
+                opacity: 1.0;
+                background-color: #101010ff;
+                transition-property: opacity;
+                transition-duration: 0.2s;
+                transition-timing-function: linear;
+            }
+            #Box.Dim { opacity: 0.2; }
+        "#;
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "test.css".into(),
+            }],
+            root: Some(Panel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![Panel {
+                    kind: "Panel".into(),
+                    id: Some("Box".into()),
+                    ..Panel::default()
+                }],
+                ..Panel::default()
+            }),
+            ..Layout::default()
+        };
+        let sheet = parse_css(css).unwrap();
+        let mut ui = Ui::from_styles(
+            DocumentId::new(402).unwrap(),
+            Viewport::new(1920, 1080).unwrap(),
+            layout,
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        ui.flush();
+        let bx = ui.resolve(ui.root(), "Box").unwrap();
+        ui.present(UiTime::from_micros(0)).unwrap();
+
+        // Queue a transition origin at t=0 without changing any transitioned property.
+        ui.set_transition_origin(bx, UiTime::from_micros(0), 0)
+            .unwrap();
+        ui.present(UiTime::from_micros(500_000)).unwrap();
+
+        // Later at t=1_000_000, toggle .Dim. If the stale origin at t=0 had leaked,
+        // opacity would snap immediately to 0.2 instead of starting its 0.2s transition at t=1s.
+        ui.toggle(bx, "Dim", true).unwrap();
+        ui.present(UiTime::from_micros(1_000_000)).unwrap();
+        assert!(
+            ui.panel(bx).unwrap().style.opacity > Ratio(60_000),
+            "stale pending_transition must not snap a later unrelated class change"
+        );
+        assert!(ui.has_motion());
     }
 }

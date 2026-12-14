@@ -2,7 +2,7 @@
 //! tracks are sampled. An interrupted track starts from its value at that event.
 mod keyframes;
 use crate::{
-    BoxShadow, Color, LayoutUnit as U, Length, Ratio, Style, Transform, Ui, Work,
+    Blur, BoxShadow, Color, LayoutUnit as U, Length, Ratio, Style, Transform, Ui, Work,
     geometry::div_round, style::decimal,
 };
 pub(crate) use keyframes::{Animation, Sequence};
@@ -118,26 +118,30 @@ fn lerp_u(a: U, b: U, f: Ratio) -> U {
     U::from_raw(lerp(a.raw(), b.raw(), f))
 }
 
-fn lerp_color(a: Color, b: Color, f: Ratio) -> Color {
+pub(crate) fn lerp_color(a: Color, b: Color, f: Ratio) -> Color {
     if f == Ratio::ZERO || a == b {
         return a;
     }
     if f == Ratio::ONE {
         return b;
     }
-    let pa = lerp(i32::from(a[3]), i32::from(b[3]), f).clamp(0, 255);
+    let a0 = i64::from(a[3]);
+    let a1 = i64::from(b[3]);
+    let pa_q16 = (a0 << 16) + (a1 - a0) * i64::from(f.0);
+    if pa_q16 <= 0 {
+        return [0, 0, 0, 0];
+    }
+    let pa = div_round(pa_q16, 65536).clamp(0, 255) as u8;
     if pa == 0 {
         return [0, 0, 0, 0];
     }
     let ch = |i: usize| {
-        let pm = lerp(
-            i32::from(a[i]) * i32::from(a[3]),
-            i32::from(b[i]) * i32::from(b[3]),
-            f,
-        );
-        div_round(i64::from(pm), i64::from(pa)).clamp(0, 255) as u8
+        let p0 = i64::from(a[i]) * a0;
+        let p1 = i64::from(b[i]) * a1;
+        let pm_q16 = (p0 << 16) + (p1 - p0) * i64::from(f.0);
+        div_round(pm_q16, pa_q16).clamp(0, 255) as u8
     };
-    [ch(0), ch(1), ch(2), pa as u8]
+    [ch(0), ch(1), ch(2), pa]
 }
 
 fn lerp_opt_color(a: Option<Color>, b: Option<Color>, fallback: Color, f: Ratio) -> Option<Color> {
@@ -181,6 +185,32 @@ fn lerp_box_shadow(a: Option<BoxShadow>, b: Option<BoxShadow>, f: Ratio) -> Opti
     })
 }
 
+fn lerp_blur(a: Blur, b: Blur, f: Ratio) -> Blur {
+    if f == Ratio::ZERO {
+        return a;
+    }
+    if f == Ratio::ONE {
+        return b;
+    }
+    let sx = lerp_u(a.sigma[0], b.sigma[0], f).max(U::ZERO);
+    let sy = lerp_u(a.sigma[1], b.sigma[1], f).max(U::ZERO);
+    let passes = if a.passes == 0 {
+        b.passes
+    } else if b.passes == 0 || f.0 < 32768 {
+        a.passes
+    } else {
+        b.passes
+    };
+    if passes == 0 || (sx == U::ZERO && sy == U::ZERO) {
+        Blur::NONE
+    } else {
+        Blur {
+            sigma: [sx, sy],
+            passes,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Width(Length),
@@ -200,7 +230,7 @@ enum Value {
     BorderColor([Option<Color>; 4]),
     HueRotation(i32),
     BoxShadow(Option<BoxShadow>),
-    Blur(U),
+    Blur(Blur),
 }
 
 impl Value {
@@ -256,7 +286,7 @@ impl Value {
             }
             (Self::HueRotation(a), Self::HueRotation(b)) => s.hue_rotation = lerp(a, b, t),
             (Self::BoxShadow(a), Self::BoxShadow(b)) => s.box_shadow = lerp_box_shadow(a, b, t),
-            (Self::Blur(a), Self::Blur(b)) => s.blur = lerp_u(a, b, t).max(U::ZERO),
+            (Self::Blur(a), Self::Blur(b)) => s.blur = lerp_blur(a, b, t),
             (Self::Transform(a), Self::Transform(b)) => {
                 s.transform = Transform {
                     translation: std::array::from_fn(|i| {
@@ -527,5 +557,63 @@ impl Ui {
             }
         }
         self.active.retain(|&i| self.nodes[i].moving());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{lerp_blur, lerp_color};
+    use crate::{Blur, LayoutUnit as U, Ratio};
+
+    #[test]
+    fn lerp_color_uses_premultiplied_alpha_without_dark_fringe() {
+        let transparent_black = [0, 0, 0, 0];
+        let opaque_red = [255, 0, 0, 255];
+        assert_eq!(
+            lerp_color(transparent_black, opaque_red, Ratio::ZERO),
+            transparent_black
+        );
+        assert_eq!(
+            lerp_color(transparent_black, opaque_red, Ratio::ONE),
+            opaque_red
+        );
+        let mid = lerp_color(transparent_black, opaque_red, Ratio(32768));
+        assert_eq!(mid, [255, 0, 0, 128]);
+        assert_eq!(
+            lerp_color(transparent_black, transparent_black, Ratio(32768)),
+            [0, 0, 0, 0]
+        );
+        assert_eq!(
+            lerp_color([255, 0, 0, 255], [0, 0, 255, 255], Ratio(32768)),
+            [128, 0, 128, 255]
+        );
+    }
+
+    #[test]
+    fn lerp_blur_interpolates_axes_and_passes() {
+        let a = Blur {
+            sigma: [U::px(2), U::px(4)],
+            passes: 1,
+        };
+        let b = Blur {
+            sigma: [U::px(10), U::px(8)],
+            passes: 2,
+        };
+        assert_eq!(lerp_blur(a, b, Ratio::ZERO), a);
+        assert_eq!(lerp_blur(a, b, Ratio::ONE), b);
+        assert_eq!(
+            lerp_blur(a, b, Ratio(32768)),
+            Blur {
+                sigma: [U::px(6), U::px(6)],
+                passes: 2,
+            }
+        );
+        assert_eq!(
+            lerp_blur(Blur::NONE, b, Ratio(32768)),
+            Blur {
+                sigma: [U::px(5), U::px(4)],
+                passes: 2,
+            }
+        );
     }
 }

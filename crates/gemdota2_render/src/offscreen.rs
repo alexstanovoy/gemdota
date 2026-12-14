@@ -2,25 +2,25 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    Error, InstanceId, View, cull,
+    BlurPass, Error, InstanceId, View, cull,
     gpu::*,
+    overlay::Paint,
     pipeline::{self, SurfacePass},
     state::State,
     texture::{self, DEPTH, HDR},
 };
+use gemdota2_draw::{BLUR_ATLAS_SIZE, MAX_BLUR_REGIONS};
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, BufferUsages as U, CommandEncoder, Device, Queue,
-    RenderPipeline, Sampler, TextureFormat, TextureUsages as Usage, TextureView,
+    BindGroup, Buffer, BufferUsages as U, CommandEncoder, Device, Queue, RenderPipeline,
+    TextureFormat, TextureUsages as Usage, TextureView,
 };
 
 pub(crate) const OFFSCREEN_SCENE_SIZE: [u32; 2] = [256, 256];
 const MAX_PORTRAIT_VISIBLE: usize = 256;
+// Slot 0 = portrait blit, slot 1 = particle blit, slots 2.. = per-region H+V blur passes.
+const MAX_BLUR_PARAM_SLOTS: usize = 2 + MAX_BLUR_REGIONS * 4 * 2;
 
-#[derive(Clone, Copy, Debug)]
-pub struct OffscreenBlur {
-    pub radius_px: f32,
-    pub uv_bounds: [f32; 4],
-}
+pub type OffscreenBlur = BlurPass;
 
 #[derive(Clone, Debug)]
 pub struct OffscreenScenePanel {
@@ -42,25 +42,18 @@ pub struct OffscreenPlan {
     pub particle_scene: Option<OffscreenParticleScene>,
 }
 
-pub(crate) fn half_size(viewport: [u32; 2]) -> [u32; 2] {
-    [(viewport[0] / 2).max(1), (viewport[1] / 2).max(1)]
-}
-
-pub(crate) fn blur_bytes(viewport: [u32; 2]) -> u64 {
-    let [w, h] = half_size(viewport);
-    u64::from(w) * u64::from(h) * 4 * 3
-}
-
 pub(crate) fn fixed_bytes() -> u64 {
-    let area = u64::from(OFFSCREEN_SCENE_SIZE[0]) * u64::from(OFFSCREEN_SCENE_SIZE[1]);
-    area * 20 * 2
+    let scene_area = u64::from(OFFSCREEN_SCENE_SIZE[0]) * u64::from(OFFSCREEN_SCENE_SIZE[1]);
+    let blur_area = u64::from(BLUR_ATLAS_SIZE[0]) * u64::from(BLUR_ATLAS_SIZE[1]);
+    blur_area * 4 * 3
+        + scene_area * 20 * 2
         + 2 * size_of::<GpuFrame>() as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
-        + 5 * size_of::<GpuBlurParams>() as u64
+        + (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64
 }
 
-pub(crate) fn total_bytes(viewport: [u32; 2]) -> u64 {
-    blur_bytes(viewport) + fixed_bytes()
+pub(crate) fn total_bytes() -> u64 {
+    fixed_bytes()
 }
 
 fn create_overlay_target(
@@ -99,19 +92,12 @@ fn uniform_buffer(device: &Device, label: &str, size: u64) -> Buffer {
 
 pub(crate) struct Offscreen {
     blur_pipeline: RenderPipeline,
-    blur_layout: BindGroupLayout,
-    linear_sampler: Sampler,
-    downsample_params: Buffer,
-    blur_h_params: Buffer,
-    blur_v_params: Buffer,
-    portrait_blit_params: Buffer,
-    particle_blit_params: Buffer,
-    blur_size: [u32; 2],
-    blur_a_2d: TextureView,
-    blur_b_2d: TextureView,
+    params_table: Buffer,
+    blur_src_2d: TextureView,
+    blur_tmp_2d: TextureView,
     blur_out_2d: TextureView,
-    downsample_bind: BindGroup,
-    blur_h_bind: BindGroup,
+    blur_h_src_bind: BindGroup,
+    blur_h_out_bind: BindGroup,
     blur_v_bind: BindGroup,
     portrait_frame: Buffer,
     portrait_scene: BindGroup,
@@ -129,6 +115,7 @@ pub(crate) struct Offscreen {
     particle_blit_bind: BindGroup,
     visible_scratch: Vec<[u32; 2]>,
     draws_scratch: Vec<(usize, u32)>,
+    params_scratch: Vec<GpuBlurParams>,
 }
 
 pub(crate) struct DynamicViews {
@@ -151,8 +138,6 @@ pub(crate) struct ScenePanelContext<'a> {
 impl Offscreen {
     pub fn new(
         device: &Device,
-        viewport: [u32; 2],
-        hdr: &TextureView,
         slots: &Buffer,
         bones: &Buffer,
         parameters: &Buffer,
@@ -191,33 +176,32 @@ impl Offscreen {
         });
 
         let linear_sampler = pipeline::sampler(device, false, false);
-        let params_size = size_of::<GpuBlurParams>() as u64;
-        let downsample_params = uniform_buffer(device, "blur-downsample-params", params_size);
-        let blur_h_params = uniform_buffer(device, "blur-h-params", params_size);
-        let blur_v_params = uniform_buffer(device, "blur-v-params", params_size);
-        let portrait_blit_params = uniform_buffer(device, "portrait-blit-params", params_size);
-        let particle_blit_params = uniform_buffer(device, "particle-blit-params", params_size);
+        let params_table = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offscreen-blur-params"),
+            size: (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64,
+            usage: U::STORAGE | U::COPY_DST,
+            mapped_at_creation: false,
+        });
 
-        let blur_size = half_size(viewport);
-        let (blur_a_2d, _) = create_overlay_target(device, "offscreen-blur-a", blur_size);
-        let (blur_b_2d, _) = create_overlay_target(device, "offscreen-blur-b", blur_size);
+        let (blur_src_2d, _) = create_overlay_target(device, "offscreen-blur-src", BLUR_ATLAS_SIZE);
+        let (blur_tmp_2d, _) = create_overlay_target(device, "offscreen-blur-tmp", BLUR_ATLAS_SIZE);
         let (blur_out_2d, blur_out_array) =
-            create_overlay_target(device, "offscreen-blur-out", blur_size);
-        let downsample_bind = Blur0 {
-            params: &downsample_params,
-            source_tex: hdr,
+            create_overlay_target(device, "offscreen-blur-out", BLUR_ATLAS_SIZE);
+        let blur_h_src_bind = Blur0 {
+            params_table: &params_table,
+            source_tex: &blur_src_2d,
             linear_sampler: &linear_sampler,
         }
         .bind(device, &blur_layout);
-        let blur_h_bind = Blur0 {
-            params: &blur_h_params,
-            source_tex: &blur_a_2d,
+        let blur_h_out_bind = Blur0 {
+            params_table: &params_table,
+            source_tex: &blur_out_2d,
             linear_sampler: &linear_sampler,
         }
         .bind(device, &blur_layout);
         let blur_v_bind = Blur0 {
-            params: &blur_v_params,
-            source_tex: &blur_b_2d,
+            params_table: &params_table,
+            source_tex: &blur_tmp_2d,
             linear_sampler: &linear_sampler,
         }
         .bind(device, &blur_layout);
@@ -260,7 +244,7 @@ impl Offscreen {
         let (portrait_out_2d, portrait_out_array) =
             create_overlay_target(device, "offscreen-portrait-out", OFFSCREEN_SCENE_SIZE);
         let portrait_blit_bind = Blur0 {
-            params: &portrait_blit_params,
+            params_table: &params_table,
             source_tex: &portrait_hdr,
             linear_sampler: &linear_sampler,
         }
@@ -295,7 +279,7 @@ impl Offscreen {
         let (particle_out_2d, particle_out_array) =
             create_overlay_target(device, "offscreen-particle-out", OFFSCREEN_SCENE_SIZE);
         let particle_blit_bind = Blur0 {
-            params: &particle_blit_params,
+            params_table: &params_table,
             source_tex: &particle_hdr,
             linear_sampler: &linear_sampler,
         }
@@ -303,19 +287,12 @@ impl Offscreen {
 
         let offscreen = Self {
             blur_pipeline,
-            blur_layout,
-            linear_sampler,
-            downsample_params,
-            blur_h_params,
-            blur_v_params,
-            portrait_blit_params,
-            particle_blit_params,
-            blur_size,
-            blur_a_2d,
-            blur_b_2d,
+            params_table,
+            blur_src_2d,
+            blur_tmp_2d,
             blur_out_2d,
-            downsample_bind,
-            blur_h_bind,
+            blur_h_src_bind,
+            blur_h_out_bind,
             blur_v_bind,
             portrait_frame,
             portrait_scene,
@@ -333,6 +310,7 @@ impl Offscreen {
             particle_blit_bind,
             visible_scratch: Vec::with_capacity(64),
             draws_scratch: Vec::with_capacity(64),
+            params_scratch: Vec::with_capacity(MAX_BLUR_PARAM_SLOTS),
         };
         let views = DynamicViews {
             blur: blur_out_array,
@@ -342,47 +320,13 @@ impl Offscreen {
         (offscreen, views)
     }
 
-    pub fn resize(
-        &mut self,
-        device: &Device,
-        viewport: [u32; 2],
-        hdr: &TextureView,
-    ) -> TextureView {
-        self.blur_size = half_size(viewport);
-        let (blur_a_2d, _) = create_overlay_target(device, "offscreen-blur-a", self.blur_size);
-        let (blur_b_2d, _) = create_overlay_target(device, "offscreen-blur-b", self.blur_size);
-        let (blur_out_2d, blur_out_array) =
-            create_overlay_target(device, "offscreen-blur-out", self.blur_size);
-        self.blur_a_2d = blur_a_2d;
-        self.blur_b_2d = blur_b_2d;
-        self.blur_out_2d = blur_out_2d;
-        self.downsample_bind = Blur0 {
-            params: &self.downsample_params,
-            source_tex: hdr,
-            linear_sampler: &self.linear_sampler,
-        }
-        .bind(device, &self.blur_layout);
-        self.blur_h_bind = Blur0 {
-            params: &self.blur_h_params,
-            source_tex: &self.blur_a_2d,
-            linear_sampler: &self.linear_sampler,
-        }
-        .bind(device, &self.blur_layout);
-        self.blur_v_bind = Blur0 {
-            params: &self.blur_v_params,
-            source_tex: &self.blur_b_2d,
-            linear_sampler: &self.linear_sampler,
-        }
-        .bind(device, &self.blur_layout);
-        blur_out_array
-    }
-
-    fn run_fullscreen(
+    fn run_fullscreen_slot(
         &self,
         encoder: &mut CommandEncoder,
         label: &'static str,
         target: &TextureView,
         bind: &BindGroup,
+        slot: u32,
     ) -> u32 {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
@@ -399,49 +343,145 @@ impl Offscreen {
         });
         pass.set_pipeline(&self.blur_pipeline);
         pass.set_bind_group(0, bind, &[]);
-        pass.draw(0..3, 0..1);
+        let v0 = slot * 3;
+        pass.draw(v0..v0 + 3, 0..1);
         1
     }
 
     pub fn execute_blur(
-        &self,
+        &mut self,
         queue: &Queue,
         encoder: &mut CommandEncoder,
-        blur: OffscreenBlur,
-        exposure: f32,
+        paint: &mut Paint,
+        blur: &OffscreenBlur,
     ) -> (u32, u64) {
-        let radius = blur.radius_px.clamp(0.5, 32.0);
-        let half_sigma = (radius * 0.5).max(0.5);
-        let inv_w = 1.0 / self.blur_size[0].max(1) as f32;
-        let inv_h = 1.0 / self.blur_size[1].max(1) as f32;
-        let downsample = GpuBlurParams {
-            direction_radius: [0.0, 0.0, 0.0, 0.0],
-            uv_bounds: blur.uv_bounds,
-            exposure_flags: [exposure.max(0.0), 0.0, 1.0, 0.0],
-        };
-        let horiz = GpuBlurParams {
-            direction_radius: [inv_w, 0.0, half_sigma, 0.0],
-            uv_bounds: blur.uv_bounds,
-            exposure_flags: [1.0, 1.0, 1.0, 0.0],
-        };
-        let vert = GpuBlurParams {
-            direction_radius: [0.0, inv_h, half_sigma, 0.0],
-            uv_bounds: blur.uv_bounds,
-            exposure_flags: [1.0, 1.0, 1.0, 0.0],
-        };
-        queue.write_buffer(&self.downsample_params, 0, bytemuck::bytes_of(&downsample));
-        queue.write_buffer(&self.blur_h_params, 0, bytemuck::bytes_of(&horiz));
-        queue.write_buffer(&self.blur_v_params, 0, bytemuck::bytes_of(&vert));
-        let mut draws = 0;
-        draws += self.run_fullscreen(
-            encoder,
-            "blur-downsample",
-            &self.blur_a_2d,
-            &self.downsample_bind,
+        if blur.regions.is_empty() || blur.quads.is_empty() {
+            return (0, 0);
+        }
+        let (mut draws, mut uploaded) =
+            paint.draw_blur_source(queue, encoder, &self.blur_src_2d, blur);
+        let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
+        let inv_w = 1.0 / atlas_w as f32;
+        let inv_h = 1.0 / atlas_h as f32;
+        let max_passes = blur
+            .regions
+            .iter()
+            .map(|r| r.passes.clamp(1, 4))
+            .max()
+            .unwrap_or(1);
+
+        self.params_scratch.clear();
+        let mut schedule: Vec<(u8, bool, u32, [u32; 4])> = Vec::new();
+        for pass_idx in 0..max_passes {
+            for region in blur.regions.iter().take(MAX_BLUR_REGIONS) {
+                let total_passes = region.passes.clamp(1, 4);
+                if pass_idx >= total_passes {
+                    continue;
+                }
+                let [rx, ry, rw, rh] = region.atlas_rect;
+                if rw == 0 || rh == 0 || rx + rw > atlas_w || ry + rh > atlas_h {
+                    continue;
+                }
+                let uv_bounds = [
+                    (rx as f32 + 0.5) * inv_w,
+                    (ry as f32 + 0.5) * inv_h,
+                    ((rx + rw) as f32 - 0.5) * inv_w,
+                    ((ry + rh) as f32 - 0.5) * inv_h,
+                ];
+                let slot_h = 2 + self.params_scratch.len() as u32;
+                if slot_h as usize + 1 >= MAX_BLUR_PARAM_SLOTS {
+                    break;
+                }
+                self.params_scratch.push(GpuBlurParams {
+                    direction_radius: [inv_w, 0.0, region.sigma_texels[0].clamp(0.0, 16.0), 0.0],
+                    uv_bounds,
+                    exposure_flags: [1.0, 1.0, 0.0, 0.0],
+                });
+                let slot_v = 2 + self.params_scratch.len() as u32;
+                let final_pass = pass_idx + 1 == total_passes;
+                self.params_scratch.push(GpuBlurParams {
+                    direction_radius: [0.0, inv_h, region.sigma_texels[1].clamp(0.0, 16.0), 0.0],
+                    uv_bounds,
+                    exposure_flags: [1.0, 1.0, 0.0, if final_pass { 1.0 } else { 0.0 }],
+                });
+                schedule.push((pass_idx, false, slot_h, region.atlas_rect));
+                schedule.push((pass_idx, true, slot_v, region.atlas_rect));
+            }
+        }
+        if self.params_scratch.is_empty() {
+            return (draws, uploaded);
+        }
+        let params_bytes = bytemuck::cast_slice(&self.params_scratch);
+        queue.write_buffer(
+            &self.params_table,
+            (2 * size_of::<GpuBlurParams>()) as u64,
+            params_bytes,
         );
-        draws += self.run_fullscreen(encoder, "blur-h", &self.blur_b_2d, &self.blur_h_bind);
-        draws += self.run_fullscreen(encoder, "blur-v", &self.blur_out_2d, &self.blur_v_bind);
-        (draws, 3 * size_of::<GpuBlurParams>() as u64)
+        uploaded += params_bytes.len() as u64;
+
+        for pass_idx in 0..max_passes {
+            let load = if pass_idx == 0 {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("offscreen-blur-h"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.blur_tmp_2d,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.blur_pipeline);
+                let bind = if pass_idx == 0 {
+                    &self.blur_h_src_bind
+                } else {
+                    &self.blur_h_out_bind
+                };
+                pass.set_bind_group(0, bind, &[]);
+                for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
+                    if p == pass_idx && !is_v {
+                        pass.set_scissor_rect(rx, ry, rw, rh);
+                        let v0 = slot * 3;
+                        pass.draw(v0..v0 + 3, 0..1);
+                        draws += 1;
+                    }
+                }
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("offscreen-blur-v"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.blur_out_2d,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_pipeline(&self.blur_pipeline);
+                pass.set_bind_group(0, &self.blur_v_bind, &[]);
+                for &(p, is_v, slot, [rx, ry, rw, rh]) in &schedule {
+                    if p == pass_idx && is_v {
+                        pass.set_scissor_rect(rx, ry, rw, rh);
+                        let v0 = slot * 3;
+                        pass.draw(v0..v0 + 3, 0..1);
+                        draws += 1;
+                    }
+                }
+            }
+        }
+        (draws, uploaded)
     }
 
     pub fn execute_scene_panel(
@@ -556,13 +596,14 @@ impl Offscreen {
             uv_bounds: [0.0, 0.0, 1.0, 1.0],
             exposure_flags: [panel.view.exposure.max(0.0), 0.0, 1.0, 0.0],
         };
-        queue.write_buffer(&self.portrait_blit_params, 0, bytemuck::bytes_of(&blit));
+        queue.write_buffer(&self.params_table, 0, bytemuck::bytes_of(&blit));
         uploaded += size_of::<GpuBlurParams>() as u64;
-        calls += self.run_fullscreen(
+        calls += self.run_fullscreen_slot(
             encoder,
             "offscreen-portrait-blit",
             &self.portrait_out_2d,
             &self.portrait_blit_bind,
+            0,
         );
         Ok((calls, uploaded))
     }
@@ -620,12 +661,17 @@ impl Offscreen {
             uv_bounds: [0.0, 0.0, 1.0, 1.0],
             exposure_flags: [scene.view.exposure.max(0.0), 0.0, 0.0, 0.0],
         };
-        queue.write_buffer(&self.particle_blit_params, 0, bytemuck::bytes_of(&blit));
-        let calls = self.run_fullscreen(
+        queue.write_buffer(
+            &self.params_table,
+            size_of::<GpuBlurParams>() as u64,
+            bytemuck::bytes_of(&blit),
+        );
+        let calls = self.run_fullscreen_slot(
             encoder,
             "offscreen-particle-blit",
             &self.particle_out_2d,
             &self.particle_blit_bind,
+            1,
         );
         Ok((
             calls,

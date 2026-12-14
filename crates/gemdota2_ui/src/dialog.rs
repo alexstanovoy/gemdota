@@ -434,6 +434,7 @@ impl Ui {
         mut specials: Vec<SpecialValue>,
     ) -> Result<(), Error> {
         let i = self.check(scope)?;
+        specials.retain(|entry| !entry.levels.is_empty());
         for entry in &mut specials {
             if entry.name.bytes().any(|b| b.is_ascii_uppercase()) {
                 entry.name = entry.name.to_ascii_lowercase().into();
@@ -971,8 +972,7 @@ fn push_percent_parts(parts: &mut Vec<Part>, text: &str) {
                 if !lit.is_empty() {
                     parts.push(Part::Literal(std::mem::take(&mut lit)));
                 }
-                let name = text[i + 1..j].to_ascii_lowercase();
-                parts.push(Part::Special(name.into()));
+                parts.push(Part::Special(text[i + 1..j].into()));
                 i = j + 1;
                 continue;
             }
@@ -997,7 +997,7 @@ fn lookup_special<'a>(
         if let Some(entry) = binding
             .specials
             .iter()
-            .find(|entry| entry.name.as_ref() == name)
+            .find(|entry| !entry.levels.is_empty() && entry.name.eq_ignore_ascii_case(name))
         {
             return Some((&entry.levels, binding.special_level));
         }
@@ -1019,4 +1019,45 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         rest = tail;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Part, push_percent_parts};
+
+    fn parse(text: &str) -> Vec<String> {
+        let mut parts = Vec::new();
+        push_percent_parts(&mut parts, text);
+        parts
+            .into_iter()
+            .map(|p| match p {
+                Part::Literal(s) => format!("L:{s}"),
+                Part::Special(s) => format!("S:{s}"),
+                _ => "O".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn push_percent_parts_handles_escapes_trailing_and_casing() {
+        assert_eq!(
+            parse("Deals %damage% dmg"),
+            vec!["L:Deals ", "S:damage", "L: dmg"]
+        );
+        assert_eq!(
+            parse("Slows by %slow%%%"),
+            vec!["L:Slows by ", "S:slow", "L:%"]
+        );
+        assert_eq!(parse("100%% chance"), vec!["L:100% chance"]);
+        assert_eq!(
+            parse("%dCUSTOM_UPPER_KEY% + %a%%b%"),
+            vec!["S:dCUSTOM_UPPER_KEY", "L: + ", "S:a", "S:b"]
+        );
+        assert_eq!(
+            parse("dangling %not_closed"),
+            vec!["L:dangling %not_closed"]
+        );
+        assert_eq!(parse("bare % and %!bad%"), vec!["L:bare % and %!bad%"]);
+        assert_eq!(parse("α%val%Ω"), vec!["L:α", "S:val", "L:Ω"]);
+    }
 }

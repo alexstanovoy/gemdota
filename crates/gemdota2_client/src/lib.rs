@@ -1371,8 +1371,16 @@ impl Client {
 
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = if phase == Phase::Selecting {
-            match self.menu.bind_and_refresh(at, snap.lobby, page_keys)? {
-                Some(frame) => (true, frame, hud::DetectedOffscreen::default()),
+            let menu_avail = hud::OffscreenAvailability {
+                blur: true,
+                scene_panel: false,
+                particle_scene: false,
+            };
+            match self
+                .menu
+                .bind_and_refresh(at, snap.lobby, page_keys, menu_avail)?
+            {
+                Some((frame, detected)) => (true, frame, detected),
                 None => (
                     false,
                     OverlayFrame::default(),

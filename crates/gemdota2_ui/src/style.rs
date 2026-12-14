@@ -407,6 +407,25 @@ impl Default for TextStyle {
     }
 }
 
+/// Panorama CSS `blur: gaussian(σx[, σy[, passes]])` specification in 1080p design pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blur {
+    pub sigma: [U; 2],
+    pub passes: u8,
+}
+
+impl Blur {
+    pub const NONE: Self = Self {
+        sigma: [U::ZERO; 2],
+        passes: 0,
+    };
+
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        self.passes > 0 && (self.sigma[0] > U::ZERO || self.sigma[1] > U::ZERO)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Style {
     pub transform: crate::Transform,
@@ -423,7 +442,7 @@ pub struct Style {
     pub saturation: Ratio,
     pub contrast: Ratio,
     pub hue_rotation: i32,
-    pub blur: U,
+    pub blur: Blur,
     pub(crate) animation: AnimationStyle,
     pub blend: BlendMode,
     pub background: Option<Color>,
@@ -472,7 +491,7 @@ impl Default for Style {
             saturation: Ratio::ONE,
             contrast: Ratio::ONE,
             hue_rotation: 0,
-            blur: U::ZERO,
+            blur: Blur::NONE,
             animation: AnimationStyle::default(),
             blend: BlendMode::Normal,
             background: None,
@@ -920,19 +939,44 @@ impl Style {
             shadow.offset[1] = sy.apply(shadow.offset[1]);
             shadow.blur = sx.apply(shadow.blur);
         }
-        self.blur = sx.apply(self.blur);
+        self.blur.sigma[0] = sx.apply(self.blur.sigma[0]);
+        self.blur.sigma[1] = sy.apply(self.blur.sigma[1]);
         self.text.paragraph_spacing = sy.apply(self.text.paragraph_spacing);
     }
 }
 
-fn parse_blur(v: &str) -> Option<U> {
+pub(crate) fn parse_blur(v: &str) -> Option<Blur> {
     let v = v.trim();
     if v.eq_ignore_ascii_case("none") {
-        return Some(U::ZERO);
+        return Some(Blur::NONE);
     }
     let args = call(v, "gaussian")?;
-    let first = args.split([',', ' ', '\t']).find(|tok| !tok.is_empty())?;
-    px(first).map(|r| r.max(U::ZERO))
+    let mut tokens = args.split([',', ' ', '\t']).filter(|tok| !tok.is_empty());
+    let sx = px(tokens.next()?)?.max(U::ZERO);
+    let sy = match tokens.next() {
+        Some(tok) => px(tok)?.max(U::ZERO),
+        None => sx,
+    };
+    let passes = match tokens.next() {
+        Some(tok) => {
+            let n = parse_iteration_count(tok)?;
+            if n == 0 {
+                return Some(Blur::NONE);
+            }
+            n.clamp(1, 4) as u8
+        }
+        None => 1,
+    };
+    if tokens.next().is_some() {
+        return None;
+    }
+    if sx == U::ZERO && sy == U::ZERO {
+        return Some(Blur::NONE);
+    }
+    Some(Blur {
+        sigma: [sx, sy],
+        passes,
+    })
 }
 
 fn parse_iteration_count(word: &str) -> Option<u32> {
@@ -943,7 +987,7 @@ fn parse_iteration_count(word: &str) -> Option<u32> {
     u32::try_from(rounded).ok()
 }
 
-fn parse_animation_shorthand(v: &str) -> AnimationStyle {
+pub(crate) fn parse_animation_shorthand(v: &str) -> AnimationStyle {
     let mut spec = AnimationStyle::default();
     let v = v.trim();
     if v.is_empty() || v.eq_ignore_ascii_case("none") {
@@ -1480,4 +1524,81 @@ fn color_base(s: &str) -> Option<Color> {
         "yellowgreen" => [154, 205, 50, 255],
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AnimationDirection, AnimationFill, Blur, U, parse_animation_shorthand, parse_blur,
+    };
+
+    #[test]
+    fn parse_blur_supports_one_two_and_three_args() {
+        assert_eq!(parse_blur("none"), Some(Blur::NONE));
+        assert_eq!(
+            parse_blur("gaussian(5)"),
+            Some(Blur {
+                sigma: [U::px(5), U::px(5)],
+                passes: 1,
+            })
+        );
+        assert_eq!(
+            parse_blur("gaussian(6px)"),
+            Some(Blur {
+                sigma: [U::px(6), U::px(6)],
+                passes: 1,
+            })
+        );
+        assert_eq!(
+            parse_blur("gaussian(3, 2)"),
+            Some(Blur {
+                sigma: [U::px(3), U::px(2)],
+                passes: 1,
+            })
+        );
+        assert_eq!(
+            parse_blur("gaussian(3, 2, 2)"),
+            Some(Blur {
+                sigma: [U::px(3), U::px(2)],
+                passes: 2,
+            })
+        );
+        assert_eq!(
+            parse_blur("gaussian(4, 4, 9)"),
+            Some(Blur {
+                sigma: [U::px(4), U::px(4)],
+                passes: 4,
+            })
+        );
+        assert_eq!(parse_blur("gaussian(0)"), Some(Blur::NONE));
+        assert_eq!(parse_blur("gaussian(4, 4, 0)"), Some(Blur::NONE));
+        assert_eq!(parse_blur("gaussian(1, 2, 3, 4)"), None);
+        assert_eq!(parse_blur("box(4)"), None);
+    }
+
+    #[test]
+    fn parse_animation_shorthand_parses_all_fields() {
+        let none = parse_animation_shorthand("none");
+        assert!(none.name.is_none());
+        assert_eq!(none.duration, 0);
+
+        let full = parse_animation_shorthand(
+            "PulseGlow 1.5s ease-in-out 250ms 3 alternate-reverse both paused",
+        );
+        assert_eq!(full.name.as_deref(), Some("PulseGlow"));
+        assert_eq!(full.duration, 1_500_000);
+        assert_eq!(full.delay, 250_000);
+        assert_eq!(full.iterations, Some(3));
+        assert_eq!(full.direction, AnimationDirection::AlternateReverse);
+        assert_eq!(full.fill, AnimationFill::Both);
+        assert!(full.paused);
+
+        let inf = parse_animation_shorthand("0.4s linear infinite forwards running Spin");
+        assert_eq!(inf.name.as_deref(), Some("Spin"));
+        assert_eq!(inf.duration, 400_000);
+        assert_eq!(inf.delay, 0);
+        assert_eq!(inf.iterations, None);
+        assert_eq!(inf.fill, AnimationFill::Forwards);
+        assert!(!inf.paused);
+    }
 }

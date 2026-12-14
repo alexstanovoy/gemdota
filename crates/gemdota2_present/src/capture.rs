@@ -194,6 +194,7 @@ pub struct LastPresent {
     pub game_micros: i64,
     pub offscreen_blur: bool,
     pub offscreen_scene_panel: bool,
+    pub blur_regions: Vec<BlurRegionSnapshot>,
 }
 
 impl LastPresent {
@@ -225,6 +226,27 @@ impl LastPresent {
         let fov_deg = (2.0 * libm::atanf(h / (2.0 * focal))).to_degrees();
         let distance = rig.distance().raw as f32 * Q16_INV;
 
+        let blur_regions = prepared
+            .draw
+            .overlay
+            .offscreen
+            .blur
+            .as_ref()
+            .map(|blur| {
+                blur.regions
+                    .iter()
+                    .map(|r| BlurRegionSnapshot {
+                        panel_id: String::new(),
+                        atlas_rect: r.atlas_rect,
+                        sigma_x_milli: libm::roundf(r.sigma_texels[0] * 1000.0).max(0.0) as u32,
+                        sigma_y_milli: libm::roundf(r.sigma_texels[1] * 1000.0).max(0.0) as u32,
+                        passes: r.passes,
+                        quad_count: r.quad_range[1].saturating_sub(r.quad_range[0]),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         Self {
             frame_digest_blake3: digest.to_hex(),
             camera: CameraSnapshot {
@@ -250,6 +272,7 @@ impl LastPresent {
             game_micros,
             offscreen_blur: offscreen_flags.0,
             offscreen_scene_panel: offscreen_flags.1,
+            blur_regions,
         }
     }
 }
@@ -430,6 +453,17 @@ pub struct TooltipSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlurRegionSnapshot {
+    #[serde(default)]
+    pub panel_id: String,
+    pub atlas_rect: [u32; 4],
+    pub sigma_x_milli: u32,
+    pub sigma_y_milli: u32,
+    pub passes: u8,
+    pub quad_count: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiSnapshot {
     pub quad_count: usize,
     pub text_count: usize,
@@ -439,6 +473,8 @@ pub struct UiSnapshot {
     pub offscreen_blur: bool,
     #[serde(default)]
     pub offscreen_scene_panel: bool,
+    #[serde(default)]
+    pub blur_regions: Vec<BlurRegionSnapshot>,
     pub panels: Vec<PanelSnapshot>,
     pub active_tooltip: Option<TooltipSnapshot>,
 }
@@ -664,6 +700,18 @@ pub async fn execute_capture(
         .unwrap_or_else(empty_ui_snapshot);
     ui_snapshot.offscreen_blur = last.offscreen_blur;
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
+    let mut blur_regions = last.blur_regions;
+    if let Some(ui) = presenter.hud_ui() {
+        let list = ui.draw_list();
+        for (region, layer) in blur_regions.iter_mut().zip(list.blur_layers()) {
+            if let Ok(panel) = ui.panel(layer.panel)
+                && let Some(name) = panel.name.as_deref()
+            {
+                region.panel_id = name.to_owned();
+            }
+        }
+    }
+    ui_snapshot.blur_regions = blur_regions;
     let actual_perspective =
         CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
 
@@ -844,6 +892,7 @@ fn empty_ui_snapshot() -> UiSnapshot {
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
         offscreen_blur: false,
         offscreen_scene_panel: false,
+        blur_regions: Vec::new(),
         panels: Vec::new(),
         active_tooltip: None,
     }
@@ -935,6 +984,7 @@ fn snapshot_ui(
         draw_list_blake3,
         offscreen_blur: false,
         offscreen_scene_panel: false,
+        blur_regions: Vec::new(),
         panels,
         active_tooltip,
     }

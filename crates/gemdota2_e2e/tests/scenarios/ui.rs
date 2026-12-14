@@ -450,3 +450,175 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
         );
     }
 }
+
+#[test]
+fn all_cooked_ability_specials_expand_percent_tokens() {
+    use gemdota2_assets::cook::cook_ability_specials;
+    use gemdota2_ui::{DocumentId, Locale, SpecialValue, Ui, Viewport};
+    use heatel::panorama::{Attribute, Layout, Panel};
+    use std::sync::Arc;
+
+    let dota_dir = std::path::PathBuf::from(
+        std::env::var_os("DOTA_DIR").expect("DOTA_DIR must point to Dota game/dota"),
+    );
+    let source = heatel::DirSource::new(&dota_dir);
+    let vpk = heatel::Vpk::open(&source, "pak01_dir.vpk").expect("open Dota pak01_dir.vpk");
+
+    let mut script_blobs = Vec::new();
+    for path in ["scripts/npc/items.txt", "scripts/npc/npc_abilities.txt"] {
+        if let Ok(bytes) = vpk.read_file(&source, path) {
+            script_blobs.push(bytes);
+        }
+    }
+    let hero_paths: Vec<String> = vpk
+        .entries()
+        .filter(|e| e.dir() == "scripts/npc/heroes" && e.ext() == "txt")
+        .map(|e| e.path())
+        .collect();
+    for path in &hero_paths {
+        if let Ok(bytes) = vpk.read_file(&source, path) {
+            script_blobs.push(bytes);
+        }
+    }
+    let script_refs: Vec<&[u8]> = script_blobs.iter().map(Vec::as_slice).collect();
+    let cooked = cook_ability_specials(&script_refs, None).expect("cook all AbilitySpecials");
+
+    let mut locale = Locale::new("english");
+    for loc_path in [
+        "resource/localization/dota_english.txt",
+        "resource/localization/abilities_english.txt",
+    ] {
+        let bytes = vpk.read_file(&source, loc_path).expect("read localization");
+        locale.extend(&bytes).expect("extend locale");
+    }
+    let locale = Arc::new(locale);
+
+    let layout = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            id: Some("Root".into()),
+            children: vec![Panel {
+                kind: "Label".into(),
+                id: Some("Desc".into()),
+                attributes: vec![Attribute {
+                    name: "html".into(),
+                    value: "true".into(),
+                }],
+                ..Panel::default()
+            }],
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let mut ui = Ui::from_styles(
+        DocumentId::new(905).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(heatel::panorama::Stylesheet::default()),
+    )
+    .expect("mount test ui");
+    ui.set_locale(locale.clone());
+    ui.flush();
+    let desc = ui.resolve(ui.root(), "Desc").unwrap();
+
+    let mut checked_descriptions = 0usize;
+    let mut expanded_tokens = 0usize;
+    let mut failures = Vec::new();
+
+    for entry in &cooked.entries {
+        let token_key = format!("DOTA_Tooltip_ability_{}_Description", entry.key);
+        let Ok(tok) = locale
+            .token(&token_key)
+            .or_else(|_| locale.token(&format!("DOTA_Tooltip_Ability_{}_Description", entry.key)))
+        else {
+            continue;
+        };
+        let raw = locale.get(&tok).unwrap_or("");
+        if !raw.contains('%') {
+            continue;
+        }
+        let specials: Vec<SpecialValue> = entry
+            .values
+            .iter()
+            .filter(|v| !v.levels.is_empty())
+            .map(|v| SpecialValue {
+                name: Arc::from(v.name.as_str()),
+                levels: v.levels.iter().map(|l| Arc::from(l.as_str())).collect(),
+            })
+            .collect();
+        ui.set_specials(desc, Some(1), specials).unwrap();
+        ui.set_token(desc, Some(tok)).unwrap();
+        ui.flush();
+        checked_descriptions += 1;
+
+        let rendered = ui.panel(desc).unwrap().text.as_deref().unwrap_or("");
+        let bytes = rendered.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' {
+                let mut j = i + 1;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                if j > i + 1 && j < bytes.len() && bytes[j] == b'%' {
+                    let var = &rendered[i + 1..j];
+                    if entry
+                        .values
+                        .iter()
+                        .any(|v| v.name.eq_ignore_ascii_case(var))
+                    {
+                        failures.push(format!(
+                            "{}: cooked special %{var}% failed to expand in {rendered:?}",
+                            entry.key
+                        ));
+                    }
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        let raw_bytes = raw.as_bytes();
+        let mut k = 0;
+        while k < raw_bytes.len() {
+            if raw_bytes[k] == b'%' {
+                if k + 1 < raw_bytes.len() && raw_bytes[k + 1] == b'%' {
+                    k += 2;
+                    continue;
+                }
+                let mut j = k + 1;
+                while j < raw_bytes.len()
+                    && (raw_bytes[j].is_ascii_alphanumeric() || raw_bytes[j] == b'_')
+                {
+                    j += 1;
+                }
+                if j > k + 1 && j < raw_bytes.len() && raw_bytes[j] == b'%' {
+                    let var = &raw[k + 1..j];
+                    if entry
+                        .values
+                        .iter()
+                        .any(|v| v.name.eq_ignore_ascii_case(var))
+                    {
+                        expanded_tokens += 1;
+                    }
+                    k = j + 1;
+                    continue;
+                }
+            }
+            k += 1;
+        }
+    }
+
+    expect(
+        (
+            cooked.entries.len() > 500,
+            checked_descriptions > 400,
+            expanded_tokens > 1000,
+            failures,
+        ),
+        Expected::contract(
+            "Exhaustive AbilitySpecials coverage: all cooked ability/item %var% tokens expand cleanly across Dota 7.42a",
+            (true, true, true, Vec::new()),
+        ),
+    );
+}

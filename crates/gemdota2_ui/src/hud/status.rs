@@ -242,6 +242,9 @@ impl Status {
             i32::from(hero.level),
         )?;
         ui.set_progress(ui.resolve(self.xp, "CircularXPProgress")?, hero.experience)?;
+        if let Ok(blur_ring) = ui.resolve(self.xp, "CircularXPProgressBlur") {
+            ui.set_progress(blur_ring, hero.experience)?;
+        }
         for (key, bar, resource) in [
             ("health", "HealthProgress", hero.health),
             ("mana", "ManaProgress", hero.mana),

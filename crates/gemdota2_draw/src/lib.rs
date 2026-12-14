@@ -27,6 +27,15 @@ pub const MAX_OVERLAY_DRAWS: usize = 249;
 /// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
 pub const MAX_PARTICLE_DRAWS: usize = 128;
 
+/// Fixed bounded offscreen atlas size for per-panel layer `blur: gaussian(...)` passes.
+pub const BLUR_ATLAS_SIZE: [u32; 2] = [1024, 1024];
+
+/// Maximum distinct blurred panels packed into the offscreen blur atlas in one frame.
+pub const MAX_BLUR_REGIONS: usize = 16;
+
+/// Maximum source quads across all active per-panel blur layers in one frame.
+pub const MAX_BLUR_QUADS: usize = 512;
+
 pub mod digest;
 pub mod overlay;
 mod types;

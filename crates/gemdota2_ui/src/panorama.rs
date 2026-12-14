@@ -29,6 +29,17 @@ struct MaskData {
     bytes: Vec<u8>,
 }
 
+/// Resolved per-panel blur layer ready for offscreen atlas rendering and separable Gaussian blur.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OverlayBlurLayer {
+    pub sigma_q6: [i32; 2],
+    pub passes: u8,
+    pub bounds_q6: [i32; 4],
+    pub quads: Vec<OverlayQuad>,
+    pub clips: Vec<OverlayClip>,
+    pub gradients: Vec<OverlayGradient>,
+}
+
 /// One complete baseline or incremental refresh ready for renderer ingestion.
 #[derive(Default)]
 pub struct OverlayCut {
@@ -39,6 +50,7 @@ pub struct OverlayCut {
     clips_changed: bool,
     gradients: Vec<OverlayGradient>,
     gradients_changed: bool,
+    blur_layers: Vec<OverlayBlurLayer>,
     pub length: u32,
     pub missing: Vec<u32>,
     pub complex_clips: u32,
@@ -77,6 +89,10 @@ impl OverlayCut {
 
     pub fn gradients(&self) -> &[OverlayGradient] {
         &self.gradients
+    }
+
+    pub fn blur_layers(&self) -> &[OverlayBlurLayer] {
+        &self.blur_layers
     }
 
     pub fn masks(&self) -> impl Iterator<Item = OverlayMask<'_>> + Clone {
@@ -157,6 +173,7 @@ impl Panorama {
         cut.quads.clear();
         cut.clips.clear();
         cut.gradients.clear();
+        cut.blur_layers.clear();
         cut.missing.clear();
         cut.masks.clear();
         cut.ranges.clear();
@@ -256,6 +273,13 @@ impl Panorama {
                 bytes: vec![255],
             });
         }
+
+        // Compile every per-panel blur layer using the shared glyph atlas and resolver.
+        for layer in list.blur_layers() {
+            let compiled = self.compile_blur_layer(layer, cut, &mut resolve)?;
+            cut.blur_layers.push(compiled);
+        }
+
         let full = 0..cut.length;
         let ranges = if self.baseline || cut.clips_changed || cut.gradients_changed {
             std::slice::from_ref(&full)
@@ -266,71 +290,20 @@ impl Panorama {
             let start = cut.quads.len();
             for i in span.clone() {
                 let q = &list.quads()[i as usize];
-                let mut srgb = q.tint;
-                let source = match &q.source {
-                    Source::Solid => PaintSource::Solid,
-                    Source::Glyph { key, .. } => {
-                        let (origin, size) = self.glyph(*key, cut)?;
-                        PaintSource::Glyph { origin, size }
-                    }
-                    Source::Gradient(expr) => {
-                        if let Some(grad) = q.gradient.or_else(|| parse_gradient(expr)) {
-                            let idx = intern_gradient(&mut cut.gradients, grad)?;
-                            PaintSource::Gradient(idx)
-                        } else if let Some(region) = resolve(&q.source) {
-                            PaintSource::Image(region.sub_uv(q.uv_q16))
-                        } else {
-                            cut.missing.push(i);
-                            srgb[3] = 0;
-                            PaintSource::Solid
-                        }
-                    }
-                    Source::Offscreen(_) => match resolve(&q.source) {
-                        Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
-                        None => {
-                            srgb[3] = 0;
-                            PaintSource::Solid
-                        }
-                    },
-                    src => match resolve(src) {
-                        Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
-                        None => {
-                            cut.missing.push(i);
-                            srgb[3] = 0;
-                            PaintSource::Solid
-                        }
-                    },
-                };
-                let opacity_mask = q.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
-                    let mask_src = Source::Image(ImageSource::Stock(path.clone()));
-                    let region = resolve(&mask_src)?.sub_uv(*uv);
-                    Some(OverlayOpacityMask {
-                        region,
-                        strength_q16: strength.raw(),
-                    })
-                });
-                let opacity_brush = match q.opacity_brush {
-                    Some(brush) => intern_gradient(&mut cut.gradients, brush)? + 1,
-                    None => 0,
-                };
-                cut.quads.push(OverlayQuad {
-                    source,
-                    corners: q.corners,
-                    clip: q.clip,
-                    srgb,
-                    filters_q16: [q.brightness.raw(), q.saturation.raw(), q.contrast.raw()],
-                    hue_turn: q.hue_turn,
-                    radii: q.radii,
-                    border: q.border,
-                    radial_clip: q.radial_clip,
-                    shadow_blur: q.shadow_blur,
-                    shadow_mode: q.shadow_mode,
-                    silhouette: q.silhouette,
-                    blend: q.blend,
-                    opacity_mask,
-                    opacity_brush,
-                    clip_node: self.quad_clips[i as usize],
-                });
+                let clip_node = self.quad_clips[i as usize];
+                let mut missing_flag = false;
+                let quad = self.compile_quad(
+                    q,
+                    clip_node,
+                    &mut cut.gradients,
+                    &mut cut.masks,
+                    &mut resolve,
+                    &mut missing_flag,
+                )?;
+                if missing_flag {
+                    cut.missing.push(i);
+                }
+                cut.quads.push(quad);
             }
             if !span.is_empty() {
                 cut.ranges.push((span.start, start..cut.quads.len()));
@@ -340,10 +313,178 @@ impl Panorama {
         Ok(())
     }
 
-    fn glyph(
+    fn compile_blur_layer(
+        &mut self,
+        layer: &draw::BlurLayer,
+        cut: &mut OverlayCut,
+        resolve: &mut impl FnMut(&Source) -> Option<PaintRegion>,
+    ) -> Result<OverlayBlurLayer, PanoramaError> {
+        let len = layer.quads.len();
+        let mut quad_clips = vec![0u32; len];
+        let mut clips = Vec::new();
+        let mut clip_stack = Vec::new();
+        let mut next = 0u32;
+        let mut active_clip = 0u32;
+        for op in &layer.ops {
+            match *op {
+                Op::PushClip(i) => {
+                    clip_stack.push(active_clip);
+                    let clip = layer
+                        .clips
+                        .get(i as usize)
+                        .ok_or(PanoramaError::Invalid("blur layer clip index"))?;
+                    let [a, b, c, d] = clip.corners;
+                    let complex = clip.radii.iter().any(|&r| r > 0)
+                        || a[1] != b[1]
+                        || b[0] != c[0]
+                        || c[1] != d[1]
+                        || d[0] != a[0];
+                    if complex {
+                        if clips.len() >= 64 {
+                            return Err(PanoramaError::Limit("blur layer clip count"));
+                        }
+                        clips.push(OverlayClip {
+                            parent: active_clip,
+                            corners: clip.corners,
+                            axes: clip.axes,
+                            radii: clip.radii,
+                        });
+                        active_clip = clips.len() as u32;
+                    }
+                }
+                Op::PopClip => {
+                    active_clip = clip_stack
+                        .pop()
+                        .ok_or(PanoramaError::Invalid("blur layer clip pop"))?;
+                }
+                Op::Quad(i) if i == next => {
+                    quad_clips[i as usize] = active_clip;
+                    next += 1;
+                }
+                Op::Text(i) => {
+                    let r = &layer
+                        .text
+                        .get(i as usize)
+                        .ok_or(PanoramaError::Invalid("blur layer text index"))?
+                        .quads;
+                    if r.start != next || r.end as usize > len {
+                        return Err(PanoramaError::Invalid("blur layer text span"));
+                    }
+                    for slot in &mut quad_clips[r.start as usize..r.end as usize] {
+                        *slot = active_clip;
+                    }
+                    next = r.end;
+                }
+                _ => return Err(PanoramaError::Invalid("blur layer paint order")),
+            }
+        }
+        if next as usize != len || !clip_stack.is_empty() {
+            return Err(PanoramaError::Invalid("blur layer quad count"));
+        }
+        let mut gradients = Vec::new();
+        let mut quads = Vec::with_capacity(len);
+        for (i, q) in layer.quads.iter().enumerate() {
+            let mut missing_flag = false;
+            let quad = self.compile_quad(
+                q,
+                quad_clips[i],
+                &mut gradients,
+                &mut cut.masks,
+                resolve,
+                &mut missing_flag,
+            )?;
+            quads.push(quad);
+        }
+        Ok(OverlayBlurLayer {
+            sigma_q6: layer.sigma_q6,
+            passes: layer.passes,
+            bounds_q6: layer.bounds_q6,
+            quads,
+            clips,
+            gradients,
+        })
+    }
+
+    fn compile_quad(
+        &mut self,
+        q: &draw::Quad,
+        clip_node: u32,
+        gradients: &mut Vec<OverlayGradient>,
+        masks: &mut Vec<MaskData>,
+        resolve: &mut impl FnMut(&Source) -> Option<PaintRegion>,
+        missing: &mut bool,
+    ) -> Result<OverlayQuad, PanoramaError> {
+        let mut srgb = q.tint;
+        let source = match &q.source {
+            Source::Solid => PaintSource::Solid,
+            Source::Glyph { key, .. } => {
+                let (origin, size) = self.glyph_into(*key, masks)?;
+                PaintSource::Glyph { origin, size }
+            }
+            Source::Gradient(expr) => {
+                if let Some(grad) = q.gradient.or_else(|| parse_gradient(expr)) {
+                    let idx = intern_gradient(gradients, grad)?;
+                    PaintSource::Gradient(idx)
+                } else if let Some(region) = resolve(&q.source) {
+                    PaintSource::Image(region.sub_uv(q.uv_q16))
+                } else {
+                    *missing = true;
+                    srgb[3] = 0;
+                    PaintSource::Solid
+                }
+            }
+            Source::Offscreen(_) => match resolve(&q.source) {
+                Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
+                None => {
+                    srgb[3] = 0;
+                    PaintSource::Solid
+                }
+            },
+            src => match resolve(src) {
+                Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
+                None => {
+                    *missing = true;
+                    srgb[3] = 0;
+                    PaintSource::Solid
+                }
+            },
+        };
+        let opacity_mask = q.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
+            let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+            let region = resolve(&mask_src)?.sub_uv(*uv);
+            Some(OverlayOpacityMask {
+                region,
+                strength_q16: strength.raw(),
+            })
+        });
+        let opacity_brush = match q.opacity_brush {
+            Some(brush) => intern_gradient(gradients, brush)? + 1,
+            None => 0,
+        };
+        Ok(OverlayQuad {
+            source,
+            corners: q.corners,
+            clip: q.clip,
+            srgb,
+            filters_q16: [q.brightness.raw(), q.saturation.raw(), q.contrast.raw()],
+            hue_turn: q.hue_turn,
+            radii: q.radii,
+            border: q.border,
+            radial_clip: q.radial_clip,
+            shadow_blur: q.shadow_blur,
+            shadow_mode: q.shadow_mode,
+            silhouette: q.silhouette,
+            blend: q.blend,
+            opacity_mask,
+            opacity_brush,
+            clip_node,
+        })
+    }
+
+    fn glyph_into(
         &mut self,
         key: RasterKey,
-        cut: &mut OverlayCut,
+        masks: &mut Vec<MaskData>,
     ) -> Result<([u32; 2], [u32; 2]), PanoramaError> {
         if let Some(&placed) = self.glyphs.get(&key) {
             return Ok(placed);
@@ -370,7 +511,7 @@ impl Panorama {
         }
         self.bottom = self.bottom.max(y + h);
         self.cursor[0] += w + 1;
-        cut.masks.push(MaskData {
+        masks.push(MaskData {
             origin: [x, y],
             size: mask.size,
             bytes: mask.alpha,

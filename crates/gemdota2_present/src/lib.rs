@@ -36,10 +36,9 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
-    Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenBlur,
-    OffscreenParticleScene, OffscreenPlan, OffscreenScenePanel, Overlay, Page, PageId, Projection,
-    Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance, from_wgpu_format,
-    texture_page,
+    Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenParticleScene,
+    OffscreenPlan, OffscreenScenePanel, Overlay, Page, PageId, Projection, Renderer, Scene,
+    Transform as GpuTransform, Upload, WorldInstance, from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{collections::BTreeMap, sync::Arc};
@@ -789,17 +788,16 @@ impl Presenter {
 
         let offscreen = &prepared.draw.overlay.offscreen;
         let plan = OffscreenPlan {
-            blur: offscreen.blur.map(|b| OffscreenBlur {
-                radius_px: b.radius_px,
-                uv_bounds: b.uv_bounds,
-            }),
-            scene_panel: offscreen.scene_panel.as_ref().and_then(|sp| {
+            blur: offscreen.blur.clone(),
+            scene_panel: offscreen.scene_panel.as_ref().map(|sp| {
+                // Always run the portrait pass even when the hero has zero instances yet
+                // (streaming/pool cap) so the target clears cleanly instead of showing a stale hero.
                 let instances = scene.projection.instance_ids_for_key(sp.actor_key);
-                (!instances.is_empty()).then_some(OffscreenScenePanel {
+                OffscreenScenePanel {
                     view: sp.view,
                     instances,
                     clear_color: sp.clear_color,
-                })
+                }
             }),
             particle_scene: offscreen
                 .particle_scene

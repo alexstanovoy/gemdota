@@ -201,12 +201,20 @@ impl Ui {
     }
 
     fn set_active_chain(&mut self, panel: PanelId, active: bool) {
+        let mark_self = self.css.has_active();
+        let mark_ancestors = self.css.has_ancestor_active();
         let mut next = Some(panel);
         while let Some(id) = next {
             let i = id.index();
             if self.rows[i].state.active != active {
                 self.rows[i].state.active = active;
-                self.mark_style(i);
+                if id == panel {
+                    if mark_self {
+                        self.mark_style(i);
+                    }
+                } else if mark_ancestors {
+                    self.mark_style(i);
+                }
             }
             next = self.rows[i].parent;
         }

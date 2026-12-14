@@ -103,14 +103,32 @@ pub struct ParticleFrame {
     pub draws: Vec<ParticleDraw>,
 }
 
-/// Separable Gaussian backdrop blur offscreen pre-pass (`blur: gaussian(...)`).
+/// One blurred panel layer packed into the bounded offscreen blur atlas (`OverlayPageId::BLUR`).
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlurRegion {
+    /// Destination pixel rectangle `[x, y, w, h]` inside `BlurPass::atlas_size`.
+    pub atlas_rect: [u32; 4],
+    /// Separable Gaussian sigma `[σx, σy]` in atlas texels.
+    pub sigma_texels: [f32; 2],
+    /// Number of separable horizontal + vertical Gaussian passes (`1..=4`).
+    pub passes: u8,
+    /// Contiguous `[start, end)` quad slice inside `BlurPass::quads` belonging to this layer.
+    pub quad_range: [u32; 2],
+}
+
+/// Per-panel layer Gaussian blur offscreen pre-pass (`blur: gaussian(σx[, σy[, passes]])`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct BlurPass {
     pub target_page: OverlayPageId,
-    /// Blur radius in physical pixels.
-    pub radius_px: f32,
-    /// Union normalized viewport UV bounds `[u0, v0, u1, v1]` sampled by active blur panels.
-    pub uv_bounds: [f32; 4],
+    pub atlas_size: [u32; 2],
+    /// Source quads for every active blur layer, transformed into atlas Q26.6 coordinates.
+    pub quads: Vec<Quad>,
+    /// Complex ancestor clips referenced by `quads`, transformed into atlas Q26.6 coordinates.
+    pub clips: Vec<ClipRegion>,
+    /// Analytical CSS gradients referenced by `quads`.
+    pub gradients: Vec<Gradient>,
+    /// Disjoint packed regions in `target_page` to blur independently.
+    pub regions: Vec<BlurRegion>,
 }
 
 /// Bounded offscreen 3D sub-viewport pre-pass for `<DOTAScenePanel>` / `<DOTAPortrait>`.
@@ -540,13 +558,49 @@ impl CanonicalHasher {
         self.particle_frame(&frame.particles)
     }
 
+    fn clip_region(&mut self, clip: &ClipRegion) {
+        self.u32(clip.parent);
+        for c in clip.corners {
+            self.i32(c[0]);
+            self.i32(c[1]);
+        }
+        self.bool(clip.axes[0]);
+        self.bool(clip.axes[1]);
+        self.i32(clip.radius);
+        for r in clip.radii {
+            self.i32(r);
+        }
+    }
+
     fn offscreen_passes(&mut self, offscreen: &OffscreenPasses) -> Result<(), DrawError> {
         match &offscreen.blur {
             Some(blur) => {
                 self.u8(1);
                 self.u32(blur.target_page.get());
-                self.f32("offscreen.blur.radius_px", blur.radius_px)?;
-                self.f32_slice("offscreen.blur.uv_bounds", &blur.uv_bounds)?;
+                self.u32(blur.atlas_size[0]);
+                self.u32(blur.atlas_size[1]);
+                self.u64(blur.regions.len() as u64);
+                for region in &blur.regions {
+                    for v in region.atlas_rect {
+                        self.u32(v);
+                    }
+                    self.f32_slice("offscreen.blur.region.sigma_texels", &region.sigma_texels)?;
+                    self.u8(region.passes);
+                    self.u32(region.quad_range[0]);
+                    self.u32(region.quad_range[1]);
+                }
+                self.u64(blur.clips.len() as u64);
+                for clip in &blur.clips {
+                    self.clip_region(clip);
+                }
+                self.u64(blur.gradients.len() as u64);
+                for grad in &blur.gradients {
+                    self.gradient(grad)?;
+                }
+                self.u64(blur.quads.len() as u64);
+                for quad in &blur.quads {
+                    self.quad(quad)?;
+                }
             }
             None => self.u8(0),
         }
@@ -588,17 +642,7 @@ impl CanonicalHasher {
         }
         self.u64(frame.overlay.clips.len() as u64);
         for clip in &frame.overlay.clips {
-            self.u32(clip.parent);
-            for c in clip.corners {
-                self.i32(c[0]);
-                self.i32(c[1]);
-            }
-            self.bool(clip.axes[0]);
-            self.bool(clip.axes[1]);
-            self.i32(clip.radius);
-            for r in clip.radii {
-                self.i32(r);
-            }
+            self.clip_region(clip);
         }
         self.u64(frame.overlay.gradients.len() as u64);
         for grad in &frame.overlay.gradients {

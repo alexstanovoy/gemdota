@@ -77,6 +77,8 @@ pub(crate) struct Cascade {
     tags: BTreeMap<String, Vec<usize>>,
     any: Vec<usize>,
     scratch: Vec<usize>,
+    has_active: bool,
+    has_ancestor_active: bool,
 }
 
 impl Cascade {
@@ -98,6 +100,18 @@ impl Cascade {
         for (index, rule) in css.rules.iter().enumerate() {
             for seg in &rule.selector.segments {
                 index_classes(&mut css.classes, &seg.compound);
+            }
+            if let Some((last, ancestors)) = rule.selector.segments.split_last() {
+                if compound_uses_active(&last.compound) {
+                    css.has_active = true;
+                }
+                if ancestors
+                    .iter()
+                    .any(|seg| compound_uses_active(&seg.compound))
+                {
+                    css.has_active = true;
+                    css.has_ancestor_active = true;
+                }
             }
             let Some(last) = rule.selector.segments.last() else {
                 continue;
@@ -208,6 +222,14 @@ impl Cascade {
 
     pub fn has_class(&self, name: &str) -> bool {
         self.classes.contains_key(name)
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.has_active
+    }
+
+    pub fn has_ancestor_active(&self) -> bool {
+        self.has_ancestor_active
     }
 
     fn matching(
@@ -353,6 +375,14 @@ fn style_path(raw: &str) -> Result<String, Error> {
         format!("{path}_c")
     } else {
         path
+    })
+}
+
+fn compound_uses_active(compound: &CompoundSelector) -> bool {
+    compound.pseudos.iter().any(|pseudo| match pseudo {
+        PseudoClass::Active => true,
+        PseudoClass::Not(inner) => compound_uses_active(inner),
+        _ => false,
     })
 }
 

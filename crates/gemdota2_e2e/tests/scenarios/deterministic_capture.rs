@@ -1000,14 +1000,18 @@ fn panorama_motion_colors_shadows_keyframes() {
             && sh.color[0] > 0
             && sh.color[0] < 255
     });
-    let blur_mid = s1.blur > s0.blur
-        && f1.overlay.offscreen.blur.unwrap().radius_px
-            > f0.overlay.offscreen.blur.unwrap().radius_px;
-    let has_shadow_quad = f1
-        .overlay
-        .quads
-        .iter()
-        .any(|q| q.shadow_mode != OverlayShadow::None);
+    let blur0 = f0.overlay.offscreen.blur.as_ref();
+    let blur1 = f1.overlay.offscreen.blur.as_ref();
+    let blur_mid = s1.blur.sigma[0] > s0.blur.sigma[0]
+        && s1.blur.sigma[1] > s0.blur.sigma[1]
+        && blur0.zip(blur1).is_some_and(|(b0, b1)| {
+            b0.regions.len() == 1
+                && b1.regions.len() == 1
+                && b1.regions[0].sigma_texels[0] > b0.regions[0].sigma_texels[0]
+                && b1.regions[0].sigma_texels[1] > b0.regions[0].sigma_texels[1]
+        });
+    let has_shadow_quad =
+        blur1.is_some_and(|b| b.quads.iter().any(|q| q.shadow_mode != OverlayShadow::None));
 
     // Verify :hover, :active, and :selected transitions on interactive button.
     let btn_phys = vp.physical(ui.panel(btn_id).unwrap().geometry.bounds());

@@ -256,8 +256,6 @@ impl Renderer {
         let offscreen = if let Some(paint) = &mut paint {
             let (offscreen, views) = Offscreen::new(
                 device,
-                config.size,
-                &targets.hdr,
                 &buffers.slots,
                 &buffers.bones,
                 &buffers.parameters,
@@ -415,19 +413,8 @@ impl Renderer {
             return Err(Error::Invalid("target, shadow or fog size"));
         }
         let has_water = self.water.is_some();
-        let has_offscreen = self.offscreen.is_some();
-        let old_bytes = viewport_bytes(self.config.size, has_water)
-            + if has_offscreen {
-                offscreen::blur_bytes(self.config.size)
-            } else {
-                0
-            };
-        let new_bytes = viewport_bytes(size, has_water)
-            + if has_offscreen {
-                offscreen::blur_bytes(size)
-            } else {
-                0
-            };
+        let old_bytes = viewport_bytes(self.config.size, has_water);
+        let new_bytes = viewport_bytes(size, has_water);
         let next_resident = self.resident - old_bytes + new_bytes;
         if next_resident > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
@@ -441,15 +428,6 @@ impl Renderer {
         }
         self.composite
             .rebind_targets(&self.device, &self.buffers.frame, &self.targets);
-        if let (Some(offscreen), Some(paint)) = (&mut self.offscreen, &mut self.state.paint) {
-            let blur_view = offscreen.resize(&self.device, size, &self.targets.hdr);
-            paint.set_dynamic_page(
-                &self.device,
-                &self.buffers.frame,
-                OverlayPageId::BLUR,
-                blur_view,
-            );
-        }
         self.previous = None;
         Ok(())
     }
@@ -625,8 +603,8 @@ impl Renderer {
         }
         let mut offscreen_draws = 0u32;
         if let Some(offscreen) = &mut self.offscreen {
-            if let Some(blur) = self.offscreen_plan.blur {
-                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, blur, view.exposure);
+            if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
+                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, paint, blur);
                 offscreen_draws += d;
                 uploaded_bytes += b;
             }
@@ -813,9 +791,9 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
-        + scene.overlay.map_or(0, |o| {
-            overlay::overlay_bytes(&o) + offscreen::total_bytes(config.size)
-        })
+        + scene
+            .overlay
+            .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes())
         + table(g.slots, size_of::<GpuSlot>())
         + table(g.bones, size_of::<GpuBone>())
         + table(g.vertices.len() as u32, size_of::<GpuVertex>())

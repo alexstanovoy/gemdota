@@ -2,7 +2,9 @@
 use crate::{ClientError, hydrate::panorama_image_path};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_draw::{
-    BlurPass, MAX_OVERLAY_DRAWS, OverlayFrame, OverlayPageId, ResidencyKey, overlay::Publication,
+    BLUR_ATLAS_SIZE, BlurPass, BlurRegion, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS,
+    OverlayFrame, OverlayPageId, ResidencyKey,
+    overlay::{Publication, convert_clip, convert_gradient, convert_quad},
 };
 use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama};
 use gemdota2_feed::Session;
@@ -45,6 +47,7 @@ pub struct UiSurface {
     pub regions: BTreeMap<String, PaintRegion>,
     pub clamped_frames: u64,
     prev_offscreen_active: [bool; 3],
+    prev_blur_uvs: Vec<Option<[u32; 4]>>,
 }
 
 impl UiSurface {
@@ -66,6 +69,7 @@ impl UiSurface {
             regions,
             clamped_frames: 0,
             prev_offscreen_active: [false; 3],
+            prev_blur_uvs: Vec::new(),
         })
     }
 
@@ -76,32 +80,31 @@ impl UiSurface {
         Ok(())
     }
 
-    pub fn refresh(&mut self, ui: &Ui) -> Result<(), String> {
-        self.refresh_with_offscreen(
-            ui,
-            OffscreenAvailability {
-                blur: true,
-                scene_panel: false,
-                particle_scene: false,
-            },
-        )
-        .map(|_| ())
-    }
-
     pub fn refresh_with_offscreen(
         &mut self,
         ui: &Ui,
         available: OffscreenAvailability,
     ) -> Result<DetectedOffscreen, String> {
         self.list.refresh(ui);
-        let detected = scan_offscreen(&self.list);
+        let packed_blur = if available.blur {
+            pack_blur_layers(self.list.blur_layers())
+        } else {
+            Vec::new()
+        };
+        let blur_uvs: Vec<Option<[u32; 4]>> = packed_blur
+            .iter()
+            .map(|slot| slot.map(|p| p.region.uv_q16))
+            .collect();
+        let has_blur = packed_blur.iter().any(Option::is_some);
+        let (scene_panel_aspect, particle_scene) = scan_scene_panels(&self.list);
         let active = [
-            detected.blur.is_some() && available.blur,
-            detected.scene_panel_aspect.is_some() && available.scene_panel,
-            detected.particle_scene.is_some() && available.particle_scene,
+            has_blur && available.blur,
+            scene_panel_aspect.is_some() && available.scene_panel,
+            particle_scene.is_some() && available.particle_scene,
         ];
-        if active != self.prev_offscreen_active {
+        if active != self.prev_offscreen_active || blur_uvs != self.prev_blur_uvs {
             self.prev_offscreen_active = active;
+            self.prev_blur_uvs = blur_uvs;
             self.invalidate(ui)?;
         }
         let paths = &self.paths;
@@ -122,8 +125,15 @@ impl UiSurface {
                     .get(path.as_ref())
                     .or_else(|| regions.get(&panorama_image_path(path)))
                     .copied(),
-                Source::Offscreen(OffscreenSource::BackdropBlur { .. }) => {
-                    active[0].then_some(PaintRegion::full(OverlayPageId::BLUR.get(), 0, false))
+                Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
+                    if !active[0] {
+                        return None;
+                    }
+                    packed_blur
+                        .get(usize::from(*layer))
+                        .copied()
+                        .flatten()
+                        .map(|p| p.region)
                 }
                 Source::Offscreen(OffscreenSource::ScenePanel { .. }) => active[1].then_some(
                     PaintRegion::full(OverlayPageId::SCENE_PORTRAIT.get(), 0, false),
@@ -139,7 +149,16 @@ impl UiSurface {
         if self.publication.clamp_to_max_runs(MAX_OVERLAY_DRAWS) {
             self.clamped_frames = self.clamped_frames.saturating_add(1);
         }
-        Ok(detected)
+        let blur = if active[0] {
+            build_blur_pass(self.raw.blur_layers(), &packed_blur, self.raw.side())
+        } else {
+            None
+        };
+        Ok(DetectedOffscreen {
+            blur,
+            scene_panel_aspect,
+            particle_scene,
+        })
     }
 
     #[must_use]
@@ -280,27 +299,164 @@ fn quad_aspect(corners: [[i32; 2]; 4]) -> f32 {
     (w / h).clamp(0.25, 4.0)
 }
 
-fn scan_offscreen(list: &DrawList) -> DetectedOffscreen {
-    let mut blur_radius = 0.0_f32;
-    let mut blur_bounds: Option<[f32; 4]> = None;
+#[derive(Clone, Copy)]
+struct PackedBlur {
+    atlas_rect: [u32; 4],
+    scale: f32,
+    region: PaintRegion,
+}
+
+fn pack_blur_layers(layers: &[gemdota2_ui::draw::BlurLayer]) -> Vec<Option<PackedBlur>> {
+    const GUTTER: u32 = 2;
+    const MAX_CELL_SIDE: u32 = 512;
+    let [atlas_w, atlas_h] = BLUR_ATLAS_SIZE;
+    let mut cursor_x = 0u32;
+    let mut cursor_y = 0u32;
+    let mut row_h = 0u32;
+    let mut out = Vec::with_capacity(layers.len().min(MAX_BLUR_REGIONS));
+    let uv_q16 = |px: u32, dim: u32| -> u32 {
+        ((u64::from(px) * 65536 + u64::from(dim) / 2) / u64::from(dim.max(1))).min(65536) as u32
+    };
+    for layer in layers.iter().take(MAX_BLUR_REGIONS) {
+        let [bx0, by0, bx1, by1] = layer.bounds_q6;
+        let w_px = ((i64::from(bx1) - i64::from(bx0) + 63) / 64).clamp(1, 4096) as u32;
+        let h_px = ((i64::from(by1) - i64::from(by0) + 63) / 64).clamp(1, 4096) as u32;
+        let max_dim = w_px.max(h_px);
+        let scale = if max_dim > MAX_CELL_SIDE {
+            MAX_CELL_SIDE as f32 / max_dim as f32
+        } else {
+            1.0
+        };
+        let cell_w = (libm::ceilf(w_px as f32 * scale) as u32).clamp(1, MAX_CELL_SIDE);
+        let cell_h = (libm::ceilf(h_px as f32 * scale) as u32).clamp(1, MAX_CELL_SIDE);
+        if cursor_x + cell_w > atlas_w {
+            cursor_x = 0;
+            cursor_y = cursor_y.saturating_add(row_h).saturating_add(GUTTER);
+            row_h = 0;
+        }
+        if cursor_y + cell_h > atlas_h {
+            out.push(None);
+            continue;
+        }
+        let ax = cursor_x;
+        let ay = cursor_y;
+        cursor_x = cursor_x.saturating_add(cell_w).saturating_add(GUTTER);
+        row_h = row_h.max(cell_h);
+        out.push(Some(PackedBlur {
+            atlas_rect: [ax, ay, cell_w, cell_h],
+            scale,
+            region: PaintRegion {
+                page: OverlayPageId::BLUR.get(),
+                layer: 0,
+                ycocg: false,
+                uv_q16: [
+                    uv_q16(ax, atlas_w),
+                    uv_q16(ay, atlas_h),
+                    uv_q16(ax + cell_w, atlas_w),
+                    uv_q16(ay + cell_h, atlas_h),
+                ],
+            },
+        }));
+    }
+    out
+}
+
+fn build_blur_pass(
+    layers: &[gemdota2_ui::draw::OverlayBlurLayer],
+    packed: &[Option<PackedBlur>],
+    glyph_side: u32,
+) -> Option<BlurPass> {
+    let inv_side = 1.0 / glyph_side.max(1) as f32;
+    let mut quads = Vec::new();
+    let mut clips = Vec::new();
+    let mut gradients = Vec::new();
+    let mut regions = Vec::new();
+    for (layer, pack_opt) in layers.iter().zip(packed) {
+        let Some(pack) = *pack_opt else { continue };
+        if layer.quads.is_empty() || quads.len() + layer.quads.len() > MAX_BLUR_QUADS {
+            continue;
+        }
+        let [bx0, by0, _, _] = layer.bounds_q6;
+        let [ax, ay, aw, ah] = pack.atlas_rect;
+        let ox = (ax * 64) as i32;
+        let oy = (ay * 64) as i32;
+        let atlas_clip = [ox, oy, ((ax + aw) * 64) as i32, ((ay + ah) * 64) as i32];
+        let map_pt = |pt: [i32; 2]| -> [i32; 2] {
+            [
+                ox.saturating_add(libm::roundf((pt[0] - bx0) as f32 * pack.scale) as i32),
+                oy.saturating_add(libm::roundf((pt[1] - by0) as f32 * pack.scale) as i32),
+            ]
+        };
+        let map_len = |v: i32| -> i32 { libm::roundf(v as f32 * pack.scale).max(0.0) as i32 };
+
+        let clip_base = clips.len() as u32;
+        let grad_base = gradients.len() as u32;
+        for &c in &layer.clips {
+            let mut region = convert_clip(c);
+            if region.parent != 0 {
+                region.parent += clip_base;
+            }
+            region.corners = region.corners.map(map_pt);
+            region.radii = region.radii.map(map_len);
+            region.radius = region.radii[0];
+            clips.push(region);
+        }
+        for &g in &layer.gradients {
+            gradients.push(convert_gradient(g));
+        }
+        let q_start = quads.len() as u32;
+        for &oq in &layer.quads {
+            let mut q = convert_quad(oq, inv_side);
+            q.corners = q.corners.map(map_pt);
+            let c0 = map_pt([q.clip[0], q.clip[1]]);
+            let c1 = map_pt([q.clip[2], q.clip[3]]);
+            q.clip = [
+                c0[0].max(atlas_clip[0]),
+                c0[1].max(atlas_clip[1]),
+                c1[0].min(atlas_clip[2]),
+                c1[1].min(atlas_clip[3]),
+            ];
+            q.radii = q.radii.map(map_len);
+            q.radius = q.radii[0];
+            q.border = q.border.map(map_len);
+            q.shadow_blur = map_len(q.shadow_blur);
+            if q.clip_node != 0 {
+                q.clip_node += clip_base;
+            }
+            if let Some(g) = &mut q.gradient {
+                *g += grad_base;
+            }
+            if q.opacity_brush != 0 {
+                q.opacity_brush += grad_base;
+            }
+            quads.push(q);
+        }
+        let q_end = quads.len() as u32;
+        regions.push(BlurRegion {
+            atlas_rect: pack.atlas_rect,
+            sigma_texels: [
+                (layer.sigma_q6[0] as f32 / 64.0) * pack.scale,
+                (layer.sigma_q6[1] as f32 / 64.0) * pack.scale,
+            ],
+            passes: layer.passes,
+            quad_range: [q_start, q_end],
+        });
+    }
+    (!regions.is_empty()).then_some(BlurPass {
+        target_page: OverlayPageId::BLUR,
+        atlas_size: BLUR_ATLAS_SIZE,
+        quads,
+        clips,
+        gradients,
+        regions,
+    })
+}
+
+fn scan_scene_panels(list: &DrawList) -> (Option<f32>, Option<(Option<String>, f32)>) {
     let mut scene_panel_aspect = None;
     let mut particle_scene = None;
     for q in list.quads() {
         match &q.source {
-            Source::Offscreen(OffscreenSource::BackdropBlur { radius_q6 }) => {
-                let r = (*radius_q6 as f32 / 64.0).clamp(0.5, 32.0);
-                blur_radius = blur_radius.max(r);
-                let uv = q.uv_q16.map(|u| u as f32 / 65536.0);
-                blur_bounds = Some(match blur_bounds {
-                    None => uv,
-                    Some(b) => [
-                        b[0].min(uv[0]),
-                        b[1].min(uv[1]),
-                        b[2].max(uv[2]),
-                        b[3].max(uv[3]),
-                    ],
-                });
-            }
             Source::Offscreen(OffscreenSource::ScenePanel { .. })
                 if scene_panel_aspect.is_none() =>
             {
@@ -317,16 +473,7 @@ fn scan_offscreen(list: &DrawList) -> DetectedOffscreen {
             _ => {}
         }
     }
-    let blur = blur_bounds.map(|uv_bounds| BlurPass {
-        target_page: OverlayPageId::BLUR,
-        radius_px: blur_radius,
-        uv_bounds,
-    });
-    DetectedOffscreen {
-        blur,
-        scene_panel_aspect,
-        particle_scene,
-    }
+    (scene_panel_aspect, particle_scene)
 }
 
 pub fn bind_hud_snapshot(
@@ -435,9 +582,9 @@ pub fn hash_draw_list(
                 h.update(&key.em[1].to_le_bytes());
                 h.update(&cluster.to_le_bytes());
             }
-            Source::Offscreen(OffscreenSource::BackdropBlur { radius_q6 }) => {
+            Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
                 h.update(&[7]);
-                h.update(&radius_q6.to_le_bytes());
+                h.update(&layer.to_le_bytes());
             }
             Source::Offscreen(OffscreenSource::ScenePanel { kind }) => {
                 h.update(&[8]);
@@ -539,6 +686,26 @@ pub fn hash_draw_list(
         h.update(&t.em[1].to_le_bytes());
         h.update(&t.color);
         h.update(&[u8::from(t.underline)]);
+    }
+    h.update(&(list.blur_layers().len() as u64).to_le_bytes());
+    for layer in list.blur_layers() {
+        h.update(&layer.panel.slot().to_le_bytes());
+        for s in layer.sigma_q6 {
+            h.update(&s.to_le_bytes());
+        }
+        h.update(&[layer.passes]);
+        for b in layer.bounds_q6 {
+            h.update(&b.to_le_bytes());
+        }
+        h.update(&(layer.quads.len() as u64).to_le_bytes());
+        for q in &layer.quads {
+            h.update(&q.panel.slot().to_le_bytes());
+            for pt in q.corners {
+                h.update(&pt[0].to_le_bytes());
+                h.update(&pt[1].to_le_bytes());
+            }
+            h.update(&q.tint);
+        }
     }
     ResidencyKey(*h.finalize().as_bytes())
 }

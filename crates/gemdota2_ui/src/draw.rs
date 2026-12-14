@@ -11,21 +11,40 @@ use crate::{
 use gemdota2_gpu_types::overlay::{
     BlendMode, OverlayGradient, PaintRegion, RadialClip, ShadowMode,
 };
-pub use retained::{OverlayCut, Panorama, PanoramaError};
+pub use retained::{OverlayBlurLayer, OverlayCut, Panorama, PanoramaError};
 use std::{ops::Range, sync::Arc};
 
 pub const FORMAT_VERSION: u32 = 1;
 pub type Corners = [[i32; 2]; 4];
 const MAX_REPEAT_TILES: usize = 64;
+pub const MAX_BLUR_LAYERS: usize = 16;
+const MAX_BLUR_PAD_PX: i32 = 96;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OffscreenSource {
-    /// Separable Gaussian backdrop blur (`blur: gaussian(...)`), radius in Q26.6 physical pixels.
-    BackdropBlur { radius_q6: i32 },
+    /// Per-panel layer Gaussian blur (`blur: gaussian(σx[, σy[, passes]])`).
+    /// `layer` indexes `DrawList::blur_layers()`.
+    LayerBlur { layer: u16 },
     /// `<DOTAScenePanel>` / `<DOTAPortrait>` offscreen 3D sub-viewport target.
     ScenePanel { kind: Arc<str> },
     /// `<DOTAParticleScenePanel>` offscreen UI particle target.
     ParticleScene { particle: Option<Arc<str>> },
+}
+
+/// Self-contained draw sub-stream for one blurred panel and its descendants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlurLayer {
+    pub panel: PanelId,
+    /// Physical Gaussian sigma `[σx, σy]` in Q26.6 pixels.
+    pub sigma_q6: [i32; 2],
+    /// Number of separable H+V passes (`1..=4`).
+    pub passes: u8,
+    /// Padded pixel-aligned screen-space bounds `[min_x, min_y, max_x, max_y]` in Q26.6 physical pixels.
+    pub bounds_q6: [i32; 4],
+    pub ops: Vec<Op>,
+    pub quads: Vec<Quad>,
+    pub text: Vec<Text>,
+    pub clips: Vec<Clip>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,6 +160,8 @@ pub struct DrawList {
     order_revision: u64,
     fonts: Arc<Fonts>,
     data: Stream,
+    blur_layers: Vec<BlurLayer>,
+    in_blur: Vec<bool>,
     ranges: Vec<(Offset, Offset)>,
     updates: Vec<Range<u32>>,
     scratch: Stream,
@@ -156,6 +177,8 @@ impl Ui {
             order_revision: self.order_revision,
             fonts: self.fonts.clone(),
             data: Stream::default(),
+            blur_layers: Vec::new(),
+            in_blur: Vec::new(),
             ranges: Vec::new(),
             updates: Vec::new(),
             scratch: Stream::default(),
@@ -191,6 +214,9 @@ impl DrawList {
     pub fn text(&self) -> &[Text] {
         &self.data.text
     }
+    pub fn blur_layers(&self) -> &[BlurLayer] {
+        &self.blur_layers
+    }
     pub fn updates(&self) -> &[Range<u32>] {
         &self.updates
     }
@@ -213,11 +239,26 @@ impl DrawList {
             self.rebuild(ui);
             return;
         }
+        if ui
+            .changed()
+            .iter()
+            .any(|id| self.in_blur[id.index()] || ui.rows[id.index()].style.blur.is_active())
+        {
+            self.rebuild(ui);
+            return;
+        }
         for &id in ui.changed() {
             let i = id.index();
             let (start, len) = self.ranges[i];
             self.scratch.clear();
-            emit(&mut self.scratch, ui, &ui.rows[i], self.viewport, start);
+            emit(
+                &mut self.scratch,
+                ui,
+                &ui.rows[i],
+                self.viewport,
+                start,
+                None,
+            );
             if self.scratch.end() != len {
                 self.rebuild(ui);
                 return;
@@ -251,9 +292,16 @@ impl DrawList {
         self.fonts = ui.fonts.clone();
         self.updates.clear();
         self.data.clear();
+        self.blur_layers.clear();
+        self.in_blur.clear();
+        self.in_blur.resize(ui.rows.len(), false);
+        self.ranges.clear();
         self.ranges.resize(ui.rows.len(), Default::default());
-        for &id in ui.paint_order() {
-            let i = id.index();
+        self.stack.clear();
+        let order = ui.paint_order();
+        let mut idx = 0usize;
+        while idx < order.len() {
+            let i = order[idx].index();
             while self
                 .stack
                 .last()
@@ -262,19 +310,97 @@ impl DrawList {
                 self.stack.pop();
                 self.data.ops.push(Op::PopClip);
             }
+            let panel = &ui.rows[i];
+            if panel.geometry.visible
+                && panel.style.blur.is_active()
+                && self.blur_layers.len() < MAX_BLUR_LAYERS
+            {
+                let subtree_end = ui.nodes[i].end;
+                let sigma_q6 = [
+                    ui.viewport.scale(panel.style.blur.sigma[0]).raw().max(0),
+                    ui.viewport.scale(panel.style.blur.sigma[1]).raw().max(0),
+                ];
+                let passes = panel.style.blur.passes.clamp(1, 4);
+                let capture = BlurCapture {
+                    root_index: i,
+                    root_end: subtree_end,
+                    root_panel: panel.id,
+                    root_opacity: panel.geometry.opacity,
+                };
+                let mut layer_stream = Stream::default();
+                let mut layer_stack: Vec<usize> = Vec::new();
+                while idx < order.len() {
+                    let k = order[idx].index();
+                    if k < i || k >= subtree_end {
+                        break;
+                    }
+                    self.in_blur[k] = true;
+                    while layer_stack
+                        .last()
+                        .is_some_and(|&j| k <= j || k >= ui.nodes[j].end)
+                    {
+                        layer_stack.pop();
+                        layer_stream.ops.push(Op::PopClip);
+                    }
+                    let sub_start = layer_stream.end();
+                    emit(
+                        &mut layer_stream,
+                        ui,
+                        &ui.rows[k],
+                        ui.viewport,
+                        Offset::default(),
+                        Some(capture),
+                    );
+                    if layer_stream.span(sub_start).clip > 0 {
+                        layer_stack.push(k);
+                    }
+                    idx += 1;
+                }
+                while layer_stack.pop().is_some() {
+                    layer_stream.ops.push(Op::PopClip);
+                }
+                if let Some(bounds_q6) =
+                    blur_layer_bounds(&layer_stream.quads, sigma_q6, passes, ui.viewport)
+                {
+                    let layer_index = self.blur_layers.len() as u16;
+                    self.blur_layers.push(BlurLayer {
+                        panel: panel.id,
+                        sigma_q6,
+                        passes,
+                        bounds_q6,
+                        ops: layer_stream.ops,
+                        quads: layer_stream.quads,
+                        text: layer_stream.text,
+                        clips: layer_stream.clips,
+                    });
+                    let start = self.data.end();
+                    emit_blur_composite(
+                        &mut self.data,
+                        ui,
+                        panel,
+                        ui.viewport,
+                        layer_index,
+                        bounds_q6,
+                    );
+                    self.ranges[i] = (start, self.data.span(start));
+                }
+                continue;
+            }
             let start = self.data.end();
             emit(
                 &mut self.data,
                 ui,
-                &ui.rows[i],
+                panel,
                 ui.viewport,
                 Offset::default(),
+                None,
             );
             let len = self.data.span(start);
             if len.clip > 0 {
                 self.stack.push(i);
             }
             self.ranges[i] = (start, len);
+            idx += 1;
         }
         while self.stack.pop().is_some() {
             self.data.ops.push(Op::PopClip);
@@ -311,20 +437,156 @@ fn scissor(vp: Viewport, clip: Rect) -> [i32; 4] {
     [left, top, left.saturating_add(w), top.saturating_add(h)]
 }
 
-fn screen_uv(vp: Viewport, rect: Rect) -> [u32; 4] {
-    let (_, [vp_w, vp_h]) = vp.physical_bounds();
-    let [left, top, w, h] = vp.physical(rect).map(PhysicalPx::raw);
-    let denom_x = i64::from(vp_w.max(1)) * 64;
-    let denom_y = i64::from(vp_h.max(1)) * 64;
-    let frac = |num: i32, denom: i64| -> u32 {
-        div_round(i64::from(num) * 65536, denom).clamp(0, 65536) as u32
+fn blur_pad_px(sigma_q6: i32, passes: u8) -> i32 {
+    if sigma_q6 <= 0 {
+        return 1;
+    }
+    // ceil(3 * sqrt(passes) * 256): 1->768, 2->1086, 3->1331, 4->1536
+    let mult_q8: i64 = match passes {
+        1 => 768,
+        2 => 1086,
+        3 => 1331,
+        _ => 1536,
+    };
+    let denom = 64 * 256;
+    let px = (i64::from(sigma_q6) * mult_q8 + denom - 1) / denom + 1;
+    px.clamp(1, i64::from(MAX_BLUR_PAD_PX)) as i32
+}
+
+fn blur_layer_bounds(
+    quads: &[Quad],
+    sigma_q6: [i32; 2],
+    passes: u8,
+    viewport: Viewport,
+) -> Option<[i32; 4]> {
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for q in quads {
+        let mut qx0 = i32::MAX;
+        let mut qy0 = i32::MAX;
+        let mut qx1 = i32::MIN;
+        let mut qy1 = i32::MIN;
+        for pt in q.corners {
+            qx0 = qx0.min(pt[0]);
+            qy0 = qy0.min(pt[1]);
+            qx1 = qx1.max(pt[0]);
+            qy1 = qy1.max(pt[1]);
+        }
+        qx0 = qx0.max(q.clip[0]);
+        qy0 = qy0.max(q.clip[1]);
+        qx1 = qx1.min(q.clip[2]);
+        qy1 = qy1.min(q.clip[3]);
+        if qx0 < qx1 && qy0 < qy1 {
+            min_x = min_x.min(qx0);
+            min_y = min_y.min(qy0);
+            max_x = max_x.max(qx1);
+            max_y = max_y.max(qy1);
+        }
+    }
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let pad_x = blur_pad_px(sigma_q6[0], passes).saturating_mul(64);
+    let pad_y = blur_pad_px(sigma_q6[1], passes).saturating_mul(64);
+    let ([vp_x, vp_y], [vp_w, vp_h]) = viewport.physical_bounds();
+    let vp_x0 = vp_x.saturating_mul(64);
+    let vp_y0 = vp_y.saturating_mul(64);
+    let vp_x1 = vp_x.saturating_add(vp_w).saturating_mul(64);
+    let vp_y1 = vp_y.saturating_add(vp_h).saturating_mul(64);
+    // Align to whole physical pixels so 1:1 blur atlas cells avoid subpixel resampling blur.
+    let x0 = (min_x.saturating_sub(pad_x).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
+    let y0 = (min_y.saturating_sub(pad_y).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
+    let x1 =
+        ((max_x.saturating_add(pad_x).saturating_add(63)).div_euclid(64) * 64).clamp(vp_x0, vp_x1);
+    let y1 =
+        ((max_y.saturating_add(pad_y).saturating_add(63)).div_euclid(64) * 64).clamp(vp_y0, vp_y1);
+    (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+}
+
+fn mask_uv_physical(quad_q6: [i32; 4], mask_q6: [i32; 4]) -> [u32; 4] {
+    let mw = i64::from(mask_q6[2]).saturating_sub(i64::from(mask_q6[0]));
+    let mh = i64::from(mask_q6[3]).saturating_sub(i64::from(mask_q6[1]));
+    if mw <= 0 || mh <= 0 {
+        return PaintRegion::FULL_UV;
+    }
+    let frac = |off: i64, total: i64| -> u32 {
+        div_round(off.saturating_mul(65536), total).clamp(0, 65536) as u32
     };
     [
-        frac(left, denom_x),
-        frac(top, denom_y),
-        frac(left.saturating_add(w), denom_x),
-        frac(top.saturating_add(h), denom_y),
+        frac(i64::from(quad_q6[0]) - i64::from(mask_q6[0]), mw),
+        frac(i64::from(quad_q6[1]) - i64::from(mask_q6[1]), mh),
+        frac(i64::from(quad_q6[2]) - i64::from(mask_q6[0]), mw),
+        frac(i64::from(quad_q6[3]) - i64::from(mask_q6[1]), mh),
     ]
+}
+
+fn emit_blur_composite(
+    stream: &mut Stream,
+    ui: &Ui,
+    panel: &Panel,
+    viewport: Viewport,
+    layer: u16,
+    bounds_q6: [i32; 4],
+) {
+    let g = panel.geometry;
+    let style = &panel.style;
+    let clip = scissor(viewport, g.clip);
+    if clip[0] >= clip[2] || clip[1] >= clip[3] {
+        return;
+    }
+    let mut tint = style.wash.unwrap_or([255; 4]);
+    let opacity_brush = match style.opacity_brush {
+        Some(Brush::Solid(c)) => {
+            for ch in 0..4 {
+                tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
+            }
+            None
+        }
+        Some(Brush::Gradient(grad)) => Some(grad),
+        None => None,
+    };
+    tint[3] = div_round(i64::from(tint[3]) * i64::from(g.opacity.raw()), 65536) as u8;
+    let opacity_mask = g.mask_panel.and_then(|mp| {
+        let owner = &ui.rows[mp.index()];
+        let mask = owner.style.opacity_mask.as_ref()?;
+        let m_bounds = scissor(
+            viewport,
+            owner.geometry.transform.bounds(owner.geometry.rect),
+        );
+        Some((
+            mask.path.clone(),
+            mask_uv_physical(bounds_q6, m_bounds),
+            mask.strength,
+        ))
+    });
+    let [x0, y0, x1, y1] = bounds_q6;
+    stream.ops.push(Op::Quad(stream.quads.len() as u32));
+    stream.quads.push(Quad {
+        panel: panel.id,
+        source: Source::Offscreen(OffscreenSource::LayerBlur { layer }),
+        corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        clip,
+        uv_q16: PaintRegion::FULL_UV,
+        tint,
+        brightness: style.brightness,
+        saturation: style.saturation,
+        contrast: style.contrast,
+        hue_turn: style.hue_rotation,
+        radius: 0,
+        radii: [0; 4],
+        border: [0; 4],
+        progress: None,
+        radial_clip: None,
+        shadow_blur: 0,
+        shadow_mode: ShadowMode::None,
+        silhouette: false,
+        blend: style.blend,
+        gradient: None,
+        opacity_mask,
+        opacity_brush,
+    });
 }
 
 fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Option<Corners> {
@@ -557,6 +819,14 @@ struct QuadSpec {
     mask_rect: Rect,
 }
 
+#[derive(Clone, Copy)]
+struct BlurCapture {
+    root_index: usize,
+    root_end: usize,
+    root_panel: PanelId,
+    root_opacity: Ratio,
+}
+
 struct Writer<'a> {
     stream: &'a mut Stream,
     panel: &'a Panel,
@@ -565,9 +835,18 @@ struct Writer<'a> {
     clip: [i32; 4],
     radial_clip: Option<RadialClip>,
     active_mask: Option<(Arc<str>, Rect, Ratio)>,
+    effective_opacity: Ratio,
+    suppress_root_effects: bool,
 }
 
-fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: Offset) {
+fn emit(
+    stream: &mut Stream,
+    ui: &Ui,
+    panel: &Panel,
+    viewport: Viewport,
+    base: Offset,
+    capture: Option<BlurCapture>,
+) {
     let g = panel.geometry;
     if !g.visible {
         return;
@@ -591,7 +870,27 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
             clip[3].min(css_clip[3]),
         ];
     }
+    let suppress_root_effects = capture.is_some_and(|c| c.root_panel == panel.id);
+    let effective_opacity = match capture {
+        None => g.opacity,
+        Some(c) if c.root_panel == panel.id => Ratio::ONE,
+        Some(c) => Ratio(
+            div_round(
+                i64::from(g.opacity.raw()) * 65536,
+                i64::from(c.root_opacity.raw().max(1)),
+            )
+            .clamp(0, 65536),
+        ),
+    };
     let active_mask = g.mask_panel.and_then(|mp| {
+        if let Some(c) = capture {
+            let idx = mp.index();
+            // Masks owned by the blur root or any of its ancestors apply once to the final
+            // blurred layer composite quad, not before blurring.
+            if idx <= c.root_index || idx >= c.root_end {
+                return None;
+            }
+        }
         let owner = &ui.rows[mp.index()];
         let mask = owner.style.opacity_mask.as_ref()?;
         Some((mask.path.clone(), owner.geometry.rect, mask.strength))
@@ -605,6 +904,8 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
         clip,
         radial_clip,
         active_mask,
+        effective_opacity,
+        suppress_root_effects,
     };
     let radii = g.radii.map(|r| viewport.scale(r).raw());
     let radius = radii[0];
@@ -647,27 +948,6 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
             }
         }
 
-        // 1b. Offscreen separable Gaussian backdrop blur (`blur: gaussian(...)`).
-        if style.blur > U::ZERO {
-            let radius_q6 = viewport.scale(style.blur).raw().max(64);
-            let uv_q16 = screen_uv(viewport, g.transform.bounds(g.rect));
-            w.emit_rect(
-                g.rect,
-                Source::Offscreen(OffscreenSource::BackdropBlur { radius_q6 }),
-                style.wash.unwrap_or([255; 4]),
-                QuadSpec {
-                    uv_q16,
-                    radii,
-                    border: [0; 4],
-                    shadow_blur: 0,
-                    shadow_mode: ShadowMode::None,
-                    silhouette: false,
-                    gradient: None,
-                    mask_rect: g.rect,
-                },
-            );
-        }
-
         // 2. Background color or gradient.
         if let Some(color) = style.background {
             w.rect(g.rect, Source::Solid, color, radii);
@@ -694,7 +974,11 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
         }
 
         // 3. CSS background-image with background-size, background-position, background-repeat, background-img-opacity.
-        let tint = style.wash.unwrap_or([255; 4]);
+        let tint = if suppress_root_effects {
+            [255; 4]
+        } else {
+            style.wash.unwrap_or([255; 4])
+        };
         if let Some(path) = style.property("background-image").and_then(url) {
             let mut bg_tint = tint;
             bg_tint[3] = div_round(
@@ -1132,23 +1416,38 @@ impl Writer<'_> {
 
     fn quad(&mut self, points: Corners, source: Source, mut tint: Color, spec: QuadSpec) {
         let style = &self.panel.style;
-        let opacity_brush = match style.opacity_brush {
-            Some(Brush::Solid(c)) => {
-                for ch in 0..4 {
-                    tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
+        let opacity_brush = if self.suppress_root_effects {
+            None
+        } else {
+            match style.opacity_brush {
+                Some(Brush::Solid(c)) => {
+                    for ch in 0..4 {
+                        tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
+                    }
+                    None
                 }
-                None
+                Some(Brush::Gradient(g)) => Some(g),
+                None => None,
             }
-            Some(Brush::Gradient(g)) => Some(g),
-            None => None,
         };
         tint[3] = div_round(
-            i64::from(tint[3]) * i64::from(self.panel.geometry.opacity.raw()),
+            i64::from(tint[3]) * i64::from(self.effective_opacity.raw()),
             65536,
         ) as u8;
         let opacity_mask = self.active_mask.as_ref().map(|(path, mrect, strength)| {
             (path.clone(), mask_uv_for(spec.mask_rect, *mrect), *strength)
         });
+        let (brightness, saturation, contrast, hue_turn, blend) = if self.suppress_root_effects {
+            (Ratio::ONE, Ratio::ONE, Ratio::ONE, 0, BlendMode::Normal)
+        } else {
+            (
+                style.brightness,
+                style.saturation,
+                style.contrast,
+                style.hue_rotation,
+                style.blend,
+            )
+        };
         self.stream.quads.push(Quad {
             panel: self.panel.id,
             source,
@@ -1156,10 +1455,10 @@ impl Writer<'_> {
             clip: self.clip,
             uv_q16: spec.uv_q16,
             tint,
-            brightness: style.brightness,
-            saturation: style.saturation,
-            contrast: style.contrast,
-            hue_turn: style.hue_rotation,
+            brightness,
+            saturation,
+            contrast,
+            hue_turn,
             radius: spec.radii[0],
             radii: spec.radii,
             border: spec.border,
@@ -1168,7 +1467,7 @@ impl Writer<'_> {
             shadow_blur: spec.shadow_blur,
             shadow_mode: spec.shadow_mode,
             silhouette: spec.silhouette,
-            blend: style.blend,
+            blend,
             gradient: spec.gradient,
             opacity_mask,
             opacity_brush,

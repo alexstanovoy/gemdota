@@ -1,18 +1,18 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
 use crate::api::{TickRate, WorldFrame};
-use alloc::{collections::BTreeMap, format, string::ToString, sync::Arc, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, string::ToString, sync::Arc, vec::Vec};
 use dotaoss_core::{Behavior, Dispel, Pierces, rules};
 use dotaoss_proto::{AbilityId, Aim, EffectView, Inflictor, ItemId, PlayerView, UnitView};
-use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{Image, LocKey, PanelId, SpecialValue, Target, Ui, hud};
 
 pub(super) struct TooltipArt<'a> {
     pub ability_icons: &'a BTreeMap<AbilityId, Image>,
     pub item_icons: &'a BTreeMap<ItemId, Image>,
-    pub ability_specials: &'a AbilitySpecials,
+    pub ability_specials: &'a BTreeMap<String, Vec<SpecialValue>>,
     pub ability_hosts: &'a [PanelId],
     pub ability_buttons: &'a [PanelId],
+    pub abilities: &'a [hud::AbilitySlot],
     pub item_hosts: &'a [PanelId],
     pub item_buttons: &'a [PanelId],
     pub flipped: bool,
@@ -41,8 +41,14 @@ pub(super) fn resolve(
             };
             let details =
                 ability_details(ui, query, rate, art.ability_icons, art.ability_specials)?;
+            // Use the freshly computed action bound in this same frame so hovering across an
+            // action revision update never triggers a 1-frame stale-rebind close/reappear flicker.
+            let action = art.abilities.get(index).and_then(|s| s.action);
             return Some(hud::Tooltip {
-                target: target(ui, anchor)?,
+                target: Target {
+                    panel: anchor,
+                    action,
+                },
                 side: edge(ui, cursor, anchor, hud::Edge::Above),
                 body: hud::TooltipBody::Ability(details),
             });
@@ -219,23 +225,12 @@ fn span_to_secs(span: dotaoss_proto::GameSpan) -> u16 {
 }
 
 fn cooked_specials(
-    table: &AbilitySpecials,
+    table: &BTreeMap<String, Vec<SpecialValue>>,
     key: &str,
     mana: &[u16],
     cooldown: &[u16],
 ) -> Vec<SpecialValue> {
-    let mut out: Vec<SpecialValue> = table
-        .get(key)
-        .map(|entries| {
-            entries
-                .iter()
-                .map(|entry| SpecialValue {
-                    name: Arc::from(entry.name.as_str()),
-                    levels: entry.levels.iter().map(|s| Arc::from(s.as_str())).collect(),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut out = table.get(key).cloned().unwrap_or_default();
     if !mana.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitymanacost") {
         out.push(SpecialValue {
             name: Arc::from("abilitymanacost"),
@@ -256,7 +251,7 @@ fn ability_details(
     q: AbilityQuery,
     rate: TickRate,
     icons: &BTreeMap<AbilityId, Image>,
-    ability_specials: &AbilitySpecials,
+    ability_specials: &BTreeMap<String, Vec<SpecialValue>>,
 ) -> Option<hud::Details> {
     let def = dotaoss_core::ability_def(q.id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
@@ -365,7 +360,7 @@ fn item_details(
     let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown);
     Some(hud::Details {
         name: Some(name),
-        level: level.filter(|&n| n > 1),
+        level: level.filter(|&n| n > 0),
         icon: art.item_icons.get(&id).cloned(),
         description,
         lore,

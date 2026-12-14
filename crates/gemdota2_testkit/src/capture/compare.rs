@@ -178,6 +178,12 @@ pub fn compare_captures(
     );
     check_eq(
         &mut structural_mismatches,
+        "ui.blur_regions",
+        &left.ui.blur_regions,
+        &right.ui.blur_regions,
+    );
+    check_eq(
+        &mut structural_mismatches,
         "ui.active_tooltip",
         &left.ui.active_tooltip,
         &right.ui.active_tooltip,

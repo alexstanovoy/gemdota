@@ -526,22 +526,58 @@ fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> 
     } else {
         errs.push("missing visible portraitHUD panel".into());
     }
-    let mut checked_blur = 0usize;
-    for blur_id in ["RightSideHeroBlur", "CircularXPProgressBlur"] {
-        if let Some(panel) = find_panel(&cap.ui.panels, blur_id)
-            && let Some(rect) = clipped_panel_px(panel, cap.meta.viewport)
+    if cap.ui.blur_regions.is_empty() {
+        errs.push("expected at least one packed per-panel layer blur region".into());
+    }
+    for (i, region) in cap.ui.blur_regions.iter().enumerate() {
+        if region.quad_count == 0
+            || region.atlas_rect[2] == 0
+            || region.atlas_rect[3] == 0
+            || (region.sigma_x_milli == 0 && region.sigma_y_milli == 0)
+            || region.passes == 0
         {
-            checked_blur += 1;
-            let (mean_luma, _std_luma, non_black) = region_pixel_stats(cap, rect);
-            if non_black == 0 || mean_luma < 4.0 {
+            errs.push(format!("invalid per-panel blur region {i}: {region:?}"));
+        }
+        // Disjoint atlas rects prevent cross-panel blur bleed.
+        let [ax0, ay0, aw, ah] = region.atlas_rect;
+        let (ax1, ay1) = (ax0 + aw, ay0 + ah);
+        for other in &cap.ui.blur_regions[i + 1..] {
+            let [bx0, by0, bw, bh] = other.atlas_rect;
+            let (bx1, by1) = (bx0 + bw, by0 + bh);
+            if ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1 {
                 errs.push(format!(
-                    "expected non-blank offscreen blur pixels inside {blur_id} {rect:?}, got mean_luma={mean_luma:.2} non_black={non_black}"
+                    "overlapping blur atlas regions {:?} and {:?}",
+                    region.atlas_rect, other.atlas_rect
                 ));
             }
         }
     }
-    if checked_blur == 0 {
-        errs.push("expected at least one visible HUD blur: gaussian(...) panel".into());
+    if let Some(xp_blur) = cap
+        .ui
+        .blur_regions
+        .iter()
+        .find(|r| r.panel_id == "CircularXPProgressBlur")
+    {
+        if xp_blur.quad_count == 0 || xp_blur.sigma_x_milli < 2000 {
+            errs.push(format!(
+                "expected CircularXPProgressBlur layer to blur its own ring quads with positive sigma, got {xp_blur:?}"
+            ));
+        }
+        if let Some(panel) = find_panel(&cap.ui.panels, "CircularXPProgressBlur")
+            && let Some(rect) = clipped_panel_px(panel, cap.meta.viewport)
+        {
+            let (mean_luma, _std_luma, non_black) = region_pixel_stats(cap, rect);
+            if non_black == 0 || mean_luma < 4.0 {
+                errs.push(format!(
+                    "expected visible blurred ring pixels inside CircularXPProgressBlur {rect:?}, got mean_luma={mean_luma:.2} non_black={non_black}"
+                ));
+            }
+        }
+    } else {
+        errs.push(format!(
+            "expected CircularXPProgressBlur in per-panel blur_regions, got {:?}",
+            cap.ui.blur_regions
+        ));
     }
     errs
 }

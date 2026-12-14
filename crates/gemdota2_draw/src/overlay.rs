@@ -5,8 +5,8 @@ use crate::{
     OverlayImage, OverlayPageId, OverlayShadow, Quad, QuadIndex, RadialClip, ResidencyKey,
 };
 use gemdota2_gpu_types::overlay::{
-    BlendMode, OverlayGradient, OverlayMask, OverlayQuad, OverlayRange, OverlaySummary,
-    PaintRegion, PaintSource, ShadowMode,
+    BlendMode, OverlayClip, OverlayGradient, OverlayMask, OverlayQuad, OverlayRange,
+    OverlaySummary, PaintRegion, PaintSource, ShadowMode,
 };
 use std::f32::consts::TAU;
 
@@ -271,7 +271,19 @@ pub fn quad_limit_for_max_runs(quads: &[Quad], max_runs: usize) -> usize {
     quads.len()
 }
 
-fn convert_gradient(g: OverlayGradient) -> Gradient {
+#[must_use]
+pub fn convert_clip(c: OverlayClip) -> ClipRegion {
+    ClipRegion {
+        parent: c.parent,
+        corners: c.corners,
+        axes: c.axes,
+        radius: c.radii[0],
+        radii: c.radii,
+    }
+}
+
+#[must_use]
+pub fn convert_gradient(g: OverlayGradient) -> Gradient {
     let q16 = |v: i32| v as f32 / 65536.0;
     Gradient {
         radial: g.radial,
@@ -285,7 +297,8 @@ fn convert_gradient(g: OverlayGradient) -> Gradient {
     }
 }
 
-fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
+#[must_use]
+pub fn convert_quad(q: OverlayQuad, inv_side: f32) -> Quad {
     let mut tint = q.srgb.map(|x| f32::from(x) / 255.);
     for c in &mut tint[..3] {
         *c = srgb_to_linear(*c);

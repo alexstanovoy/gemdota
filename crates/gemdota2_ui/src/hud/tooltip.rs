@@ -7,6 +7,8 @@ use crate::{
 };
 
 /// Hover-delay before a freshly hovered HUD tooltip starts its `.TooltipVisible` fade-in.
+/// Stock `tooltip_base.vcss_c` sets `transition-delay: 0s` on `.TooltipContainer.TooltipVisible`;
+/// Dota's Panorama CTooltipManager applies the 150 ms engine-side hover delay before toggling it.
 pub const TOOLTIP_HOVER_DELAY_MICROS: i32 = 150_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,11 +174,14 @@ impl Tooltips {
         let Some(tip) = data else {
             self.current = None;
             if let Some((window, _, _, _)) = ui.tooltip_anchor {
+                let was_set = ui
+                    .panel(window)
+                    .is_ok_and(|p| p.classes.iter().any(|c| c == "TooltipVisible"));
                 ui.toggle(window, "TooltipVisible", false)?;
                 if stale_rebind {
                     ui.cancel_motion(window)?;
                     ui.tooltip_anchor = None;
-                } else {
+                } else if was_set {
                     let leave_at = ui.hover_since().unwrap_or(at).min(at);
                     ui.set_transition_origin(window, leave_at, 0)?;
                 }
@@ -195,14 +200,19 @@ impl Tooltips {
             ui.cancel_motion(prev_window)?;
         }
         ui.set_visible(id, true)?;
-        let hover_start = ui.hover_since().unwrap_or(at).min(at);
-        let delay = if was_visible {
-            0
-        } else {
-            TOOLTIP_HOVER_DELAY_MICROS
-        };
+        let already_showing = ui
+            .panel(id)
+            .is_ok_and(|p| p.classes.iter().any(|c| c == "TooltipVisible"));
         ui.toggle(id, "TooltipVisible", true)?;
-        ui.set_transition_origin(id, hover_start, delay)?;
+        if !already_showing {
+            let hover_start = ui.hover_since().unwrap_or(at).min(at);
+            let delay = if was_visible {
+                0
+            } else {
+                TOOLTIP_HOVER_DELAY_MICROS
+            };
+            ui.set_transition_origin(id, hover_start, delay)?;
+        }
         for (name, edge) in [
             ("LeftArrowVisible", Edge::Right),
             ("RightArrowVisible", Edge::Left),
@@ -343,8 +353,9 @@ impl Tooltips {
             .ok_or(Error::InvalidBinding("missing tooltip title"))?;
         ui.string(id, "name", UiText::Token(name.clone()))?;
         let level = ui.resolve(id, "AbilityLevel")?;
-        ui.set_visible(level, d.level.is_some())?;
-        if let Some(n) = d.level {
+        let show_level = d.level.filter(|&n| !item || n > 1);
+        ui.set_visible(level, show_level.is_some())?;
+        if let Some(n) = show_level {
             ui.string(level, "level", UiText::Number(i32::from(n)))?;
         }
         ui.set_specials(id, d.level, d.specials.clone())?;
@@ -389,5 +400,257 @@ fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
     match result {
         Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
         Err(err) => Err(err),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Details, Edge, Tooltip, TooltipBody, Tooltips};
+    use crate::{ActionId, DocumentId, Locale, Ratio, SpecialValue, Target, Ui, UiTime, Viewport};
+    use heatel::panorama::{Attribute, Layout, Panel, StyleInclude, parse_css};
+    use std::sync::Arc;
+
+    fn panel(kind: &str, id: &str, classes: &[&str], children: Vec<Panel>) -> Panel {
+        Panel {
+            kind: kind.into(),
+            id: Some(id.into()),
+            classes: classes.iter().map(|c| (*c).into()).collect(),
+            children,
+            ..Panel::default()
+        }
+    }
+
+    fn label(id: &str, text: &str) -> Panel {
+        Panel {
+            kind: "Label".into(),
+            id: Some(id.into()),
+            attributes: vec![Attribute {
+                name: "text".into(),
+                value: text.into(),
+            }],
+            ..Panel::default()
+        }
+    }
+
+    #[test]
+    fn tooltip_state_machine_handles_delay_fade_switch_and_stale_rebind() {
+        let css = r#"
+            #Root { width: 1920px; height: 1080px; }
+            #BtnA { x: 100px; y: 100px; width: 64px; height: 64px; background-color: #333333ff; }
+            #BtnB { x: 200px; y: 100px; width: 64px; height: 64px; background-color: #444444ff; }
+            #Tooltips { width: 1920px; height: 1080px; }
+            .TooltipRow {
+                opacity: 0.0;
+                transition-property: opacity;
+                transition-duration: 0.175s;
+                transition-timing-function: ease-in-out;
+            }
+            .TooltipRow.TooltipVisible { opacity: 1.0; }
+            .LeftArrowVisible {}
+            .RightArrowVisible {}
+            .BottomArrowVisible {}
+            .TopArrowVisible {}
+            .IsItem {}
+            .Item {}
+            .IsAbility {}
+            .HideLore {}
+            #AbilityDetails { width: 320px; height: 180px; }
+        "#;
+        let ability_window = panel(
+            "DOTATooltipAbility",
+            "DOTATooltipAbilityWindow",
+            &["TooltipRow"],
+            vec![
+                panel("Panel", "LeftArrow", &[], vec![]),
+                panel("Panel", "RightArrow", &[], vec![]),
+                panel("Panel", "TopArrow", &[], vec![]),
+                panel("Panel", "BottomArrow", &[], vec![]),
+                panel("Panel", "AbilityDetailsV2", &[], vec![]),
+                panel(
+                    "Panel",
+                    "AbilityDetails",
+                    &[],
+                    vec![
+                        panel("Panel", "ItemImage", &[], vec![]),
+                        label("AbilityName", "{s:name}"),
+                        label("AbilityLevel", "{s:level}"),
+                        label("DescriptionText", ""),
+                        label("AbilityCastType", "{s:casttype}"),
+                        label("AbilityTargetType", "{s:targettype}"),
+                        label("AbilitySpellImmunityType", "{s:spellimmunity}"),
+                        label("AbilityDispelType", "{s:dispeltype}"),
+                        label("AbilityLore", "{s:lore}"),
+                        label("AbilityManaCost", "{s:manacost}"),
+                        label("AbilityCooldown", "{s:cooldown}"),
+                        label("AbilityCost", "{s:buy_cost}"),
+                    ],
+                ),
+            ],
+        );
+        let gold_window = panel(
+            "DOTATooltipGold",
+            "DOTATooltipGoldWindow",
+            &["TooltipRow"],
+            vec![
+                panel("Panel", "LeftArrow", &[], vec![]),
+                panel("Panel", "RightArrow", &[], vec![]),
+                panel("Panel", "TopArrow", &[], vec![]),
+                panel("Panel", "BottomArrow", &[], vec![]),
+                label(
+                    "GoldText",
+                    "{d:reliable_gold}/{d:unreliable_gold}/{d:buyback_cost}/{d:death_cost}/{s:death_time}",
+                ),
+            ],
+        );
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "test.css".into(),
+            }],
+            root: Some(panel(
+                "Panel",
+                "Root",
+                &[],
+                vec![
+                    panel("Panel", "BtnA", &[], vec![]),
+                    panel("Panel", "BtnB", &[], vec![]),
+                    panel("Panel", "Tooltips", &[], vec![ability_window, gold_window]),
+                ],
+            )),
+            ..Layout::default()
+        };
+        let sheet = parse_css(css).unwrap();
+        let mut ui = Ui::from_styles(
+            DocumentId::new(403).unwrap(),
+            Viewport::new(1920, 1080).unwrap(),
+            layout,
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        let mut locale = Locale::new("english");
+        locale
+            .extend(
+                br#""lang" { "Tokens" {
+                    "name_a" "Alpha Strike"
+                    "desc_a" "Deals %dmg% damage."
+                    "desc_a_up" "Deals %dmg% upgraded damage."
+                }}"#,
+            )
+            .unwrap();
+        let locale = Arc::new(locale);
+        let name_a = locale.token("name_a").unwrap();
+        let desc_a = locale.token("desc_a").unwrap();
+        let desc_a_up = locale.token("desc_a_up").unwrap();
+        ui.set_locale(locale);
+        ui.flush();
+        let btn_a = ui.resolve(ui.root(), "BtnA").unwrap();
+        let btn_b = ui.resolve(ui.root(), "BtnB").unwrap();
+        let act_a = ActionId::new(1, 0);
+        let act_b = ActionId::new(2, 0);
+        let act_c = ActionId::new(3, 0);
+        ui.bind_action(btn_a, Some(act_a)).unwrap();
+        ui.bind_action(btn_b, Some(act_b)).unwrap();
+
+        let ability_win = ui.resolve(ui.root(), "DOTATooltipAbilityWindow").unwrap();
+        let gold_win = ui.resolve(ui.root(), "DOTATooltipGoldWindow").unwrap();
+        let desc_id = ui.resolve(ability_win, "DescriptionText").unwrap();
+
+        let mut tips = Tooltips::new(&mut ui).unwrap();
+        ui.present(UiTime::from_micros(0)).unwrap();
+
+        let make_a = |dmg: &str, desc: crate::LocKey| Tooltip {
+            target: Target {
+                panel: btn_a,
+                action: Some(act_a),
+            },
+            side: Edge::Above,
+            body: TooltipBody::Ability(Details {
+                name: Some(name_a.clone()),
+                description: Some(desc),
+                level: Some(1),
+                specials: vec![SpecialValue {
+                    name: Arc::from("dmg"),
+                    levels: vec![Arc::from(dmg)],
+                }],
+                ..Details::default()
+            }),
+        };
+        let tip_gold = Tooltip {
+            target: Target {
+                panel: btn_b,
+                action: Some(act_b),
+            },
+            side: Edge::Above,
+            body: TooltipBody::Gold {
+                reliable: 100,
+                unreliable: 50,
+                buyback_cost: 200,
+                death_cost: 40,
+                death_seconds: 12,
+            },
+        };
+
+        // 1) Hover begins at t=0: stays opacity 0 during 150ms hover delay.
+        tips.bind(
+            &mut ui,
+            UiTime::from_micros(0),
+            Some(&make_a("100", desc_a.clone())),
+        )
+        .unwrap();
+        ui.present(UiTime::from_micros(149_000)).unwrap();
+        assert_eq!(ui.panel(ability_win).unwrap().style.opacity, Ratio::ZERO);
+
+        // 2) After 150ms delay, fades in over 175ms with expanded %dmg%.
+        ui.present(UiTime::from_micros(250_000)).unwrap();
+        let mid = ui.panel(ability_win).unwrap().style.opacity;
+        assert!(mid > Ratio::ZERO && mid < Ratio::ONE);
+        assert_eq!(
+            ui.panel(desc_id).unwrap().text.as_deref(),
+            Some("Deals 100 damage.")
+        );
+        ui.present(UiTime::from_micros(400_000)).unwrap();
+        assert_eq!(ui.panel(ability_win).unwrap().style.opacity, Ratio::ONE);
+
+        // 3) Rebinding content on same target updates expanded specials cleanly.
+        tips.bind(
+            &mut ui,
+            UiTime::from_micros(450_000),
+            Some(&make_a("180", desc_a_up.clone())),
+        )
+        .unwrap();
+        ui.present(UiTime::from_micros(450_000)).unwrap();
+        assert_eq!(
+            ui.panel(desc_id).unwrap().text.as_deref(),
+            Some("Deals 180 upgraded damage.")
+        );
+
+        // 4) Switching to another tooltip window snaps previous window closed and starts new one immediately (0 delay).
+        tips.bind(&mut ui, UiTime::from_micros(500_000), Some(&tip_gold))
+            .unwrap();
+        ui.present(UiTime::from_micros(500_000)).unwrap();
+        assert_eq!(ui.panel(ability_win).unwrap().style.opacity, Ratio::ZERO);
+        ui.present(UiTime::from_micros(580_000)).unwrap();
+        assert!(ui.panel(gold_win).unwrap().style.opacity > Ratio::ZERO);
+        ui.present(UiTime::from_micros(700_000)).unwrap();
+        assert_eq!(ui.panel(gold_win).unwrap().style.opacity, Ratio::ONE);
+
+        // 5) Rapid leave and re-enter mid-fade smoothly reverses without snapping.
+        tips.bind(&mut ui, UiTime::from_micros(800_000), None)
+            .unwrap();
+        ui.present(UiTime::from_micros(880_000)).unwrap();
+        let fading = ui.panel(gold_win).unwrap().style.opacity;
+        assert!(fading > Ratio::ZERO && fading < Ratio::ONE);
+
+        tips.bind(&mut ui, UiTime::from_micros(900_000), Some(&tip_gold))
+            .unwrap();
+        ui.present(UiTime::from_micros(1_150_000)).unwrap();
+        assert_eq!(ui.panel(gold_win).unwrap().style.opacity, Ratio::ONE);
+
+        // 6) Stale rebind (panel action changed under pointer) cancels motion immediately.
+        ui.bind_action(btn_b, Some(act_c)).unwrap();
+        tips.bind(&mut ui, UiTime::from_micros(1_200_000), Some(&tip_gold))
+            .unwrap();
+        ui.present(UiTime::from_micros(1_200_000)).unwrap();
+        assert_eq!(ui.panel(gold_win).unwrap().style.opacity, Ratio::ZERO);
+        assert!(!ui.has_motion());
     }
 }

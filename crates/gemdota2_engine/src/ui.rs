@@ -113,7 +113,7 @@ pub struct MatchHud {
     minimap_icons: BTreeMap<HeroId, Image>,
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
-    ability_specials: AbilitySpecials,
+    ability_specials: BTreeMap<String, Vec<gemdota2_ui::SpecialValue>>,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     flipped: bool,
@@ -160,7 +160,7 @@ impl MatchHud {
             minimap_icons: BTreeMap::new(),
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
-            ability_specials: AbilitySpecials::default(),
+            ability_specials: BTreeMap::new(),
             minimap: None,
             map_bounds: None,
             flipped: false,
@@ -194,8 +194,24 @@ impl MatchHud {
     }
 
     /// Supply cooked ability/item KV special values for generic `%var%` tooltip expansion.
+    /// Pre-converts into shared `Arc<str>` slices once so hovering incurs zero per-frame allocations.
     pub fn set_ability_specials(&mut self, ability_specials: AbilitySpecials) {
-        self.ability_specials = ability_specials;
+        self.ability_specials = ability_specials
+            .entries
+            .into_iter()
+            .map(|entry| {
+                let converted = entry
+                    .values
+                    .into_iter()
+                    .filter(|val| !val.levels.is_empty())
+                    .map(|val| gemdota2_ui::SpecialValue {
+                        name: Arc::from(val.name.as_str()),
+                        levels: val.levels.iter().map(|s| Arc::from(s.as_str())).collect(),
+                    })
+                    .collect();
+                (entry.key, converted)
+            })
+            .collect();
     }
 
     /// Register natural display dimensions for a stock Panorama image so CSS aspect rules resolve.
@@ -420,6 +436,7 @@ impl MatchHud {
             ability_specials: &self.ability_specials,
             ability_hosts: &self.ability_hosts,
             ability_buttons: &self.ability_buttons,
+            abilities: &self.abilities,
             item_hosts: &self.item_hosts,
             item_buttons: &self.item_buttons,
             flipped: self.flipped,
@@ -549,6 +566,7 @@ impl MatchHud {
                         .then_some(u16::from(a.charges)),
                     icon: self.ability_icons.get(&a.id).cloned(),
                     action: can_command.then(|| ActionId::new(index as u32, button.revision)),
+                    selected: a.on,
                     ..Default::default()
                 });
             }

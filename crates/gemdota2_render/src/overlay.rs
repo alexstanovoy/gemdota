@@ -15,6 +15,9 @@ const GROUP: usize = 8;
 pub(crate) const MAX_OVERLAY_DRAWS: usize = gemdota2_draw::MAX_OVERLAY_DRAWS;
 pub(crate) const MAX_CLIPS: usize = 256;
 pub(crate) const MAX_GRADIENTS: usize = 512;
+const MAX_BLUR_QUADS: usize = gemdota2_draw::MAX_BLUR_QUADS;
+const MAX_BLUR_CLIPS: usize = 64;
+const MAX_BLUR_GRADIENTS: usize = 128;
 
 struct Sheet {
     scale: [f32; 2],
@@ -40,21 +43,29 @@ struct Run {
 pub(crate) struct Paint {
     pipeline: wgpu::RenderPipeline,
     screen_pipeline: wgpu::RenderPipeline,
+    blur_pipeline: wgpu::RenderPipeline,
+    blur_screen_pipeline: wgpu::RenderPipeline,
     group0_layout: wgpu::BindGroupLayout,
     group1_layout: wgpu::BindGroupLayout,
     atlas_sampler: wgpu::Sampler,
     views: Vec<wgpu::TextureView>,
     pages: Vec<Sheet>,
     groups: Vec<wgpu::BindGroup>,
+    blur_groups: Vec<wgpu::BindGroup>,
     mask_groups: Vec<wgpu::BindGroup>,
     default: OverlayPageId,
     order: Vec<SlotOrder>,
     pending: Vec<SlotOrder>,
     runs: Vec<Run>,
     next_runs: Vec<Run>,
+    blur_runs: Vec<Run>,
     buffer: Buffer,
     clips_buffer: Buffer,
     gradients_buffer: Buffer,
+    blur_frame_buffer: Buffer,
+    blur_quads_buffer: Buffer,
+    blur_clips_buffer: Buffer,
+    blur_gradients_buffer: Buffer,
     capacity: u32,
     pub atlas: wgpu::Texture,
     pub len: u32,
@@ -69,6 +80,10 @@ pub(crate) fn buffer_bytes(overlay: &Overlay<'_>) -> u64 {
     u64::from(overlay.capacity) * size_of::<GpuQuad>() as u64
         + (MAX_CLIPS as u64) * size_of::<GpuClip>() as u64
         + (MAX_GRADIENTS as u64) * size_of::<GpuGradient>() as u64
+        + size_of::<GpuFrame>() as u64
+        + (MAX_BLUR_QUADS as u64) * size_of::<GpuQuad>() as u64
+        + (MAX_BLUR_CLIPS as u64) * size_of::<GpuClip>() as u64
+        + (MAX_BLUR_GRADIENTS as u64) * size_of::<GpuGradient>() as u64
 }
 
 pub(crate) fn overlay_bytes(overlay: &Overlay<'_>) -> u64 {
@@ -146,29 +161,70 @@ impl Paint {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let blur_frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("overlay blur frame"),
+            size: size_of::<GpuFrame>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let blur_quads_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("overlay blur quads"),
+            size: (MAX_BLUR_QUADS as u64) * size_of::<GpuQuad>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let blur_clips_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("overlay blur clips"),
+            size: (MAX_BLUR_CLIPS as u64) * size_of::<GpuClip>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let blur_gradients_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("overlay blur gradients"),
+            size: (MAX_BLUR_GRADIENTS as u64) * size_of::<GpuGradient>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let atlas_sampler = sampler(device, false, false);
         let atlas = &views[OverlayPageId::ATLAS.get() as usize];
+        let bind_chunk = |v: &[wgpu::TextureView],
+                          frame_buf: &Buffer,
+                          quads_buf: &Buffer,
+                          clips_buf: &Buffer,
+                          grads_buf: &Buffer| {
+            let at = |i| v.get(i).unwrap_or(atlas);
+            Overlay0 {
+                frame: frame_buf,
+                quads: quads_buf,
+                atlas,
+                atlas_sampler: &atlas_sampler,
+                page0: at(0),
+                page1: at(1),
+                page2: at(2),
+                page3: at(3),
+                page4: at(4),
+                page5: at(5),
+                page6: at(6),
+                page7: at(7),
+                clips: clips_buf,
+                gradients: grads_buf,
+            }
+            .bind(device, &group0)
+        };
         let groups = views
             .chunks(GROUP)
+            .map(|v| bind_chunk(v, frame, &buffer, &clips_buffer, &gradients_buffer))
+            .collect();
+        let blur_groups = views
+            .chunks(GROUP)
             .map(|v| {
-                let at = |i| v.get(i).unwrap_or(atlas);
-                Overlay0 {
-                    frame,
-                    quads: &buffer,
-                    atlas,
-                    atlas_sampler: &atlas_sampler,
-                    page0: at(0),
-                    page1: at(1),
-                    page2: at(2),
-                    page3: at(3),
-                    page4: at(4),
-                    page5: at(5),
-                    page6: at(6),
-                    page7: at(7),
-                    clips: &clips_buffer,
-                    gradients: &gradients_buffer,
-                }
-                .bind(device, &group0)
+                bind_chunk(
+                    v,
+                    &blur_frame_buffer,
+                    &blur_quads_buffer,
+                    &blur_clips_buffer,
+                    &blur_gradients_buffer,
+                )
             })
             .collect();
         let mask_groups = views
@@ -184,34 +240,36 @@ impl Paint {
             })
             .collect();
         let pipe_layout = layout(device, &[Some(&group0), Some(&group1)]);
-        let make_pipeline = |label: &'static str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                layout: Some(&pipe_layout),
-                label: Some(label),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("overlay_vertex"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some("overlay_fragment"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: texture::to_wgpu_format(config.format),
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let pipeline = make_pipeline("overlay", wgpu::BlendState::ALPHA_BLENDING);
+        let make_pipeline =
+            |label: &'static str, format: wgpu::TextureFormat, blend: wgpu::BlendState| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    layout: Some(&pipe_layout),
+                    label: Some(label),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: Some("overlay_vertex"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: Some("overlay_fragment"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let surface_format = texture::to_wgpu_format(config.format);
+        let pipeline = make_pipeline("overlay", surface_format, wgpu::BlendState::ALPHA_BLENDING);
         let screen_blend = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -220,26 +278,58 @@ impl Paint {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        let screen_pipeline = make_pipeline("overlay-screen", screen_blend);
+        let screen_pipeline = make_pipeline("overlay-screen", surface_format, screen_blend);
+        // Porter-Duff source-over storing linear premultiplied RGBA into the offscreen blur source
+        // target so separable Gaussian blur never creates dark halos against transparent pixels.
+        let blur_premul_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::SrcAlpha,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let blur_pipeline = make_pipeline(
+            "overlay-blur-src",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            blur_premul_blend,
+        );
+        let blur_screen_pipeline = make_pipeline(
+            "overlay-blur-src-screen",
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            screen_blend,
+        );
         let atlas_tex = views[OverlayPageId::ATLAS.get() as usize].texture().clone();
         Self {
             pipeline,
             screen_pipeline,
+            blur_pipeline,
+            blur_screen_pipeline,
             group0_layout: group0,
             group1_layout: group1,
             atlas_sampler,
             views,
             pages,
             groups,
+            blur_groups,
             mask_groups,
             default: OverlayPageId::ATLAS,
             order: Vec::with_capacity(overlay.capacity as usize),
             pending: Vec::with_capacity(overlay.capacity as usize),
             runs: Vec::with_capacity(MAX_OVERLAY_DRAWS),
             next_runs: Vec::with_capacity(MAX_OVERLAY_DRAWS),
+            blur_runs: Vec::with_capacity(64),
             buffer,
             clips_buffer,
             gradients_buffer,
+            blur_frame_buffer,
+            blur_quads_buffer,
+            blur_clips_buffer,
+            blur_gradients_buffer,
             capacity: overlay.capacity,
             atlas: atlas_tex,
             len: 0,
@@ -290,10 +380,29 @@ impl Paint {
             gradients: &self.gradients_buffer,
         }
         .bind(device, &self.group0_layout);
+        let blur_bind = Overlay0 {
+            frame: &self.blur_frame_buffer,
+            quads: &self.blur_quads_buffer,
+            atlas,
+            atlas_sampler: &self.atlas_sampler,
+            page0: at(0),
+            page1: at(1),
+            page2: at(2),
+            page3: at(3),
+            page4: at(4),
+            page5: at(5),
+            page6: at(6),
+            page7: at(7),
+            clips: &self.blur_clips_buffer,
+            gradients: &self.blur_gradients_buffer,
+        }
+        .bind(device, &self.group0_layout);
         if chunk_index < self.groups.len() {
             self.groups[chunk_index] = bind;
+            self.blur_groups[chunk_index] = blur_bind;
         } else {
             self.groups.push(bind);
+            self.blur_groups.push(blur_bind);
         }
         id
     }
@@ -342,6 +451,23 @@ impl Paint {
             page7: at(7),
             clips: &self.clips_buffer,
             gradients: &self.gradients_buffer,
+        }
+        .bind(device, &self.group0_layout);
+        self.blur_groups[chunk_index] = Overlay0 {
+            frame: &self.blur_frame_buffer,
+            quads: &self.blur_quads_buffer,
+            atlas,
+            atlas_sampler: &self.atlas_sampler,
+            page0: at(0),
+            page1: at(1),
+            page2: at(2),
+            page3: at(3),
+            page4: at(4),
+            page5: at(5),
+            page6: at(6),
+            page7: at(7),
+            clips: &self.blur_clips_buffer,
+            gradients: &self.blur_gradients_buffer,
         }
         .bind(device, &self.group0_layout);
     }
@@ -554,6 +680,143 @@ impl Paint {
         self.runs.len() as u32
     }
 
+    /// Render every active blurred panel's own source quads into the offscreen `blur_src` atlas
+    /// in premultiplied linear RGBA before separable Gaussian H+V blurring.
+    pub fn draw_blur_source(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        blur: &crate::BlurPass,
+    ) -> (u32, u64) {
+        let mut uploaded = 0u64;
+        let frame = GpuFrame {
+            viewport: [blur.atlas_size[0] as f32, blur.atlas_size[1] as f32],
+            encode_srgb: 0,
+            ..GpuFrame::default()
+        };
+        let frame_bytes = bytemuck::bytes_of(&frame);
+        queue.write_buffer(&self.blur_frame_buffer, 0, frame_bytes);
+        uploaded += frame_bytes.len() as u64;
+
+        let clips = &blur.clips[..blur.clips.len().min(MAX_BLUR_CLIPS)];
+        if !clips.is_empty() {
+            self.clip_scratch.clear();
+            self.clip_scratch.extend(clips.iter().map(encode_clip));
+            let data = bytemuck::cast_slice(&self.clip_scratch);
+            queue.write_buffer(&self.blur_clips_buffer, 0, data);
+            uploaded += data.len() as u64;
+        }
+        let grads = &blur.gradients[..blur.gradients.len().min(MAX_BLUR_GRADIENTS)];
+        if !grads.is_empty() {
+            self.gradient_scratch.clear();
+            self.gradient_scratch
+                .extend(grads.iter().map(encode_gradient));
+            let data = bytemuck::cast_slice(&self.gradient_scratch);
+            queue.write_buffer(&self.blur_gradients_buffer, 0, data);
+            uploaded += data.len() as u64;
+        }
+
+        let quads = &blur.quads[..blur.quads.len().min(MAX_BLUR_QUADS)];
+        self.scratch.clear();
+        self.blur_runs.clear();
+        let mut current_group: Option<usize> = None;
+        let mut current_mask: Option<usize> = None;
+        let mut current_screen: Option<bool> = None;
+        let mut first = 0u32;
+        for q in quads {
+            let page = if q.gradient.is_some() {
+                self.default
+            } else {
+                let candidate = q.page.unwrap_or(self.default);
+                if (candidate.get() as usize) < self.pages.len() {
+                    candidate
+                } else {
+                    self.default
+                }
+            };
+            let mask_page = q
+                .opacity_mask
+                .filter(|m| (m.page.get() as usize) < self.pages.len())
+                .map(|m| m.page.get() as usize);
+            let screen = !matches!(q.blend, OverlayBlend::Normal);
+            let group = if page == self.default {
+                None
+            } else {
+                Some(page.get() as usize / GROUP)
+            };
+            let idx = self.scratch.len() as u32;
+            let group_conflict =
+                group.is_some() && current_group.is_some() && group != current_group;
+            let mask_conflict =
+                mask_page.is_some() && current_mask.is_some() && mask_page != current_mask;
+            let blend_conflict = current_screen.is_some_and(|s| s != screen);
+            if idx > first && (group_conflict || mask_conflict || blend_conflict) {
+                self.blur_runs.push(Run {
+                    group: current_group.unwrap_or(0),
+                    mask_page: current_mask.unwrap_or(self.default.get() as usize),
+                    screen: current_screen.unwrap_or(false),
+                    start: first,
+                    end: idx,
+                });
+                first = idx;
+                current_group = group;
+                current_mask = mask_page;
+                current_screen = Some(screen);
+            } else {
+                if group.is_some() {
+                    current_group = group;
+                }
+                if mask_page.is_some() {
+                    current_mask = mask_page;
+                }
+                current_screen.get_or_insert(screen);
+            }
+            self.scratch.push(encode_quad(&self.pages, self.default, q));
+        }
+        if !self.scratch.is_empty() {
+            self.blur_runs.push(Run {
+                group: current_group.unwrap_or(0),
+                mask_page: current_mask.unwrap_or(self.default.get() as usize),
+                screen: current_screen.unwrap_or(false),
+                start: first,
+                end: self.scratch.len() as u32,
+            });
+            let data = bytemuck::cast_slice(&self.scratch);
+            queue.write_buffer(&self.blur_quads_buffer, 0, data);
+            uploaded += data.len() as u64;
+        }
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("offscreen-blur-source"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        let mut active_screen: Option<bool> = None;
+        for run in &self.blur_runs {
+            if active_screen != Some(run.screen) {
+                pass.set_pipeline(if run.screen {
+                    &self.blur_screen_pipeline
+                } else {
+                    &self.blur_pipeline
+                });
+                active_screen = Some(run.screen);
+            }
+            pass.set_bind_group(0, &self.blur_groups[run.group], &[]);
+            pass.set_bind_group(1, &self.mask_groups[run.mask_page], &[]);
+            pass.draw(0..6, run.start..run.end);
+        }
+        (self.blur_runs.len() as u32, uploaded)
+    }
+
     pub fn update(&mut self, queue: &wgpu::Queue, delta: Delta<'_>) -> u64 {
         match delta {
             Delta::Clips(items) => {
@@ -562,26 +825,7 @@ impl Paint {
                     return 0;
                 }
                 self.clip_scratch.clear();
-                self.clip_scratch.extend(items.iter().map(|c| {
-                    let [tl, tr, _, bl] = c.corners;
-                    let axes = u32::from(c.axes[0]) | (u32::from(c.axes[1]) << 1);
-                    let radii = if c.radii != [0; 4] {
-                        c.radii.map(|r| r as f32)
-                    } else {
-                        [c.radius as f32; 4]
-                    };
-                    GpuClip {
-                        origin_radius: [tl[0] as f32, tl[1] as f32, radii[0], 0.0],
-                        edges: [
-                            (tr[0] - tl[0]) as f32,
-                            (tr[1] - tl[1]) as f32,
-                            (bl[0] - tl[0]) as f32,
-                            (bl[1] - tl[1]) as f32,
-                        ],
-                        radii,
-                        flags: [c.parent, axes, 0, 0],
-                    }
-                }));
+                self.clip_scratch.extend(items.iter().map(encode_clip));
                 let data = bytemuck::cast_slice(&self.clip_scratch);
                 queue.write_buffer(&self.clips_buffer, 0, data);
                 data.len() as u64
@@ -592,34 +836,8 @@ impl Paint {
                     return 0;
                 }
                 self.gradient_scratch.clear();
-                self.gradient_scratch.extend(items.iter().map(|g| {
-                    let stops = std::array::from_fn(|k| g.stops[k].srgb);
-                    let offsets = [
-                        [
-                            g.stops[0].offset,
-                            g.stops[1].offset,
-                            g.stops[2].offset,
-                            g.stops[3].offset,
-                        ],
-                        [
-                            g.stops[4].offset,
-                            g.stops[5].offset,
-                            g.stops[6].offset,
-                            g.stops[7].offset,
-                        ],
-                    ];
-                    GpuGradient {
-                        points: g.points,
-                        params: [
-                            g.radii[0],
-                            g.radii[1],
-                            if g.radial { 1.0 } else { 0.0 },
-                            f32::from(g.stop_count),
-                        ],
-                        stops,
-                        offsets,
-                    }
-                }));
+                self.gradient_scratch
+                    .extend(items.iter().map(encode_gradient));
                 let data = bytemuck::cast_slice(&self.gradient_scratch);
                 queue.write_buffer(&self.gradients_buffer, 0, data);
                 data.len() as u64
@@ -627,85 +845,9 @@ impl Paint {
             Delta::Quads { first, items } if !items.is_empty() => {
                 self.scratch.clear();
                 self.len = self.len.max(first.get() + items.len() as u32);
-                self.scratch.extend(items.iter().map(|q| {
-                    let id = if q.gradient.is_some() {
-                        self.default
-                    } else {
-                        q.page.unwrap_or(self.default)
-                    };
-                    let sheet = &self.pages[id.get() as usize];
-                    let [[x, y], [a, b], [c, d], [e, f]] = q.corners;
-                    let mode = if q.gradient.is_some() {
-                        3u32
-                    } else {
-                        u32::from(q.mask) | (u32::from(q.ycocg) << 1)
-                    };
-                    let shadow_bits = match q.shadow_mode {
-                        OverlayShadow::None => 0u32,
-                        OverlayShadow::OuterFill => 1u32,
-                        OverlayShadow::OuterHollow => 2u32,
-                        OverlayShadow::Inset => 3u32,
-                    };
-                    let screen_bit = u32::from(!matches!(q.blend, OverlayBlend::Normal));
-                    let flags_y = mode
-                        | (shadow_bits << 4)
-                        | (u32::from(q.silhouette) << 6)
-                        | (screen_bit << 7)
-                        | ((q.clip_node & 1023) << 8)
-                        | (q.opacity_brush << 18);
-                    let radii = if q.radii != [0; 4] {
-                        q.radii.map(|r| r as f32)
-                    } else {
-                        [q.radius as f32; 4]
-                    };
-                    let radial_clip = if let Some(rc) = q.radial_clip {
-                        let sweep = if rc.sweep.abs() >= TAU {
-                            100.0
-                        } else {
-                            rc.sweep
-                        };
-                        [rc.center[0], rc.center[1], rc.start, sweep]
-                    } else if let Some(p) = q.progress {
-                        if p >= 1.0 {
-                            [0.5, 0.5, 0.0, 100.0]
-                        } else {
-                            [0.5, 0.5, 0.0, p * TAU]
-                        }
-                    } else {
-                        [0.5, 0.5, 0.0, 100.0]
-                    };
-                    let (mask_uv, mask_flags, mask_strength) = if let Some(m) = q.opacity_mask {
-                        let msheet = &self.pages[m.page.get() as usize];
-                        let muv = std::array::from_fn(|i| m.uv[i] * msheet.scale[i % 2]);
-                        let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17);
-                        (muv, z, m.strength)
-                    } else {
-                        ([0.0; 4], 0u32, 0.0)
-                    };
-                    GpuQuad {
-                        filters: crate::cull::with_w(q.filters, q.hue),
-                        top: [x, y, a, b],
-                        bottom: [c, d, e, f],
-                        clip: q.clip,
-                        uv: std::array::from_fn(|i| q.uv[i] * sheet.scale[i % 2]),
-                        tint: q.tint,
-                        radii,
-                        border: q.border.map(|b| b as f32),
-                        radial_clip,
-                        mask_uv,
-                        shadow_mask: [q.shadow_blur as f32, mask_strength, 0.0, 0.0],
-                        flags: [
-                            q.gradient.unwrap_or(q.layer),
-                            flags_y,
-                            mask_flags,
-                            if id == self.default {
-                                0
-                            } else {
-                                1 + id.get() % GROUP as u32
-                            },
-                        ],
-                    }
-                }));
+                let (pages, default) = (&self.pages, self.default);
+                self.scratch
+                    .extend(items.iter().map(|q| encode_quad(pages, default, q)));
                 let data = bytemuck::cast_slice(&self.scratch);
                 queue.write_buffer(
                     &self.buffer,
@@ -720,5 +862,143 @@ impl Paint {
             }
             _ => 0,
         }
+    }
+}
+
+fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad) -> GpuQuad {
+    let id = if q.gradient.is_some() {
+        default
+    } else {
+        let candidate = q.page.unwrap_or(default);
+        if (candidate.get() as usize) < pages.len() {
+            candidate
+        } else {
+            default
+        }
+    };
+    let sheet = &pages[id.get() as usize];
+    let [[x, y], [a, b], [c, d], [e, f]] = q.corners;
+    let mode = if q.gradient.is_some() {
+        3u32
+    } else {
+        u32::from(q.mask) | (u32::from(q.ycocg) << 1)
+    };
+    let shadow_bits = match q.shadow_mode {
+        OverlayShadow::None => 0u32,
+        OverlayShadow::OuterFill => 1u32,
+        OverlayShadow::OuterHollow => 2u32,
+        OverlayShadow::Inset => 3u32,
+    };
+    let screen_bit = u32::from(!matches!(q.blend, OverlayBlend::Normal));
+    let flags_y = mode
+        | (shadow_bits << 4)
+        | (u32::from(q.silhouette) << 6)
+        | (screen_bit << 7)
+        | ((q.clip_node & 1023) << 8)
+        | (q.opacity_brush << 18);
+    let radii = if q.radii != [0; 4] {
+        q.radii.map(|r| r as f32)
+    } else {
+        [q.radius as f32; 4]
+    };
+    let radial_clip = if let Some(rc) = q.radial_clip {
+        let sweep = if rc.sweep.abs() >= TAU {
+            100.0
+        } else {
+            rc.sweep
+        };
+        [rc.center[0], rc.center[1], rc.start, sweep]
+    } else if let Some(p) = q.progress {
+        if p >= 1.0 {
+            [0.5, 0.5, 0.0, 100.0]
+        } else {
+            [0.5, 0.5, 0.0, p * TAU]
+        }
+    } else {
+        [0.5, 0.5, 0.0, 100.0]
+    };
+    let (mask_uv, mask_flags, mask_strength) = if let Some(m) = q
+        .opacity_mask
+        .filter(|m| (m.page.get() as usize) < pages.len())
+    {
+        let msheet = &pages[m.page.get() as usize];
+        let muv = std::array::from_fn(|i| m.uv[i] * msheet.scale[i % 2]);
+        let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17);
+        (muv, z, m.strength)
+    } else {
+        ([0.0; 4], 0u32, 0.0)
+    };
+    GpuQuad {
+        filters: crate::cull::with_w(q.filters, q.hue),
+        top: [x, y, a, b],
+        bottom: [c, d, e, f],
+        clip: q.clip,
+        uv: std::array::from_fn(|i| q.uv[i] * sheet.scale[i % 2]),
+        tint: q.tint,
+        radii,
+        border: q.border.map(|b| b as f32),
+        radial_clip,
+        mask_uv,
+        shadow_mask: [q.shadow_blur as f32, mask_strength, 0.0, 0.0],
+        flags: [
+            q.gradient.unwrap_or(q.layer),
+            flags_y,
+            mask_flags,
+            if id == default {
+                0
+            } else {
+                1 + id.get() % GROUP as u32
+            },
+        ],
+    }
+}
+
+fn encode_clip(c: &ClipRegion) -> GpuClip {
+    let [tl, tr, _, bl] = c.corners;
+    let axes = u32::from(c.axes[0]) | (u32::from(c.axes[1]) << 1);
+    let radii = if c.radii != [0; 4] {
+        c.radii.map(|r| r as f32)
+    } else {
+        [c.radius as f32; 4]
+    };
+    GpuClip {
+        origin_radius: [tl[0] as f32, tl[1] as f32, radii[0], 0.0],
+        edges: [
+            (tr[0] - tl[0]) as f32,
+            (tr[1] - tl[1]) as f32,
+            (bl[0] - tl[0]) as f32,
+            (bl[1] - tl[1]) as f32,
+        ],
+        radii,
+        flags: [c.parent, axes, 0, 0],
+    }
+}
+
+fn encode_gradient(g: &Gradient) -> GpuGradient {
+    let stops = std::array::from_fn(|k| g.stops[k].srgb);
+    let offsets = [
+        [
+            g.stops[0].offset,
+            g.stops[1].offset,
+            g.stops[2].offset,
+            g.stops[3].offset,
+        ],
+        [
+            g.stops[4].offset,
+            g.stops[5].offset,
+            g.stops[6].offset,
+            g.stops[7].offset,
+        ],
+    ];
+    GpuGradient {
+        points: g.points,
+        params: [
+            g.radii[0],
+            g.radii[1],
+            if g.radial { 1.0 } else { 0.0 },
+            f32::from(g.stop_count),
+        ],
+        stops,
+        offsets,
     }
 }

@@ -1,39 +1,56 @@
-@group(0) @binding(0) var<uniform> params: GpuBlurParams;
+@group(0) @binding(0) var<storage, read> params_table: array<GpuBlurParams>;
 @group(0) @binding(1) var source_tex: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
 
 struct BlurVert {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) slot: u32,
 }
 
 @vertex fn blur_vertex(@builtin(vertex_index) index: u32) -> BlurVert {
+    let slot = index / 3u;
+    let corner = index % 3u;
     let pos = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
     let uv = array(vec2f(0.0, 1.0), vec2f(2.0, 1.0), vec2f(0.0, -1.0));
-    return BlurVert(vec4f(pos[index], 0.0, 1.0), uv[index]);
+    return BlurVert(vec4f(pos[corner], 0.0, 1.0), uv[corner], slot);
 }
 
 @fragment fn blur_fragment(i: BlurVert) -> @location(0) vec4f {
-    let mode = u32(params.exposure_flags.y + 0.5);
+    let p = params_table[i.slot];
+    let mode = u32(p.exposure_flags.y + 0.5);
     if mode == 0u {
         let sample = textureSampleLevel(source_tex, linear_sampler, i.uv, 0.0);
-        let linear = max(sample.rgb * params.exposure_flags.x, vec3f(0.0));
-        let alpha = select(sample.a, 1.0, params.exposure_flags.z > 0.5);
+        let linear = max(sample.rgb * p.exposure_flags.x, vec3f(0.0));
+        let alpha = select(sample.a, 1.0, p.exposure_flags.z > 0.5);
         return vec4f(linear, alpha);
     }
-    let dir = params.direction_radius.xy;
-    let sigma = max(params.direction_radius.z, 0.5);
-    let inv_two_sigma2 = 0.5 / (sigma * sigma);
-    var acc = vec4f(0.0);
-    var weight_sum = 0.0;
-    for (var k = -8; k <= 8; k += 1) {
-        let fk = f32(k);
-        let w = exp(-fk * fk * inv_two_sigma2);
-        let uv = clamp(i.uv + dir * fk, vec2f(0.0), vec2f(1.0));
-        acc += textureSampleLevel(source_tex, linear_sampler, uv, 0.0) * w;
-        weight_sum += w;
+    let dir = p.direction_radius.xy;
+    let sigma = p.direction_radius.z;
+    let uv_min = p.uv_bounds.xy;
+    let uv_max = p.uv_bounds.zw;
+    var blurred: vec4f;
+    if sigma < 0.05 {
+        blurred = textureSampleLevel(source_tex, linear_sampler, clamp(i.uv, uv_min, uv_max), 0.0);
+    } else {
+        let radius = clamp(i32(ceil(sigma * 3.0)), 1, 48);
+        let inv_two_sigma2 = 0.5 / (sigma * sigma);
+        var acc = vec4f(0.0);
+        var weight_sum = 0.0;
+        for (var k = -radius; k <= radius; k += 1) {
+            let fk = f32(k);
+            let w = exp(-fk * fk * inv_two_sigma2);
+            let uv = clamp(i.uv + dir * fk, uv_min, uv_max);
+            acc += textureSampleLevel(source_tex, linear_sampler, uv, 0.0) * w;
+            weight_sum += w;
+        }
+        blurred = acc / max(weight_sum, 1e-6);
     }
-    let blurred = acc / max(weight_sum, 1e-6);
-    let alpha = select(blurred.a, 1.0, params.exposure_flags.z > 0.5);
-    return vec4f(blurred.rgb, alpha);
+    if p.exposure_flags.w > 0.5 {
+        if blurred.a > 1e-4 {
+            return vec4f(blurred.rgb / blurred.a, blurred.a);
+        }
+        return vec4f(0.0);
+    }
+    return blurred;
 }
