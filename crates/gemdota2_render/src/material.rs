@@ -379,6 +379,7 @@ impl<'a> Surfaces<'a> {
                 m.emission = scale("g_vSelfIllumTint", "g_flSelfIllumScale");
             }
             Surface::GlobalLit => {
+                m.tint[3] *= p.scalar("g_flOpacityScale", 1.0).max(0.0);
                 if p.enabled("F_TINT_MASK") {
                     m.masks[0] = texture("g_tTintMask")?.map(|v| v.0);
                 }
@@ -458,6 +459,14 @@ impl<'a> Surfaces<'a> {
             Surface::Unlit => unreachable!(),
         }
         if p.enabled("F_FULLBRIGHT") && matches!(family, Surface::GlobalLit | Surface::Hero) {
+            m.surface = Surface::Unlit;
+        }
+        // In Dota 2 build 7029 global_lit_simple.vfx, forward additive and non-overlay
+        // translucent draws skip global lighting unless F_ALLOW_LIGHTING_ON_TRANSLUCENT is set.
+        if family == Surface::GlobalLit
+            && !p.enabled("F_ALLOW_LIGHTING_ON_TRANSLUCENT")
+            && (m.blend == Blend::Additive || (m.blend == Blend::Alpha && !p.enabled("F_OVERLAY")))
+        {
             m.surface = Surface::Unlit;
         }
         Ok(m)

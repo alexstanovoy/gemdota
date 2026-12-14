@@ -1722,10 +1722,7 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
         apply(
             &mut renderer,
             seq,
-            &[
-                Delta::TruncateQuads(0),
-                Delta::Despawn(id(0, gen_idx)),
-            ],
+            &[Delta::TruncateQuads(0), Delta::Despawn(id(0, gen_idx))],
         )
         .unwrap();
         seq += 1;
@@ -2008,7 +2005,9 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
     )
     .unwrap();
     renderer.draw(light_y, &target).unwrap();
-    let upper_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+    let upper_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0];
 
     apply(
         &mut renderer,
@@ -2020,7 +2019,9 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
     )
     .unwrap();
     renderer.draw(light_y, &target).unwrap();
-    let lower_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+    let lower_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0];
     assert!(
         upper_px > lower_px + 40,
         "DX normal map upper bevel (-ny -> +B) must be brighter than lower bevel (+ny -> -B) under +Y light: upper={upper_px} lower={lower_px}"
@@ -2050,7 +2051,9 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
     )
     .unwrap();
     renderer.draw(hemi_view, &target).unwrap();
-    let up_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let up_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert!(
         up_px[2] > 150 && up_px[0] == 0,
         "N=+Z must sample shade (blue), got {:?}",
@@ -2067,7 +2070,9 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
     )
     .unwrap();
     renderer.draw(hemi_view, &target).unwrap();
-    let down_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let down_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert!(
         down_px[0] > 150 && down_px[2] == 0,
         "N=-Z must sample ground (red), got {:?}",
@@ -2098,7 +2103,9 @@ fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
     )
     .unwrap();
     renderer.draw(amb1_view, &target).unwrap();
-    let amb1_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let amb1_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert!(
         amb1_px[0] > 120 && amb1_px[1] > 120,
         "sunlit surface (reach == 1) must still receive amb1 (green), got {:?}",
@@ -2179,7 +2186,10 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     };
 
     let make_quad = |normal: [f32; 3]| {
-        [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex { normal, ..vertex(p) })
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex {
+            normal,
+            ..vertex(p)
+        })
     };
     let up_verts = make_quad([0.0, 0.0, 1.0]);
     let down_verts = make_quad([0.0, 0.0, -1.0]);
@@ -2261,7 +2271,9 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let hl_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let hl_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert!(
         hl_px[0] > 50 && hl_px[0] == hl_px[1] && hl_px[1] == hl_px[2],
         "Half-Lambert at dot(N,L)=0 must be neutral grey (zero red/blue world hemisphere), got {:?}",
@@ -2270,7 +2282,9 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
 
     v.sun = [0.0; 3];
     renderer.draw(v, &target).unwrap();
-    let no_hemi_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let no_hemi_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert_eq!(
         &no_hemi_px[0..3],
         &[0, 0, 0],
@@ -2289,7 +2303,9 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
         ..Environment::default()
     });
     renderer.draw(v, &target).unwrap();
-    let spec_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let spec_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     let center = &spec_px[(2 * 4 + 2) * 4..][..4];
     let corner = &spec_px[0..4];
     assert!(
@@ -2309,7 +2325,9 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let rim_down = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let rim_down = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert_eq!(
         &rim_down[0..3],
         &[0, 0, 0],
@@ -2326,7 +2344,9 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let rim_up = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let rim_up = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert!(
         rim_up[0] > 150,
         "upward-tilted hero normal (N.z > 0, N.V < 1) must receive rim, got {:?}",
@@ -2345,10 +2365,14 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
     .unwrap();
     v.sun = [0.0; 3];
     renderer.draw(v, &target).unwrap();
-    let si_dark = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let si_dark = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     v.sun = [6.0, 6.0, 6.0];
     renderer.draw(v, &target).unwrap();
-    let si_bright = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let si_bright = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert_eq!(
         si_dark, si_bright,
         "masks1.a == 1.0 must mix() to exact unlit albedo rather than adding onto lit color"
@@ -2522,7 +2546,9 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let mb_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+    let mb_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[0];
     // Full blend (1.0 * 0.6) -> dota_filmic(0.6) = 0.665 -> sRGB ~212.
     // Partial blend (0.844 * 0.6 = 0.506) -> dota_filmic(0.506) = 0.551 -> sRGB ~195.
     assert!(
@@ -2543,7 +2569,9 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let bloom_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let bloom_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert_eq!(
         &bloom_px[0..3],
         &[0, 0, 0],
@@ -2560,7 +2588,9 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     )
     .unwrap();
     renderer.draw(v, &target).unwrap();
-    let si_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    let si_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
     assert_eq!(
         &si_px[0..3],
         &[255, 255, 255],
@@ -2674,9 +2704,7 @@ fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
     renderer.draw(view, &target).unwrap();
     let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
     // Inspect middle row (y=4) across right half (x in 17..31, unoccluded receiver surface).
-    let row_vals: Vec<u8> = (17..32)
-        .map(|x| snap.color[(4 * 32 + x) * 4])
-        .collect();
+    let row_vals: Vec<u8> = (17..32).map(|x| snap.color[(4 * 32 + x) * 4]).collect();
     let min_v = *row_vals.iter().min().unwrap();
     let max_v = *row_vals.iter().max().unwrap();
     let intermediate: std::collections::BTreeSet<u8> = row_vals
@@ -2763,7 +2791,8 @@ fn fow_5tap_soft_filter_and_luma_power_transfer_reduce_chroma_and_smooth_boundar
         let off = (4 * 32 + x) * 4;
         [snap.color[off], snap.color[off + 1], snap.color[off + 2]]
     };
-    let luma = |c: [u8; 3]| 0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2]);
+    let luma =
+        |c: [u8; 3]| 0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2]);
     let chroma = |c: [u8; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
 
     let fogged = px(2);
@@ -2790,4 +2819,103 @@ fn fow_5tap_soft_filter_and_luma_power_transfer_reduce_chroma_and_smooth_boundar
         fogged[0],
         visible[0]
     );
+}
+
+#[test]
+fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_scale() {
+    use gemdota2_assets as a;
+    use gemdota2_assets::material::{Material as AssetMaterial, Parameter, Value};
+
+    let solid_global_lit = |flags: &[&str], opacity: Option<f32>| {
+        let mut parameters = vec![Parameter {
+            name: "F_SOLID_COLOR".into(),
+            value: Value::Int(1),
+        }];
+        for flag in flags {
+            parameters.push(Parameter {
+                name: (*flag).into(),
+                value: Value::Int(1),
+            });
+        }
+        if let Some(scale) = opacity {
+            parameters.push(Parameter {
+                name: "g_flOpacityScale".into(),
+                value: Value::Float(scale),
+            });
+        }
+        AssetMaterial {
+            shader: "global_lit_simple.vfx".into(),
+            parameters,
+            attributes: Vec::new(),
+            render_attributes: Vec::new(),
+        }
+    };
+
+    let identity = a::Identity::new([0; 32], [0; 32], a::Tier::Bc);
+    let mut writer = a::Writer::new(identity, 4096).unwrap();
+    let cases = [
+        (
+            a::Link::<AssetMaterial>::from_digest([1; 16]),
+            solid_global_lit(
+                &["F_OVERLAY", "F_ADDITIVE_BLEND", "F_TRANSLUCENT"],
+                Some(0.35),
+            ),
+            Blend::Additive,
+            Surface::Unlit,
+            0.35_f32,
+        ),
+        (
+            a::Link::<AssetMaterial>::from_digest([2; 16]),
+            solid_global_lit(
+                &[
+                    "F_ADDITIVE_BLEND",
+                    "F_TRANSLUCENT",
+                    "F_ALLOW_LIGHTING_ON_TRANSLUCENT",
+                ],
+                Some(0.8),
+            ),
+            Blend::Additive,
+            Surface::GlobalLit,
+            0.8_f32,
+        ),
+        (
+            a::Link::<AssetMaterial>::from_digest([3; 16]),
+            solid_global_lit(&["F_OVERLAY", "F_TRANSLUCENT"], Some(0.6)),
+            Blend::Alpha,
+            Surface::GlobalLit,
+            0.6_f32,
+        ),
+        (
+            a::Link::<AssetMaterial>::from_digest([4; 16]),
+            solid_global_lit(&["F_TRANSLUCENT"], Some(0.5)),
+            Blend::Alpha,
+            Surface::Unlit,
+            0.5_f32,
+        ),
+    ];
+    for (link, mat, _, _, _) in &cases {
+        writer.insert(*link, mat).unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    let pack = a::Pack::open(&bytes.index, identity).unwrap();
+    let mut assets = a::Assets::new(&pack, a::Epoch::new(1));
+    for request in pack.requests(assets.epoch()) {
+        assets
+            .publish(
+                pack.decode(request, &bytes.shards[request.ordinal()])
+                    .unwrap(),
+            )
+            .unwrap();
+    }
+    let mut surfaces = material::Surfaces::new(&pack, &assets);
+    for (link, _, expected_blend, expected_surface, expected_opacity) in &cases {
+        let id = surfaces.bind(*link).unwrap();
+        let compiled = surfaces
+            .materials()
+            .nth(id.get() as usize)
+            .expect("compiled material");
+        assert_eq!(compiled.blend, *expected_blend);
+        assert_eq!(compiled.surface, *expected_surface);
+        assert!((compiled.tint[3] - *expected_opacity).abs() < 1e-6);
+    }
 }
