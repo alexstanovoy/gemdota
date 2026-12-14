@@ -25,9 +25,12 @@ pub use gemdota2_engine::api::{
 #[cfg(feature = "snapshot")]
 pub use gemdota2_engine::api::Manual;
 
-pub use gemdota2_feed::{Match, MatchError};
+pub use gemdota2_feed::{Match, MatchError, RecordingCompatibility, inspect_recording_preamble};
 pub use gemdota2_render::Batching;
-pub use gemdota2_ui::Pointer;
+pub use gemdota2_ui::{
+    Pointer,
+    menu::{LobbiesTab, MenuPage, ProfileTab, QueueCard},
+};
 
 pub mod audio {
     pub use gemdota2_audio::{DeviceReader, DeviceSupervisor, SAMPLE_RATE, device::OutputFault};

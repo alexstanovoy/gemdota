@@ -1826,32 +1826,113 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
     if cap.ui.quad_count == 0 {
         errs.push("Dashboard emitted 0 UI quads".into());
     }
+    // Custom original-gemdota Home screen: 4 queue cards directly on Home, TopBar allowed tabs,
+    // compact bottom-left ProfileDock, and ZERO Valve PlaySlideOut side drawer.
     for required in [
-        "PlayButton",
-        "GameStyle_Normal",
-        "GameStyle_PracticeBots",
-        "GameStyle_Lobbies",
+        "TopBarHome",
+        "NavHeroes",
+        "NavLobbies",
+        "NavLadder",
         "DOTASettingsRebornButton",
         "DOTAQuitButton",
+        "ProfileDock",
+        "QueuePage",
+        "solo_mid_unranked",
+        "all_pick_unranked",
+        "solo_mid",
+        "all_pick",
+        "QueueAction0",
+        "QueueAction1",
+        "QueueAction2",
+        "QueueAction3",
+        "QueueActionLabel0",
+        "QueueActionLabel1",
+        "QueueActionLabel2",
+        "QueueActionLabel3",
     ] {
         if find_panel(&cap.ui.panels, required).is_none() {
             errs.push(format!("missing visible Dashboard panel {required}"));
         }
     }
+    for label_id in [
+        "QueueActionLabel0",
+        "QueueActionLabel1",
+        "QueueActionLabel2",
+        "QueueActionLabel3",
+    ] {
+        if let Some(lbl) = find_panel(&cap.ui.panels, label_id) {
+            if lbl.rect_q6[2] <= 0 || lbl.rect_q6[3] <= 0 {
+                errs.push(format!(
+                    "Home queue button label {label_id} collapsed to zero size {:?}",
+                    lbl.rect_q6
+                ));
+            }
+            if lbl.text.as_deref().unwrap_or("").trim().is_empty() {
+                errs.push(format!("Home queue button label {label_id} has empty text"));
+            }
+        }
+    }
+    // Bottom-right ActiveMatchDock must stay collapsed when idle (no active match).
+    if find_panel(&cap.ui.panels, "ActiveMatchDock")
+        .is_some_and(|p| p.rect_q6[2] > 0 && p.rect_q6[3] > 0)
+    {
+        errs.push("ActiveMatchDock must remain hidden when idle".into());
+    }
+    // Strict G34 + no-PlaySlideOut invariant: none of these Valve panels may ever be mounted.
     for forbidden in [
+        "Play",
+        "PlaySlideOut",
+        "PlayButton",
         "TopBarHeroes",
         "TopBarWatch",
         "TopBarLearn",
+        "TopBarArcade",
         "TopBarArmory",
         "TopBarPlus",
         "ShardsButton",
         "RankedSection",
+        "DOTAPlus",
+        "FriendList",
     ] {
         if cap.ui.panels.iter().any(|p| p.id == forbidden) {
             errs.push(format!(
                 "out-of-scope Dashboard panel {forbidden} must not be mounted"
             ));
         }
+    }
+    // Ensure all 4 queue cards have non-zero size and fit inside the viewport.
+    let vw_q6 = (cap.meta.viewport[0] as i32) * 64;
+    let vh_q6 = (cap.meta.viewport[1] as i32) * 64;
+    for card_id in [
+        "solo_mid_unranked",
+        "all_pick_unranked",
+        "solo_mid",
+        "all_pick",
+    ] {
+        if let Some(card) = find_panel(&cap.ui.panels, card_id)
+            && (card.rect_q6[2] <= 0
+                || card.rect_q6[3] <= 0
+                || card.rect_q6[0] < -64
+                || card.rect_q6[1] < -64
+                || card.rect_q6[0] + card.rect_q6[2] > vw_q6 + 64
+                || card.rect_q6[1] + card.rect_q6[3] > vh_q6 + 64)
+        {
+            errs.push(format!(
+                "Home queue card {card_id} has invalid/clipped rect {:?} in viewport {:?}",
+                card.rect_q6, cap.meta.viewport
+            ));
+        }
+    }
+    // No unresolved `#token` strings visible on the Dashboard.
+    let raw_token = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .find(|t| t.starts_with('#'));
+    if let Some(tok) = raw_token {
+        errs.push(format!("Dashboard rendered unresolved token {tok:?}"));
     }
     if cap.ui.scene_panel_regions.is_empty() {
         errs.push(

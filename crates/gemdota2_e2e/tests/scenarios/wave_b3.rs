@@ -382,16 +382,23 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     // 1. Native capabilities: VSyncToggle present, DOTAQuitButton visible, toggling emits SetPresentMode!
     let native_caps = MenuCapabilities {
         can_quit: true,
+        can_open_local_recordings: true,
+        local_server_address: None,
         supported_present_modes: vec![PresentModeSetting::Fifo, PresentModeSetting::Immediate],
     };
     let mut menu = MenuStage::default();
     menu.set_capabilities(native_caps.clone());
-    menu.set_local_recordings(vec![LocalRecording {
-        label: "local_game.drp".into(),
-        path: "local_game.drp".into(),
-        players: 10,
-        capacity: 10,
-    }]);
+    menu.set_local_recordings(vec![
+        LocalRecording::compatible("local_game.drp".into(), "local_game.drp".into(), 10, 10),
+        LocalRecording {
+            label: "old_build.drp".into(),
+            path: "old_build.drp".into(),
+            players: 10,
+            capacity: 10,
+            compatible: false,
+            status_note: Some("Recorded with a different build".into()),
+        },
+    ]);
     let dash = Dashboard::mount(stock(700), 16).expect("mount Dashboard");
     let settings = Settings::mount(stock(701), |k| accept_setting_key(k, &native_caps))
         .expect("mount Native Settings");
@@ -703,9 +710,12 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         ),
     );
 
-    // 3. Dashboard Local Replays browser opens selected recording via HostCommand::OpenRecording.
+    // 3. Dashboard Profile -> Local Replays browser opens compatible recording via
+    //    HostCommand::OpenRecording, and rejects incompatible-build recordings cleanly!
     menu.open_settings(false);
-    menu.set_dashboard_view(DashboardView::Recordings);
+    menu.set_dashboard_view(DashboardView::Profile(
+        gemdota2_ui::menu::ProfileTab::History,
+    ));
     let empty_lobby = LobbyView {
         same_heroes: false,
         slot: None,
@@ -714,28 +724,18 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         heroes: &[],
         pick: &PickPhase::Waiting,
     };
+    let t_prof = t7.after(Duration::from_nanos(1_000_000)).unwrap();
     let _ = menu
         .bind_and_refresh_active(
-            t7.after(Duration::from_nanos(1_000_000)).unwrap(),
+            t_prof,
             Phase::Offline,
             empty_lobby,
             &[],
             gemdota2_client::hud::OffscreenAvailability::default(),
         )
         .unwrap();
-    // Advance 1s so Panorama Play/LobbyBrowser slide-in CSS transition settles.
-    let t_settled = t7.after(Duration::from_nanos(1_000_000_000)).unwrap();
-    let _ = menu
-        .bind_and_refresh_active(
-            t_settled,
-            Phase::Offline,
-            empty_lobby,
-            &[],
-            gemdota2_client::hud::OffscreenAvailability::default(),
-        )
-        .unwrap();
-    let row0_px = panel_center_px(menu.dashboard_ui().unwrap(), "LobbyRow0");
-    let t8 = t_settled.after(Duration::from_nanos(2_000_000)).unwrap();
+    let row0_px = panel_center_px(menu.dashboard_ui().unwrap(), "ReplayAction0");
+    let t8 = t_prof.after(Duration::from_nanos(2_000_000)).unwrap();
     menu.on_dashboard_pointer(t8, Phase::Offline, Pointer::Mouse, Gesture::Down, row0_px)
         .unwrap();
     let t9 = t8.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -744,11 +744,268 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
     expect(
         menu.drain_commands(),
         Expected::contract(
-            "clicking Local Replays row emits HostCommand::OpenRecording",
+            "clicking compatible Local Replays row emits HostCommand::OpenRecording",
             vec![HostCommand::OpenRecording {
                 path: "local_game.drp".into(),
                 perspective: gemdota2_engine::api::Perspective::Spectator,
             }],
+        ),
+    );
+    // Incompatible recording hides WATCH REPLAY button, displays "Recorded with a different build"
+    // in ReplayStatus1, and emits ZERO OpenRecording command.
+    let dash_ui = menu.dashboard_ui().unwrap();
+    let action1 = dash_ui
+        .panel(dash_ui.resolve(dash_ui.root(), "ReplayAction1").unwrap())
+        .unwrap();
+    let status1 = dash_ui
+        .panel(dash_ui.resolve(dash_ui.root(), "ReplayStatus1").unwrap())
+        .unwrap();
+    expect(
+        (
+            action1.geometry.visible,
+            status1.geometry.visible,
+            status1
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("different build")),
+        ),
+        Expected::contract(
+            "incompatible-build recording hides ReplayAction1 and displays 'different build' in ReplayStatus1",
+            (false, true, true),
+        ),
+    );
+}
+
+#[test]
+fn custom_dashboard_navigation_error_surfacing_preamble_check_and_bounded_commands() {
+    use gemdota2_client::menu::{MAX_HOST_COMMANDS, MenuStage};
+    use gemdota2_feed::{RecordingCompatibility, inspect_recording_preamble};
+    use gemdota2_ui::menu::{LobbiesTab, ProfileTab};
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().unwrap();
+    let mut menu = MenuStage::default();
+    let caps = MenuCapabilities::default();
+    menu.set_capabilities(caps);
+    let dash = Dashboard::mount(stock(720), 16).expect("mount Dashboard");
+    menu.mount_dashboard(dash, Vec::new(), Vec::new(), BTreeMap::new())
+        .expect("attach Dashboard");
+
+    let empty_lobby = LobbyView {
+        same_heroes: false,
+        slot: None,
+        connection: None,
+        seats: &[],
+        heroes: &[],
+        pick: &PickPhase::Waiting,
+    };
+    let refresh = |m: &mut MenuStage, c: &mut Clock<Manual>| {
+        c.port_mut().nanos += 1_000_000;
+        let _ = m
+            .bind_and_refresh_active(
+                c.now().unwrap(),
+                Phase::Offline,
+                empty_lobby,
+                &[],
+                gemdota2_client::hud::OffscreenAvailability::default(),
+            )
+            .unwrap();
+    };
+    let click_dash = |m: &mut MenuStage, c: &mut Clock<Manual>, id: &str| {
+        let px = panel_center_px(m.dashboard_ui().unwrap(), id);
+        c.port_mut().nanos += 1_000_000;
+        let _ = m
+            .on_dashboard_pointer(
+                c.now().unwrap(),
+                Phase::Offline,
+                Pointer::Mouse,
+                Gesture::Down,
+                px,
+            )
+            .unwrap();
+        c.port_mut().nanos += 1_000_000;
+        let _ = m
+            .on_dashboard_pointer(
+                c.now().unwrap(),
+                Phase::Offline,
+                Pointer::Mouse,
+                Gesture::Up,
+                px,
+            )
+            .unwrap();
+    };
+
+    // 1. Navigate across all 5 custom Panorama pages via TopBar / ProfileDock + Back/Forward history.
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract("Dashboard opens on Home", DashboardView::Home),
+    );
+    click_dash(&mut menu, &mut clock, "NavHeroes");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract("NavHeroes navigates to Heroes page", DashboardView::Heroes),
+    );
+    click_dash(&mut menu, &mut clock, "NavLobbies");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract(
+            "NavLobbies navigates to Lobbies(Service) page",
+            DashboardView::Lobbies(LobbiesTab::Service),
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "NavLadder");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract("NavLadder navigates to Ladder page", DashboardView::Ladder),
+    );
+    click_dash(&mut menu, &mut clock, "ProfileDock");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract(
+            "ProfileDock navigates to Profile(History) page",
+            DashboardView::Profile(ProfileTab::History),
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "NavigateBackButton");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract(
+            "NavigateBackButton returns to Ladder",
+            DashboardView::Ladder,
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "NavigateForwardButton");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract(
+            "NavigateForwardButton returns to Profile(History)",
+            DashboardView::Profile(ProfileTab::History),
+        ),
+    );
+    click_dash(&mut menu, &mut clock, "TopBarHome");
+    refresh(&mut menu, &mut clock);
+    expect(
+        menu.dashboard_view(),
+        Expected::contract("TopBarHome returns to Home", DashboardView::Home),
+    );
+
+    // 2. Clicking Home queue card starts searching; a connection error (e.g. BuildMismatch)
+    //    clears searching and surfaces "Disconnected: ..." into the menu status UI.
+    click_dash(&mut menu, &mut clock, "QueueAction0");
+    expect(
+        menu.is_searching(),
+        Expected::contract("clicking QueueAction0 enters searching state", true),
+    );
+    let _ = menu.drain_commands();
+    menu.report_connection_error("build mismatch: server 0000 != client ffff");
+    expect(
+        (
+            menu.is_searching(),
+            menu.status_is_error(),
+            menu.status_message()
+                .is_some_and(|s| s.starts_with("Disconnected:") && s.contains("build mismatch")),
+        ),
+        Expected::contract(
+            "connection error exits searching state and sets Disconnected error status",
+            (false, true, true),
+        ),
+    );
+
+    // 3. Client::on_server_frame with wrong BUILD_ID preamble surfaces error into menu status UI.
+    let mut client = PresentationClient::new(Match::network(), t0, [1280, 720]);
+    let mut bad_preamble = [0_u8; 40];
+    bad_preamble[..8].copy_from_slice(&dotaoss_proto::WIRE_PREAMBLE_MAGIC);
+    bad_preamble[8..40].copy_from_slice(&gemdota2_feed::WIRE_BUILD_ID);
+    bad_preamble[8] ^= 0xFF;
+    let err = client
+        .on_server_frame(t0, &bad_preamble)
+        .expect_err("wrong BUILD_ID preamble must fail");
+    expect(
+        (
+            err.to_string().to_ascii_lowercase().contains("build"),
+            client.is_menu_searching(),
+            client
+                .menu_status_message()
+                .is_some_and(|s| s.starts_with("Disconnected:")),
+        ),
+        Expected::contract(
+            "Client::on_server_frame build mismatch surfaces Disconnected status to menu UI",
+            (true, false, true),
+        ),
+    );
+
+    // 4. inspect_recording_preamble distinguishes Compatible vs DifferentBuild vs InvalidHeader,
+    //    and inspect_replay preserves the specific build mismatch cause string.
+    let mut good_head = [0_u8; 40];
+    good_head[..8].copy_from_slice(&dotaoss_proto::REPLAY_PREAMBLE_MAGIC);
+    good_head[8..40].copy_from_slice(&gemdota2_feed::WIRE_BUILD_ID);
+    let mut wrong_head = good_head;
+    wrong_head[8] ^= 0xFF;
+    let tmp_bad = std::env::temp_dir().join(format!(
+        "gemdota2_wave_b3_bad_preamble_{}.drp",
+        std::process::id()
+    ));
+    std::fs::write(&tmp_bad, wrong_head).expect("write temp mismatch recording");
+    let replay_err = gemdota2_assets::cook::inspect_replay(&tmp_bad)
+        .expect_err("wrong BUILD_ID replay must fail inspect_replay");
+    std::fs::remove_file(&tmp_bad).expect("remove temp mismatch recording");
+    expect(
+        (
+            inspect_recording_preamble(&good_head),
+            inspect_recording_preamble(&wrong_head),
+            inspect_recording_preamble(&[0_u8; 12]),
+            replay_err
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("build"),
+        ),
+        Expected::contract(
+            "recording preamble check classifies Compatible/DifferentBuild/InvalidHeader and inspect_replay preserves build mismatch cause",
+            (
+                RecordingCompatibility::Compatible,
+                RecordingCompatibility::DifferentBuild,
+                RecordingCompatibility::InvalidHeader,
+                true,
+            ),
+        ),
+    );
+
+    // 5. Bounded host command queue: repeated clicks never exceed MAX_HOST_COMMANDS,
+    //    and Web capabilities suppress OpenRecording & Quit.
+    for _ in 0..(MAX_HOST_COMMANDS * 2 + 10) {
+        click_dash(&mut menu, &mut clock, "QueueAction0");
+    }
+    expect(
+        menu.pending_command_count() <= MAX_HOST_COMMANDS,
+        Expected::contract(
+            "buffered host commands stay strictly bounded by MAX_HOST_COMMANDS",
+            true,
+        ),
+    );
+    let _ = menu.drain_commands();
+
+    menu.set_capabilities(MenuCapabilities::web());
+    menu.set_local_recordings(vec![LocalRecording::compatible(
+        "local_game.drp".into(),
+        "local_game.drp".into(),
+        2,
+        10,
+    )]);
+    menu.set_dashboard_view(DashboardView::Profile(ProfileTab::History));
+    refresh(&mut menu, &mut clock);
+    click_dash(&mut menu, &mut clock, "ReplayAction0");
+    expect(
+        menu.drain_commands().is_empty(),
+        Expected::contract(
+            "Web capabilities suppress HostCommand::OpenRecording on local recording click",
+            true,
         ),
     );
 }

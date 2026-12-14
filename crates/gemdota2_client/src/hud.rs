@@ -134,7 +134,8 @@ impl UiSurface {
             || !std::sync::Arc::ptr_eq(self.list.font_set(), list.font_set());
         self.list = list;
         if reset {
-            self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
+            self.adapter =
+                Panorama::new(&self.list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
             self.publication = Publication::default();
         }
         self.finish_refresh_offscreen(available, true)

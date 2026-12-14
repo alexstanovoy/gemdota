@@ -1,10 +1,14 @@
 //! Stock screen composition and Rust commands. State changes are supplied by
 //! the engine. Activations carry the revision of the displayed controls.
 mod dashboard;
+mod markup;
 mod pick;
 mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};
-pub use dashboard::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat};
+pub use dashboard::{
+    ActiveMatchDock, Dashboard, DashboardState, LadderFilter, LadderRow, LobbiesTab, Lobby,
+    LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow, Seat,
+};
 use heatel::panorama::Panel as Xml;
 pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroInspectStats, HeroPick,

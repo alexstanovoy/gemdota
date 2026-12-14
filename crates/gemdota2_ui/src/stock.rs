@@ -1,6 +1,6 @@
 //! Cook-time root index and the asset boundary shared by the Rust screen bindings.
 use crate::{Document, DocumentId, Error, Fonts, Locale, PanelId, Ui, UiTime, Viewport};
-use heatel::panorama::{Layout, Panel as Xml, read_layout};
+use heatel::panorama::{Layout, Panel as Xml, parse_css, read_layout, read_style};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Observe installed layouts in any order. Duplicate root tags resolve only
@@ -110,6 +110,24 @@ impl<'a> Stock<'a> {
 
     pub fn mount(self, document: Document) -> Result<Ui, Error> {
         let mut ui = Ui::new(self.id, self.viewport, document.at(self.at), self.read)?;
+        ui.set_locale(self.locale);
+        ui.set_fonts(self.fonts);
+        ui.flush();
+        Ok(ui)
+    }
+
+    pub(crate) fn mount_with_styles(
+        mut self,
+        document: Document,
+        mut extra: impl FnMut(&str) -> Option<&'static str>,
+    ) -> Result<Ui, Error> {
+        let mut ui = Ui::from_styles(self.id, self.viewport, document.at(self.at), |path| {
+            if let Some(css) = extra(path) {
+                return Ok(parse_css(css)?);
+            }
+            let data = (self.read)(path).ok_or_else(|| Error::MissingSheet(path.into()))?;
+            Ok(read_style(&data)?)
+        })?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
         ui.flush();

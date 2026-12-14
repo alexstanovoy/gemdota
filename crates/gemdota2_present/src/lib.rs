@@ -524,8 +524,11 @@ impl Presenter {
             .iter()
             .filter_map(|&m| present_mode_from_wgpu(m))
             .collect();
+        let prev = self.client.menu_capabilities().clone();
         self.client.set_menu_capabilities(MenuCapabilities {
             can_quit,
+            can_open_local_recordings: can_quit,
+            local_server_address: prev.local_server_address,
             supported_present_modes,
         });
     }
@@ -553,6 +556,19 @@ impl Presenter {
 
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         self.client.set_dashboard_view(view);
+    }
+
+    pub fn report_connection_error(&mut self, reason: String) {
+        self.client.report_connection_error(reason);
+    }
+
+    pub fn open_recording(
+        &mut self,
+        at: Instant,
+        bytes: Vec<u8>,
+        perspective: gemdota2_engine::api::Perspective,
+    ) -> Result<(), PresentError> {
+        Ok(self.client.open_recording(at, bytes, perspective)?)
     }
 
     pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), PresentError> {

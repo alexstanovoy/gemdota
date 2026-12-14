@@ -1,0 +1,44 @@
+<root>
+    <styles>
+        <include src="s2r://panorama/styles/dotastyles.vcss" />
+        <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
+        <include src="s2r://panorama/styles/gemdota/pages.vcss" />
+    </styles>
+    <Panel id="LadderPage" class="DashboardPage">
+        <Panel class="PageHeading">
+            <Label class="PageTitle" text="#DotaOSS_Ladder_Title" />
+            <Panel class="Grow" />
+            <Label id="LadderService" class="Meta" />
+        </Panel>
+        <Panel id="LadderModes" class="PageTabs">
+            <Panel class="TabGroupContainer">
+                <TabButton id="LadderMode0" class="TabItem" text="#DotaOSS_Mode_SoloMid" />
+                <TabButton id="LadderMode1" class="TabItem" text="#DotaOSS_Mode_AllPick" />
+            </Panel>
+        </Panel>
+        <Panel id="LadderFilters" class="Row Spaced">
+            <TextEntry id="LadderSearch" class="Field Grow" placeholder="Filter by nickname" />
+            <Panel class="TabGroupContainer Gutter">
+                <TabButton id="PlayersTab" class="TabItem" text="#DotaOSS_Ladder_Players" />
+                <TabButton id="BotsTab" class="TabItem" text="#DotaOSS_Ladder_Bots" />
+            </Panel>
+        </Panel>
+        <Label id="LadderNotice" class="Hint Spaced" />
+        <Panel id="LadderTable" class="Table Spaced">
+            <Panel class="TableHeader">
+                <Label class="RankCell" text="Rank" />
+                <Label class="Grow" text="Player" />
+                <Label class="RatingCell" text="Rating" />
+                <Label class="ConfidenceCell" text="Confidence" />
+                <Label class="GamesCell" text="Games" />
+                <Label class="RecordCell" text="W-L" />
+            </Panel>
+            <Panel id="LadderRows" class="Column TableBody" />
+            <Panel id="LadderPager" class="Row Spaced">
+                <TextButton id="LadderPrevious" class="ButtonBevel FormAction Compact" text="Previous" />
+                <Label id="LadderPageNumber" class="Meta Inset" />
+                <TextButton id="LadderNext" class="ButtonBevel FormAction Compact Inset" text="Next" />
+            </Panel>
+        </Panel>
+    </Panel>
+</root>

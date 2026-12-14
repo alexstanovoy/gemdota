@@ -1,0 +1,300 @@
+/* Golden-ratio spacing scale (13px * phi^k) matching original gemdota Home queue cards. */
+#QueuePage {
+    width: 100%;
+    height: 100%;
+}
+#QueuePage Label {
+    font-family: Radiance;
+    color: #d8e1e4;
+    white-space: nowrap;
+}
+.QueueLayout {
+    width: 1544px;
+    height: fit-children;
+    horizontal-align: center;
+    vertical-align: top;
+    margin-top: 108px;
+    flow-children: down;
+}
+.QueueHeading {
+    width: 100%;
+    height: 38px;
+    margin-bottom: 18px;
+}
+#QueuePage .SectionTitle {
+    font-family: Reaver;
+    font-size: 30px;
+    color: #e5eaec;
+    letter-spacing: 3px;
+    horizontal-align: left;
+    vertical-align: center;
+    text-shadow: 0px 2px 12px #000000a0;
+}
+.QueueRow {
+    width: fit-children;
+    height: 345px;
+    horizontal-align: left;
+    flow-children: right;
+}
+.QueueRowGap {
+    width: 100%;
+    height: 34px;
+}
+.QueueTileSlot {
+    width: 492px;
+    height: 345px;
+}
+#all_pick_unranked,
+#all_pick {
+    margin-left: 34px;
+}
+.QueueCard {
+    width: 492px;
+    height: 345px;
+    background-color: #14191f;
+    border: 1px solid #5b6a73;
+    overflow: clip;
+    box-shadow: #000000a0 0px 3px 9px 0px;
+}
+.QueueCard.QueueSearching {
+    overflow: noclip;
+    border-color: #7ba6cb;
+}
+.QueuePortrait,
+.QueueShade {
+    width: 100%;
+    height: 100%;
+}
+.QueuePortrait {
+    background-size: cover;
+    background-position: 50% 45%;
+}
+#solo_mid_unranked .QueuePortrait {
+    background-image: url("s2r://panorama/images/textures/playtabbg_bots_psd.vtex");
+    background-position: 50% 13%;
+}
+#all_pick_unranked .QueuePortrait {
+    background-image: url("s2r://panorama/images/textures/playtabbg_normal_psd.vtex");
+    background-position: 50% 15%;
+}
+#solo_mid .QueuePortrait {
+    background-image: url("s2r://panorama/images/textures/playtabbg_1v1_psd.vtex");
+    background-position: 50% 18%;
+}
+#all_pick .QueuePortrait {
+    background-image: url("s2r://panorama/images/textures/playtabbg_ranked_psd.vtex");
+    background-position: 50% 15%;
+}
+.QueueShade {
+    background-color: gradient(
+        linear,
+        0% 0%,
+        100% 100%,
+        from(#071018dc),
+        color-stop(0.5, #0a11195c),
+        to(#0d121bef)
+    );
+}
+.QueueContent {
+    width: 100%;
+    height: 100%;
+    flow-children: down;
+    padding: 34px;
+}
+.QueueKindLine {
+    width: 100%;
+    height: 21px;
+    flow-children: right;
+    margin-bottom: 21px;
+}
+#QueuePage .QueueKind {
+    color: #c4d7e2;
+    font-size: 15px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    vertical-align: center;
+    text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
+}
+#QueuePage .Ranked .QueueKind {
+    color: #dbc092;
+}
+#QueuePage .QueueName {
+    color: #f1f1eb;
+    font-weight: semi-bold;
+    font-size: 36px;
+    height: 57px;
+    margin-bottom: 13px;
+    text-overflow: shrink;
+    width: 100%;
+    text-shadow: 0px 2px 6px rgba(0, 0, 0, 0.8);
+}
+.QueueDescription {
+    width: 100%;
+    height: 55px;
+}
+#QueuePage .QueueSummary {
+    color: #d0d9de;
+    font-size: 20px;
+    white-space: normal;
+    text-overflow: clip;
+    text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
+    width: 100%;
+    vertical-align: top;
+}
+#QueuePage .DemoButtonContainer {
+    width: 422px;
+    height: 55px;
+    margin-bottom: 34px;
+    horizontal-align: center;
+    vertical-align: bottom;
+}
+#QueuePage .ButtonPrimary {
+    height: 100%;
+    border: 1px solid white;
+    padding: 0px;
+    flow-children: none;
+}
+#QueuePage .QueueAction {
+    width: fill-parent-flow(1.0);
+}
+#QueuePage .QueueSearching .QueueAction {
+    border-radius: 3px;
+}
+#QueuePage .OptionsButton {
+    width: 55px;
+}
+#QueuePage .QueueAction Label {
+    font-size: 24px;
+    text-transform: uppercase;
+    font-weight: semi-bold;
+    letter-spacing: 2px;
+    color: #f0f3ef;
+    width: 100%;
+    horizontal-align: center;
+    vertical-align: center;
+    text-align: center;
+    text-shadow: 0px 0px 5px #000000;
+}
+.QueueDisabled {
+    background-color: #111518;
+    border-color: #363d40;
+}
+.QueueDisabled .QueuePortrait {
+    saturation: 0;
+    opacity: 0.2;
+}
+.QueueDisabled .QueueShade {
+    opacity: 0.65;
+}
+.QueueDisabled .QueueActionArt {
+    visibility: collapse;
+}
+#QueuePage .QueueDisabled Label,
+#QueuePage .QueueDisabled .QueueKind {
+    color: #7f8588;
+}
+#QueuePage .QueueDisabled .QueueName {
+    color: #a0a4a5;
+}
+#QueuePage .QueueDisabled .QueueAction,
+#QueuePage .QueueDisabled .OptionsButton {
+    background-color: #292b2d;
+    border: 1px solid #4a4f52;
+}
+#QueuePage .QueueDisabled .ArrowIcon {
+    opacity: 0.27;
+}
+#QueuePage .QueueDisabled .QueueAction Label {
+    color: #8a8f91;
+}
+#QueuePage .QueueElapsed {
+    text-transform: uppercase;
+    color: #f4f8ff;
+    font-family: RadianceM;
+    font-weight: semi-bold;
+    font-size: 17px;
+    vertical-align: center;
+    horizontal-align: right;
+    text-shadow: 0px 1px 6px 2 rgba(0, 0, 0, 0.8);
+}
+.QueueFill {
+    width: fill-parent-flow(1.0);
+}
+.QueueCard #FXSearching {
+    visibility: collapse;
+    width: 670px;
+    height: 523px;
+    horizontal-align: center;
+    vertical-align: center;
+    opacity-mask: url("s2r://panorama/images/masks/softedge_box_png.vtex");
+}
+.QueueCard.QueueSearching #FXSearching {
+    visibility: visible;
+}
+#SearchingSmoke {
+    width: 100%;
+    height: 100%;
+}
+#QueuePage .QueueStatus {
+    width: 492px;
+    min-height: 38px;
+    margin-left: 34px;
+    vertical-align: center;
+    white-space: normal;
+    font-size: 19px;
+    color: #d8e1e4;
+    text-shadow: 0px 2px 6px #000000cc;
+}
+#QueuePage .QueueStatus.QueueError {
+    color: #e69285;
+}
+.QueuePopover {
+    width: 420px;
+    height: fit-children;
+    margin-left: 34px;
+    vertical-align: bottom;
+    flow-children: down;
+    padding: 20px 22px;
+    background-color: gradient(linear, 0% 0%, 0% 100%, from(#24272bf5), to(#13171cf5));
+    border: 1px solid #515b5b88;
+    border-top: 1px solid #83938b88;
+    box-shadow: #00000099 0px 2px 8px 0px;
+}
+.QueuePopoverHeader {
+    width: 100%;
+    height: 32px;
+    flow-children: right;
+    margin-bottom: 10px;
+}
+#QueuePage .QueuePopoverTitle {
+    font-family: Reaver;
+    font-size: 18px;
+    letter-spacing: 2px;
+    color: #e2e7e3;
+    vertical-align: center;
+}
+.QueuePopoverClose {
+    width: 28px;
+    height: 28px;
+    vertical-align: center;
+}
+.QueuePopoverCloseIcon {
+    width: 18px;
+    height: 18px;
+    horizontal-align: center;
+    vertical-align: center;
+}
+#QueuePage .QueuePopoverMode {
+    font-size: 20px;
+    font-weight: semi-bold;
+    color: #f1f1eb;
+    margin-bottom: 14px;
+}
+.QueuePopoverCheck {
+    margin-bottom: 10px;
+}
+#QueuePage .QueuePopoverHint {
+    font-size: 16px;
+    color: #98a5a3;
+    white-space: normal;
+}

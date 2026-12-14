@@ -363,32 +363,80 @@ fn kill_feed_uses_declared_lifetime_and_never_reveals_a_missing_killer() {
 }
 
 #[test]
-fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
+fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     use gemdota2_ui::{
         PlayerText, Pointer, PointerEvent,
-        menu::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat},
+        menu::{
+            ActiveMatchDock, Attribute, Dashboard, DashboardState, Hero, LadderFilter, LadderRow,
+            LobbiesTab, Lobby, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
+            Seat,
+        },
     };
     let at = UiTime::from_micros;
-    let mut screen = Dashboard::mount(mount(6), 4).unwrap();
+    let roster = [("axe", Attribute::Strength), ("pudge", Attribute::Strength)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (key, attribute))| Hero {
+            id: gemdota2_ui::hud::HeroId::new(1 + i as u32).unwrap(),
+            attribute,
+            name: install()
+                .locale
+                .token(&format!("npc_dota_hero_{key}:n"))
+                .unwrap(),
+            portrait: None,
+            stats: None,
+        })
+        .collect::<Vec<_>>();
+    let mut screen = Dashboard::mount_with_heroes(mount(6), 4, &roster).unwrap();
     let ui = &screen.ui;
     let panel = |name| ui.panel(ui.resolve(ui.root(), name).unwrap()).unwrap();
-    // 6997 dashboard dump. Home state after the initial display.
-    for (name, rect) in [
-        ("DashboardCenter", Rect::px(0, 0, 1920, 1080)),
-        ("DashboardPages", Rect::px(0, 0, 1920, 1080)),
-        ("Play", Rect::px(0, 57, 1920, 1023)),
-        ("PlayButton", Rect::px(1532, 1010, 330, 49)),
-    ] {
-        assert_eq!(panel(name).geometry.rect, rect, "{name}");
-    }
-    assert!(
-        ui.descendants(panel("PlayButton").id)
-            .unwrap()
-            .iter()
-            .any(|p| p.text.as_deref() == Some("PLAY DOTA") && p.geometry.visible)
+
+    // Persistent shell geometry + 4 queue cards directly on Home.
+    assert_eq!(
+        panel("DashboardCenter").geometry.rect,
+        Rect::px(0, 0, 1920, 1080)
     );
-    // Strict G34 Dashboard scope: out-of-scope tabs/sections/medals must all be absent.
+    assert_eq!(
+        panel("DashboardPages").geometry.rect,
+        Rect::px(0, 0, 1920, 1080)
+    );
+    for id in [
+        "QueuePage",
+        "solo_mid_unranked",
+        "all_pick_unranked",
+        "solo_mid",
+        "all_pick",
+        "QueueAction0",
+        "QueueAction1",
+        "QueueAction2",
+        "QueueAction3",
+        "TopBarHome",
+        "NavHeroes",
+        "NavLobbies",
+        "NavLadder",
+        "DOTASettingsRebornButton",
+        "DOTAQuitButton",
+        "ProfileDock",
+    ] {
+        let p = panel(id);
+        assert!(
+            p.geometry.visible
+                && p.geometry.rect.size[0] > U::ZERO
+                && p.geometry.rect.size[1] > U::ZERO,
+            "expected visible non-zero Home panel {id}: {:?}",
+            p.geometry.rect
+        );
+    }
+    // ActiveMatchDock must be collapsed when idle.
+    assert!(
+        !panel("ActiveMatchDock").geometry.visible,
+        "ActiveMatchDock must be collapsed when no match is active"
+    );
+    // Strict G34 + NO PlaySlideOut: Valve side Play drawer and out-of-scope tabs must all be absent.
     for forbidden in [
+        "Play",
+        "PlaySlideOut",
+        "PlayButton",
         "TopBarHeroes",
         "TopBarWatch",
         "TopBarLearn",
@@ -399,11 +447,24 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
     ] {
         assert!(
             ui.resolve(ui.root(), forbidden).is_err(),
-            "{forbidden} must be stripped from Dashboard"
+            "out-of-scope / side-drawer panel {forbidden} must not be mounted"
         );
     }
-    assert!(ui.resolve(ui.root(), "PracticeBotsSection").is_ok());
-    assert!(ui.resolve(ui.root(), "DOTAQuitButton").is_ok());
+    // Verify TopBarMainNav contains strictly the 4 allowed tabs (Home crest, HEROES, LOBBIES, LADDER).
+    let nav_id = ui.resolve(ui.root(), "TopBarMainNav").unwrap();
+    let nav_children: Vec<&str> = ui
+        .descendants(nav_id)
+        .unwrap()
+        .iter()
+        .filter(|p| p.parent == Some(nav_id))
+        .filter_map(|p| p.name.as_deref())
+        .collect();
+    assert_eq!(
+        nav_children,
+        ["TopBarHome", "NavHeroes", "NavLobbies", "NavLadder"]
+    );
+
+    // Web capability hides DOTAQuitButton; PopupBackgroundBlur toggles cleanly on root.
     screen.set_can_quit(false).unwrap();
     screen.ui.flush();
     assert!(
@@ -433,50 +494,125 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
     );
     screen.set_popup_blur(false).unwrap();
     screen.ui.flush();
-    let ui = &screen.ui;
-    let point = ui.viewport().point(1680, 1035);
+
+    // Click QueueAction0 (`solo_mid_unranked` FIND MATCH) -> emits FindOrCancel(SoloMidUnranked).
+    let btn_rect = screen
+        .ui
+        .panel(screen.ui.resolve(screen.ui.root(), "QueueAction0").unwrap())
+        .unwrap()
+        .geometry
+        .bounds();
+    let click_pt = [
+        btn_rect.origin[0] + U::from_raw(btn_rect.size[0].raw() / 2),
+        btn_rect.origin[1] + U::from_raw(btn_rect.size[1].raw() / 2),
+    ];
     screen
         .ui
-        .pointer(at(1), Pointer::Mouse, PointerEvent::Down(point))
+        .pointer(at(1), Pointer::Mouse, PointerEvent::Down(click_pt))
         .unwrap();
-    let click = screen
+    let hit = screen
         .ui
-        .pointer(at(2), Pointer::Mouse, PointerEvent::Up(point))
+        .pointer(at(2), Pointer::Mouse, PointerEvent::Up(click_pt))
         .unwrap()
         .activate
         .unwrap();
-    assert_eq!(screen.action(click), Some(MenuAction::ShowPlay));
-    screen.bind(at(3), Page::Play(Queue::Online), 1).unwrap();
-    screen.ui.present(at(1_000_000)).unwrap();
-    assert_eq!(screen.action(click), None);
-    let options = screen
-        .ui
-        .panels()
-        .iter()
-        .filter(|p| {
-            p.attr("group") == Some("GameStyleTabGroup")
-                && p.name.as_deref() != Some("GameStyle_Lobbies")
-        })
-        .map(|p| {
-            let label = screen
-                .ui
-                .descendants(p.id)
-                .unwrap()
-                .iter()
-                .find_map(|c| c.text.as_deref())
-                .unwrap()
-                .to_lowercase();
-            (label, p.state.selected, p.geometry.visible)
-        })
-        .collect::<Vec<_>>();
     assert_eq!(
-        options,
-        [
-            ("play vs bots".into(), false, true),
-            ("play online".into(), true, true),
-        ]
+        screen.action(hit),
+        Some(MenuAction::FindOrCancel(QueueCard::SoloMidUnranked))
     );
-    let room = LobbyRow {
+
+    // Verify all 5 pages bind cleanly (Heroes showcase, Lobbies 10-seat room, Profile recordings, Ladder).
+    let base_state = |page| DashboardState {
+        page,
+        can_back: true,
+        can_forward: false,
+        player_name: PlayerText::new("Alex").unwrap(),
+        connect_address: PlayerText::new("127.0.0.1:7420").unwrap(),
+        local_server: None,
+        searching: Some((QueueCard::SoloMidUnranked, 12)),
+        options_popover: Some(QueueCard::SoloMidUnranked),
+        allow_bots: true,
+        status_message: None,
+        status_is_error: false,
+        active_match: ActiveMatchDock::Running,
+        lobbies_tab: LobbiesTab::Service,
+        local_mode_all_pick: false,
+        lobbies: &[],
+        room: None,
+        profile_tab: ProfileTab::History,
+        recordings: &[],
+        ladder_mode_all_pick: false,
+        ladder_filter: LadderFilter::Players,
+        ladder_rows: &[],
+        ladder_page: 1,
+        selected_hero: None,
+        hero_search: "",
+    };
+
+    // Home searching + popover + running active match dock.
+    let mut s_home = base_state(MenuPage::Home);
+    screen.bind(at(10), &s_home, 1).unwrap();
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "QueueOptionsPopover")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "ReturnToGameButton")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert_eq!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "QueueElapsed0")
+                    .unwrap()
+            )
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("0:12")
+    );
+
+    // Heroes grid & showcase.
+    s_home.page = MenuPage::Heroes;
+    s_home.selected_hero = Some(0);
+    screen.bind(at(20), &s_home, 2).unwrap();
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "HeroShowcasePane")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+
+    // Lobbies page: browser row & 10-seat stock room.
+    let browser_row = LobbyRow {
         name: PlayerText::new("Weekend").unwrap(),
         players: 2,
         capacity: 10,
@@ -484,14 +620,16 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
         region: install().locale.token("DOTA_BadGuys").unwrap(),
         locked: true,
     };
-    screen
-        .bind(at(1_100_000), Page::Browser(&[room]), 2)
-        .unwrap();
-    screen.ui.present(at(2_000_000)).unwrap();
-    let ui = &screen.ui;
-    let entry = ui.resolve(ui.root(), "LobbyRow0").unwrap();
+    let mut s_lobbies = base_state(MenuPage::Lobbies);
+    s_lobbies.lobbies = std::slice::from_ref(&browser_row);
+    screen.bind(at(30), &s_lobbies, 3).unwrap();
+    // Advance past DOTALobbyBrowser's stock `.NoSearchMatches` opacity fade-in transition.
+    screen.ui.present(at(1_000_000)).unwrap();
+    let entry = screen.ui.resolve(screen.ui.root(), "LobbyRow0").unwrap();
     assert!(
-        ui.descendants(entry)
+        screen
+            .ui
+            .descendants(entry)
             .unwrap()
             .iter()
             .any(|p| p.text.as_deref() == Some("Weekend") && p.geometry.visible)
@@ -508,28 +646,115 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
         local: true,
         ..Seat::default()
     };
-    screen.bind(at(2_100_000), Page::Room(&lobby), 3).unwrap();
-    screen.ui.present(at(3_000_000)).unwrap();
-    let ui = &screen.ui;
-    let row = ui.resolve(ui.root(), "LobbySlot0").unwrap();
-    let name = ui
-        .panel(ui.resolve(row, "LobbyPlayerName").unwrap())
+    s_lobbies.room = Some(&lobby);
+    screen.bind(at(1_100_000), &s_lobbies, 4).unwrap();
+    screen.ui.present(at(2_000_000)).unwrap();
+    let row = screen.ui.resolve(screen.ui.root(), "LobbySlot0").unwrap();
+    let name = screen
+        .ui
+        .panel(screen.ui.resolve(row, "LobbyPlayerName").unwrap())
         .unwrap();
     assert_eq!(name.text.as_deref(), Some("Alex"));
     assert!(name.geometry.visible);
-    assert_eq!(
-        ui.panels()
-            .iter()
-            .filter(|p| p.kind == "DOTALobbyPlayerRow")
-            .count(),
-        10
+
+    // Profile page: compatible local recording shows WATCH REPLAY; incompatible shows different build label.
+    let recs = [
+        RecordingRow {
+            label: PlayerText::new("current_build.drp").unwrap(),
+            mode: install().locale.token("DotaOSS_Local_Replays").unwrap(),
+            players: 10,
+            capacity: 10,
+            compatible: true,
+            note: None,
+        },
+        RecordingRow {
+            label: PlayerText::new("old_build.drp").unwrap(),
+            mode: install().locale.token("DotaOSS_Local_Replays").unwrap(),
+            players: 2,
+            capacity: 10,
+            compatible: false,
+            note: Some(PlayerText::new("Recorded with a different build").unwrap()),
+        },
+    ];
+    let mut s_prof = base_state(MenuPage::Profile);
+    s_prof.recordings = &recs;
+    screen.bind(at(2_100_000), &s_prof, 5).unwrap();
+    assert!(
+        !screen
+            .ui
+            .panel(screen.ui.resolve(screen.ui.root(), "ProfileDock").unwrap())
+            .unwrap()
+            .geometry
+            .visible,
+        "bottom-left ProfileDock hides while on Profile page"
+    );
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "ReplayAction0")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "ReplayAction1")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
     );
     assert_eq!(
-        ui.panel(ui.resolve(ui.root(), "LobbyHost").unwrap())
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "ReplayStatus1")
+                    .unwrap()
+            )
             .unwrap()
             .text
             .as_deref(),
-        Some("Lobby Host: Alex")
+        Some("Recorded with a different build")
+    );
+
+    // Ladder page: Glicko-2 leaderboard rows bind cleanly.
+    let ladder = [LadderRow {
+        rank: 1,
+        player: PlayerText::new("Alex").unwrap(),
+        rating: 1850,
+        confidence: 62,
+        games: 24,
+        wins: 17,
+        losses: 7,
+    }];
+    let mut s_ladder = base_state(MenuPage::Ladder);
+    s_ladder.ladder_rows = &ladder;
+    screen.bind(at(2_200_000), &s_ladder, 6).unwrap();
+    assert_eq!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "LadderRating0")
+                    .unwrap()
+            )
+            .unwrap()
+            .text
+            .as_deref(),
+        Some("1850")
     );
 }
 

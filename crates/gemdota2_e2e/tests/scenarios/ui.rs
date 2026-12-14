@@ -138,7 +138,10 @@ fn selecting_and_locking_a_stock_card_starts_the_live_match() {
 fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
     use gemdota2_ui::{
         PlayerText,
-        menu::{Dashboard, Page},
+        menu::{
+            ActiveMatchDock, Dashboard, DashboardState, LadderFilter, LobbiesTab, MenuPage,
+            ProfileTab,
+        },
     };
     let server = Server::solo();
     let mut left = server.connect("june");
@@ -161,12 +164,38 @@ fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
         (room.seats[0].local, room.seats[5].player.is_none()),
         Expected::contract("initial seat and open opponent", (true, true)),
     );
-    menu.bind(UiTime::ZERO, Page::Room(&room), 1).unwrap();
+    let make_state = |r| DashboardState {
+        page: MenuPage::Lobbies,
+        can_back: false,
+        can_forward: false,
+        player_name: host.clone(),
+        connect_address: PlayerText::new("127.0.0.1:27015").unwrap(),
+        local_server: None,
+        searching: None,
+        options_popover: None,
+        allow_bots: false,
+        status_message: None,
+        status_is_error: false,
+        active_match: ActiveMatchDock::default(),
+        lobbies_tab: LobbiesTab::Service,
+        local_mode_all_pick: false,
+        lobbies: &[],
+        room: Some(r),
+        profile_tab: ProfileTab::History,
+        recordings: &[],
+        ladder_mode_all_pick: false,
+        ladder_filter: LadderFilter::default(),
+        ladder_rows: &[],
+        ladder_page: 1,
+        selected_hero: None,
+        hero_search: "",
+    };
+    menu.bind(UiTime::ZERO, &make_state(&room), 1).unwrap();
     let mut right = server.connect("march");
     left.until("other seat", |app| app.phase() == Phase::Selecting);
     right.until("selected session", |app| app.phase() == Phase::Selecting);
-    let room = left.app().lobby().local_room(title, host).unwrap();
-    menu.bind(UiTime::from_micros(1_000_000), Page::Room(&room), 2)
+    let room = left.app().lobby().local_room(title, host.clone()).unwrap();
+    menu.bind(UiTime::from_micros(1_000_000), &make_state(&room), 2)
         .unwrap();
     // Sample after the stock row transition, exactly as for the initial occupant.
     menu.ui.present(UiTime::from_micros(2_000_000)).unwrap();

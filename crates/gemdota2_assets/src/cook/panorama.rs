@@ -46,6 +46,26 @@ impl Plan {
                 panels.extend(&panel.children);
             }
         }
+        self.walk_stylesheets(install, queue, preload)
+    }
+
+    /// Schedule standalone compiled stylesheets and their transitive `@import` and image closures.
+    pub fn stylesheets<'a>(
+        &mut self,
+        install: &Install,
+        roots: impl IntoIterator<Item = &'a str>,
+        preload: impl Fn(&str) -> bool,
+    ) -> Result<()> {
+        let queue: BTreeSet<String> = roots.into_iter().map(stylesheet).collect();
+        self.walk_stylesheets(install, queue, preload)
+    }
+
+    fn walk_stylesheets(
+        &mut self,
+        install: &Install,
+        mut queue: BTreeSet<String>,
+        preload: impl Fn(&str) -> bool,
+    ) -> Result<()> {
         let mut seen = BTreeSet::new();
         while let Some(path) = queue.pop_first() {
             if !seen.insert(path.clone()) {

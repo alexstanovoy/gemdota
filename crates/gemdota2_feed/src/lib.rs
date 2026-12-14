@@ -11,8 +11,9 @@ use dotaoss_client::{
 };
 use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, PREAMBLE_LEN, PreambleError,
-    RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId, WIRE_PREAMBLE_MAGIC,
-    WorkshopCastabilityView, check_preamble, decode_payload, encode_frame_to_vec, encode_preamble,
+    REPLAY_PREAMBLE_MAGIC, RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId,
+    WIRE_PREAMBLE_MAGIC, WorkshopCastabilityView, check_preamble, decode_payload,
+    encode_frame_to_vec, encode_preamble,
 };
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
@@ -24,6 +25,31 @@ use std::sync::Arc;
 
 /// Current simulation/wire build identifier required by the 40-byte W3 preamble.
 pub const WIRE_BUILD_ID: [u8; 32] = dotaoss_core::BUILD_ID;
+
+/// Result of inspecting the 40-byte build preamble at the start of a local `.drp` recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingCompatibility {
+    Compatible,
+    DifferentBuild,
+    InvalidHeader,
+}
+
+/// Inspect the leading bytes of a `.drp` recording file (only the first 40 bytes are examined)
+/// to determine whether it matches the current simulation build without unpacking the file.
+#[must_use]
+pub fn inspect_recording_preamble(head: &[u8]) -> RecordingCompatibility {
+    let Some(raw) = head.get(..PREAMBLE_LEN) else {
+        return RecordingCompatibility::InvalidHeader;
+    };
+    let Ok(arr): Result<&[u8; PREAMBLE_LEN], _> = raw.try_into() else {
+        return RecordingCompatibility::InvalidHeader;
+    };
+    match check_preamble(arr, REPLAY_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID) {
+        Ok(()) => RecordingCompatibility::Compatible,
+        Err(PreambleError::BuildMismatch { .. }) => RecordingCompatibility::DifferentBuild,
+        Err(_) => RecordingCompatibility::InvalidHeader,
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {

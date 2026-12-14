@@ -18,7 +18,10 @@ pub mod view;
 
 pub use gemdota2_audio::AudioGains;
 pub use input::{HostEvent, Modifiers, TransportStatus};
-pub use menu::{DashboardView, HostCommand, LocalRecording, MenuCapabilities, PresentModeSetting};
+pub use menu::{
+    DashboardView, HostCommand, LocalRecording, MAX_HOST_COMMANDS, MenuCapabilities,
+    PresentModeSetting,
+};
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_assets::{
@@ -575,6 +578,7 @@ impl Client {
                 match hydrate::build_dashboard_with_shared(
                     pack,
                     assets,
+                    desc,
                     shared,
                     hydrate::MenuBuildOptions {
                         viewport: self.viewport,
@@ -585,6 +589,9 @@ impl Client {
                 ) {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
+                        if self.hydrated.menu_texture_links.is_empty() {
+                            self.hydrated.menu_texture_links = built.texture_links;
+                        }
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
                             pack,
@@ -950,6 +957,60 @@ impl Client {
 
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         self.menu.set_dashboard_view(view);
+    }
+
+    pub fn report_connection_error(&mut self, reason: String) {
+        self.menu.report_connection_error(reason);
+    }
+
+    #[must_use]
+    pub fn menu_status_message(&self) -> Option<&str> {
+        self.menu.status_message()
+    }
+
+    #[must_use]
+    pub fn is_menu_searching(&self) -> bool {
+        self.menu.is_searching()
+    }
+
+    /// Replace the live match session with an opened `.drp` recording via the single
+    /// `Match::recording` path, preserving host capabilities, viewport, and local recordings list.
+    pub fn open_recording(
+        &mut self,
+        at: Instant,
+        bytes: Vec<u8>,
+        perspective: gemdota2_engine::api::Perspective,
+    ) -> Result<(), ClientError> {
+        let session = match Match::recording(bytes, at, perspective) {
+            Ok(s) => s,
+            Err(err) => {
+                self.menu.report_connection_error(err.to_string());
+                return Err(err.into());
+            }
+        };
+        self.session = session;
+        self.hydrated = hydrate::Hydrated {
+            shared_cache: self.hydration_cache.clone(),
+            ..hydrate::Hydrated::default()
+        };
+        self.overlay_pages.reset();
+        self.cast.reset();
+        self.effects.reset_compiled();
+        self.hud.clear();
+        self.menu.clear();
+        self.modal_surface = None;
+        self.last_active_surface = ActiveSurface::None;
+        self.settings_requested = false;
+        self.last_epoch = None;
+        self.initial_camera_framed = false;
+        self.last_at = at;
+        self.audio.clear();
+        if !self.custom_terrain {
+            self.terrain = TerrainGrid::default();
+        }
+        self.fog.invalidate();
+        self.bump_scene_revision();
+        Ok(())
     }
 
     pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
@@ -1318,9 +1379,12 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        self.session.receive_frame(at, frame, |ctx| {
+        if let Err(err) = self.session.receive_frame(at, frame, |ctx| {
             observe_tick(audio, effects, terrain, &ctx);
-        })?;
+        }) {
+            self.menu.report_connection_error(err.to_string());
+            return Err(err.into());
+        }
         self.sync_epoch_and_audio(at)
     }
 
@@ -1329,9 +1393,12 @@ impl Client {
         let audio = &mut self.audio;
         let effects = &mut self.effects;
         let terrain = &self.terrain;
-        self.session.receive_msg(at, msg, |ctx| {
+        if let Err(err) = self.session.receive_msg(at, msg, |ctx| {
             observe_tick(audio, effects, terrain, &ctx);
-        })?;
+        }) {
+            self.menu.report_connection_error(err.to_string());
+            return Err(err.into());
+        }
         self.sync_epoch_and_audio(at)
     }
 
@@ -2217,7 +2284,8 @@ impl Client {
                         )
                     }
                     ActiveSurface::ModalOverSelection => {
-                        let Some((ui, surf)) = self.menu.bind_selection_for_frame(at, snap.lobby)?
+                        let Some((ui, surf)) =
+                            self.menu.bind_selection_for_frame(at, snap.lobby)?
                         else {
                             return Ok(None);
                         };

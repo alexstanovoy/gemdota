@@ -1,0 +1,301 @@
+.DashboardPage {
+    width: 87%;
+    max-width: 1320px;
+    height: fill-parent-flow(1);
+    margin-top: 72px;
+    margin-bottom: 84px;
+    horizontal-align: center;
+    flow-children: down;
+}
+.DashboardPage.Narrow {
+    max-width: 1080px;
+}
+.PageHeading {
+    height: 60px;
+    width: 100%;
+    flow-children: right;
+}
+.PageHeading Label {
+    vertical-align: center;
+}
+.PageTitle {
+    font-family: Radiance;
+    font-size: 36px;
+    font-weight: semi-bold;
+    color: #e2e7e3;
+    letter-spacing: 3px;
+    text-transform: uppercase;
+    text-shadow: 0px 2px 8px #000000bb;
+}
+.SectionTitle {
+    font-size: 24px;
+    color: #d5d8d3;
+    letter-spacing: 1px;
+    font-weight: semi-bold;
+}
+.AccountName {
+    font-size: 27px;
+    color: #e3e5dc;
+    font-weight: semi-bold;
+}
+.Caption {
+    font-size: 14px;
+    color: #9aaca8;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+}
+.Meta {
+    font-size: 15px;
+    color: #a6b1af;
+}
+.Hint {
+    font-size: 17px;
+    color: #98a5a3;
+    white-space: normal;
+}
+.Muted {
+    font-size: 14px;
+    color: #9ca5a5;
+    white-space: normal;
+}
+.Positive {
+    color: #9ac279;
+}
+.Negative {
+    color: #d17567;
+}
+.Number {
+    font-family: RadianceM;
+    font-size: 18px;
+    white-space: nowrap;
+}
+.Rating {
+    color: #c7ab7e;
+}
+.RatingValue {
+    color: #c7ab7e;
+    font-size: 29px;
+    font-weight: semi-bold;
+}
+
+.Row {
+    width: 100%;
+    height: fit-children;
+    flow-children: right;
+}
+.Row > Label {
+    vertical-align: center;
+}
+.Column {
+    width: 100%;
+    height: fit-children;
+    flow-children: down;
+}
+.Grow {
+    width: fill-parent-flow(1);
+}
+.Remaining {
+    height: fill-parent-flow(1);
+}
+.Centred {
+    vertical-align: center;
+}
+.PageTabs {
+    width: 100%;
+    height: 47px;
+}
+.PageTabs .TabGroupContainer {
+    horizontal-align: center;
+    vertical-align: center;
+    flow-children: right;
+}
+.Spaced {
+    margin-top: 16px;
+}
+.Divider {
+    width: 100%;
+    height: 1px;
+    background-color: #89938d29;
+}
+.Gutter {
+    margin-left: 24px;
+}
+.Inset {
+    margin-left: 14px;
+}
+
+.DashboardCard {
+    padding: 18px 22px;
+    background-color: gradient(linear, 0% 0%, 0% 100%, from(#24272bf5), to(#13171cf5));
+    border: 1px solid #515b5b88;
+    border-top: 1px solid #83938b88;
+    box-shadow: #00000099 0px 2px 8px 0px;
+}
+.DashboardPage .FormAction {
+    min-width: 90px;
+    height: 39px;
+    padding: 0px 14px;
+    vertical-align: center;
+    background-image: url("s2r://panorama/images/backgrounds/background_play_button_2x_png.vtex");
+    background-size: cover;
+}
+.DashboardPage .FormAction > Label {
+    font-size: 16px;
+    font-weight: semi-bold;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    horizontal-align: center;
+    vertical-align: center;
+    text-shadow: 0px 1px 5px #000000bb;
+    white-space: nowrap;
+}
+.DashboardPage .FormAction.Compact {
+    min-width: 84px;
+    height: 30px;
+    padding: 0px 10px;
+}
+.DashboardPage .FormAction.Compact > Label {
+    font-size: 13px;
+    letter-spacing: 1px;
+}
+.DashboardPage .FormAction.Danger {
+    background-color: #412c2b;
+    wash-color: #d6988d;
+}
+.DashboardPage .Field {
+    width: 100%;
+    height: 40px;
+    padding: 0px 10px;
+    vertical-align: center;
+}
+.DashboardPage .Field.Grow {
+    width: fill-parent-flow(1);
+}
+.DashboardPage .Field Label {
+    font-size: 18px;
+}
+.HeroSearchField {
+    width: 320px;
+}
+.ShowcaseToolbar {
+    height: 36px;
+}
+.ShowcaseBody {
+    height: fill-parent-flow(1);
+}
+
+.Identity {
+    height: 112px;
+    padding: 0px 22px;
+}
+.SquareAvatar {
+    width: 72px;
+    height: 72px;
+    vertical-align: center;
+    background-color: #1f2830;
+    border: 1px solid #849487;
+}
+.IdentityCaption {
+    vertical-align: center;
+}
+.ProfileSide {
+    width: 325px;
+}
+.ProfileSections {
+    width: 100%;
+    height: fill-parent-flow(1);
+}
+.HistoryColumn {
+    height: 100%;
+}
+.ProfileSections .Toolbar {
+    height: 42px;
+    margin-bottom: 10px;
+}
+.ServiceDetails {
+    width: 360px;
+}
+.AuthForm {
+    width: 520px;
+}
+.FormLabel {
+    margin-bottom: 10px;
+}
+
+.Table {
+    width: 100%;
+    height: fill-parent-flow(1);
+    flow-children: down;
+    overflow: clip;
+}
+.TableBody {
+    height: fill-parent-flow(1);
+    overflow: clip;
+}
+.TableHeader,
+.TableRow {
+    width: 100%;
+    flow-children: right;
+    padding: 0px 16px;
+}
+.TableHeader {
+    height: 41px;
+    background-color: #122024;
+    border-top: 1px solid #485456;
+    border-bottom: 1px solid #465354;
+}
+.TableRow {
+    height: 54px;
+    background-color: #1d2225;
+    border-bottom: 1px solid #0d1013;
+}
+.TableRow.Alternate {
+    background-color: #161c20;
+}
+.TableHeader Label {
+    color: #a5b0ab;
+    font-size: 13px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+}
+.TableHeader Label,
+.TableRow Label {
+    vertical-align: center;
+    white-space: nowrap;
+}
+.MatchCell {
+    width: 240px;
+}
+.ResultCell {
+    width: 120px;
+}
+.ReplayCell {
+    width: 260px;
+    height: 100%;
+    vertical-align: center;
+    flow-children: right;
+}
+.RankCell {
+    width: 82px;
+}
+.RatingCell,
+.ConfidenceCell {
+    width: 142px;
+}
+.GamesCell {
+    width: 98px;
+}
+.RecordCell {
+    width: 122px;
+}
+.DirectJoin {
+    width: 100%;
+    max-width: 640px;
+    horizontal-align: center;
+}
+#LobbyBrowser,
+#Lobby,
+#DashboardHeroGrid {
+    width: 100%;
+    height: 100%;
+}

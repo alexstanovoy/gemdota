@@ -789,10 +789,11 @@ pub fn build_hud_with_shared(
     })
 }
 
-/// Mounted Panorama `Dashboard` plus its resolved stock image links.
+/// Mounted Panorama `Dashboard` plus its resolved hero portraits and stock image links.
 pub struct BuiltDashboard {
     pub dashboard: Dashboard,
     pub locale: Arc<Locale>,
+    pub texture_links: Vec<Link<Texture>>,
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
 
@@ -828,12 +829,13 @@ pub struct MenuBuildOptions {
     pub can_quit: bool,
 }
 
-/// Mount stock `Dashboard` reusing pre-parsed `PanoramaShared`.
+/// Mount custom original-`gemdota` `Dashboard` reusing pre-parsed `PanoramaShared`.
 /// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
 /// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
 pub fn build_dashboard_with_shared(
     pack: &Pack,
     assets: &Assets,
+    desc: &Descriptor,
     shared: &PanoramaShared,
     options: MenuBuildOptions,
     errors: &mut HydrationErrors,
@@ -843,9 +845,68 @@ pub fn build_dashboard_with_shared(
         options.viewport[1].max(1) as i32,
     )?;
     let ui_time = UiTime::from_micros(options.at.nanos() / 1000);
-    if shared.index.path("DOTADashboard").is_err() || shared.index.path("DOTAPlay").is_err() {
+    if shared.index.path("DOTADashboard").is_err() {
         return Some(None);
     }
+    let mut texture_links: Vec<Link<Texture>> = Vec::new();
+    let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
+    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
+        if let Some(&(id, display)) = seen_links.get(&link) {
+            return Ok(UiImage::loaded(id, display));
+        }
+        let Some(key) = pack.key(link) else {
+            return Ok(None);
+        };
+        let tex = match assets.get(key) {
+            AssetState::Ready(tex) => tex,
+            AssetState::Pending => return Err(()),
+            AssetState::Missing(_) => return Ok(None),
+        };
+        let display = tex
+            .display()
+            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+        texture_links.push(link);
+        let Some(id) = TextureId::new(texture_links.len() as u32) else {
+            return Ok(None);
+        };
+        seen_links.insert(link, (id, display));
+        Ok(UiImage::loaded(id, display))
+    };
+    let mut hero_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    for entry in &desc.hud_art.heroes {
+        let id = HeroId(entry.hero_id);
+        let link = entry.selection_portrait.or(entry.portrait);
+        if let Some(link) = link
+            && let Some(img) = register_texture(link).ok()?
+        {
+            hero_portraits.insert(id, img);
+        }
+    }
+    let mut heroes = Vec::with_capacity(dotaoss_core::HEROES.len());
+    for def in &dotaoss_core::HEROES {
+        let Ok(name) = shared.locale.token(def.key) else {
+            continue;
+        };
+        let attribute = match def.unit.primary {
+            Some(dotaoss_proto::Attribute::Agility) => gemdota2_ui::menu::Attribute::Agility,
+            Some(dotaoss_proto::Attribute::Intelligence) => {
+                gemdota2_ui::menu::Attribute::Intelligence
+            }
+            Some(dotaoss_proto::Attribute::Strength) => gemdota2_ui::menu::Attribute::Strength,
+            None => gemdota2_ui::menu::Attribute::Universal,
+        };
+        let Some(key_id) = gemdota2_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {
+            continue;
+        };
+        heroes.push(gemdota2_ui::menu::Hero {
+            id: key_id,
+            attribute,
+            name,
+            portrait: hero_portraits.get(&def.id).cloned(),
+            stats: None,
+        });
+    }
+
     let saw_pending = Cell::new(false);
     let stock = Stock::new(
         DocumentId::new(2).expect("nonzero doc id"),
@@ -856,7 +917,7 @@ pub fn build_dashboard_with_shared(
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
-    let dashboard = match Dashboard::mount(stock, 16) {
+    let dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
         Ok(mut dash) => {
             if dash.set_can_quit(options.can_quit).is_ok() {
                 dash.ui.flush();
@@ -883,6 +944,7 @@ pub fn build_dashboard_with_shared(
     Some(Some(BuiltDashboard {
         dashboard,
         locale: Arc::clone(&shared.locale),
+        texture_links,
         image_links,
     }))
 }
@@ -1074,7 +1136,7 @@ pub fn build_menu_with_shared(
 ) -> Option<BuiltMenu> {
     let viewport = options.viewport;
     let at = options.at;
-    let dash = build_dashboard_with_shared(pack, assets, shared, options, errors)?;
+    let dash = build_dashboard_with_shared(pack, assets, desc, shared, options, errors)?;
     let set =
         build_settings_with_shared(pack, assets, shared, viewport, at, accept_setting, errors)?;
     let sel = build_selection_with_shared(pack, assets, desc, shared, viewport, at, errors)?;

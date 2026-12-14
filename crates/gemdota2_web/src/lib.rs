@@ -142,7 +142,8 @@ impl WebClient {
         down: bool,
     ) -> Result<(), String> {
         let at = self.stamp(micros)?;
-        self.presenter
+        let res = self
+            .presenter
             .on_event(
                 at,
                 HostEvent::Key {
@@ -152,7 +153,11 @@ impl WebClient {
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        // Browser host manages its own WebSocket/page lifecycle; drain host commands so they
+        // never accumulate between frames.
+        let _ = self.presenter.drain_host_commands();
+        res
     }
 
     /// `kind`: 0 = move, 1 = primary down, 2 = primary up, 3 = context click, 4 = pointer lost.
@@ -184,7 +189,8 @@ impl WebClient {
             3 => Gesture::Context(AllyClick::Follow),
             _ => return Err("unknown pointer gesture".into()),
         };
-        self.presenter
+        let res = self
+            .presenter
             .on_event(
                 at,
                 HostEvent::Pointer {
@@ -195,7 +201,9 @@ impl WebClient {
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string());
+        let _ = self.presenter.drain_host_commands();
+        res
     }
 
     pub fn wheel_event(&mut self, micros: u64, steps: i32) -> Result<(), String> {
@@ -354,6 +362,7 @@ impl WebClient {
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
+        let _ = self.presenter.drain_host_commands();
         let Some(surface) = &self.surface else {
             return Ok(false);
         };

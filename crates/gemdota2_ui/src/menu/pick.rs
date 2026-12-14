@@ -140,7 +140,10 @@ pub struct HeroPick {
     revision: Option<u64>,
 }
 
-fn grid(stock: &mut Stock<'_>, heroes: &[Hero]) -> Result<heatel::panorama::Layout, Error> {
+pub(crate) fn grid(
+    stock: &mut Stock<'_>,
+    heroes: &[Hero],
+) -> Result<heatel::panorama::Layout, Error> {
     let mut layout = stock.layout("DOTAHeroGridNew")?;
     let snippet = |name: &str| {
         layout

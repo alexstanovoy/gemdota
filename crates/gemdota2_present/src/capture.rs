@@ -1187,24 +1187,27 @@ fn prepare_capture_scene_cpu(
             presenter.set_menu_capabilities(MenuCapabilities::default());
             presenter.hydrate_pack(t);
             presenter.set_local_recordings(vec![
+                LocalRecording::compatible(
+                    "mid_solo_sample.drp".into(),
+                    "mid_solo_sample.drp".into(),
+                    2,
+                    10,
+                ),
                 LocalRecording {
-                    label: "mid_solo_sample.drp".into(),
-                    path: "mid_solo_sample.drp".into(),
-                    players: 2,
-                    capacity: 10,
-                },
-                LocalRecording {
-                    label: "scrim_captains.drp".into(),
-                    path: "scrim_captains.drp".into(),
+                    label: "old_build_sample.drp".into(),
+                    path: "old_build_sample.drp".into(),
                     players: 10,
                     capacity: 10,
+                    compatible: false,
+                    status_note: Some("Recorded with a different build".into()),
                 },
             ]);
             if *show_recordings {
-                presenter.set_dashboard_view(DashboardView::Recordings);
-            } else if *open_play {
-                presenter.set_dashboard_view(DashboardView::Play(gemdota2_ui::menu::Queue::Online));
+                presenter.set_dashboard_view(DashboardView::Profile(
+                    gemdota2_ui::menu::ProfileTab::History,
+                ));
             } else {
+                let _ = open_play;
                 presenter.set_dashboard_view(DashboardView::Home);
             }
             if *popup_blur {

@@ -497,6 +497,7 @@ class Gates(unittest.TestCase):
             '"RankTier"',
             '"FriendList"',
             '"Shards"',
+            '"PlaySlideOut"',
         ):
             # Other files are unaffected by G34.
             gates.dashboard_scope("crates/gemdota2_ui/src/menu/pick.rs", bad)

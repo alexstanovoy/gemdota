@@ -623,6 +623,26 @@ impl Style {
                     self.border_color = [Some(c); 4];
                 }
             }
+            "border-top" | "border-right" | "border-bottom" | "border-left" => {
+                let idx = match name.as_ref() {
+                    "border-top" => 0,
+                    "border-right" => 1,
+                    "border-bottom" => 2,
+                    _ => 3,
+                };
+                let parsed = parse_border_shorthand(v);
+                if let Some(w) = parsed.width {
+                    layout.border[idx] = w;
+                }
+                if let Some(st) = parsed.style {
+                    self.border_style[idx] = st;
+                }
+                if parsed.clear_color {
+                    self.border_color[idx] = None;
+                } else if let Some(c) = parsed.color {
+                    self.border_color[idx] = Some(c);
+                }
+            }
             "box-shadow" => self.box_shadow = parse_box_shadow(v),
             "text-shadow" => self.text.shadow = parse_drop_shadow(v),
             "img-shadow" => self.img_shadow = parse_drop_shadow(v),

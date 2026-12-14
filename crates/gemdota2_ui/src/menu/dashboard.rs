@@ -1,14 +1,148 @@
-use super::{Controls, keep, remove};
+//! Custom original-`gemdota` Panorama Dashboard over stock Dota 7.42a shell chrome
+//! (`DOTADashboard` top bar + `dashboard_background_default` backdrop + bottom-left Profile
+//! dock + conditional bottom-right Active Match dock + 5 custom Panorama pages:
+//! Home queue cards, Heroes grid/showcase, Lobbies, Profile & Local Replays, and Ladder).
+//! Zero Valve side Play drawer.
+use super::{
+    Controls, keep,
+    markup::parse_layout_xml,
+    pick::{self, Attribute, Hero},
+    remove,
+};
 use crate::{
     Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime,
     Viewport, Work,
     stock::{element, root, widget},
 };
+use heatel::panorama::{Attribute as XmlAttr, Panel as Xml, StyleInclude};
 
+const QUEUE_XML: &str = include_str!("../../assets/menu/queue.xml");
+const HEROES_XML: &str = include_str!("../../assets/menu/heroes.xml");
+const LOBBIES_XML: &str = include_str!("../../assets/menu/local_lobbies.xml");
+const PROFILE_XML: &str = include_str!("../../assets/menu/profile.xml");
+const LADDER_XML: &str = include_str!("../../assets/menu/ladder.xml");
+
+const QUEUE_CSS: &str = include_str!("../../assets/menu/queue.css");
+const QUEUE_CONTROLS_CSS: &str = include_str!("../../assets/menu/queue_controls.css");
+const PAGES_CSS: &str = include_str!("../../assets/menu/pages.css");
+const DOCK_CSS: &str = include_str!("../../assets/menu/dock.css");
+
+const MAX_RECORDING_ROWS: usize = 16;
+const MAX_LADDER_ROWS: usize = 16;
+
+fn embedded_css(path: &str) -> Option<&'static str> {
+    match path {
+        "panorama/styles/gemdota/queue.vcss_c" => Some(QUEUE_CSS),
+        "panorama/styles/gemdota/queue_controls.vcss_c" => Some(QUEUE_CONTROLS_CSS),
+        "panorama/styles/gemdota/pages.vcss_c" => Some(PAGES_CSS),
+        "panorama/styles/gemdota/dock.vcss_c" => Some(DOCK_CSS),
+        _ => None,
+    }
+}
+
+/// Matchmaking queue cards rendered directly on the Home screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Queue {
-    Online,
-    Practice,
+pub enum QueueCard {
+    SoloMidUnranked = 0,
+    AllPickUnranked = 1,
+    SoloMidRanked = 2,
+    AllPickRanked = 3,
+}
+
+impl QueueCard {
+    pub const ALL: [Self; 4] = [
+        Self::SoloMidUnranked,
+        Self::AllPickUnranked,
+        Self::SoloMidRanked,
+        Self::AllPickRanked,
+    ];
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SoloMidUnranked => "solo_mid_unranked",
+            Self::AllPickUnranked => "all_pick_unranked",
+            Self::SoloMidRanked => "solo_mid",
+            Self::AllPickRanked => "all_pick",
+        }
+    }
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[must_use]
+    pub const fn format_badge(self) -> &'static str {
+        match self {
+            Self::SoloMidUnranked | Self::SoloMidRanked => "1v1",
+            Self::AllPickUnranked | Self::AllPickRanked => "5v5",
+        }
+    }
+
+    #[must_use]
+    pub const fn name_token(self) -> &'static str {
+        match self {
+            Self::SoloMidUnranked | Self::SoloMidRanked => "#DotaOSS_Mode_SoloMid",
+            Self::AllPickUnranked | Self::AllPickRanked => "#DotaOSS_Mode_AllPick",
+        }
+    }
+
+    #[must_use]
+    pub const fn desc_token(self) -> &'static str {
+        match self {
+            Self::SoloMidUnranked | Self::SoloMidRanked => "#DotaOSS_Mode_SoloMid_Desc",
+            Self::AllPickUnranked | Self::AllPickRanked => "#DotaOSS_Mode_AllPick_Desc",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_ranked(self) -> bool {
+        matches!(self, Self::SoloMidRanked | Self::AllPickRanked)
+    }
+}
+
+/// Top-level custom Panorama pages (original `gemdota` menu navigation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenuPage {
+    #[default]
+    Home,
+    Heroes,
+    Lobbies,
+    Profile,
+    Ladder,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LobbiesTab {
+    #[default]
+    Service,
+    Local,
+    Direct,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileTab {
+    #[default]
+    History,
+    Services,
+    Account,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LadderFilter {
+    #[default]
+    Players,
+    Bots,
+}
+
+/// Conditional bottom-right Active Match rejoin dock state (completely collapsed when `Idle`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActiveMatchDock {
+    #[default]
+    Idle,
+    Running,
+    Disconnected,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,70 +172,461 @@ pub struct LobbyRow {
     pub locked: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page<'a> {
-    Home,
-    Play(Queue),
-    Searching { elapsed_seconds: i32 },
-    Lobbies,
-    Browser(&'a [LobbyRow]),
-    Room(&'a Lobby),
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordingRow {
+    pub label: PlayerText,
+    pub mode: LocKey,
+    pub players: u16,
+    pub capacity: u16,
+    pub compatible: bool,
+    pub note: Option<PlayerText>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LadderRow {
+    pub rank: u32,
+    pub player: PlayerText,
+    pub rating: i32,
+    pub confidence: i32,
+    pub games: u32,
+    pub wins: u32,
+    pub losses: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct DashboardState<'a> {
+    pub page: MenuPage,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub player_name: PlayerText,
+    pub connect_address: PlayerText,
+    pub local_server: Option<PlayerText>,
+    pub searching: Option<(QueueCard, i32)>,
+    pub options_popover: Option<QueueCard>,
+    pub allow_bots: bool,
+    pub status_message: Option<PlayerText>,
+    pub status_is_error: bool,
+    pub active_match: ActiveMatchDock,
+    pub lobbies_tab: LobbiesTab,
+    pub local_mode_all_pick: bool,
+    pub lobbies: &'a [LobbyRow],
+    pub room: Option<&'a Lobby>,
+    pub profile_tab: ProfileTab,
+    pub recordings: &'a [RecordingRow],
+    pub ladder_mode_all_pick: bool,
+    pub ladder_filter: LadderFilter,
+    pub ladder_rows: &'a [LadderRow],
+    pub ladder_page: u32,
+    pub selected_hero: Option<usize>,
+    pub hero_search: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
-    Home,
+    OpenPage(MenuPage),
+    Back,
+    Forward,
     Settings,
     Quit,
-    ShowPlay,
-    Select(Queue),
-    Find(Queue),
-    CancelSearch,
-    ShowLobbies,
+    FindOrCancel(QueueCard),
+    ToggleQueueOptions(QueueCard),
+    CloseQueueOptions,
+    ToggleAllowBots,
+    SelectHero(u16),
+    HeroShowcaseBack,
+    HeroShowcasePrev,
+    HeroShowcaseNext,
+    DemoHero,
+    LobbiesTab(LobbiesTab),
+    SelectLocalMode(bool),
+    LaunchLocal,
+    RefreshLobbies,
     CreateLobby,
-    Browse,
-    Refresh,
-    JoinRow(u16),
+    JoinLobbyRow(u16),
+    DirectJoin,
     Seat(u8),
     Leave,
     Edit,
     Start,
+    ProfileTab(ProfileTab),
+    RefreshRecordings,
+    WatchRecording(u16),
+    LadderMode(bool),
+    LadderFilter(LadderFilter),
+    LadderPrev,
+    LadderNext,
+    ReturnToGame,
+    DisconnectMatch,
+    ReconnectMatch,
+    AbandonMatch,
+}
+
+struct MountedHero {
+    attribute: Attribute,
+    name: LocKey,
+    display_lower: String,
+    portrait: Option<Image>,
+    panel: PanelId,
+}
+
+struct RecordingRowPanels {
+    row: PanelId,
+    match_id: PanelId,
+    mode: PanelId,
+    result: PanelId,
+    status: PanelId,
+    action: PanelId,
+}
+
+struct LadderRowPanels {
+    row: PanelId,
+    rank: PanelId,
+    player: PanelId,
+    rating: PanelId,
+    confidence: PanelId,
+    games: PanelId,
+    record: PanelId,
 }
 
 pub struct Dashboard {
     pub ui: Ui,
     controls: Controls<MenuAction>,
-    play: PanelId,
-    lobby: PanelId,
-    browser: PanelId,
+    pages: [PanelId; 5],
+    nav_buttons: [PanelId; 4],
+    back_button: Option<PanelId>,
+    forward_button: Option<PanelId>,
     quit_button: PanelId,
-    entries: Vec<PanelId>,
+    top_status_bar: Option<PanelId>,
+    top_status_msg: Option<PanelId>,
+    profile_dock: PanelId,
+    active_match_dock: PanelId,
+    return_btn: PanelId,
+    disconnect_btn: PanelId,
+    reconnect_btn: PanelId,
+    abandon_btn: PanelId,
+    queue_cards: [PanelId; 4],
+    queue_actions: [PanelId; 4],
+    queue_action_labels: [PanelId; 4],
+    queue_options: [PanelId; 4],
+    queue_elapsed: [PanelId; 4],
+    queue_popover: PanelId,
+    queue_popover_mode: PanelId,
+    queue_allow_bots: PanelId,
+    queue_popover_hint: PanelId,
+    queue_status: PanelId,
+    heroes_grid_pane: PanelId,
+    hero_showcase_pane: PanelId,
+    hero_showcase_name: PanelId,
+    hero_showcase_attr: PanelId,
+    hero_showcase_summary: PanelId,
+    hero_showcase_notice: PanelId,
+    heroes: Vec<MountedHero>,
+    lobbies_service_pane: PanelId,
+    lobbies_local_pane: PanelId,
+    lobbies_direct_pane: PanelId,
+    service_browser_host: PanelId,
+    service_room_host: PanelId,
+    lobby_browser: PanelId,
+    lobby_room: PanelId,
+    lobby_entries: Vec<PanelId>,
+    profile_history_pane: PanelId,
+    profile_services_pane: PanelId,
+    profile_account_pane: PanelId,
+    recording_rows: Vec<RecordingRowPanels>,
+    ladder_rows: Vec<LadderRowPanels>,
     revision: Option<u64>,
 }
 
-fn shell(stock: &mut Stock<'_>) -> Result<Document, Error> {
+fn attr(name: &str, value: &str) -> XmlAttr {
+    XmlAttr {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+fn text_panel(kind: &str, id: Option<&str>, classes: &[&str], text: Option<&str>) -> Xml {
+    let mut attributes = Vec::new();
+    if let Some(t) = text {
+        attributes.push(attr("text", t));
+    }
+    Xml {
+        kind: kind.to_owned(),
+        id: id.map(str::to_owned),
+        classes: classes.iter().map(|s| (*s).to_owned()).collect(),
+        attributes,
+        children: Vec::new(),
+    }
+}
+
+fn build_profile_dock() -> Xml {
+    let mut dock = Xml {
+        kind: "Button".into(),
+        id: Some("ProfileDock".into()),
+        classes: Vec::new(),
+        attributes: Vec::new(),
+        children: vec![
+            Xml {
+                kind: "Panel".into(),
+                id: Some("DockAvatar".into()),
+                ..Xml::default()
+            },
+            Xml {
+                kind: "Panel".into(),
+                id: Some("DockIdentity".into()),
+                children: vec![
+                    text_panel("Label", Some("DockProfileName"), &[], None),
+                    text_panel("Label", Some("DockProfileStatus"), &[], None),
+                ],
+                ..Xml::default()
+            },
+        ],
+    };
+    dock.classes.push("ProfileDockButton".into());
+    dock
+}
+
+fn build_active_match_dock() -> Xml {
+    Xml {
+        kind: "Panel".into(),
+        id: Some("ActiveMatchDock".into()),
+        children: vec![
+            text_panel(
+                "TextButton",
+                Some("ReturnToGameButton"),
+                &["ButtonPrimary", "DockAction", "Green"],
+                Some("#DotaOSS_Dock_Return"),
+            ),
+            text_panel(
+                "TextButton",
+                Some("DisconnectButton"),
+                &["ButtonBevel", "DockAction", "Red"],
+                Some("#DotaOSS_Dock_Disconnect"),
+            ),
+            text_panel(
+                "TextButton",
+                Some("ReconnectButton"),
+                &["ButtonPrimary", "DockAction", "Green"],
+                Some("#DotaOSS_Dock_Reconnect"),
+            ),
+            text_panel(
+                "TextButton",
+                Some("AbandonButton"),
+                &["ButtonBevel", "DockAction", "Red"],
+                Some("#DotaOSS_Dock_Abandon"),
+            ),
+        ],
+        ..Xml::default()
+    }
+}
+
+fn build_queue_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
+    let mut layout = parse_layout_xml(QUEUE_XML)?;
+    let snippet = layout
+        .snippets
+        .iter()
+        .find(|s| s.name == "QueueCard")
+        .ok_or_else(|| Error::MissingSnippet("QueueCard".into()))?
+        .panel
+        .clone();
+    let page = root(&mut layout)?;
+    for card in QueueCard::ALL {
+        let slot = element(page, card.id())?;
+        let idx = card.index();
+        let mut instance = snippet.clone();
+        instance.id = Some(format!("QueueCard{idx}"));
+        if card.is_ranked() {
+            instance.classes.push("Ranked".into());
+        }
+        element(&mut instance, "QueueKind")?
+            .attributes
+            .push(attr("text", card.format_badge()));
+        element(&mut instance, "QueueName")?
+            .attributes
+            .push(attr("text", card.name_token()));
+        element(&mut instance, "QueueSummary")?
+            .attributes
+            .push(attr("text", card.desc_token()));
+        element(&mut instance, "QueueElapsed")?.id = Some(format!("QueueElapsed{idx}"));
+        element(&mut instance, "QueueActionLabel")?.id = Some(format!("QueueActionLabel{idx}"));
+        element(&mut instance, "QueueAction")?.id = Some(format!("QueueAction{idx}"));
+        element(&mut instance, "QueueOptions")?.id = Some(format!("QueueOptions{idx}"));
+        element(&mut instance, "FXSearching")?.id = Some(format!("FXSearching{idx}"));
+        element(&mut instance, "SearchingSmoke")?.id = Some(format!("SearchingSmoke{idx}"));
+        slot.children.push(instance);
+    }
+    let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
+    Ok((layout.styles, root_xml))
+}
+
+fn build_profile_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
+    let mut layout = parse_layout_xml(PROFILE_XML)?;
+    let page = root(&mut layout)?;
+    let rows = element(page, "HistoryRows")?;
+    for i in 0..MAX_RECORDING_ROWS {
+        let mut row_classes = vec!["TableRow".to_owned()];
+        if i % 2 == 1 {
+            row_classes.push("Alternate".to_owned());
+        }
+        let replay_cell = Xml {
+            kind: "Panel".into(),
+            classes: vec!["ReplayCell".into()],
+            children: vec![
+                text_panel(
+                    "Label",
+                    Some(&format!("ReplayStatus{i}")),
+                    &["Muted", "Centred"],
+                    None,
+                ),
+                text_panel(
+                    "TextButton",
+                    Some(&format!("ReplayAction{i}")),
+                    &["ButtonBevel", "FormAction", "Compact"],
+                    Some("#DotaOSS_Profile_WatchReplay"),
+                ),
+            ],
+            ..Xml::default()
+        };
+        rows.children.push(Xml {
+            kind: "Panel".into(),
+            id: Some(format!("HistoryRow{i}")),
+            classes: row_classes,
+            children: vec![
+                text_panel(
+                    "Label",
+                    Some(&format!("HistoryMatchId{i}")),
+                    &["MatchCell", "Meta"],
+                    None,
+                ),
+                text_panel("Label", Some(&format!("HistoryMode{i}")), &["Grow"], None),
+                text_panel(
+                    "Label",
+                    Some(&format!("HistoryResult{i}")),
+                    &["ResultCell"],
+                    None,
+                ),
+                replay_cell,
+            ],
+            ..Xml::default()
+        });
+    }
+    let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
+    Ok((layout.styles, root_xml))
+}
+
+fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
+    let mut layout = parse_layout_xml(LADDER_XML)?;
+    let page = root(&mut layout)?;
+    let rows = element(page, "LadderRows")?;
+    for i in 0..MAX_LADDER_ROWS {
+        let mut row_classes = vec!["TableRow".to_owned()];
+        if i % 2 == 1 {
+            row_classes.push("Alternate".to_owned());
+        }
+        rows.children.push(Xml {
+            kind: "Panel".into(),
+            id: Some(format!("LadderRow{i}")),
+            classes: row_classes,
+            children: vec![
+                text_panel(
+                    "Label",
+                    Some(&format!("LadderRank{i}")),
+                    &["Number", "Rating", "RankCell"],
+                    None,
+                ),
+                text_panel("Label", Some(&format!("LadderPlayer{i}")), &["Grow"], None),
+                text_panel(
+                    "Label",
+                    Some(&format!("LadderRating{i}")),
+                    &["Number", "Rating", "RatingCell"],
+                    None,
+                ),
+                text_panel(
+                    "Label",
+                    Some(&format!("LadderConf{i}")),
+                    &["Number", "ConfidenceCell"],
+                    None,
+                ),
+                text_panel(
+                    "Label",
+                    Some(&format!("LadderGames{i}")),
+                    &["Number", "GamesCell"],
+                    None,
+                ),
+                text_panel(
+                    "Label",
+                    Some(&format!("LadderRecord{i}")),
+                    &["Number", "RecordCell"],
+                    None,
+                ),
+            ],
+            ..Xml::default()
+        });
+    }
+    let root_xml = layout.root.take().ok_or(Error::NoRoot)?;
+    Ok((layout.styles, root_xml))
+}
+
+fn build_shell(
+    stock: &mut Stock<'_>,
+    browser_capacity: u16,
+    heroes: &[Hero],
+) -> Result<Document, Error> {
     let mut layout = stock.layout("DOTADashboard")?;
     let dashboard = root(&mut layout)?;
     dashboard.classes.retain(|s| s != "InitialDisplay");
     keep(element(dashboard, "DashboardCenter")?, &["DashboardCore"]);
+
     let backdrop = element(dashboard, "DashboardBackgroundManager")?;
     backdrop
         .attributes
         .retain(|a| a.name != "override-background");
-    let mut default = stock.load_path("panorama/layout/dashboard_background_default.vxml_c")?;
+    let mut default_bg = stock.load_path("panorama/layout/dashboard_background_default.vxml_c")?;
     backdrop
         .children
-        .push(default.root.take().ok_or(Error::NoRoot)?);
-    layout.styles.extend(default.styles);
+        .push(default_bg.root.take().ok_or(Error::NoRoot)?);
+    layout.styles.extend(default_bg.styles);
+    layout.styles.push(StyleInclude {
+        path: "s2r://panorama/styles/gemdota/dock.css".into(),
+    });
+
+    // Build all 5 custom original-gemdota Panorama pages directly inside `#DashboardPages`.
+    let (queue_styles, queue_root) = build_queue_page()?;
+    let mut heroes_layout = parse_layout_xml(HEROES_XML)?;
+    let heroes_root = heroes_layout.root.take().ok_or(Error::NoRoot)?;
+    let mut lobbies_layout = parse_layout_xml(LOBBIES_XML)?;
+    let lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
+    let (profile_styles, profile_root) = build_profile_page()?;
+    let (ladder_styles, ladder_root) = build_ladder_page()?;
+
+    for styles in [
+        queue_styles,
+        heroes_layout.styles,
+        lobbies_layout.styles,
+        profile_styles,
+        ladder_styles,
+    ] {
+        layout.styles.extend(styles);
+    }
+
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
-    keep(foreground, &["DashboardPages", "Play", "TopBar"]);
-    let home = element(foreground, "DashboardPages")?;
-    home.children.push(widget("DOTAHomePage", "Home".into()));
+    // Strictly NO Valve side Play drawer: keep only DashboardPages + TopBar and attach
+    // our custom compact bottom-left Profile dock + conditional bottom-right Active Match dock.
+    keep(foreground, &["DashboardPages", "TopBar"]);
+    let pages_host = element(foreground, "DashboardPages")?;
+    pages_host.children.clear();
+    pages_host.children.push(queue_root);
+    pages_host.children.push(heroes_root);
+    pages_host.children.push(lobbies_root);
+    pages_host.children.push(profile_root);
+    pages_host.children.push(ladder_root);
+
+    foreground.children.push(build_profile_dock());
+    foreground.children.push(build_active_match_dock());
+
     let top = element(foreground, "TopBar")?;
     remove(
         top,
         &[
-            "TopBarStatusBar",
             "TopBarViolators",
             "PlusButtonParticlesOverlay",
             "TopBarDescendingContent",
@@ -109,59 +634,67 @@ fn shell(stock: &mut Stock<'_>) -> Result<Document, Error> {
             "DOTASettingsButton",
         ],
     );
-    // Strict Dashboard scope: keep only Home, Settings, and Quit in the top bar.
-    keep(element(top, "TopBarMainNav")?, &["TopBarHome"]);
+    // Keep stock `#TopBarHome` Dota crest and populate 3 cleanly-styled stock `.TopBarMenuItem`
+    // tabs (HEROES, LOBBIES, LADDER) cloned from stock's own menu item template.
+    let nav = element(top, "TopBarMainNav")?;
+    let tab_template = nav
+        .children
+        .iter()
+        .find(|c| {
+            c.id.as_deref() != Some("TopBarHome")
+                && c.classes.iter().any(|cl| cl == "TopBarMenuItem")
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut btn = widget("RadioButton", String::new());
+            btn.classes.push("TopBarMenuItem".into());
+            btn.children.push(widget("Label", String::new()));
+            btn
+        });
+    keep(nav, &["TopBarHome"]);
+    for (id, token) in [
+        ("NavHeroes", "#DOTA_MainMenu_Heroes"),
+        ("NavLobbies", "#DotaOSS_Nav_Lobbies"),
+        ("NavLadder", "#DotaOSS_Nav_Ladder"),
+    ] {
+        let mut tab = tab_template.clone();
+        tab.id = Some(id.into());
+        tab.attributes.retain(|a| {
+            !a.name.eq_ignore_ascii_case("onactivate") && !a.name.eq_ignore_ascii_case("text")
+        });
+        tab.children.retain(|c| c.kind == "Label");
+        if let Some(label) = tab.children.first_mut() {
+            label.id = Some(format!("{id}Label"));
+            label
+                .attributes
+                .retain(|a| !a.name.eq_ignore_ascii_case("text"));
+            label.attributes.push(attr("text", token));
+        } else {
+            tab.children.push(text_panel(
+                "Label",
+                Some(&format!("{id}Label")),
+                &[],
+                Some(token),
+            ));
+        }
+        nav.children.push(tab);
+    }
+
+    if let Ok(msg) = element(top, "TopBarStatusMessage") {
+        msg.attributes
+            .retain(|a| !a.name.eq_ignore_ascii_case("text"));
+    }
     keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);
     element(top, "DOTASettingsRebornButton")?
         .classes
         .push("ActiveSettingsButton".into());
-    let mut doc = Document::from(layout);
-    let mut home = stock.layout("DOTAHomePage")?;
-    remove(
-        root(&mut home)?,
-        &["FullscreenVideoContainer", "FrontpageContents"],
-    );
-    doc.register(home)?;
-    Ok(doc)
-}
 
-fn play(stock: &mut Stock<'_>, doc: &mut Document, capacity: u16) -> Result<(), Error> {
-    let mut layout = stock.layout("DOTAPlay")?;
-    let tree = root(&mut layout)?;
-    keep(
-        tree,
-        &[
-            "PlaySlideOut",
-            "CloseButton",
-            "PlayButton",
-            "Searching",
-            "FXSearching",
-        ],
-    );
-    // Strict Dashboard Play slide-out scope: Play, Practice, and Local Replays / Lobbies.
-    keep(
-        element(tree, "PlaySlideOutContent")?,
-        &["GameModeSection", "PracticeBotsSection", "LobbiesSection"],
-    );
-    keep(element(tree, "GameModeSection")?, &["GameStyle_Normal"]);
-    keep(
-        element(tree, "PracticeBotsSection")?,
-        &["GameStyle_PracticeBots"],
-    );
-    remove(
-        tree,
-        &[
-            "WeekendTourneySetup",
-            "DashboardGames",
-            "SearchReturnToWeekendTourneyButton",
-            "SearchSettingsWeekendTourney",
-            "SearchingCount",
-        ],
-    );
-    doc.register(layout)?;
+    let mut doc = Document::from(layout);
+
+    // Register stock Lobby Browser & Lobby Room templates for Lobbies -> Service Lobbies.
     let mut browser = stock.layout("DOTALobbyBrowser")?;
     let container = element(root(&mut browser)?, "LobbyInstanceContainer")?;
-    for i in 0..capacity {
+    for i in 0..browser_capacity {
         container
             .children
             .push(widget("DOTALobbyBrowserInstance", format!("LobbyRow{i}")));
@@ -169,10 +702,10 @@ fn play(stock: &mut Stock<'_>, doc: &mut Document, capacity: u16) -> Result<(), 
     doc.register(browser)?;
     doc.register(stock.layout("DOTALobbyBrowserInstance")?)?;
     let mut room = stock.layout("DOTALobby")?;
-    let tree = root(&mut room)?;
-    keep(tree, &["BackgroundClickCatcher", "LobbyContent"]);
+    let room_tree = root(&mut room)?;
+    keep(room_tree, &["BackgroundClickCatcher", "LobbyContent"]);
     remove(
-        tree,
+        room_tree,
         &[
             "PlayerButtonsContainer",
             "RadiantCoachJoinButton",
@@ -183,66 +716,358 @@ fn play(stock: &mut Stock<'_>, doc: &mut Document, capacity: u16) -> Result<(), 
             "DestroyLobbyButton",
         ],
     );
-    keep(element(tree, "SettingsContainer")?, &["SettingsHeaderRow"]);
+    keep(
+        element(room_tree, "SettingsContainer")?,
+        &["SettingsHeaderRow"],
+    );
     doc.register(room)?;
     doc.register(stock.layout("DOTALobbyPlayerRow")?)?;
-    Ok(())
+
+    // Register stock Hero Grid & Hero Inspect for Heroes page.
+    let grid_layout = pick::grid(stock, heroes)?;
+    doc.register(grid_layout)?;
+    doc.register(stock.layout("DOTAHeroInspect")?)?;
+    Ok(doc)
 }
 
 impl Dashboard {
-    pub fn mount(mut stock: Stock<'_>, browser_capacity: u16) -> Result<Self, Error> {
-        let mut doc = shell(&mut stock)?;
-        play(&mut stock, &mut doc, browser_capacity)?;
-        let mut ui = stock.mount(doc)?;
-        let play = ui.named("Play")?;
-        let browser = ui.resolve(play, "LobbyBrowser")?;
-        let lobby = ui.resolve(play, "Lobby")?;
+    pub fn mount(stock: Stock<'_>, browser_capacity: u16) -> Result<Self, Error> {
+        Self::mount_with_heroes(stock, browser_capacity, &[])
+    }
+
+    pub fn mount_with_heroes(
+        mut stock: Stock<'_>,
+        browser_capacity: u16,
+        roster: &[Hero],
+    ) -> Result<Self, Error> {
+        let doc = build_shell(&mut stock, browser_capacity, roster)?;
+        let mut ui = stock.mount_with_styles(doc, embedded_css)?;
+
+        let pages = [
+            ui.named("QueuePage")?,
+            ui.named("HeroesPage")?,
+            ui.named("LobbiesPage")?,
+            ui.named("ProfilePage")?,
+            ui.named("LadderPage")?,
+        ];
+        let nav_buttons = [
+            ui.named("TopBarHome")?,
+            ui.named("NavHeroes")?,
+            ui.named("NavLobbies")?,
+            ui.named("NavLadder")?,
+        ];
+        let back_button = ui.named("NavigateBackButton").ok();
+        let forward_button = ui.named("NavigateForwardButton").ok();
         let quit_button = ui.named("DOTAQuitButton")?;
-        let mut entries = Vec::new();
-        for n in 0..browser_capacity {
-            entries.push(ui.resolve(browser, &format!("LobbyRow{n}"))?);
+        let top_status_bar = ui.named("TopBarStatusBar").ok();
+        let top_status_msg = ui.named("TopBarStatusMessage").ok();
+        if let Some(bar) = top_status_bar {
+            ui.set_visible(bar, false)?;
         }
-        for (panel, key) in [
-            ("GameStyle_Normal", "DotaOSS_Play_Online"),
-            ("GameStyle_Lobbies", "DotaOSS_Local_Replays"),
+
+        let profile_dock = ui.named("ProfileDock")?;
+        let active_match_dock = ui.named("ActiveMatchDock")?;
+        let return_btn = ui.named("ReturnToGameButton")?;
+        let disconnect_btn = ui.named("DisconnectButton")?;
+        let reconnect_btn = ui.named("ReconnectButton")?;
+        let abandon_btn = ui.named("AbandonButton")?;
+
+        let queue_cards = [
+            ui.named("QueueCard0")?,
+            ui.named("QueueCard1")?,
+            ui.named("QueueCard2")?,
+            ui.named("QueueCard3")?,
+        ];
+        let queue_actions = [
+            ui.named("QueueAction0")?,
+            ui.named("QueueAction1")?,
+            ui.named("QueueAction2")?,
+            ui.named("QueueAction3")?,
+        ];
+        let queue_action_labels = [
+            ui.named("QueueActionLabel0")?,
+            ui.named("QueueActionLabel1")?,
+            ui.named("QueueActionLabel2")?,
+            ui.named("QueueActionLabel3")?,
+        ];
+        let queue_options = [
+            ui.named("QueueOptions0")?,
+            ui.named("QueueOptions1")?,
+            ui.named("QueueOptions2")?,
+            ui.named("QueueOptions3")?,
+        ];
+        let queue_elapsed = [
+            ui.named("QueueElapsed0")?,
+            ui.named("QueueElapsed1")?,
+            ui.named("QueueElapsed2")?,
+            ui.named("QueueElapsed3")?,
+        ];
+        let queue_popover = ui.named("QueueOptionsPopover")?;
+        let queue_popover_mode = ui.named("QueueOptionsMode")?;
+        let queue_allow_bots = ui.named("QueueAllowBotsToggle")?;
+        let queue_popover_hint = ui.named("QueueOptionsHint")?;
+        let queue_status = ui.named("QueueStatus")?;
+
+        let heroes_grid_pane = ui.named("HeroesGridPane")?;
+        let hero_showcase_pane = ui.named("HeroShowcasePane")?;
+        let hero_showcase_name = ui.named("HeroShowcaseName")?;
+        let hero_showcase_attr = ui.named("HeroShowcaseAttr")?;
+        let hero_showcase_summary = ui.named("HeroShowcaseSummary")?;
+        let hero_showcase_notice = ui.named("HeroShowcaseNotice")?;
+
+        let grid = ui.named("DashboardHeroGrid")?;
+        for (group, label) in [
+            ("CategoryStrength", "DOTA_Hero_Selection_STR"),
+            ("CategoryAgility", "DOTA_Hero_Selection_AGI"),
+            ("CategoryIntelligence", "DOTA_Hero_Selection_INT"),
+            ("CategoryAll", "DOTA_Hero_Selection_ALL"),
         ] {
-            ui.set_token(ui.resolve(play, panel)?, Some(ui.token(key)?))?;
+            if let Ok(panel) = ui.resolve(grid, group)
+                && let Ok(name_label) = ui.resolve(panel, "HeroCategoryName")
+                && let Ok(tok) = ui.token(label)
+            {
+                ui.set_token(name_label, Some(tok))?;
+            }
         }
+        let mut heroes = Vec::with_capacity(roster.len());
         let mut controls = Controls::new();
-        for (name, action) in [
-            ("TopBarHome", MenuAction::Home),
-            ("DOTASettingsRebornButton", MenuAction::Settings),
-            ("DOTAQuitButton", MenuAction::Quit),
-            ("GameStyle_Normal", MenuAction::Select(Queue::Online)),
+        for (idx, hero) in roster.iter().enumerate() {
+            let panel = ui.resolve(grid, &format!("Card{}", hero.id.get()))?;
+            if let Ok(img) = ui.resolve(panel, "HeroImage") {
+                ui.bind_image(img, hero.portrait.clone())?;
+            }
+            let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
+            controls.bind(&mut ui, panel, MenuAction::SelectHero(idx as u16), 0)?;
+            heroes.push(MountedHero {
+                attribute: hero.attribute,
+                name: hero.name.clone(),
+                display_lower,
+                portrait: hero.portrait.clone(),
+                panel,
+            });
+        }
+
+        let lobbies_service_pane = ui.named("ServiceLobbiesPane")?;
+        let lobbies_local_pane = ui.named("LocalLobbyPane")?;
+        let lobbies_direct_pane = ui.named("DirectJoinPane")?;
+        let service_browser_host = ui.named("ServiceBrowserHost")?;
+        let service_room_host = ui.named("ServiceRoomHost")?;
+        let lobby_browser = ui.named("LobbyBrowser")?;
+        let lobby_room = ui.named("Lobby")?;
+        let mut lobby_entries = Vec::new();
+        for n in 0..browser_capacity {
+            lobby_entries.push(ui.resolve(lobby_browser, &format!("LobbyRow{n}"))?);
+        }
+
+        let profile_history_pane = ui.named("ProfileHistory")?;
+        let profile_services_pane = ui.named("ProfileServices")?;
+        let profile_account_pane = ui.named("ProfileAccount")?;
+        let mut recording_rows = Vec::with_capacity(MAX_RECORDING_ROWS);
+        for i in 0..MAX_RECORDING_ROWS {
+            recording_rows.push(RecordingRowPanels {
+                row: ui.named(&format!("HistoryRow{i}"))?,
+                match_id: ui.named(&format!("HistoryMatchId{i}"))?,
+                mode: ui.named(&format!("HistoryMode{i}"))?,
+                result: ui.named(&format!("HistoryResult{i}"))?,
+                status: ui.named(&format!("ReplayStatus{i}"))?,
+                action: ui.named(&format!("ReplayAction{i}"))?,
+            });
+        }
+
+        let mut ladder_rows = Vec::with_capacity(MAX_LADDER_ROWS);
+        for i in 0..MAX_LADDER_ROWS {
+            ladder_rows.push(LadderRowPanels {
+                row: ui.named(&format!("LadderRow{i}"))?,
+                rank: ui.named(&format!("LadderRank{i}"))?,
+                player: ui.named(&format!("LadderPlayer{i}"))?,
+                rating: ui.named(&format!("LadderRating{i}"))?,
+                confidence: ui.named(&format!("LadderConf{i}"))?,
+                games: ui.named(&format!("LadderGames{i}"))?,
+                record: ui.named(&format!("LadderRecord{i}"))?,
+            });
+        }
+
+        // Bind static chrome & page controls.
+        for (id, action) in [
+            (nav_buttons[0], MenuAction::OpenPage(MenuPage::Home)),
+            (nav_buttons[1], MenuAction::OpenPage(MenuPage::Heroes)),
+            (nav_buttons[2], MenuAction::OpenPage(MenuPage::Lobbies)),
+            (nav_buttons[3], MenuAction::OpenPage(MenuPage::Ladder)),
+            (ui.named("DOTASettingsRebornButton")?, MenuAction::Settings),
+            (quit_button, MenuAction::Quit),
+            (profile_dock, MenuAction::OpenPage(MenuPage::Profile)),
+            (return_btn, MenuAction::ReturnToGame),
+            (disconnect_btn, MenuAction::DisconnectMatch),
+            (reconnect_btn, MenuAction::ReconnectMatch),
+            (abandon_btn, MenuAction::AbandonMatch),
             (
-                "GameStyle_PracticeBots",
-                MenuAction::Select(Queue::Practice),
+                ui.named("QueueOptionsClose")?,
+                MenuAction::CloseQueueOptions,
             ),
-            ("GameStyle_Lobbies", MenuAction::ShowLobbies),
-            ("CreateNewLobbyButton", MenuAction::CreateLobby),
-            ("CreateLobbyButton", MenuAction::CreateLobby),
-            ("BrowseLobbiesButton", MenuAction::Browse),
-            ("RefreshButton", MenuAction::Refresh),
-            ("LeaveLobbyButton", MenuAction::Leave),
-            ("SettingsEditButton", MenuAction::Edit),
-            ("CancelSearch", MenuAction::CancelSearch),
+            (queue_allow_bots, MenuAction::ToggleAllowBots),
+            (ui.named("HeroShowcaseBack")?, MenuAction::HeroShowcaseBack),
+            (ui.named("HeroShowcasePrev")?, MenuAction::HeroShowcasePrev),
+            (ui.named("HeroShowcaseNext")?, MenuAction::HeroShowcaseNext),
+            (ui.named("DemoHeroButton")?, MenuAction::DemoHero),
+            (
+                ui.named("ServiceTab")?,
+                MenuAction::LobbiesTab(LobbiesTab::Service),
+            ),
+            (
+                ui.named("LocalTab")?,
+                MenuAction::LobbiesTab(LobbiesTab::Local),
+            ),
+            (
+                ui.named("AddressTab")?,
+                MenuAction::LobbiesTab(LobbiesTab::Direct),
+            ),
+            (
+                ui.named("LocalModeSolo")?,
+                MenuAction::SelectLocalMode(false),
+            ),
+            (
+                ui.named("LocalModeAllPick")?,
+                MenuAction::SelectLocalMode(true),
+            ),
+            (ui.named("LaunchLocalButton")?, MenuAction::LaunchLocal),
+            (ui.named("JoinLobby")?, MenuAction::DirectJoin),
+            (
+                ui.named("HistoryTab")?,
+                MenuAction::ProfileTab(ProfileTab::History),
+            ),
+            (
+                ui.named("ServicesTab")?,
+                MenuAction::ProfileTab(ProfileTab::Services),
+            ),
+            (
+                ui.named("AccountTab")?,
+                MenuAction::ProfileTab(ProfileTab::Account),
+            ),
+            (ui.named("RefreshHistory")?, MenuAction::RefreshRecordings),
+            (ui.named("LadderMode0")?, MenuAction::LadderMode(false)),
+            (ui.named("LadderMode1")?, MenuAction::LadderMode(true)),
+            (
+                ui.named("PlayersTab")?,
+                MenuAction::LadderFilter(LadderFilter::Players),
+            ),
+            (
+                ui.named("BotsTab")?,
+                MenuAction::LadderFilter(LadderFilter::Bots),
+            ),
+            (ui.named("LadderPrevious")?, MenuAction::LadderPrev),
+            (ui.named("LadderNext")?, MenuAction::LadderNext),
         ] {
-            let id = ui.named(name)?;
             controls.bind(&mut ui, id, action, 0)?;
         }
-        let mut result = Self {
+        if let Some(back) = back_button {
+            controls.bind(&mut ui, back, MenuAction::Back, 0)?;
+        }
+        if let Some(fwd) = forward_button {
+            controls.bind(&mut ui, fwd, MenuAction::Forward, 0)?;
+        }
+        for card in QueueCard::ALL {
+            let idx = card.index();
+            controls.bind(
+                &mut ui,
+                queue_actions[idx],
+                MenuAction::FindOrCancel(card),
+                0,
+            )?;
+            controls.bind(
+                &mut ui,
+                queue_options[idx],
+                MenuAction::ToggleQueueOptions(card),
+                0,
+            )?;
+        }
+        for (name, action) in [
+            ("CreateLobbyButton", MenuAction::CreateLobby),
+            ("RefreshButton", MenuAction::RefreshLobbies),
+            ("LeaveLobbyButton", MenuAction::Leave),
+            ("SettingsEditButton", MenuAction::Edit),
+        ] {
+            if let Ok(id) = ui.named(name) {
+                controls.bind(&mut ui, id, action, 0)?;
+            }
+        }
+
+        let mut dash = Self {
             ui,
             controls,
-            play,
-            lobby,
-            browser,
+            pages,
+            nav_buttons,
+            back_button,
+            forward_button,
             quit_button,
-            entries,
+            top_status_bar,
+            top_status_msg,
+            profile_dock,
+            active_match_dock,
+            return_btn,
+            disconnect_btn,
+            reconnect_btn,
+            abandon_btn,
+            queue_cards,
+            queue_actions,
+            queue_action_labels,
+            queue_options,
+            queue_elapsed,
+            queue_popover,
+            queue_popover_mode,
+            queue_allow_bots,
+            queue_popover_hint,
+            queue_status,
+            heroes_grid_pane,
+            hero_showcase_pane,
+            hero_showcase_name,
+            hero_showcase_attr,
+            hero_showcase_summary,
+            hero_showcase_notice,
+            heroes,
+            lobbies_service_pane,
+            lobbies_local_pane,
+            lobbies_direct_pane,
+            service_browser_host,
+            service_room_host,
+            lobby_browser,
+            lobby_room,
+            lobby_entries,
+            profile_history_pane,
+            profile_services_pane,
+            profile_account_pane,
+            recording_rows,
+            ladder_rows,
             revision: None,
         };
-        result.update(Page::Home, 0)?;
-        result.ui.flush();
-        Ok(result)
+        let initial_state = DashboardState {
+            page: MenuPage::Home,
+            can_back: false,
+            can_forward: false,
+            player_name: PlayerText::new("Player").expect("valid default player name"),
+            connect_address: PlayerText::new("127.0.0.1:7420").expect("valid default address"),
+            local_server: None,
+            searching: None,
+            options_popover: None,
+            allow_bots: true,
+            status_message: None,
+            status_is_error: false,
+            active_match: ActiveMatchDock::Idle,
+            lobbies_tab: LobbiesTab::Service,
+            local_mode_all_pick: false,
+            lobbies: &[],
+            room: None,
+            profile_tab: ProfileTab::History,
+            recordings: &[],
+            ladder_mode_all_pick: false,
+            ladder_filter: LadderFilter::Players,
+            ladder_rows: &[],
+            ladder_page: 1,
+            selected_hero: None,
+            hero_search: "",
+        };
+        dash.update(&initial_state, 0)?;
+        dash.ui.flush();
+        Ok(dash)
     }
 
     pub fn resize(&mut self, viewport: Viewport) {
@@ -266,91 +1091,453 @@ impl Dashboard {
         self.controls.resolve(&self.ui, target)
     }
 
-    /// Change revision whenever a displayed action can refer to another row or match.
-    pub fn bind(&mut self, at: UiTime, page: Page<'_>, revision: u64) -> Result<Work, Error> {
+    pub fn bind(
+        &mut self,
+        at: UiTime,
+        state: &DashboardState<'_>,
+        revision: u64,
+    ) -> Result<Work, Error> {
         if at < self.ui.time() {
             return Err(Error::TimeRegression);
         }
         if self.revision != Some(revision) {
-            self.update(page, revision)?;
+            self.update(state, revision)?;
             self.revision = Some(revision);
         }
-        if let Page::Searching { elapsed_seconds } = page {
-            self.ui.string(
-                self.ui.resolve(self.play, "SearchingTime")?,
-                "find_match_time",
-                UiText::Clock(elapsed_seconds),
+        if let Some((card, elapsed_seconds)) = state.searching {
+            self.ui.native_text(
+                self.queue_elapsed[card.index()],
+                Some(UiText::Clock(elapsed_seconds)),
             )?;
         }
         self.ui.present(at)
     }
 
-    fn update(&mut self, page: Page<'_>, revision: u64) -> Result<(), Error> {
-        if let Page::Browser(rows) = page {
-            if rows.len() > self.entries.len() {
-                return Err(Error::Limit("lobby browser rows"));
-            }
-            self.browse(rows, revision)?;
-        }
-        if let Page::Room(room) = page {
-            self.room(room, revision)?;
-        }
-        let ui = &mut self.ui;
-        let room = matches!(page, Page::Room(_));
-        let search = matches!(page, Page::Searching { .. });
-        let browsing = matches!(page, Page::Browser(_));
-        let slide = !matches!(page, Page::Home | Page::Searching { .. });
-        let lobbies = matches!(page, Page::Lobbies);
-        for (name, enabled) in [
-            ("SlideOutVisible", slide),
-            ("LobbyVisible", room),
-            ("LobbySelectorVisible", browsing),
-            ("FindingMatch", search),
-            ("SectionVisible_Lobbies", lobbies),
-            ("PlayButtonStartsSearching", matches!(page, Page::Play(_))),
-            (
-                "LobbyLeaderStart",
-                matches!(page, Page::Room(l) if l.can_start),
-            ),
-        ] {
-            ui.toggle(self.play, name, enabled)?;
-        }
-        for (name, selected) in [
-            ("GameStyle_Normal", page == Page::Play(Queue::Online)),
-            (
-                "GameStyle_PracticeBots",
-                page == Page::Play(Queue::Practice),
-            ),
-            ("GameStyle_Lobbies", lobbies),
-        ] {
-            ui.set_selected(ui.resolve(self.play, name)?, selected)?;
-        }
-        let button = ui.resolve(self.play, "PlayButton")?;
-        let (key, action, enabled) = match page {
-            Page::Home => ("dota_play", MenuAction::ShowPlay, true),
-            Page::Play(Queue::Online) => ("DOTA_FindMatch", MenuAction::Find(Queue::Online), true),
-            Page::Play(Queue::Practice) => (
-                "dota_play_practice_with_bots",
-                MenuAction::Find(Queue::Practice),
-                true,
-            ),
-            Page::Room(l) => ("DOTA_LobbyStartGame", MenuAction::Start, l.can_start),
-            Page::Browser(_) => ("custom_game_join_lobby", MenuAction::Browse, false),
-            Page::Lobbies => ("dota_play_browse_lobbies", MenuAction::Browse, true),
-            Page::Searching { .. } => ("dota_play", MenuAction::CancelSearch, false),
+    fn update(&mut self, state: &DashboardState<'_>, revision: u64) -> Result<(), Error> {
+        // 1. Active page visibility & top-bar selection + history buttons.
+        let active_idx = match state.page {
+            MenuPage::Home => 0,
+            MenuPage::Heroes => 1,
+            MenuPage::Lobbies => 2,
+            MenuPage::Profile => 3,
+            MenuPage::Ladder => 4,
         };
-        ui.string(button, "play_button_label", UiText::Token(ui.token(key)?))?;
-        ui.set_visible(button, !search)?;
-        ui.set_enabled(button, enabled)?;
-        self.controls.bind(ui, button, action, revision)?;
+        for (i, &page) in self.pages.iter().enumerate() {
+            self.ui.set_visible(page, i == active_idx)?;
+        }
+        let nav_selected = [
+            state.page == MenuPage::Home,
+            state.page == MenuPage::Heroes,
+            state.page == MenuPage::Lobbies,
+            state.page == MenuPage::Ladder,
+        ];
+        for (i, &btn) in self.nav_buttons.iter().enumerate() {
+            self.ui.set_selected(btn, nav_selected[i])?;
+        }
+        if let Some(back) = self.back_button {
+            self.ui.set_enabled(back, state.can_back)?;
+        }
+        if let Some(fwd) = self.forward_button {
+            self.ui.set_enabled(fwd, state.can_forward)?;
+        }
+
+        // Top-bar status banner (shown only on connection error / offline status).
+        if let Some(bar) = self.top_status_bar {
+            let show_bar = state.status_is_error && state.status_message.is_some();
+            self.ui.set_visible(bar, show_bar)?;
+            if show_bar && let Some(msg_panel) = self.top_status_msg {
+                self.ui
+                    .native_text(msg_panel, state.status_message.clone().map(UiText::Player))?;
+            }
+        }
+
+        // 2. Bottom-left Profile dock (hidden while on Profile page) & bottom-right Active Match dock.
+        self.ui
+            .set_visible(self.profile_dock, state.page != MenuPage::Profile)?;
+        if let Ok(dock_name) = self.ui.named("DockProfileName") {
+            self.ui
+                .native_text(dock_name, Some(UiText::Player(state.player_name.clone())))?;
+        }
+        if let Ok(dock_status) = self.ui.named("DockProfileStatus") {
+            let summary = if state.recordings.is_empty() {
+                "Profile & Replays".to_owned()
+            } else {
+                format!("{} local replays", state.recordings.len())
+            };
+            if let Ok(pt) = PlayerText::new(&summary) {
+                self.ui.native_text(dock_status, Some(UiText::Player(pt)))?;
+            }
+        }
+        let dock_visible = state.active_match != ActiveMatchDock::Idle;
+        self.ui.set_visible(self.active_match_dock, dock_visible)?;
+        self.ui.set_visible(
+            self.return_btn,
+            state.active_match == ActiveMatchDock::Running,
+        )?;
+        self.ui.set_visible(
+            self.disconnect_btn,
+            state.active_match == ActiveMatchDock::Running,
+        )?;
+        self.ui.set_visible(
+            self.reconnect_btn,
+            state.active_match == ActiveMatchDock::Disconnected,
+        )?;
+        self.ui.set_visible(
+            self.abandon_btn,
+            state.active_match == ActiveMatchDock::Disconnected,
+        )?;
+
+        // 3. Home page queue cards, options popover & status notice.
+        let find_tok = self.ui.token("DOTA_FindMatch")?;
+        let cancel_tok = self.ui.token("DOTA_Cancel")?;
+        for card in QueueCard::ALL {
+            let idx = card.index();
+            let is_searching_this = state.searching.is_some_and(|(q, _)| q == card);
+            let is_searching_other = state.searching.is_some_and(|(q, _)| q != card);
+            self.ui
+                .toggle(self.queue_cards[idx], "QueueSearching", is_searching_this)?;
+            self.ui
+                .toggle(self.queue_cards[idx], "QueueDisabled", is_searching_other)?;
+            self.ui
+                .toggle(self.queue_actions[idx], "Green", !is_searching_this)?;
+            self.ui
+                .toggle(self.queue_actions[idx], "Red", is_searching_this)?;
+            self.ui
+                .set_enabled(self.queue_actions[idx], !is_searching_other)?;
+            self.ui
+                .set_enabled(self.queue_options[idx], !is_searching_other)?;
+            self.ui.set_token(
+                self.queue_action_labels[idx],
+                Some(if is_searching_this {
+                    cancel_tok.clone()
+                } else {
+                    find_tok.clone()
+                }),
+            )?;
+            if !is_searching_this {
+                self.ui.native_text(self.queue_elapsed[idx], None)?;
+            }
+        }
+        if let Some(opt_card) = state.options_popover {
+            self.ui.set_visible(self.queue_popover, true)?;
+            if let Ok(tok) = self.ui.token(opt_card.name_token()) {
+                self.ui.set_token(self.queue_popover_mode, Some(tok))?;
+            }
+            self.ui
+                .set_selected(self.queue_allow_bots, state.allow_bots)?;
+            let hint_tok = self.ui.token(if state.allow_bots {
+                "DotaOSS_Queue_Mixed"
+            } else {
+                "DotaOSS_Queue_Players"
+            })?;
+            self.ui.set_token(self.queue_popover_hint, Some(hint_tok))?;
+        } else {
+            self.ui.set_visible(self.queue_popover, false)?;
+        }
+        self.ui
+            .toggle(self.queue_status, "QueueError", state.status_is_error)?;
+        self.ui.native_text(
+            self.queue_status,
+            state.status_message.clone().map(UiText::Player),
+        )?;
+
+        // 4. Heroes page: grid search filter + showcase view.
+        let show_showcase = state
+            .selected_hero
+            .is_some_and(|idx| idx < self.heroes.len());
+        self.ui.set_visible(self.heroes_grid_pane, !show_showcase)?;
+        self.ui
+            .set_visible(self.hero_showcase_pane, show_showcase)?;
+        let query = state.hero_search.trim().to_lowercase();
+        for hero in &self.heroes {
+            let matches = query.is_empty() || hero.display_lower.contains(&query);
+            self.ui.set_visible(hero.panel, matches)?;
+        }
+        if let Some(idx) = state.selected_hero
+            && let Some(hero) = self.heroes.get(idx)
+        {
+            self.ui
+                .set_token(self.hero_showcase_name, Some(hero.name.clone()))?;
+            let attr_label = match hero.attribute {
+                Attribute::Strength => "DOTA_Hero_Selection_STR",
+                Attribute::Agility => "DOTA_Hero_Selection_AGI",
+                Attribute::Intelligence => "DOTA_Hero_Selection_INT",
+                Attribute::Universal => "DOTA_Hero_Selection_ALL",
+            };
+            if let Ok(tok) = self.ui.token(attr_label) {
+                self.ui.set_token(self.hero_showcase_attr, Some(tok))?;
+            }
+            let summary_text = if state.local_server.is_some() {
+                "Click DEMO HERO to launch on your configured local server."
+            } else {
+                "Pass --local-server ADDR to launch Demo Hero against a local server."
+            };
+            if let Ok(pt) = PlayerText::new(summary_text) {
+                self.ui
+                    .native_text(self.hero_showcase_summary, Some(UiText::Player(pt)))?;
+            }
+            self.ui.native_text(
+                self.hero_showcase_notice,
+                if state.page == MenuPage::Heroes {
+                    state.status_message.clone().map(UiText::Player)
+                } else {
+                    None
+                },
+            )?;
+            if let Ok(inspect) = self.ui.named("DashboardHeroInspect") {
+                self.ui.toggle(inspect, "InspectingHero", true)?;
+                if let Ok(movie) = self.ui.resolve(inspect, "HeroMovie") {
+                    self.ui.bind_image(movie, hero.portrait.clone())?;
+                }
+            }
+        }
+
+        // 5. Lobbies page (Service Lobbies / Local & LAN / Direct Join).
+        self.ui.set_visible(
+            self.lobbies_service_pane,
+            state.lobbies_tab == LobbiesTab::Service,
+        )?;
+        self.ui.set_visible(
+            self.lobbies_local_pane,
+            state.lobbies_tab == LobbiesTab::Local,
+        )?;
+        self.ui.set_visible(
+            self.lobbies_direct_pane,
+            state.lobbies_tab == LobbiesTab::Direct,
+        )?;
+        for (id, sel) in [
+            ("ServiceTab", state.lobbies_tab == LobbiesTab::Service),
+            ("LocalTab", state.lobbies_tab == LobbiesTab::Local),
+            ("AddressTab", state.lobbies_tab == LobbiesTab::Direct),
+            ("LocalModeSolo", !state.local_mode_all_pick),
+            ("LocalModeAllPick", state.local_mode_all_pick),
+        ] {
+            if let Ok(p) = self.ui.named(id) {
+                self.ui.set_selected(p, sel)?;
+            }
+        }
+        if let Ok(info) = self.ui.named("LocalServerInfo") {
+            let msg = match &state.local_server {
+                Some(addr) => format!("Configured local server: {}", addr.as_str()),
+                None => "No local server configured. Start dotaoss_server separately and pass --local-server ADDR.".to_owned(),
+            };
+            if let Ok(pt) = PlayerText::new(&msg) {
+                self.ui.native_text(info, Some(UiText::Player(pt)))?;
+            }
+        }
+        if let Ok(launch_btn) = self.ui.named("LaunchLocalButton") {
+            self.ui
+                .set_enabled(launch_btn, state.local_server.is_some())?;
+        }
+        if let Ok(status) = self.ui.named("LocalLobbyStatus") {
+            let show = state.page == MenuPage::Lobbies && state.lobbies_tab == LobbiesTab::Local;
+            self.ui.native_text(
+                status,
+                if show {
+                    state.status_message.clone().map(UiText::Player)
+                } else {
+                    None
+                },
+            )?;
+        }
+        if let Ok(status) = self.ui.named("DirectJoinStatus") {
+            let show = state.page == MenuPage::Lobbies && state.lobbies_tab == LobbiesTab::Direct;
+            let text = if show && state.status_message.is_some() {
+                state.status_message.clone()
+            } else {
+                PlayerText::new(&format!("Target: {}", state.connect_address.as_str())).ok()
+            };
+            self.ui.native_text(status, text.map(UiText::Player))?;
+        }
+        self.ui
+            .set_visible(self.service_room_host, state.room.is_some())?;
+        self.ui
+            .set_visible(self.service_browser_host, state.room.is_none())?;
+        if let Some(room) = state.room {
+            self.bind_room(room, revision)?;
+        } else {
+            self.bind_browser(state.lobbies, revision)?;
+        }
+
+        // 6. Profile & Local Replays page.
+        self.ui.set_visible(
+            self.profile_history_pane,
+            state.profile_tab == ProfileTab::History,
+        )?;
+        self.ui.set_visible(
+            self.profile_services_pane,
+            state.profile_tab == ProfileTab::Services,
+        )?;
+        self.ui.set_visible(
+            self.profile_account_pane,
+            state.profile_tab == ProfileTab::Account,
+        )?;
+        for (id, sel) in [
+            ("HistoryTab", state.profile_tab == ProfileTab::History),
+            ("ServicesTab", state.profile_tab == ProfileTab::Services),
+            ("AccountTab", state.profile_tab == ProfileTab::Account),
+        ] {
+            if let Ok(p) = self.ui.named(id) {
+                self.ui.set_selected(p, sel)?;
+            }
+        }
+        if let Ok(p) = self.ui.named("ProfileName") {
+            self.ui
+                .native_text(p, Some(UiText::Player(state.player_name.clone())))?;
+        }
+        if let Ok(p) = self.ui.named("AccountNickname") {
+            self.ui
+                .native_text(p, Some(UiText::Player(state.player_name.clone())))?;
+        }
+        if let Ok(p) = self.ui.named("ActiveService") {
+            self.ui
+                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
+        }
+        if let Ok(p) = self.ui.named("ActiveURL") {
+            self.ui
+                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
+        }
+        if let Ok(p) = self.ui.named("Connection") {
+            let label = if state.status_is_error {
+                "Disconnected"
+            } else if state.searching.is_some() {
+                "Searching"
+            } else {
+                "Idle"
+            };
+            if let Ok(pt) = PlayerText::new(label) {
+                self.ui.native_text(p, Some(UiText::Player(pt)))?;
+            }
+        }
+        if let Ok(p) = self.ui.named("ProfileStatus") {
+            let msg = format!("{} local recordings available", state.recordings.len());
+            if let Ok(pt) = PlayerText::new(&msg) {
+                self.ui.native_text(p, Some(UiText::Player(pt)))?;
+            }
+        }
+        if let Ok(p) = self.ui.named("HistoryNotice") {
+            let msg = if state.recordings.is_empty() {
+                PlayerText::new("No local .drp recordings found. Pass --replays-dir DIR to scan.")
+                    .ok()
+            } else if state.page == MenuPage::Profile && state.status_message.is_some() {
+                state.status_message.clone()
+            } else {
+                None
+            };
+            self.ui.native_text(p, msg.map(UiText::Player))?;
+        }
+        self.bind_recordings(state.recordings, revision)?;
+
+        // 7. Ladder page.
+        for (id, sel) in [
+            ("LadderMode0", !state.ladder_mode_all_pick),
+            ("LadderMode1", state.ladder_mode_all_pick),
+            ("PlayersTab", state.ladder_filter == LadderFilter::Players),
+            ("BotsTab", state.ladder_filter == LadderFilter::Bots),
+        ] {
+            if let Ok(p) = self.ui.named(id) {
+                self.ui.set_selected(p, sel)?;
+            }
+        }
+        if let Ok(p) = self.ui.named("LadderService") {
+            self.ui
+                .native_text(p, Some(UiText::Player(state.connect_address.clone())))?;
+        }
+        if let Ok(p) = self.ui.named("LadderNotice") {
+            let msg = if state.ladder_rows.is_empty() {
+                PlayerText::new("Connect to a matchmaking service to view live Glicko-2 rankings.")
+                    .ok()
+            } else {
+                None
+            };
+            self.ui.native_text(p, msg.map(UiText::Player))?;
+        }
+        if let Ok(p) = self.ui.named("LadderPageNumber")
+            && let Ok(pt) = PlayerText::new(&format!("Page {}", state.ladder_page.max(1)))
+        {
+            self.ui.native_text(p, Some(UiText::Player(pt)))?;
+        }
+        self.bind_ladder(state.ladder_rows)?;
         Ok(())
     }
 
-    fn room(&mut self, room: &Lobby, revision: u64) -> Result<(), Error> {
+    fn bind_recordings(&mut self, rows: &[RecordingRow], revision: u64) -> Result<(), Error> {
+        let diff_build_tok = self.ui.token("DotaOSS_Profile_DiffBuild")?;
+        for (i, slot) in self.recording_rows.iter().enumerate() {
+            let Some(rec) = rows.get(i) else {
+                self.ui.set_visible(slot.row, false)?;
+                continue;
+            };
+            self.ui.set_visible(slot.row, true)?;
+            self.ui
+                .native_text(slot.match_id, Some(UiText::Player(rec.label.clone())))?;
+            self.ui.set_token(slot.mode, Some(rec.mode.clone()))?;
+            self.ui.native_text(
+                slot.result,
+                Some(UiText::Count {
+                    current: rec.players,
+                    total: rec.capacity,
+                }),
+            )?;
+            self.ui.set_visible(slot.action, rec.compatible)?;
+            self.ui.set_enabled(slot.action, rec.compatible)?;
+            self.ui.set_visible(slot.status, !rec.compatible)?;
+            if rec.compatible {
+                self.controls.bind(
+                    &mut self.ui,
+                    slot.action,
+                    MenuAction::WatchRecording(i as u16),
+                    revision,
+                )?;
+            } else if let Some(note) = &rec.note {
+                self.ui
+                    .native_text(slot.status, Some(UiText::Player(note.clone())))?;
+            } else {
+                self.ui
+                    .set_token(slot.status, Some(diff_build_tok.clone()))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_ladder(&mut self, rows: &[LadderRow]) -> Result<(), Error> {
+        for (i, slot) in self.ladder_rows.iter().enumerate() {
+            let Some(entry) = rows.get(i) else {
+                self.ui.set_visible(slot.row, false)?;
+                continue;
+            };
+            self.ui.set_visible(slot.row, true)?;
+            if let Ok(pt) = PlayerText::new(&format!("#{}", entry.rank)) {
+                self.ui.native_text(slot.rank, Some(UiText::Player(pt)))?;
+            }
+            self.ui
+                .native_text(slot.player, Some(UiText::Player(entry.player.clone())))?;
+            if let Ok(pt) = PlayerText::new(&entry.rating.to_string()) {
+                self.ui.native_text(slot.rating, Some(UiText::Player(pt)))?;
+            }
+            if let Ok(pt) = PlayerText::new(&format!("±{}", entry.confidence)) {
+                self.ui
+                    .native_text(slot.confidence, Some(UiText::Player(pt)))?;
+            }
+            if let Ok(pt) = PlayerText::new(&entry.games.to_string()) {
+                self.ui.native_text(slot.games, Some(UiText::Player(pt)))?;
+            }
+            if let Ok(pt) = PlayerText::new(&format!("{}-{}", entry.wins, entry.losses)) {
+                self.ui.native_text(slot.record, Some(UiText::Player(pt)))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_room(&mut self, room: &Lobby, revision: u64) -> Result<(), Error> {
         let ui = &mut self.ui;
-        ui.string(self.lobby, "lobby_name", UiText::Player(room.title.clone()))?;
         ui.string(
-            self.lobby,
+            self.lobby_room,
+            "lobby_name",
+            UiText::Player(room.title.clone()),
+        )?;
+        ui.string(
+            self.lobby_room,
             "lobby_host_name",
             UiText::Player(room.host.clone()),
         )?;
@@ -358,11 +1545,14 @@ impl Dashboard {
             ("team_name_good_guys", "DOTA_GoodGuys"),
             ("team_name_bad_guys", "DOTA_BadGuys"),
         ] {
-            ui.string(self.lobby, name, UiText::Token(ui.token(team)?))?;
+            ui.string(self.lobby_room, name, UiText::Token(ui.token(team)?))?;
         }
-        ui.set_enabled(ui.resolve(self.lobby, "SettingsEditButton")?, room.can_edit)?;
+        ui.set_enabled(
+            ui.resolve(self.lobby_room, "SettingsEditButton")?,
+            room.can_edit,
+        )?;
         for (n, slot) in room.seats.iter().enumerate() {
-            let row = ui.resolve(self.lobby, &format!("LobbySlot{n}"))?;
+            let row = ui.resolve(self.lobby_room, &format!("LobbySlot{n}"))?;
             ui.toggle(row, "PlayerInSlot", slot.player.is_some())?;
             ui.toggle(row, "LocalPlayerInSlot", slot.local)?;
             ui.native_text(
@@ -378,11 +1568,11 @@ impl Dashboard {
         Ok(())
     }
 
-    fn browse(&mut self, rows: &[LobbyRow], revision: u64) -> Result<(), Error> {
+    fn bind_browser(&mut self, rows: &[LobbyRow], revision: u64) -> Result<(), Error> {
         let ui = &mut self.ui;
-        ui.number(self.browser, "lobbies_available", rows.len() as i32)?;
-        ui.toggle(self.browser, "NoSearchMatches", rows.is_empty())?;
-        for (i, &panel) in self.entries.iter().enumerate() {
+        ui.number(self.lobby_browser, "lobbies_available", rows.len() as i32)?;
+        ui.toggle(self.lobby_browser, "NoSearchMatches", rows.is_empty())?;
+        for (i, &panel) in self.lobby_entries.iter().enumerate() {
             ui.set_visible(panel, i < rows.len())?;
             let Some(row) = rows.get(i) else {
                 continue;
@@ -400,7 +1590,7 @@ impl Dashboard {
             ui.string(panel, "region", UiText::Token(row.region.clone()))?;
             ui.toggle(panel, "LobbyPassworded", row.locked)?;
             self.controls
-                .bind(ui, panel, MenuAction::JoinRow(i as u16), revision)?;
+                .bind(ui, panel, MenuAction::JoinLobbyRow(i as u16), revision)?;
         }
         Ok(())
     }

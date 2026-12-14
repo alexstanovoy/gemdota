@@ -99,8 +99,13 @@ export function bindWebClient({ client, canvas, socket = null }) {
         socket.addEventListener("open", () => flush(), { signal });
         socket.addEventListener("message", event => {
             if (event.data instanceof ArrayBuffer) {
-                client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
-                flush();
+                try {
+                    client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
+                    flush();
+                } catch (err) {
+                    console.error("server frame rejected:", err);
+                    socket.close();
+                }
             }
         }, { signal });
     }

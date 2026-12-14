@@ -89,9 +89,7 @@ fn is_interactive_widget(kind: &str) -> bool {
 }
 
 fn has_controls_or_subsections(node: &Xml) -> bool {
-    if key(node).is_some()
-        || is_interactive_widget(&node.kind)
-        || node.attr("subsection").is_some()
+    if key(node).is_some() || is_interactive_widget(&node.kind) || node.attr("subsection").is_some()
     {
         return true;
     }
@@ -117,23 +115,22 @@ fn is_divider_or_spacer(node: &Xml) -> bool {
 }
 
 fn prune_unwired_widgets(node: &mut Xml) {
-    node.children
-        .retain_mut(|child| {
-            if is_interactive_widget(&child.kind) && key(child).is_none() {
-                return false;
-            }
-            prune_unwired_widgets(child);
-            true
-        });
+    node.children.retain_mut(|child| {
+        if is_interactive_widget(&child.kind) && key(child).is_none() {
+            return false;
+        }
+        prune_unwired_widgets(child);
+        true
+    });
 }
 
 fn trim_orphan_dividers(children: &mut Vec<Xml>) {
     let mut cleaned: Vec<Xml> = Vec::with_capacity(children.len());
     for child in children.drain(..) {
-        if is_divider_or_spacer(&child) {
-            if cleaned.is_empty() || cleaned.last().is_some_and(is_divider_or_spacer) {
-                continue;
-            }
+        if is_divider_or_spacer(&child)
+            && (cleaned.is_empty() || cleaned.last().is_some_and(is_divider_or_spacer))
+        {
+            continue;
         }
         cleaned.push(child);
     }

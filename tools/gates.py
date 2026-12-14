@@ -344,7 +344,7 @@ def dashboard_scope(path, text):
             path,
             text,
             "G34 out-of-scope dashboard widget",
-            r"TopBarLearn|TopBarArcade|TopBarArmory|TopBarWatch|TopBarHeroes|RankedSection|DOTAPlus|RankTier|FriendList|Shards",
+            r"TopBarLearn|TopBarArcade|TopBarArmory|TopBarWatch|TopBarHeroes|RankedSection|DOTAPlus|RankTier|FriendList|Shards|PlaySlideOut",
         )
 
 

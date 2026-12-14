@@ -1,0 +1,53 @@
+<root>
+    <styles>
+        <include src="s2r://panorama/styles/dotastyles.vcss" />
+        <include src="s2r://panorama/styles/dashboard_page_profile_battle_stats.vcss" />
+        <include src="s2r://panorama/styles/popups/popups_shared.vcss" />
+        <include src="s2r://panorama/styles/gemdota/pages.vcss" />
+    </styles>
+    <Panel id="LobbiesPage" class="DashboardPage Narrow">
+        <Panel class="PageHeading">
+            <Label class="PageTitle" text="#DotaOSS_Lobbies_Title" />
+        </Panel>
+        <Panel class="PageTabs">
+            <Panel class="TabGroupContainer">
+                <TabButton id="ServiceTab" class="TabItem" text="#DotaOSS_Lobbies_Service" />
+                <TabButton id="LocalTab" class="TabItem" text="#DotaOSS_Lobbies_Local" />
+                <TabButton id="AddressTab" class="TabItem" text="#DotaOSS_Lobbies_Direct" />
+            </Panel>
+        </Panel>
+        <Panel id="ServiceLobbiesPane" class="Column Remaining Spaced">
+            <Panel id="ServiceBrowserHost" class="Column Remaining">
+                <DOTALobbyBrowser id="LobbyBrowser" />
+            </Panel>
+            <Panel id="ServiceRoomHost" class="Column Remaining">
+                <DOTALobby id="Lobby" />
+            </Panel>
+        </Panel>
+        <Panel id="LocalLobbyPane" class="Column DashboardCard DirectJoin Spaced">
+            <Label class="SectionTitle" text="#DotaOSS_Lobbies_Local" />
+            <Label id="LocalServerInfo" class="Hint Spaced" />
+            <Panel class="Row Spaced">
+                <TabButton id="LocalModeSolo" class="TabItem" text="#DotaOSS_Mode_SoloMid" />
+                <TabButton id="LocalModeAllPick" class="TabItem Inset" text="#DotaOSS_Mode_AllPick" />
+            </Panel>
+            <Panel class="Row Spaced">
+                <Panel class="Grow" />
+                <TextButton id="LaunchLocalButton" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_StartLocal" />
+            </Panel>
+            <Label id="LocalLobbyStatus" class="Hint Negative Spaced" />
+        </Panel>
+        <Panel id="DirectJoinPane" class="Column DashboardCard DirectJoin Spaced">
+            <Label class="SectionTitle" text="#DotaOSS_Lobbies_Direct" />
+            <Label class="Caption FormLabel Spaced" text="Server Address" />
+            <TextEntry id="ServerAddress" class="Field" placeholder="127.0.0.1:7420" />
+            <Label class="Caption FormLabel Spaced" text="Invite Key" />
+            <TextEntry id="JoinKey" class="Field" placeholder="Optional invite key" />
+            <Label id="DirectJoinStatus" class="Hint Spaced" />
+            <Panel class="Row Spaced">
+                <Panel class="Grow" />
+                <TextButton id="JoinLobby" class="ButtonBevel Green FormAction" text="#DotaOSS_Lobbies_Join" />
+            </Panel>
+        </Panel>
+    </Panel>
+</root>

@@ -1,4 +1,5 @@
-//! Menu, Settings, and Hero-Selection UI stage (Phase B3 Dashboard/Settings + SelectionScreen).
+//! Menu, Settings, and Hero-Selection UI stage (Original-`gemdota` 5-page Panorama Menu,
+//! 4-tab Modal Settings, and Hero Pick / Captains Mode SelectionScreen).
 use crate::{
     ClientError,
     audio::AudioStage,
@@ -14,14 +15,19 @@ use gemdota2_engine::api::{
 use gemdota2_ui::{
     Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
     menu::{
-        Amount, Dashboard, FieldKind, LobbyRow, MenuAction, Page, Queue, SettingAction,
-        SettingValue, Settings,
+        ActiveMatchDock, Amount, Dashboard, DashboardState, FieldKind, LadderFilter, LadderRow,
+        LobbiesTab, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
+        SettingAction, SettingValue, Settings,
     },
 };
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
 };
+
+/// Upper bound on host commands buffered between frames so unhandled commands never grow unbounded.
+pub const MAX_HOST_COMMANDS: usize = 64;
+const MAX_NAV_HISTORY: usize = 32;
 
 /// Target-neutral presentation mode choice mapped to `wgpu::PresentMode` inside `present`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +49,8 @@ impl PresentModeSetting {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuCapabilities {
     pub can_quit: bool,
+    pub can_open_local_recordings: bool,
+    pub local_server_address: Option<String>,
     pub supported_present_modes: Vec<PresentModeSetting>,
 }
 
@@ -50,17 +58,21 @@ impl Default for MenuCapabilities {
     fn default() -> Self {
         Self {
             can_quit: true,
+            can_open_local_recordings: true,
+            local_server_address: None,
             supported_present_modes: vec![PresentModeSetting::Fifo, PresentModeSetting::Immediate],
         }
     }
 }
 
 impl MenuCapabilities {
-    /// Web host capabilities: quitting a browser tab and choosing swapchain PresentMode are hidden.
+    /// Web host capabilities: quitting, swapchain PresentMode, and local filesystem recordings are disabled.
     #[must_use]
     pub fn web() -> Self {
         Self {
             can_quit: false,
+            can_open_local_recordings: false,
+            local_server_address: None,
             supported_present_modes: Vec::new(),
         }
     }
@@ -85,13 +97,29 @@ impl MenuCapabilities {
     }
 }
 
-/// Local recording entry shown in the Dashboard's Local Replays browser.
+/// Local `.drp` recording entry shown in Profile -> Match History & Local Replays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalRecording {
     pub label: String,
     pub path: String,
     pub players: u16,
     pub capacity: u16,
+    pub compatible: bool,
+    pub status_note: Option<String>,
+}
+
+impl LocalRecording {
+    #[must_use]
+    pub fn compatible(label: String, path: String, players: u16, capacity: u16) -> Self {
+        Self {
+            label,
+            path,
+            players,
+            capacity,
+            compatible: true,
+            status_note: None,
+        }
+    }
 }
 
 /// Host-level command emitted by Dashboard or Settings controls.
@@ -118,14 +146,28 @@ pub struct SettingsPointer {
     pub cursor: [u32; 2],
 }
 
+/// Active custom Panorama Dashboard page/view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DashboardView {
     Home,
-    Play(Queue),
-    Searching { started_at: Instant },
-    Lobbies,
-    Recordings,
+    Heroes,
+    Lobbies(LobbiesTab),
+    Profile(ProfileTab),
+    Ladder,
     Room,
+}
+
+impl DashboardView {
+    #[must_use]
+    pub const fn page(self) -> MenuPage {
+        match self {
+            Self::Home => MenuPage::Home,
+            Self::Heroes => MenuPage::Heroes,
+            Self::Lobbies(_) | Self::Room => MenuPage::Lobbies,
+            Self::Profile(_) => MenuPage::Profile,
+            Self::Ladder => MenuPage::Ladder,
+        }
+    }
 }
 
 pub struct MenuStage {
@@ -141,9 +183,24 @@ pub struct MenuStage {
     listening_key: Option<(PanelId, String)>,
     minimap_right: bool,
     view: DashboardView,
+    history: Vec<DashboardView>,
+    history_cursor: usize,
     dashboard_revision: u64,
     connect_address: String,
     player_name: String,
+    searching: Option<(QueueCard, Instant)>,
+    options_popover: Option<QueueCard>,
+    allow_bots: bool,
+    status_message: Option<String>,
+    status_is_error: bool,
+    local_mode_all_pick: bool,
+    ladder_mode_all_pick: bool,
+    ladder_filter: LadderFilter,
+    ladder_page: u32,
+    ladder_rows: Vec<LadderRow>,
+    hero_count: usize,
+    selected_hero: Option<usize>,
+    hero_search: String,
     recording_perspective: Perspective,
     recordings: Vec<LocalRecording>,
     commands: VecDeque<HostCommand>,
@@ -165,9 +222,24 @@ impl Default for MenuStage {
             listening_key: None,
             minimap_right: false,
             view: DashboardView::Home,
+            history: vec![DashboardView::Home],
+            history_cursor: 0,
             dashboard_revision: 1,
             connect_address: "127.0.0.1:7420".to_owned(),
             player_name: "Player".to_owned(),
+            searching: None,
+            options_popover: None,
+            allow_bots: true,
+            status_message: None,
+            status_is_error: false,
+            local_mode_all_pick: false,
+            ladder_mode_all_pick: false,
+            ladder_filter: LadderFilter::Players,
+            ladder_page: 1,
+            ladder_rows: Vec::new(),
+            hero_count: 0,
+            selected_hero: None,
+            hero_search: String::new(),
             recording_perspective: Perspective::Spectator,
             recordings: Vec::new(),
             commands: VecDeque::new(),
@@ -246,6 +318,54 @@ impl MenuStage {
         self.listening_key.is_some()
     }
 
+    #[must_use]
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
+    }
+
+    #[must_use]
+    pub fn status_message(&self) -> Option<&str> {
+        self.status_message.as_deref()
+    }
+
+    #[must_use]
+    pub fn status_is_error(&self) -> bool {
+        self.status_is_error
+    }
+
+    #[must_use]
+    pub fn pending_command_count(&self) -> usize {
+        self.commands.len()
+    }
+
+    /// Surface a connection or host error (including `BuildMismatch`) into the menu status UI,
+    /// immediately exiting any in-progress search state instead of staying stuck in "Searching".
+    pub fn report_connection_error(&mut self, reason: impl Into<String>) {
+        self.searching = None;
+        let text = reason.into();
+        let formatted = if text.starts_with("Disconnected:") {
+            text
+        } else {
+            format!("Disconnected: {text}")
+        };
+        self.status_message = Some(formatted);
+        self.status_is_error = true;
+        self.bump_dashboard_revision();
+    }
+
+    pub fn set_notice(&mut self, notice: impl Into<String>, is_error: bool) {
+        self.status_message = Some(notice.into());
+        self.status_is_error = is_error;
+        self.bump_dashboard_revision();
+    }
+
+    fn push_command(&mut self, cmd: HostCommand) {
+        if self.commands.len() >= MAX_HOST_COMMANDS {
+            self.commands.pop_front();
+        }
+        self.commands.push_back(cmd);
+    }
+
     pub fn set_capabilities(&mut self, caps: MenuCapabilities) {
         let vsync_changed = caps.can_toggle_vsync() != self.capabilities.can_toggle_vsync();
         self.capabilities = caps;
@@ -268,6 +388,7 @@ impl MenuStage {
         if vsync_changed && self.settings.is_some() {
             self.settings_needs_remount = true;
         }
+        self.bump_dashboard_revision();
     }
 
     pub fn set_present_mode(&mut self, mode: PresentModeSetting) -> bool {
@@ -289,6 +410,7 @@ impl MenuStage {
     pub fn set_connect_target(&mut self, address: String, name: String) {
         self.connect_address = address;
         self.player_name = name;
+        self.bump_dashboard_revision();
     }
 
     pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
@@ -303,6 +425,33 @@ impl MenuStage {
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         if self.view != view {
             self.view = view;
+            self.history.truncate(self.history_cursor + 1);
+            if self.history.last().copied() != Some(view) {
+                self.history.push(view);
+                if self.history.len() > MAX_NAV_HISTORY {
+                    self.history.remove(0);
+                }
+                self.history_cursor = self.history.len().saturating_sub(1);
+            }
+            self.options_popover = None;
+            self.bump_dashboard_revision();
+        }
+    }
+
+    fn navigate_back(&mut self) {
+        if self.history_cursor > 0 {
+            self.history_cursor -= 1;
+            self.view = self.history[self.history_cursor];
+            self.options_popover = None;
+            self.bump_dashboard_revision();
+        }
+    }
+
+    fn navigate_forward(&mut self) {
+        if self.history_cursor + 1 < self.history.len() {
+            self.history_cursor += 1;
+            self.view = self.history[self.history_cursor];
+            self.options_popover = None;
             self.bump_dashboard_revision();
         }
     }
@@ -364,6 +513,7 @@ impl MenuStage {
         self.popup_blur = false;
         self.settings_needs_remount = false;
         self.listening_key = None;
+        self.hero_count = 0;
     }
 
     pub fn mount_dashboard(
@@ -378,6 +528,13 @@ impl MenuStage {
         dash.set_popup_blur(self.popup_blur || self.settings_open)
             .map_err(|e| ClientError::Ui(format!("dashboard blur: {e:?}")))?;
         dash.ui.flush();
+        let hero_count = dash
+            .ui
+            .panels()
+            .iter()
+            .filter(|p| p.name.as_deref().is_some_and(|n| n.starts_with("Card")))
+            .count();
+        self.hero_count = hero_count;
         let mut surface = UiSurface::new(&dash.ui, Vec::new(), regions).map_err(ClientError::Ui)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
@@ -510,7 +667,6 @@ impl MenuStage {
             if let Some(value) = val
                 && settings.set(field.panel, value).is_err()
             {
-                // Ignore values outside an authored slider range; caller stays authoritative.
                 continue;
             }
         }
@@ -643,86 +799,120 @@ impl MenuStage {
             .as_ref()
             .and_then(|l| l.token("DotaOSS_Local_Replays").ok())
             .or_else(|| dash.ui.token("DotaOSS_Local_Replays").ok());
-        let region_tok = self
-            .locale
-            .as_ref()
-            .and_then(|l| l.token("DOTA_GoodGuys").ok())
-            .or_else(|| dash.ui.token("DOTA_GoodGuys").ok());
+        let recording_rows: Vec<RecordingRow> = if let Some(mode) = mode_tok {
+            self.recordings
+                .iter()
+                .take(16)
+                .filter_map(|rec| {
+                    let label = PlayerText::new(&rec.label).ok()?;
+                    let note = rec
+                        .status_note
+                        .as_deref()
+                        .and_then(|s| PlayerText::new(s).ok());
+                    Some(RecordingRow {
+                        label,
+                        mode: mode.clone(),
+                        players: rec.players,
+                        capacity: rec.capacity,
+                        compatible: rec.compatible,
+                        note,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        if phase == Phase::Lobby && !lobby.seats.is_empty() {
+        let room = if phase == Phase::Lobby && !lobby.seats.is_empty() {
             let title = PlayerText::new(&self.connect_address)
                 .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid lobby title"));
             let host = PlayerText::new(&self.player_name)
                 .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host name"));
-            let room = lobby
-                .local_room(title, host)
-                .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
-            dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
-                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
+            Some(
+                lobby
+                    .local_room(title, host)
+                    .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?,
+            )
+        } else if self.view == DashboardView::Room {
+            let title = PlayerText::new(&self.connect_address)
+                .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid title"));
+            let host = PlayerText::new(&self.player_name)
+                .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host"));
+            Some(
+                lobby
+                    .local_room(title, host)
+                    .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?,
+            )
         } else {
-            match self.view {
-                DashboardView::Home => {
-                    dash.bind(ui_time, Page::Home, self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-                DashboardView::Play(q) => {
-                    dash.bind(ui_time, Page::Play(q), self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-                DashboardView::Searching { started_at } => {
-                    let secs = at
-                        .since(started_at)
-                        .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
-                    dash.bind(
-                        ui_time,
-                        Page::Searching {
-                            elapsed_seconds: secs,
-                        },
-                        self.dashboard_revision,
-                    )
-                    .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-                DashboardView::Lobbies => {
-                    dash.bind(ui_time, Page::Lobbies, self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-                DashboardView::Recordings => {
-                    let rows: Vec<LobbyRow> =
-                        if let (Some(mode), Some(region)) = (mode_tok, region_tok) {
-                            self.recordings
-                                .iter()
-                                .take(16)
-                                .filter_map(|rec| {
-                                    let name = PlayerText::new(&rec.label).ok()?;
-                                    Some(LobbyRow {
-                                        name,
-                                        players: rec.players,
-                                        capacity: rec.capacity,
-                                        mode: mode.clone(),
-                                        region: region.clone(),
-                                        locked: false,
-                                    })
-                                })
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
-                    dash.bind(ui_time, Page::Browser(&rows), self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-                DashboardView::Room => {
-                    let title = PlayerText::new(&self.connect_address)
-                        .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid title"));
-                    let host = PlayerText::new(&self.player_name)
-                        .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host"));
-                    let room = lobby
-                        .local_room(title, host)
-                        .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
-                    dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                }
-            }
-        }
+            None
+        };
+
+        let active_match = match phase {
+            Phase::Disconnected => ActiveMatchDock::Disconnected,
+            _ => ActiveMatchDock::Idle,
+        };
+        let searching = self.searching.map(|(card, started_at)| {
+            let secs = at
+                .since(started_at)
+                .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
+            (card, secs)
+        });
+        let player_name = PlayerText::new(&self.player_name)
+            .unwrap_or_else(|_| PlayerText::new("Player").expect("valid default name"));
+        let connect_address = PlayerText::new(&self.connect_address)
+            .unwrap_or_else(|_| PlayerText::new("127.0.0.1:7420").expect("valid address"));
+        let local_server = self
+            .capabilities
+            .local_server_address
+            .as_deref()
+            .and_then(|s| PlayerText::new(s).ok());
+        let status_message = self
+            .status_message
+            .as_deref()
+            .and_then(|s| PlayerText::new(s).ok());
+
+        let (page, lobbies_tab, profile_tab) = match self.view {
+            DashboardView::Home => (MenuPage::Home, LobbiesTab::Service, ProfileTab::History),
+            DashboardView::Heroes => (MenuPage::Heroes, LobbiesTab::Service, ProfileTab::History),
+            DashboardView::Lobbies(tab) => (MenuPage::Lobbies, tab, ProfileTab::History),
+            DashboardView::Room => (MenuPage::Lobbies, LobbiesTab::Service, ProfileTab::History),
+            DashboardView::Profile(tab) => (MenuPage::Profile, LobbiesTab::Service, tab),
+            DashboardView::Ladder => (MenuPage::Ladder, LobbiesTab::Service, ProfileTab::History),
+        };
+        let effective_page = if room.is_some() && phase == Phase::Lobby {
+            MenuPage::Lobbies
+        } else {
+            page
+        };
+        let empty_lobbies: &[LobbyRow] = &[];
+        let state = DashboardState {
+            page: effective_page,
+            can_back: self.history_cursor > 0,
+            can_forward: self.history_cursor + 1 < self.history.len(),
+            player_name,
+            connect_address,
+            local_server,
+            searching,
+            options_popover: self.options_popover,
+            allow_bots: self.allow_bots,
+            status_message,
+            status_is_error: self.status_is_error,
+            active_match,
+            lobbies_tab,
+            local_mode_all_pick: self.local_mode_all_pick,
+            lobbies: empty_lobbies,
+            room: room.as_ref(),
+            profile_tab,
+            recordings: &recording_rows,
+            ladder_mode_all_pick: self.ladder_mode_all_pick,
+            ladder_filter: self.ladder_filter,
+            ladder_rows: &self.ladder_rows,
+            ladder_page: self.ladder_page,
+            selected_hero: self.selected_hero,
+            hero_search: &self.hero_search,
+        };
+        dash.bind(ui_time, &state, self.dashboard_revision)
+            .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
         Ok(Some((&dash.ui, surface)))
     }
 
@@ -778,7 +968,6 @@ impl MenuStage {
     }
 
     /// Handle keyboard input when Settings modal (or keybind listener) is active.
-    /// Returns `true` when the key edge was consumed by Settings.
     pub fn on_settings_key(
         &mut self,
         code: &str,
@@ -811,8 +1000,6 @@ impl MenuStage {
             let Some(chord) =
                 Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
             else {
-                // Bare modifier keydowns (AltLeft, ControlLeft, ShiftLeft, etc.) keep
-                // listening until an actual non-modifier key arrives.
                 return Ok(true);
             };
             if let Some((_, name)) = self.listening_key.take()
@@ -917,7 +1104,7 @@ impl MenuStage {
                             };
                             if let Some(mode) = target {
                                 self.present_mode = mode;
-                                self.commands.push_back(HostCommand::SetPresentMode(mode));
+                                self.push_command(HostCommand::SetPresentMode(mode));
                             }
                             self.sync_settings_values(camera, audio, keys)?;
                         }
@@ -978,7 +1165,7 @@ impl MenuStage {
         Ok(())
     }
 
-    /// Handle pointer input on the Dashboard (`Phase::Offline | Phase::Lobby`).
+    /// Handle pointer input on the 5-page custom Panorama Dashboard.
     pub fn on_dashboard_pointer(
         &mut self,
         at: Instant,
@@ -1004,18 +1191,130 @@ impl MenuStage {
             return Ok(None);
         };
         match action {
-            MenuAction::Home => self.set_dashboard_view(DashboardView::Home),
+            MenuAction::OpenPage(MenuPage::Home) => self.set_dashboard_view(DashboardView::Home),
+            MenuAction::OpenPage(MenuPage::Heroes) => {
+                self.set_dashboard_view(DashboardView::Heroes);
+            }
+            MenuAction::OpenPage(MenuPage::Lobbies) => {
+                self.set_dashboard_view(DashboardView::Lobbies(LobbiesTab::Service));
+            }
+            MenuAction::OpenPage(MenuPage::Profile) => {
+                self.set_dashboard_view(DashboardView::Profile(ProfileTab::History));
+            }
+            MenuAction::OpenPage(MenuPage::Ladder) => {
+                self.set_dashboard_view(DashboardView::Ladder);
+            }
+            MenuAction::Back => self.navigate_back(),
+            MenuAction::Forward => self.navigate_forward(),
             MenuAction::Settings => self.open_settings(true),
             MenuAction::Quit => {
                 if self.capabilities.can_quit {
-                    self.commands.push_back(HostCommand::Quit);
+                    self.push_command(HostCommand::Quit);
                 }
             }
-            MenuAction::ShowPlay => self.set_dashboard_view(DashboardView::Play(Queue::Online)),
-            MenuAction::Select(queue) => self.set_dashboard_view(DashboardView::Play(queue)),
-            MenuAction::Find(Queue::Online) => {
-                self.set_dashboard_view(DashboardView::Searching { started_at: at });
-                self.commands.push_back(HostCommand::Connect {
+            MenuAction::FindOrCancel(card) => {
+                if self.searching.is_some_and(|(q, _)| q == card) {
+                    self.searching = None;
+                    self.status_message = None;
+                    self.status_is_error = false;
+                    self.bump_dashboard_revision();
+                } else {
+                    self.searching = Some((card, at));
+                    self.options_popover = None;
+                    self.status_message = None;
+                    self.status_is_error = false;
+                    self.bump_dashboard_revision();
+                    self.push_command(HostCommand::Connect {
+                        address: self.connect_address.clone(),
+                        name: self.player_name.clone(),
+                        role: Role::Player,
+                    });
+                    if phase == Phase::Offline {
+                        return Ok(Some(Input::Connect {
+                            name: self.player_name.clone(),
+                            role: Role::Player,
+                        }));
+                    }
+                }
+            }
+            MenuAction::ToggleQueueOptions(card) => {
+                self.options_popover = if self.options_popover == Some(card) {
+                    None
+                } else {
+                    Some(card)
+                };
+                self.bump_dashboard_revision();
+            }
+            MenuAction::CloseQueueOptions => {
+                self.options_popover = None;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::ToggleAllowBots => {
+                self.allow_bots = !self.allow_bots;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::SelectHero(idx) => {
+                self.selected_hero = Some(usize::from(idx));
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcaseBack => {
+                self.selected_hero = None;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::HeroShowcasePrev => {
+                if let Some(idx) = self.selected_hero
+                    && self.hero_count > 0
+                {
+                    self.selected_hero = Some(if idx == 0 {
+                        self.hero_count - 1
+                    } else {
+                        idx - 1
+                    });
+                    self.bump_dashboard_revision();
+                }
+            }
+            MenuAction::HeroShowcaseNext => {
+                if let Some(idx) = self.selected_hero
+                    && self.hero_count > 0
+                {
+                    self.selected_hero = Some((idx + 1) % self.hero_count);
+                    self.bump_dashboard_revision();
+                }
+            }
+            MenuAction::DemoHero | MenuAction::LaunchLocal => {
+                if let Some(addr) = self.capabilities.local_server_address.clone() {
+                    self.status_message = None;
+                    self.status_is_error = false;
+                    self.push_command(HostCommand::Connect {
+                        address: addr,
+                        name: self.player_name.clone(),
+                        role: Role::Player,
+                    });
+                    if phase == Phase::Offline {
+                        return Ok(Some(Input::Connect {
+                            name: self.player_name.clone(),
+                            role: Role::Player,
+                        }));
+                    }
+                } else {
+                    self.set_notice(
+                        "Local server unavailable: start dotaoss_server and pass --local-server ADDR",
+                        true,
+                    );
+                }
+            }
+            MenuAction::LobbiesTab(tab) => {
+                self.set_dashboard_view(DashboardView::Lobbies(tab));
+            }
+            MenuAction::SelectLocalMode(all_pick) => {
+                self.local_mode_all_pick = all_pick;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::DirectJoin => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::Connect {
                     address: self.connect_address.clone(),
                     name: self.player_name.clone(),
                     role: Role::Player,
@@ -1027,36 +1326,83 @@ impl MenuStage {
                     }));
                 }
             }
-            MenuAction::Find(Queue::Practice) => {
-                self.commands.push_back(HostCommand::LaunchPractice);
-            }
-            MenuAction::CancelSearch => self.set_dashboard_view(DashboardView::Play(Queue::Online)),
-            MenuAction::ShowLobbies => self.set_dashboard_view(DashboardView::Lobbies),
-            MenuAction::Browse | MenuAction::Refresh => {
-                self.set_dashboard_view(DashboardView::Recordings);
-            }
             MenuAction::CreateLobby => {
                 if phase == Phase::Lobby {
                     self.set_dashboard_view(DashboardView::Room);
+                } else if self.capabilities.local_server_address.is_some() {
+                    self.push_command(HostCommand::LaunchPractice);
                 } else {
-                    self.commands.push_back(HostCommand::LaunchPractice);
+                    self.set_notice(
+                        "Local server unavailable: start dotaoss_server and pass --local-server ADDR",
+                        true,
+                    );
                 }
             }
-            MenuAction::JoinRow(idx) => {
-                if let Some(rec) = self.recordings.get(usize::from(idx)) {
-                    self.commands.push_back(HostCommand::OpenRecording {
-                        path: rec.path.clone(),
-                        perspective: self.recording_perspective,
-                    });
+            MenuAction::RefreshLobbies | MenuAction::RefreshRecordings => {
+                self.bump_dashboard_revision();
+            }
+            MenuAction::ProfileTab(tab) => {
+                self.set_dashboard_view(DashboardView::Profile(tab));
+            }
+            MenuAction::WatchRecording(idx) => {
+                if let Some(rec) = self.recordings.get(usize::from(idx)).cloned() {
+                    if !rec.compatible {
+                        self.set_notice(
+                            rec.status_note
+                                .unwrap_or_else(|| "Recorded with a different build".to_owned()),
+                            true,
+                        );
+                    } else if !self.capabilities.can_open_local_recordings {
+                        self.set_notice(
+                            "Local recordings require the native desktop host or in-browser file upload.",
+                            true,
+                        );
+                    } else {
+                        self.status_message = None;
+                        self.status_is_error = false;
+                        self.bump_dashboard_revision();
+                        self.push_command(HostCommand::OpenRecording {
+                            path: rec.path,
+                            perspective: self.recording_perspective,
+                        });
+                    }
                 }
             }
-            MenuAction::Leave => {
+            MenuAction::LadderMode(all_pick) => {
+                self.ladder_mode_all_pick = all_pick;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::LadderFilter(filter) => {
+                self.ladder_filter = filter;
+                self.bump_dashboard_revision();
+            }
+            MenuAction::LadderPrev => {
+                self.ladder_page = self.ladder_page.saturating_sub(1).max(1);
+                self.bump_dashboard_revision();
+            }
+            MenuAction::LadderNext => {
+                self.ladder_page = self.ladder_page.saturating_add(1);
+                self.bump_dashboard_revision();
+            }
+            MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
+                self.searching = None;
                 self.set_dashboard_view(DashboardView::Home);
-                if phase == Phase::Lobby {
+                if phase == Phase::Lobby || phase == Phase::Playing {
                     return Ok(Some(Input::Leave));
                 }
             }
-            MenuAction::Seat(_) | MenuAction::Edit | MenuAction::Start => {}
+            MenuAction::ReconnectMatch => {
+                self.push_command(HostCommand::Connect {
+                    address: self.connect_address.clone(),
+                    name: self.player_name.clone(),
+                    role: Role::Player,
+                });
+            }
+            MenuAction::JoinLobbyRow(_)
+            | MenuAction::Seat(_)
+            | MenuAction::Edit
+            | MenuAction::Start
+            | MenuAction::ReturnToGame => {}
         }
         Ok(None)
     }
@@ -1098,7 +1444,7 @@ impl MenuStage {
         }
     }
 
-    /// Refresh the currently active menu surface (`Settings` modal, `SelectionScreen`, or `Dashboard`).
+    /// Refresh the currently active menu surface (`Settings`, `SelectionScreen`, or `Dashboard`).
     pub fn bind_and_refresh_active(
         &mut self,
         at: Instant,
@@ -1122,107 +1468,24 @@ impl MenuStage {
         }
         match phase {
             Phase::Selecting => {
+                if self.bind_selection_for_frame(at, lobby)?.is_none() {
+                    return Ok(None);
+                }
                 let Some((screen, surface)) = &mut self.selection else {
                     return Ok(None);
                 };
-                screen
-                    .bind(at, lobby)
-                    .map_err(|e| ClientError::Ui(format!("selection bind: {e:?}")))?;
                 let detected = surface
                     .refresh_with_offscreen(screen.ui(), available)
                     .map_err(ClientError::Ui)?;
                 Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
             Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
+                if self.bind_dashboard_for_frame(at, phase, lobby)?.is_none() {
+                    return Ok(None);
+                }
                 let Some((dash, surface)) = &mut self.dashboard else {
                     return Ok(None);
                 };
-                let ui_time = UiTime::from_micros(at.nanos() / 1000);
-                let mode_tok = self
-                    .locale
-                    .as_ref()
-                    .and_then(|l| l.token("DotaOSS_Local_Replays").ok())
-                    .or_else(|| dash.ui.token("DotaOSS_Local_Replays").ok());
-                let region_tok = self
-                    .locale
-                    .as_ref()
-                    .and_then(|l| l.token("DOTA_GoodGuys").ok())
-                    .or_else(|| dash.ui.token("DOTA_GoodGuys").ok());
-
-                if phase == Phase::Lobby && !lobby.seats.is_empty() {
-                    let title = PlayerText::new(&self.connect_address)
-                        .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid lobby title"));
-                    let host = PlayerText::new(&self.player_name)
-                        .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host name"));
-                    let room = lobby
-                        .local_room(title, host)
-                        .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
-                    dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
-                        .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                } else {
-                    match self.view {
-                        DashboardView::Home => {
-                            dash.bind(ui_time, Page::Home, self.dashboard_revision)
-                                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                        DashboardView::Play(q) => {
-                            dash.bind(ui_time, Page::Play(q), self.dashboard_revision)
-                                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                        DashboardView::Searching { started_at } => {
-                            let secs = at
-                                .since(started_at)
-                                .map_or(0, |d| (d.nanos() / 1_000_000_000) as i32);
-                            dash.bind(
-                                ui_time,
-                                Page::Searching {
-                                    elapsed_seconds: secs,
-                                },
-                                self.dashboard_revision,
-                            )
-                            .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                        DashboardView::Lobbies => {
-                            dash.bind(ui_time, Page::Lobbies, self.dashboard_revision)
-                                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                        DashboardView::Recordings => {
-                            let rows: Vec<LobbyRow> =
-                                if let (Some(mode), Some(region)) = (mode_tok, region_tok) {
-                                    self.recordings
-                                        .iter()
-                                        .take(16)
-                                        .filter_map(|rec| {
-                                            let name = PlayerText::new(&rec.label).ok()?;
-                                            Some(LobbyRow {
-                                                name,
-                                                players: rec.players,
-                                                capacity: rec.capacity,
-                                                mode: mode.clone(),
-                                                region: region.clone(),
-                                                locked: false,
-                                            })
-                                        })
-                                        .collect()
-                                } else {
-                                    Vec::new()
-                                };
-                            dash.bind(ui_time, Page::Browser(&rows), self.dashboard_revision)
-                                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                        DashboardView::Room => {
-                            let title = PlayerText::new(&self.connect_address)
-                                .unwrap_or_else(|_| PlayerText::new("Lobby").expect("valid title"));
-                            let host = PlayerText::new(&self.player_name)
-                                .unwrap_or_else(|_| PlayerText::new("Host").expect("valid host"));
-                            let room = lobby
-                                .local_room(title, host)
-                                .map_err(|e| ClientError::Ui(format!("lobby room: {e:?}")))?;
-                            dash.bind(ui_time, Page::Room(&room), self.dashboard_revision)
-                                .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
-                        }
-                    }
-                }
                 let detected = surface
                     .refresh_with_offscreen(&dash.ui, available)
                     .map_err(ClientError::Ui)?;

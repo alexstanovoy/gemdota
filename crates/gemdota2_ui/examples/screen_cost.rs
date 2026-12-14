@@ -5,7 +5,10 @@ pub mod real;
 use gemdota2_ui::{
     DocumentId, PlayerText, Ui, UiTime, Viewport, Work,
     hud::{AbilityId, AbilitySlot, Cooldown, HeroStats, Hud, HudFacts, Resource, ShopView},
-    menu::{Availability, Dashboard, HeroPick, Lobby, Page, PickView, Settings},
+    menu::{
+        ActiveMatchDock, Availability, Dashboard, DashboardState, HeroPick, LadderFilter,
+        LobbiesTab, Lobby, MenuPage, PickView, ProfileTab, Settings,
+    },
 };
 use std::{
     hint::black_box,
@@ -52,6 +55,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         seats: Default::default(),
         can_start: true,
         can_edit: true,
+    };
+    let home_state = DashboardState {
+        page: MenuPage::Home,
+        can_back: false,
+        can_forward: false,
+        player_name: PlayerText::new("Host")?,
+        connect_address: PlayerText::new("127.0.0.1:27015")?,
+        local_server: None,
+        searching: None,
+        options_popover: None,
+        allow_bots: false,
+        status_message: None,
+        status_is_error: false,
+        active_match: ActiveMatchDock::default(),
+        lobbies_tab: LobbiesTab::Service,
+        local_mode_all_pick: false,
+        lobbies: &[],
+        room: None,
+        profile_tab: ProfileTab::History,
+        recordings: &[],
+        ladder_mode_all_pick: false,
+        ladder_filter: LadderFilter::default(),
+        ladder_rows: &[],
+        ladder_page: 1,
+        selected_hero: None,
+        hero_search: "",
+    };
+    let room_state = DashboardState {
+        page: MenuPage::Lobbies,
+        room: Some(&room),
+        ..home_state.clone()
     };
     let mut settings = Settings::mount(mount(4), |_| true)?;
     let (catalog, offers) = data.shop();
@@ -149,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 report("shop", &hud.ui);
             }
             if case == "lobby" {
-                menu.bind(UiTime::from_micros(tick), Page::Room(&room), 2)?;
+                menu.bind(UiTime::from_micros(tick), &room_state, 2)?;
                 tick += 1_000_000;
                 menu.ui.present(UiTime::from_micros(tick))?;
                 report("lobby", &menu.ui);
@@ -175,8 +209,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         (8 + i % 2) * 1_000_000;
                     bind(&mut hud, at, &abilities, &facts)?
                 }
-                "menu" => menu.bind(at, Page::Home, 1)?,
-                "lobby" => menu.bind(at, Page::Room(&room), 2)?,
+                "menu" => menu.bind(at, &home_state, 1)?,
+                "lobby" => menu.bind(at, &room_state, 2)?,
                 "pick" => pick.bind(at, view(24))?,
                 "timer" => pick.bind(at, view(24 + i % 2))?,
                 "settings" => settings.ui.present(at)?,

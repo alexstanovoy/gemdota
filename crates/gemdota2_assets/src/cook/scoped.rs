@@ -98,6 +98,24 @@ const EXTRA_LAYOUT_PATHS: &[&str] = &[
     "panorama/layout/dashboard_background_default.vxml_c",
 ];
 
+const EXTRA_STYLESHEET_PATHS: &[&str] = &[
+    "panorama/styles/dashboard_page_profile_battle_stats.vcss_c",
+    "panorama/styles/popups/popups_shared.vcss_c",
+];
+
+const EXTRA_IMAGE_PATHS: &[&str] = &[
+    "panorama/images/textures/playtabbg_bots_psd.vtex_c",
+    "panorama/images/textures/playtabbg_normal_psd.vtex_c",
+    "panorama/images/textures/playtabbg_1v1_psd.vtex_c",
+    "panorama/images/textures/playtabbg_ranked_psd.vtex_c",
+    "panorama/images/backgrounds/background_play_button_2x_png.vtex_c",
+    "panorama/images/control_icons/24px/caret_down.vsvg_c",
+    "panorama/images/control_icons/x_close_grey_psd.vtex_c",
+    "panorama/images/masks/softedge_box_png.vtex_c",
+    "panorama/images/textures/miniprofile_rock_psd.vtex_c",
+    "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",
+];
+
 const PRIORITY_FONTS: &[&str] = &[
     "radiance-regular.otf",
     "radiance-semibold.otf",
@@ -464,6 +482,21 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         hud_layouts = collect_stock_layouts(&install)?;
         let roots: Vec<&str> = hud_layouts.iter().map(String::as_str).collect();
         plan.layouts(&install, roots, |_| true)?;
+        let extra_styles: Vec<&str> = EXTRA_STYLESHEET_PATHS
+            .iter()
+            .copied()
+            .filter(|p| install.contains(p))
+            .collect();
+        plan.stylesheets(&install, extra_styles, |_| true)?;
+        for &path in EXTRA_IMAGE_PATHS {
+            if install.contains(path) {
+                plan.image(path)?;
+                let clean = path.trim_end_matches("_c");
+                if clean.ends_with(".vsvg") {
+                    plan.texture(clean, Class::Interface, Role::Colour)?;
+                }
+            }
+        }
 
         // Loose OpenType fonts in dota/panorama/fonts (Radiance + Reaver).
         let fonts_dir = dota_dir.join("panorama/fonts");

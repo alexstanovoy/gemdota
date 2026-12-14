@@ -524,8 +524,7 @@ impl Ui {
             if self.rows[i].kind != "CircularProgressBar" {
                 for axis in 0..2 {
                     if flow == Flow::None || (flow == Flow::Down && axis == 0 && bounded[0]) {
-                        fills[axis] |=
-                            fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
+                        fills[axis] |= fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
                     }
                 }
             }
