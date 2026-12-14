@@ -13,10 +13,13 @@ const Q16_INV: f32 = 1.0 / 65536.0;
 const Q30_INV: f32 = 1.0 / 1_073_741_824.0;
 const NEAR: f32 = 16.0;
 const FAR: f32 = 16384.0;
-const SHADOW_DISTANCE: f32 = 5000.0;
-const SHADOW_HALF_EXTENT: f32 = 2400.0;
-const SHADOW_NEAR: f32 = 1.0;
-const SHADOW_FAR: f32 = 10000.0;
+const SHADOW_DISTANCE: f64 = 3000.0;
+const SHADOW_HALF_EXTENT: f64 = 2400.0;
+const SHADOW_MIN_HALF_EXTENT: f64 = 768.0;
+const SHADOW_MAX_HALF_EXTENT: f64 = 4096.0;
+const SHADOW_NEAR: f64 = 1.0;
+const SHADOW_FAR: f64 = 6000.0;
+const SHADOW_MAP_SIZE: u32 = 2048;
 
 /// Evaluated linear-space lighting sample from cooked map `WorldLighting`.
 #[derive(Clone, Copy, Debug)]
@@ -72,24 +75,164 @@ pub fn projection_matrix(camera: &Camera) -> Mat4 {
     proj * view
 }
 
-/// Build an orthographic shadow view-projection looking from the sun toward `focus`.
+/// Build an orthographic shadow view-projection looking from the sun toward `center`,
+/// texel-snapped in light-view XY using `libm::floor` so sub-texel camera panning does not
+/// shimmer shadow edges and Native/Web produce bitwise-identical matrices.
+fn snapped_light_matrix(
+    center: [f64; 3],
+    to_sun: Vec3,
+    half_extent: f64,
+    shadow_size: u32,
+) -> Mat4 {
+    let sx = f64::from(to_sun.x);
+    let sy = f64::from(to_sun.y);
+    let sz = f64::from(to_sun.z);
+    let slen = libm::sqrt(sx * sx + sy * sy + sz * sz);
+    let lz = if slen.is_finite() && slen > 1e-6 {
+        [sx / slen, sy / slen, sz / slen]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let ref_up = if lz[2].abs() > 0.95 {
+        [0.0_f64, 1.0, 0.0]
+    } else {
+        [0.0_f64, 0.0, 1.0]
+    };
+    let rx = ref_up[1] * lz[2] - ref_up[2] * lz[1];
+    let ry = ref_up[2] * lz[0] - ref_up[0] * lz[2];
+    let rz = ref_up[0] * lz[1] - ref_up[1] * lz[0];
+    let rlen = libm::sqrt(rx * rx + ry * ry + rz * rz);
+    let lx = [rx / rlen, ry / rlen, rz / rlen];
+    let ly = [
+        lz[1] * lx[2] - lz[2] * lx[1],
+        lz[2] * lx[0] - lz[0] * lx[2],
+        lz[0] * lx[1] - lz[1] * lx[0],
+    ];
+    let dot3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    let extent = half_extent.clamp(SHADOW_MIN_HALF_EXTENT, SHADOW_MAX_HALF_EXTENT);
+    let texel_world = (2.0 * extent) / f64::from(shadow_size.max(1));
+    let cx = libm::floor(dot3(center, lx) / texel_world) * texel_world;
+    let cy = libm::floor(dot3(center, ly) / texel_world) * texel_world;
+    let cz = dot3(center, lz);
+
+    let inv_ext = 1.0 / extent;
+    let inv_depth = 1.0 / (SHADOW_FAR - SHADOW_NEAR);
+    let z_offset = (cz + SHADOW_DISTANCE - SHADOW_NEAR) * inv_depth;
+
+    Mat4::from_cols(
+        Vec4::new(
+            (lx[0] * inv_ext) as f32,
+            (ly[0] * inv_ext) as f32,
+            (-lz[0] * inv_depth) as f32,
+            0.0,
+        ),
+        Vec4::new(
+            (lx[1] * inv_ext) as f32,
+            (ly[1] * inv_ext) as f32,
+            (-lz[1] * inv_depth) as f32,
+            0.0,
+        ),
+        Vec4::new(
+            (lx[2] * inv_ext) as f32,
+            (ly[2] * inv_ext) as f32,
+            (-lz[2] * inv_depth) as f32,
+            0.0,
+        ),
+        Vec4::new(
+            (-cx * inv_ext) as f32,
+            (-cy * inv_ext) as f32,
+            z_offset as f32,
+            1.0,
+        ),
+    )
+}
+
+/// Fit the orthographic shadow center and half-extent to the visible ground-plane footprint
+/// of `camera` at `focus.z`, quantized in 64-unit steps for stable panning texel phase.
+fn camera_shadow_bounds(camera: &Camera, focus: Vec3) -> ([f64; 3], f64) {
+    let eye_raw = camera.eye().raw();
+    let eye = [
+        eye_raw[0] as f64 / 65536.0,
+        eye_raw[1] as f64 / 65536.0,
+        eye_raw[2] as f64 / 65536.0,
+    ];
+    let axes = camera.axes();
+    let axis = |row: [i64; 3]| {
+        [
+            row[0] as f64 / 1_073_741_824.0,
+            row[1] as f64 / 1_073_741_824.0,
+            row[2] as f64 / 1_073_741_824.0,
+        ]
+    };
+    let right = axis(axes[0]);
+    let up = axis(axes[1]);
+    let forward = axis(axes[2]);
+    let [w, h] = camera.size();
+    let focal = (camera.focal_q6() as f64 / 64.0).max(1.0);
+    let half_w = 0.5 * f64::from(w.max(1)) / focal;
+    let half_h = 0.5 * f64::from(h.max(1)) / focal;
+    let ground_z = f64::from(focus.z);
+    let dz = ground_z - eye[2];
+
+    let mut corners = [[f64::from(focus.x), f64::from(focus.y), ground_z]; 4];
+    for (idx, (sx, sy)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = [
+            forward[0] + right[0] * (sx * half_w) + up[0] * (sy * half_h),
+            forward[1] + right[1] * (sx * half_w) + up[1] * (sy * half_h),
+            forward[2] + right[2] * (sx * half_w) + up[2] * (sy * half_h),
+        ];
+        if dir[2] >= -0.05 || dz >= 0.0 {
+            return (
+                [f64::from(focus.x), f64::from(focus.y), ground_z],
+                SHADOW_HALF_EXTENT,
+            );
+        }
+        let t = (dz / dir[2]).clamp(0.0, 8192.0);
+        corners[idx] = [eye[0] + dir[0] * t, eye[1] + dir[1] * t, ground_z];
+    }
+    let center = [
+        0.25 * (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]),
+        0.25 * (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]),
+        ground_z,
+    ];
+    let mut max_r2 = 0.0_f64;
+    for c in &corners {
+        let dx = c[0] - center[0];
+        let dy = c[1] - center[1];
+        max_r2 = max_r2.max(dx * dx + dy * dy);
+    }
+    let raw_extent = libm::sqrt(max_r2) + 128.0;
+    let snapped_extent = libm::ceil(raw_extent / 64.0) * 64.0;
+    (
+        center,
+        snapped_extent.clamp(SHADOW_MIN_HALF_EXTENT, SHADOW_MAX_HALF_EXTENT),
+    )
+}
+
+/// Build an orthographic shadow view-projection looking from the sun toward `focus`,
+/// texel-snapped on the default 2048x2048 shadow map grid.
 /// `to_sun` points toward the light source (`+Z` up) so casters above ground have
 /// smaller NDC depth than the surface beneath them.
 #[must_use]
 pub fn light_matrix(focus: Vec3, to_sun: Vec3) -> Mat4 {
-    let dir = to_sun.normalize_or(Vec3::Z);
-    let eye = focus + dir * SHADOW_DISTANCE;
-    let up = if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z };
-    let view = glam::camera::rh::view::look_at_mat4(eye, focus, up);
-    let proj = glam::camera::rh::proj::directx::orthographic(
-        -SHADOW_HALF_EXTENT,
+    snapped_light_matrix(
+        [f64::from(focus.x), f64::from(focus.y), f64::from(focus.z)],
+        to_sun,
         SHADOW_HALF_EXTENT,
-        -SHADOW_HALF_EXTENT,
-        SHADOW_HALF_EXTENT,
-        SHADOW_NEAR,
-        SHADOW_FAR,
-    );
-    proj * view
+        SHADOW_MAP_SIZE,
+    )
+}
+
+/// Build a texel-snapped orthographic shadow view-projection fitted to `camera`'s visible
+/// ground-plane footprint around `focus`.
+#[must_use]
+pub fn light_matrix_for_camera(camera: &Camera, focus: Vec3, to_sun: Vec3) -> Mat4 {
+    let (center, extent) = camera_shadow_bounds(camera, focus);
+    snapped_light_matrix(center, to_sun, extent, SHADOW_MAP_SIZE)
 }
 
 fn zone_weight(zone: &LightZone, focus_xy: [f32; 2]) -> f32 {
@@ -319,7 +462,8 @@ pub fn camera_view(
             environment: Some(sampled.environment),
             sample,
             view_projection: projection_matrix(camera).to_cols_array_2d(),
-            light_projection: light_matrix(focus_vec, sampled.light_direction).to_cols_array_2d(),
+            light_projection: light_matrix_for_camera(camera, focus_vec, sampled.light_direction)
+                .to_cols_array_2d(),
             eye: eye_q16,
             light_direction: sampled.light_direction.to_array(),
             sun: sampled.sun,
@@ -334,7 +478,7 @@ pub fn camera_view(
         environment: None,
         sample,
         view_projection: projection_matrix(camera).to_cols_array_2d(),
-        light_projection: light_matrix(focus_vec, Vec3::Z).to_cols_array_2d(),
+        light_projection: light_matrix_for_camera(camera, focus_vec, Vec3::Z).to_cols_array_2d(),
         eye: eye_q16,
         light_direction: Vec3::Z.to_array(),
         sun: [0.0; 3],
@@ -923,5 +1067,74 @@ mod tests {
 
         // Keep eye used cleanly.
         assert_eq!(scene_default.eye, [0, clamp_q16(eye.y), 0]);
+    }
+
+    #[test]
+    fn shadow_frustum_texel_snapping_keeps_sub_texel_shifts_stable_and_fits_camera() {
+        let sun = Vec3::new(-0.406_736_64, 0.0, 0.913_545_4);
+        let focus = Vec3::new(1000.0, -500.0, 128.0);
+        // Compute light-space right/up axes to apply a strictly sub-texel shift within one cell.
+        let m0 = light_matrix(focus, sun);
+        let lx = Vec3::new(m0.x_axis.x, m0.y_axis.x, m0.z_axis.x).normalize();
+        let ly = Vec3::new(m0.x_axis.y, m0.y_axis.y, m0.z_axis.y).normalize();
+        let base = focus + lx * 0.25 + ly * 0.25;
+        let m_base = light_matrix(base, sun);
+        // Shift by 0.2 world units (< texel_world = 4800/2048 ~= 2.34) along light X/Y:
+        // stays inside the same floor() cell so the shadow matrix is bit-for-bit identical.
+        let m_sub = light_matrix(base + lx * 0.2 + ly * 0.2, sun);
+        assert_eq!(
+            m_base.to_cols_array_2d(),
+            m_sub.to_cols_array_2d(),
+            "sub-texel shift within one shadow texel cell must keep light_matrix bit-identical"
+        );
+
+        // Large pan across many texels: a fixed world point's fractional shadow-texel phase stays invariant.
+        let m_far = light_matrix(base + lx * 137.3 - ly * 89.7, sun);
+        let probe = Vec4::new(1050.0, -480.0, 128.0, 1.0);
+        let texel_xy = |m: Mat4| {
+            let clip = m * probe;
+            let u = (clip.x / clip.w * 0.5 + 0.5) * SHADOW_MAP_SIZE as f32;
+            let v = (0.5 - clip.y / clip.w * 0.5) * SHADOW_MAP_SIZE as f32;
+            (u, v)
+        };
+        let (u0, v0) = texel_xy(m_base);
+        let (u1, v1) = texel_xy(m_far);
+        let du_frac = (u1 - u0) - (u1 - u0).round();
+        let dv_frac = (v1 - v0) - (v1 - v0).round();
+        assert!(
+            du_frac.abs() < 1e-3 && dv_frac.abs() < 1e-3,
+            "large pan must shift shadow texels by exact integers: du={:.4} dv={:.4}",
+            u1 - u0,
+            v1 - v0
+        );
+
+        // Camera-fitted frustum covers default gameplay zoom tightly and expands when zoomed out.
+        let cam_default = Camera::new(
+            WorldPoint::at(Vec2::from_ints(0, -600), Fixed::from_int(1167)),
+            Angle { brads: 16384 },
+            Angle { brads: 54613 },
+            [1280, 720],
+            686,
+        )
+        .unwrap();
+        let cam_zoomed_out = Camera::new(
+            WorldPoint::at(Vec2::from_ints(0, -1000), Fixed::from_int(1860)),
+            Angle { brads: 16384 },
+            Angle { brads: 54613 },
+            [1280, 720],
+            686,
+        )
+        .unwrap();
+        let (_, ext_default) = camera_shadow_bounds(&cam_default, Vec3::new(0.0, 0.0, 128.0));
+        let (_, ext_far) = camera_shadow_bounds(&cam_zoomed_out, Vec3::new(0.0, 0.0, 128.0));
+        assert!(
+            ext_default < SHADOW_HALF_EXTENT && ext_far > ext_default,
+            "camera-fitted shadow extent should tighten at default zoom ({ext_default}) and expand when zoomed out ({ext_far})"
+        );
+        let lp_cam = light_matrix_for_camera(&cam_default, Vec3::new(0.0, 0.0, 128.0), sun);
+        let ground_clip = lp_cam * Vec4::new(0.0, 0.0, 128.0, 1.0);
+        let ndc = ground_clip.truncate() / ground_clip.w;
+        assert!((-1.0..=1.0).contains(&ndc.x) && (-1.0..=1.0).contains(&ndc.y));
+        assert!((0.0..=1.0).contains(&ndc.z));
     }
 }

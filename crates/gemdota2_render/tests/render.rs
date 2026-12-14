@@ -494,7 +494,22 @@ fn installed_texel_round_trips_srgb_and_vmat_cutoff_exposes_the_layer_behind_it(
     view.environment = Some(zone);
     renderer.draw(view, &target).unwrap();
     let veiled = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    assert_eq!(veiled.color, [0, 255, 0, 255].repeat(9));
+    // Under Dota 7029 FoW luma-power transfer, black surface (lum=0) clamps pow(lum, darkness)
+    // to floor 0.5 -> veil_tint * 0.5 = [0, 0.5, 0], then filmic tonemap + sRGB encoding.
+    let expected_veil = {
+        let mapped = material::dota_filmic(0.5);
+        let enc = 1.055 * libm::powf(mapped, 1.0 / 2.4) - 0.055;
+        [0, (enc * 255.0).round() as u8, 0, 255]
+    };
+    for px in veiled.color.as_chunks::<4>().0 {
+        assert_eq!(px[0], 0);
+        assert!(
+            px[1].abs_diff(expected_veil[1]) <= 1,
+            "veiled pixel {px:?} vs expected {expected_veil:?}"
+        );
+        assert_eq!(px[2], 0);
+        assert_eq!(px[3], 255);
+    }
     assert_eq!(veiled.depth, opaque.depth);
     zone.fog_start = 0.;
     zone.fog_end = 1.;
@@ -2550,5 +2565,229 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
         &si_px[0..3],
         &[255, 255, 255],
         "GlobalLit g_tSpecular.b == 1.0 must mix() to full unlit albedo"
+    );
+}
+
+#[test]
+fn shadow_9tap_gaussian_pcf_produces_multi_level_penumbra() {
+    let (device, queue) = device_and_queue();
+    let mut config = gpu::config([32, 8], Batching::Direct);
+    // Low-res shadow map (16x16) ensures 9-tap Gaussian PCF spans multiple output columns cleanly.
+    config.shadow_size = 16;
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let receiver_mat = Material {
+        surface: Surface::GlobalLit,
+        casts_shadow: true,
+        ..unlit(0)
+    };
+    let receiver_verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    // Shadow caster covers left half (x in [-1, 0]) closer to the sun (z = 0.25 vs receiver z = 0.5).
+    let caster_verts = [[-1, -1], [0, -1], [0, 1], [-1, 1]].map(|[x, y]| Vertex {
+        position: [x * UNIT, y * UNIT, UNIT / 4],
+        ..vertex([x, y])
+    });
+    let receiver_parts = [Part {
+        vertices: &receiver_verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let caster_parts = [Part {
+        vertices: &caster_verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &receiver_parts,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &caster_parts,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[receiver_mat],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // Place caster off-screen in main camera? No — render receiver visible in right half while
+    // caster shadows x in [-1, 0] in light space: shift light_projection X slightly so caster's
+    // shadow falls onto the right (unoccluded by caster) side of the receiver!
+    // Caster occupies x in [-1, 0] at z=0.25; shift light_projection by x' = x + 0.5 -> caster
+    // shadows receiver around x in [-0.5, +0.5], where x in (0, +0.5] is NOT occluded by caster!
+    let mut view = camera();
+    view.sun = [0.7, 0.7, 0.7];
+    view.ambient = [0.0; 3];
+    // Shift light_camera so world x=0.5 projects to light x=0 (edge of caster shifted to world x=+0.5?):
+    // Wait: light_camera projects BOTH caster and receiver! Instead shift caster in X by placing
+    // caster above receiver on left half and looking from an angle via view_projection? Simpler:
+    // Tilt light_camera (shear X by Z): x_light = x + 2.0 * (z - 0.25)!
+    // Then caster at z=0.25 has x_light = x in [-1, 0], while receiver at z=0.5 has
+    // x_light = x + 0.5 -> shadowed for x in [-1, -0.5] and wait: x_light = x - 2.0*(z - 0.25)
+    // shifts shadow RIGHT to receiver x in [0, +0.5] (completely unoccluded by caster at x <= 0)!
+    view.light_projection = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [-2.0, 0.0, 1.0, 0.0],
+        [0.5, 0.0, 0.0, 1.0],
+    ];
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(
+                InstanceId {
+                    model: ModelId::new(0),
+                    slot: 0,
+                    generation: 1,
+                },
+                instance(0),
+                &[Bone::IDENTITY],
+            ),
+            Delta::Spawn(
+                InstanceId {
+                    model: ModelId::new(1),
+                    slot: 0,
+                    generation: 1,
+                },
+                instance(0),
+                &[Bone::IDENTITY],
+            ),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    // Inspect middle row (y=4) across right half (x in 17..31, unoccluded receiver surface).
+    let row_vals: Vec<u8> = (17..32)
+        .map(|x| snap.color[(4 * 32 + x) * 4])
+        .collect();
+    let min_v = *row_vals.iter().min().unwrap();
+    let max_v = *row_vals.iter().max().unwrap();
+    let intermediate: std::collections::BTreeSet<u8> = row_vals
+        .iter()
+        .copied()
+        .filter(|&v| v > min_v + 5 && v + 5 < max_v)
+        .collect();
+    assert!(
+        min_v < 20 && max_v > 180 && intermediate.len() >= 2,
+        "9-tap Gaussian PCF must produce full shadow, full light, and >=2 intermediate penumbra levels across shadow boundary: row={row_vals:?} intermediate={intermediate:?}"
+    );
+}
+
+#[test]
+fn fow_5tap_soft_filter_and_luma_power_transfer_reduce_chroma_and_smooth_boundary() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([32, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let warm_orange = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &[230, 160, 60, 255],
+    };
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [Model {
+        capacity: 1,
+        bones: 1,
+        parts: &parts,
+    }];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[warm_orange],
+        materials: &[unlit(0)],
+        models: &models,
+        fog_size: [16, 16],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // Sharp step FoW mask: left 8 columns = 0 (fogged), right 8 columns = 255 (visible).
+    let mut fow_bytes = vec![0u8; 16 * 16];
+    for y in 0..16 {
+        for x in 8..16 {
+            fow_bytes[y * 16 + x] = 255;
+        }
+    }
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+            Delta::Fog {
+                origin: [0, 0],
+                size: [16, 16],
+                visibility: &fow_bytes,
+            },
+        ],
+    )
+    .unwrap();
+    let mut view = camera();
+    view.fog_light = 1.0 / 2.7; // stock maps/dota day fow_darkess = 2.7
+    view.environment = Some(Environment {
+        veil_tint: [1.0 / 255.0, 2.0 / 255.0, 4.0 / 255.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    renderer.draw(view, &target).unwrap();
+    let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let px = |x: usize| -> [u8; 3] {
+        let off = (4 * 32 + x) * 4;
+        [snap.color[off], snap.color[off + 1], snap.color[off + 2]]
+    };
+    let luma = |c: [u8; 3]| 0.2126 * f32::from(c[0]) + 0.7152 * f32::from(c[1]) + 0.0722 * f32::from(c[2]);
+    let chroma = |c: [u8; 3]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+
+    let fogged = px(2);
+    let visible = px(29);
+    assert!(
+        luma(fogged) + 40.0 < luma(visible),
+        "explored-fogged region must have strictly lower luma: fogged={fogged:?} visible={visible:?}"
+    );
+    assert!(
+        chroma(fogged) + 20 < chroma(visible),
+        "explored-fogged region must have strictly lower chroma: fogged={fogged:?} visible={visible:?}"
+    );
+
+    // 5-tap filter across sharp step boundary (cols 12..20) yields strictly intermediate values.
+    let boundary_r: Vec<u8> = (12..20).map(|x| px(x)[0]).collect();
+    let intermediate: std::collections::BTreeSet<u8> = boundary_r
+        .iter()
+        .copied()
+        .filter(|&v| v > fogged[0] + 5 && v + 5 < visible[0])
+        .collect();
+    assert!(
+        intermediate.len() >= 2,
+        "5-tap FoW filter must produce smooth multi-level falloff across boundary: cols={boundary_r:?} fogged={} visible={}",
+        fogged[0],
+        visible[0]
     );
 }

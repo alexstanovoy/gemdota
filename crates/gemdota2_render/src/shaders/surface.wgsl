@@ -248,7 +248,32 @@ fn shadow_visibility(world: vec3f) -> f32 {
     let p = clip.xyz / clip.w;
     let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)) && p.z >= 0.0 && p.z <= 1.0;
-    return select(1.0, textureSampleCompare(shadow, compare, uv, p.z), inside);
+    if !inside {
+        return 1.0;
+    }
+    let ref_z = max(p.z - 0.001, 0.0);
+    let step = 1.0 / vec2f(textureDimensions(shadow));
+    let corners = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, step.y), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, step.y), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, -step.y), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, -step.y), ref_z);
+    let edges = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, 0.0), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, 0.0), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, -step.y), ref_z)
+        + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, step.y), ref_z);
+    let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
+    return corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
+}
+
+fn fow_visibility(uv: vec2f) -> f32 {
+    let center = textureSampleLevel(sight, clamp_sampler, uv, 0.0).r;
+    let step = 1.0 / vec2f(textureDimensions(sight));
+    let neighbors = textureSampleLevel(sight, clamp_sampler, uv + vec2f(step.x, 0.0), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(step.x, 0.0), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv + vec2f(0.0, step.y), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(0.0, step.y), 0.0).r;
+    let filtered = (center * 4.0 + neighbors) * 0.125;
+    return mix(center, filtered, saturate(filtered * 1000.0));
 }
 
 // Two half-cycles of the authored world flow. The stock restart stride
@@ -265,7 +290,7 @@ fn water_normal(world:vec2f,m:GpuMaterial)->vec3f {
     let slide=flow*m.water[0].z;
     let n0=textureSampleLevel(normals,repeat_sampler,uv+shift.x+slide*fract(phases.x),m.layers.y,0.);
     let n1=textureSampleLevel(normals,repeat_sampler,uv+shift.y+slide*fract(phases.y),m.layers.y,0.);
-    let w=pow(abs(fract(phases.yx)*2.-1.),vec2f(m.water[5].z));
+    let w=pow(max(abs(fract(phases.yx)*2.-1.),vec2f(1e-6)),vec2f(m.water[5].z));
     let slope=(decode_normal(n0,m.flags.y).xy+1.)*w.x+(decode_normal(n1,m.flags.y).xy+1.)*w.y-1.;
     let xy=slope*(dot(flow,flow)+0.1)*m.water[0].w;
     return normalize(vec3f(xy,sqrt(max(0.,1.-dot(xy,xy)))));
@@ -294,10 +319,11 @@ fn water(i:Interpolants,m:GpuMaterial,v:vec3f)->vec3f {
     let fog_light=select(vec3f(1.),mix(frame.sun_exposure.rgb,frame.shade.rgb,m.water[5].w),shaded);
     let body=mix(bottom,m.water[4].rgb*fog_light,depth);
     let f0=m.water[1].z;
-    let fresnel=f0+(1.-f0)*pow(1.-saturate(dot(n,v)),5.);
+    let fresnel=f0+(1.-f0)*pow(max(1.-saturate(dot(n,v)),1e-6),5.);
     let mirror=fresnel*saturate(2.*depth)*saturate((depth-0.05)*20.);
     let sky=select(frame.ambient_fog.rgb,frame.sky.rgb,frame.shade.w>0.)*m.water[7].rgb*select(vec3f(1.),frame.fog.rgb,shaded);
-    let glint=pow(saturate(dot(m.water[6].xyz,reflect(v,n))),m.water[6].w);
+    let glint_dot=saturate(dot(m.water[6].xyz,reflect(v,n)));
+    let glint=select(0.0,pow(max(glint_dot,1e-6),m.water[6].w),glint_dot>0.0);
     return body+sky*mirror+reflection.rgb*select(vec3f(1.),frame.specular.rgb,shaded)*glint;
 }
 
@@ -310,7 +336,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let mode=u32(slot.response.x);
     if mode==0u || slot.status.w==0.0 {return color;}
     let gray=dot(color.rgb, vec3f(0.2126,0.7152,0.0722));
-    let rim=pow(1.0-saturate(dot(n,eye)),max(1.0,slot.response.w))*slot.response.z;
+    let rim=pow(max(1.0-saturate(dot(n,eye)),1e-6),max(1.0,slot.response.w))*slot.response.z;
     let tint=slot.status.rgb;
     var rgb=color.rgb;
     var opacity=1.0;
@@ -319,7 +345,8 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         case 2u: {rgb=(color.rgb+rim)*tint; opacity=slot.response.y;}
         case 3u: {rgb=gray*tint;}
         case 4u: {
-            let spec=pow(saturate(dot(n,normalize(light+eye))),max(1.0,slot.response.w));
+            let ndoth=saturate(dot(n,normalize(light+eye)));
+            let spec=select(0.0,pow(max(ndoth,1e-6),max(1.0,slot.response.w)),ndoth>0.0);
             rgb=(color.rgb+rim)*tint+vec3f(spec*slot.response.z);
         }
         default: {}
@@ -334,7 +361,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
 
     let uv = (i.world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
-    let visibility = textureSample(sight, clamp_sampler, uv).r;
+    let visibility = fow_visibility(uv);
     let shadow_factor = shadow_visibility(i.world);
     let s=evaluate(i,m,base.rgb,front,eye,ts,shadow_factor);
     var color = s.color;
@@ -387,7 +414,15 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         let lit=pixel.rgb*visibility*(1.0-fog_f);
         return Pixel(vec4f(lit,pixel.a),owner.outline);
     }
-    var lit=mix(pixel.rgb*frame.ambient_fog.w+frame.veil.rgb,pixel.rgb,visibility);
+    var lit=pixel.rgb;
+    if visibility < 1.0 {
+        let lum=dot(pixel.rgb,vec3f(0.3,0.59,0.11));
+        let fow_scale=frame.ambient_fog.w;
+        let fow_darkness=select(1.0,1.0/max(fow_scale,1e-4),fow_scale>0.0);
+        let fow_luma=max(pow(max(lum,1e-6),fow_darkness),0.5);
+        let fogged=pixel.rgb*fow_scale+frame.veil.rgb*fow_luma;
+        lit=mix(fogged,pixel.rgb,visibility);
+    }
     if frame.shade.w>0. {
         lit=mix(lit,frame.fog.rgb,fog_f);
     }

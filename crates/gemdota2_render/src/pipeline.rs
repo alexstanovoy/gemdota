@@ -340,8 +340,8 @@ pub(crate) fn create_surface_pipeline(
             stencil: Default::default(),
             bias: if shadow {
                 wgpu::DepthBiasState {
-                    constant: 1,
-                    slope_scale: 1.,
+                    constant: 2,
+                    slope_scale: 4.5,
                     clamp: 0.,
                 }
             } else {
