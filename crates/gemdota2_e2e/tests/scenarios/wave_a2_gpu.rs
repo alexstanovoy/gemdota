@@ -140,7 +140,27 @@ fn resize_preserves_hud_and_scene() {
     )
     .unwrap();
 
+    // Verify incremental add_overlay_page appends a new page without rebuilding the GPU scene.
+    let added_page = presenter.register_overlay_page(gemdota2_present::OwnedPage {
+        size: [2, 2],
+        display: [2, 2],
+        layers: 1,
+        mips: 1,
+        format: gemdota2_present::PageFormat::Rgba8UnormSrgb,
+        data: vec![255; 16],
+    });
+    let _third_pixels = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        at(6_000_000),
+        resized,
+        format,
+    )
+    .unwrap();
+
     let (_, vp_size) = presenter.hud_ui().unwrap().viewport().physical_bounds();
+    let expected_base_pages = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize;
     expect(
         (
             builds_before,
@@ -149,7 +169,6 @@ fn resize_preserves_hud_and_scene() {
             presenter.scores_open(),
             presenter.viewport(),
             vp_size,
-            presenter.overlay_page_count(),
             presenter.world_page_count(),
             presenter.particle_pipeline_compiles(),
             first_pixels.len(),
@@ -165,13 +184,19 @@ fn resize_preserves_hud_and_scene() {
                 true,
                 resized,
                 [resized[0] as i32, resized[1] as i32],
-                1,
                 0,
                 3,
                 (initial[0] * initial[1] * 4) as usize,
                 (resized[0] * resized[1] * 4) as usize,
                 true,
             ),
+        ),
+    );
+    expect(
+        (added_page.get() as usize, presenter.overlay_page_count()),
+        Expected::contract(
+            "incremental add_overlay_page appends at OVERLAY_STATIC_PAGE_BASE without rebuilding GPU scene",
+            (expected_base_pages, expected_base_pages + 1),
         ),
     );
 }
@@ -247,6 +272,224 @@ fn entity_id_keyed_actors_do_not_clobber() {
         Expected::contract(
             "two entities sharing one ActorRig keep independent non-clobbered per-EntityId bone palettes",
             (1, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
+    let (bytes, target_tick) = record_two_same_heroes("rebase");
+    let feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
+    let ability_count = feed
+        .snapshot(at(0))
+        .frame
+        .unwrap()
+        .hero(SlotId(0))
+        .unwrap()
+        .observation()
+        .abilities
+        .iter()
+        .filter(|a| a.visible)
+        .count();
+
+    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a4-rebase"), true)).unwrap();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let size = [640, 360];
+
+    let mut presenter = Presenter::new(feed, at(0), size);
+    let mut hud = ui::bar(ability_count);
+    hud.resize(gemdota2_ui::Viewport::new(size[0] as i32, size[1] as i32).unwrap());
+    presenter
+        .mount_hud(hud, Vec::new(), BTreeMap::new())
+        .unwrap();
+    presenter.attach_gpu(
+        ctx.device.clone(),
+        ctx.queue.clone(),
+        format,
+        size,
+        Batching::Direct,
+    );
+    presenter
+        .input(
+            at(1_000_000),
+            Input::Transport(Control::Seek(Tick::from_record(target_tick))),
+        )
+        .unwrap();
+    let p1 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(2_000_000), size, format)
+        .unwrap();
+
+    // Switch Radiant -> Dire -> Spectator and seek back to tick 1: every epoch change must rebase
+    // in place without triggering a full GPU scene rebuild.
+    presenter
+        .input(at(3_000_000), Input::Perspective(Perspective::Team(Team::Dire)))
+        .unwrap();
+    let p2 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(4_000_000), size, format)
+        .unwrap();
+
+    presenter
+        .input(at(5_000_000), Input::Perspective(Perspective::Spectator))
+        .unwrap();
+    let p3 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(6_000_000), size, format)
+        .unwrap();
+
+    presenter
+        .input(at(7_000_000), Input::Transport(Control::Seek(Tick::from_record(1))))
+        .unwrap();
+    let p4 = render_and_readback(&ctx.device, &ctx.queue, &mut presenter, at(8_000_000), size, format)
+        .unwrap();
+
+    expect(
+        (
+            presenter.scene_rebuild_count(),
+            presenter.scene_rebase_count() >= 3,
+            presenter.particle_pipeline_compiles(),
+            p1.iter().any(|&b| b > 0),
+            p2.iter().any(|&b| b > 0),
+            p3.iter().any(|&b| b > 0),
+            p4.iter().any(|&b| b > 0),
+        ),
+        Expected::contract(
+            "seek and perspective switches rebase GPU instances/particles/fog without rebuilding the GPU scene",
+            (1, true, 3, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
+    use dotaoss_proto::{EntityId, Role, ServerMsg};
+    use gemdota2_engine::api::Duration;
+
+    let (trace, axe_template) = {
+        let server = Server::demo();
+        let mut radiant = server.connect("left");
+        radiant.record_network();
+        radiant.until("first player seated", |app| {
+            app.lobby().slot == Some(SlotId(0))
+        });
+        let mut dire = server.connect("right");
+        for client in [&mut radiant, &mut dire] {
+            client.until("selection", |app| app.phase() == Phase::Selecting);
+            client.act(Input::LockIn(HeroId::AXE));
+        }
+        for client in [&mut radiant, &mut dire] {
+            client.until("playing", |app| app.phase() == Phase::Playing);
+        }
+        for _ in 0..4 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let tpl = radiant
+            .frame()
+            .hero(SlotId(0))
+            .unwrap()
+            .observation()
+            .template
+            .unwrap();
+        let trace = radiant.take_network();
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        (trace, tpl)
+    };
+
+    let actor_pack = ActorPack::cook([axe_template]);
+    let pack = actor_pack.index();
+    let shards = actor_pack.shards();
+
+    let mut presenter = Presenter::new(Match::network(), at(0), [640, 360]);
+    presenter
+        .input(
+            at(0),
+            Input::Connect {
+                name: "left".into(),
+                role: Role::Player,
+            },
+        )
+        .unwrap();
+    feed_all_shards(&mut presenter, at(0), pack, None, |p, req| {
+        p.decode(req, &shards[req.ordinal()])
+    })
+    .unwrap();
+
+    // Feed real wire messages while cloning the Axe hero into 12 simultaneous same-model units
+    // inside every ServerMsg::Snapshot (> HERO_MODEL_POOL_CAPACITY == 8).
+    let mut last_at = at(0);
+    for (stamp, frame) in trace.deliveries(|_| Duration::from_nanos(0)) {
+        let mut msg: ServerMsg = dotaoss_proto::decode_payload(&frame[4..]).unwrap();
+        if let ServerMsg::Snapshot { view } = &mut msg
+            && let Some(base_hero) = view
+                .units
+                .iter()
+                .find(|u| u.template == Some(axe_template))
+                .cloned()
+        {
+            for extra in 0..10_u32 {
+                let mut clone = base_hero.clone();
+                clone.id = EntityId {
+                    idx: 1000 + extra,
+                    generation: 1,
+                };
+                clone.is_illusion = true;
+                clone.effects.push(dotaoss_proto::EffectView {
+                    id: dotaoss_proto::EffectId::ILLUSION,
+                    ticks_left: Some(600),
+                    stacks: None,
+                    caster: Some(base_hero.id),
+                    inflictor: None,
+                    ticks_total: Some(600),
+                    effective_controls: 0,
+                });
+                clone.pos = Vec2::from_ints(7000 + (extra as i32) * 120, 7000);
+                view.units.push(clone);
+            }
+        }
+        presenter.on_server_msg(stamp, msg).unwrap();
+        last_at = stamp;
+    }
+
+    let ctx = pollster::block_on(gpu::request_headless(Some("wave-a4-clones"), true)).unwrap();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    presenter.attach_gpu(
+        ctx.device.clone(),
+        ctx.queue.clone(),
+        format,
+        [640, 360],
+        Batching::Direct,
+    );
+    let present_at = last_at.after(Duration::from_nanos(16_666_667)).unwrap();
+    let pixels = render_and_readback(
+        &ctx.device,
+        &ctx.queue,
+        &mut presenter,
+        present_at,
+        [640, 360],
+        format,
+    )
+    .unwrap();
+
+    let base_actor_draws = presenter
+        .client_mut()
+        .prepare_frame(present_at)
+        .unwrap()
+        .unwrap()
+        .draw
+        .actors
+        .iter()
+        .filter(|a| a.draw_key.part == 0)
+        .count();
+    expect(
+        (
+            base_actor_draws,
+            presenter.client().cast().actors_capped() >= 4,
+            pixels.len(),
+        ),
+        Expected::contract(
+            "12 same-model hero clones deterministically cap to HERO_MODEL_POOL_CAPACITY (8) with zero model-pool error",
+            (
+                gemdota2_client::cast::HERO_MODEL_POOL_CAPACITY,
+                true,
+                640 * 360 * 4,
+            ),
         ),
     );
 }

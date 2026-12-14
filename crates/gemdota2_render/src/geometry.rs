@@ -97,8 +97,8 @@ impl Geometry {
                 }
             }
         }
-        if g.buckets.len() + 1 + usize::from(scene.overlay.is_some()) > MAX_DRAWS {
-            return Err(Error::Limit("draws including shadow and composite"));
+        if g.buckets.len() > MAX_DRAWS {
+            return Err(Error::Limit("world and actor draws"));
         }
         for bucket in &mut g.buckets {
             bucket.output = g.visible;

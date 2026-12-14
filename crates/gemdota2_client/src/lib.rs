@@ -13,6 +13,7 @@ pub mod hud;
 pub mod hydrate;
 pub mod input;
 pub mod menu;
+pub mod overlay_pages;
 pub mod view;
 
 pub use input::{HostEvent, Modifiers, TransportStatus};
@@ -25,8 +26,8 @@ use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
 use gemdota2_draw::{
-    Bone, DrawError, DrawFrame, FrameDigest, GameMicros, OverlayFrame, OwnedPage, ResidencyKey,
-    Sample, overlay::Publication,
+    Bone, DrawError, DrawFrame, FrameDigest, GameMicros, OverlayFrame, OverlayPageId, OwnedPage,
+    ResidencyKey, Sample, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, FrameHeader, Gesture, Hover, Input,
@@ -134,7 +135,7 @@ pub struct Client {
     scene_reader: SceneReader,
     audio: audio::AudioStage,
     hydrated: hydrate::Hydrated,
-    extra_pages: Vec<OwnedPage>,
+    overlay_pages: overlay_pages::OverlayPageRegistry,
     viewport: [u32; 2],
     cursor: [u32; 2],
     pan_keys: [bool; 4],
@@ -165,7 +166,7 @@ impl Client {
             scene_reader: SceneReader::default(),
             audio: audio::AudioStage::silent(at),
             hydrated: hydrate::Hydrated::default(),
-            extra_pages: Vec::new(),
+            overlay_pages: overlay_pages::OverlayPageRegistry::new(),
             viewport: clamped,
             cursor: [clamped[0] / 2, clamped[1] / 2],
             pan_keys: [false; 4],
@@ -204,6 +205,7 @@ impl Client {
             },
         )?;
         self.hydrated = hydrate::Hydrated::default();
+        self.overlay_pages.reset();
         self.cast.reset();
         self.effects.reset_compiled();
         self.hud.clear();
@@ -381,7 +383,8 @@ impl Client {
         {
             if let Some(built) = hydrate::build_hud_from_pack(pack, assets, desc, self.viewport, at)
             {
-                let table = hydrate::build_overlay_table(
+                let (texture_regions, regions) = hydrate::register_overlay_textures(
+                    &mut self.overlay_pages,
                     pack,
                     assets,
                     &built.texture_links,
@@ -389,10 +392,10 @@ impl Client {
                 );
                 self.hydrated.hud_texture_links = built.texture_links;
                 self.hydrated.hud_image_links = built.image_links;
-                self.hydrated.overlay_links = table.links;
-                if self.hud.mount(built.hud, Vec::new(), table.regions).is_ok() {
+                if self.hud.mount(built.hud, Vec::new(), regions).is_ok() {
                     if let Some((_, surface)) = &mut self.hud.hud {
-                        surface.texture_regions = table.texture_regions;
+                        surface.texture_links = self.hydrated.hud_texture_links.clone();
+                        surface.texture_regions = texture_regions;
                     }
                     self.hydrated.hud_hydrated = true;
                     hud_mounted = true;
@@ -508,13 +511,25 @@ impl Client {
     }
 
     #[must_use]
-    pub fn overlay_texture_links(&self) -> &[Link<Texture>] {
-        &self.hydrated.overlay_links
+    pub fn overlay_page_entries(&self) -> &[overlay_pages::OverlayPageSource] {
+        self.overlay_pages.entries()
     }
 
     #[must_use]
-    pub fn extra_overlay_pages(&self) -> &[OwnedPage] {
-        &self.extra_pages
+    pub fn overlay_page_keys(&self) -> &[ResidencyKey] {
+        self.overlay_pages.keys()
+    }
+
+    /// Append a host- or menu-supplied image page into the unified append-only overlay registry.
+    pub fn register_overlay_page(&mut self, page: OwnedPage) -> OverlayPageId {
+        self.overlay_pages.register_owned_page(page)
+    }
+
+    /// Intern a resident pack texture into the unified append-only overlay registry (usable by menus or HUD).
+    pub fn register_overlay_pack_texture(&mut self, link: Link<Texture>) -> Option<PaintRegion> {
+        let app = self.session.app();
+        let (pack, assets) = (app.pack()?, app.assets()?);
+        self.overlay_pages.register_pack_texture(pack, assets, link)
     }
 
     #[must_use]
@@ -633,9 +648,11 @@ impl Client {
         self.ally_click = policy;
     }
 
-    pub fn mount_overlay_pages(&mut self, pages: Vec<OwnedPage>) {
-        self.extra_pages = pages;
-        self.bump_scene_revision();
+    pub fn mount_overlay_pages(&mut self, pages: Vec<OwnedPage>) -> Vec<OverlayPageId> {
+        pages
+            .into_iter()
+            .map(|page| self.overlay_pages.register_owned_page(page))
+            .collect()
     }
 
     pub fn mount_hud(
@@ -652,6 +669,22 @@ impl Client {
     #[must_use]
     pub fn hud_ui(&self) -> Option<&gemdota2_ui::Ui> {
         self.hud.ui()
+    }
+
+    #[must_use]
+    pub fn hud_texture_links(&self) -> &[Link<Texture>] {
+        self.hud
+            .hud
+            .as_ref()
+            .map_or(&[], |(_, s)| s.texture_links.as_slice())
+    }
+
+    #[must_use]
+    pub fn hud_image_paths(&self) -> &[String] {
+        self.hud
+            .hud
+            .as_ref()
+            .map_or(&[], |(_, s)| s.paths.as_slice())
     }
 
     pub fn mount_selection(
@@ -706,7 +739,7 @@ impl Client {
             if self.last_epoch.is_some_and(|prev| prev != epoch) {
                 self.effects.clear_active();
                 self.scene_reader.invalidate();
-                self.bump_scene_revision();
+                self.fog.invalidate();
             }
             self.last_epoch = Some(epoch);
             self.audio
@@ -1184,15 +1217,14 @@ impl Client {
                     &mut self.hydrated.hud_image_links,
                     Some(hud),
                 ) {
-                    let table = hydrate::build_overlay_table(
+                    let (texture_regions, regions) = hydrate::register_overlay_textures(
+                        &mut self.overlay_pages,
                         pack,
                         assets,
                         &self.hydrated.hud_texture_links,
                         &self.hydrated.hud_image_links,
                     );
-                    self.hydrated.overlay_links = table.links;
-                    self.hud.set_regions(table.texture_regions, table.regions)?;
-                    revision_bumped = true;
+                    self.hud.set_regions(texture_regions, regions)?;
                 }
             }
             snap.frame.as_ref().map_or(
@@ -1209,6 +1241,11 @@ impl Client {
             self.bump_scene_revision();
         }
         Ok(Some(cut))
+    }
+
+    /// Mark the CPU FoW grid dirty so the next frame uploads a full fog baseline patch.
+    pub fn invalidate_fog(&mut self) {
+        self.fog.invalidate();
     }
 
     /// Invalidate incremental GPU delta trackers (FoW dirty rect and retained UI surface)
@@ -1255,16 +1292,18 @@ impl Client {
             ),
         };
 
+        let page_keys = self.overlay_pages.keys();
         let (ui_ready, overlay) = if phase == Phase::Selecting {
-            match self.menu.bind_and_refresh(at, snap.lobby)? {
+            match self.menu.bind_and_refresh(at, snap.lobby, page_keys)? {
                 Some(frame) => (true, frame),
                 None => (false, OverlayFrame::default()),
             }
         } else if snap.frame.is_some() {
             let refreshed = if bind_hud {
-                self.hud.bind_and_refresh(self.session.app(), &snap)?
+                self.hud
+                    .bind_and_refresh(self.session.app(), &snap, page_keys)?
             } else {
-                self.hud.refresh_surface()?
+                self.hud.refresh_surface(page_keys)?
             };
             match refreshed {
                 Some(frame) => (true, frame),

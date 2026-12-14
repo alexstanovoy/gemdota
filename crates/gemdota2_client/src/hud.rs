@@ -1,6 +1,7 @@
 //! Mode-blind Panorama HUD stage, retained `UiSurface`, and canonical `DrawList` hashing.
 use crate::{ClientError, hydrate::panorama_image_path};
-use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
+use gemdota2_assets::{Link, Texture};
+use gemdota2_draw::{MAX_OVERLAY_DRAWS, OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama};
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
@@ -21,8 +22,10 @@ pub struct UiSurface {
     raw: OverlayCut,
     pub publication: Publication,
     pub paths: Vec<String>,
+    pub texture_links: Vec<Link<Texture>>,
     pub texture_regions: Vec<Option<PaintRegion>>,
     pub regions: BTreeMap<String, PaintRegion>,
+    pub clamped_frames: u64,
 }
 
 impl UiSurface {
@@ -39,8 +42,10 @@ impl UiSurface {
             raw: OverlayCut::default(),
             publication: Publication::default(),
             paths,
+            texture_links: Vec::new(),
             texture_regions: Vec::new(),
             regions,
+            clamped_frames: 0,
         })
     }
 
@@ -76,6 +81,9 @@ impl UiSurface {
             .map_err(|e| e.to_string())?;
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
+        if self.publication.clamp_to_max_runs(MAX_OVERLAY_DRAWS) {
+            self.clamped_frames = self.clamped_frames.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -85,8 +93,11 @@ impl UiSurface {
     }
 
     #[must_use]
-    pub fn overlay_frame(&self) -> OverlayFrame {
-        self.publication.overlay_frame(hash_draw_list(&self.list))
+    pub fn overlay_frame(&self, page_keys: &[ResidencyKey]) -> OverlayFrame {
+        self.publication.overlay_frame(
+            hash_draw_list(&self.list, &self.texture_links, &self.paths),
+            page_keys.to_vec(),
+        )
     }
 }
 
@@ -176,23 +187,27 @@ impl HudStage {
         Ok(true)
     }
 
-    pub fn refresh_surface(&mut self) -> Result<Option<OverlayFrame>, ClientError> {
+    pub fn refresh_surface(
+        &mut self,
+        page_keys: &[ResidencyKey],
+    ) -> Result<Option<OverlayFrame>, ClientError> {
         let Some((hud, surface)) = &mut self.hud else {
             return Ok(None);
         };
         surface.refresh(hud.ui()).map_err(ClientError::Ui)?;
-        Ok(Some(surface.overlay_frame()))
+        Ok(Some(surface.overlay_frame(page_keys)))
     }
 
     pub fn bind_and_refresh(
         &mut self,
         app: &ClientApp<Session>,
         snap: &MatchSnapshot<'_>,
+        page_keys: &[ResidencyKey],
     ) -> Result<Option<OverlayFrame>, ClientError> {
         if !self.bind_snapshot(app, snap)? {
             return Ok(None);
         }
-        self.refresh_surface()
+        self.refresh_surface(page_keys)
     }
 }
 
@@ -221,9 +236,14 @@ fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {
     }
 }
 
-/// Canonical BLAKE3 digest of a `gemdota2_ui::draw::DrawList` (ops, clips, quads, glyph keys, text).
+/// Canonical BLAKE3 digest of a `gemdota2_ui::draw::DrawList` (ops, clips, quads, glyph keys, text),
+/// hashing `Link<Texture>` digests for `ImageSource::Texture` rather than arbitrary numeric IDs.
 #[must_use]
-pub fn hash_draw_list(list: &DrawList) -> ResidencyKey {
+pub fn hash_draw_list(
+    list: &DrawList,
+    texture_links: &[Link<Texture>],
+    paths: &[String],
+) -> ResidencyKey {
     let mut h = blake3::Hasher::new();
     h.update(&(list.ops().len() as u64).to_le_bytes());
     for &op in list.ops() {
@@ -271,8 +291,18 @@ pub fn hash_draw_list(list: &DrawList) -> ResidencyKey {
                 h.update(s.as_bytes());
             }
             Source::Image(ImageSource::Texture(id)) => {
-                h.update(&[2]);
-                h.update(&id.get().to_le_bytes());
+                let index = (id.get() as usize).saturating_sub(1);
+                if let Some(&link) = texture_links.get(index) {
+                    h.update(&[2]);
+                    h.update(&link.digest());
+                } else if let Some(path) = paths.get(index) {
+                    h.update(&[5]);
+                    h.update(&(path.len() as u64).to_le_bytes());
+                    h.update(path.as_bytes());
+                } else {
+                    h.update(&[6]);
+                    h.update(&id.get().to_le_bytes());
+                }
             }
             Source::Gradient(s) => {
                 h.update(&[3]);

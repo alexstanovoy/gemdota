@@ -77,6 +77,32 @@ impl State {
         self.dirty = true;
     }
 
+    /// Re-anchor instance tracking and fog to a new viewer epoch/sequence while preserving
+    /// geometry pools, pipelines, and the retained overlay surface.
+    pub fn rebase(&mut self, epoch: Epoch, first_sequence: u64, queue: &wgpu::Queue) {
+        self.epoch = epoch;
+        self.sequence = first_sequence;
+        self.life.fill(Life::default());
+        self.pending.fill(None);
+        self.touched.clear();
+        self.slots.fill(GpuSlot::default());
+        self.bones.fill(GpuBone::default());
+        self.dirty_slots.fill(true);
+        self.dirty_palettes.fill(true);
+        self.dirty = true;
+        let w = self.fog.width();
+        let h = self.fog.height();
+        let zeros = vec![0u8; (w * h) as usize];
+        self.queued_bytes += Patch {
+            texture: &self.fog,
+            layer: 0,
+            origin: [0, 0],
+            size: [w, h],
+            bytes: &zeros,
+        }
+        .upload(queue);
+    }
+
     pub fn check_epoch(&self, epoch: Epoch) -> Result<(), Error> {
         if epoch != self.epoch {
             return Err(Error::Epoch {

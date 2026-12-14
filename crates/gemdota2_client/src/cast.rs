@@ -14,6 +14,12 @@ use std::{
     sync::Arc,
 };
 
+/// Fixed per-model GPU instance pool capacity for heroes (including illusions/clones).
+pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
+
+/// Fixed per-model GPU instance pool capacity for non-hero units (creeps, structures, summons).
+pub const UNIT_MODEL_POOL_CAPACITY: usize = 64;
+
 /// One bone-merged wearable equipment specification attached to a base `ActorRig`.
 pub struct WearableSpec {
     pub model: Link<Model>,
@@ -150,6 +156,7 @@ pub struct Cast {
     poses: BTreeMap<EntityId, ActorPose>,
     attempted_templates: BTreeSet<UnitTemplateId>,
     last_residency_version: u64,
+    actors_capped: u64,
 }
 
 impl Cast {
@@ -158,6 +165,12 @@ impl Cast {
         self.poses.clear();
         self.attempted_templates.clear();
         self.last_residency_version = 0;
+        self.actors_capped = 0;
+    }
+
+    #[must_use]
+    pub fn actors_capped(&self) -> u64 {
+        self.actors_capped
     }
 
     #[must_use]
@@ -241,7 +254,8 @@ impl Cast {
     }
 
     /// Evaluate live poses for every visible rigged unit and emit canonical `ActorDraw`s
-    /// sorted strictly by `DrawKey`.
+    /// sorted strictly by `DrawKey`, deterministically capping instances per `(model, skin)`
+    /// to its pool capacity so >8 same-model heroes/illusions never overflow GPU model pools.
     pub fn stage_actors(
         &mut self,
         frame: &WorldFrame<'_>,
@@ -249,7 +263,10 @@ impl Cast {
     ) -> Vec<ActorDraw> {
         let mut active_entities = BTreeSet::new();
         let mut actors = Vec::new();
-        for unit in frame.units() {
+        let mut per_model_counts: BTreeMap<(Link<Model>, u16), usize> = BTreeMap::new();
+        let mut units: Vec<_> = frame.units().collect();
+        units.sort_by_key(UnitSample::key);
+        for unit in units {
             let obs = unit.observation();
             let Some(template) = obs.template else {
                 continue;
@@ -257,6 +274,18 @@ impl Cast {
             let Some(rig) = self.rigs.get(&template) else {
                 continue;
             };
+            let pool_cap = if rig.is_hero {
+                HERO_MODEL_POOL_CAPACITY
+            } else {
+                UNIT_MODEL_POOL_CAPACITY
+            };
+            let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
+            if *base_count >= pool_cap {
+                self.actors_capped = self.actors_capped.saturating_add(1);
+                continue;
+            }
+            *base_count += 1;
+
             active_entities.insert(obs.id);
             let pose = self
                 .poses
@@ -302,6 +331,14 @@ impl Cast {
                 .zip(&pose.wearable_palettes)
                 .enumerate()
             {
+                let w_count = per_model_counts
+                    .entry((wearable.model, wearable.skin))
+                    .or_insert(0);
+                if *w_count >= pool_cap {
+                    self.actors_capped = self.actors_capped.saturating_add(1);
+                    continue;
+                }
+                *w_count += 1;
                 actors.push(ActorDraw {
                     draw_key: DrawKey {
                         pass: DrawPass::Opaque,

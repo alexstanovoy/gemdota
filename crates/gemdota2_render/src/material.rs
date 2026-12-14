@@ -67,6 +67,30 @@ enum Input<'a> {
 
 /// One material table and deduplicated mip chains per loaded asset graph.
 /// IDs are local to this table. Upload one page per compatible input.
+pub fn texture_page(
+    pack: &assets::Pack,
+    assets: &assets::Assets,
+    link: Link<Texture>,
+) -> Result<crate::OwnedPage, Error> {
+    let key = pack
+        .key(link)
+        .ok_or(Error::Invalid("unknown texture link"))?;
+    let AssetState::Ready(t) = assets.get(key) else {
+        return Err(Error::Invalid("texture unavailable"));
+    };
+    if t.cube() || t.volume() {
+        return Err(Error::Invalid("expected a 2D texture"));
+    }
+    Ok(crate::OwnedPage {
+        size: t.storage(),
+        display: t.display(),
+        layers: u32::from(t.layers()),
+        mips: t.levels().len() as u32,
+        format: format(t),
+        data: t.levels().concat(),
+    })
+}
+
 pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,

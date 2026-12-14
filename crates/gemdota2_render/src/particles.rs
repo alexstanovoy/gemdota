@@ -224,12 +224,7 @@ impl Renderer {
             self.resident -= old;
             return Ok(());
         }
-        if self.buckets.len()
-            + groups.len()
-            + 1
-            + self.state.paint.as_ref().map_or(0, |p| p.draws())
-            > crate::geometry::MAX_DRAWS
-        {
+        if groups.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
             return Err(Error::Limit("sprite draws"));
         }
         let count = groups.iter().try_fold(0_u32, |count, g| {
@@ -250,7 +245,7 @@ impl Renderer {
         let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
         let bytes = input_bytes + output_bytes + 16 * groups.len() as u64;
-        let limits = Limits::from_device(&self.device);
+        let limits = Limits::portable();
         if count.div_ceil(64) > limits.max_workgroups_per_dim()
             || input_bytes > limits.storage_cap()
             || self.resident - old + bytes > self.config.max_bytes
@@ -358,10 +353,10 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), Error> {
         self.state.check_epoch(frame.epoch)?;
-        if frame.sprites.len() > crate::geometry::MAX_DRAWS {
+        if frame.sprites.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
             return Err(Error::Limit("sprite draws"));
         }
-        let mut offsets = [0u32; crate::geometry::MAX_DRAWS];
+        let mut offsets = [0u32; gemdota2_draw::MAX_PARTICLE_DRAWS];
         for (dst, sprite) in offsets.iter_mut().zip(frame.sprites) {
             let span = frame
                 .evaluator
@@ -424,10 +419,6 @@ impl Renderer {
 }
 
 impl Particles {
-    pub fn draws(&self) -> usize {
-        self.groups.len()
-    }
-
     pub fn dispatch(
         &mut self,
         pipelines: &ParticlePipelines,

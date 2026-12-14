@@ -82,6 +82,17 @@ impl Projection {
         })
     }
 
+    /// Re-anchor projection to a new viewer epoch and sequence without rebuilding GPU geometry.
+    /// Clears all live instance tracking so the next `publish_with` spawns fresh instances.
+    pub fn rebase(&mut self, epoch: Epoch, first_sequence: u64) {
+        self.epoch = epoch;
+        self.next = first_sequence;
+        self.last = None;
+        self.live.fill(None);
+        self.staged.fill(None);
+        self.generations.fill(None);
+    }
+
     /// Supply all currently visible parts in (entity, part) order and the
     /// scratch delta vector. Advance slot generations only after acceptance.
     pub fn publish<'a>(

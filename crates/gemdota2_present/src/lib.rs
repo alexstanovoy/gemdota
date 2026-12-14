@@ -16,14 +16,18 @@ pub use gemdota2_client::{
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
 use gemdota2_assets::{AssetState, Assets, Link, Model, Pack, Texture};
-use gemdota2_draw::{PORTABLE_MAX_BUFFER_BYTES, SpriteDraw};
+use gemdota2_client::{
+    cast::{HERO_MODEL_POOL_CAPACITY, UNIT_MODEL_POOL_CAPACITY},
+    overlay_pages::OverlayPageSource,
+};
+use gemdota2_draw::{MAX_PARTICLE_DRAWS, PORTABLE_MAX_BUFFER_BYTES, SpriteDraw};
 use gemdota2_engine::api::{FrameHeader, Hover, Instant};
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, Overlay, Page, PageId,
     Projection, Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance,
-    from_wgpu_format,
+    from_wgpu_format, texture_page,
 };
 use std::{
     collections::BTreeMap,
@@ -41,7 +45,7 @@ const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey {
     generation: 0,
 };
 const ACTOR_BUCKET_BUDGET: usize = 84;
-const RESERVED_BUCKET_HEADROOM: usize = 72;
+const RESERVED_BUCKET_HEADROOM: usize = 36;
 
 #[derive(Debug)]
 pub enum PresentError {
@@ -103,8 +107,10 @@ struct GpuScene {
     world_model: Option<ModelId>,
     world_instances: Vec<WorldInstance>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
+    actor_pool_caps: BTreeMap<ModelId, usize>,
     particle_pages: BTreeMap<Link<Texture>, PageId>,
     has_overlay: bool,
+    uploaded_overlay_pages: usize,
 }
 
 /// Thin GPU presenter wrapping pure-CPU `gemdota2_client::Client` and driving `Renderer`.
@@ -113,6 +119,11 @@ pub struct Presenter {
     gpu: Option<GpuTarget>,
     scene: Option<GpuScene>,
     scene_rebuilds: u64,
+    scene_rebases: u64,
+    overlay_upload_fallbacks: u64,
+    particle_upload_failures: u64,
+    particle_draws_dropped: u64,
+    actors_capped: u64,
     #[cfg(feature = "snapshot")]
     last_capture: Option<capture::LastPresent>,
 }
@@ -144,6 +155,11 @@ impl Presenter {
             gpu: None,
             scene: None,
             scene_rebuilds: 0,
+            scene_rebases: 0,
+            overlay_upload_fallbacks: 0,
+            particle_upload_failures: 0,
+            particle_draws_dropped: 0,
+            actors_capped: 0,
             #[cfg(feature = "snapshot")]
             last_capture: None,
         }
@@ -221,6 +237,26 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn scene_rebase_count(&self) -> u64 {
+        self.scene_rebases
+    }
+
+    #[must_use]
+    pub fn overlay_upload_fallbacks(&self) -> u64 {
+        self.overlay_upload_fallbacks
+    }
+
+    #[must_use]
+    pub fn particle_upload_failures(&self) -> u64 {
+        self.particle_upload_failures
+    }
+
+    #[must_use]
+    pub fn actors_capped(&self) -> u64 {
+        self.actors_capped
+    }
+
+    #[must_use]
     pub fn particle_pipeline_compiles(&self) -> u64 {
         self.scene
             .as_ref()
@@ -286,19 +322,49 @@ impl Presenter {
         let revision = self.client.scene_revision();
         let gpu = self.gpu.as_ref().expect("checked gpu present");
 
-        let need_rebuild = self
-            .scene
-            .as_ref()
-            .is_none_or(|s| s.revision != revision || s.epoch != cut.epoch);
+        let need_rebuild = self.scene.as_ref().is_none_or(|s| s.revision != revision);
         if need_rebuild {
-            self.scene = Some(rebuild_gpu_scene(gpu, &self.client, cut, revision)?);
+            let built = rebuild_gpu_scene(
+                gpu,
+                &self.client,
+                cut,
+                revision,
+                &mut self.overlay_upload_fallbacks,
+                &mut self.particle_upload_failures,
+            )?;
+            self.scene = Some(built);
             self.scene_rebuilds = self.scene_rebuilds.saturating_add(1);
             self.client.reset_incremental_gpu_state()?;
-        } else if let Some(scene) = &mut self.scene
-            && scene.size != gpu.size
-        {
-            scene.renderer.resize(gpu.size)?;
-            scene.size = gpu.size;
+        } else if let Some(scene) = &mut self.scene {
+            if scene.epoch != cut.epoch {
+                scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
+                scene.projection.rebase(Epoch::new(cut.epoch), cut.sequence);
+                scene.epoch = cut.epoch;
+                self.scene_rebases = self.scene_rebases.saturating_add(1);
+                self.client.invalidate_fog();
+            }
+            if scene.size != gpu.size {
+                scene.renderer.resize(gpu.size)?;
+                scene.size = gpu.size;
+            }
+            if scene.has_overlay {
+                let entries = self.client.overlay_page_entries();
+                if entries.len() > scene.uploaded_overlay_pages {
+                    let app = self.client.session().app();
+                    let (pack, assets) = (app.pack(), app.assets());
+                    for entry in &entries[scene.uploaded_overlay_pages..] {
+                        let owned = stage_overlay_page(
+                            entry,
+                            pack,
+                            assets,
+                            &mut self.overlay_upload_fallbacks,
+                        );
+                        let added = scene.renderer.add_overlay_page(&owned.as_page())?;
+                        debug_assert_eq!(added.get() as usize, scene.uploaded_overlay_pages);
+                        scene.uploaded_overlay_pages += 1;
+                    }
+                }
+            }
         }
 
         let Some(prepared) = self.client.build_draw_frame(at, false)? else {
@@ -355,10 +421,18 @@ impl Presenter {
                 palette: &[],
             });
         }
+        let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
         for actor in &prepared.draw.actors {
             let Some(&model) = scene.actor_models.get(&(actor.model, actor.skin)) else {
                 continue;
             };
+            let cap = scene.actor_pool_caps.get(&model).copied().unwrap_or(0);
+            let count = used_per_model.entry(model).or_insert(0);
+            if *count >= cap {
+                self.actors_capped = self.actors_capped.saturating_add(1);
+                continue;
+            }
+            *count += 1;
             bodies.push(Body {
                 key: actor.draw_key.instance_key,
                 part: actor.draw_key.part,
@@ -372,11 +446,14 @@ impl Presenter {
 
         if !scene.particle_pages.is_empty() {
             let mut rows = Vec::with_capacity(prepared.draw.particles.rows.len());
-            let mut draws = Vec::with_capacity(prepared.draw.particles.draws.len());
+            let mut draws =
+                Vec::with_capacity(prepared.draw.particles.draws.len().min(MAX_PARTICLE_DRAWS));
             let mut cursor = 0usize;
             for draw in &prepared.draw.particles.draws {
                 let end = cursor.saturating_add(draw.count as usize);
-                if let Some(&page) = scene.particle_pages.get(&draw.texture)
+                if draws.len() >= MAX_PARTICLE_DRAWS {
+                    self.particle_draws_dropped = self.particle_draws_dropped.saturating_add(1);
+                } else if let Some(&page) = scene.particle_pages.get(&draw.texture)
                     && end <= prepared.draw.particles.rows.len()
                 {
                     rows.extend_from_slice(&prepared.draw.particles.rows[cursor..end]);
@@ -452,11 +529,45 @@ fn upload_actor_model<'a>(
         .ok()
 }
 
+fn placeholder_overlay_page() -> OwnedPage {
+    OwnedPage {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: vec![0, 0, 0, 0],
+    }
+}
+
+fn stage_overlay_page(
+    source: &OverlayPageSource,
+    pack: Option<&Pack>,
+    assets: Option<&Assets>,
+    fallbacks: &mut u64,
+) -> OwnedPage {
+    match source {
+        OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => placeholder_overlay_page(),
+        OverlayPageSource::Owned(page) => page.clone(),
+        OverlayPageSource::Pack(link) => {
+            if let (Some(pack), Some(assets)) = (pack, assets)
+                && let Ok(page) = texture_page(pack, assets, *link)
+            {
+                return page;
+            }
+            *fallbacks = fallbacks.saturating_add(1);
+            placeholder_overlay_page()
+        }
+    }
+}
+
 fn rebuild_gpu_scene(
     gpu: &GpuTarget,
     client: &Client,
     cut: FrameHeader,
     revision: u64,
+    overlay_upload_fallbacks: &mut u64,
+    particle_upload_failures: &mut u64,
 ) -> Result<GpuScene, PresentError> {
     let config = Config {
         size: gpu.size,
@@ -482,128 +593,160 @@ fn rebuild_gpu_scene(
         format: PageFormat::R8Unorm,
         data: &glyph_bytes,
     };
-    let extra: Vec<Page<'_>> = client
-        .extra_overlay_pages()
-        .iter()
-        .map(OwnedPage::as_page)
-        .collect();
+    let app = client.session().app();
+    let (pack_opt, assets_opt) = (app.pack(), app.assets());
+    let staged_overlay: Vec<OwnedPage> = if has_overlay {
+        client
+            .overlay_page_entries()
+            .iter()
+            .skip(1)
+            .map(|entry| {
+                stage_overlay_page(entry, pack_opt, assets_opt, overlay_upload_fallbacks)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let extra: Vec<Page<'_>> = staged_overlay.iter().map(OwnedPage::as_page).collect();
+    let uploaded_overlay_pages = if has_overlay { 1 + extra.len() } else { 0 };
     let overlay_cap = gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY;
     let limits = gpu::limits();
 
-    let app = client.session().app();
-    let (renderer, projection, world_model, world_instances, actor_models, particle_pages) =
-        if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
-            let desc = app.descriptor();
-            let mut upload = Upload::new(pack, assets, 768 << 20);
-            if let Some(flow) = gemdota2_client::hydrate::ready_water_flow(pack, assets, desc) {
-                upload = upload.with_water_flow(flow);
-            }
+    let (
+        renderer,
+        projection,
+        world_model,
+        world_instances,
+        actor_models,
+        actor_pool_caps,
+        particle_pages,
+    ) = if let (Some(pack), Some(assets)) = (pack_opt, assets_opt) {
+        let desc = app.descriptor();
+        let mut upload = Upload::new(pack, assets, 768 << 20);
+        if let Some(flow) = gemdota2_client::hydrate::ready_water_flow(pack, assets, desc) {
+            upload = upload.with_water_flow(flow);
+        }
 
-            let mut actor_models: BTreeMap<(Link<Model>, u16), ModelId> = BTreeMap::new();
-            for (_tpl, rig) in client.cast().ordered_rigs() {
-                if upload.bucket_count() >= ACTOR_BUCKET_BUDGET {
-                    break;
-                }
-                let capacity = if rig.is_hero { 8 } else { 64 };
-                let base_key = (rig.model, rig.skin);
-                if !actor_models.contains_key(&base_key)
-                    && let Some(id) =
-                        upload_actor_model(&mut upload, pack, assets, rig.model, rig.skin, capacity)
-                {
-                    actor_models.insert(base_key, id);
-                }
-                if rig.is_hero && actor_models.contains_key(&base_key) {
-                    for w in &rig.wearables {
-                        if upload.bucket_count() + 4 >= ACTOR_BUCKET_BUDGET {
-                            break;
-                        }
-                        let w_key = (w.model, w.skin);
-                        if !actor_models.contains_key(&w_key)
-                            && let Some(id) = upload_actor_model(
-                                &mut upload,
-                                pack,
-                                assets,
-                                w.model,
-                                w.skin,
-                                capacity,
-                            )
-                        {
-                            actor_models.insert(w_key, id);
-                        }
+        let mut actor_models: BTreeMap<(Link<Model>, u16), ModelId> = BTreeMap::new();
+        let mut actor_pool_caps: BTreeMap<ModelId, usize> = BTreeMap::new();
+        for (_tpl, rig) in client.cast().ordered_rigs() {
+            if upload.bucket_count() >= ACTOR_BUCKET_BUDGET {
+                break;
+            }
+            let capacity = if rig.is_hero {
+                HERO_MODEL_POOL_CAPACITY
+            } else {
+                UNIT_MODEL_POOL_CAPACITY
+            };
+            let base_key = (rig.model, rig.skin);
+            if !actor_models.contains_key(&base_key)
+                && let Some(id) = upload_actor_model(
+                    &mut upload,
+                    pack,
+                    assets,
+                    rig.model,
+                    rig.skin,
+                    capacity as u32,
+                )
+            {
+                actor_models.insert(base_key, id);
+                actor_pool_caps.insert(id, capacity);
+            }
+            if rig.is_hero && actor_models.contains_key(&base_key) {
+                for w in &rig.wearables {
+                    if upload.bucket_count() + 4 >= ACTOR_BUCKET_BUDGET {
+                        break;
+                    }
+                    let w_key = (w.model, w.skin);
+                    if !actor_models.contains_key(&w_key)
+                        && let Some(id) = upload_actor_model(
+                            &mut upload,
+                            pack,
+                            assets,
+                            w.model,
+                            w.skin,
+                            capacity as u32,
+                        )
+                    {
+                        actor_models.insert(w_key, id);
+                        actor_pool_caps.insert(id, capacity);
                     }
                 }
             }
+        }
 
-            let world_budget = Upload::max_draws()
-                .saturating_sub(upload.bucket_count() + RESERVED_BUCKET_HEADROOM);
-            let (world_model, world_instances) =
-                if let Some(world) = gemdota2_client::hydrate::ready_world(pack, assets, desc) {
-                    let uploaded =
-                        upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?;
-                    (uploaded.static_model, uploaded.instances)
-                } else {
-                    (None, Vec::new())
-                };
+        // Fixed deterministic world budget independent of how many unit templates have been seen.
+        let world_budget = Upload::max_draws()
+            .saturating_sub(ACTOR_BUCKET_BUDGET + RESERVED_BUCKET_HEADROOM);
+        let (world_model, world_instances) =
+            if let Some(world) = gemdota2_client::hydrate::ready_world(pack, assets, desc) {
+                let uploaded =
+                    upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?;
+                (uploaded.static_model, uploaded.instances)
+            } else {
+                (None, Vec::new())
+            };
 
-            for &link in client.overlay_texture_links() {
-                if upload.overlay_image(link).is_err() {
-                    // Overlay links were pre-filtered by hydrate::build_overlay_table; skip if staging budget is exhausted.
-                }
-            }
-
-            let mut particle_pages = BTreeMap::new();
-            for &link in client.particle_texture_links() {
-                if let Ok((image, _)) = upload.image(link) {
+        let mut particle_pages = BTreeMap::new();
+        for &link in client.particle_texture_links() {
+            match upload.image(link) {
+                Ok((image, _)) => {
                     particle_pages.insert(link, image.page);
                 }
-            }
-
-            let overlay_atlas = has_overlay.then_some((glyph_atlas, overlay_cap));
-            let (renderer, projection) =
-                upload.scene_with_overlay(cut, fog_size, overlay_atlas, &extra, |scene| {
-                    Ok::<_, gemdota2_render::Error>((
-                        Renderer::new(&gpu.device, &gpu.queue, config, scene)?,
-                        Projection::new(scene, &limits)?,
-                    ))
-                })?;
-            (
-                renderer,
-                projection,
-                world_model,
-                world_instances,
-                actor_models,
-                particle_pages,
-            )
-        } else {
-            let mut overlay_pages = Vec::new();
-            let overlay = has_overlay.then(|| {
-                overlay_pages.push(glyph_atlas);
-                overlay_pages.extend_from_slice(&extra);
-                Overlay {
-                    pages: &overlay_pages,
-                    capacity: overlay_cap,
+                Err(_) => {
+                    *particle_upload_failures = particle_upload_failures.saturating_add(1);
                 }
-            });
-            let scene = Scene {
-                epoch: Epoch::new(cut.epoch),
-                first_sequence: cut.sequence,
-                pages: &[],
-                materials: &[],
-                models: &[],
-                fog_size,
-                overlay,
-            };
-            let renderer = Renderer::new(&gpu.device, &gpu.queue, config, &scene)?;
-            let projection = Projection::new(&scene, &limits)?;
-            (
-                renderer,
-                projection,
-                None,
-                Vec::new(),
-                BTreeMap::new(),
-                BTreeMap::new(),
-            )
+            }
+        }
+
+        let overlay_atlas = has_overlay.then_some((glyph_atlas, overlay_cap));
+        let (renderer, projection) =
+            upload.scene_with_overlay(cut, fog_size, overlay_atlas, &extra, |scene| {
+                Ok::<_, gemdota2_render::Error>((
+                    Renderer::new(&gpu.device, &gpu.queue, config, scene)?,
+                    Projection::new(scene, &limits)?,
+                ))
+            })?;
+        (
+            renderer,
+            projection,
+            world_model,
+            world_instances,
+            actor_models,
+            actor_pool_caps,
+            particle_pages,
+        )
+    } else {
+        let mut overlay_pages = Vec::new();
+        let overlay = has_overlay.then(|| {
+            overlay_pages.push(glyph_atlas);
+            overlay_pages.extend_from_slice(&extra);
+            Overlay {
+                pages: &overlay_pages,
+                capacity: overlay_cap,
+            }
+        });
+        let scene = Scene {
+            epoch: Epoch::new(cut.epoch),
+            first_sequence: cut.sequence,
+            pages: &[],
+            materials: &[],
+            models: &[],
+            fog_size,
+            overlay,
         };
+        let renderer = Renderer::new(&gpu.device, &gpu.queue, config, &scene)?;
+        let projection = Projection::new(&scene, &limits)?;
+        (
+            renderer,
+            projection,
+            None,
+            Vec::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+    };
 
     Ok(GpuScene {
         revision,
@@ -614,7 +757,9 @@ fn rebuild_gpu_scene(
         world_model,
         world_instances,
         actor_models,
+        actor_pool_caps,
         particle_pages,
         has_overlay,
+        uploaded_overlay_pages,
     })
 }

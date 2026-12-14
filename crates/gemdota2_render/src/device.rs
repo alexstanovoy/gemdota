@@ -28,8 +28,8 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    pub fn from_device(device: &wgpu::Device) -> Self {
-        Self::from_wgpu(&device.limits())
+    pub fn portable() -> Self {
+        Self::from_wgpu(&wgpu::Limits::default())
     }
 
     pub fn from_wgpu(limits: &wgpu::Limits) -> Self {

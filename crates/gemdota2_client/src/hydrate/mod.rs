@@ -3,19 +3,20 @@
 //!
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
+use crate::overlay_pages::OverlayPageRegistry;
 use dotaoss_proto::{AbilityId, HeroId, ItemId};
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
     AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Pack, SourceModel, SourcePanorama,
     SourceParticle, SourceSound, Texture, World,
-    texture::{Class, Packing, Role},
+    texture::{Class, Role},
     world::WorldLighting,
 };
 use gemdota2_audio::{
     Bindings, Catalog, Clip, Cooker, Epoch as AudioEpoch, Media, Perspective as AudioPerspective,
     Routing, Seed,
 };
-use gemdota2_draw::{Blend, OverlayPageId};
+use gemdota2_draw::Blend;
 use gemdota2_engine::api::{Instant, MatchHud, PaintRegion, Soundtrack, TickRate};
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
@@ -42,15 +43,7 @@ pub struct Hydrated {
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
-    pub overlay_links: Vec<Link<Texture>>,
     pub particle_textures: BTreeSet<Link<Texture>>,
-}
-
-/// Deterministic overlay page table mapped onto `OverlayPageId(1..)` (0 is the pinned glyph atlas).
-pub struct OverlayTable {
-    pub links: Vec<Link<Texture>>,
-    pub texture_regions: Vec<Option<PaintRegion>>,
-    pub regions: BTreeMap<String, PaintRegion>,
 }
 
 /// Decode and cache a `SequenceGraph` by its content-addressed `Link<SourceModel>`.
@@ -553,47 +546,27 @@ pub fn collect_stock_image_links(
     out.len() != before
 }
 
-/// Build the canonical deterministic overlay texture page table (`OverlayPageId(1..)`)
-/// matching `Upload::overlay_image` insertion order with zero GPU dependency.
-#[must_use]
-pub fn build_overlay_table(
+/// Register HUD texture links and stock image links into the client-wide append-only
+/// `OverlayPageRegistry`, returning resolved `PaintRegion` mappings without renumbering
+/// any previously assigned page.
+pub fn register_overlay_textures(
+    registry: &mut OverlayPageRegistry,
     pack: &Pack,
     assets: &Assets,
     hud_texture_links: &[Link<Texture>],
     hud_image_links: &BTreeMap<String, Link<Texture>>,
-) -> OverlayTable {
-    let mut links: Vec<Link<Texture>> = Vec::new();
-    let mut seen: BTreeMap<Link<Texture>, (OverlayPageId, bool)> = BTreeMap::new();
-    let mut intern = |link: Link<Texture>| -> Option<PaintRegion> {
-        if let Some(&(page, ycocg)) = seen.get(&link) {
-            return Some(PaintRegion::full(page.get(), 0, ycocg));
-        }
-        let key = pack.key(link)?;
-        let AssetState::Ready(tex) = assets.get(key) else {
-            return None;
-        };
-        if tex.cube() || tex.volume() {
-            return None;
-        }
-        let page = OverlayPageId::new(1 + links.len() as u32);
-        let ycocg = matches!(tex.packing(), Packing::YCoCg);
-        links.push(link);
-        seen.insert(link, (page, ycocg));
-        Some(PaintRegion::full(page.get(), 0, ycocg))
-    };
-
-    let texture_regions = hud_texture_links.iter().map(|&link| intern(link)).collect();
+) -> (Vec<Option<PaintRegion>>, BTreeMap<String, PaintRegion>) {
+    let texture_regions = hud_texture_links
+        .iter()
+        .map(|&link| registry.register_pack_texture(pack, assets, link))
+        .collect();
     let mut regions = BTreeMap::new();
     for (path, &link) in hud_image_links {
-        if let Some(region) = intern(link) {
+        if let Some(region) = registry.register_pack_texture(pack, assets, link) {
             regions.insert(path.clone(), region);
         }
     }
-    OverlayTable {
-        links,
-        texture_regions,
-        regions,
-    }
+    (texture_regions, regions)
 }
 
 pub struct AudioInit {

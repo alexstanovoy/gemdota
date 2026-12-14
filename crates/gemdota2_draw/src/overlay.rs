@@ -104,13 +104,41 @@ impl Publication {
 
     /// Snapshot the full retained overlay state for inclusion in a canonical `DrawFrame`.
     #[must_use]
-    pub fn overlay_frame(&self, draw_list_digest: ResidencyKey) -> OverlayFrame {
+    pub fn overlay_frame(
+        &self,
+        draw_list_digest: ResidencyKey,
+        page_keys: Vec<ResidencyKey>,
+    ) -> OverlayFrame {
         OverlayFrame {
             draw_list_digest,
+            page_keys,
             quads: self.retained_quads.clone(),
             clips: self.clips.clone(),
             gradients: self.gradients.clone(),
         }
+    }
+
+    /// Deterministically clamp retained quads so the resulting overlay draw runs fit
+    /// within `max_runs`. Returns `true` if any tail quads were truncated.
+    pub fn clamp_to_max_runs(&mut self, max_runs: usize) -> bool {
+        let keep = quad_limit_for_max_runs(&self.retained_quads, max_runs);
+        if keep >= self.retained_quads.len() {
+            return false;
+        }
+        self.retained_quads.truncate(keep);
+        self.length = keep as u32;
+        self.ranges.retain_mut(|(first, span)| {
+            let start = first.get() as usize;
+            if start >= keep {
+                return false;
+            }
+            let max_len = keep - start;
+            if span.len() > max_len {
+                span.end = span.start + max_len;
+            }
+            span.start < span.end
+        });
+        true
     }
 
     /// Populate this publication from pure `gemdota2_gpu_types::overlay` records.
@@ -195,6 +223,51 @@ impl Publication {
             }))
             .chain(std::iter::once(Delta::TruncateQuads(self.length)))
     }
+}
+
+/// Return the longest prefix of `quads` that can be scheduled within `max_runs`
+/// overlay draw batches (matching `gemdota2_render::overlay::Paint::schedule`).
+#[must_use]
+pub fn quad_limit_for_max_runs(quads: &[Quad], max_runs: usize) -> usize {
+    const GROUP: usize = 8;
+    if quads.is_empty() || max_runs == 0 {
+        return 0;
+    }
+    let mut runs = 0usize;
+    let mut current_group: Option<usize> = None;
+    let mut current_mask: Option<usize> = None;
+    let mut current_screen: Option<bool> = None;
+    for (i, q) in quads.iter().enumerate() {
+        let page = if q.gradient.is_some() {
+            OverlayPageId::ATLAS
+        } else {
+            q.page.unwrap_or(OverlayPageId::ATLAS)
+        };
+        let group = (page != OverlayPageId::ATLAS).then_some(page.get() as usize / GROUP);
+        let mask = q.opacity_mask.map(|m| m.page.get() as usize);
+        let screen = !matches!(q.blend, OverlayBlend::Normal);
+        let group_conflict = group.is_some() && current_group.is_some() && group != current_group;
+        let mask_conflict = mask.is_some() && current_mask.is_some() && mask != current_mask;
+        let blend_conflict = current_screen.is_some_and(|s| s != screen);
+        if group_conflict || mask_conflict || blend_conflict {
+            runs += 1;
+            if runs >= max_runs {
+                return i;
+            }
+            current_group = group;
+            current_mask = mask;
+            current_screen = Some(screen);
+        } else {
+            if group.is_some() {
+                current_group = group;
+            }
+            if mask.is_some() {
+                current_mask = mask;
+            }
+            current_screen.get_or_insert(screen);
+        }
+    }
+    quads.len()
 }
 
 fn convert_gradient(g: OverlayGradient) -> Gradient {

@@ -6,7 +6,7 @@ use gemdota2_assets::{
     AssetState, Assets, Descriptor, Link, Pack, Texture,
     texture::{Class, Role},
 };
-use gemdota2_draw::{ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey};
+use gemdota2_draw::{MAX_PARTICLE_DRAWS, ParticleDraw, ParticleFrame, ParticleRow, ResidencyKey};
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext};
 use gemdota2_particles::{
     ControlPoints, CpIndex, CpuParticleSim, GameTime as FxTime, Quat, Start as FxStart,
@@ -33,12 +33,19 @@ pub struct EffectStage {
     compiled: BTreeMap<AbilityId, Arc<SystemDefinition>>,
     active: VecDeque<ActiveParticle>,
     birth_index: Vec<(u64, usize)>,
+    draws_dropped: u64,
 }
 
 impl EffectStage {
     pub fn reset_compiled(&mut self) {
         self.compiled.clear();
         self.active.clear();
+        self.draws_dropped = 0;
+    }
+
+    #[must_use]
+    pub fn draws_dropped(&self) -> u64 {
+        self.draws_dropped
     }
 
     pub fn clear_active(&mut self) {
@@ -143,6 +150,7 @@ impl EffectStage {
         let mut draws = Vec::new();
         let mut state = FxGpuState::default();
         let birth_index = &mut self.birth_index;
+        let draws_dropped = &mut self.draws_dropped;
         self.active.retain_mut(|item| {
             if item.sim.advance(now, &item.points).is_err() {
                 return false;
@@ -151,6 +159,10 @@ impl EffectStage {
                 return false;
             }
             item.sim.root().render(|batch| {
+                if draws.len() >= MAX_PARTICLE_DRAWS {
+                    *draws_dropped = draws_dropped.saturating_add(1);
+                    return;
+                }
                 let Some((path, blend)) = hydrate::sprite_renderer_info(batch.renderer) else {
                     return;
                 };

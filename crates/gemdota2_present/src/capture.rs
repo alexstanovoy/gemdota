@@ -630,7 +630,7 @@ pub async fn execute_capture(
         .ok_or_else(|| PresentError::Capture("missing world view for capture".into()))?;
     let ui_snapshot = presenter
         .hud_ui()
-        .map(snapshot_ui)
+        .map(|ui| snapshot_ui(ui, presenter.hud_texture_links(), presenter.hud_image_paths()))
         .unwrap_or_else(empty_ui_snapshot);
     let actual_perspective =
         CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
@@ -814,9 +814,14 @@ fn empty_ui_snapshot() -> UiSnapshot {
     }
 }
 
-fn snapshot_ui(ui: &Ui) -> UiSnapshot {
+fn snapshot_ui(
+    ui: &Ui,
+    texture_links: &[gemdota2_assets::Link<gemdota2_assets::Texture>],
+    image_paths: &[String],
+) -> UiSnapshot {
     let list = ui.draw_list();
-    let draw_list_blake3 = gemdota2_client::hud::hash_draw_list(&list).to_hex();
+    let draw_list_blake3 =
+        gemdota2_client::hud::hash_draw_list(&list, texture_links, image_paths).to_hex();
 
     let mut image_quad_sizes: BTreeMap<u32, [i32; 2]> = BTreeMap::new();
     let mut gradient_panels: BTreeSet<u32> = BTreeSet::new();

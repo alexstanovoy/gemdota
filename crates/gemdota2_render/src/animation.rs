@@ -32,7 +32,7 @@ impl Renderer {
             self.clear_animation();
             return Ok(());
         }
-        let limits = crate::device::Limits::from_device(&self.device);
+        let limits = crate::device::Limits::portable();
         if actors.len() > limits.max_workgroups_per_dim() as usize {
             return Err(Error::Limit("animation workgroups"));
         }

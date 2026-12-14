@@ -108,6 +108,8 @@ pub struct ParticleFrame {
 pub struct OverlayFrame {
     /// Canonical BLAKE3 digest of the UI `DrawList` (ops, clips, glyph keys, quads, text).
     pub draw_list_digest: ResidencyKey,
+    /// Per-page content identity table (`OverlayPageId(i)` -> `page_keys[i]`).
+    pub page_keys: Vec<ResidencyKey>,
     /// Full retained paint-ordered quads currently on screen.
     pub quads: Vec<Quad>,
     /// Full active complex ancestor clip table.
@@ -443,6 +445,90 @@ impl CanonicalHasher {
         Ok(())
     }
 
+    fn view_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.u32(frame.viewport[0]);
+        self.u32(frame.viewport[1]);
+        self.i64(frame.game_micros.get());
+        self.view(&frame.view)
+    }
+
+    fn world_section(&mut self, frame: &DrawFrame) {
+        match frame.world_key {
+            Some(key) => {
+                self.u8(1);
+                self.residency_key(key);
+            }
+            None => self.u8(0),
+        }
+        self.i32(frame.sim_offset_q16[0]);
+        self.i32(frame.sim_offset_q16[1]);
+    }
+
+    fn actors_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.u64(frame.actors.len() as u64);
+        for actor in &frame.actors {
+            self.actor(actor)?;
+        }
+        Ok(())
+    }
+
+    fn fog_section(&mut self, frame: &DrawFrame) {
+        self.u32(frame.fog_size[0]);
+        self.u32(frame.fog_size[1]);
+        self.bytes(&frame.fog_visibility);
+    }
+
+    fn particles_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.u64(frame.particles.rows.len() as u64);
+        for row in &frame.particles.rows {
+            self.particle_row(row)?;
+        }
+        self.u64(frame.particles.draws.len() as u64);
+        for draw in &frame.particles.draws {
+            self.fixed_bytes(&draw.texture.digest());
+            self.residency_key(draw.texture_key);
+            self.u32(draw.count);
+            self.u8(draw.blend as u8);
+            self.f32_slice("particle.draw.uv", &draw.uv)?;
+        }
+        Ok(())
+    }
+
+    fn overlay_meta_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.residency_key(frame.overlay.draw_list_digest);
+        self.u64(frame.overlay.page_keys.len() as u64);
+        for &key in &frame.overlay.page_keys {
+            self.residency_key(key);
+        }
+        self.u64(frame.overlay.clips.len() as u64);
+        for clip in &frame.overlay.clips {
+            self.u32(clip.parent);
+            for c in clip.corners {
+                self.i32(c[0]);
+                self.i32(c[1]);
+            }
+            self.bool(clip.axes[0]);
+            self.bool(clip.axes[1]);
+            self.i32(clip.radius);
+            for r in clip.radii {
+                self.i32(r);
+            }
+        }
+        self.u64(frame.overlay.gradients.len() as u64);
+        for grad in &frame.overlay.gradients {
+            self.gradient(grad)?;
+        }
+        Ok(())
+    }
+
+    fn overlay_quads_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.u64(frame.overlay.quads.len() as u64);
+        for quad in &frame.overlay.quads {
+            self.quad(quad)?;
+        }
+        Ok(())
+    }
+
     fn finish(self) -> FrameDigest {
         FrameDigest(*self.hasher.finalize().as_bytes())
     }
@@ -453,66 +539,13 @@ impl DrawFrame {
     /// Rejects any NaN or non-finite floating-point value and normalizes `-0.0` to `+0.0`.
     pub fn digest(&self) -> Result<FrameDigest, DrawError> {
         let mut h = CanonicalHasher::new();
-        h.u32(self.viewport[0]);
-        h.u32(self.viewport[1]);
-        h.i64(self.game_micros.get());
-        h.view(&self.view)?;
-        match self.world_key {
-            Some(key) => {
-                h.u8(1);
-                h.residency_key(key);
-            }
-            None => h.u8(0),
-        }
-        h.i32(self.sim_offset_q16[0]);
-        h.i32(self.sim_offset_q16[1]);
-
-        h.u64(self.actors.len() as u64);
-        for actor in &self.actors {
-            h.actor(actor)?;
-        }
-
-        h.u32(self.fog_size[0]);
-        h.u32(self.fog_size[1]);
-        h.bytes(&self.fog_visibility);
-
-        h.u64(self.particles.rows.len() as u64);
-        for row in &self.particles.rows {
-            h.particle_row(row)?;
-        }
-        h.u64(self.particles.draws.len() as u64);
-        for draw in &self.particles.draws {
-            h.fixed_bytes(&draw.texture.digest());
-            h.residency_key(draw.texture_key);
-            h.u32(draw.count);
-            h.u8(draw.blend as u8);
-            h.f32_slice("particle.draw.uv", &draw.uv)?;
-        }
-
-        h.residency_key(self.overlay.draw_list_digest);
-        h.u64(self.overlay.clips.len() as u64);
-        for clip in &self.overlay.clips {
-            h.u32(clip.parent);
-            for c in clip.corners {
-                h.i32(c[0]);
-                h.i32(c[1]);
-            }
-            h.bool(clip.axes[0]);
-            h.bool(clip.axes[1]);
-            h.i32(clip.radius);
-            for r in clip.radii {
-                h.i32(r);
-            }
-        }
-        h.u64(self.overlay.gradients.len() as u64);
-        for grad in &self.overlay.gradients {
-            h.gradient(grad)?;
-        }
-        h.u64(self.overlay.quads.len() as u64);
-        for quad in &self.overlay.quads {
-            h.quad(quad)?;
-        }
-
+        h.view_section(self)?;
+        h.world_section(self);
+        h.actors_section(self)?;
+        h.fog_section(self);
+        h.particles_section(self)?;
+        h.overlay_meta_section(self)?;
+        h.overlay_quads_section(self)?;
         Ok(h.finish())
     }
 
@@ -520,73 +553,25 @@ impl DrawFrame {
     /// `particles`, `overlay_meta`, `overlay_quads`) to localize any cross-target divergence.
     pub fn section_digests(&self) -> Result<[(&'static str, FrameDigest); 7], DrawError> {
         let mut hv = CanonicalHasher::new();
-        hv.u32(self.viewport[0]);
-        hv.u32(self.viewport[1]);
-        hv.i64(self.game_micros.get());
-        hv.view(&self.view)?;
+        hv.view_section(self)?;
 
         let mut hw = CanonicalHasher::new();
-        match self.world_key {
-            Some(key) => {
-                hw.u8(1);
-                hw.residency_key(key);
-            }
-            None => hw.u8(0),
-        }
-        hw.i32(self.sim_offset_q16[0]);
-        hw.i32(self.sim_offset_q16[1]);
+        hw.world_section(self);
 
         let mut ha = CanonicalHasher::new();
-        ha.u64(self.actors.len() as u64);
-        for actor in &self.actors {
-            ha.actor(actor)?;
-        }
+        ha.actors_section(self)?;
 
         let mut hf = CanonicalHasher::new();
-        hf.u32(self.fog_size[0]);
-        hf.u32(self.fog_size[1]);
-        hf.bytes(&self.fog_visibility);
+        hf.fog_section(self);
 
         let mut hp = CanonicalHasher::new();
-        hp.u64(self.particles.rows.len() as u64);
-        for row in &self.particles.rows {
-            hp.particle_row(row)?;
-        }
-        hp.u64(self.particles.draws.len() as u64);
-        for draw in &self.particles.draws {
-            hp.fixed_bytes(&draw.texture.digest());
-            hp.residency_key(draw.texture_key);
-            hp.u32(draw.count);
-            hp.u8(draw.blend as u8);
-            hp.f32_slice("particle.draw.uv", &draw.uv)?;
-        }
+        hp.particles_section(self)?;
 
         let mut hom = CanonicalHasher::new();
-        hom.residency_key(self.overlay.draw_list_digest);
-        hom.u64(self.overlay.clips.len() as u64);
-        for clip in &self.overlay.clips {
-            hom.u32(clip.parent);
-            for c in clip.corners {
-                hom.i32(c[0]);
-                hom.i32(c[1]);
-            }
-            hom.bool(clip.axes[0]);
-            hom.bool(clip.axes[1]);
-            hom.i32(clip.radius);
-            for r in clip.radii {
-                hom.i32(r);
-            }
-        }
-        hom.u64(self.overlay.gradients.len() as u64);
-        for grad in &self.overlay.gradients {
-            hom.gradient(grad)?;
-        }
+        hom.overlay_meta_section(self)?;
 
         let mut hoq = CanonicalHasher::new();
-        hoq.u64(self.overlay.quads.len() as u64);
-        for quad in &self.overlay.quads {
-            hoq.quad(quad)?;
-        }
+        hoq.overlay_quads_section(self)?;
 
         Ok([
             ("view", hv.finish()),
@@ -683,6 +668,7 @@ mod tests {
             particles: ParticleFrame::default(),
             overlay: OverlayFrame {
                 draw_list_digest: ResidencyKey::from_bytes(b"hud_v1"),
+                page_keys: vec![ResidencyKey::from_bytes(b"overlay.glyph_atlas")],
                 quads: vec![Quad::default()],
                 clips: Vec::new(),
                 gradients: Vec::new(),
@@ -725,6 +711,13 @@ mod tests {
         let mut fog_changed = base.clone();
         fog_changed.fog_visibility[3] = 1;
         assert_ne!(fog_changed.digest().unwrap(), d1);
+
+        let mut page_changed = base.clone();
+        page_changed
+            .overlay
+            .page_keys
+            .push(ResidencyKey::from_bytes(b"overlay.pack.img"));
+        assert_ne!(page_changed.digest().unwrap(), d1);
 
         // NaN in any float field must be rejected with DrawError::NaN.
         let mut nan_view = base.clone();

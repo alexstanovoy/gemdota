@@ -14,6 +14,19 @@ pub const PRODUCT_SAFE: bool = !cfg!(any(
 /// scene staging so Native and Web admit identical world content.
 pub const PORTABLE_MAX_BUFFER_BYTES: u64 = 256 << 20;
 
+/// Reserved dynamic offscreen overlay slots (`OverlayPageId(1..OVERLAY_STATIC_PAGE_BASE)`)
+/// for Phase B1 offscreen blur passes and `<DOTAScenePanel>` render targets.
+pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 4;
+
+/// First static (pack/owned) overlay page ID (`0` = glyph atlas, `1..5` = dynamic slots).
+pub const OVERLAY_STATIC_PAGE_BASE: u32 = 1 + OVERLAY_DYNAMIC_SLOT_COUNT;
+
+/// Dedicated Panorama overlay draw-run budget, independent of 3D world and particle draws.
+pub const MAX_OVERLAY_DRAWS: usize = 249;
+
+/// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
+pub const MAX_PARTICLE_DRAWS: usize = 128;
+
 pub mod digest;
 pub mod overlay;
 mod types;

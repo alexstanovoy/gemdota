@@ -159,7 +159,7 @@ impl Visibility {
 }
 
 fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result<Limits, Error> {
-    let limits = Limits::from_device(device);
+    let limits = Limits::portable();
     if !texture::dimensions(config.size, &limits)
         || !texture::dimensions([config.shadow_size; 2], &limits)
         || !texture::dimensions(scene.fog_size, &limits)
@@ -285,10 +285,47 @@ impl Renderer {
     }
 
     fn overlay_budget(&self) -> usize {
-        crate::geometry::MAX_DRAWS
-            - 1
-            - self.buckets.len()
-            - self.particles.as_ref().map_or(0, |p| p.draws())
+        crate::overlay::MAX_OVERLAY_DRAWS
+    }
+
+    /// Re-anchor epoch/sequence and clear instances, particles, animations, and fog in place
+    /// without recompiling pipelines or rebuilding geometry, world textures, or overlay pages.
+    pub fn rebase(&mut self, epoch: crate::Epoch, first_sequence: u64) {
+        self.state.rebase(epoch, first_sequence, &self.queue);
+        if let Some(particles) = self.particles.take() {
+            self.resident = self.resident.saturating_sub(particles.bytes);
+        }
+        self.clear_animation();
+        self.previous = None;
+    }
+
+    /// Incrementally append one overlay texture page without rebuilding the GPU scene.
+    pub fn add_overlay_page(
+        &mut self,
+        page: &crate::Page<'_>,
+    ) -> Result<crate::OverlayPageId, Error> {
+        let next_id = {
+            let paint = self
+                .state
+                .paint
+                .as_ref()
+                .ok_or(Error::Invalid("no overlay"))?;
+            crate::OverlayPageId::new(paint.page_count() as u32)
+        };
+        let limits = Limits::portable();
+        texture::validate_overlay_page(page, next_id, &self.device, &limits)?;
+        let bytes = page.data.len() as u64;
+        if self.resident.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let paint = self
+            .state
+            .paint
+            .as_mut()
+            .expect("validated overlay present");
+        let id = paint.add_page(&self.device, &self.queue, &self.buffers.frame, page);
+        self.resident = self.resident.saturating_add(bytes);
+        Ok(id)
     }
 
     /// Publish a UI-only cut without collecting borrowed deltas. Mixed
@@ -333,7 +370,7 @@ impl Renderer {
         if size == self.config.size {
             return Ok(());
         }
-        let limits = Limits::from_device(&self.device);
+        let limits = Limits::portable();
         if !texture::dimensions(size, &limits) {
             return Err(Error::Invalid("target, shadow or fog size"));
         }

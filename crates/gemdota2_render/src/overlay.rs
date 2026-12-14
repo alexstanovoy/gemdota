@@ -12,6 +12,7 @@ use wgpu::{Buffer, Device, Queue};
 // Eight regular page bindings plus the permanent mask atlas. Core
 // WebGPU needs neither descriptor arrays nor non-uniform indexing.
 const GROUP: usize = 8;
+pub(crate) const MAX_OVERLAY_DRAWS: usize = gemdota2_draw::MAX_OVERLAY_DRAWS;
 pub(crate) const MAX_CLIPS: usize = 256;
 pub(crate) const MAX_GRADIENTS: usize = 512;
 
@@ -39,6 +40,10 @@ struct Run {
 pub(crate) struct Paint {
     pipeline: wgpu::RenderPipeline,
     screen_pipeline: wgpu::RenderPipeline,
+    group0_layout: wgpu::BindGroupLayout,
+    group1_layout: wgpu::BindGroupLayout,
+    atlas_sampler: wgpu::Sampler,
+    views: Vec<wgpu::TextureView>,
     pages: Vec<Sheet>,
     groups: Vec<wgpu::BindGroup>,
     mask_groups: Vec<wgpu::BindGroup>,
@@ -216,22 +221,27 @@ impl Paint {
             alpha: wgpu::BlendComponent::OVER,
         };
         let screen_pipeline = make_pipeline("overlay-screen", screen_blend);
+        let atlas_tex = views[OverlayPageId::ATLAS.get() as usize].texture().clone();
         Self {
             pipeline,
             screen_pipeline,
+            group0_layout: group0,
+            group1_layout: group1,
+            atlas_sampler,
+            views,
             pages,
             groups,
             mask_groups,
             default: OverlayPageId::ATLAS,
             order: Vec::with_capacity(overlay.capacity as usize),
             pending: Vec::with_capacity(overlay.capacity as usize),
-            runs: Vec::with_capacity(crate::geometry::MAX_DRAWS),
-            next_runs: Vec::with_capacity(crate::geometry::MAX_DRAWS),
+            runs: Vec::with_capacity(MAX_OVERLAY_DRAWS),
+            next_runs: Vec::with_capacity(MAX_OVERLAY_DRAWS),
             buffer,
             clips_buffer,
             gradients_buffer,
             capacity: overlay.capacity,
-            atlas: views[OverlayPageId::ATLAS.get() as usize].texture().clone(),
+            atlas: atlas_tex,
             len: 0,
             clips_len: 0,
             gradients_len: 0,
@@ -239,6 +249,53 @@ impl Paint {
             clip_scratch: Vec::with_capacity(MAX_CLIPS),
             gradient_scratch: Vec::with_capacity(MAX_GRADIENTS),
         }
+    }
+
+    pub fn add_page(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        frame: &Buffer,
+        page: &crate::Page<'_>,
+    ) -> OverlayPageId {
+        let id = OverlayPageId::new(self.pages.len() as u32);
+        let view = texture::upload_overlay_page(page, device, queue, false);
+        self.pages.push(Sheet {
+            scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
+            layers: page.layers,
+        });
+        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
+        self.mask_groups.push(mask_group);
+        self.views.push(view);
+
+        let chunk_index = (self.views.len() - 1) / GROUP;
+        let chunk_start = chunk_index * GROUP;
+        let chunk = &self.views[chunk_start..];
+        let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
+        let at = |i| chunk.get(i).unwrap_or(atlas);
+        let bind = Overlay0 {
+            frame,
+            quads: &self.buffer,
+            atlas,
+            atlas_sampler: &self.atlas_sampler,
+            page0: at(0),
+            page1: at(1),
+            page2: at(2),
+            page3: at(3),
+            page4: at(4),
+            page5: at(5),
+            page6: at(6),
+            page7: at(7),
+            clips: &self.clips_buffer,
+            gradients: &self.gradients_buffer,
+        }
+        .bind(device, &self.group0_layout);
+        if chunk_index < self.groups.len() {
+            self.groups[chunk_index] = bind;
+        } else {
+            self.groups.push(bind);
+        }
+        id
     }
 
     pub fn page_count(&self) -> usize {
@@ -328,10 +385,6 @@ impl Paint {
             }
         }
         Ok(len.max(first + items.len() as u32))
-    }
-
-    pub fn draws(&self) -> usize {
-        self.runs.len()
     }
 
     // Validate the final order, including any truncation, before publishing

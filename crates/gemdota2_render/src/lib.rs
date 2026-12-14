@@ -47,6 +47,7 @@ pub use gemdota2_draw::{
     ParticleDraw, ParticleFrame, ParticleRow, Quad, QuadIndex, RadialClip, ResidencyKey, Sample,
     Scene, SpriteDraw, Style, Surface, Transform, Vertex, View, Water, overlay as panorama,
 };
+pub use material::texture_page;
 pub use projection::{Body, Projection};
 pub use renderer::Renderer;
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
