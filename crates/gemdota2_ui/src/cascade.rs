@@ -22,11 +22,18 @@ struct Property {
 pub(crate) struct Block(Vec<Property>);
 
 impl Block {
-    fn compile(declarations: Vec<Declaration>, defines: &Defines) -> Result<Self, Error> {
+    fn compile(
+        declarations: Vec<Declaration>,
+        defines: &Defines,
+        unsupported: &mut BTreeSet<String>,
+    ) -> Result<Self, Error> {
         let mut props = Vec::with_capacity(declarations.len());
         for d in declarations {
             let important = d.value.strip_suffix("!important");
             let value = expand(important.unwrap_or(&d.value).trim(), defines)?;
+            if !Style::is_supported_property(&d.property) {
+                unsupported.insert(d.property.clone());
+            }
             props.push(Property {
                 name: d.property.into(),
                 value: value.into(),
@@ -55,9 +62,9 @@ impl Block {
     }
 }
 
-/// A bounded set of sheets inherited from enclosing VXML documents.
+/// A bounded set of sheets inherited from enclosing VXML documents (up to 512 sheets).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Scope([u64; 4]);
+pub(crate) struct Scope([u64; 8]);
 
 impl Scope {
     pub fn include(&mut self, other: Self) {
@@ -82,6 +89,7 @@ pub(crate) struct Cascade {
     pub scopes: Vec<Scope>,
     sequences: BTreeMap<String, Vec<(usize, Arc<Sequence>)>>,
     pub images: BTreeMap<String, [u16; 2]>,
+    pub unsupported_properties: BTreeSet<String>,
     defines: Defines,
     blocks: Vec<Block>,
     rules: Vec<Rule>,
@@ -166,7 +174,7 @@ impl Cascade {
         if let Some(scope) = loaded.get(&path) {
             return Ok(*scope);
         }
-        if depth >= 32 || loaded.len() >= 256 {
+        if depth >= 32 || loaded.len() >= 512 {
             return Err(Error::Limit("stylesheet imports"));
         }
         let key = loaded.len();
@@ -191,7 +199,11 @@ impl Cascade {
         for animation in sheet.keyframes {
             let mut sequence = Sequence::default();
             for stop in animation.stops {
-                let block = Block::compile(stop.declarations, &self.defines)?;
+                let block = Block::compile(
+                    stop.declarations,
+                    &self.defines,
+                    &mut self.unsupported_properties,
+                )?;
                 let mut style = Style::default();
                 block.apply(&mut style, false);
                 block.apply(&mut style, true);
@@ -208,8 +220,11 @@ impl Cascade {
                 return Err(Error::Limit("CSS selectors"));
             }
             let block = self.blocks.len();
-            self.blocks
-                .push(Block::compile(rule.declarations, &self.defines)?);
+            self.blocks.push(Block::compile(
+                rule.declarations,
+                &self.defines,
+                &mut self.unsupported_properties,
+            )?);
             for selector in rule.selectors {
                 let specificity = selector.specificity();
                 self.rules.push(Rule {
@@ -224,7 +239,7 @@ impl Cascade {
         Ok(scope)
     }
 
-    pub fn inline(&self, style: Option<&str>) -> Result<Block, Error> {
+    pub fn inline(&mut self, style: Option<&str>) -> Result<Block, Error> {
         let Some(style) = style else {
             return Ok(Block::default());
         };
@@ -232,7 +247,11 @@ impl Cascade {
         let Some(rule) = sheet.rules.into_iter().next() else {
             return Ok(Block::default());
         };
-        Block::compile(rule.declarations, &self.defines)
+        Block::compile(
+            rule.declarations,
+            &self.defines,
+            &mut self.unsupported_properties,
+        )
     }
 
     pub fn sequence(&self, name: &str, scope: Scope) -> Option<&Arc<Sequence>> {

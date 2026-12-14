@@ -562,14 +562,26 @@ impl Panorama {
         if next as usize != len || !clip_stack.is_empty() {
             return Err(PanoramaError::Invalid("blur fallback quad count"));
         }
-        let host_opacity_mask = host.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
-            let mask_src = Source::Image(ImageSource::Stock(path.clone()));
-            let region = resolve(&mask_src)?.sub_uv(*uv);
-            Some(OverlayOpacityMask {
-                region,
-                strength_q16: strength.raw(),
-            })
-        });
+        let mut host_mask_missing = false;
+        let host_opacity_mask = match &host.opacity_mask {
+            Some((path, uv, strength)) => {
+                let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+                match resolve(&mask_src) {
+                    Some(region) => Some(OverlayOpacityMask {
+                        region: region.sub_uv(*uv),
+                        strength_q16: strength.raw(),
+                    }),
+                    None => {
+                        host_mask_missing = true;
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        if host_mask_missing {
+            cut.missing.push(u32::MAX);
+        }
         let mut out = Vec::with_capacity(len);
         for (i, q) in layer.quads.iter().enumerate() {
             let mut missing_flag = false;
@@ -582,6 +594,9 @@ impl Panorama {
                 &mut missing_flag,
             ) {
                 Ok(mut quad) => {
+                    if host_mask_missing {
+                        quad.srgb[3] = 0;
+                    }
                     quad.srgb[3] =
                         ((u16::from(quad.srgb[3]) * u16::from(host.tint[3]) + 127) / 255) as u8;
                     quad.clip = [
@@ -602,6 +617,9 @@ impl Panorama {
                 }
                 Err(other) => return Err(other),
             };
+            if missing_flag {
+                cut.missing.push(i as u32);
+            }
             if let Some(quad) = compiled {
                 out.push(quad);
             }
@@ -683,6 +701,9 @@ impl Panorama {
                 resolve,
                 &mut missing_flag,
             )?;
+            if missing_flag {
+                cut.missing.push(i as u32);
+            }
             if gradients.len() > MAX_BLUR_GRADIENTS {
                 return Err(PanoramaError::Limit("blur layer gradient count"));
             }
@@ -742,14 +763,23 @@ impl Panorama {
                 }
             },
         };
-        let opacity_mask = q.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
-            let mask_src = Source::Image(ImageSource::Stock(path.clone()));
-            let region = resolve(&mask_src)?.sub_uv(*uv);
-            Some(OverlayOpacityMask {
-                region,
-                strength_q16: strength.raw(),
-            })
-        });
+        let opacity_mask = match &q.opacity_mask {
+            Some((path, uv, strength)) => {
+                let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+                match resolve(&mask_src) {
+                    Some(region) => Some(OverlayOpacityMask {
+                        region: region.sub_uv(*uv),
+                        strength_q16: strength.raw(),
+                    }),
+                    None => {
+                        *missing = true;
+                        srgb[3] = 0;
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
         let opacity_brush = match q.opacity_brush {
             Some(brush) => intern_gradient(gradients, brush)? + 1,
             None => 0,

@@ -2,8 +2,7 @@
 //! `DOTAHUDReplayScrubber`). Shown strictly when `Authority` grants local pause, seek, or
 //! multi-perspective switching — zero mode checks, 100% stock Panorama layouts and CSS.
 use crate::{
-    ActionId, DialogVar, Document, Error, Image, LayoutUnit, PanelId, Ratio, Stock, Ui, UiText,
-    style::decimal,
+    ActionId, DialogVar, Error, Image, LayoutUnit, PanelId, Ratio, Ui, UiText, style::decimal,
 };
 
 /// Supported speed step multipliers in quarters (`1 = 0.25x`, `2 = 0.5x`, `4 = 1x`, `8 = 2x`, `16 = 4x`).
@@ -53,16 +52,6 @@ pub struct TransportView {
     pub persp_dire: Option<ActionId>,
     pub persp_spectator: Option<ActionId>,
     pub scrubber: Option<ActionId>,
-}
-
-pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
-    let Ok(options) = stock.layout("DOTASpectatorOptions") else {
-        return Ok(());
-    };
-    if let Ok(scrubber) = stock.layout("DOTAHUDReplayScrubber") {
-        doc.register(scrubber)?;
-    }
-    doc.register(options)
 }
 
 struct Panels {
@@ -284,21 +273,21 @@ impl Transport {
         if self.last.as_ref() == Some(view) {
             return Ok(());
         }
-        set_optional_class(ui.toggle(p.host, "Hidden", !view.visible))?;
+        ui.toggle(p.host, "Hidden", !view.visible)?;
         let persp_count = u8::from(view.allow_radiant)
             + u8::from(view.allow_dire)
             + u8::from(view.allow_spectator);
-        set_optional_class(ui.toggle(
+        ui.toggle(
             hud_root,
             "IsLocalPlayerSpectatingAllTeams",
             view.visible && persp_count > 1,
-        ))?;
+        )?;
         if !view.visible {
             self.last = Some(view.clone());
             return Ok(());
         }
         if let Some(btn) = p.visibility_button {
-            set_optional_class(ui.toggle(btn, "Hidden", view.collapsed))?;
+            ui.toggle(btn, "Hidden", view.collapsed)?;
             ui.bind_action(btn, view.toggle_collapsed)?;
         }
         if let Some(container) = p.container {
@@ -309,36 +298,32 @@ impl Transport {
             return Ok(());
         }
 
-        set_optional_class(ui.toggle(p.host, "ExpandBroadcastControls", persp_count > 1))?;
+        ui.toggle(p.host, "ExpandBroadcastControls", persp_count > 1)?;
         let has_playback = view.can_pause || view.can_seek || view.can_rate;
         ui.set_visible(p.playback, has_playback)?;
         let show_expanded = view.can_seek || view.can_rate;
-        set_optional_class(ui.toggle(p.host, "PinnedOpen", show_expanded))?;
-        set_optional_class(ui.toggle(p.playback, "ShowExpandedPlaybackControls", show_expanded))?;
-        set_optional_class(ui.toggle(p.host, "HideSpeedControls", !view.can_rate))?;
+        ui.toggle(p.host, "PinnedOpen", show_expanded)?;
+        ui.toggle(p.playback, "ShowExpandedPlaybackControls", show_expanded)?;
+        ui.toggle(p.host, "HideSpeedControls", !view.can_rate)?;
 
         // Status header: perspective color tint, camera mode, and focused hero icon & name.
-        set_optional_class(ui.toggle(
+        ui.toggle(
             p.status,
             "FogBoth",
             view.perspective == TransportPerspective::Spectator,
-        ))?;
-        set_optional_class(ui.toggle(
+        )?;
+        ui.toggle(
             p.status,
             "FogRadiant",
             view.perspective == TransportPerspective::Radiant,
-        ))?;
-        set_optional_class(ui.toggle(
+        )?;
+        ui.toggle(
             p.status,
             "FogDire",
             view.perspective == TransportPerspective::Dire,
-        ))?;
-        set_optional_class(ui.toggle(
-            p.status,
-            "ShowStatusHeroIcon",
-            view.focus_portrait.is_some(),
-        ))?;
-        set_optional_class(ui.toggle(p.status, "ShowStatusName", view.focus_name.is_some()))?;
+        )?;
+        ui.toggle(p.status, "ShowStatusHeroIcon", view.focus_portrait.is_some())?;
+        ui.toggle(p.status, "ShowStatusName", view.focus_name.is_some())?;
         if let Some(icon) = p.status_hero_icon {
             ui.bind_image(icon, view.focus_portrait.clone())?;
         }
@@ -382,8 +367,8 @@ impl Transport {
 
         // Play / Pause + Skip controls.
         ui.set_visible(p.play_button, view.can_pause)?;
-        set_optional_class(ui.toggle(p.play_button, "Play", view.paused))?;
-        set_optional_class(ui.toggle(p.play_button, "Pause", !view.paused))?;
+        ui.toggle(p.play_button, "Play", view.paused)?;
+        ui.toggle(p.play_button, "Pause", !view.paused)?;
         ui.bind_action(
             p.play_button,
             view.can_pause.then_some(view.play_pause).flatten(),
@@ -455,11 +440,4 @@ fn parse_speed_quarters(raw: &str) -> Option<u8> {
         return None;
     }
     u8::try_from((hundredths * 4) / 100).ok()
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(other) => Err(other),
-    }
 }

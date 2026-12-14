@@ -446,28 +446,48 @@ pub fn build_panorama_shared(
     let mut local_errors = HydrationErrors::default();
     let mut index = LayoutIndex::default();
     let mut observed = 0usize;
+    let use_manifest = !desc.hud_layout_manifest.is_empty();
+    if use_manifest {
+        for entry in &desc.hud_layout_manifest {
+            match index.register(&entry.name, &entry.path) {
+                Ok(()) => observed += 1,
+                Err(_) => {
+                    local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+                }
+            }
+        }
+    }
     for path in &desc.hud_layouts {
         let Ok(link) = Link::<SourcePanorama>::panorama(path) else {
             local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
             continue;
         };
         let Some(key) = pack.key(link) else {
+            local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
             continue;
         };
         match assets.get(key) {
             AssetState::Pending => return None,
-            AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => match heatel::panorama::read_layout(&src.bytes) {
-                Ok(layout) => match index.observe(path, &layout) {
-                    Ok(()) => observed += 1,
-                    Err(_) => {
-                        local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+            AssetState::Missing(_) => {
+                local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+                continue;
+            }
+            AssetState::Ready(src) => {
+                if !use_manifest {
+                    match heatel::panorama::read_layout(&src.bytes) {
+                        Ok(layout) => match index.observe(path, &layout) {
+                            Ok(()) => observed += 1,
+                            Err(_) => {
+                                local_errors.hud_layout =
+                                    local_errors.hud_layout.saturating_add(1);
+                            }
+                        },
+                        Err(_) => {
+                            local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
+                        }
                     }
-                },
-                Err(_) => {
-                    local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
                 }
-            },
+            }
         }
     }
     if observed == 0 {
@@ -767,7 +787,9 @@ pub fn build_hud_with_shared(
     {
         return None;
     }
-    let _ = register_ui_stock_image_sizes(pack, assets, match_hud.ui_mut(), Some(shared));
+    if register_ui_stock_image_sizes(pack, assets, match_hud.ui_mut(), Some(shared)) {
+        match_hud.ui_mut().flush();
+    }
     let initial_list = match_hud.ui().draw_list();
     if draw_list_has_pending_stock_images(pack, assets, &initial_list) {
         return None;

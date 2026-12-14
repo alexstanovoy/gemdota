@@ -82,32 +82,16 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         }
     }
     doc.register(top)?;
-    let mut player = stock.layout("DOTATopBarPlayer")?;
-    root(&mut player)?.children.retain(|p| {
-        !matches!(
-            p.id.as_deref(),
-            Some("AbilityDraftHitBox" | "BountyButton" | "Bounties")
-        )
-    });
-    doc.register(player)?;
-    doc.register(stock.layout("DOTAXP")?)?;
-    doc.register(stock.layout("DOTAStatsRegion")?)?;
-    doc.register(stock.layout("DOTAHUDStrAgiInt")?)?;
-    doc.register(stock.layout("DOTAHealthMana")?)?;
-    doc.register(stock.layout("DOTAInnateDisplay")?)?;
-    doc.register(stock.layout("DOTAInnateIcon")?)?;
-    doc.register(stock.layout("DOTAFacetIcon")?)?;
-    doc.register(stock.layout("DOTAAghsStatusDisplay")?)?;
-    doc.register(stock.layout("DOTAHudTalentDisplay")?)?;
-    if let Ok(portrait) = stock.layout("DOTAPortrait") {
-        doc.register(portrait)?;
+    let mut buff_list = stock.layout("DOTABuffList")?;
+    let buffs_root = root(&mut buff_list)?;
+    if buffs_root.children.is_empty() {
+        for slot in 0..16 {
+            buffs_root
+                .children
+                .push(widget("DOTABuff", format!("Buff{slot}")));
+        }
     }
-    if let Ok(list) = stock.layout("DOTABuffList") {
-        doc.register(list)?;
-    }
-    if let Ok(buff) = stock.layout("DOTABuff") {
-        doc.register(buff)?;
-    }
+    doc.register(buff_list)?;
     Ok(())
 }
 
@@ -371,11 +355,7 @@ impl Status {
         if let Some(innate_id) = self.innate
             && self.last_has_innate != Some(has_innate)
         {
-            if let Err(err) = ui.toggle(innate_id, "HasNothing", !has_innate)
-                && !matches!(err, Error::UnknownClass(_))
-            {
-                return Err(err);
-            }
+            ui.toggle(innate_id, "HasNothing", !has_innate)?;
             self.last_has_innate = Some(has_innate);
         }
         self.bind_buffs(ui, buffs)?;

@@ -144,23 +144,6 @@ pub(super) fn compose(
     let shop = root(&mut sheet)?;
     shop.classes.push("ShowMainShop".into());
     shop.classes.push("ShopLarge".into());
-    // The DotaOSS shop has neither the guide flyout nor the buttons beside search.
-    shop.children.retain(|c| c.id.as_deref() == Some("Main"));
-    element(shop, "SearchAndButtonsContainer")?
-        .children
-        .retain(|c| c.id.as_deref() == Some("SearchContainer"));
-    element(shop, "MainShopContentsVersionContainer")?
-        .children
-        .retain(|c| c.id.as_deref() == Some("GridMainShopContents"));
-    element(shop, "GridMainShopContents")?.children.retain(|c| {
-        matches!(
-            c.id.as_deref(),
-            Some("GridBasicItemsCategory" | "GridUpgradesCategory")
-        )
-    });
-    element(shop, "GridMainTabs")?
-        .children
-        .retain(|c| matches!(c.id.as_deref(), Some("GridBasicsTab" | "GridUpgradesTab")));
     let mut search = stock.layout("DOTAHUDShopSearchResults")?;
     let template = search
         .snippets
@@ -213,7 +196,8 @@ pub(super) fn compose(
     }
     doc.register(sheet)?;
     doc.register(search)?;
-    if let Ok(mut combines) = stock.layout("DOTAShopItemCombines") {
+    let mut combines = stock.layout("DOTAShopItemCombines")?;
+    {
         let canvas_style = format!(
             "width: {COMBINE_CANVAS_W}px; height: {COMBINE_CANVAS_H}px; horizontal-align: center; vertical-align: center;"
         );
@@ -297,7 +281,7 @@ pub(super) fn compose(
         }
         doc.register(combines)?;
     }
-    doc.register(stock.layout("DOTAShopItem")?)
+    Ok(())
 }
 
 struct Listing {
@@ -712,13 +696,13 @@ impl Shop {
         }
         self.quickbuy_items.clear();
         let empty = qb.slots.is_empty();
-        set_optional_class(ui.toggle(panels.host, "ShowHint", empty))?;
-        set_optional_class(ui.toggle(panels.host, "ShopInRange", qb.in_shop_range))?;
+        ui.toggle(panels.host, "ShowHint", empty)?;
+        ui.toggle(panels.host, "ShopInRange", qb.in_shop_range)?;
         ui.set_visible(panels.row0, !empty)?;
         ui.set_visible(panels.row1, qb.slots.len() > 4)?;
         if let Some(overflow_panel) = panels.overflow {
             let extra = qb.slots.len().saturating_sub(MAX_QUICKBUY_SLOTS);
-            set_optional_class(ui.toggle(overflow_panel, "Hidden", extra == 0))?;
+            ui.toggle(overflow_panel, "Hidden", extra == 0)?;
             if extra > 0 {
                 ui.number(overflow_panel, "overflow_amount", extra as i32)?;
             }
@@ -830,19 +814,19 @@ struct ShopItemState {
 }
 
 fn bind_shop_item_classes(ui: &mut Ui, cell: PanelId, s: ShopItemState) -> Result<(), Error> {
-    set_optional_class(ui.toggle(cell, "MainShopItem", !s.secret_shop))?;
-    set_optional_class(ui.toggle(cell, "SecretShopItem", s.secret_shop))?;
+    ui.toggle(cell, "MainShopItem", !s.secret_shop)?;
+    ui.toggle(cell, "SecretShopItem", s.secret_shop)?;
     ui.toggle(cell, "CanPurchase", s.can_purchase)?;
-    set_optional_class(ui.toggle(
+    ui.toggle(
         cell,
         "AvailableAtOtherShop",
         s.at_other_shop && !s.secret_shop,
-    ))?;
-    set_optional_class(ui.toggle(
+    )?;
+    ui.toggle(
         cell,
         "AvailableAtOtherShopSecretShop",
         s.at_other_shop && s.secret_shop,
-    ))?;
+    )?;
     ui.toggle(cell, "OutOfStock", s.out_of_stock)?;
     ui.toggle(cell, "Purchased", s.owned)?;
     ui.toggle(cell, "ShowStockAmount", s.stock.is_some())?;
@@ -852,7 +836,7 @@ fn bind_shop_item_classes(ui: &mut Ui, cell: PanelId, s: ShopItemState) -> Resul
 
 fn bind_combine_node(ui: &mut Ui, panel: PanelId, node: Option<&CombineNode>) -> Result<(), Error> {
     ui.set_visible(panel, node.is_some())?;
-    set_optional_class(ui.toggle(panel, "Visible", node.is_some()))?;
+    ui.toggle(panel, "Visible", node.is_some())?;
     if let Some(n) = node {
         ui.bind_image(ui.resolve(panel, "ItemImage")?, n.icon.clone())?;
         ui.bind_action(panel, n.action)?;
@@ -886,9 +870,9 @@ fn bind_connector_segment(
     gold: bool,
 ) -> Result<(), Error> {
     ui.set_visible(panel, rect.is_some())?;
-    set_optional_class(ui.toggle(panel, "Visible", rect.is_some()))?;
-    set_optional_class(ui.toggle(panel, "GoldtoGold", gold))?;
-    set_optional_class(ui.toggle(panel, "NothingtoNothing", !gold))?;
+    ui.toggle(panel, "Visible", rect.is_some())?;
+    ui.toggle(panel, "GoldtoGold", gold)?;
+    ui.toggle(panel, "NothingtoNothing", !gold)?;
     if let Some((x, y, w, h)) = rect {
         ui.set_inline_style(
             panel,
@@ -995,11 +979,4 @@ fn bind_combine_connectors(
         }
     }
     Ok(())
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
 }

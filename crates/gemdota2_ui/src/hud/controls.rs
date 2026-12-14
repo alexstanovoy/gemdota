@@ -120,36 +120,16 @@ pub struct HudControls {
     pub shop: Option<ActionId>,
 }
 
-pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
-    doc.register(stock.layout("DOTACourier")?)?;
-    doc.register(stock.layout("DOTAGlyph")?)?;
-    doc.register(stock.layout("DOTARadarButton")?)?;
-    doc.register(stock.layout("DOTARoshanTimer")?)?;
-    doc.register(stock.layout("DOTATormentorTimer")?)?;
-    doc.register(stock.layout("DOTAHUDDeathPanel")?)?;
+pub(super) fn compose(_stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     element(root(&mut doc.layout)?, "GameEndContainer")?
         .children
         .push(widget("DOTAGameEnd", "GameEnd".into()));
-    doc.register(stock.layout("DOTAGameEnd")?)
+    Ok(())
 }
 
 fn command(ui: &mut Ui, id: PanelId, action: Option<ActionId>) -> Result<(), Error> {
     ui.bind_action(id, action)?;
     ui.set_enabled(id, action.is_some())
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
 }
 
 pub(super) struct Controls {
@@ -230,36 +210,27 @@ impl Controls {
         if let Some(id) = self.roshan_timer {
             ui.set_visible(id, bosses.roshan.is_some())?;
             if let Some(r) = bosses.roshan {
-                set_optional_class(ui.toggle(id, "RoshanAlive", r.status == RoshanStatus::Alive))?;
-                set_optional_class(ui.toggle(
-                    id,
-                    "RoshanBaseTimer",
-                    r.status == RoshanStatus::BaseTimer,
-                ))?;
-                set_optional_class(ui.toggle(
+                ui.toggle(id, "RoshanAlive", r.status == RoshanStatus::Alive)?;
+                ui.toggle(id, "RoshanBaseTimer", r.status == RoshanStatus::BaseTimer)?;
+                ui.toggle(
                     id,
                     "RoshanVariableTimer",
                     r.status == RoshanStatus::VariableTimer,
-                ))?;
-                set_optional_class(ui.toggle(
-                    id,
-                    "AegisHeld",
-                    r.status == RoshanStatus::AegisHeld,
-                ))?;
-                set_optional_class(ui.toggle(id, "Spectator", r.spectator))?;
-                set_optional_class(ui.toggle(
+                )?;
+                ui.toggle(id, "AegisHeld", r.status == RoshanStatus::AegisHeld)?;
+                ui.toggle(id, "Spectator", r.spectator)?;
+                ui.toggle(
                     id,
                     "SeeExactTimer",
                     r.spectator && r.exact_seconds.is_some(),
-                ))?;
-                if let Ok(radial) = ui.resolve(id, "RoshanTimerRadial") {
-                    ui.set_progress(radial, r.progress)?;
-                }
-                set_optional_var(ui.optional(
+                )?;
+                let radial = ui.resolve(id, "RoshanTimerRadial")?;
+                ui.set_progress(radial, r.progress)?;
+                ui.optional(
                     id,
                     "roshan_timer_text",
                     r.exact_seconds.map(|s| UiText::Clock(i32::from(s))),
-                ))?;
+                )?;
             }
         }
         if let Some(container) = self.tormentor_container {
@@ -268,34 +239,21 @@ impl Controls {
         if let Some(id) = self.tormentor_timer {
             ui.set_visible(id, bosses.tormentor.is_some())?;
             if let Some(t) = bosses.tormentor {
-                set_optional_class(ui.toggle(
-                    id,
-                    "TormentorTop",
-                    t.side == Some(TormentorSide::Top),
-                ))?;
-                set_optional_class(ui.toggle(
-                    id,
-                    "TormentorBottom",
-                    t.side == Some(TormentorSide::Bottom),
-                ))?;
-                set_optional_class(ui.toggle(
+                ui.toggle(id, "TormentorTop", t.side == Some(TormentorSide::Top))?;
+                ui.toggle(id, "TormentorBottom", t.side == Some(TormentorSide::Bottom))?;
+                ui.toggle(
                     id,
                     "TormentorHasNotSpawned",
                     t.status == TormentorStatus::NotSpawned,
-                ))?;
-                set_optional_class(ui.toggle(
-                    id,
-                    "TormentorAlive",
-                    t.status == TormentorStatus::Alive,
-                ))?;
-                set_optional_class(ui.toggle(
+                )?;
+                ui.toggle(id, "TormentorAlive", t.status == TormentorStatus::Alive)?;
+                ui.toggle(
                     id,
                     "TormentorRespawning",
                     t.status == TormentorStatus::Respawning,
-                ))?;
-                if let Ok(radial) = ui.resolve(id, "TormentorTimerRadial") {
-                    ui.set_progress(radial, t.progress)?;
-                }
+                )?;
+                let radial = ui.resolve(id, "TormentorTimerRadial")?;
+                ui.set_progress(radial, t.progress)?;
             }
         }
         Ok(())

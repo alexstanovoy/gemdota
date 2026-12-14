@@ -59,33 +59,26 @@ const TIER_IDS: [(&str, u8, u8, &str); 4] = [
 ];
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
-    let branch_layout = stock.load_path("panorama/layout/hud/dota_hud_stat_branch.vxml_c");
-    let Ok(mut branch) = branch_layout else {
-        return Ok(());
-    };
+    let mut branch = stock.load_path("panorama/layout/hud/dota_hud_stat_branch.vxml_c")?;
     let branch_root = root(&mut branch)?;
-    if let Ok(column) = element(branch_root, "StatBranchColumn") {
-        for &(option_id, left_n, right_n, _) in &TIER_IDS {
-            if let Ok(opt) = element(column, option_id) {
-                for (num, side_class) in [(left_n, "LeftBranch"), (right_n, "RightBranch")] {
-                    if let Ok(container) = element(opt, &format!("Upgrade{num}Container"))
-                        && container.children.is_empty()
-                    {
-                        let mut btn = widget("Button", format!("Upgrade{num}"));
-                        btn.classes
-                            .extend(["BranchChoice", side_class].map(String::from));
-                        let mut lbl = widget("Label", format!("UpgradeName{num}"));
-                        lbl.classes.push("StatBonusLabel".into());
-                        btn.children.push(lbl);
-                        container.children.push(btn);
-                    }
-                }
+    let column = element(branch_root, "StatBranchColumn")?;
+    for &(option_id, left_n, right_n, _) in &TIER_IDS {
+        let opt = element(column, option_id)?;
+        for (num, side_class) in [(left_n, "LeftBranch"), (right_n, "RightBranch")] {
+            let container = element(opt, &format!("Upgrade{num}Container"))?;
+            if container.children.is_empty() {
+                let mut btn = widget("Button", format!("Upgrade{num}"));
+                btn.classes
+                    .extend(["BranchChoice", side_class].map(String::from));
+                let mut lbl = widget("Label", format!("UpgradeName{num}"));
+                lbl.classes.push("StatBonusLabel".into());
+                btn.children.push(lbl);
+                container.children.push(btn);
             }
         }
     }
-    if let Ok(drawer) = element(root(&mut doc.layout)?, "StatBranchDrawer")
-        && !drawer.children.iter().any(|c| c.kind == "DOTAStatBranch")
-    {
+    let drawer = element(root(&mut doc.layout)?, "StatBranchDrawer")?;
+    if !drawer.children.iter().any(|c| c.kind == "DOTAStatBranch") {
         drawer
             .children
             .push(widget("DOTAStatBranch", "statbranchdialog".into()));
@@ -193,19 +186,15 @@ impl Talents {
                     .tiers
                     .iter()
                     .any(|t| t.left.learnable || t.right.learnable);
-            set_optional_class(ui.toggle(sb, "ShowStatBranch", view.has_tree && view.open))?;
-            set_optional_class(ui.toggle(sb, "TreeHasHighlight", any_learnable))?;
+            ui.toggle(sb, "ShowStatBranch", view.has_tree && view.open)?;
+            ui.toggle(sb, "TreeHasHighlight", any_learnable)?;
             ui.bind_action(sb, view.has_tree.then_some(view.toggle_action).flatten())?;
         }
         if let Some(bg) = self.stat_branch_bg {
             ui.bind_action(bg, view.toggle_action)?;
         }
         if let Some(pips) = self.attribute_pips {
-            set_optional_class(ui.toggle(
-                pips,
-                "HideAttributePips",
-                view.attribute_bonus_level == 0,
-            ))?;
+            ui.toggle(pips, "HideAttributePips", view.attribute_bonus_level == 0)?;
         }
         if let Some(bar) = self.level_bar {
             ui.set_progress(bar, view.level_progress)?;
@@ -216,27 +205,27 @@ impl Talents {
         let show_drawer = view.has_tree && (view.open || view.hover_preview);
         if let Some(drawer) = self.drawer {
             ui.pointer_active(drawer, view.has_tree && view.open)?;
-            set_optional_class(ui.toggle(drawer, "ShowStatBranch", view.has_tree && view.open))?;
-            set_optional_class(ui.toggle(
+            ui.toggle(drawer, "ShowStatBranch", view.has_tree && view.open)?;
+            ui.toggle(
                 drawer,
                 "ShowStatBranchAsTooltip",
                 view.has_tree && !view.open && view.hover_preview,
-            ))?;
+            )?;
         }
         if let Some(dlg) = self.dialog {
-            set_optional_class(ui.toggle(dlg, "ShowStatBranch", view.has_tree && view.open))?;
-            set_optional_class(ui.toggle(
+            ui.toggle(dlg, "ShowStatBranch", view.has_tree && view.open)?;
+            ui.toggle(
                 dlg,
                 "ShowStatBranchAsTooltip",
                 view.has_tree && !view.open && view.hover_preview,
-            ))?;
-            set_optional_class(ui.toggle(dlg, "HideStatUpgradeOption", !view.has_tree))?;
+            )?;
+            ui.toggle(dlg, "HideStatUpgradeOption", !view.has_tree)?;
         }
         let show_hotkey = view.has_tree
             && view.show_hotkey
             && view.hotkey.as_deref().is_some_and(|s| !s.is_empty());
         if let Some(cb) = self.center_block {
-            set_optional_class(ui.toggle(cb, "HideStatBranchHotkey", !show_hotkey))?;
+            ui.toggle(cb, "HideStatBranchHotkey", !show_hotkey)?;
         }
         if let Some(hk) = self.stat_branch_hotkey {
             ui.set_hotkey(hk, show_hotkey.then_some(view.hotkey.as_deref()).flatten())?;
@@ -253,46 +242,38 @@ impl Talents {
             let tier_active = tier.left.learnable || tier.right.learnable;
             any_talent_active |= tier_active;
 
-            set_optional_class(ui.toggle(
-                tier_panels.pip_row,
-                "LeftBranchSelected",
-                left_selected,
-            ))?;
-            set_optional_class(ui.toggle(
-                tier_panels.pip_row,
-                "RightBranchSelected",
-                right_selected,
-            ))?;
-            set_optional_class(ui.toggle(
+            ui.toggle(tier_panels.pip_row, "LeftBranchSelected", left_selected)?;
+            ui.toggle(tier_panels.pip_row, "RightBranchSelected", right_selected)?;
+            ui.toggle(
                 tier_panels.pip_row,
                 "LeftBranchHighlighted",
                 left_selected && (view.open || view.hover_preview),
-            ))?;
-            set_optional_class(ui.toggle(
+            )?;
+            ui.toggle(
                 tier_panels.pip_row,
                 "RightBranchHighlighted",
                 right_selected && (view.open || view.hover_preview),
-            ))?;
+            )?;
 
-            set_optional_class(ui.toggle(tier_panels.option_row, "BranchActive", tier_active))?;
-            set_optional_class(ui.toggle(
+            ui.toggle(tier_panels.option_row, "BranchActive", tier_active)?;
+            ui.toggle(
                 tier_panels.option_row,
                 "LeftBranchActive",
                 tier.left.learnable,
-            ))?;
-            set_optional_class(ui.toggle(
+            )?;
+            ui.toggle(
                 tier_panels.option_row,
                 "RightBranchActive",
                 tier.right.learnable,
-            ))?;
+            )?;
 
             for (btn, lbl, choice) in [
                 (tier_panels.left_btn, tier_panels.left_label, &tier.left),
                 (tier_panels.right_btn, tier_panels.right_label, &tier.right),
             ] {
                 ui.set_selected(btn, choice.learned)?;
-                set_optional_class(ui.toggle(btn, "BranchChosen", choice.learned))?;
-                set_optional_class(ui.toggle(btn, "Disabled", !choice.learnable))?;
+                ui.toggle(btn, "BranchChosen", choice.learned)?;
+                ui.toggle(btn, "Disabled", !choice.learnable)?;
                 ui.set_enabled(btn, choice.action.is_some())?;
                 ui.bind_action(btn, choice.action)?;
                 if show_drawer {
@@ -303,25 +284,14 @@ impl Talents {
         }
 
         if let Some(btn) = self.upgrade_stat {
-            set_optional_class(ui.toggle(btn, "could_level_up", view.attribute_bonus_available))?;
-            set_optional_class(ui.toggle(btn, "TalentBranchActive", any_talent_active))?;
-            set_optional_class(ui.toggle(
-                btn,
-                "StatBranchComplete",
-                view.attribute_bonus_level >= 7,
-            ))?;
+            ui.toggle(btn, "could_level_up", view.attribute_bonus_available)?;
+            ui.toggle(btn, "TalentBranchActive", any_talent_active)?;
+            ui.toggle(btn, "StatBranchComplete", view.attribute_bonus_level >= 7)?;
             ui.set_enabled(btn, view.attribute_bonus_action.is_some())?;
             ui.bind_action(btn, view.attribute_bonus_action)?;
         }
 
         self.last = Some(view.clone());
         Ok(())
-    }
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
     }
 }

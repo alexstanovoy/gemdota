@@ -286,10 +286,21 @@ fn shop_search_uses_installed_alias_and_preserves_purchase_revision() {
     hud.ui.present(UiTime::from_micros(250_000)).unwrap();
     let ui = &hud.ui;
     let shop = ui.resolve(ui.root(), "shop").unwrap();
-    assert!(ui.resolve(shop, "GuideFlyout").is_err());
-    assert!(ui.resolve(shop, "BuybackProtection").is_err());
-    let a = ui.resolve(shop, "Result0").unwrap();
-    let b = ui.resolve(shop, "Result1").unwrap();
+    assert!(
+        !ui.panel(ui.resolve(shop, "GuideFlyout").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !ui.panel(ui.resolve(shop, "BuybackProtection").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    let results = ui.resolve(shop, "SearchResults").unwrap();
+    let a = ui.resolve(results, "Result0").unwrap();
+    let b = ui.resolve(results, "Result1").unwrap();
     assert!(ui.panel(a).unwrap().geometry.visible);
     assert!(!ui.panel(b).unwrap().geometry.visible);
     let label = |id| ui.panel(ui.resolve(a, id).unwrap()).unwrap();
@@ -1596,8 +1607,12 @@ fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_messag
     hud.bind(UiTime::ZERO, &facts).unwrap();
     hud.ui.present(UiTime::from_micros(500_000)).unwrap();
     let ui = &hud.ui;
-    let name = |id| ui.panel(ui.resolve(ui.root(), id).unwrap()).unwrap();
-    assert_eq!(name("HudChat").geometry.rect, Rect::px(560, 400, 800, 460));
+    let hud_chat = ui.resolve(ui.root(), "HudChat").unwrap();
+    let name = |id| ui.panel(ui.resolve(hud_chat, id).unwrap()).unwrap();
+    assert_eq!(
+        ui.panel(hud_chat).unwrap().geometry.rect,
+        Rect::px(560, 400, 800, 460)
+    );
     assert_eq!(
         name("ChatTargetLabel").text.as_deref(),
         Some("To (Allies):")
@@ -1611,7 +1626,7 @@ fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_messag
     assert_eq!(name("ChatInput").action, facts.chat.submit);
     facts.chat = ChatView::default();
     hud.bind(UiTime::from_micros(600_000), &facts).unwrap();
-    let line = hud.ui.resolve(hud.ui.root(), "ChatLine0").unwrap();
+    let line = hud.ui.resolve(hud_chat, "ChatLine0").unwrap();
     assert!(hud.ui.panel(line).unwrap().text.is_none());
 }
 
@@ -3532,9 +3547,14 @@ fn stock_scoreboard_empty_rows_hide_report_talent_aghs_and_avatar() {
                 "AvatarImage",
                 "ScoreboardUltIndicator",
             ] {
-                if let Ok(child) = ui.resolve(row, hidden_id) {
+                for desc in ui
+                    .descendants(row)
+                    .unwrap()
+                    .iter()
+                    .filter(|p| p.name.as_deref() == Some(hidden_id))
+                {
                     assert!(
-                        !ui.panel(child).unwrap().geometry.visible,
+                        !desc.geometry.visible,
                         "empty row {side}Score{n} must hide {hidden_id}"
                     );
                 }
@@ -3736,4 +3756,143 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
             .any(|c| c == "Filtered"),
         "Ranged filter must apply stock .Filtered class to melee hero"
     );
+}
+
+#[test]
+fn unregistered_custom_tag_fails_mount_loudly() {
+    use gemdota2_ui::{DocumentId, Error, Ui, Viewport};
+    use heatel::panorama::{Layout, Panel};
+    let layout = Layout {
+        root: Some(Panel {
+            kind: "Panel".into(),
+            children: vec![Panel {
+                kind: "DOTAUnregisteredSyntheticWidget".into(),
+                ..Panel::default()
+            }],
+            ..Panel::default()
+        }),
+        ..Layout::default()
+    };
+    let err = Ui::new(
+        DocumentId::new(900).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| None,
+    )
+    .err()
+    .expect("unregistered custom tag must return Err");
+    assert!(
+        matches!(err, Error::UnregisteredTag(ref tag) if tag == "DOTAUnregisteredSyntheticWidget"),
+        "expected UnregisteredTag, got {err:?}"
+    );
+}
+
+#[test]
+fn unpruned_hud_and_draft_stay_within_draw_budget_and_css_allowlist() {
+    use gemdota2_ui::{
+        hud::ShopView,
+        menu::{Availability, HeroPick, PickView},
+    };
+    const ALLOWED_UNSUPPORTED_CSS: &[&str] = &[
+        "border-image-repeat",
+        "border-image-slice",
+        "border-image-source",
+        "context-menu-body-position",
+        "context-menu-position",
+        "cursor",
+        "perspective",
+        "perspective-origin",
+        "sound",
+        "sound-out",
+    ];
+    let (products, offers) = install().shop();
+    let mut hud = Hud::with_history(mount(901), 6, &products, 8).unwrap();
+    let facts = HudFacts {
+        hero: Some(axe()),
+        shop: ShopView {
+            open: true,
+            offers: &offers,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+    let ui = &hud.ui;
+    assert!(
+        ui.panels().len() < heatel::panorama::MAX_PANELS,
+        "HUD panel count must stay below MAX_PANELS"
+    );
+    for prop in ui.unsupported_css_properties() {
+        assert!(
+            ALLOWED_UNSUPPORTED_CSS.contains(&prop.as_str()),
+            "new unsupported CSS property in HUD closure: {prop:?}"
+        );
+    }
+    let list = ui.draw_list();
+    assert!(
+        list.clips().len() < gemdota2_gpu_types::overlay::MAX_COMPLEX_CLIPS,
+        "HUD clip count {} exceeded MAX_COMPLEX_CLIPS",
+        list.clips().len()
+    );
+    assert!(
+        list.quads().len() < 2048,
+        "unexpectedly high worst-case HUD quad count: {}",
+        list.quads().len()
+    );
+    // Native C++-idle overlays stay collapsed in-game instead of occluding HUD.
+    for hidden_id in [
+        "multiunit",
+        "GuideBrowser",
+        "PreGame",
+        "BigHealthBar",
+        "CoachingControls",
+        "FightRecap",
+        "inspect",
+    ] {
+        let matches: Vec<_> = ui
+            .panels()
+            .iter()
+            .filter(|p| p.name.as_deref() == Some(hidden_id))
+            .collect();
+        assert!(
+            !matches.is_empty(),
+            "expected idle native panel #{hidden_id} to remain mounted"
+        );
+        for p in matches {
+            assert!(
+                !p.geometry.visible,
+                "idle native panel #{hidden_id} must stay collapsed in-game"
+            );
+        }
+    }
+
+    let roster = install().heroes();
+    let avail = vec![Availability::Available; roster.len()];
+    let mut pick = HeroPick::mount(mount(902), &roster).unwrap();
+    pick.bind(
+        UiTime::ZERO,
+        PickView {
+            availability: &avail,
+            inspected: Some(roster[0].id),
+            can_lock: true,
+            locked: false,
+            remaining_seconds: 25,
+            revision: 1,
+            search_query: "",
+            slots: &[],
+            captains: None,
+        },
+    )
+    .unwrap();
+    pick.ui.present(UiTime::from_micros(500_000)).unwrap();
+    for prop in pick.ui.unsupported_css_properties() {
+        assert!(
+            ALLOWED_UNSUPPORTED_CSS.contains(&prop.as_str()),
+            "new unsupported CSS property in Draft closure: {prop:?}"
+        );
+    }
+    let plist = pick.ui.draw_list();
+    assert!(plist.clips().len() < gemdota2_gpu_types::overlay::MAX_COMPLEX_CLIPS);
+    assert!(plist.quads().len() < 2048);
 }

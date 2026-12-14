@@ -24,6 +24,16 @@ pub fn install() -> &'static Install {
         let dota = Vpk::open(&game, "pak01_dir.vpk").unwrap();
         let shared = Vpk::open(&core, "pak01_dir.vpk").unwrap();
         let mut index = LayoutIndex::default();
+        for e in shared
+            .entries()
+            .filter(|e| e.ext() == "vxml_c" && e.dir().starts_with("panorama/layout"))
+        {
+            if dota.get(&e.path()).is_some() {
+                continue;
+            }
+            let layout = read_layout(&shared.read(&core, e).unwrap()).unwrap();
+            index.observe(&e.path(), &layout).unwrap();
+        }
         for e in dota
             .entries()
             .filter(|e| e.ext() == "vxml_c" && e.dir().starts_with("panorama/layout"))
@@ -31,6 +41,7 @@ pub fn install() -> &'static Install {
             let layout = read_layout(&dota.read(&game, e).unwrap()).unwrap();
             index.observe(&e.path(), &layout).unwrap();
         }
+        index.register_aliases().unwrap();
         let mut fonts = Fonts::default();
         let mut names: Vec<_> = std::fs::read_dir(root.join("panorama/fonts"))
             .unwrap()
@@ -62,6 +73,12 @@ pub fn install() -> &'static Install {
         locale
             .load_tables("english", tables, |path| dota.read_file(&game, path).ok())
             .unwrap();
+        let core_pano_loc = root.join("../core/panorama/localization/panorama_english.txt");
+        if core_pano_loc.is_file() {
+            locale
+                .extend(&std::fs::read(&core_pano_loc).unwrap())
+                .unwrap();
+        }
         Install {
             game,
             dota,

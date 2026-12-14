@@ -47,7 +47,10 @@ impl Face {
     fn supports(&self, cluster: &str) -> bool {
         self.font().cmap().is_ok_and(|map| {
             cluster.chars().all(|c| {
-                format_control(c) || map.map_codepoint(c).is_some_and(|gid| gid.to_u32() != 0)
+                format_control(c)
+                    || map.map_codepoint(c).is_some_and(|gid| gid.to_u32() != 0)
+                    || (c.is_whitespace()
+                        && map.map_codepoint(' ').is_some_and(|gid| gid.to_u32() != 0))
             })
         })
     }

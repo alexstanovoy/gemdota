@@ -443,7 +443,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             }
         }
 
-        // English localization tables.
+        // English localization tables (dota VPK + core panorama_english.txt).
         let mut loc_paths: Vec<String> = install
             .entries()
             .filter(|e| e.dir() == "resource/localization" && e.name().ends_with("_english"))
@@ -453,6 +453,14 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         for path in loc_paths {
             plan.panorama_file(&path)?;
             locales.push(path);
+        }
+        let core_pano_loc = core_dir.join("panorama/localization/panorama_english.txt");
+        if core_pano_loc.is_file() {
+            let logical = "panorama/localization/panorama_english.txt".to_owned();
+            let bytes = fs::read(&core_pano_loc)?;
+            plan.panorama_bytes(&logical, bytes)?;
+            locales.push(logical.clone());
+            digest_files.push((logical, core_pano_loc));
         }
 
         // Cooked ShopCatalog from `scripts/shops.txt` + `scripts/npc/items.txt` + `neutral_items.txt`.

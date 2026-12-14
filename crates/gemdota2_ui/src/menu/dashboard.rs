@@ -815,11 +815,47 @@ fn build_shell(
     doc.register(room)?;
     doc.register(stock.layout("DOTALobbyPlayerRow")?)?;
 
-    // Register stock Hero Grid & Hero Inspect for Heroes page.
-    let grid_layout = pick::grid(stock, heroes)?;
+    // Register stock Hero Grid & Hero Inspect for Heroes page (Dashboard's own
+    // pruned view, independent of Draft's full unpruned `pick::grid`).
+    let grid_layout = dashboard_grid(stock, heroes)?;
     doc.register(grid_layout)?;
     doc.register(stock.layout("DOTAHeroInspect")?)?;
     Ok(doc)
+}
+
+fn dashboard_grid(
+    stock: &mut Stock<'_>,
+    heroes: &[Hero],
+) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = pick::grid(stock, heroes)?;
+    let panel = root(&mut layout)?;
+    remove(
+        panel,
+        &[
+            "LoadingOverlay",
+            "FailedToLoadOverlay",
+            "PlusRestrictedOverlay",
+            "RolesOverlay",
+            "MissingHeroesOverlay",
+            "PlusCategory",
+            "BattlePassCategory",
+            "GuildCategory",
+            "EventsCategory",
+            "StickersCategory",
+            "MonsterHunterContainer",
+            "OverworldContainer",
+            "EditModeControls",
+            "EditCurrentConfigButton",
+            "MonsterHunterHeroAtlasProgressionOverlay",
+            "MonsterHunterHeroAtlasProgressionCheck",
+            "BottomRightIcons",
+            "NewHeroOverlay",
+            "PlaytestHeroOverlay",
+            "HeroBadgeStatus",
+            "AssignedStickerContainer",
+        ],
+    );
+    Ok(layout)
 }
 
 impl Dashboard {

@@ -259,13 +259,13 @@ impl Tooltips {
                 let total = reliable.saturating_add(*unreliable);
                 let deficit = buyback_cost.saturating_sub(total);
                 let surplus = total.saturating_sub(*buyback_cost);
-                set_optional_var(ui.number(id, "buyback_gold_needed", deficit.max(0)))?;
-                set_optional_var(ui.number(id, "buyback_gold_surplus", surplus.max(0)))?;
-                set_optional_class(ui.toggle(id, "ShowDeathCost", *death_cost > 0))?;
-                set_optional_class(ui.toggle(id, "ShowDeathTime", *death_seconds > 0))?;
-                set_optional_class(ui.toggle(id, "ShowBuybackCost", *buyback_cost > 0))?;
-                set_optional_class(ui.toggle(id, "CooldownReady", true))?;
-                set_optional_class(ui.toggle(id, "BuybackGoldRequired", total < *buyback_cost))?;
+                ui.number(id, "buyback_gold_needed", deficit.max(0))?;
+                ui.number(id, "buyback_gold_surplus", surplus.max(0))?;
+                ui.toggle(id, "ShowDeathCost", *death_cost > 0)?;
+                ui.toggle(id, "ShowDeathTime", *death_seconds > 0)?;
+                ui.toggle(id, "ShowBuybackCost", *buyback_cost > 0)?;
+                ui.toggle(id, "CooldownReady", true)?;
+                ui.toggle(id, "BuybackGoldRequired", total < *buyback_cost)?;
             }
             TooltipBody::Glyph {
                 charges,
@@ -279,16 +279,12 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
-                set_optional_var(ui.string(
+                ui.string(
                     id,
                     "glyph_hotkey",
                     UiText::Player(crate::PlayerText::default()),
-                ))?;
-                set_optional_var(ui.number(
-                    id,
-                    "glyph_use_cooldown",
-                    i32::from(*use_cooldown_seconds),
-                ))?;
+                )?;
+                ui.number(id, "glyph_use_cooldown", i32::from(*use_cooldown_seconds))?;
                 let glyph_base = if base_cooldown_seconds.is_multiple_of(60) {
                     UiText::Number(i32::from(*base_cooldown_seconds / 60))
                 } else {
@@ -297,8 +293,8 @@ impl Tooltips {
                         precision: 1,
                     }
                 };
-                set_optional_var(ui.string(id, "glyph_base_cooldown", glyph_base))?;
-                set_optional_class(ui.toggle(id, "CooldownReady", *cooldown_seconds == 0))?;
+                ui.string(id, "glyph_base_cooldown", glyph_base)?;
+                ui.toggle(id, "CooldownReady", *cooldown_seconds == 0)?;
             }
             TooltipBody::Scan {
                 charges,
@@ -311,16 +307,16 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
-                set_optional_var(ui.string(
+                ui.string(
                     id,
                     "scan_hotkey",
                     UiText::Player(crate::PlayerText::default()),
-                ))?;
-                set_optional_var(ui.string(
+                )?;
+                ui.string(
                     id,
                     "scan_base_cooldown",
                     UiText::Clock(i32::from(*base_cooldown_seconds)),
-                ))?;
+                )?;
             }
         }
         let arrow = ui.resolve(
@@ -389,20 +385,6 @@ impl Tooltips {
     }
 }
 
-fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Details, Edge, Tooltip, TooltipBody, Tooltips};
@@ -454,10 +436,15 @@ mod tests {
             .Item {}
             .IsAbility {}
             .HideLore {}
+            .ShowDeathCost {}
+            .ShowDeathTime {}
+            .ShowBuybackCost {}
+            .CooldownReady {}
+            .BuybackGoldRequired {}
             #AbilityDetails { width: 320px; height: 180px; }
         "#;
         let ability_window = panel(
-            "DOTATooltipAbility",
+            "Panel",
             "DOTATooltipAbilityWindow",
             &["TooltipRow"],
             vec![
@@ -488,7 +475,7 @@ mod tests {
             ],
         );
         let gold_window = panel(
-            "DOTATooltipGold",
+            "Panel",
             "DOTATooltipGoldWindow",
             &["TooltipRow"],
             vec![
@@ -498,7 +485,7 @@ mod tests {
                 panel("Panel", "BottomArrow", &[], vec![]),
                 label(
                     "GoldText",
-                    "{d:reliable_gold}/{d:unreliable_gold}/{d:buyback_cost}/{d:death_cost}/{s:death_time}",
+                    "{d:reliable_gold}/{d:unreliable_gold}/{d:buyback_cost}/{d:death_cost}/{s:death_time}/{d:buyback_gold_needed}/{d:buyback_gold_surplus}",
                 ),
             ],
         );

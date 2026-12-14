@@ -43,13 +43,7 @@ impl Scoreboard {
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut sheet = stock.layout("DOTAScoreboard")?;
-    let board = root(&mut sheet)?;
-    board
-        .children
-        .retain(|p| p.id.as_deref() == Some("Background"));
-    let bg = element(board, "Background")?;
-    bg.children
-        .retain(|p| p.id.as_deref() != Some("NestedMenuButtons"));
+    let bg = element(root(&mut sheet)?, "Background")?;
     for side in ["Radiant", "Dire"] {
         let team = element(bg, &format!("{side}TeamContainer"))?;
         for n in 0..5 {
@@ -57,15 +51,7 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
                 .push(widget("DOTAScoreboardPlayer", format!("{side}Score{n}")));
         }
     }
-    doc.register(sheet)?;
-    let mut player = stock.layout("DOTAScoreboardPlayer")?;
-    root(&mut player)?.children.retain(|p| {
-        !matches!(
-            p.id.as_deref(),
-            Some("TipControls" | "GiftControls" | "BountyControls" | "ArcanaContent")
-        )
-    });
-    doc.register(player)
+    doc.register(sheet)
 }
 
 pub(super) struct Scores {
@@ -137,29 +123,37 @@ impl Scores {
         ui.toggle(row, "LocalPlayer", local)?;
         ui.toggle(row, "EnemyTeam", line.is_some_and(|v| v.enemy))?;
         // Empty rows hide stock slot chrome (.HideElement + visibility collapse).
+        let avatar_host = ui
+            .descendants(row)?
+            .iter()
+            .find(|p| p.kind == "DOTAAvatarImage" && p.name.as_deref() == Some("AvatarImage"))
+            .map(|p| p.id)
+            .ok_or_else(|| Error::MissingPanel("AvatarImage".into()))?;
+        let avatar_img = ui
+            .descendants(avatar_host)?
+            .iter()
+            .find(|p| p.kind == "Image" && p.name.as_deref() == Some("AvatarImage"))
+            .map(|p| p.id)
+            .unwrap_or(avatar_host);
+        ui.toggle(avatar_host, "HideElement", empty)?;
+        ui.set_visible(avatar_host, !empty)?;
         for id in [
-            "AvatarImage",
             "AghsStatusContainer",
             "TalentTree",
             "ScoreboardUltIndicator",
         ] {
-            if let Ok(child) = ui.resolve(row, id) {
-                set_optional_class(ui.toggle(child, "HideElement", empty))?;
-                ui.set_visible(child, !empty)?;
-            }
+            let child = ui.resolve(row, id)?;
+            ui.toggle(child, "HideElement", empty)?;
+            ui.set_visible(child, !empty)?;
         }
         // Overwatch report and player mute buttons are hidden when reporting/muting
         // is unsupported (including empty rows and local player rows).
         for id in ["OverwatchReportButton", "PlayerMuteButton"] {
-            if let Ok(child) = ui.resolve(row, id) {
-                set_optional_class(ui.toggle(child, "HideElement", true))?;
-                ui.set_visible(child, false)?;
-            }
+            let child = ui.resolve(row, id)?;
+            ui.toggle(child, "HideElement", true)?;
+            ui.set_visible(child, false)?;
         }
-        ui.bind_image(
-            ui.resolve(row, "AvatarImage")?,
-            line.and_then(|v| v.avatar.clone()),
-        )?;
+        ui.bind_image(avatar_img, line.and_then(|v| v.avatar.clone()))?;
         ui.optional(
             row,
             "player_id",
@@ -177,10 +171,9 @@ impl Scores {
         ui.toggle(row, "UltOnCooldown", ultimate.is_some_and(|s| s > 0))?;
         let buyback = ui.resolve(row, "ScoreboardBuybackIndicator")?;
         ui.set_visible(buyback, line.is_some_and(|v| v.buyback == Some(true)))?;
-        if let Ok(hero_img) = ui.resolve(row, "HeroImage") {
-            let dead = line.is_some_and(|v| v.respawn_seconds.is_some());
-            set_optional_class(ui.toggle(hero_img, "HeroDead", dead))?;
-        }
+        let hero_img = ui.resolve(row, "HeroImage")?;
+        let dead = line.is_some_and(|v| v.respawn_seconds.is_some());
+        ui.toggle(hero_img, "HeroDead", dead)?;
         for (key, value) in [
             ("level", line.and_then(|v| v.level)),
             ("kills", line.map(|v| v.kills)),
@@ -191,12 +184,5 @@ impl Scores {
             ui.optional(row, key, value.map(|v| UiText::Number(i32::from(v))))?;
         }
         Ok(())
-    }
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
     }
 }

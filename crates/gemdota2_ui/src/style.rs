@@ -523,6 +523,121 @@ impl Default for Style {
 }
 
 impl Style {
+    /// Returns `true` if `name` is a CSS property interpreted by layout, cascade,
+    /// motion, or draw compilation.
+    pub(crate) fn is_supported_property(name: &str) -> bool {
+        if matches!(
+            name,
+            "transform"
+                | "pre-transform-scale2d"
+                | "pre-transform-rotate2d"
+                | "transform-origin"
+                | "border-radius"
+                | "border-top-left-radius"
+                | "border-top-right-radius"
+                | "border-bottom-right-radius"
+                | "border-bottom-left-radius"
+                | "width"
+                | "height"
+                | "min-width"
+                | "max-width"
+                | "min-height"
+                | "max-height"
+                | "position"
+                | "layout-position"
+                | "x"
+                | "y"
+                | "align"
+                | "horizontal-align"
+                | "vertical-align"
+                | "margin"
+                | "padding"
+                | "border-width"
+                | "border-color"
+                | "border-style"
+                | "border-brush"
+                | "border"
+                | "border-top"
+                | "border-right"
+                | "border-bottom"
+                | "border-left"
+                | "box-shadow"
+                | "text-shadow"
+                | "img-shadow"
+                | "opacity-mask"
+                | "opacity-brush"
+                | "clip"
+                | "hue-rotation"
+                | "blur"
+                | "animation"
+                | "animation-name"
+                | "animation-duration"
+                | "animation-delay"
+                | "animation-timing-function"
+                | "animation-iteration-count"
+                | "animation-direction"
+                | "animation-fill-mode"
+                | "animation-play-state"
+                | "-s2-mix-blend-mode"
+                | "mix-blend-mode"
+                | "texture-sampling"
+                | "background-image"
+                | "background-size"
+                | "background-position"
+                | "background-repeat"
+                | "background-img-opacity"
+                | "background-texture-size"
+                | "tooltip-position"
+                | "tooltip-body-position"
+                | "tooltip-arrow-position"
+                | "overflow"
+                | "ignore-parent-flow"
+                | "visibility"
+                | "flow-children"
+                | "ui-scale"
+                | "ui-scale-x"
+                | "ui-scale-y"
+                | "z-index"
+                | "opacity"
+                | "brightness"
+                | "contrast"
+                | "saturation"
+                | "wash-color"
+                | "background-color"
+                | "color"
+                | "font-family"
+                | "font-size"
+                | "font-style"
+                | "font-weight"
+                | "text-align"
+                | "letter-spacing"
+                | "paragraph-spacing"
+                | "line-height"
+                | "white-space"
+                | "text-overflow"
+                | "text-decoration"
+                | "text-transform"
+                | "transition"
+                | "transition-property"
+                | "transition-duration"
+                | "transition-delay"
+                | "transition-timing-function"
+        ) {
+            return true;
+        }
+        let Some((key, rest)) = name.split_once('-') else {
+            return false;
+        };
+        if key == "border" {
+            if let Some((side, prop)) = rest.split_once('-') {
+                return side_index(side).is_some()
+                    && matches!(prop, "width" | "color" | "style");
+            }
+            return side_index(rest).is_some();
+        }
+        side_index(rest).is_some() && matches!(key, "padding" | "margin")
+    }
+
     /// Winning declaration after @define substitution. Shorthands are
     /// expanded in the typed fields above.
     pub fn property(&self, name: &str) -> Option<&str> {

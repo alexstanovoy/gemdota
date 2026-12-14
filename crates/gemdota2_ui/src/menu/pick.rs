@@ -1,4 +1,4 @@
-use super::{Controls, remove};
+use super::Controls;
 use crate::{
     Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime, Work,
     hud::{Channel, HeroId, Message},
@@ -249,44 +249,11 @@ pub(crate) fn grid(
             .ok_or_else(|| Error::MissingSnippet(name.into()))
     };
     let template = snippet("HeroCategory")?;
-    let mut card = snippet("HeroCard")?;
-    remove(
-        &mut card,
-        &[
-            "MonsterHunterHeroAtlasProgressionOverlay",
-            "MonsterHunterHeroAtlasProgressionCheck",
-            "BottomRightIcons",
-            "NewHeroOverlay",
-            "PlaytestHeroOverlay",
-            "HeroBadgeStatus",
-            "AssignedStickerContainer",
-        ],
-    );
+    let card = snippet("HeroCard")?;
     let panel = root(&mut layout)?;
     panel
         .classes
         .extend(["ConfigType_Preset", "ConfigPreset_Attributes"].map(String::from));
-    // Keep full #MainContents + #Footer (#ArrangeContainer + #Filters), removing only strictly
-    // nonexistent Valve monetization/event overlays and custom-grid edit mode chrome.
-    remove(
-        panel,
-        &[
-            "LoadingOverlay",
-            "FailedToLoadOverlay",
-            "PlusRestrictedOverlay",
-            "RolesOverlay",
-            "MissingHeroesOverlay",
-            "PlusCategory",
-            "BattlePassCategory",
-            "GuildCategory",
-            "EventsCategory",
-            "StickersCategory",
-            "MonsterHunterContainer",
-            "OverworldContainer",
-            "EditModeControls",
-            "EditCurrentConfigButton",
-        ],
-    );
     let categories = element(panel, "GridCategories")?;
     let mut seen = BTreeSet::new();
     for (kind, name, icon) in [
@@ -320,17 +287,15 @@ fn prepare_team_composition(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
         .snippets
         .iter()
         .find(|s| s.name == "RoleRow")
-        .map(|s| s.panel.clone());
+        .map(|s| s.panel.clone())
+        .ok_or_else(|| Error::MissingSnippet("RoleRow".into()))?;
     let tree = root(&mut layout)?;
-    if let Some(row_tpl) = role_row
-        && let Ok(cols_container) = element(tree, "RoleColumnContainer")
-    {
-        for (idx, (_, _, col_idx)) in TEAM_COMP_ROLES.iter().enumerate() {
-            if let Some(col) = cols_container.children.get_mut(*col_idx) {
-                let mut row = row_tpl.clone();
-                row.id = Some(format!("TeamCompRoleRow{idx}"));
-                col.children.push(row);
-            }
+    let cols_container = element(tree, "RoleColumnContainer")?;
+    for (idx, (_, _, col_idx)) in TEAM_COMP_ROLES.iter().enumerate() {
+        if let Some(col) = cols_container.children.get_mut(*col_idx) {
+            let mut row = role_row.clone();
+            row.id = Some(format!("TeamCompRoleRow{idx}"));
+            col.children.push(row);
         }
     }
     Ok(layout)
@@ -339,22 +304,6 @@ fn prepare_team_composition(stock: &mut Stock<'_>) -> Result<heatel::panorama::L
 fn prepare_pregame_chat(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
     let mut chat = stock.layout("DOTAChat")?;
     let tree = root(&mut chat)?;
-    remove(
-        tree,
-        &[
-            "ChatHeaderPanel",
-            "ParticipantArea",
-            "ChatHelpPanel",
-            "ChatTabOptions",
-            "ChatEmoticonButton",
-            "ChatTabReadyCheckButton",
-            "ChatTabShareButton",
-            "ChatTabHelpButton",
-            "ChatOverlayPanel",
-            "ChatFooter",
-            "ChatTotalMissed",
-        ],
-    );
     let lines = element(tree, "ChatLinesPanel")?;
     for n in 0..PREGAME_CHAT_CAPACITY {
         let mut line = widget("Label", format!("ChatLine{n}"));
@@ -371,9 +320,9 @@ impl HeroPick {
             .snippets
             .iter()
             .find(|s| s.name == "CaptainsModeHeroPickOption")
-            .map(|s| s.panel.clone());
+            .map(|s| s.panel.clone())
+            .ok_or_else(|| Error::MissingSnippet("CaptainsModeHeroPickOption".into()))?;
         let tree = root(&mut layout)?;
-        tree.classes.retain(|s| s != "Hidden");
         tree.classes.extend([
             "DOTA_GAMERULES_STATE_HERO_SELECTION".into(),
             "EndPregameIntro".into(),
@@ -382,85 +331,43 @@ impl HeroPick {
             "RandomingEnabled".into(),
             "LocalPlayerIsRadiant".into(),
         ]);
-        if let Ok(bg) = element(tree, "PregameBG")
-            && !bg.classes.iter().any(|c| c == "SceneLoaded")
-        {
+        let bg = element(tree, "PregameBG")?;
+        if !bg.classes.iter().any(|c| c == "SceneLoaded") {
             bg.classes.push("SceneLoaded".into());
         }
-        // Keep full stock DOTAHudPreGame structure (Header + TitlesContainer + HeroGrid with Footer
-        // + HeroInspect + PickControls + BottomPanelsContainer with Minimap, TeamComposition, and
-        // PreGameChat), removing only strictly nonexistent Valve monetization/online/debug chrome
-        // and inactive full-screen transition overlays.
-        remove(
-            tree,
-            &[
-                "HitBlocker",
-                "SettingsButton",
-                "FriendsAndFoes",
-                "BattlePassContainer",
-                "PlusChallengeContainer",
-                "SetPreviewControls",
-                "StrategyScreen",
-                "PlayerDraftScreen",
-                "TeamPicker",
-                "WaitingForMapLoad",
-                "ToGameTransition",
-                "PreConnectContainer",
-                "ConnectingLabelContainer",
-                "ConnectionFailed",
-                "NemesticeBG",
-                "VersusScreen2",
-                "SpectateHeroSelection",
-                "AbilityDraft",
-                "RandomConfirm",
-                "DebugInfoBlock",
-                "HeroPickViewStrategy",
-                "BacktoHeroGrid",
-                "RadiantCoachPlayer",
-                "DireCoachPlayer",
-                "NemesticeLogo",
-                "MutationInfo",
-            ],
-        );
         // Populate / assign deterministic IDs to the 10 stock team header slots (Radiant 0..5, Dire 5..10).
         for (team_id, base) in [("RadiantTeamPlayers", 0usize), ("DireTeamPlayers", 5usize)] {
-            if let Ok(team_panel) = element(tree, team_id) {
-                let mut idx = 0usize;
-                for child in &mut team_panel.children {
-                    if child.kind == "DOTAHudHeroPickingPlayer" && idx < 5 {
-                        child.id = Some(format!("TeamPickSlot{}", base + idx));
-                        idx += 1;
-                    }
-                }
-                while idx < 5 {
-                    team_panel.children.push(widget(
-                        "DOTAHudHeroPickingPlayer",
-                        format!("TeamPickSlot{}", base + idx),
-                    ));
+            let team_panel = element(tree, team_id)?;
+            let mut idx = 0usize;
+            for child in &mut team_panel.children {
+                if child.kind == "DOTAHudHeroPickingPlayer" && idx < 5 {
+                    child.id = Some(format!("TeamPickSlot{}", base + idx));
                     idx += 1;
                 }
             }
+            while idx < 5 {
+                team_panel.children.push(widget(
+                    "DOTAHudHeroPickingPlayer",
+                    format!("TeamPickSlot{}", base + idx),
+                ));
+                idx += 1;
+            }
         }
-        // Populate CaptainsModeHeroPickOption1..5 from the stock snippet if present.
-        if let Some(snippet) = cm_option_snippet
-            && let Ok(options) = element(tree, "CaptainsModeHeroPickOptions")
-        {
-            for child in &mut options.children {
-                if child.kind == "DOTAHeroPickingCaptainsModeHeroPickOption"
-                    && child.children.is_empty()
-                {
-                    child.children.push(snippet.clone());
-                }
+        // Populate CaptainsModeHeroPickOption1..5 from the stock snippet.
+        let options = element(tree, "CaptainsModeHeroPickOptions")?;
+        for child in &mut options.children {
+            if child.kind == "DOTAHeroPickingCaptainsModeHeroPickOption"
+                && child.children.is_empty()
+            {
+                child.children.push(cm_option_snippet.clone());
             }
         }
 
         let mut document = Document::from(layout);
         document.register(grid(&mut stock, heroes)?)?;
         let mut inspect_layout = stock.layout("DOTAHeroInspect")?;
-        if let Ok(inspect_root) = root(&mut inspect_layout)
-            && let Ok(abilities_box) = element(inspect_root, "HeroAbilities")
-            && abilities_box.children.is_empty()
-        {
+        let abilities_box = element(root(&mut inspect_layout)?, "HeroAbilities")?;
+        if abilities_box.children.is_empty() {
             for idx in 0..6 {
                 abilities_box
                     .children
@@ -468,45 +375,10 @@ impl HeroPick {
             }
         }
         document.register(inspect_layout)?;
-        if let Ok(simple_desc) = stock.layout("DOTASimpleHeroDescription") {
-            document.register(simple_desc)?;
-        }
-        if let Ok(mut player_slot) = stock.layout("DOTAHudHeroPickingPlayer") {
-            if let Ok(slot_root) = root(&mut player_slot) {
-                remove(
-                    slot_root,
-                    &[
-                        "PickedParticlesContainer",
-                        "EventLevelShield",
-                        "HeroBadge",
-                        "PlayerRank",
-                        "MVPLastGameImage",
-                        "NewPlayerIconPanel",
-                        "GuidePlayerIconPanel",
-                        "GuildTag",
-                        "HeroGameplayUpdatesAlert",
-                    ],
-                );
-            }
-            document.register(player_slot)?;
-        }
-        if let Ok(cm_pb) = stock.layout("DOTAHeroPickingCaptainsModePicksBans") {
-            document.register(cm_pb)?;
-        }
-        if let Ok(mut minimap) = stock.layout("DOTAHeroPickingMinimap") {
-            if let Ok(mm_root) = root(&mut minimap) {
-                // Keep LaneGlows hidden until a lane hitbox is hovered.
-                remove(mm_root, &["LaneGlows"]);
-            }
-            document.register(minimap)?;
-        }
-        if let Ok(team_comp) = prepare_team_composition(&mut stock) {
-            document.register(team_comp)?;
-        }
-        if let Ok(chat) = prepare_pregame_chat(&mut stock) {
-            document.register(chat)?;
-        }
+        document.register(prepare_team_composition(&mut stock)?)?;
+        document.register(prepare_pregame_chat(&mut stock)?)?;
         let mut ui = stock.mount(document)?;
+        ui.toggle(ui.root(), "Hidden", false)?;
         let button = ui.named("LockInButton")?;
         let random_button = ui.named("RandomButton").ok();
         let cm_captain_button = ui.named("CaptainsModeBecomeCaptainButton")?;
@@ -538,77 +410,54 @@ impl HeroPick {
             selection_text,
             Some(ui.token("DOTA_Hero_Selection_ChooseHero")?),
         )?;
-        if let Ok(tok) = ui.token("game_mode_22") {
-            set_optional_var(ui.string(ui.root(), "game_mode", UiText::Token(tok)))?;
-        }
-        if let Ok(tok) = ui.token("DOTA_Hero_Selection_AllPick_PickPhase_Label") {
-            set_optional_var(ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok)))?;
-        }
-        if let Ok(grid_panel) = ui.named("HeroGrid") {
-            let arrange_text = ui
-                .token("DOTA_HeroGrid_Preset_Attributes")
-                .map(UiText::Token)
-                .unwrap_or_else(|_| {
-                    UiText::Player(PlayerText::new("Attributes").expect("valid label"))
-                });
-            set_optional_var(ui.string(grid_panel, "selected_config_name", arrange_text))?;
-        }
+        let game_mode_tok = ui.token("game_mode_22")?;
+        ui.string(ui.root(), "game_mode", UiText::Token(game_mode_tok))?;
+        let phase_tok = ui.token("DOTA_Hero_Selection_AllPick_PickPhase_Label")?;
+        ui.string(ui.root(), "all_draft_phase_name", UiText::Token(phase_tok))?;
+        let grid_panel = ui.named("HeroGrid")?;
+        let arrange_tok = ui.token("DOTA_Armory_Attributes")?;
+        ui.string(grid_panel, "selected_config_name", UiText::Token(arrange_tok))?;
         let mut inspect_abilities = Vec::with_capacity(6);
-        if let Ok(abilities_box) = ui.named("HeroAbilities") {
-            for idx in 0..6 {
-                if let Ok(slot) = ui.resolve(abilities_box, &format!("InspectAbility{idx}")) {
-                    ui.set_visible(slot, false)?;
-                    inspect_abilities.push(slot);
-                }
-            }
+        let abilities_box = ui.named("HeroAbilities")?;
+        for idx in 0..6 {
+            let slot = ui.resolve(abilities_box, &format!("InspectAbility{idx}"))?;
+            ui.set_visible(slot, false)?;
+            inspect_abilities.push(slot);
         }
-        if let Ok(desc_panel) = ui.named("HeroSimpleDescription") {
-            set_optional_var(ui.string(
-                desc_panel,
-                "hero_desc1",
-                UiText::Player(PlayerText::new("").expect("empty desc")),
-            ))?;
-        }
+        let desc_panel = ui.named("HeroSimpleDescription")?;
+        ui.string(
+            desc_panel,
+            "hero_desc1",
+            UiText::Player(PlayerText::new("").expect("empty desc")),
+        )?;
 
         // Bind Team Composition role row titles and initial counts.
-        let team_comp = ui.named("HeroPickTeamComposition").ok();
+        let team_comp = Some(ui.named("HeroPickTeamComposition")?);
         let mut team_comp_rows = Vec::new();
         if let Some(comp) = team_comp {
             for (idx, &(tok_name, role, _)) in TEAM_COMP_ROLES.iter().enumerate() {
-                if let Ok(row) = ui.resolve(comp, &format!("TeamCompRoleRow{idx}")) {
-                    if let Ok(tok) = ui.token(tok_name) {
-                        set_optional_var(ui.string(row, "role_name", UiText::Token(tok)))?;
-                    }
-                    team_comp_rows.push((role, row));
-                }
+                let row = ui.resolve(comp, &format!("TeamCompRoleRow{idx}"))?;
+                let tok = ui.token(tok_name)?;
+                ui.string(row, "role_name", UiText::Token(tok))?;
+                team_comp_rows.push((role, row));
             }
-            set_optional_var(ui.number(comp, "melee_count", 0))?;
-            set_optional_var(ui.number(comp, "ranged_count", 0))?;
+            ui.number(comp, "melee_count", 0)?;
+            ui.number(comp, "ranged_count", 0)?;
         }
 
         // Bind PreGameChat (`DOTAChat.PreGameChat`).
-        let mut chat_input = None;
-        let mut chat_prompt = None;
+        let chat_host = ui.named("Chat")?;
+        let chat_input = Some(ui.resolve(chat_host, "ChatInput")?);
+        let prompt = ui.resolve(chat_host, "ChatTargetLabel")?;
+        ui.set_token(prompt, Some(ui.token("DOTA_ChatTarget_Prompt_Default")?))?;
+        let target_tok = ui.token("DOTA_ChatTarget_GameAllies")?;
+        ui.string(prompt, "target", UiText::Token(target_tok))?;
+        let chat_prompt = Some(prompt);
         let mut chat_rows = Vec::new();
-        if let Ok(chat_host) = ui.named("Chat") {
-            if let Ok(input) = ui.resolve(chat_host, "ChatInput") {
-                chat_input = Some(input);
-            }
-            if let Ok(prompt) = ui.resolve(chat_host, "ChatTargetLabel") {
-                if let Ok(tok) = ui.token("DOTA_ChatTarget_Prompt_Default") {
-                    ui.set_token(prompt, Some(tok))?;
-                }
-                if let Ok(target_tok) = ui.token("DOTA_ChatTarget_GameAllies") {
-                    set_optional_var(ui.string(prompt, "target", UiText::Token(target_tok)))?;
-                }
-                chat_prompt = Some(prompt);
-            }
-            for n in 0..PREGAME_CHAT_CAPACITY {
-                if let Ok(row_id) = ui.resolve(chat_host, &format!("ChatLine{n}")) {
-                    ui.set_visible(row_id, false)?;
-                    chat_rows.push((row_id, None));
-                }
-            }
+        for n in 0..PREGAME_CHAT_CAPACITY {
+            let row_id = ui.resolve(chat_host, &format!("ChatLine{n}"))?;
+            ui.set_visible(row_id, false)?;
+            chat_rows.push((row_id, None));
         }
 
         for category in ["Strength", "Agility", "Intelligence", "All"] {
@@ -714,18 +563,26 @@ impl HeroPick {
     }
 
     pub fn toggle_filter(&mut self, filter: HeroFilter) {
-        if let Some(pos) = self.active_filters.iter().position(|&f| f == filter) {
-            self.active_filters.remove(pos);
+        if self.active_filters.contains(&filter) {
+            self.active_filters = self
+                .active_filters
+                .iter()
+                .copied()
+                .filter(|&f| f != filter)
+                .collect();
         } else {
             // Mutually exclusive pairs: Melee/Ranged and Complexity 1/2/3.
-            match filter {
-                HeroFilter::Melee => self.active_filters.retain(|&f| f != HeroFilter::Ranged),
-                HeroFilter::Ranged => self.active_filters.retain(|&f| f != HeroFilter::Melee),
-                HeroFilter::Complexity(_) => self
-                    .active_filters
-                    .retain(|f| !matches!(f, HeroFilter::Complexity(_))),
-                _ => {}
-            }
+            self.active_filters = self
+                .active_filters
+                .iter()
+                .copied()
+                .filter(|&f| match filter {
+                    HeroFilter::Melee => f != HeroFilter::Ranged,
+                    HeroFilter::Ranged => f != HeroFilter::Melee,
+                    HeroFilter::Complexity(_) => !matches!(f, HeroFilter::Complexity(_)),
+                    _ => true,
+                })
+                .collect();
             self.active_filters.push(filter);
         }
         self.revision = None;
@@ -755,10 +612,9 @@ impl HeroPick {
     /// Bind pre-game team chat lines and the current input draft into stock `DOTAChat.PreGameChat`.
     pub fn bind_chat(&mut self, messages: &[Message], draft: Option<&str>) -> Result<(), Error> {
         let ui = &mut self.ui;
-        if let Some(prompt) = self.chat_prompt
-            && let Ok(target_tok) = ui.token("DOTA_ChatTarget_GameAllies")
-        {
-            set_optional_var(ui.string(prompt, "target", UiText::Token(target_tok)))?;
+        if let Some(prompt) = self.chat_prompt {
+            let target_tok = ui.token("DOTA_ChatTarget_GameAllies")?;
+            ui.string(prompt, "target", UiText::Token(target_tok))?;
         }
         if let Some(input) = self.chat_input {
             let draft_text = draft
@@ -794,7 +650,7 @@ impl HeroPick {
                     ui.string(*id, "target", UiText::Token(tok))?;
                 }
                 for key in ["event_crest", "battle_cup_icon", "new_player_icon"] {
-                    set_optional_var(ui.string(*id, key, UiText::Player(PlayerText::default())))?;
+                    ui.string(*id, key, UiText::Player(PlayerText::default()))?;
                 }
                 ui.string(*id, "persona", UiText::Player(msg.sender.clone()))?;
                 ui.string(*id, "message", UiText::Player(msg.body.clone()))?;
@@ -896,10 +752,8 @@ impl HeroPick {
                 .is_some_and(|(idx, _)| idx >= 5);
 
             // Stage/phase header banner and subtitle tokens.
-            let mode_tok = if is_cm { "game_mode_2" } else { "game_mode_22" };
-            if let Ok(tok) = ui.token(mode_tok) {
-                set_optional_var(ui.string(ui.root(), "game_mode", UiText::Token(tok)))?;
-            }
+            let mode_tok = ui.token(if is_cm { "game_mode_2" } else { "game_mode_22" })?;
+            ui.string(ui.root(), "game_mode", UiText::Token(mode_tok))?;
             let (phase_label_tok, banner_tok) = match stage {
                 DraftStage::AllPick => (
                     "DOTA_Hero_Selection_AllPick_PickPhase_Label",
@@ -936,12 +790,10 @@ impl HeroPick {
                     "DOTA_Hero_Selection_ChooseHero",
                 ),
             };
-            if let Ok(tok) = ui.token(phase_label_tok) {
-                set_optional_var(ui.string(ui.root(), "all_draft_phase_name", UiText::Token(tok)))?;
-            }
-            if let Ok(tok) = ui.token(banner_tok) {
-                ui.set_token(self.selection_text, Some(tok))?;
-            }
+            let phase_tok = ui.token(phase_label_tok)?;
+            ui.string(ui.root(), "all_draft_phase_name", UiText::Token(phase_tok))?;
+            let banner = ui.token(banner_tok)?;
+            ui.set_token(self.selection_text, Some(banner))?;
 
             let can_random =
                 !is_cm && !state.locked && state.availability.contains(&Availability::Available);
@@ -1025,31 +877,33 @@ impl HeroPick {
                     ui.bind_image(slot, icon.clone())?;
                     ui.set_visible(slot, icon.is_some())?;
                 }
-                if let Ok(desc_panel) = ui.named("HeroSimpleDescription") {
-                    let desc_text = self
-                        .hero_descriptions
-                        .get(&card.id)
-                        .cloned()
-                        .map(UiText::Token)
-                        .unwrap_or_else(|| {
-                            UiText::Player(PlayerText::new("").expect("empty desc"))
-                        });
-                    set_optional_var(ui.string(desc_panel, "hero_desc1", desc_text))?;
-                    let similar = self.similar_icons.get(&card.id);
-                    let any_similar = similar.is_some_and(|s| s.iter().any(Option::is_some));
-                    for (idx, name) in ["SimilarHero1", "SimilarHero2", "SimilarHero3"]
-                        .iter()
-                        .enumerate()
-                    {
-                        if let Ok(slot) = ui.resolve(desc_panel, name) {
-                            let icon = similar.and_then(|s| s[idx].clone());
-                            ui.bind_image(slot, icon.clone())?;
-                            ui.set_visible(slot, icon.is_some())?;
-                        }
+                let desc_panel = ui.named("HeroSimpleDescription")?;
+                let desc_text = self
+                    .hero_descriptions
+                    .get(&card.id)
+                    .cloned()
+                    .map(UiText::Token)
+                    .unwrap_or_else(|| {
+                        UiText::Player(PlayerText::new("").expect("empty desc"))
+                    });
+                ui.string(desc_panel, "hero_desc1", desc_text)?;
+                let similar = self.similar_icons.get(&card.id);
+                let any_similar = similar.is_some_and(|s| s.iter().any(Option::is_some));
+                let mut sim_box = None;
+                for (idx, name) in ["SimilarHero1", "SimilarHero2", "SimilarHero3"]
+                    .iter()
+                    .enumerate()
+                {
+                    let slot = ui.resolve(desc_panel, name)?;
+                    if sim_box.is_none() {
+                        sim_box = ui.panel(slot)?.parent.filter(|&p| p != desc_panel);
                     }
-                    if let Ok(sim_box) = ui.resolve(desc_panel, "SimilarHeroes") {
-                        ui.set_visible(sim_box, any_similar)?;
-                    }
+                    let icon = similar.and_then(|s| s[idx].clone());
+                    ui.bind_image(slot, icon.clone())?;
+                    ui.set_visible(slot, icon.is_some())?;
+                }
+                if let Some(box_id) = sim_box {
+                    ui.set_visible(box_id, any_similar)?;
                 }
                 if let Ok(hero_movie) = ui.named("HeroMovie") {
                     ui.bind_image(hero_movie, card.portrait.clone())?;
@@ -1154,8 +1008,8 @@ impl HeroPick {
                         }
                     }
                 }
-                set_optional_var(ui.number(comp, "melee_count", melee_count))?;
-                set_optional_var(ui.number(comp, "ranged_count", ranged_count))?;
+                ui.number(comp, "melee_count", melee_count)?;
+                ui.number(comp, "ranged_count", ranged_count)?;
                 let inspected_roles = selected
                     .and_then(|c| c.stats)
                     .map(|s| s.roles)
@@ -1165,16 +1019,12 @@ impl HeroPick {
                     let base = role_totals[r].min(9);
                     let with_selected = (role_totals[r] + u32::from(inspected_roles[r])).min(9);
                     for level in 1..=9 {
-                        set_optional_class(ui.toggle(
-                            row_panel,
-                            &format!("RoleLevel{level}"),
-                            base == level,
-                        ))?;
-                        set_optional_class(ui.toggle(
+                        ui.toggle(row_panel, &format!("RoleLevel{level}"), base == level)?;
+                        ui.toggle(
                             row_panel,
                             &format!("SelectedRoleLevel{level}"),
                             with_selected == level && with_selected > base,
-                        ))?;
+                        )?;
                     }
                 }
             }
@@ -1237,7 +1087,7 @@ fn bind_inspect_classes(
         ("InspectHeroComplexity3", complexity == 3),
     ] {
         for target in [ui.root(), inspect] {
-            set_optional_class(ui.toggle(target, class, active))?;
+            ui.toggle(target, class, active)?;
         }
     }
     Ok(())
@@ -1270,7 +1120,7 @@ fn bind_inspect_stats(ui: &mut Ui, inspect: PanelId, stats: HeroInspectStats) ->
         ("mana_regen", mana_regen.as_str()),
     ] {
         let text = UiText::Player(PlayerText::new(value)?);
-        set_optional_var(ui.string(inspect, key, text))?;
+        ui.string(inspect, key, text)?;
     }
     for (key, value) in [
         ("max_health", stats.max_health),
@@ -1280,7 +1130,7 @@ fn bind_inspect_stats(ui: &mut Ui, inspect: PanelId, stats: HeroInspectStats) ->
         ("base_attack_speed", stats.base_attack_speed),
         ("attack_range", stats.attack_range),
     ] {
-        set_optional_var(ui.number(inspect, key, value))?;
+        ui.number(inspect, key, value)?;
     }
     Ok(())
 }
@@ -1302,19 +1152,5 @@ fn format_hundredths_trimmed(hundredths: i32) -> String {
         format!("{sign}{whole}.{}", frac / 10)
     } else {
         format!("{sign}{whole}.{frac:02}")
-    }
-}
-
-fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
-    match result {
-        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
-        Err(err) => Err(err),
     }
 }

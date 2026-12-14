@@ -25,8 +25,7 @@ mod tooltip;
 mod transport;
 pub use crate::SpecialValue;
 use crate::{
-    Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work,
-    stock::{element, root},
+    Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root,
 };
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
@@ -124,50 +123,17 @@ impl Hud {
         let tree = root(&mut hud)?;
         tree.classes
             .extend(["Reborn", "IsInGame", "ShowLowerHUD", "ShowMinimap"].map(String::from));
-        tree.children.retain(|child| {
-            matches!(
-                child.id.as_deref(),
-                Some("HUDElements" | "GameEndContainer" | "Tooltips" | "spectator_options")
-            )
-        });
-        let elements = element(tree, "HUDElements")?;
-        elements.children.retain(|child| {
-            matches!(
-                child.id.as_deref(),
-                Some(
-                    "HudChat"
-                        | "scoreboard"
-                        | "topbar"
-                        | "combat_events"
-                        | "shop"
-                        | "minimap_container"
-                        | "lower_hud"
-                )
-            )
-        });
-        let lower = element(elements, "lower_hud")?;
-        lower.children.retain(|child| {
-            matches!(
-                child.id.as_deref(),
-                Some("center_with_stats" | "shop_launcher_block" | "StatBranchDrawer")
-            )
-        });
         let mut doc = Document::from(hud);
         slots::compose(&mut stock, &mut doc, ability_capacity)?;
         status::compose(&mut stock, &mut doc)?;
-        doc.register(stock.layout("DOTAQuickBuy")?)?;
         shop::compose(&mut stock, &mut doc, catalog)?;
         feed::compose(&mut stock, &mut doc)?;
         controls::compose(&mut stock, &mut doc)?;
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
-        transport::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
-        // This binding presents a single inspected unit. The native group
-        // surface has no selected rows and must not intercept commands.
-        ui.pointer_active(ui.named("multiunit")?, false)?;
         let tooltips = tooltip::Tooltips::new(&mut ui)?;
         let chat = chat::Chat::new(&mut ui, chat_capacity)?;
         let buttons = controls::Controls::new(&ui)?;

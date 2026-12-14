@@ -10,16 +10,16 @@ pub struct LayoutIndex(BTreeMap<String, (bool, Option<String>)>);
 
 impl LayoutIndex {
     pub fn observe(&mut self, path: &str, layout: &Layout) -> Result<(), Error> {
-        if !path.starts_with("panorama/layout/")
-            || !path.ends_with(".vxml_c")
-            || path.contains(['\\', ':'])
-            || path.split('/').any(|s| matches!(s, "" | ".." | "."))
-        {
-            return Err(Error::InvalidPath(path.into()));
-        }
+        validate_layout_path(path)?;
         let Some(panel) = &layout.root else {
             return Ok(());
         };
+        if crate::native::CORE_TAGS
+            .binary_search(&panel.kind.as_str())
+            .is_ok()
+        {
+            return Ok(());
+        }
         let file = path
             .rsplit('/')
             .next()
@@ -42,12 +42,47 @@ impl LayoutIndex {
         Ok(())
     }
 
+    /// Explicitly bind a tag name to a compiled layout path (used when hydrating
+    /// from the cooked `hud_layout_manifest` or registering checked-in aliases).
+    pub fn register(&mut self, tag: &str, path: &str) -> Result<(), Error> {
+        validate_layout_path(path)?;
+        self.0.insert(tag.to_owned(), (true, Some(path.to_owned())));
+        Ok(())
+    }
+
+    /// Register checked-in tag -> layout aliases (`DOTAChatWheel`, `DOTAScenePanel`, etc.).
+    pub fn register_aliases(&mut self) -> Result<(), Error> {
+        for &(tag, path) in crate::native::ALIAS_TAGS {
+            self.register(tag, path)?;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn contains(&self, tag: &str) -> bool {
+        self.0
+            .get(tag)
+            .and_then(|(_, path)| path.as_deref())
+            .is_some()
+    }
+
     pub fn path(&self, tag: &str) -> Result<&str, Error> {
         self.0
             .get(tag)
             .and_then(|(_, path)| path.as_deref())
             .ok_or_else(|| Error::MissingLayout(tag.into()))
     }
+}
+
+fn validate_layout_path(path: &str) -> Result<(), Error> {
+    if !path.starts_with("panorama/layout/")
+        || !path.ends_with(".vxml_c")
+        || path.contains(['\\', ':'])
+        || path.split('/').any(|s| matches!(s, "" | ".." | "."))
+    {
+        return Err(Error::InvalidPath(path.into()));
+    }
+    Ok(())
 }
 
 type Reader<'a> = dyn FnMut(&str) -> Option<Vec<u8>> + 'a;
@@ -92,10 +127,54 @@ impl<'a> Stock<'a> {
         let path = self.index.path(tag)?;
         let bytes = (self.read)(path).ok_or_else(|| Error::MissingLayout(path.into()))?;
         let layout = read_layout(&bytes)?;
-        if layout.root.as_ref().is_none_or(|r| r.kind != tag) {
+        let is_alias = crate::native::ALIAS_TAGS.iter().any(|&(t, _)| t == tag);
+        if !is_alias && layout.root.as_ref().is_none_or(|r| r.kind != tag) {
             return Err(Error::MissingLayout(tag.into()));
         }
         Ok(layout)
+    }
+
+    /// Transitively register every custom child tag reachable from `document.layout`
+    /// and its already-registered widget templates. Any unclassified tag fails loudly.
+    pub fn register_reachable(&mut self, document: &mut Document) -> Result<(), Error> {
+        fn collect(root: &Xml, out: &mut Vec<String>) {
+            let mut stack: Vec<&Xml> = root.children.iter().collect();
+            while let Some(panel) = stack.pop() {
+                out.push(panel.kind.clone());
+                stack.extend(&panel.children);
+            }
+        }
+        let mut pending = Vec::new();
+        if let Some(root) = &document.layout.root {
+            collect(root, &mut pending);
+        }
+        for widget in &document.widgets {
+            if let Some(root) = &widget.root {
+                collect(root, &mut pending);
+            }
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(tag) = pending.pop() {
+            if !seen.insert(tag.clone()) || document.is_registered(&tag) {
+                continue;
+            }
+            if crate::native::CORE_TAGS
+                .binary_search(&tag.as_str())
+                .is_ok()
+            {
+                continue;
+            }
+            if let Ok(path) = self.index.path(&tag).map(str::to_owned) {
+                let layout = self.load_path(&path)?;
+                if let Some(root) = &layout.root {
+                    collect(root, &mut pending);
+                }
+                document.register_as(tag, layout)?;
+            } else if !crate::native::is_known_builtin_tag(&tag) {
+                return Err(Error::UnregisteredTag(tag));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn load_path(&mut self, path: &str) -> Result<Layout, Error> {
@@ -114,8 +193,10 @@ impl<'a> Stock<'a> {
         self.mount(layout.into())
     }
 
-    pub fn mount(self, document: Document) -> Result<Ui, Error> {
+    pub fn mount(mut self, mut document: Document) -> Result<Ui, Error> {
+        self.register_reachable(&mut document)?;
         let mut ui = Ui::new(self.id, self.viewport, document.at(self.at), self.read)?;
+        crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
         ui.flush();
@@ -124,9 +205,10 @@ impl<'a> Stock<'a> {
 
     pub(crate) fn mount_with_styles(
         mut self,
-        document: Document,
+        mut document: Document,
         mut extra: impl FnMut(&str) -> Option<&'static str>,
     ) -> Result<Ui, Error> {
+        self.register_reachable(&mut document)?;
         let mut ui = Ui::from_styles(self.id, self.viewport, document.at(self.at), |path| {
             if let Some(css) = extra(path) {
                 return Ok(parse_css(css)?);
@@ -134,6 +216,7 @@ impl<'a> Stock<'a> {
             let data = (self.read)(path).ok_or_else(|| Error::MissingSheet(path.into()))?;
             Ok(read_style(&data)?)
         })?;
+        crate::native::apply_defaults(&mut ui)?;
         ui.set_locale(self.locale);
         ui.set_fonts(self.fonts);
         ui.flush();

@@ -34,13 +34,25 @@ impl Document {
     }
 
     pub fn register(&mut self, widget: Layout) -> Result<(), Error> {
-        let kind = &widget.root.as_ref().ok_or(Error::NoRoot)?.kind;
-        if self.kinds.contains_key(kind) {
-            return Err(Error::DuplicateWidget(kind.clone()));
+        let kind = widget.root.as_ref().ok_or(Error::NoRoot)?.kind.clone();
+        self.register_as(kind, widget)
+    }
+
+    /// Register a widget template under an explicit tag name (supports aliases
+    /// where root tag differs from element tag, and styles-only templates).
+    pub fn register_as(&mut self, tag: impl Into<String>, widget: Layout) -> Result<(), Error> {
+        let kind = tag.into();
+        if self.kinds.contains_key(&kind) {
+            return Err(Error::DuplicateWidget(kind));
         }
-        self.kinds.insert(kind.clone(), self.widgets.len());
+        self.kinds.insert(kind, self.widgets.len());
         self.widgets.push(widget);
         Ok(())
+    }
+
+    #[must_use]
+    pub fn is_registered(&self, tag: &str) -> bool {
+        self.kinds.contains_key(tag)
     }
 
     /// Instantiate an XML snippet with its enclosing document's styles.
@@ -171,8 +183,10 @@ impl Ui {
                 template_scope = own;
             }
             document.widgets[k].root.as_ref()
-        } else {
+        } else if parent.is_none() || crate::native::is_known_builtin_tag(&xml.kind) {
             None
+        } else {
+            return Err(Error::UnregisteredTag(xml.kind.clone()));
         };
         let attr = |key: &str| xml.attr(key).or_else(|| template.and_then(|t| t.attr(key)));
         let flag = |key: &str, default: bool| {

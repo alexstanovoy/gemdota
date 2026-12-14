@@ -17,6 +17,7 @@ mod layout;
 pub mod menu;
 pub use input::{ActionId, Pointer, PointerEvent, PointerResult, Target};
 mod motion;
+pub mod native;
 mod raster;
 pub use motion::UiTime;
 pub use raster::{GlyphMask, RasterKey};
@@ -58,6 +59,8 @@ pub enum Error {
     MissingTable(String),
     #[error("duplicate native template for {0}")]
     DuplicateWidget(String),
+    #[error("unregistered custom Panorama tag {0:?}")]
+    UnregisteredTag(String),
     #[error("unknown layout snippet {0:?}")]
     MissingSnippet(String),
     #[error("UI time moved backwards")]
@@ -303,6 +306,9 @@ impl Ui {
 
     pub fn panels(&self) -> &[Panel] {
         &self.rows
+    }
+    pub fn unsupported_css_properties(&self) -> &std::collections::BTreeSet<String> {
+        &self.css.unsupported_properties
     }
     pub fn root(&self) -> PanelId {
         self.rows[0].id

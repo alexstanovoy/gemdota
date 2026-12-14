@@ -12,7 +12,7 @@ use wgpu::{Buffer, Device};
 // WebGPU needs neither descriptor arrays nor non-uniform indexing.
 const GROUP: usize = 8;
 pub(crate) const MAX_OVERLAY_DRAWS: usize = gemdota2_draw::MAX_OVERLAY_DRAWS;
-pub(crate) const MAX_CLIPS: usize = 256;
+pub(crate) const MAX_CLIPS: usize = gemdota2_draw::MAX_COMPLEX_CLIPS;
 pub(crate) const MAX_GRADIENTS: usize = 512;
 const MAX_BLUR_QUADS: usize = gemdota2_draw::MAX_BLUR_QUADS;
 const MAX_BLUR_CLIPS: usize = gemdota2_draw::MAX_BLUR_CLIPS;

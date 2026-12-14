@@ -156,13 +156,13 @@ pub const CORE_TAGS: &[&str] = &[
     "DropDown",
     "DropDownMenu",
     "EdgeScroller",
+    "HorizontalScrollBar",
     "Image",
     "Label",
     "MovieCaptions",
     "MoviePanel",
     "PageManager",
     "Panel",
-    "PopupManager",
     "ProgressBar",
     "ProgressBarWithMiddle",
     "RadioButton",
@@ -179,6 +179,7 @@ pub const CORE_TAGS: &[&str] = &[
     "ToggleButton",
     "TooltipContents",
     "UICanvas",
+    "VerticalScrollBar",
 ];
 
 /// Native C++ client widgets that have no standalone `.vxml_c` panel template
@@ -345,10 +346,15 @@ impl PanoramaClosure {
             if let Some(&alias_path) = alias_map.get(tag) {
                 return Some(Ok(Some(alias_path.to_owned())));
             }
+            // Core Panorama engine tags never auto-resolve to arbitrary `.vxml_c` files
+            // that happen to use a core tag (like `<Panel>` or `<Button>`) as their root.
+            if CORE_TAGS.binary_search(&tag).is_ok() {
+                return Some(Ok(None));
+            }
             if let Some(path) = resolve_auto(tag) {
                 return Some(Ok(Some(path)));
             }
-            if NATIVE_TAGS.binary_search(&tag).is_ok() || CORE_TAGS.binary_search(&tag).is_ok() {
+            if NATIVE_TAGS.binary_search(&tag).is_ok() {
                 return Some(Ok(None));
             }
             None
@@ -412,7 +418,7 @@ impl PanoramaClosure {
                 return Err(Error::MissingPanorama { path, origin });
             };
             if let Some(root) = &entry.layout.root
-                && !matches!(root.kind.as_str(), "Panel" | "TooltipContents")
+                && CORE_TAGS.binary_search(&root.kind.as_str()).is_err()
             {
                 manifest_map
                     .entry(root.kind.clone())
