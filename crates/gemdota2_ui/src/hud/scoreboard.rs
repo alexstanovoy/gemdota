@@ -171,9 +171,6 @@ impl Scores {
         ui.toggle(row, "UltOnCooldown", ultimate.is_some_and(|s| s > 0))?;
         let buyback = ui.resolve(row, "ScoreboardBuybackIndicator")?;
         ui.set_visible(buyback, line.is_some_and(|v| v.buyback == Some(true)))?;
-        let hero_img = ui.resolve(row, "HeroImage")?;
-        let dead = line.is_some_and(|v| v.respawn_seconds.is_some());
-        ui.toggle(hero_img, "HeroDead", dead)?;
         for (key, value) in [
             ("level", line.and_then(|v| v.level)),
             ("kills", line.map(|v| v.kills)),

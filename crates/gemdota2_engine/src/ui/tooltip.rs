@@ -1,9 +1,15 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
 use crate::api::{TickRate, WorldFrame};
-use alloc::{collections::BTreeMap, format, string::String, string::ToString, sync::Arc, vec::Vec};
+use alloc::{
+    boxed::Box, collections::BTreeMap, format, string::String, string::ToString, sync::Arc,
+    vec::Vec,
+};
 use dotaoss_core::{Behavior, Dispel, Pierces, rules};
-use dotaoss_proto::{AbilityId, Aim, EffectView, Inflictor, ItemId, PlayerView, UnitView};
+use dotaoss_proto::{
+    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, Inflictor, ItemId, PlayerView,
+    UnitView,
+};
 use gemdota2_ui::{Image, LocKey, PanelId, SpecialValue, Target, Ui, hud};
 
 pub(super) struct TooltipArt<'a> {
@@ -201,7 +207,194 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Item(details),
             });
         }
+        if cursor == hud.courier_select_panel() {
+            if let Some(tok) = opt_token(ui, "DOTA_HUD_SelectCourier") {
+                return Some(hud::Tooltip {
+                    target: target(ui, cursor)?,
+                    side: edge(ui, cursor, cursor, hud::Edge::Above),
+                    body: hud::TooltipBody::Text {
+                        title: None,
+                        text: tok,
+                        style_class: None,
+                    },
+                });
+            }
+        }
+        if let Some(handler) = ui.panel(cursor).ok().and_then(|p| p.attr("onmouseover"))
+            && let Some(tip) = resolve_xml_handler(ui, cursor, handler, unit, rate)
+        {
+            return Some(tip);
+        }
         cursor = ui.panel(cursor).ok()?.parent?;
+    }
+}
+
+/// Data-driven tooltip dispatch from stock XML `onmouseover` handlers.
+fn resolve_xml_handler(
+    ui: &Ui,
+    panel: PanelId,
+    handler: &str,
+    unit: Option<&UnitView>,
+    rate: TickRate,
+) -> Option<hud::Tooltip> {
+    let trimmed = handler.trim();
+    if trimmed.contains("DOTAHUDShowDamageArmorTooltip") {
+        let info = unit_damage_armor(unit?, rate);
+        return Some(hud::Tooltip {
+            target: target(ui, panel)?,
+            side: edge(ui, panel, panel, hud::Edge::Above),
+            body: hud::TooltipBody::UnitDamageArmor(Box::new(info)),
+        });
+    }
+    if let Some((title_raw, text_raw, style_class)) = parse_text_tooltip_call(trimmed) {
+        let text = opt_token(ui, text_raw)?;
+        let title = match title_raw {
+            Some(tok) => Some(opt_token(ui, tok)?),
+            None => None,
+        };
+        return Some(hud::Tooltip {
+            target: target(ui, panel)?,
+            side: edge(ui, panel, panel, hud::Edge::Above),
+            body: hud::TooltipBody::Text {
+                title,
+                text,
+                style_class: style_class.map(ToString::to_string),
+            },
+        });
+    }
+    None
+}
+
+fn parse_text_tooltip_call(handler: &str) -> Option<(Option<&str>, &str, Option<&str>)> {
+    let parse_args = |prefix: &str| -> Option<Vec<&str>> {
+        let rest = handler.strip_prefix(prefix)?.trim_start();
+        let inner = rest.strip_prefix('(')?.split(')').next()?;
+        Some(
+            inner
+                .split(',')
+                .map(|a| a.trim().trim_matches(['\'', '"']))
+                .filter(|a| !a.is_empty())
+                .collect(),
+        )
+    };
+    if let Some(args) = parse_args("UIShowTitleTextTooltip")
+        && args.len() >= 2
+    {
+        return Some((Some(args[0]), args[1], None));
+    }
+    if let Some(args) = parse_args("UIShowTextTooltipStyled")
+        && args.len() >= 2
+    {
+        return Some((None, args[0], Some(args[1])));
+    }
+    if let Some(args) = parse_args("UIShowTextTooltip")
+        && !args.is_empty()
+    {
+        return Some((None, args[0], None));
+    }
+    None
+}
+
+fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
+    let fixed_to_tenths = |f: Fixed| -> i32 {
+        let tenths = i64::from(f.raw) * 10;
+        let rounded = (tenths.abs() + 32768) >> 16;
+        (rounded * tenths.signum()) as i32
+    };
+    let round_div = |num: i64, den: i64| -> i32 {
+        let rounded = (num.abs() + den / 2) / den;
+        (rounded * num.signum()) as i32
+    };
+    let physical_resist_pct =
+        (10000 - dotaoss_core::mitigate(10000, DamageKind::Physical, unit.armor, 0)) / 100;
+    let magic_resist_pct = dotaoss_core::magic_resist_bp(unit.magic_resist) / 100;
+    let status_resist_pct = ((i64::from(unit.status_resist.raw) * 100 + 32768) >> 16) as i32;
+    let evasion_pct = ((i64::from(unit.evasion.raw) * 100 + 32768) >> 16) as i32;
+    let seconds_per_attack_hundredths =
+        ((u64::from(unit.attack_time) + 5) / 10).min(u64::from(i32::MAX as u32)) as i32;
+
+    let is_hero = unit.hero.is_some();
+    let primary = unit
+        .primary
+        .map(|attr| match attr {
+            Attribute::Strength => hud::PrimaryAttribute::Strength,
+            Attribute::Agility => hud::PrimaryAttribute::Agility,
+            Attribute::Intelligence => hud::PrimaryAttribute::Intelligence,
+        })
+        .or_else(|| is_hero.then_some(hud::PrimaryAttribute::Universal));
+    let hero_data = unit.hero.and_then(dotaoss_core::hero_data);
+    let str_gain_t = hero_data.map_or(0, |d| round_div(i64::from(d.strength_gain.0), 100));
+    let agi_gain_t = hero_data.map_or(0, |d| round_div(i64::from(d.agility_gain.0), 100));
+    let int_gain_t = hero_data.map_or(0, |d| round_div(i64::from(d.intelligence_gain.0), 100));
+    let all_gain_t = hero_data.map_or(0, |d| {
+        let sum_milli = i64::from(d.strength_gain.0)
+            + i64::from(d.agility_gain.0)
+            + i64::from(d.intelligence_gain.0);
+        round_div(
+            sum_milli * i64::from(rules::UNIVERSAL_DAMAGE_NUM),
+            100 * i64::from(rules::UNIVERSAL_DAMAGE_DEN),
+        )
+    });
+
+    let attrs = unit.attributes;
+    let dota_rate = dotaoss_proto::TickRate::new(rate.hz()).unwrap_or(dotaoss_proto::TickRate::DOTA);
+    let attr_regen = dotaoss_core::attribute_regen_at(attrs, dota_rate);
+    let per_sec = i64::from(dota_rate.per_second());
+    let str_hp_regen_t = fixed_to_tenths(Fixed {
+        raw: (i64::from(attr_regen.hp.raw) * per_sec)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    });
+    let int_mana_regen_t = fixed_to_tenths(Fixed {
+        raw: (i64::from(attr_regen.mana.raw) * per_sec)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    });
+    let int_mr_tenths = round_div(
+        i64::from(dotaoss_core::intelligence_magic_resist_bp(attrs)),
+        10,
+    );
+
+    hud::UnitDamageArmor {
+        is_hero,
+        primary,
+        attack_speed: unit.attack_speed,
+        seconds_per_attack_hundredths,
+        base_damage_min: unit.attack_damage_min,
+        base_damage_max: unit.attack_damage_max,
+        bonus_damage: None,
+        base_attack_range: unit.attack_range.to_int(),
+        bonus_attack_range: None,
+        base_move_speed: unit.move_speed.to_int(),
+        bonus_move_speed: None,
+        base_spell_amp_tenths: 0,
+        base_mana_regen_tenths: fixed_to_tenths(unit.mana_regen),
+        bonus_mana_regen_tenths: None,
+        base_armor_tenths: fixed_to_tenths(unit.armor),
+        bonus_armor_tenths: None,
+        physical_resist_pct,
+        magic_resist_pct,
+        status_resist_pct,
+        slow_resist_pct: 0,
+        evasion_pct,
+        base_health_regen_tenths: fixed_to_tenths(unit.hp_regen),
+        bonus_health_regen_tenths: None,
+        base_strength: attrs.strength.to_int(),
+        bonus_strength: None,
+        strength_per_level_tenths: str_gain_t,
+        base_agility: attrs.agility.to_int(),
+        bonus_agility: None,
+        agility_per_level_tenths: agi_gain_t,
+        base_intelligence: attrs.intelligence.to_int(),
+        bonus_intelligence: None,
+        intelligence_per_level_tenths: int_gain_t,
+        all_per_level_tenths: all_gain_t,
+        primary_attribute_damage: dotaoss_core::primary_damage(attrs, unit.primary),
+        strength_hp: dotaoss_core::strength_health(attrs.strength),
+        strength_hp_regen_tenths: str_hp_regen_t,
+        agility_armor_tenths: fixed_to_tenths(dotaoss_core::agility_armor(attrs)),
+        agility_attack_speed: dotaoss_core::agility_attack_speed(attrs).to_int(),
+        intelligence_mana: dotaoss_core::intelligence_mana(attrs.intelligence),
+        intelligence_mana_regen_tenths: int_mana_regen_t,
+        intelligence_magic_resist_tenths: int_mr_tenths,
     }
 }
 

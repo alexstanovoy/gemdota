@@ -16,6 +16,14 @@ impl Resource {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrimaryAttribute {
+    Strength,
+    Agility,
+    Intelligence,
+    Universal,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
     pub strength: i32,
@@ -27,6 +35,13 @@ pub struct Stats {
     pub attack_speed: i32,
     pub physical_resistance: i32,
     pub magic_resistance: i32,
+    pub primary: Option<PrimaryAttribute>,
+    pub bonus_damage: Option<i32>,
+    pub bonus_armor: Option<i32>,
+    pub bonus_movement: Option<i32>,
+    pub bonus_strength: Option<i32>,
+    pub bonus_agility: Option<i32>,
+    pub bonus_intelligence: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +116,7 @@ pub(super) struct Status {
     health: PanelId,
     stats: PanelId,
     attrs: PanelId,
+    stats_tooltip_region: PanelId,
     top: PanelId,
     portrait: Option<PanelId>,
     aghs: Option<PanelId>,
@@ -171,6 +187,7 @@ impl Status {
             health,
             stats: ui.named("stats")?,
             attrs: ui.named("stragiint")?,
+            stats_tooltip_region: ui.named("stats_tooltip_region")?,
             top,
             portrait,
             aghs,
@@ -204,6 +221,9 @@ impl Status {
     pub fn portrait_panel(&self) -> Option<PanelId> {
         self.portrait
     }
+    pub fn stats_tooltip_panel(&self) -> PanelId {
+        self.stats_tooltip_region
+    }
     pub fn buff_panels(&self) -> &[PanelId] {
         &self.buff_panels
     }
@@ -214,6 +234,7 @@ impl Status {
     fn hero(&self, ui: &mut Ui, hero: Option<&HeroStats>) -> Result<(), Error> {
         ui.toggle(self.health, "ValidUnit", hero.is_some())?;
         ui.toggle(self.stats, "ShowDamageArmorMovement", hero.is_some())?;
+        ui.toggle(self.attrs, "ShowStrAgiInt", hero.is_some())?;
         ui.set_visible(self.attrs, hero.is_some())?;
         ui.set_visible(self.xp, hero.is_some())?;
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
@@ -258,13 +279,42 @@ impl Status {
             ui.set_progress(ui.resolve(self.health, bar)?, resource.share())?;
         }
         let s = hero.stats;
-        for (name, value) in [
-            ("strength", s.strength),
-            ("agility", s.agility),
-            ("intelligence", s.intelligence),
+        ui.toggle(
+            self.attrs,
+            "HighlightStrength",
+            s.primary == Some(PrimaryAttribute::Strength),
+        )?;
+        ui.toggle(
+            self.attrs,
+            "HighlightAgility",
+            s.primary == Some(PrimaryAttribute::Agility),
+        )?;
+        ui.toggle(
+            self.attrs,
+            "HighlightIntelligence",
+            s.primary == Some(PrimaryAttribute::Intelligence),
+        )?;
+        for (name, label_id, value, bonus) in [
+            ("strength", "StrengthModifierLabel", s.strength, s.bonus_strength),
+            ("agility", "AgilityModifierLabel", s.agility, s.bonus_agility),
+            (
+                "intelligence",
+                "IntelligenceModifierLabel",
+                s.intelligence,
+                s.bonus_intelligence,
+            ),
         ] {
             ui.string(self.attrs, name, UiText::Number(value))?;
             ui.string(self.attrs, &format!("{name}_total"), UiText::Number(value))?;
+            let shown_bonus = bonus.filter(|&b| b != 0);
+            ui.optional(
+                self.attrs,
+                &format!("{name}_bonus"),
+                shown_bonus.map(UiText::Signed),
+            )?;
+            let mod_lbl = ui.resolve(self.attrs, label_id)?;
+            ui.toggle(mod_lbl, "StatPositive", shown_bonus.is_some_and(|b| b > 0))?;
+            ui.toggle(mod_lbl, "StatNegative", shown_bonus.is_some_and(|b| b < 0))?;
         }
         ui.number(self.stats, "damage", s.damage)?;
         ui.number(self.stats, "physical_resistance", s.physical_resistance)?;
@@ -277,6 +327,17 @@ impl Status {
             ("magic_resistance", s.magic_resistance),
         ] {
             ui.string(self.stats, key, UiText::Number(value))?;
+        }
+        for (var_key, label_id, bonus) in [
+            ("bonus_damage", "DamageLabelModifier", s.bonus_damage),
+            ("bonus_armor", "ArmorModifierLabel", s.bonus_armor),
+            ("bonus_move_speed", "MoveSpeedModifierLabel", s.bonus_movement),
+        ] {
+            let shown_bonus = bonus.filter(|&b| b != 0);
+            ui.optional(self.stats, var_key, shown_bonus.map(UiText::Signed))?;
+            let mod_lbl = ui.resolve(self.stats, label_id)?;
+            ui.toggle(mod_lbl, "StatPositive", shown_bonus.is_some_and(|b| b > 0))?;
+            ui.toggle(mod_lbl, "StatNegative", shown_bonus.is_some_and(|b| b < 0))?;
         }
         Ok(())
     }

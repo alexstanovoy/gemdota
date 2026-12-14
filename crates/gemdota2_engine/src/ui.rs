@@ -674,8 +674,14 @@ impl MatchHud {
         let courier = match player {
             Some(active_player) => {
                 let hero_icon = self.hero_portraits.get(&active_player.hero).cloned();
-                self.controls
-                    .courier(frame, active_player, can_command, hero_icon)?
+                self.controls.courier(
+                    frame,
+                    active_player,
+                    can_command,
+                    hero_icon,
+                    self.keys.as_ref(),
+                    self.transport.paused,
+                )?
             }
             None => None,
         };
@@ -1711,6 +1717,18 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
         ),
         _ => None,
     };
+    let primary = unit
+        .primary
+        .map(|attr| match attr {
+            dotaoss_proto::Attribute::Strength => hud::PrimaryAttribute::Strength,
+            dotaoss_proto::Attribute::Agility => hud::PrimaryAttribute::Agility,
+            dotaoss_proto::Attribute::Intelligence => hud::PrimaryAttribute::Intelligence,
+        })
+        .or_else(|| {
+            unit.hero
+                .is_some()
+                .then_some(hud::PrimaryAttribute::Universal)
+        });
     let stats = hud::Stats {
         damage: unit.attack_damage,
         armor: unit.armor.to_int(),
@@ -1723,6 +1741,8 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
         physical_resistance: (10000
             - dotaoss_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
             / 100,
+        primary,
+        ..Default::default()
     };
     hud::HeroStats {
         hero: crate::selection::hero_key(player.hero),

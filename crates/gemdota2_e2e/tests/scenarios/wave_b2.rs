@@ -238,7 +238,13 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
             .panel(
                 live_player_hud
                     .ui()
-                    .resolve(live_player_hud.ui().root(), "PlaybackControls")
+                    .resolve(
+                        live_player_hud
+                            .ui()
+                            .resolve(live_player_hud.ui().root(), "spectator_options")
+                            .unwrap(),
+                        "PlaybackControls",
+                    )
                     .unwrap(),
             )
             .unwrap()
@@ -259,7 +265,13 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
             .panel(
                 live_spec_hud
                     .ui()
-                    .resolve(live_spec_hud.ui().root(), "PlaybackControls")
+                    .resolve(
+                        live_spec_hud
+                            .ui()
+                            .resolve(live_spec_hud.ui().root(), "spectator_options")
+                            .unwrap(),
+                        "PlaybackControls",
+                    )
                     .unwrap(),
             )
             .unwrap()
@@ -309,7 +321,13 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
         .panel(
             rec_hud
                 .ui()
-                .resolve(rec_hud.ui().root(), "PlaybackControls")
+                .resolve(
+                    rec_hud
+                        .ui()
+                        .resolve(rec_hud.ui().root(), "spectator_options")
+                        .unwrap(),
+                    "PlaybackControls",
+                )
                 .unwrap(),
         )
         .unwrap()
@@ -318,9 +336,13 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
 
     // Click PlayButton -> emits Resume (since paused); click SpeedMore -> Rate(Double);
     // open FogDropDown and select FogRadiant -> Perspective(Radiant).
+    let rec_spec_opts = rec_hud
+        .ui()
+        .resolve(rec_hud.ui().root(), "spectator_options")
+        .unwrap();
     let play_btn = rec_hud
         .ui()
-        .resolve(rec_hud.ui().root(), "PlayButton")
+        .resolve(rec_spec_opts, "PlayButton")
         .unwrap();
     let speed_more_btn = rec_hud
         .ui()

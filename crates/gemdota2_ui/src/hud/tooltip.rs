@@ -1,8 +1,9 @@
 //! Tooltip content is bound by the native widget to a displayed target.
 //! The same XML arrow, frame, cascade, layout and input tree cover every type.
+use super::PrimaryAttribute;
 use crate::{
-    Document, Error, Image, LocKey, PanelId, Ratio, SpecialValue, Stock, Target, Ui, UiText,
-    UiTime,
+    Document, Error, Image, LocKey, PanelId, PlayerText, Ratio, SpecialValue, Stock, Target, Ui,
+    UiText, UiTime,
     stock::{element, root, widget},
 };
 
@@ -37,6 +38,54 @@ pub struct Details {
     pub specials: Vec<SpecialValue>,
 }
 
+/// Detailed attack, defense, and attribute breakdown displayed in stock
+/// `DOTATooltipUnitDamageArmor` when hovering `#stats_tooltip_region`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnitDamageArmor {
+    pub is_hero: bool,
+    pub primary: Option<PrimaryAttribute>,
+    pub attack_speed: i32,
+    /// Attack interval in hundredths of a second (e.g. `142` -> `" (1.42s)"`).
+    pub seconds_per_attack_hundredths: i32,
+    pub base_damage_min: i32,
+    pub base_damage_max: i32,
+    pub bonus_damage: Option<i32>,
+    pub base_attack_range: i32,
+    pub bonus_attack_range: Option<i32>,
+    pub base_move_speed: i32,
+    pub bonus_move_speed: Option<i32>,
+    pub base_spell_amp_tenths: i32,
+    pub base_mana_regen_tenths: i32,
+    pub bonus_mana_regen_tenths: Option<i32>,
+    pub base_armor_tenths: i32,
+    pub bonus_armor_tenths: Option<i32>,
+    pub physical_resist_pct: i32,
+    pub magic_resist_pct: i32,
+    pub status_resist_pct: i32,
+    pub slow_resist_pct: i32,
+    pub evasion_pct: i32,
+    pub base_health_regen_tenths: i32,
+    pub bonus_health_regen_tenths: Option<i32>,
+    pub base_strength: i32,
+    pub bonus_strength: Option<i32>,
+    pub strength_per_level_tenths: i32,
+    pub base_agility: i32,
+    pub bonus_agility: Option<i32>,
+    pub agility_per_level_tenths: i32,
+    pub base_intelligence: i32,
+    pub bonus_intelligence: Option<i32>,
+    pub intelligence_per_level_tenths: i32,
+    pub all_per_level_tenths: i32,
+    pub primary_attribute_damage: i32,
+    pub strength_hp: i32,
+    pub strength_hp_regen_tenths: i32,
+    pub agility_armor_tenths: i32,
+    pub agility_attack_speed: i32,
+    pub intelligence_mana: i32,
+    pub intelligence_mana_regen_tenths: i32,
+    pub intelligence_magic_resist_tenths: i32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TooltipBody {
     Ability(Details),
@@ -64,6 +113,12 @@ pub enum TooltipBody {
         cooldown_seconds: u16,
         base_cooldown_seconds: u16,
     },
+    UnitDamageArmor(Box<UnitDamageArmor>),
+    Text {
+        title: Option<LocKey>,
+        text: LocKey,
+        style_class: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,32 +136,49 @@ impl TooltipBody {
             Self::Buff { .. } => "DOTATooltipBuff",
             Self::Glyph { .. } => "DOTATooltipGlyph",
             Self::Scan { .. } => "DOTATooltipRadar",
+            Self::UnitDamageArmor(_) => "DOTATooltipUnitDamageArmor",
+            Self::Text { title: None, .. } => "TextTooltip",
+            Self::Text { title: Some(_), .. } => "TitleTextTooltip",
         }
     }
 }
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
-    for kind in [
-        "DOTATooltipAbility",
-        "DOTATooltipBuff",
-        "DOTATooltipGold",
-        "DOTATooltipGlyph",
-        "DOTATooltipRadar",
-    ] {
-        let mut inner = stock.layout(kind)?;
+    let mut frame_tooltip = |kind: &str, mut inner: heatel::panorama::Layout| -> Result<(), Error> {
         let content = inner.root.take().ok_or(Error::NoRoot)?;
         let mut framed = base.clone();
         framed.styles.extend(inner.styles);
         let outer = root(&mut framed)?;
         outer.kind = kind.into();
         let contents = element(outer, "Contents")?;
-        contents.classes = content.classes;
-        contents.children = content.children;
+        contents.classes.extend(content.classes);
+        contents.children.extend(content.children);
         element(root(&mut doc.layout)?, "Tooltips")?
             .children
             .push(widget(kind, format!("{kind}Window")));
-        doc.register(framed)?;
+        doc.register(framed)
+    };
+    for kind in [
+        "DOTATooltipAbility",
+        "DOTATooltipBuff",
+        "DOTATooltipGold",
+        "DOTATooltipGlyph",
+        "DOTATooltipRadar",
+        "DOTATooltipUnitDamageArmor",
+    ] {
+        let inner = stock.layout(kind)?;
+        frame_tooltip(kind, inner)?;
+    }
+    for (kind, path) in [
+        ("TextTooltip", "panorama/layout/tooltips/tooltip_text.vxml_c"),
+        (
+            "TitleTextTooltip",
+            "panorama/layout/tooltips/tooltip_title_text.vxml_c",
+        ),
+    ] {
+        let inner = stock.load_path(path)?;
+        frame_tooltip(kind, inner)?;
     }
     let mut details = stock.layout("DOTAAbilityDetails")?;
     element(root(&mut details)?, "AbilityDescriptionContainer")?
@@ -318,6 +390,29 @@ impl Tooltips {
                     UiText::Clock(i32::from(*base_cooldown_seconds)),
                 )?;
             }
+            TooltipBody::UnitDamageArmor(info) => {
+                Self::unit_damage_armor(ui, id, info)?;
+            }
+            TooltipBody::Text {
+                title,
+                text,
+                style_class,
+            } => {
+                ui.copy_ancestor_vars(tip.target.panel, id)?;
+                if let Some(title_tok) = title {
+                    ui.set_token(ui.resolve(id, "TitleLabel")?, Some(title_tok.clone()))?;
+                }
+                ui.set_token(ui.resolve(id, "TextLabel")?, Some(text.clone()))?;
+                for known in [
+                    "ShortTextTooltip",
+                    "LongTextTooltip",
+                    "BindingsTooltip",
+                    "GameModeTooltip",
+                    "RecommendedUpgradeTooltip",
+                ] {
+                    ui.toggle(id, known, style_class.as_deref() == Some(known))?;
+                }
+            }
         }
         let arrow = ui.resolve(
             id,
@@ -381,6 +476,194 @@ impl Tooltips {
             }
         }
         ui.optional(id, "buy_cost", d.cost.map(UiText::Number))?;
+        Ok(())
+    }
+
+    fn unit_damage_armor(
+        ui: &mut Ui,
+        window: PanelId,
+        info: &UnitDamageArmor,
+    ) -> Result<(), Error> {
+        let tenths = |t: i32| UiText::Fixed {
+            millis: t.saturating_mul(100),
+            precision: 1,
+        };
+        ui.toggle(window, "Hero", info.is_hero)?;
+        ui.number(window, "attack_speed", info.attack_speed)?;
+        let secs_abs = info.seconds_per_attack_hundredths.unsigned_abs();
+        let secs_text = format!(" ({}.{:02}s)", secs_abs / 100, secs_abs % 100);
+        ui.string(
+            window,
+            "seconds_per_attack",
+            UiText::Player(PlayerText::new(&secs_text)?),
+        )?;
+        ui.number(window, "base_damage_min", info.base_damage_min)?;
+        ui.number(window, "base_damage_max", info.base_damage_max)?;
+        ui.number(window, "base_attack_range", info.base_attack_range)?;
+        ui.number(window, "base_move_speed", info.base_move_speed)?;
+        ui.string(window, "base_spell_amp", tenths(info.base_spell_amp_tenths))?;
+        ui.string(
+            window,
+            "base_mana_regen",
+            tenths(info.base_mana_regen_tenths),
+        )?;
+        ui.string(window, "base_armor", tenths(info.base_armor_tenths))?;
+        ui.number(window, "base_physical_resist", info.physical_resist_pct)?;
+        ui.number(window, "base_magic_resistance", info.magic_resist_pct)?;
+        ui.string(
+            window,
+            "status_resistance",
+            UiText::Number(info.status_resist_pct),
+        )?;
+        ui.string(
+            window,
+            "slow_resistance",
+            UiText::Number(info.slow_resist_pct),
+        )?;
+        ui.number(window, "evasion", info.evasion_pct)?;
+        ui.string(
+            window,
+            "base_health_regen",
+            tenths(info.base_health_regen_tenths),
+        )?;
+
+        let bind_int_bonus =
+            |ui: &mut Ui, row_id: &str, var: &str, bonus: Option<i32>| -> Result<(), Error> {
+                let row = ui.resolve(window, row_id)?;
+                let active = bonus.filter(|&v| v != 0);
+                ui.toggle(row, "NoBonus", active.is_none())?;
+                ui.toggle(row, "NegativeValue", active.is_some_and(|v| v < 0))?;
+                let formatted = match active {
+                    Some(v) => {
+                        let s = if v > 0 {
+                            format!(" +{v}")
+                        } else {
+                            format!(" {v}")
+                        };
+                        Some(UiText::Player(PlayerText::new(&s)?))
+                    }
+                    None => None,
+                };
+                ui.optional(window, var, formatted)
+            };
+        let bind_tenths_bonus =
+            |ui: &mut Ui, row_id: &str, var: &str, bonus: Option<i32>| -> Result<(), Error> {
+                let row = ui.resolve(window, row_id)?;
+                let active = bonus.filter(|&v| v != 0);
+                ui.toggle(row, "NoBonus", active.is_none())?;
+                ui.toggle(row, "NegativeValue", active.is_some_and(|v| v < 0))?;
+                let formatted = match active {
+                    Some(t) => {
+                        let sign = if t > 0 { "+" } else { "-" };
+                        let abs = t.unsigned_abs();
+                        let s = format!(" {sign}{}.{}", abs / 10, abs % 10);
+                        Some(UiText::Player(PlayerText::new(&s)?))
+                    }
+                    None => None,
+                };
+                ui.optional(window, var, formatted)
+            };
+
+        bind_int_bonus(ui, "DamageRow", "bonus_damage", info.bonus_damage)?;
+        bind_int_bonus(
+            ui,
+            "AttackRangeRow",
+            "bonus_attack_range",
+            info.bonus_attack_range,
+        )?;
+        bind_int_bonus(ui, "MoveSpeedRow", "bonus_move_speed", info.bonus_move_speed)?;
+        bind_tenths_bonus(
+            ui,
+            "ManaRegenRow",
+            "bonus_mana_regen",
+            info.bonus_mana_regen_tenths,
+        )?;
+        bind_tenths_bonus(ui, "ArmorRow", "bonus_armor", info.bonus_armor_tenths)?;
+        bind_tenths_bonus(
+            ui,
+            "HealthRegenRow",
+            "bonus_health_regen",
+            info.bonus_health_regen_tenths,
+        )?;
+
+        if info.is_hero {
+            ui.number(window, "base_strength", info.base_strength)?;
+            ui.number(window, "base_agility", info.base_agility)?;
+            ui.number(window, "base_intelligence", info.base_intelligence)?;
+            let all_base = info
+                .base_strength
+                .saturating_add(info.base_agility)
+                .saturating_add(info.base_intelligence);
+            let all_bonus = match (
+                info.bonus_strength,
+                info.bonus_agility,
+                info.bonus_intelligence,
+            ) {
+                (Some(a), Some(b), Some(c)) => Some(a.saturating_add(b).saturating_add(c)),
+                _ => None,
+            };
+            ui.number(window, "base_all", all_base)?;
+            bind_int_bonus(ui, "StrengthContainer", "bonus_strength", info.bonus_strength)?;
+            bind_int_bonus(ui, "AgilityContainer", "bonus_agility", info.bonus_agility)?;
+            bind_int_bonus(
+                ui,
+                "IntelligenceContainer",
+                "bonus_intelligence",
+                info.bonus_intelligence,
+            )?;
+            bind_int_bonus(ui, "AllContainer", "bonus_all", all_bonus)?;
+
+            for (row_id, attr) in [
+                ("StrengthContainer", PrimaryAttribute::Strength),
+                ("AgilityContainer", PrimaryAttribute::Agility),
+                ("IntelligenceContainer", PrimaryAttribute::Intelligence),
+                ("AllContainer", PrimaryAttribute::Universal),
+            ] {
+                let row = ui.resolve(window, row_id)?;
+                ui.toggle(row, "PrimaryAttribute", info.primary == Some(attr))?;
+            }
+
+            ui.string(
+                window,
+                "strength_per_level",
+                tenths(info.strength_per_level_tenths),
+            )?;
+            ui.string(
+                window,
+                "agility_per_level",
+                tenths(info.agility_per_level_tenths),
+            )?;
+            ui.string(
+                window,
+                "intelligence_per_level",
+                tenths(info.intelligence_per_level_tenths),
+            )?;
+            ui.string(window, "all_per_level", tenths(info.all_per_level_tenths))?;
+            ui.number(
+                window,
+                "primary_attribute_damage",
+                info.primary_attribute_damage,
+            )?;
+            ui.number(window, "strength_hp", info.strength_hp)?;
+            ui.string(
+                window,
+                "strength_hp_regen",
+                tenths(info.strength_hp_regen_tenths),
+            )?;
+            ui.string(window, "agility_armor", tenths(info.agility_armor_tenths))?;
+            ui.number(window, "agility_attack_speed", info.agility_attack_speed)?;
+            ui.number(window, "intelligence_mana", info.intelligence_mana)?;
+            ui.string(
+                window,
+                "intelligence_mana_regen",
+                tenths(info.intelligence_mana_regen_tenths),
+            )?;
+            ui.string(
+                window,
+                "intelligence_magic_resist",
+                tenths(info.intelligence_magic_resist_tenths),
+            )?;
+        }
         Ok(())
     }
 }

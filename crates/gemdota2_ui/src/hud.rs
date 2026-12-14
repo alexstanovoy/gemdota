@@ -29,9 +29,11 @@ use crate::{
 };
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
-pub use status::{BuffSlot, HeroStats, Resource, Stats, TopBar, TopPlayer};
+pub use status::{BuffSlot, HeroStats, PrimaryAttribute, Resource, Stats, TopBar, TopPlayer};
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
-pub use tooltip::{Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody};
+pub use tooltip::{
+    Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
+};
 pub use transport::{TRANSPORT_SPEED_QUARTERS, TransportPerspective, TransportView};
 
 macro_rules! id {
@@ -204,6 +206,12 @@ impl Hud {
     }
     pub fn scan_panel(&self) -> PanelId {
         self.buttons.scan_panel()
+    }
+    pub fn courier_select_panel(&self) -> PanelId {
+        self.buttons.courier_select_panel()
+    }
+    pub fn stats_tooltip_panel(&self) -> PanelId {
+        self.status.stats_tooltip_panel()
     }
     pub fn aghs_panel(&self) -> Option<PanelId> {
         self.status.aghs_panel()

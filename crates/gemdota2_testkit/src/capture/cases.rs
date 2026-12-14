@@ -22,6 +22,7 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "map_mid_night_spectator",
     "hud_hover_ability_tooltip",
     "hud_hover_gold_tooltip",
+    "hud_hover_portrait_stats_tooltip",
     "hud_minimap_hero_positions",
     "hud_tooltip_mid_fade",
     "hud_offscreen_blur_and_scene_panel",
@@ -148,7 +149,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 24] = [
+static ALL_CASES: [TestCase; 25] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -190,6 +191,12 @@ static ALL_CASES: [TestCase; 24] = [
         description: "Hover TP Scroll slot: DOTATooltipAbility (Item) with TOWN PORTAL SCROLL and cooked channel time, zero raw %var% tokens",
         build: build_hud_hover_item_tooltip,
         verify: verify_hud_hover_item_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_portrait_stats_tooltip",
+        description: "Hover #stats_tooltip_region beside portrait: opens stock DOTATooltipUnitDamageArmor with Attack/Defense/Attributes and zero unexpanded vars",
+        build: build_hud_hover_portrait_stats_tooltip,
+        verify: verify_hud_hover_portrait_stats_tooltip,
     },
     TestCase {
         id: "hud_minimap_hero_positions",
@@ -390,6 +397,16 @@ fn build_hud_hover_item_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
     spec.id = "hud_hover_item_tooltip".to_owned();
     spec.pointer_steps.push(PointerStep::hover_panel(
         &["inventory_tpscroll_slot", "AbilityButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn build_hud_hover_portrait_stats_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_portrait_stats_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["stats_tooltip_region"],
         TOOLTIP_SETTLE_NS,
     ));
     spec
@@ -758,6 +775,39 @@ fn verify_hud_hover_gold_tooltip(cap: &FrameCapture) -> Vec<String> {
             ));
         }
     }
+    errs
+}
+
+fn verify_hud_hover_portrait_stats_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    verify_tooltip_common(cap, "DOTATooltipUnitDamageArmor", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled unit damage/armor tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        for text in &tip.body_texts {
+            if text.contains("{s:") || text.contains("{d:") {
+                errs.push(format!(
+                    "unexpanded dialog variable in DOTATooltipUnitDamageArmor: {text:?}"
+                ));
+            }
+        }
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        for required in ["ATTACK", "DEFENSE", "ARMOR", "DAMAGE"] {
+            if !joined.contains(required) {
+                errs.push(format!(
+                    "expected DOTATooltipUnitDamageArmor text to contain {required:?}, got {:?}",
+                    tip.body_texts
+                ));
+            }
+        }
+    }
+    verify_innate_and_hotkeys(cap, &by_slot, &mut errs);
     errs
 }
 
@@ -1720,8 +1770,39 @@ fn verify_innate_and_hotkeys(
             }
             None => errs.push("missing visible child .InnateIcon inside #InnateIcon".into()),
         }
+        // Verify #InnateIcon center matches sibling .InnateFrame center within ±1 px (64 q6 units).
+        if let Some(frame_p) = cap.ui.panels.iter().find(|p| {
+            p.visible
+                && p.parent_slot == innate.parent_slot
+                && p.classes.iter().any(|c| c == "InnateFrame")
+        }) {
+            let icon_cx = innate.rect_q6[0] + innate.rect_q6[2] / 2;
+            let icon_cy = innate.rect_q6[1] + innate.rect_q6[3] / 2;
+            let frame_cx = frame_p.rect_q6[0] + frame_p.rect_q6[2] / 2;
+            let frame_cy = frame_p.rect_q6[1] + frame_p.rect_q6[3] / 2;
+            if (icon_cx - frame_cx).abs() > 64 || (icon_cy - frame_cy).abs() > 64 {
+                errs.push(format!(
+                    "#InnateIcon center ({icon_cx},{icon_cy}) drifts >1px from .InnateFrame center ({frame_cx},{frame_cy})"
+                ));
+            }
+        }
     } else {
         errs.push("missing visible #InnateIcon panel".into());
+    }
+
+    // Verify #stragiint is visible with non-zero rect when inspecting a hero.
+    if let Some(stragiint) = find_panel(&cap.ui.panels, "stragiint") {
+        if !stragiint.classes.iter().any(|c| c == "ShowStrAgiInt") {
+            errs.push("expected .ShowStrAgiInt class on #stragiint".into());
+        }
+        if stragiint.rect_q6[2] <= 0 || stragiint.rect_q6[3] <= 0 {
+            errs.push(format!(
+                "expected non-zero rect on #stragiint, got {:?}",
+                stragiint.rect_q6
+            ));
+        }
+    } else {
+        errs.push("missing visible #stragiint attributes bar".into());
     }
 
     if let Some(hk) = find_panel(&cap.ui.panels, "StatBranchHotkey")

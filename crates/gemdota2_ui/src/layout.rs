@@ -510,7 +510,7 @@ impl Ui {
         let mut fills = [false; 2];
         for &child in &self.nodes[i].children {
             let l = self.rows[child].style.layout;
-            if l.visibility == Visibility::Collapse {
+            if l.visibility == Visibility::Collapse || l.fixed_position {
                 continue;
             }
             let cache = &self.nodes[child].cache;
@@ -840,13 +840,24 @@ impl Ui {
             return (usize::MAX, [room; 3]);
         }
         let mut lengths = [U::ZERO; 3];
-        if flow == Flow::None || flow.wraps() || room <= self.rows[i].geometry.content[a] {
+        if flow == Flow::None || flow.wraps() {
+            return (usize::MAX, lengths);
+        }
+        let mut in_flow_total = U::ZERO;
+        for &j in &self.nodes[i].children {
+            let l = self.rows[j].style.layout;
+            if l.visibility == Visibility::Collapse || l.ignore_flow || l.fixed_position {
+                continue;
+            }
+            in_flow_total += self.nodes[j].cache.extent(a);
+        }
+        if room <= in_flow_total {
             return (usize::MAX, lengths);
         }
         let mut packed = 0;
         for (n, &j) in self.nodes[i].children.iter().enumerate().rev() {
             let l = self.rows[j].style.layout;
-            if l.visibility == Visibility::Collapse || l.ignore_flow {
+            if l.visibility == Visibility::Collapse || l.ignore_flow || l.fixed_position {
                 continue;
             }
             if l.align[a] == Align::Start {

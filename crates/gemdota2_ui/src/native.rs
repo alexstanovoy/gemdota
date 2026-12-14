@@ -162,11 +162,7 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
         // Full-screen manager containers pass pointer events through unless a child activates.
         if matches!(
             kind,
-            "DOTATooltipManager"
-                | "DOTAContextMenuManager"
-                | "PopupManager"
-                | "DOTADashboardPopupManager"
-                | "DOTACustomUIRoot"
+            "DOTATooltipManager" | "DOTAContextMenuManager" | "DOTACustomUIRoot"
         ) {
             no_pointer.push(panel.id);
         }
@@ -179,6 +175,10 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
                 | "DOTAHudPreGame"
                 | "DOTAChatWheel"
                 | "DOTAChatWheelBase"
+                | "DOTAChatAutocomplete"
+                | "DOTADarkCarnivalAugmentDetails"
+                | "PopupManager"
+                | "DOTADashboardPopupManager"
                 | "DOTAPingWheel"
                 | "DOTAKillCam"
                 | "DOTACombatLog"
@@ -385,7 +385,6 @@ pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
     }
     for id in collapse {
         ui.set_visible(id, false)?;
-        ui.pointer_active(id, false)?;
     }
     Ok(())
 }

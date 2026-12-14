@@ -447,6 +447,7 @@ fn hud_hover_tooltips_and_camera_stability() {
         "hud_hover_gold_tooltip",
         "hud_hover_glyph_tooltip",
         "hud_hover_item_tooltip",
+        "hud_hover_portrait_stats_tooltip",
     ] {
         let tc = cases::find_case(id).expect("tooltip testcase registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
@@ -1155,11 +1156,11 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
         let cap = assert_repeat_deterministic(native, &spec)
             .expect("Wave B2 capture must be bitwise repeat-deterministic");
-        let errs = tc.verify(&cap);
-        expect(errs, Expected::contract(tc.description, Vec::new()));
         if let Some(out) = capture_out_dir() {
             save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
         }
+        let errs = tc.verify(&cap);
+        expect(errs, Expected::contract(tc.description, Vec::new()));
     }
 
     let rad_tc = cases::find_case("hud_scoreboard_radiant_fow").expect("radiant scoreboard case");

@@ -80,10 +80,12 @@ fn composed_hud_matches_build_6997_top_bar_minimap_and_axe_observation() {
     hud.bind(UiTime::ZERO, &facts).unwrap();
     let ui = &hud.ui;
     let panel = |name| {
-        let parent = if name == "LevelLabel" {
-            ui.resolve(ui.root(), "xp").unwrap()
-        } else {
-            ui.root()
+        let parent = match name {
+            "LevelLabel" => ui.resolve(ui.root(), "xp").unwrap(),
+            "HealthRegenLabel" | "ManaRegenLabel" => {
+                ui.resolve(ui.root(), "HealthManaContainer").unwrap()
+            }
+            _ => ui.root(),
         };
         ui.panel(ui.resolve(parent, name).unwrap()).unwrap()
     };
@@ -3895,4 +3897,237 @@ fn unpruned_hud_and_draft_stay_within_draw_budget_and_css_allowlist() {
     let plist = pick.ui.draw_list();
     assert!(plist.clips().len() < gemdota2_gpu_types::overlay::MAX_COMPLEX_CLIPS);
     assert!(plist.quads().len() < 2048);
+}
+
+#[test]
+fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotkeys() {
+    use gemdota2_ui::{
+        Pointer, PointerEvent, Target,
+        hud::{
+            Courier, CourierAbility, CourierState, Edge, PrimaryAttribute, Stats, Tooltip,
+            TooltipBody, UnitDamageArmor,
+        },
+    };
+    let mut hud = Hud::mount(mount(905), 6).unwrap();
+    let mut hero = axe();
+    hero.stats = Stats {
+        strength: 28,
+        agility: 21,
+        intelligence: 19,
+        damage: 58,
+        armor: 5,
+        movement: 315,
+        attack_speed: 121,
+        physical_resistance: 23,
+        magic_resistance: 27,
+        primary: Some(PrimaryAttribute::Strength),
+        bonus_damage: Some(12),
+        bonus_armor: Some(-2),
+        ..Default::default()
+    };
+    let mut facts = HudFacts {
+        hero: Some(hero),
+        has_innate: Some(true),
+        ..Default::default()
+    };
+    facts.controls.courier = Some(Courier {
+        select: Some(ActionId::new(1, 1)),
+        deliver: Some(ActionId::new(2, 1)),
+        burst: Some(CourierAbility {
+            action: Some(ActionId::new(3, 1)),
+            cooldown_seconds: 0,
+        }),
+        shield: Some(CourierAbility {
+            action: Some(ActionId::new(4, 1)),
+            cooldown_seconds: 0,
+        }),
+        select_hotkey: Some("F2".into()),
+        deliver_hotkey: Some("F3".into()),
+        burst_hotkey: Some("R".into()),
+        shield_hotkey: Some("F".into()),
+        items: 2,
+        state: CourierState::Idle,
+        ..Default::default()
+    });
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+
+    // 1) Innate button centered within ±1 px (64 q6 units) of .InnateFrame.
+    let innate_display = hud.innate_panel().expect("mounted DOTAInnateDisplay");
+    let innate_icon = hud.ui.resolve(innate_display, "InnateIcon").unwrap();
+    let innate_frame = hud
+        .ui
+        .descendants(innate_display)
+        .unwrap()
+        .iter()
+        .find(|p| p.classes.iter().any(|c| c == "InnateFrame"))
+        .expect("mounted .InnateFrame")
+        .id;
+    let ir = hud.ui.panel(innate_icon).unwrap().geometry.rect;
+    let fr = hud.ui.panel(innate_frame).unwrap().geometry.rect;
+    assert!(ir.size[0] > U::ZERO && ir.size[1] > U::ZERO);
+    let icon_cx = ir.origin[0].raw() + ir.size[0].raw() / 2;
+    let icon_cy = ir.origin[1].raw() + ir.size[1].raw() / 2;
+    let frame_cx = fr.origin[0].raw() + fr.size[0].raw() / 2;
+    let frame_cy = fr.origin[1].raw() + fr.size[1].raw() / 2;
+    assert!(
+        (icon_cx - frame_cx).abs() <= 64 && (icon_cy - frame_cy).abs() <= 64,
+        "#InnateIcon center ({icon_cx},{icon_cy}) must match .InnateFrame ({frame_cx},{frame_cy}) within +-1px"
+    );
+
+    // 2) #stragiint visible with non-zero rect and populated attribute sums.
+    let stragiint = hud.ui.resolve(hud.ui.root(), "stragiint").unwrap();
+    let stragiint_panel = hud.ui.panel(stragiint).unwrap();
+    assert!(stragiint_panel.geometry.visible);
+    assert!(stragiint_panel.classes.iter().any(|c| c == "ShowStrAgiInt"));
+    assert!(
+        stragiint_panel.geometry.rect.size[0] > U::ZERO
+            && stragiint_panel.geometry.rect.size[1] > U::ZERO
+    );
+    let str_sum = hud.ui.resolve(stragiint, "StrengthSumLabel").unwrap();
+    assert_eq!(hud.ui.panel(str_sum).unwrap().text.as_deref(), Some("28"));
+    let dmg_mod = hud.ui.resolve(hud.ui.root(), "DamageLabelModifier").unwrap();
+    assert!(
+        hud.ui
+            .panel(dmg_mod)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "StatPositive")
+    );
+    let arm_mod = hud.ui.resolve(hud.ui.root(), "ArmorModifierLabel").unwrap();
+    assert!(
+        hud.ui
+            .panel(arm_mod)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "StatNegative")
+    );
+
+    // 3) Hovering #stats_tooltip_region opens DOTATooltipUnitDamageArmor cleanly.
+    let region = hud.stats_tooltip_panel();
+    let reg_rect = hud.ui.panel(region).unwrap().geometry.rect;
+    assert!(reg_rect.size[0] > U::ZERO && reg_rect.size[1] > U::ZERO);
+    let hover_pt = [
+        U::from_raw(reg_rect.origin[0].raw() + reg_rect.size[0].raw() / 2),
+        U::from_raw(reg_rect.origin[1].raw() + reg_rect.size[1].raw() / 2),
+    ];
+    hud.ui
+        .pointer(
+            UiTime::from_micros(600_000),
+            Pointer::Mouse,
+            PointerEvent::Move(hover_pt),
+        )
+        .unwrap();
+    assert_eq!(hud.ui.hovered(), Some(region));
+    let tip = Tooltip {
+        target: Target {
+            panel: region,
+            action: None,
+        },
+        side: Edge::Above,
+        body: TooltipBody::UnitDamageArmor(Box::new(UnitDamageArmor {
+            is_hero: true,
+            primary: Some(PrimaryAttribute::Strength),
+            attack_speed: 121,
+            seconds_per_attack_hundredths: 140,
+            base_damage_min: 55,
+            base_damage_max: 61,
+            base_attack_range: 150,
+            base_move_speed: 315,
+            base_mana_regen_tenths: 11,
+            base_armor_tenths: 50,
+            physical_resist_pct: 23,
+            magic_resist_pct: 27,
+            base_health_regen_tenths: 52,
+            base_strength: 28,
+            strength_per_level_tenths: 28,
+            base_agility: 21,
+            agility_per_level_tenths: 20,
+            base_intelligence: 19,
+            intelligence_per_level_tenths: 16,
+            primary_attribute_damage: 28,
+            strength_hp: 560,
+            strength_hp_regen_tenths: 28,
+            agility_armor_tenths: 35,
+            agility_attack_speed: 21,
+            intelligence_mana: 228,
+            intelligence_mana_regen_tenths: 10,
+            intelligence_magic_resist_tenths: 24,
+            ..Default::default()
+        })),
+    };
+    facts.tooltip = Some(&tip);
+    hud.bind(UiTime::from_micros(600_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(1_200_000)).unwrap();
+    let tip_win = hud
+        .ui
+        .resolve(hud.ui.root(), "DOTATooltipUnitDamageArmorWindow")
+        .unwrap();
+    assert_eq!(hud.ui.panel(tip_win).unwrap().geometry.opacity, Ratio::ONE);
+    let dmg_lbl = hud.ui.resolve(tip_win, "Damage").unwrap();
+    assert_eq!(
+        hud.ui.panel(dmg_lbl).unwrap().text.as_deref(),
+        Some("55 - 61")
+    );
+    let str_row = hud.ui.resolve(tip_win, "StrengthContainer").unwrap();
+    assert!(
+        hud.ui
+            .panel(str_row)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "PrimaryAttribute")
+    );
+
+    // 4) Courier hotkey badges visible when bound and UIShowTextTooltip expands hotkey var.
+    let courier = hud.ui.resolve(hud.ui.root(), "courier").unwrap();
+    for (badge_id, expected_key) in [
+        ("SelectCourierHotkey", "F2"),
+        ("CourierDeliverHotkey", "F3"),
+        ("CourierBurstHotkey", "R"),
+        ("CourierShieldHotkey", "F"),
+    ] {
+        let badge = hud.ui.resolve(courier, badge_id).unwrap();
+        assert!(
+            hud.ui.panel(badge).unwrap().geometry.visible,
+            "expected courier hotkey badge #{badge_id} visible when bound"
+        );
+        let texts: Vec<_> = hud
+            .ui
+            .descendants(badge)
+            .unwrap()
+            .iter()
+            .filter_map(|p| p.text.as_deref())
+            .collect();
+        assert!(
+            texts.contains(&expected_key),
+            "expected {expected_key:?} inside #{badge_id}, got {texts:?}"
+        );
+    }
+    let deliver_btn = hud.ui.resolve(courier, "DeliverItemsButton").unwrap();
+    let deliver_tok = hud.ui.token("DOTA_HUD_CourierDeliver").unwrap();
+    let text_tip = Tooltip {
+        target: Target {
+            panel: deliver_btn,
+            action: hud.ui.panel(deliver_btn).unwrap().action,
+        },
+        side: Edge::Above,
+        body: TooltipBody::Text {
+            title: None,
+            text: deliver_tok,
+            style_class: None,
+        },
+    };
+    facts.tooltip = Some(&text_tip);
+    hud.bind(UiTime::from_micros(1_300_000), &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(1_800_000)).unwrap();
+    let text_win = hud.ui.resolve(hud.ui.root(), "TextTooltipWindow").unwrap();
+    let text_lbl = hud.ui.resolve(text_win, "TextLabel").unwrap();
+    let expanded = hud.ui.panel(text_lbl).unwrap().text.as_deref().unwrap_or("");
+    assert!(
+        expanded.contains("F3") && !expanded.contains("{s:"),
+        "expected courier deliver tooltip to expand F3 hotkey, got {expanded:?}"
+    );
 }

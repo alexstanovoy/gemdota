@@ -173,8 +173,18 @@ impl Controls {
         player: &PlayerView,
         can_command: bool,
         hero_portrait: Option<Image>,
+        keys: Option<&crate::keys::Keys>,
+        paused: bool,
     ) -> Result<Option<hud::Courier>, Error> {
         let hz = u32::from(frame.rate().hz());
+        let key_for = |action: &str| -> Option<alloc::string::String> {
+            keys?.chord_for_action(action).map(|c| c.display())
+        };
+        let select_hotkey = key_for("CourierSelect");
+        let deliver_hotkey = key_for("CourierDeliver");
+        let burst_hotkey = key_for("CourierBurst").or_else(|| key_for("CourierHaste"));
+        let shield_hotkey = key_for("CourierShield");
+
         let Some(body) = frame.courier(player.slot) else {
             for slot in &mut self.controls[..4] {
                 slot.command = None;
@@ -192,15 +202,29 @@ impl Controls {
                         .try_into()
                         .map_err(|_| Error::Limit("courier respawn"))?,
                 ),
+                select_hotkey,
+                deliver_hotkey,
+                burst_hotkey,
+                shield_hotkey,
                 items,
                 state: hud::CourierState::Idle,
                 hero_portrait,
+                paused,
                 ..Default::default()
             }));
         };
         let body = body.observation();
         let state = infer_courier_state(frame, player, body);
         let items = body.items.iter().flatten().count() as u16;
+        let map = dotaoss_core::map_of(frame.map_id());
+        let map_shop = dotaoss_core::MapShop::new(map, &dotaoss_core::default_rules(map));
+        let at_secret_shop = dotaoss_core::at_secret_shop(&map_shop, body.pos, body.bound);
+        let manual_order = matches!(
+            body.queue.first(),
+            Some(dotaoss_proto::Order::Move {
+                target: dotaoss_proto::Target::Pos(_),
+            })
+        );
         if !can_command {
             for slot in &mut self.controls[..4] {
                 slot.command = None;
@@ -224,10 +248,19 @@ impl Controls {
                 deliver: None,
                 burst,
                 shield,
+                select_hotkey,
+                deliver_hotkey,
+                burst_hotkey,
+                shield_hotkey,
                 items,
                 respawn_seconds: None,
                 state,
                 hero_portrait,
+                auto_mode: false,
+                manual_order,
+                has_other_hero_items: false,
+                at_secret_shop,
+                paused,
             }));
         }
         Ok(Some(hud::Courier {
@@ -237,10 +270,19 @@ impl Controls {
                 .and_then(|a| a.action),
             burst: self.courier_key(2, body, CourierCommand::SpeedBurst, hz)?,
             shield: self.courier_key(3, body, CourierCommand::Shield, hz)?,
+            select_hotkey,
+            deliver_hotkey,
+            burst_hotkey,
+            shield_hotkey,
             items,
             respawn_seconds: None,
             state,
             hero_portrait,
+            auto_mode: false,
+            manual_order,
+            has_other_hero_items: false,
+            at_secret_shop,
+            paused,
         }))
     }
 }

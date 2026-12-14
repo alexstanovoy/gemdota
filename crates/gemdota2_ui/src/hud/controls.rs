@@ -33,10 +33,19 @@ pub struct Courier {
     pub deliver: Option<ActionId>,
     pub burst: Option<CourierAbility>,
     pub shield: Option<CourierAbility>,
+    pub select_hotkey: Option<String>,
+    pub deliver_hotkey: Option<String>,
+    pub burst_hotkey: Option<String>,
+    pub shield_hotkey: Option<String>,
     pub items: u16,
     pub respawn_seconds: Option<u16>,
     pub state: CourierState,
     pub hero_portrait: Option<Image>,
+    pub auto_mode: bool,
+    pub manual_order: bool,
+    pub has_other_hero_items: bool,
+    pub at_secret_shop: bool,
+    pub paused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -136,6 +145,7 @@ pub(super) struct Controls {
     last: Option<HudControls>,
     center: PanelId,
     courier: PanelId,
+    courier_select: PanelId,
     courier_hero_image: Option<PanelId>,
     glyph: PanelId,
     scan: PanelId,
@@ -152,6 +162,7 @@ impl Controls {
     pub fn new(ui: &Ui) -> Result<Self, Error> {
         let quick = ui.named("quickbuy")?;
         let courier = ui.resolve(quick, "courier")?;
+        let courier_select = ui.resolve(courier, "SelectCourierButton")?;
         let courier_hero_image = ui
             .resolve(courier, "DeliverItemsButton")
             .ok()
@@ -164,6 +175,7 @@ impl Controls {
             last: None,
             center: ui.named("center_block")?,
             courier,
+            courier_select,
             courier_hero_image,
             glyph: ui.named("glyph")?,
             scan: ui.named("RadarButton")?,
@@ -185,6 +197,9 @@ impl Controls {
     }
     pub fn scan_panel(&self) -> PanelId {
         self.scan
+    }
+    pub fn courier_select_panel(&self) -> PanelId {
+        self.courier_select
     }
 
     pub fn bind(&mut self, ui: &mut Ui, state: &HudControls, shop_open: bool) -> Result<(), Error> {
@@ -305,6 +320,45 @@ impl Controls {
             state.state == CourierState::GoingToSecretShop,
         )?;
         ui.toggle(id, "Moving", state.state == CourierState::Moving)?;
+        ui.toggle(id, "AutoModeOn", state.auto_mode)?;
+        ui.toggle(id, "ExecutingManualOrder", state.manual_order)?;
+        ui.toggle(id, "HasOtherHeroItems", state.has_other_hero_items)?;
+        ui.toggle(id, "AtSecretShop", state.at_secret_shop)?;
+        ui.toggle(id, "Paused", state.paused)?;
+        for (class, var, raw, allow) in [
+            (
+                "HasSelectCourierHotkey",
+                "select_courier_hotkey",
+                state.select_hotkey.as_deref(),
+                fact.is_some(),
+            ),
+            (
+                "HasCourierDeliverHotkey",
+                "courier_deliver_hotkey",
+                state.deliver_hotkey.as_deref(),
+                fact.is_some(),
+            ),
+            (
+                "HasCourierBurstHotkey",
+                "courier_burst_hotkey",
+                state.burst_hotkey.as_deref(),
+                state.burst.is_some(),
+            ),
+            (
+                "HasCourierShieldHotkey",
+                "courier_shield_hotkey",
+                state.shield_hotkey.as_deref(),
+                state.shield.is_some(),
+            ),
+        ] {
+            let text = raw.filter(|s| allow && !s.is_empty());
+            ui.toggle(id, class, text.is_some())?;
+            let bound = match text {
+                Some(s) => Some(UiText::Player(crate::PlayerText::new(s)?)),
+                None => None,
+            };
+            ui.optional(id, var, bound)?;
+        }
         if let Some(hero_img) = self.courier_hero_image {
             ui.bind_image(
                 hero_img,
@@ -317,17 +371,19 @@ impl Controls {
             "respawn_time",
             state.respawn_seconds.map(|n| UiText::Clock(i32::from(n))),
         )?;
-        command(ui, ui.resolve(id, "SelectCourierButton")?, state.select)?;
+        command(ui, self.courier_select, state.select)?;
         command(ui, ui.resolve(id, "DeliverItemsButton")?, state.deliver)?;
         for (name, key, value) in [
             ("Burst", "burst_cooldown", state.burst),
             ("Shield", "shield_cooldown", state.shield),
         ] {
             ui.toggle(id, &format!("Has{name}Ability"), value.is_some())?;
+            let ready = value.is_some_and(|a| a.cooldown_seconds == 0);
+            ui.toggle(id, &format!("{name}Ready"), ready)?;
             ui.toggle(
                 id,
-                &format!("{name}Ready"),
-                value.is_some_and(|a| a.cooldown_seconds == 0),
+                &format!("Hide{name}Cooldown"),
+                value.is_none_or(|a| a.cooldown_seconds == 0),
             )?;
             ui.optional(
                 id,

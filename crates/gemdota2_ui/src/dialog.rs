@@ -490,6 +490,34 @@ impl Ui {
         Ok(())
     }
 
+    /// Copy all dialog variable bindings visible from `from` (walking its ancestor chain)
+    /// onto `to`, replacing any previous values on `to`. Used by generic text tooltips
+    /// (`UIShowTextTooltip`) so tokens like `#DOTA_HUD_CourierDeliver` expand variables
+    /// defined on the hovered widget.
+    pub(crate) fn copy_ancestor_vars(&mut self, from: PanelId, to: PanelId) -> Result<(), Error> {
+        let mut cursor = Some(self.check(from)?);
+        let dst = self.check(to)?;
+        let mut collected: Vec<(Field, UiText)> = Vec::new();
+        while let Some(slot) = cursor {
+            for (field, val) in &self.nodes[slot].binding.values {
+                if !collected.iter().any(|(f, _)| f == field) {
+                    collected.push((field.clone(), val.clone()));
+                }
+            }
+            cursor = self.rows[slot].parent.map(PanelId::index);
+        }
+        if self.nodes[dst].binding.values == collected {
+            return Ok(());
+        }
+        self.nodes[dst].binding.values = collected;
+        for j in dst..self.nodes[dst].end {
+            if !self.nodes[j].binding.parts.is_empty() {
+                self.dirty_text.push(j);
+            }
+        }
+        Ok(())
+    }
+
     fn value(&self, mut i: usize, field: &Field) -> Option<&UiText> {
         loop {
             if let Some((_, value)) = self.nodes[i]
