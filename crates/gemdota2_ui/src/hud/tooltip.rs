@@ -1,9 +1,13 @@
 //! Tooltip content is bound by the native widget to a displayed target.
 //! The same XML arrow, frame, cascade, layout and input tree cover every type.
 use crate::{
-    Document, Error, Image, LocKey, PanelId, Stock, Target, Ui, UiText,
+    Document, Error, Image, LocKey, PanelId, Ratio, SpecialValue, Stock, Target, Ui, UiText,
+    UiTime,
     stock::{element, root, widget},
 };
+
+/// Hover-delay before a freshly hovered HUD tooltip starts its `.TooltipVisible` fade-in.
+pub const TOOLTIP_HOVER_DELAY_MICROS: i32 = 150_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Edge {
@@ -28,6 +32,7 @@ pub struct Details {
     pub mana: Vec<u16>,
     pub cooldown: Vec<u16>,
     pub cost: Option<i32>,
+    pub specials: Vec<SpecialValue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,10 +54,13 @@ pub enum TooltipBody {
     Glyph {
         charges: u16,
         cooldown_seconds: u16,
+        use_cooldown_seconds: u16,
+        base_cooldown_seconds: u16,
     },
     Scan {
         charges: u16,
         cooldown_seconds: u16,
+        base_cooldown_seconds: u16,
     },
 }
 
@@ -120,7 +128,13 @@ impl Tooltips {
             .map(|p| p.id)
             .collect::<Vec<_>>();
         for id in children {
-            ui.set_visible(id, false)?;
+            // Keep tooltip containers structurally mounted so CSS `.TooltipVisible`
+            // opacity transitions (`tooltip_base.vcss_c`: 0.175s) run smoothly without
+            // `set_visible(false)` wiping active tracks. Base `opacity: 0.0` ensures zero
+            // drawn quads and zero layout visibility until `.TooltipVisible` activates.
+            ui.set_visible(id, true)?;
+            ui.pointer_active(id, false)?;
+            ui.toggle(id, "TooltipVisible", false)?;
         }
         Ok(Self {
             manager,
@@ -128,22 +142,67 @@ impl Tooltips {
         })
     }
 
-    pub fn bind(&mut self, ui: &mut Ui, data: Option<&Tooltip>) -> Result<(), Error> {
-        let data = data.filter(|tip| {
+    pub fn bind(
+        &mut self,
+        ui: &mut Ui,
+        at: UiTime,
+        raw_data: Option<&Tooltip>,
+    ) -> Result<(), Error> {
+        let valid_target = |tip: &Tooltip| {
             ui.panel(tip.target.panel)
                 .is_ok_and(|p| p.action == tip.target.action)
-        });
+        };
+        let stale_rebind = raw_data.is_some_and(|tip| !valid_target(tip))
+            || self.current.as_ref().is_some_and(|tip| !valid_target(tip));
+        let data = raw_data.filter(|tip| valid_target(tip));
+
         if self.current.as_ref() == data {
+            if self.current.is_none()
+                && let Some((window, _, _, _)) = ui.tooltip_anchor
+                && !ui.panel_moving(window)
+                && ui
+                    .panel(window)
+                    .is_ok_and(|p| p.style.opacity == Ratio::ZERO)
+            {
+                ui.tooltip_anchor = None;
+            }
             return Ok(());
         }
-        if let Some((window, _, _, _)) = ui.tooltip_anchor.take() {
-            ui.set_visible(window, false)?;
-        }
-        self.current = None;
-        let Some(tip) = data else { return Ok(()) };
+
+        let Some(tip) = data else {
+            self.current = None;
+            if let Some((window, _, _, _)) = ui.tooltip_anchor {
+                ui.toggle(window, "TooltipVisible", false)?;
+                if stale_rebind {
+                    ui.cancel_motion(window)?;
+                    ui.tooltip_anchor = None;
+                } else {
+                    let leave_at = ui.hover_since().unwrap_or(at).min(at);
+                    ui.set_transition_origin(window, leave_at, 0)?;
+                }
+            }
+            return Ok(());
+        };
+
         let id = ui.resolve(self.manager, &format!("{}Window", tip.body.tag()))?;
+        let was_visible = ui
+            .tooltip_anchor
+            .is_some_and(|(w, _, _, _)| ui.panel(w).is_ok_and(|p| p.style.opacity > Ratio::ZERO));
+        if let Some((prev_window, _, _, _)) = ui.tooltip_anchor
+            && prev_window != id
+        {
+            ui.toggle(prev_window, "TooltipVisible", false)?;
+            ui.cancel_motion(prev_window)?;
+        }
         ui.set_visible(id, true)?;
+        let hover_start = ui.hover_since().unwrap_or(at).min(at);
+        let delay = if was_visible {
+            0
+        } else {
+            TOOLTIP_HOVER_DELAY_MICROS
+        };
         ui.toggle(id, "TooltipVisible", true)?;
+        ui.set_transition_origin(id, hover_start, delay)?;
         for (name, edge) in [
             ("LeftArrowVisible", Edge::Right),
             ("RightArrowVisible", Edge::Left),
@@ -201,6 +260,8 @@ impl Tooltips {
             TooltipBody::Glyph {
                 charges,
                 cooldown_seconds,
+                use_cooldown_seconds,
+                base_cooldown_seconds,
             } => {
                 ui.number(id, "charges_available", i32::from(*charges))?;
                 ui.string(
@@ -213,13 +274,26 @@ impl Tooltips {
                     "glyph_hotkey",
                     UiText::Player(crate::PlayerText::default()),
                 ))?;
-                set_optional_var(ui.number(id, "glyph_use_cooldown", 30))?;
-                set_optional_var(ui.number(id, "glyph_base_cooldown", 6))?;
+                set_optional_var(ui.number(
+                    id,
+                    "glyph_use_cooldown",
+                    i32::from(*use_cooldown_seconds),
+                ))?;
+                let glyph_base = if base_cooldown_seconds.is_multiple_of(60) {
+                    UiText::Number(i32::from(*base_cooldown_seconds / 60))
+                } else {
+                    UiText::Fixed {
+                        millis: i32::from(*base_cooldown_seconds) * 1000 / 60,
+                        precision: 1,
+                    }
+                };
+                set_optional_var(ui.string(id, "glyph_base_cooldown", glyph_base))?;
                 set_optional_class(ui.toggle(id, "CooldownReady", *cooldown_seconds == 0))?;
             }
             TooltipBody::Scan {
                 charges,
                 cooldown_seconds,
+                base_cooldown_seconds,
             } => {
                 ui.number(id, "charges_available", i32::from(*charges))?;
                 ui.string(
@@ -227,7 +301,16 @@ impl Tooltips {
                     "cooldown_time",
                     UiText::Clock(i32::from(*cooldown_seconds)),
                 )?;
-                set_optional_var(ui.string(id, "scan_base_cooldown", UiText::Clock(210)))?;
+                set_optional_var(ui.string(
+                    id,
+                    "scan_hotkey",
+                    UiText::Player(crate::PlayerText::default()),
+                ))?;
+                set_optional_var(ui.string(
+                    id,
+                    "scan_base_cooldown",
+                    UiText::Clock(i32::from(*base_cooldown_seconds)),
+                ))?;
             }
         }
         let arrow = ui.resolve(
@@ -264,6 +347,7 @@ impl Tooltips {
         if let Some(n) = d.level {
             ui.string(level, "level", UiText::Number(i32::from(n)))?;
         }
+        ui.set_specials(id, d.level, d.specials.clone())?;
         ui.bind_image(ui.resolve(id, "ItemImage")?, d.icon.clone())?;
         let text = ui.resolve(id, "DescriptionText")?;
         ui.set_token(text, d.description.clone())?;

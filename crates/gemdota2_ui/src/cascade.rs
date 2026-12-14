@@ -161,7 +161,7 @@ impl Cascade {
             }
             sequence.sort();
             self.sequences
-                .entry(animation.name)
+                .entry(animation.name.trim_matches(['\'', '"']).to_owned())
                 .or_default()
                 .push((key, Arc::new(sequence)));
         }

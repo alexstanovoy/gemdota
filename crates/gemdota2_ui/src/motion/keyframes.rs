@@ -1,6 +1,30 @@
 use std::sync::Arc;
 
-use super::{Easing, Ratio, Style, Timing, UiTime, Value, div_round, micros};
+use super::{Ratio, Style, Timing, UiTime, Value, div_round};
+use crate::style::{AnimationDirection, AnimationFill};
+
+fn style_declares(style: &Style, name: &str) -> bool {
+    if style.property(name).is_some() {
+        return true;
+    }
+    match name {
+        "x" | "y" => style.property("position").is_some(),
+        "border-color" => [
+            "border",
+            "border-top",
+            "border-right",
+            "border-bottom",
+            "border-left",
+            "border-top-color",
+            "border-right-color",
+            "border-bottom-color",
+            "border-left-color",
+        ]
+        .iter()
+        .any(|alias| style.property(alias).is_some()),
+        _ => false,
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Sequence {
@@ -24,7 +48,7 @@ impl Sequence {
                 },
             };
             for (name, value) in Value::read(style) {
-                if style.property(name).is_none() {
+                if !style_declares(style, name) {
                     continue;
                 }
                 if let Some(channel) = self.tracks.iter_mut().find(|c| c.name == name) {
@@ -56,6 +80,7 @@ pub(crate) struct Animation {
     reverse: bool,
     backwards: bool,
     forwards: bool,
+    paused: bool,
     pub running: bool,
 }
 
@@ -66,26 +91,15 @@ impl Animation {
         style: &Style,
         previous: Option<&Self>,
     ) -> Option<Box<Self>> {
-        let duration = micros(style.property("animation-duration")?)?;
-        if duration <= 0 || sequence.tracks.is_empty() {
+        let spec = &style.animation;
+        if spec.duration <= 0 || sequence.tracks.is_empty() {
             return None;
         }
-        let delay = style
-            .property("animation-delay")
-            .and_then(micros)
-            .unwrap_or(0);
-        let easing = Easing::parse(
-            style
-                .property("animation-timing-function")
-                .unwrap_or("ease"),
-        )?;
-        let last_iteration = match style.property("animation-iteration-count") {
-            Some("infinite") => None,
-            Some(n) => Some(n.parse::<u32>().ok()?.checked_sub(1)?),
-            None => Some(0),
+        let last_iteration = match spec.iterations {
+            None => None,
+            Some(0) => return None,
+            Some(n) => Some(n - 1),
         };
-        let direction = style.property("animation-direction");
-        let fill = style.property("animation-fill-mode");
         let trigger = previous
             .filter(|p| Arc::ptr_eq(&p.sequence, sequence))
             .map_or(now, |p| p.trigger);
@@ -106,22 +120,31 @@ impl Animation {
             base,
             trigger,
             timing: Timing {
-                duration,
-                delay,
-                easing,
+                duration: spec.duration,
+                delay: spec.delay,
+                easing: spec.easing,
             },
             last_iteration,
-            alternate: matches!(direction, Some("alternate" | "alternate-reverse")),
-            reverse: matches!(direction, Some("reverse" | "alternate-reverse")),
-            backwards: matches!(fill, Some("backwards" | "both")),
-            forwards: matches!(fill, Some("forwards" | "both")),
-            running: true,
+            alternate: matches!(
+                spec.direction,
+                AnimationDirection::Alternate | AnimationDirection::AlternateReverse
+            ),
+            reverse: matches!(
+                spec.direction,
+                AnimationDirection::Reverse | AnimationDirection::AlternateReverse
+            ),
+            backwards: matches!(spec.fill, AnimationFill::Backwards | AnimationFill::Both),
+            forwards: matches!(spec.fill, AnimationFill::Forwards | AnimationFill::Both),
+            paused: spec.paused,
+            running: !spec.paused,
         }))
     }
 
     fn phase(&mut self, now: UiTime) -> Option<Ratio> {
-        let elapsed =
-            i128::from(now.0) - i128::from(self.trigger.0) - i128::from(self.timing.delay);
+        let effective_now = if self.paused { self.trigger } else { now };
+        let elapsed = i128::from(effective_now.0)
+            - i128::from(self.trigger.0)
+            - i128::from(self.timing.delay);
         if elapsed < 0 && !self.backwards {
             return None;
         }

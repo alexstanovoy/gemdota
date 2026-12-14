@@ -50,6 +50,7 @@ pub struct PointerResult {
 pub(crate) struct Input {
     pointer: Option<(Pointer, [LayoutUnit; 2])>,
     hover: Option<PanelId>,
+    hover_since: Option<UiTime>,
     focus: Option<PanelId>,
     capture: Option<(Pointer, Target)>,
 }
@@ -57,6 +58,9 @@ pub(crate) struct Input {
 impl Ui {
     pub fn hovered(&self) -> Option<PanelId> {
         self.input.hover
+    }
+    pub fn hover_since(&self) -> Option<UiTime> {
+        self.input.hover_since
     }
     pub fn focused(&self) -> Option<PanelId> {
         self.input.focus
@@ -176,6 +180,9 @@ impl Ui {
     }
 
     fn hover(&mut self, hit: Option<PanelId>) {
+        if self.input.hover != hit {
+            self.input.hover_since = Some(self.time);
+        }
         let mut old = self.input.hover;
         let mut new = hit;
         // Document order is preorder. Ascending the larger slot first stops
@@ -193,10 +200,21 @@ impl Ui {
         self.input.hover = hit;
     }
 
+    fn set_active_chain(&mut self, panel: PanelId, active: bool) {
+        let mut next = Some(panel);
+        while let Some(id) = next {
+            let i = id.index();
+            if self.rows[i].state.active != active {
+                self.rows[i].state.active = active;
+                self.mark_style(i);
+            }
+            next = self.rows[i].parent;
+        }
+    }
+
     fn release_capture(&mut self) -> Option<Target> {
         let (_, target) = self.input.capture.take()?;
-        self.rows[target.panel.index()].state.active = false;
-        self.mark_style(target.panel.index());
+        self.set_active_chain(target.panel, false);
         Some(target)
     }
 
@@ -236,8 +254,7 @@ impl Ui {
                         self.focus(target.map(|t| t.panel));
                         if let Some(t) = target {
                             self.input.capture = Some((pointer, t));
-                            self.rows[t.panel.index()].state.active = true;
-                            self.mark_style(t.panel.index());
+                            self.set_active_chain(t.panel, true);
                         }
                     }
                     if matches!(event, PointerEvent::Up(_)) {

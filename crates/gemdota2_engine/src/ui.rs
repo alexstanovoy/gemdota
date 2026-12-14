@@ -13,6 +13,7 @@ use dotaoss_proto::{
     AbilityId, AbilitySlot, Aim, Audience, Body, DamageKind, Fixed, Heard, HeroId, Inflictor,
     ItemId, ItemView, PlayerView, SlotId, Speaker, Target, Team, UnitView,
 };
+use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{
     ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
     Viewport, Work, hud,
@@ -112,6 +113,7 @@ pub struct MatchHud {
     minimap_icons: BTreeMap<HeroId, Image>,
     ability_icons: BTreeMap<AbilityId, Image>,
     item_icons: BTreeMap<ItemId, Image>,
+    ability_specials: AbilitySpecials,
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     flipped: bool,
@@ -158,6 +160,7 @@ impl MatchHud {
             minimap_icons: BTreeMap::new(),
             ability_icons: BTreeMap::new(),
             item_icons: BTreeMap::new(),
+            ability_specials: AbilitySpecials::default(),
             minimap: None,
             map_bounds: None,
             flipped: false,
@@ -188,6 +191,11 @@ impl MatchHud {
         self.minimap_icons = minimap_icons;
         self.item_icons = item_icons;
         self.map_bounds = map_bounds;
+    }
+
+    /// Supply cooked ability/item KV special values for generic `%var%` tooltip expansion.
+    pub fn set_ability_specials(&mut self, ability_specials: AbilitySpecials) {
+        self.ability_specials = ability_specials;
     }
 
     /// Register natural display dimensions for a stock Panorama image so CSS aspect rules resolve.
@@ -331,7 +339,7 @@ impl MatchHud {
             self.close_shop();
         }
         let mut top = scoreboard(frame)?;
-        self.bind_topbar_slots(&mut top, frame)?;
+        self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(unit);
         let tip = self.resolve_tooltip(frame, player, unit);
         let portrait = player.and_then(|p| {
@@ -409,6 +417,7 @@ impl MatchHud {
         let art = tooltip::TooltipArt {
             ability_icons: &self.ability_icons,
             item_icons: &self.item_icons,
+            ability_specials: &self.ability_specials,
             ability_hosts: &self.ability_hosts,
             ability_buttons: &self.ability_buttons,
             item_hosts: &self.item_hosts,
@@ -554,6 +563,7 @@ impl MatchHud {
         &mut self,
         top: &mut hud::TopBar,
         frame: &WorldFrame<'_>,
+        inspected_seat: Option<SlotId>,
     ) -> Result<(), Error> {
         let mut next_slots = [None; 10];
         let mut rad = 0usize;
@@ -602,6 +612,7 @@ impl MatchHud {
             if let Some(entry) = slot {
                 entry.portrait = portrait;
                 entry.action = action;
+                entry.selected = Some(player.slot) == inspected_seat;
             }
         }
         Ok(())

@@ -17,6 +17,7 @@ pub use feed::{Kill, Participant, Side};
 pub use shop::{Offer, Product, ShopTab, ShopView};
 mod status;
 mod tooltip;
+pub use crate::SpecialValue;
 use crate::{
     Document, Error, PanelId, Stock, Ui, UiTime, Work,
     stock::{element, root},
@@ -24,7 +25,7 @@ use crate::{
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{BuffSlot, HeroStats, Resource, Stats, TopBar, TopPlayer};
-pub use tooltip::{Details, Edge, Tooltip, TooltipBody};
+pub use tooltip::{Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody};
 
 macro_rules! id {
     ($name:ident) => {
@@ -254,7 +255,8 @@ impl Hud {
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
         self.ui.set_map(self.minimap, facts.map.as_ref())?;
         self.chat.bind(&mut self.ui, &facts.chat)?;
-        self.buttons.bind(&mut self.ui, facts.controls)?;
+        self.buttons
+            .bind(&mut self.ui, facts.controls, facts.shop.open)?;
         self.scores
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;
@@ -266,7 +268,7 @@ impl Hud {
         }
         self.ui
             .toggle(self.ui.root(), "HUDFlipped", facts.flipped)?;
-        self.tooltips.bind(&mut self.ui, facts.tooltip)?;
+        self.tooltips.bind(&mut self.ui, at, facts.tooltip)?;
         self.ui.present(at)
     }
 }

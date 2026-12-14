@@ -1,14 +1,16 @@
 //! Hover-driven stock Panorama tooltips built strictly from displayed HUD
 //! state, `dotaoss_core` metadata, and mounted stock localization tables.
 use crate::api::{TickRate, WorldFrame};
-use alloc::{collections::BTreeMap, format, vec::Vec};
-use dotaoss_core::{Behavior, Dispel, Pierces};
+use alloc::{collections::BTreeMap, format, string::ToString, sync::Arc, vec::Vec};
+use dotaoss_core::{Behavior, Dispel, Pierces, rules};
 use dotaoss_proto::{AbilityId, Aim, EffectView, Inflictor, ItemId, PlayerView, UnitView};
-use gemdota2_ui::{Image, LocKey, PanelId, Target, Ui, hud};
+use gemdota2_assets::AbilitySpecials;
+use gemdota2_ui::{Image, LocKey, PanelId, SpecialValue, Target, Ui, hud};
 
 pub(super) struct TooltipArt<'a> {
     pub ability_icons: &'a BTreeMap<AbilityId, Image>,
     pub item_icons: &'a BTreeMap<ItemId, Image>,
+    pub ability_specials: &'a AbilitySpecials,
     pub ability_hosts: &'a [PanelId],
     pub ability_buttons: &'a [PanelId],
     pub item_hosts: &'a [PanelId],
@@ -37,7 +39,8 @@ pub(super) fn resolve(
                 aim: ability.aim,
                 passive: ability.passive,
             };
-            let details = ability_details(ui, query, rate, art.ability_icons)?;
+            let details =
+                ability_details(ui, query, rate, art.ability_icons, art.ability_specials)?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, cursor, anchor, hud::Edge::Above),
@@ -67,7 +70,7 @@ pub(super) fn resolve(
                 let neutral = actor.neutral.as_ref()?;
                 (neutral.artifact, None, neutral.mana_cost, None)
             };
-            let details = item_details(ui, item_id, level, mana_cost, aim, rate, art.item_icons)?;
+            let details = item_details(ui, item_id, level, mana_cost, aim, rate, art)?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, cursor, anchor, hud::Edge::Above),
@@ -115,6 +118,8 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Glyph {
                     charges: glyph.charges.map_or(0, u16::from),
                     cooldown_seconds: glyph.ready_after.map_or(0, |t| ticks_to_secs(t, rate)),
+                    use_cooldown_seconds: span_to_secs(rules::GLYPH_USE_COOLDOWN),
+                    base_cooldown_seconds: span_to_secs(rules::GLYPH_RECHARGE),
                 },
             });
         }
@@ -131,6 +136,7 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Scan {
                     charges: u16::from(scan.charges),
                     cooldown_seconds: 0,
+                    base_cooldown_seconds: span_to_secs(rules::SCAN_RECHARGE),
                 },
             });
         }
@@ -145,7 +151,8 @@ pub(super) fn resolve(
                 aim: def.aim,
                 passive: def.passive,
             };
-            let details = ability_details(ui, query, rate, art.ability_icons)?;
+            let details =
+                ability_details(ui, query, rate, art.ability_icons, art.ability_specials)?;
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -154,15 +161,7 @@ pub(super) fn resolve(
         }
         if hud.aghs_shard_panel() == Some(cursor) {
             let anchor = hud.aghs_panel().unwrap_or(cursor);
-            let details = item_details(
-                ui,
-                dotaoss_core::SHARD_ITEM,
-                None,
-                None,
-                None,
-                rate,
-                art.item_icons,
-            )?;
+            let details = item_details(ui, dotaoss_core::SHARD_ITEM, None, None, None, rate, art)?;
             return Some(hud::Tooltip {
                 target: target(ui, anchor)?,
                 side: edge(ui, anchor, anchor, hud::Edge::Above),
@@ -170,15 +169,8 @@ pub(super) fn resolve(
             });
         }
         if hud.aghs_panel() == Some(cursor) {
-            let details = item_details(
-                ui,
-                dotaoss_core::SCEPTER_ITEM,
-                None,
-                None,
-                None,
-                rate,
-                art.item_icons,
-            )?;
+            let details =
+                item_details(ui, dotaoss_core::SCEPTER_ITEM, None, None, None, rate, art)?;
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
                 side: edge(ui, cursor, cursor, hud::Edge::Above),
@@ -222,11 +214,49 @@ struct AbilityQuery {
     passive: bool,
 }
 
+fn span_to_secs(span: dotaoss_proto::GameSpan) -> u16 {
+    (span.millis() / 1000).min(u32::from(u16::MAX)) as u16
+}
+
+fn cooked_specials(
+    table: &AbilitySpecials,
+    key: &str,
+    mana: &[u16],
+    cooldown: &[u16],
+) -> Vec<SpecialValue> {
+    let mut out: Vec<SpecialValue> = table
+        .get(key)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| SpecialValue {
+                    name: Arc::from(entry.name.as_str()),
+                    levels: entry.levels.iter().map(|s| Arc::from(s.as_str())).collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !mana.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitymanacost") {
+        out.push(SpecialValue {
+            name: Arc::from("abilitymanacost"),
+            levels: mana.iter().map(|v| Arc::from(v.to_string())).collect(),
+        });
+    }
+    if !cooldown.is_empty() && !out.iter().any(|s| s.name.as_ref() == "abilitycooldown") {
+        out.push(SpecialValue {
+            name: Arc::from("abilitycooldown"),
+            levels: cooldown.iter().map(|v| Arc::from(v.to_string())).collect(),
+        });
+    }
+    out
+}
+
 fn ability_details(
     ui: &Ui,
     q: AbilityQuery,
     rate: TickRate,
     icons: &BTreeMap<AbilityId, Image>,
+    ability_specials: &AbilitySpecials,
 ) -> Option<hud::Details> {
     let def = dotaoss_core::ability_def(q.id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
@@ -284,6 +314,7 @@ fn ability_details(
             .map(|t| ticks_to_secs(t, rate))
             .collect()
     };
+    let specials = cooked_specials(ability_specials, def.key, &mana, &cooldown);
     Some(hud::Details {
         name: Some(name),
         level: q.level.filter(|&n| n > 0),
@@ -297,6 +328,7 @@ fn ability_details(
         mana,
         cooldown,
         cost: None,
+        specials,
     })
 }
 
@@ -307,7 +339,7 @@ fn item_details(
     current_mana: Option<i32>,
     aim: Option<Aim>,
     rate: TickRate,
-    icons: &BTreeMap<ItemId, Image>,
+    art: &TooltipArt<'_>,
 ) -> Option<hud::Details> {
     let def = dotaoss_core::item_def(id)?;
     let prefix = format!("DOTA_Tooltip_ability_{}", def.key);
@@ -330,10 +362,11 @@ fn item_details(
     if def.cooldown > 0 {
         cooldown.push(ticks_to_secs(def.cooldown, rate));
     }
+    let specials = cooked_specials(art.ability_specials, def.key, &mana, &cooldown);
     Some(hud::Details {
         name: Some(name),
         level: level.filter(|&n| n > 1),
-        icon: icons.get(&id).cloned(),
+        icon: art.item_icons.get(&id).cloned(),
         description,
         lore,
         cast_type: opt_token(ui, cast_key),
@@ -343,6 +376,7 @@ fn item_details(
         mana,
         cooldown,
         cost: (def.cost > 0).then_some(def.cost),
+        specials,
     })
 }
 

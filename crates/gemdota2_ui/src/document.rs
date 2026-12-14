@@ -102,8 +102,11 @@ impl Ui {
             accepts_pointer: true,
             cache: Default::default(),
             tracks: Vec::new(),
+            pending_transition: None,
+            snap_transition: false,
             animation: None,
             shown: false,
+            children_shown: false,
             shape_key: None,
             binding: Default::default(),
         });

@@ -2,7 +2,8 @@
 //! tracks are sampled. An interrupted track starts from its value at that event.
 mod keyframes;
 use crate::{
-    LayoutUnit as U, Length, Ratio, Style, Transform, Ui, Work, geometry::div_round, style::decimal,
+    BoxShadow, Color, LayoutUnit as U, Length, Ratio, Style, Transform, Ui, Work,
+    geometry::div_round, style::decimal,
 };
 pub(crate) use keyframes::{Animation, Sequence};
 
@@ -20,15 +21,18 @@ impl UiTime {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Easing {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Easing {
     Linear,
     Cubic([Ratio; 4]),
     Steps(i32, bool),
 }
 
 impl Easing {
-    fn parse(s: &str) -> Option<Self> {
+    pub(crate) const EASE: Self =
+        Self::Cubic([Ratio(16384), Ratio(6554), Ratio(16384), Ratio(65536)]);
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
         let points = match s {
             "linear" => return Some(Self::Linear),
             "ease" => [25, 10, 25, 100],
@@ -110,6 +114,73 @@ fn length(a: Length, b: Length, f: Ratio) -> Length {
     }
 }
 
+fn lerp_u(a: U, b: U, f: Ratio) -> U {
+    U::from_raw(lerp(a.raw(), b.raw(), f))
+}
+
+fn lerp_color(a: Color, b: Color, f: Ratio) -> Color {
+    if f == Ratio::ZERO || a == b {
+        return a;
+    }
+    if f == Ratio::ONE {
+        return b;
+    }
+    let pa = lerp(i32::from(a[3]), i32::from(b[3]), f).clamp(0, 255);
+    if pa == 0 {
+        return [0, 0, 0, 0];
+    }
+    let ch = |i: usize| {
+        let pm = lerp(
+            i32::from(a[i]) * i32::from(a[3]),
+            i32::from(b[i]) * i32::from(b[3]),
+            f,
+        );
+        div_round(i64::from(pm), i64::from(pa)).clamp(0, 255) as u8
+    };
+    [ch(0), ch(1), ch(2), pa as u8]
+}
+
+fn lerp_opt_color(a: Option<Color>, b: Option<Color>, fallback: Color, f: Ratio) -> Option<Color> {
+    match (a, b) {
+        (None, None) => None,
+        _ if f == Ratio::ZERO => a,
+        _ if f == Ratio::ONE => b,
+        _ => Some(lerp_color(a.unwrap_or(fallback), b.unwrap_or(fallback), f)),
+    }
+}
+
+fn lerp_box_shadow(a: Option<BoxShadow>, b: Option<BoxShadow>, f: Ratio) -> Option<BoxShadow> {
+    if f == Ratio::ZERO {
+        return a;
+    }
+    if f == Ratio::ONE {
+        return b;
+    }
+    let zero = |mode| BoxShadow {
+        color: [0, 0, 0, 0],
+        offset: [U::ZERO; 2],
+        blur: U::ZERO,
+        spread: U::ZERO,
+        mode,
+    };
+    let (x, y) = match (a, b) {
+        (None, None) => return None,
+        (Some(x), Some(y)) => (x, y),
+        (None, Some(y)) => (zero(y.mode), y),
+        (Some(x), None) => (x, zero(x.mode)),
+    };
+    Some(BoxShadow {
+        color: lerp_color(x.color, y.color, f),
+        offset: [
+            lerp_u(x.offset[0], y.offset[0], f),
+            lerp_u(x.offset[1], y.offset[1], f),
+        ],
+        blur: lerp_u(x.blur, y.blur, f).max(U::ZERO),
+        spread: lerp_u(x.spread, y.spread, f),
+        mode: if f.0 < 32768 { x.mode } else { y.mode },
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
     Width(Length),
@@ -123,10 +194,17 @@ enum Value {
     Transform(Transform),
     Scale(Ratio),
     Rotate(i32),
+    Color(Color),
+    BackgroundColor(Option<Color>),
+    WashColor(Option<Color>),
+    BorderColor([Option<Color>; 4]),
+    HueRotation(i32),
+    BoxShadow(Option<BoxShadow>),
+    Blur(U),
 }
 
 impl Value {
-    fn read(style: &Style) -> [(&'static str, Self); 11] {
+    fn read(style: &Style) -> [(&'static str, Self); 18] {
         let l = style.layout;
         [
             ("width", Self::Width(l.size[0])),
@@ -140,6 +218,13 @@ impl Value {
             ("transform", Self::Transform(style.transform)),
             ("pre-transform-scale2d", Self::Scale(style.pre_scale)),
             ("pre-transform-rotate2d", Self::Rotate(style.pre_rotate)),
+            ("color", Self::Color(style.text.color)),
+            ("background-color", Self::BackgroundColor(style.background)),
+            ("wash-color", Self::WashColor(style.wash)),
+            ("border-color", Self::BorderColor(style.border_color)),
+            ("hue-rotation", Self::HueRotation(style.hue_rotation)),
+            ("box-shadow", Self::BoxShadow(style.box_shadow)),
+            ("blur", Self::Blur(style.blur)),
         ]
     }
 
@@ -158,6 +243,20 @@ impl Value {
             (Self::Saturation(a), Self::Saturation(b)) => s.saturation = ratio(a, b),
             (Self::Scale(a), Self::Scale(b)) => s.pre_scale = ratio(a, b),
             (Self::Rotate(a), Self::Rotate(b)) => s.pre_rotate = lerp(a, b, t),
+            (Self::Color(a), Self::Color(b)) => s.text.color = lerp_color(a, b, t),
+            (Self::BackgroundColor(a), Self::BackgroundColor(b)) => {
+                s.background = lerp_opt_color(a, b, [0, 0, 0, 0], t);
+            }
+            (Self::WashColor(a), Self::WashColor(b)) => {
+                s.wash = lerp_opt_color(a, b, [255, 255, 255, 255], t);
+            }
+            (Self::BorderColor(a), Self::BorderColor(b)) => {
+                s.border_color =
+                    std::array::from_fn(|i| lerp_opt_color(a[i], b[i], [0, 0, 0, 0], t));
+            }
+            (Self::HueRotation(a), Self::HueRotation(b)) => s.hue_rotation = lerp(a, b, t),
+            (Self::BoxShadow(a), Self::BoxShadow(b)) => s.box_shadow = lerp_box_shadow(a, b, t),
+            (Self::Blur(a), Self::Blur(b)) => s.blur = lerp_u(a, b, t).max(U::ZERO),
             (Self::Transform(a), Self::Transform(b)) => {
                 s.transform = Transform {
                     translation: std::array::from_fn(|i| {
@@ -188,7 +287,7 @@ pub(crate) fn micros(s: &str) -> Option<i32> {
     }
 }
 
-fn separated(s: &str, by_space: bool) -> impl Iterator<Item = &str> {
+pub(crate) fn separated(s: &str, by_space: bool) -> impl Iterator<Item = &str> {
     let mut depth = 0usize;
     s.split(move |c: char| {
         if c == '(' {
@@ -208,11 +307,18 @@ fn separated(s: &str, by_space: bool) -> impl Iterator<Item = &str> {
     .filter(|s| !s.is_empty())
 }
 
+fn matches_property(target: &str, property: &str) -> bool {
+    target == "all"
+        || target == property
+        || (target == "position" && matches!(property, "x" | "y"))
+        || (target == "border" && property == "border-color")
+}
+
 fn timing(style: &Style, property: &str) -> Option<Timing> {
     let mut result = Timing {
         duration: 0,
         delay: 0,
-        easing: Easing::parse("ease")?,
+        easing: Easing::EASE,
     };
     if let Some(short) = style.property("transition") {
         for part in separated(short, false) {
@@ -233,7 +339,7 @@ fn timing(style: &Style, property: &str) -> Option<Timing> {
                     target = word;
                 }
             }
-            if target == property || target == "all" {
+            if matches_property(target, property) {
                 result = entry;
             }
         }
@@ -241,7 +347,7 @@ fn timing(style: &Style, property: &str) -> Option<Timing> {
         let properties = style.property("transition-property").unwrap_or("all");
         let index = separated(properties, false)
             .enumerate()
-            .filter(|(_, p)| *p == property || *p == "all")
+            .filter(|(_, p)| matches_property(p, property))
             .map(|(i, _)| i)
             .last()?;
         let get = |key| {
@@ -306,11 +412,17 @@ impl Ui {
         if !node.shown {
             node.animation = None;
             node.tracks.clear();
+            node.pending_transition = None;
+            node.snap_transition = false;
             return;
         }
+        let transition_override = node.pending_transition.take();
+        let snap = std::mem::take(&mut node.snap_transition);
         let old = &self.rows[i].style;
         let sequence = style
-            .property("animation-name")
+            .animation
+            .name
+            .as_deref()
             .and_then(|name| self.css.sequence(name, self.rows[i].scope));
         let spec = sequence
             .and_then(|seq| Animation::new(seq, self.time, style, node.animation.as_deref()));
@@ -319,7 +431,9 @@ impl Ui {
             anim.sample(self.time, style);
         }
         let tracks = &mut node.tracks;
-        if self.initialized
+        if snap {
+            tracks.clear();
+        } else if self.initialized
             && (!tracks.is_empty()
                 || style.property("transition").is_some()
                 || style.property("transition-duration").is_some())
@@ -329,7 +443,10 @@ impl Ui {
                 if from == to && existing.is_none() {
                     continue;
                 }
-                let spec = timing(style, name);
+                let mut spec = timing(style, name);
+                if let (Some(timing), Some((_, extra_delay))) = (&mut spec, transition_override) {
+                    timing.delay = timing.delay.max(extra_delay);
+                }
                 if let Some(index) = existing {
                     if tracks[index].to == to && spec.is_some() {
                         continue;
@@ -339,11 +456,12 @@ impl Ui {
                 if from != to
                     && let Some(timing) = spec
                 {
+                    let trigger = transition_override.map_or(self.time, |(t, _)| t.min(self.time));
                     tracks.push(Track {
                         property: name,
                         from,
                         to,
-                        trigger: self.time,
+                        trigger,
                         timing,
                     });
                 }
@@ -358,22 +476,55 @@ impl Ui {
     pub(crate) fn sample_tracks(&mut self, work: &mut Work) {
         for n in 0..self.active.len() {
             let i = self.active[n];
-            let row = &mut self.rows[i];
-            let before = row.style.layout;
-            let prev = Value::read(&row.style);
+            let before = self.rows[i].style.layout;
+            let before_color = self.rows[i].style.text.color;
+            let prev = Value::read(&self.rows[i].style);
             if let Some(anim) = &mut self.nodes[i].animation {
-                anim.sample(self.time, &mut row.style);
+                anim.sample(self.time, &mut self.rows[i].style);
             }
             self.nodes[i]
                 .tracks
-                .retain(|tr| tr.apply(self.time, &mut row.style));
+                .retain(|tr| tr.apply(self.time, &mut self.rows[i].style));
             work.animated += 1;
-            if prev == Value::read(&row.style) {
+            if prev == Value::read(&self.rows[i].style) {
                 continue;
             }
-            let measure = before != row.style.layout;
-            self.changed.push(row.id);
+            let new_color = self.rows[i].style.text.color;
+            if new_color != before_color {
+                if self.nodes[i].binding.rich || !self.rows[i].runs.is_empty() {
+                    self.dirty_text.push(i);
+                }
+                let end = self.nodes[i].end;
+                let mut skip_end = 0;
+                for j in (i + 1)..end {
+                    if j < skip_end {
+                        continue;
+                    }
+                    if self.rows[j].style.property("color").is_some() {
+                        skip_end = self.nodes[j].end;
+                        continue;
+                    }
+                    self.rows[j].style.text.color = new_color;
+                    self.changed.push(self.rows[j].id);
+                    if self.nodes[j].binding.rich || !self.rows[j].runs.is_empty() {
+                        self.dirty_text.push(j);
+                    }
+                }
+            }
+            let measure = before != self.rows[i].style.layout;
+            self.changed.push(self.rows[i].id);
             self.invalidate(i, measure);
+        }
+        for n in 0..self.active.len() {
+            let i = self.active[n];
+            let next_children_shown = self.nodes[i].shown
+                && (self.rows[i].style.opacity > Ratio::ZERO || self.nodes[i].moving());
+            if next_children_shown != self.nodes[i].children_shown {
+                self.nodes[i].children_shown = next_children_shown;
+                for &child in &self.nodes[i].children.clone() {
+                    self.mark_style(child);
+                }
+            }
         }
         self.active.retain(|&i| self.nodes[i].moving());
     }

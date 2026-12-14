@@ -245,6 +245,75 @@ pub enum Brush {
     Gradient(OverlayGradient),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnimationDirection {
+    #[default]
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+impl AnimationDirection {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "normal" => Self::Normal,
+            "reverse" => Self::Reverse,
+            "alternate" => Self::Alternate,
+            "alternate-reverse" => Self::AlternateReverse,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnimationFill {
+    #[default]
+    None,
+    Forwards,
+    Backwards,
+    Both,
+}
+
+impl AnimationFill {
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_lowercase().as_str() {
+            "none" => Self::None,
+            "forwards" => Self::Forwards,
+            "backwards" => Self::Backwards,
+            "both" => Self::Both,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnimationStyle {
+    pub name: Option<Arc<str>>,
+    pub duration: i32,
+    pub delay: i32,
+    pub easing: crate::motion::Easing,
+    pub iterations: Option<u32>,
+    pub direction: AnimationDirection,
+    pub fill: AnimationFill,
+    pub paused: bool,
+}
+
+impl Default for AnimationStyle {
+    fn default() -> Self {
+        Self {
+            name: None,
+            duration: 0,
+            delay: 0,
+            easing: crate::motion::Easing::EASE,
+            iterations: Some(1),
+            direction: AnimationDirection::Normal,
+            fill: AnimationFill::None,
+            paused: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BoxShadow {
     pub color: Color,
@@ -354,6 +423,8 @@ pub struct Style {
     pub saturation: Ratio,
     pub contrast: Ratio,
     pub hue_rotation: i32,
+    pub blur: U,
+    pub(crate) animation: AnimationStyle,
     pub blend: BlendMode,
     pub background: Option<Color>,
     pub background_gradient: Option<OverlayGradient>,
@@ -401,6 +472,8 @@ impl Default for Style {
             saturation: Ratio::ONE,
             contrast: Ratio::ONE,
             hue_rotation: 0,
+            blur: U::ZERO,
+            animation: AnimationStyle::default(),
             blend: BlendMode::Normal,
             background: None,
             background_gradient: None,
@@ -536,6 +609,76 @@ impl Style {
             "opacity-brush" => self.opacity_brush = parse_brush(v),
             "clip" => self.clip = parse_clip(v),
             "hue-rotation" => set(&mut self.hue_rotation, crate::transform::angle(v)),
+            "blur" => set(&mut self.blur, parse_blur(v)),
+            "animation" => {
+                self.animation = parse_animation_shorthand(v);
+            }
+            "animation-name" => {
+                let first = crate::motion::separated(v, false)
+                    .next()
+                    .unwrap_or(v)
+                    .trim_matches(['\'', '"']);
+                self.animation.name = (!first.is_empty() && !first.eq_ignore_ascii_case("none"))
+                    .then(|| first.into());
+            }
+            "animation-duration" => {
+                if let Some(d) = crate::motion::separated(v, false)
+                    .next()
+                    .and_then(crate::motion::micros)
+                {
+                    self.animation.duration = d.max(0);
+                }
+            }
+            "animation-delay" => {
+                if let Some(d) = crate::motion::separated(v, false)
+                    .next()
+                    .and_then(crate::motion::micros)
+                {
+                    self.animation.delay = d;
+                }
+            }
+            "animation-timing-function" => {
+                if let Some(easing) = crate::motion::separated(v, false)
+                    .next()
+                    .and_then(crate::motion::Easing::parse)
+                {
+                    self.animation.easing = easing;
+                }
+            }
+            "animation-iteration-count" => {
+                if let Some(word) = crate::motion::separated(v, false).next() {
+                    if word.eq_ignore_ascii_case("infinite") {
+                        self.animation.iterations = None;
+                    } else if let Some(n) = parse_iteration_count(word) {
+                        self.animation.iterations = Some(n);
+                    }
+                }
+            }
+            "animation-direction" => {
+                if let Some(dir) = crate::motion::separated(v, false)
+                    .next()
+                    .and_then(AnimationDirection::parse)
+                {
+                    self.animation.direction = dir;
+                }
+            }
+            "animation-fill-mode" => {
+                if let Some(fill) = crate::motion::separated(v, false)
+                    .next()
+                    .and_then(AnimationFill::parse)
+                {
+                    self.animation.fill = fill;
+                }
+            }
+            "animation-play-state" => {
+                if let Some(word) = crate::motion::separated(v, false).next() {
+                    if word.eq_ignore_ascii_case("paused") {
+                        self.animation.paused = true;
+                    } else if word.eq_ignore_ascii_case("running") {
+                        self.animation.paused = false;
+                    }
+                }
+            }
             "-s2-mix-blend-mode" | "mix-blend-mode" => {
                 self.blend = match v.to_ascii_lowercase().as_str() {
                     "screen" => BlendMode::Screen,
@@ -777,8 +920,91 @@ impl Style {
             shadow.offset[1] = sy.apply(shadow.offset[1]);
             shadow.blur = sx.apply(shadow.blur);
         }
+        self.blur = sx.apply(self.blur);
         self.text.paragraph_spacing = sy.apply(self.text.paragraph_spacing);
     }
+}
+
+fn parse_blur(v: &str) -> Option<U> {
+    let v = v.trim();
+    if v.eq_ignore_ascii_case("none") {
+        return Some(U::ZERO);
+    }
+    let args = call(v, "gaussian")?;
+    let first = args.split([',', ' ', '\t']).find(|tok| !tok.is_empty())?;
+    px(first).map(|r| r.max(U::ZERO))
+}
+
+fn parse_iteration_count(word: &str) -> Option<u32> {
+    if let Ok(n) = word.parse::<u32>() {
+        return Some(n);
+    }
+    let rounded = decimal(word, 1, 1)?;
+    u32::try_from(rounded).ok()
+}
+
+fn parse_animation_shorthand(v: &str) -> AnimationStyle {
+    let mut spec = AnimationStyle::default();
+    let v = v.trim();
+    if v.is_empty() || v.eq_ignore_ascii_case("none") {
+        return spec;
+    }
+    let Some(entry) = crate::motion::separated(v, false).next() else {
+        return spec;
+    };
+    let mut time_count = 0u8;
+    let mut seen_easing = false;
+    let mut seen_direction = false;
+    let mut seen_fill = false;
+    let mut seen_iterations = false;
+    let mut seen_play_state = false;
+    for word in crate::motion::separated(entry, true) {
+        if let Some(time) = crate::motion::micros(word) {
+            if time_count == 0 {
+                spec.duration = time.max(0);
+            } else if time_count == 1 {
+                spec.delay = time;
+            }
+            time_count = time_count.saturating_add(1);
+        } else if !seen_easing && let Some(easing) = crate::motion::Easing::parse(word) {
+            spec.easing = easing;
+            seen_easing = true;
+        } else if !seen_direction && let Some(dir) = AnimationDirection::parse(word) {
+            spec.direction = dir;
+            seen_direction = true;
+        } else if !seen_fill
+            && !word.eq_ignore_ascii_case("none")
+            && let Some(fill) = AnimationFill::parse(word)
+        {
+            spec.fill = fill;
+            seen_fill = true;
+        } else if !seen_iterations && word.eq_ignore_ascii_case("infinite") {
+            spec.iterations = None;
+            seen_iterations = true;
+        } else if !seen_iterations && let Some(n) = parse_iteration_count(word) {
+            spec.iterations = Some(n);
+            seen_iterations = true;
+        } else if !seen_play_state && word.eq_ignore_ascii_case("paused") {
+            spec.paused = true;
+            seen_play_state = true;
+        } else if !seen_play_state && word.eq_ignore_ascii_case("running") {
+            spec.paused = false;
+            seen_play_state = true;
+        } else if word.eq_ignore_ascii_case("none") {
+            if !seen_fill && spec.name.is_some() {
+                spec.fill = AnimationFill::None;
+                seen_fill = true;
+            } else {
+                spec.name = None;
+            }
+        } else if spec.name.is_none() {
+            let trimmed = word.trim_matches(['\'', '"']);
+            if !trimmed.is_empty() {
+                spec.name = Some(trimmed.into());
+            }
+        }
+    }
+    spec
 }
 
 fn side_index(side: &str) -> Option<usize> {

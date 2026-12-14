@@ -516,6 +516,7 @@ pub fn build_hud_from_pack(
     let map_bounds = ready_map_frame(pack, assets, Some(desc)).map(|f| f.minimap_bounds);
     match_hud.set_art(hero_portraits, ability_icons, minimap);
     match_hud.set_extra_art(hud_portraits, minimap_icons, item_icons, map_bounds);
+    match_hud.set_ability_specials(desc.ability_specials.clone());
 
     let stock_paths = match_hud.stock_image_paths();
     if stock_paths

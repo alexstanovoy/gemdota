@@ -58,6 +58,7 @@ pub struct TopPlayer {
     pub health: Option<Ratio>,
     pub mana: Option<Ratio>,
     pub action: Option<ActionId>,
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -391,6 +392,8 @@ impl Status {
             let portrait = ui.resolve(id, "HeroImage")?;
             ui.bind_image(portrait, player.portrait.clone())?;
             ui.bind_action(portrait, player.action)?;
+            ui.set_selected(id, player.selected)?;
+            ui.set_selected(portrait, player.selected)?;
             ui.toggle(id, "Dead", player.respawn_seconds.is_some())?;
             ui.toggle(id, "Disconnected", player.disconnected)?;
             ui.number(

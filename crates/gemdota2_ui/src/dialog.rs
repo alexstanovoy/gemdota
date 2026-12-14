@@ -144,6 +144,15 @@ pub struct TextRun {
     pub image: Option<Arc<str>>,
 }
 
+/// Cooked ability/item KV special variable (`%name%` -> per-level display strings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecialValue {
+    /// Lowercased variable name matching `%name%` placeholders case-insensitively.
+    pub name: Arc<str>,
+    /// Per-level formatted numeric strings (1 entry when constant across levels).
+    pub levels: Vec<Arc<str>>,
+}
+
 enum Part {
     Open(String),
     Close,
@@ -151,6 +160,7 @@ enum Part {
     Image(String),
     Literal(String),
     Variable(Field),
+    Special(Arc<str>),
 }
 
 #[derive(Default)]
@@ -160,6 +170,8 @@ pub(crate) struct Binding {
     token: Option<LocKey>,
     parts: Vec<Part>,
     values: Vec<(Field, UiText)>,
+    specials: Vec<SpecialValue>,
+    special_level: Option<u16>,
 }
 
 impl Binding {
@@ -167,6 +179,12 @@ impl Binding {
         self.parts
             .iter()
             .any(|p| matches!(p,Part::Variable(v) if v==field))
+    }
+
+    fn uses_special(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|p| matches!(p, Part::Special(_) | Part::Variable(_)))
     }
 
     fn pattern(&mut self, source: &str, html: bool) {
@@ -228,18 +246,17 @@ impl Binding {
     }
 
     fn literal(&mut self, source: &str, html: bool) {
-        if !source.is_empty() {
-            let text = if html {
-                source
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&nbsp;", "\u{a0}")
-                    .replace("&quot;", "\"")
-                    .replace("&#39;", "'")
-                    .replace("&amp;", "&")
-            } else {
-                source.to_owned()
-            };
+        if source.is_empty() {
+            return;
+        }
+        let text = if html {
+            decode_entities(source)
+        } else {
+            source.to_owned()
+        };
+        if html {
+            push_percent_parts(&mut self.parts, &text);
+        } else {
             self.parts.push(Part::Literal(text));
         }
     }
@@ -409,6 +426,33 @@ impl Ui {
         Ok(())
     }
 
+    /// Bind cooked `%var%` ability/item special values and current level on a panel scope.
+    pub fn set_specials(
+        &mut self,
+        scope: PanelId,
+        level: Option<u16>,
+        mut specials: Vec<SpecialValue>,
+    ) -> Result<(), Error> {
+        let i = self.check(scope)?;
+        for entry in &mut specials {
+            if entry.name.bytes().any(|b| b.is_ascii_uppercase()) {
+                entry.name = entry.name.to_ascii_lowercase().into();
+            }
+        }
+        let binding = &mut self.nodes[i].binding;
+        if binding.special_level == level && binding.specials == specials {
+            return Ok(());
+        }
+        binding.special_level = level;
+        binding.specials = specials;
+        for j in i..self.nodes[i].end {
+            if self.nodes[j].binding.uses_special() {
+                self.dirty_text.push(j);
+            }
+        }
+        Ok(())
+    }
+
     fn value(&self, mut i: usize, field: &Field) -> Option<&UiText> {
         loop {
             if let Some((_, value)) = self.nodes[i]
@@ -440,16 +484,40 @@ impl Ui {
             let start = text.len();
             match part {
                 Part::Literal(literal) => text.push_str(literal),
+                Part::Special(name) => {
+                    if let Some((levels, active_level)) =
+                        lookup_special(&self.rows, &self.nodes, i, name)
+                    {
+                        let mut html = HtmlWriter {
+                            css: &mut self.css,
+                            rows: &self.rows,
+                            nodes: &self.nodes,
+                            locale: &self.locale,
+                            index: i,
+                            parent,
+                            stack: &mut stack,
+                            text: &mut text,
+                            runs: &mut runs,
+                        };
+                        html.emit_special(levels, active_level)?;
+                        continue;
+                    } else {
+                        text.push('%');
+                        text.push_str(name);
+                        text.push('%');
+                    }
+                }
                 Part::Variable(field) => {
                     let val = self.value(i, field)?;
                     if label_html
                         && let UiText::Token(loc_key) = val
                         && let Some(raw) = self.locale.get(loc_key)
-                        && raw.contains('<')
+                        && (raw.contains('<') || raw.contains('%'))
                     {
                         let mut html = HtmlWriter {
                             css: &mut self.css,
                             rows: &self.rows,
+                            nodes: &self.nodes,
                             locale: &self.locale,
                             index: i,
                             parent,
@@ -466,6 +534,7 @@ impl Ui {
                     let mut html = HtmlWriter {
                         css: &mut self.css,
                         rows: &self.rows,
+                        nodes: &self.nodes,
                         locale: &self.locale,
                         index: i,
                         parent,
@@ -480,6 +549,7 @@ impl Ui {
                     let mut html = HtmlWriter {
                         css: &mut self.css,
                         rows: &self.rows,
+                        nodes: &self.nodes,
                         locale: &self.locale,
                         index: i,
                         parent,
@@ -661,6 +731,7 @@ fn apply_case(s: &mut String, start: usize, case: Case, language: &str) {
 struct HtmlWriter<'a> {
     css: &'a mut crate::cascade::Cascade,
     rows: &'a [crate::Panel],
+    nodes: &'a [crate::Node],
     locale: &'a Locale,
     index: usize,
     parent: &'a TextStyle,
@@ -670,6 +741,63 @@ struct HtmlWriter<'a> {
 }
 
 impl HtmlWriter<'_> {
+    fn emit_styled(&mut self, fragment: &str, style: &TextStyle) -> Option<()> {
+        if fragment.is_empty() {
+            return Some(());
+        }
+        let start = self.text.len();
+        self.text.push_str(fragment);
+        apply_case(self.text, start, style.case, self.locale.language());
+        if self.text.len() > MAX_TEXT_BYTES {
+            return None;
+        }
+        if self.text.len() > start {
+            let base = self.stack.last();
+            self.runs.push(TextRun {
+                bytes: start..self.text.len(),
+                style: style.clone(),
+                underline: base.is_some_and(|r| r.underline),
+                link: base.and_then(|r| r.link.clone()),
+                image: None,
+            });
+        }
+        Some(())
+    }
+
+    fn emit_special(&mut self, levels: &[Arc<str>], active_level: Option<u16>) -> Option<()> {
+        let first = levels.first()?;
+        let base_style = self.stack.last().map_or(self.parent, |r| &r.style);
+        let values_classes = [String::from("GameplayValues")];
+        let active_classes = [
+            String::from("GameplayValues"),
+            String::from("GameplayVariable"),
+        ];
+        let values_style = self
+            .css
+            .inline_text(self.rows, self.index, &values_classes, base_style);
+        let active_style = self
+            .css
+            .inline_text(self.rows, self.index, &active_classes, base_style);
+        if levels.len() == 1 || levels.iter().all(|v| v == first) {
+            return self.emit_styled(first, &active_style);
+        }
+        let active_index = active_level
+            .filter(|&lv| lv > 0)
+            .map(|lv| usize::from(lv - 1).min(levels.len() - 1));
+        for (idx, value) in levels.iter().enumerate() {
+            if idx > 0 {
+                self.emit_styled(" / ", &values_style)?;
+            }
+            let style = if active_index == Some(idx) {
+                &active_style
+            } else {
+                &values_style
+            };
+            self.emit_styled(value, style)?;
+        }
+        Some(())
+    }
+
     fn open_tag(&mut self, tag: &str, is_image: bool) -> Option<()> {
         if self.stack.len() >= 64 {
             return None;
@@ -724,19 +852,12 @@ impl HtmlWriter<'_> {
         Some(())
     }
 
-    fn emit_literal(&mut self, source: &str) -> Option<()> {
-        if source.is_empty() {
+    fn emit_plain(&mut self, fragment: &str) -> Option<()> {
+        if fragment.is_empty() {
             return Some(());
         }
         let start = self.text.len();
-        let decoded = source
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&nbsp;", "\u{a0}")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&amp;", "&");
-        self.text.push_str(&decoded);
+        self.text.push_str(fragment);
         let case = self.stack.last().map_or(self.parent.case, |r| r.style.case);
         apply_case(self.text, start, case, self.locale.language());
         if self.text.len() > MAX_TEXT_BYTES {
@@ -749,6 +870,34 @@ impl HtmlWriter<'_> {
                 bytes: start..self.text.len(),
                 ..run.clone()
             });
+        }
+        Some(())
+    }
+
+    fn emit_literal(&mut self, source: &str) -> Option<()> {
+        if source.is_empty() {
+            return Some(());
+        }
+        let decoded = decode_entities(source);
+        if !decoded.contains('%') {
+            return self.emit_plain(&decoded);
+        }
+        let mut parts = Vec::new();
+        push_percent_parts(&mut parts, &decoded);
+        for part in parts {
+            match part {
+                Part::Literal(lit) => self.emit_plain(&lit)?,
+                Part::Special(name) => {
+                    if let Some((levels, active_level)) =
+                        lookup_special(self.rows, self.nodes, self.index, &name)
+                    {
+                        self.emit_special(levels, active_level)?;
+                    } else {
+                        self.emit_plain(&format!("%{name}%"))?;
+                    }
+                }
+                _ => {}
+            }
         }
         Some(())
     }
@@ -790,6 +939,69 @@ impl HtmlWriter<'_> {
         self.emit_literal(rest)?;
         self.stack.truncate(base_depth);
         Some(())
+    }
+}
+
+fn decode_entities(source: &str) -> String {
+    source
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", "\u{a0}")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn push_percent_parts(parts: &mut Vec<Part>, text: &str) {
+    let bytes = text.as_bytes();
+    let mut lit = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'%' {
+                lit.push('%');
+                i += 2;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j > i + 1 && j < bytes.len() && bytes[j] == b'%' {
+                if !lit.is_empty() {
+                    parts.push(Part::Literal(std::mem::take(&mut lit)));
+                }
+                let name = text[i + 1..j].to_ascii_lowercase();
+                parts.push(Part::Special(name.into()));
+                i = j + 1;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().expect("valid utf-8 boundary");
+        lit.push(ch);
+        i += ch.len_utf8();
+    }
+    if !lit.is_empty() {
+        parts.push(Part::Literal(lit));
+    }
+}
+
+fn lookup_special<'a>(
+    rows: &[crate::Panel],
+    nodes: &'a [crate::Node],
+    mut i: usize,
+    name: &str,
+) -> Option<(&'a [Arc<str>], Option<u16>)> {
+    loop {
+        let binding = &nodes[i].binding;
+        if let Some(entry) = binding
+            .specials
+            .iter()
+            .find(|entry| entry.name.as_ref() == name)
+        {
+            return Some((&entry.levels, binding.special_level));
+        }
+        i = rows[i].parent?.index();
     }
 }
 

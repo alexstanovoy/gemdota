@@ -30,7 +30,7 @@ pub use text::{FontId, Fonts, Glyph, Label, Line};
 pub use transform::{Affine, Transform};
 pub use uifont::{PackageFace, UiFontPackage};
 
-pub use dialog::{DialogVar, LocKey, Locale, PlayerText, TextRun, UiText};
+pub use dialog::{DialogVar, LocKey, Locale, PlayerText, SpecialValue, TextRun, UiText};
 use std::{num::NonZeroU32, sync::Arc};
 
 use cascade::{Block, Cascade};
@@ -180,8 +180,11 @@ struct Node {
     accepts_pointer: bool,
     cache: Cache,
     tracks: Vec<motion::Track>,
+    pending_transition: Option<(UiTime, i32)>,
+    snap_transition: bool,
     animation: Option<Box<motion::Animation>>,
     shown: bool,
+    children_shown: bool,
     shape_key: Option<(LayoutUnit, bool)>,
     binding: dialog::Binding,
 }
@@ -297,6 +300,32 @@ impl Ui {
     pub fn panel(&self, id: PanelId) -> Result<&Panel, Error> {
         let i = self.check(id)?;
         Ok(&self.rows[i])
+    }
+
+    pub(crate) fn set_transition_origin(
+        &mut self,
+        id: PanelId,
+        trigger: UiTime,
+        extra_delay_micros: i32,
+    ) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.nodes[i].pending_transition = Some((trigger, extra_delay_micros.max(0)));
+        Ok(())
+    }
+
+    pub(crate) fn cancel_motion(&mut self, id: PanelId) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.nodes[i].tracks.clear();
+        self.nodes[i].pending_transition = None;
+        self.nodes[i].snap_transition = true;
+        self.nodes[i].animation = None;
+        self.mark_style(i);
+        self.invalidate(i, false);
+        Ok(())
+    }
+
+    pub(crate) fn panel_moving(&self, id: PanelId) -> bool {
+        self.check(id).is_ok_and(|i| self.nodes[i].moving())
     }
 
     /// Active anchored tooltip `(window, target, arrow, side)`, when visible.
@@ -457,10 +486,16 @@ impl Ui {
                 let shown = style.layout.visibility == Visibility::Visible
                     && self.rows[i]
                         .parent
-                        .is_none_or(|p| self.nodes[p.index()].shown);
-                self.nodes[i].inherited_changed = shown != self.nodes[i].shown;
+                        .is_none_or(|p| self.nodes[p.index()].children_shown);
+                let prev_shown = self.nodes[i].shown;
+                let prev_children_shown = self.nodes[i].children_shown;
                 self.nodes[i].shown = shown;
                 self.retarget(i, &mut style);
+                let children_shown =
+                    shown && (style.opacity > Ratio::ZERO || self.nodes[i].moving());
+                self.nodes[i].children_shown = children_shown;
+                self.nodes[i].inherited_changed =
+                    shown != prev_shown || children_shown != prev_children_shown;
                 let old = &self.rows[i].style;
                 if old.text.case != style.text.case {
                     self.dirty_text.push(i);

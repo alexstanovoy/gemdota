@@ -25,6 +25,7 @@ pub struct Slot<T> {
     pub cooldown: Option<Cooldown>,
     pub charges: Option<u16>,
     pub hotkey: Option<UiText>,
+    pub selected: bool,
 }
 
 impl<T> Default for Slot<T> {
@@ -41,6 +42,7 @@ impl<T> Default for Slot<T> {
             cooldown: None,
             charges: None,
             hotkey: None,
+            selected: false,
         }
     }
 }
@@ -129,6 +131,8 @@ impl<T: Clone + Eq> Cell<T> {
         let present = value.content.is_some();
         ui.bind_action(self.button, value.action.filter(|_| present))?;
         ui.set_enabled(self.button, present && value.enabled)?;
+        ui.set_selected(self.host, present && value.selected)?;
+        ui.set_selected(self.button, present && value.selected)?;
         ui.bind_image(self.icon, value.icon.clone())?;
         ui.set_visible(self.icon, present)?;
         ui.toggle(id, "no_level", !self.item && !value.learned)?;

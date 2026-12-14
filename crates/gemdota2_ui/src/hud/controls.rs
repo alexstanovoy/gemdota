@@ -115,7 +115,8 @@ impl Controls {
         self.scan
     }
 
-    pub fn bind(&mut self, ui: &mut Ui, state: HudControls) -> Result<(), Error> {
+    pub fn bind(&mut self, ui: &mut Ui, state: HudControls, shop_open: bool) -> Result<(), Error> {
+        ui.set_selected(self.shop, shop_open)?;
         if self.last == Some(state) {
             return Ok(());
         }
@@ -149,7 +150,9 @@ impl Controls {
         )?;
         ui.set_progress(ui.resolve(id, fill)?, state.recharging)?;
         ui.number(id, "charges", i32::from(state.charges.unwrap_or_default()))?;
-        command(ui, ui.resolve(id, button)?, state.action)
+        let button_id = ui.resolve(id, button)?;
+        ui.set_selected(button_id, state.active)?;
+        command(ui, button_id, state.action)
     }
 
     fn courier(&self, ui: &mut Ui, fact: Option<Courier>) -> Result<(), Error> {

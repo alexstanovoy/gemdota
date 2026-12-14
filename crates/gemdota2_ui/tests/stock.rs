@@ -1421,6 +1421,8 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
             TooltipBody::Glyph {
                 charges: 2,
                 cooldown_seconds: 80,
+                use_cooldown_seconds: 7,
+                base_cooldown_seconds: 360,
             },
             "Charges Available: 2",
         ),
@@ -1429,6 +1431,7 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
             TooltipBody::Scan {
                 charges: 1,
                 cooldown_seconds: 8,
+                base_cooldown_seconds: 210,
             },
             "Cooldown: 0:08",
         ),
