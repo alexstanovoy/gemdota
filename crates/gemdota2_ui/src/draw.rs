@@ -30,7 +30,7 @@ pub struct ScenePanelAttrs {
     pub camera_origin_q6: Option<[i32; 3]>,
     pub look_at_q6: Option<[i32; 3]>,
     pub fov_q6: Option<i32>,
-    pub square_pixels: bool,
+    pub square_pixels: Option<bool>,
     pub particle_only: bool,
 }
 
@@ -553,8 +553,19 @@ fn attr_any<'a>(panel: &'a Panel, names: &[&str]) -> Option<&'a str> {
     None
 }
 
+fn attr_opt_bool(panel: &Panel, names: &[&str]) -> Option<bool> {
+    let v = attr_any(panel, names)?;
+    if v.eq_ignore_ascii_case("true") || v == "1" {
+        Some(true)
+    } else if v.eq_ignore_ascii_case("false") || v == "0" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn attr_bool(panel: &Panel, names: &[&str]) -> bool {
-    attr_any(panel, names).is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+    attr_opt_bool(panel, names).unwrap_or(false)
 }
 
 /// Deterministic pure-integer decimal parser returning Q26.6 fixed-point units.
@@ -615,7 +626,7 @@ fn parse_scene_panel_attrs(panel: &Panel, particle_only: bool) -> ScenePanelAttr
             .and_then(parse_vec3_q6),
         look_at_q6: attr_any(panel, &["lookAt", "lookat", "lookAtPos"]).and_then(parse_vec3_q6),
         fov_q6: attr_any(panel, &["fov", "FOV"]).and_then(parse_fixed_q6),
-        square_pixels: attr_bool(panel, &["squarePixels", "squarepixels"]),
+        square_pixels: attr_opt_bool(panel, &["squarePixels", "squarepixels"]),
         particle_only,
     }
 }
@@ -2267,9 +2278,10 @@ mod tests {
         assert_eq!(scenes[0].1.camera_origin_q6, Some([640, -15360, 7712]));
         assert_eq!(scenes[0].1.look_at_q6, Some([0, 0, 5120]));
         assert_eq!(scenes[0].1.fov_q6, Some(2720));
+        assert_eq!(scenes[0].1.square_pixels, None);
         assert_eq!(scenes[1].0, hero_id);
         assert_eq!(scenes[1].1.unit.as_deref(), Some("hero_preview"));
-        assert!(scenes[1].1.square_pixels);
+        assert_eq!(scenes[1].1.square_pixels, Some(true));
 
         let particles: Vec<_> = list
             .quads()
@@ -2287,7 +2299,7 @@ mod tests {
         assert_eq!(particles[0].0, spark_id);
         assert_eq!(particles[0].1, Some("particles/ui/glow.vpcf"));
         assert_eq!(particles[0].2.fov_q6, Some(1920));
-        assert!(particles[0].2.square_pixels);
+        assert_eq!(particles[0].2.square_pixels, Some(true));
     }
 
     #[test]

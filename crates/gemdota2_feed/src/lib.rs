@@ -50,6 +50,7 @@ impl Fault {
 #[derive(Debug, PartialEq, Eq)]
 pub enum MatchError {
     Length,
+    PreambleLength { got: usize },
     Preamble(PreambleError),
     Codec(CodecError),
     App(AppError<Fault>),
@@ -64,6 +65,12 @@ impl std::fmt::Display for MatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Length => f.write_str("malformed wire frame length"),
+            Self::PreambleLength { got } => {
+                write!(
+                    f,
+                    "expected {PREAMBLE_LEN}-byte build preamble, got {got} bytes"
+                )
+            }
             Self::Preamble(err) => write!(f, "wire preamble: {err}"),
             Self::Codec(err) => write!(f, "codec: {err:?}"),
             Self::App(err) => write!(f, "app: {err:?}"),
@@ -642,7 +649,9 @@ impl Match {
             return Err(MatchError::WrongLink);
         };
         if !*preamble_verified {
-            let raw: &[u8; PREAMBLE_LEN] = frame.try_into().map_err(|_| MatchError::Length)?;
+            let raw: &[u8; PREAMBLE_LEN] = frame
+                .try_into()
+                .map_err(|_| MatchError::PreambleLength { got: frame.len() })?;
             check_preamble(raw, WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID)
                 .map_err(MatchError::Preamble)?;
             *preamble_verified = true;

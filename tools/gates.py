@@ -215,6 +215,12 @@ ALLOWED_WEB_EXPORTS = {
     "attach_audio",
 }
 
+ALLOWED_WEB_AUDIO_EXPORTS = {
+    "attach",
+    "render",
+    "close",
+}
+
 
 def no_host_transport_chrome_web(path, text):
     forbid(
@@ -233,14 +239,46 @@ def no_host_transport_chrome(name, path, text):
             "G33 no host replay transport chrome",
             r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|set_transport_speed|center_hero|update_title|set_title|TransportStatus|SessionMode)\b",
         )
-    if path == "crates/gemdota2_web/src/lib.rs":
-        for match in re.finditer(r"\bpub\s+(?:async\s+)?fn\s+([a-zA-Z0-9_]+)\s*\(", text):
-            fn_name = match.group(1)
-            if fn_name not in ALLOWED_WEB_EXPORTS:
+    if (
+        name == "web"
+        and path.startswith("crates/gemdota2_web/src/")
+        and path != "crates/gemdota2_web/src/capture.rs"
+    ):
+        allowed = {
+            "crates/gemdota2_web/src/lib.rs": ALLOWED_WEB_EXPORTS,
+            "crates/gemdota2_web/src/audio.rs": ALLOWED_WEB_AUDIO_EXPORTS,
+        }.get(path, set())
+        fn_pat = (
+            r"\bpub\s+(?!\()(?:(?:const|async|unsafe)\s+)*(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\s+([a-zA-Z0-9_]+)\b"
+            r"|#\[[^\]]*wasm_bindgen[^\]]*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\s+([a-zA-Z0-9_]+)\b"
+        )
+        for match in re.finditer(fn_pat, text):
+            fn_name = match.group(1) or match.group(2)
+            if fn_name not in allowed:
                 line = text.count("\n", 0, match.start()) + 1
                 raise SystemExit(
                     f"{path}:{line}: G33 unreviewed web export not in allowlist: {fn_name}"
                 )
+        for match in re.finditer(r"\bpub\s+(?!\()(?:const|static)\s+([a-zA-Z0-9_]+)\b", text):
+            item_name = match.group(1)
+            if item_name not in allowed:
+                line = text.count("\n", 0, match.start()) + 1
+                raise SystemExit(
+                    f"{path}:{line}: G33 unreviewed web pub const/static not in allowlist: {item_name}"
+                )
+        for struct_match in re.finditer(
+            r"#\[[^\]]*wasm_bindgen[^\]]*\]\s*pub\s+struct\s+[A-Za-z0-9_]+\s*\{([^}]*)\}",
+            text,
+        ):
+            body = struct_match.group(1)
+            body_offset = struct_match.start(1)
+            for field_match in re.finditer(r"\bpub\s+(?!\()([a-zA-Z0-9_]+)\s*:", body):
+                field_name = field_match.group(1)
+                if field_name not in allowed:
+                    line = text.count("\n", 0, body_offset + field_match.start()) + 1
+                    raise SystemExit(
+                        f"{path}:{line}: G33 unreviewed wasm_bindgen pub field not in allowlist: {field_name}"
+                    )
 
 
 def single_gpu_bootstrap(name, path, text):

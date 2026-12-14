@@ -728,7 +728,12 @@ fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {
     } else {
         h.update(&[0]);
     }
-    h.update(&[u8::from(attrs.square_pixels), u8::from(attrs.particle_only)]);
+    let sq = match attrs.square_pixels {
+        None => 0_u8,
+        Some(false) => 1_u8,
+        Some(true) => 2_u8,
+    };
+    h.update(&[sq, u8::from(attrs.particle_only)]);
 }
 
 fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {

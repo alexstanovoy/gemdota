@@ -458,7 +458,21 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
     // Feed real wire messages while cloning the Axe hero into 12 simultaneous same-model units
     // inside every ServerMsg::Snapshot (> HERO_MODEL_POOL_CAPACITY == 8).
     let mut last_at = at(0);
+    let mut preamble_checked = false;
     for (stamp, frame) in trace.deliveries(|_| Duration::from_nanos(0)) {
+        if !preamble_checked {
+            let raw: &[u8; dotaoss_proto::PREAMBLE_LEN] = frame
+                .try_into()
+                .expect("first server delivery must be the 40-byte W3 build preamble");
+            dotaoss_proto::check_preamble(
+                raw,
+                dotaoss_proto::WIRE_PREAMBLE_MAGIC,
+                gemdota2_feed::WIRE_BUILD_ID,
+            )
+            .expect("server preamble BUILD_ID must match client");
+            preamble_checked = true;
+            continue;
+        }
         let mut msg: ServerMsg = dotaoss_proto::decode_payload(&frame[4..]).unwrap();
         if let ServerMsg::Snapshot { view } = &mut msg
             && let Some(base_hero) = view

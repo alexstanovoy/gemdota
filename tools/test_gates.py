@@ -426,6 +426,16 @@ class Gates(unittest.TestCase):
             "crates/gemdota2_web/src/capture.rs",
             "let _ = presenter.transport_status(at);",
         )
+        gates.no_host_transport_chrome(
+            "web",
+            "crates/gemdota2_web/src/audio.rs",
+            "pub fn render(&mut self) {} pub(crate) fn helper() {}",
+        )
+        gates.no_host_transport_chrome(
+            "web",
+            "crates/gemdota2_web/src/extra.rs",
+            "pub(crate) fn internal_helper() {}",
+        )
         gates.check_non_rust(
             "crates/gemdota2_web/index.html",
             '<canvas id="canvas"></canvas><button id="loadBtn">Load</button>',
@@ -442,6 +452,21 @@ class Gates(unittest.TestCase):
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_status(&mut self) {}"),
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn center_hero(&mut self) {}"),
             ("web", "crates/gemdota2_web/src/lib.rs", "pub fn secret_chrome_button(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub unsafe fn secret_unsafe() {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", 'pub extern "C" fn secret_extern() {}'),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub const SECRET_FLAG: u32 = 1;"),
+            ("web", "crates/gemdota2_web/src/extra.rs", "pub fn sneaked_export() {}"),
+            ("web", "crates/gemdota2_web/src/audio.rs", "pub fn sneaked_audio_export() {}"),
+            (
+                "web",
+                "crates/gemdota2_web/src/lib.rs",
+                "#[wasm_bindgen]\npub struct Sneaky { pub leaked_getter: u32 }",
+            ),
+            (
+                "web",
+                "crates/gemdota2_web/src/extra.rs",
+                "#[wasm_bindgen(getter)]\nfn private_getter() -> u32 { 0 }",
+            ),
         ):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.no_host_transport_chrome(crate, path, bad)

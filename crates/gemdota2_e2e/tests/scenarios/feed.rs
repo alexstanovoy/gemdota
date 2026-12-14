@@ -179,6 +179,21 @@ fn socket_frame_adapter_round_trips_the_opening_and_rejects_trailing_data() {
         session.next_outgoing_frame().unwrap(),
         Expected::contract("outbox drained", None),
     );
+    let short_preamble_err = session
+        .receive_frame(clock.now().unwrap(), &[0x01, 0x02, 0x03], |_| {})
+        .unwrap_err();
+    expect(
+        (
+            short_preamble_err == MatchError::PreambleLength { got: 3 },
+            short_preamble_err
+                .to_string()
+                .contains("expected 40-byte build preamble"),
+        ),
+        Expected::contract(
+            "wrong-sized first wire frame reports expected 40-byte build preamble",
+            (true, true),
+        ),
+    );
     let bad_preamble = encode_preamble(WIRE_PREAMBLE_MAGIC, [0xAA; 32]);
     expect(
         matches!(

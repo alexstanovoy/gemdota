@@ -564,6 +564,7 @@ impl Client {
                         at,
                         can_quit: caps.can_quit,
                     },
+                    &mut self.hydrated.errors,
                 ) {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
@@ -587,6 +588,9 @@ impl Client {
                         {
                             menu_mounted = true;
                             menu_regions_updated = true;
+                        } else {
+                            self.hydrated.errors.menu_layout =
+                                self.hydrated.errors.menu_layout.saturating_add(1);
                         }
                         self.hydrated.dashboard_hydrated = true;
                     }
@@ -604,6 +608,7 @@ impl Client {
                     self.viewport,
                     at,
                     |k| menu::accept_setting_key(k, &caps),
+                    &mut self.hydrated.errors,
                 ) {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
@@ -630,14 +635,17 @@ impl Client {
                                 .sync_settings_values(&self.camera, &self.audio, self.router.keys())
                                 .is_err()
                             {
-                                self.hydrated.errors.hud_layout =
-                                    self.hydrated.errors.hud_layout.saturating_add(1);
+                                self.hydrated.errors.menu_layout =
+                                    self.hydrated.errors.menu_layout.saturating_add(1);
                             }
                             if self.settings_requested {
                                 self.menu.open_settings(true);
                             }
                             menu_mounted = true;
                             menu_regions_updated = true;
+                        } else {
+                            self.hydrated.errors.menu_layout =
+                                self.hydrated.errors.menu_layout.saturating_add(1);
                         }
                         self.hydrated.settings_hydrated = true;
                     }
@@ -655,6 +663,7 @@ impl Client {
                     shared,
                     self.viewport,
                     at,
+                    &mut self.hydrated.errors,
                 ) {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
@@ -679,6 +688,9 @@ impl Client {
                         {
                             menu_mounted = true;
                             menu_regions_updated = true;
+                        } else {
+                            self.hydrated.errors.menu_layout =
+                                self.hydrated.errors.menu_layout.saturating_add(1);
                         }
                         self.hydrated.selection_hydrated = true;
                     }
@@ -2179,6 +2191,9 @@ impl Client {
                         clear_color,
                     });
                 } else {
+                    // Non-world `<DOTAScenePanel>` (`map=`/`unit=` menu & pregame backdrops) pack
+                    // their bounded offscreen atlas slot and camera view now; standalone preview
+                    // actors/maps outside live world entities arrive in Phase C1 `Resident`.
                     let opaque_bg = phase != Phase::Playing;
                     let (sview, clear_color) =
                         view::scene_panel_view(&panel.attrs, sample, panel.aspect, opaque_bg);
@@ -2195,6 +2210,8 @@ impl Client {
                 }
             }
             for ps in detected_offscreen.particle_scenes {
+                // `<DOTAParticleScenePanel>` offscreen pass and camera view are wired; standalone
+                // preview particle systems outside world entities arrive in Phase C1 `Resident`.
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
                     ps.panel_id,
@@ -2455,7 +2472,12 @@ fn scene_panel_residency_key(
     } else {
         h.update(&[0]);
     }
-    h.update(&[u8::from(attrs.square_pixels), u8::from(attrs.particle_only)]);
+    let sq = match attrs.square_pixels {
+        None => 0_u8,
+        Some(false) => 1_u8,
+        Some(true) => 2_u8,
+    };
+    h.update(&[sq, u8::from(attrs.particle_only)]);
     ResidencyKey(*h.finalize().as_bytes())
 }
 

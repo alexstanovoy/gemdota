@@ -217,8 +217,8 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
 
     for _ in 0..65_536 {
         let records = player.read_through(u32::MAX);
-        if player.error().is_some() {
-            return Err(Error::Invalid("replay stream error"));
+        if let Some(err) = player.error() {
+            return Err(Error::Replay(err.to_string()));
         }
         for record in records {
             let ReplayRecord::Msg(msg) = record else {

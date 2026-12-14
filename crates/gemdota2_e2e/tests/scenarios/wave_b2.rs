@@ -1313,7 +1313,8 @@ fn exhaustive_cpu_ability_specials_percent_var_sweep() {
     use heatel::panorama::{Attribute, Layout, Panel as XmlPanel};
     use std::sync::Arc;
 
-    fn find_percent_token(text: &str) -> Option<&str> {
+    fn find_percent_tokens(text: &str) -> Vec<&str> {
+        let mut found = Vec::new();
         let bytes = text.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -1329,13 +1330,15 @@ fn exhaustive_cpu_ability_specials_percent_var_sweep() {
                         end += 1;
                     }
                     if end < bytes.len() && bytes[end] == b'%' && end - start >= 2 {
-                        return Some(&text[i..=end]);
+                        found.push(&text[i..=end]);
+                        i = end + 1;
+                        continue;
                     }
                 }
             }
             i += 1;
         }
-        None
+        found
     }
 
     let fixture = panorama::install();
@@ -1402,6 +1405,7 @@ fn exhaustive_cpu_ability_specials_percent_var_sweep() {
     let mut checked_descriptions = 0usize;
     let mut expanded_vars = 0usize;
     let mut missing_tokens: Vec<(String, String)> = Vec::new();
+    let mut missing_cook_keys = 0usize;
     for entry in &cooked.entries {
         let specials: Vec<SpecialValue> = entry
             .values
@@ -1424,20 +1428,24 @@ fn exhaustive_cpu_ability_specials_percent_var_sweep() {
             ui.set_token(desc_id, Some(tok)).unwrap();
             ui.flush();
             if let Some(rendered) = ui.panel(desc_id).unwrap().text.as_deref() {
-                if let Some(bad) = find_percent_token(rendered) {
-                    // Only count tokens that are actually present in this ability's cooked specials
-                    // (stock Dota English has a handful of Valve-orphaned placeholder keys not in KV);
-                    // any cooked special key that failed to expand is a hard engine bug!
-                    let key_name = &bad[1..bad.len() - 1];
-                    if entry
-                        .values
-                        .iter()
-                        .any(|v| v.name.eq_ignore_ascii_case(key_name))
-                    {
-                        missing_tokens.push((entry.key.clone(), bad.to_owned()));
-                    }
-                } else {
+                let leftovers = find_percent_tokens(rendered);
+                if leftovers.is_empty() {
                     expanded_vars += 1;
+                } else {
+                    for bad in leftovers {
+                        // Every cooked special key that failed to expand is a hard engine bug;
+                        // track Valve-orphaned placeholders separately so cook regressions show up.
+                        let key_name = &bad[1..bad.len() - 1];
+                        if entry
+                            .values
+                            .iter()
+                            .any(|v| v.name.eq_ignore_ascii_case(key_name))
+                        {
+                            missing_tokens.push((entry.key.clone(), bad.to_owned()));
+                        } else {
+                            missing_cook_keys += 1;
+                        }
+                    }
                 }
             }
         }
@@ -1448,11 +1456,12 @@ fn exhaustive_cpu_ability_specials_percent_var_sweep() {
             cooked.entries.len() >= 1000,
             checked_descriptions >= 1000,
             expanded_vars * 100 / checked_descriptions.max(1) >= 90,
+            missing_cook_keys * 100 / checked_descriptions.max(1) <= 10,
             missing_tokens,
         ),
         Expected::contract(
-            "exhaustive CPU sweep cooks all heroes/abilities/items AbilitySpecials and expands every cooked %var% cleanly",
-            (true, true, true, true, Vec::new()),
+            "exhaustive CPU sweep cooks all heroes/abilities/items AbilitySpecials and expands every cooked %var% token across every string",
+            (true, true, true, true, true, Vec::new()),
         ),
     );
 }

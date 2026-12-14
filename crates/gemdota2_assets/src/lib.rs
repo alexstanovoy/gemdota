@@ -77,6 +77,8 @@ pub enum Error {
     Source(#[from] heatel::Error),
     #[error("import of {path} failed: {source}")]
     Import { path: String, source: Box<Error> },
+    #[error("replay stream: {0}")]
+    Replay(String),
     #[error("invalid {0}")]
     Invalid(&'static str),
     #[error("exceeded {0} limit")]

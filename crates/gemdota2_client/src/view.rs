@@ -502,7 +502,13 @@ pub fn portrait_view(
     let fov_deg = attrs
         .fov_q6
         .map_or(base_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
-    let eff_aspect = if attrs.square_pixels { 1.0 } else { aspect };
+    // `portrait_perspective` divides horizontal scale by `eff_aspect`, so pixel aspect ratio
+    // is `panel_aspect / eff_aspect`. Square pixels therefore require `eff_aspect == aspect`.
+    let eff_aspect = if attrs.square_pixels.unwrap_or(true) {
+        aspect
+    } else {
+        1.0
+    };
 
     let eye = world_origin + rot_z(local_eye);
     let forward = rot_z(local_fwd).normalize_or(Vec3::X);
@@ -544,6 +550,7 @@ fn attrs_camera_view(
     default_eye: Vec3,
     default_look_at: Vec3,
     default_fov_deg: f32,
+    default_square_pixels: bool,
     sample: Sample,
     aspect: f32,
 ) -> View {
@@ -559,7 +566,12 @@ fn attrs_camera_view(
     let fov_deg = attrs
         .fov_q6
         .map_or(default_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
-    let eff_aspect = if attrs.square_pixels { 1.0 } else { aspect };
+    // Pixel aspect ratio equals `aspect / eff_aspect`; square pixels use `eff_aspect == aspect`.
+    let eff_aspect = if attrs.square_pixels.unwrap_or(default_square_pixels) {
+        aspect
+    } else {
+        1.0
+    };
     let basis = look_at_basis(eye, look_at);
     let view_projection = portrait_perspective(eye, basis, fov_deg, eff_aspect, 4.0, 4096.0);
     View {
@@ -591,6 +603,7 @@ pub fn scene_panel_view(
         Vec3::new(0.0, -240.0, 120.0),
         Vec3::new(0.0, 0.0, 80.0),
         35.0,
+        true,
         sample,
         aspect,
     );
@@ -604,6 +617,7 @@ pub fn scene_panel_view(
 
 /// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring
 /// per-panel XML camera attributes (`cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
+/// Stock Panorama particle scene panels stretch across the panel unless `squarePixels="true"`.
 #[must_use]
 pub fn particle_scene_view(attrs: &ScenePanelAttrs, sample: Sample, aspect: f32) -> View {
     attrs_camera_view(
@@ -611,6 +625,7 @@ pub fn particle_scene_view(attrs: &ScenePanelAttrs, sample: Sample, aspect: f32)
         Vec3::new(0.0, -240.0, 0.0),
         Vec3::ZERO,
         35.0,
+        false,
         sample,
         aspect,
     )
@@ -830,7 +845,7 @@ mod tests {
             camera_origin_q6: Some([120 * 64, -80 * 64, 90 * 64]),
             look_at_q6: Some([0, 0, 40 * 64]),
             fov_q6: Some(45 * 64),
-            square_pixels: false,
+            square_pixels: Some(false),
             ..ScenePanelAttrs::default()
         };
         let (custom_view, custom_clear) =
@@ -841,7 +856,7 @@ mod tests {
         assert_eq!(custom_clear[3], 0.0);
 
         let mut square_attrs = custom_attrs.clone();
-        square_attrs.square_pixels = true;
+        square_attrs.square_pixels = Some(true);
         let (square_view, _) = scene_panel_view(&square_attrs, Sample::START, 1.5, false);
         assert_ne!(square_view.view_projection, custom_view.view_projection);
 
@@ -849,5 +864,64 @@ mod tests {
         let p_custom = particle_scene_view(&custom_attrs, Sample::START, 1.5);
         assert_ne!(p_default.view_projection, p_custom.view_projection);
         assert_ne!(p_default.eye, p_custom.eye);
+    }
+
+    #[test]
+    fn square_pixels_produces_isotropic_screen_projection_on_nonsquare_panel() {
+        let panel_w = 1600.0_f32;
+        let panel_h = 900.0_f32;
+        let aspect = panel_w / panel_h;
+        let eye = Vec3::new(0.0, -240.0, 0.0);
+        let target = Vec3::ZERO;
+        let attrs_base = ScenePanelAttrs {
+            camera_origin_q6: Some([0, -240 * 64, 0]),
+            look_at_q6: Some([0, 0, 0]),
+            fov_q6: Some(40 * 64),
+            ..ScenePanelAttrs::default()
+        };
+        let project_px = |vp: &[[f32; 4]; 4], pt: Vec3| -> [f32; 2] {
+            let clip = Mat4::from_cols_array_2d(vp) * pt.extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            [(ndc.x * 0.5 + 0.5) * panel_w, (0.5 - ndc.y * 0.5) * panel_h]
+        };
+        let step_ratio = |vp: &[[f32; 4]; 4]| -> f32 {
+            let c = project_px(vp, target);
+            let r = project_px(vp, target + Vec3::new(10.0, 0.0, 0.0));
+            let u = project_px(vp, target + Vec3::new(0.0, 0.0, 10.0));
+            let dx = (r[0] - c[0]).abs();
+            let dy = (u[1] - c[1]).abs();
+            dx / dy
+        };
+
+        // ScenePanel defaults to square pixels (`squarePixels` omitted or `"true"`): dx == dy.
+        let (scene_default, _) = scene_panel_view(&attrs_base, Sample::START, aspect, false);
+        assert!(
+            (step_ratio(&scene_default.view_projection) - 1.0).abs() < 1e-4,
+            "default scene_panel_view must preserve 1:1 square pixels, got {}",
+            step_ratio(&scene_default.view_projection)
+        );
+        let mut attrs_true = attrs_base.clone();
+        attrs_true.square_pixels = Some(true);
+        let (scene_sq, _) = scene_panel_view(&attrs_true, Sample::START, aspect, false);
+        assert!((step_ratio(&scene_sq.view_projection) - 1.0).abs() < 1e-4);
+
+        // Explicit squarePixels="false" stretches by panel aspect (`16/9`).
+        let mut attrs_false = attrs_base.clone();
+        attrs_false.square_pixels = Some(false);
+        let (scene_stretch, _) = scene_panel_view(&attrs_false, Sample::START, aspect, false);
+        assert!(
+            (step_ratio(&scene_stretch.view_projection) - aspect).abs() < 1e-4,
+            "squarePixels=false must stretch by aspect {aspect}, got {}",
+            step_ratio(&scene_stretch.view_projection)
+        );
+
+        // ParticleScenePanel stretches when omitted and locks 1:1 when `squarePixels="true"`.
+        let part_default = particle_scene_view(&attrs_base, Sample::START, aspect);
+        assert!((step_ratio(&part_default.view_projection) - aspect).abs() < 1e-4);
+        let part_sq = particle_scene_view(&attrs_true, Sample::START, aspect);
+        assert!((step_ratio(&part_sq.view_projection) - 1.0).abs() < 1e-4);
+
+        // Keep eye used cleanly.
+        assert_eq!(scene_default.eye, [0, clamp_q16(eye.y), 0]);
     }
 }

@@ -41,6 +41,7 @@ pub struct HydrationErrors {
     pub keymap: u32,
     pub terrain: u32,
     pub hud_layout: u32,
+    pub menu_layout: u32,
     pub font: u32,
     pub locale: u32,
     pub shop: u32,
@@ -55,6 +56,7 @@ impl HydrationErrors {
         self.keymap
             + self.terrain
             + self.hud_layout
+            + self.menu_layout
             + self.font
             + self.locale
             + self.shop
@@ -67,6 +69,7 @@ impl HydrationErrors {
         self.keymap = self.keymap.saturating_add(other.keymap);
         self.terrain = self.terrain.saturating_add(other.terrain);
         self.hud_layout = self.hud_layout.saturating_add(other.hud_layout);
+        self.menu_layout = self.menu_layout.saturating_add(other.menu_layout);
         self.font = self.font.saturating_add(other.font);
         self.locale = self.locale.saturating_add(other.locale);
         self.shop = self.shop.saturating_add(other.shop);
@@ -826,12 +829,14 @@ pub struct MenuBuildOptions {
 }
 
 /// Mount stock `Dashboard` reusing pre-parsed `PanoramaShared`.
-/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
+/// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
 pub fn build_dashboard_with_shared(
     pack: &Pack,
     assets: &Assets,
     shared: &PanoramaShared,
     options: MenuBuildOptions,
+    errors: &mut HydrationErrors,
 ) -> Option<Option<BuiltDashboard>> {
     let vp = Viewport::new(
         options.viewport[0].max(1) as i32,
@@ -862,6 +867,7 @@ pub fn build_dashboard_with_shared(
             if saw_pending.get() {
                 return None;
             }
+            errors.menu_layout = errors.menu_layout.saturating_add(1);
             return Some(None);
         }
     };
@@ -882,7 +888,8 @@ pub fn build_dashboard_with_shared(
 }
 
 /// Mount stock `Settings` reusing pre-parsed `PanoramaShared`.
-/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
+/// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
 pub fn build_settings_with_shared(
     pack: &Pack,
     assets: &Assets,
@@ -890,6 +897,7 @@ pub fn build_settings_with_shared(
     viewport: [u32; 2],
     at: Instant,
     accept_setting: impl Fn(&str) -> bool,
+    errors: &mut HydrationErrors,
 ) -> Option<Option<BuiltSettings>> {
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
@@ -912,6 +920,7 @@ pub fn build_settings_with_shared(
             if saw_pending.get() {
                 return None;
             }
+            errors.menu_layout = errors.menu_layout.saturating_add(1);
             return Some(None);
         }
     };
@@ -932,7 +941,8 @@ pub fn build_settings_with_shared(
 }
 
 /// Mount stock `SelectionScreen` reusing pre-parsed `PanoramaShared`.
-/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack
+/// or if mounting fails (incrementing `errors.menu_layout` on mount failure).
 pub fn build_selection_with_shared(
     pack: &Pack,
     assets: &Assets,
@@ -940,6 +950,7 @@ pub fn build_selection_with_shared(
     shared: &PanoramaShared,
     viewport: [u32; 2],
     at: Instant,
+    errors: &mut HydrationErrors,
 ) -> Option<Option<BuiltSelection>> {
     if shared.index.path("DOTAHudPreGame").is_err() || shared.index.path("DOTAHeroGridNew").is_err()
     {
@@ -1002,6 +1013,7 @@ pub fn build_selection_with_shared(
             if saw_pending.get() {
                 return None;
             }
+            errors.menu_layout = errors.menu_layout.saturating_add(1);
             return Some(None);
         }
     };
@@ -1034,6 +1046,7 @@ pub fn build_menu_from_pack(
     accept_setting: impl Fn(&str) -> bool,
 ) -> Option<BuiltMenu> {
     let shared = build_panorama_shared(pack, assets, desc)?.ok()?;
+    let mut errors = HydrationErrors::default();
     build_menu_with_shared(
         pack,
         assets,
@@ -1045,6 +1058,7 @@ pub fn build_menu_from_pack(
             can_quit,
         },
         accept_setting,
+        &mut errors,
     )
 }
 
@@ -1056,12 +1070,14 @@ pub fn build_menu_with_shared(
     shared: &PanoramaShared,
     options: MenuBuildOptions,
     accept_setting: impl Fn(&str) -> bool,
+    errors: &mut HydrationErrors,
 ) -> Option<BuiltMenu> {
     let viewport = options.viewport;
     let at = options.at;
-    let dash = build_dashboard_with_shared(pack, assets, shared, options)?;
-    let set = build_settings_with_shared(pack, assets, shared, viewport, at, accept_setting)?;
-    let sel = build_selection_with_shared(pack, assets, desc, shared, viewport, at)?;
+    let dash = build_dashboard_with_shared(pack, assets, shared, options, errors)?;
+    let set =
+        build_settings_with_shared(pack, assets, shared, viewport, at, accept_setting, errors)?;
+    let sel = build_selection_with_shared(pack, assets, desc, shared, viewport, at, errors)?;
 
     let mut image_links = BTreeMap::new();
     let dashboard = dash.map(|b| {
