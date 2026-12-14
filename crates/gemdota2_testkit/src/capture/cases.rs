@@ -146,7 +146,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 22] = [
+static ALL_CASES: [TestCase; 24] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -263,13 +263,25 @@ static ALL_CASES: [TestCase; 22] = [
     },
     TestCase {
         id: "menu_settings_video_and_hotkeys",
-        description: "Wave B3 Settings Modal: Video VSyncToggle capability control and Hotkeys keybinders with sub-layout CSS scoping",
+        description: "Full stock PopupSettingsReborn Video tab with display/resolution/rendering controls and VSyncToggle",
         build: build_menu_settings_video_and_hotkeys,
         verify: verify_menu_settings_video_and_hotkeys,
     },
     TestCase {
+        id: "menu_settings_options",
+        description: "Full stock PopupSettingsReborn Options tab with Unit Orders, Minimap Preview, Camera, and Interface",
+        build: build_menu_settings_options,
+        verify: verify_menu_settings_section_common,
+    },
+    TestCase {
+        id: "menu_settings_audio",
+        description: "Full stock PopupSettingsReborn Audio tab with Volume sliders, Output devices, Voice, and Options",
+        build: build_menu_settings_audio,
+        verify: verify_menu_settings_section_common,
+    },
+    TestCase {
         id: "menu_settings_over_hud",
-        description: "Settings modal composited over live playing Match HUD (ActiveSurface::ModalOverHud) verifying complex-clip headroom and zero fallbacks",
+        description: "Full stock PopupSettingsReborn Hotkeys (with Ability Bar) composited over live playing Match HUD (ActiveSurface::ModalOverHud)",
         build: build_menu_settings_over_hud,
         verify: verify_menu_settings_over_hud,
     },
@@ -1878,6 +1890,40 @@ fn build_menu_settings_video_and_hotkeys(replay: &Path, pack: &Path) -> FrameSpe
     spec
 }
 
+fn build_menu_settings_options(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_settings_options",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Settings {
+        section: "OptionsSection".into(),
+        native_capabilities: true,
+        over_hud: false,
+    };
+    spec
+}
+
+fn build_menu_settings_audio(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_settings_audio",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Settings {
+        section: "AudioSection".into(),
+        native_capabilities: true,
+        over_hud: false,
+    };
+    spec
+}
+
 fn build_menu_settings_over_hud(replay: &Path, pack: &Path) -> FrameSpec {
     let mut spec = base_spec(
         "menu_settings_over_hud",
@@ -2191,22 +2237,30 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
         "OptionsSection",
         "AudioSection",
         "GraphicsSection",
-    ] {
-        if !cap.ui.panels.iter().any(|p| p.id == required) {
-            errs.push(format!("missing Settings panel {required}"));
-        }
-    }
-    for dead in [
+        "AbilityBarSettings",
+        "UseNativeResolution",
+        "UseCustomResolution",
         "UseBasicVideoButton",
         "UseAdvancedVideoButton",
         "VideoPresetsSlider",
         "NormalMapToggle",
         "GrassToggle",
         "FSRToggle",
+        "MinimapPreview",
     ] {
-        if cap.ui.panels.iter().any(|p| p.id == dead) {
+        if !cap.ui.panels.iter().any(|p| p.id == required) {
+            errs.push(format!("missing full stock Settings panel {required}"));
+        }
+    }
+    for forbidden in [
+        "NewSection",
+        "LabsSection",
+        "AccountSection",
+        "ReloadPageButton",
+    ] {
+        if cap.ui.panels.iter().any(|p| p.id == forbidden) {
             errs.push(format!(
-                "unwired Valve control {dead} must not be mounted in Settings"
+                "Valve online/debug chrome {forbidden} must not be mounted in Settings"
             ));
         }
     }
@@ -2235,13 +2289,14 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
             if p.visible
                 && p.rect_q6[2] > 0
                 && is_descendant_of(p, body.slot, &by_slot)
-                && p.rect_q6[0] + p.rect_q6[2] > container_right + 128
+                && (p.rect_q6[0] + p.rect_q6[2]).min(p.clip_q6[0] + p.clip_q6[2])
+                    > container_right + 128
             {
                 errs.push(format!(
                     "Settings panel {:?} ({}) overflows #SettingsContainer right edge ({} > {})",
                     p.id,
                     p.kind,
-                    p.rect_q6[0] + p.rect_q6[2],
+                    (p.rect_q6[0] + p.rect_q6[2]).min(p.clip_q6[0] + p.clip_q6[2]),
                     container_right
                 ));
                 break;
@@ -2266,6 +2321,36 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
                     "Settings modal outer margin pixel ({cx},{cy}) is white ({px:?}) instead of dimmed blurred backdrop"
                 ));
             }
+        }
+    }
+    let has_raw_token = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .any(|t| t.starts_with('#'));
+    if has_raw_token {
+        errs.push("Settings modal rendered an unresolved #token string".into());
+    }
+    errs
+}
+
+fn verify_menu_settings_section_common(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.ui.quad_count == 0 {
+        errs.push("Settings modal emitted 0 UI quads".into());
+    }
+    for required in [
+        "SettingsContainer",
+        "SettingsBody",
+        "HotkeysSection",
+        "OptionsSection",
+        "AudioSection",
+        "GraphicsSection",
+    ] {
+        if !cap.ui.panels.iter().any(|p| p.id == required) {
+            errs.push(format!("missing full stock Settings panel {required}"));
         }
     }
     let has_raw_token = cap

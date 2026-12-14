@@ -444,10 +444,11 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         ),
     );
 
-    // Switch to GraphicsSection and click VSyncToggle -> switches Fifo -> Immediate and emits HostCommand!
+    // Switch to GraphicsSection -> Rendering subsection and click VSyncToggle -> switches Fifo -> Immediate!
     expect(
-        menu.select_settings_section("GraphicsSection").unwrap(),
-        Expected::contract("GraphicsSection exists in Native Settings", true),
+        menu.select_settings_subsection("#dota_settings_rendering")
+            .unwrap(),
+        Expected::contract("Video Rendering subsection exists in Native Settings", true),
     );
     let vsync_px = panel_center_px(menu.settings_ui().unwrap(), "VSyncToggle");
     let t2 = t1.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -460,7 +461,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     let t3 = t2.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -473,7 +474,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     let cmds = menu.drain_commands();
@@ -490,10 +491,9 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
 
     // Camera edge-pan toggle + zoom disable + Audio gain update via Settings.
     expect(
-        menu.select_settings_section("OptionsSection").unwrap()
-            || menu.select_settings_section("GameSection").unwrap()
-            || true,
-        Expected::contract("Settings can select options section", true),
+        menu.select_settings_subsection("#dota_settings_camera")
+            .unwrap(),
+        Expected::contract("Settings can jump to Camera subsection", true),
     );
     let edge_panel = menu
         .settings_ui()
@@ -525,7 +525,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     let t5 = t4.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -538,7 +538,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     expect(
@@ -566,8 +566,9 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
 
     // Live interactive keybind rebinding in HotkeysSection: click HeroAttack, press ALT+X, then reset_defaults!
     expect(
-        menu.select_settings_section("HotkeysSection").unwrap(),
-        Expected::contract("HotkeysSection exists", true),
+        menu.select_settings_subsection("#dota_settings_unitactions")
+            .unwrap(),
+        Expected::contract("Unit Actions subsection exists", true),
     );
     let attack_panel = menu
         .settings_ui()
@@ -599,7 +600,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     let t7 = t6.after(Duration::from_nanos(1_000_000)).unwrap();
@@ -612,7 +613,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
         },
         &mut camera,
         &mut audio,
-        &keys,
+        &mut keys,
     )
     .unwrap();
     expect(

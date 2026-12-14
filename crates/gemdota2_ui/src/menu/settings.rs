@@ -5,6 +5,7 @@ use crate::{
     style::decimal,
 };
 use heatel::panorama::{Attribute, Panel as Xml};
+use std::collections::BTreeMap;
 
 /// A convar in thousandths of one unit. The accepted range and display
 /// precision come from each installed slider.
@@ -45,219 +46,346 @@ pub enum SettingValue<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetScope {
+    Hotkeys,
+    Video,
+    Audio,
+    PingWheel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingAction {
     Section(PanelId),
+    SubSection {
+        section: PanelId,
+        target: PanelId,
+        button: PanelId,
+    },
     Change(PanelId),
-    Choose { field: PanelId, option: PanelId },
+    Choose {
+        field: PanelId,
+        option: PanelId,
+    },
+    ClearKey(PanelId),
+    ResetDefaults(ResetScope),
+    ApplyResolution,
     Close,
     ClearSearch,
+}
+
+struct SubNavEntry {
+    target: PanelId,
+    wrapper: PanelId,
+    button: PanelId,
+    label_text: String,
+}
+
+struct SectionNavEntry {
+    section: PanelId,
+    wrapper: PanelId,
+    button: PanelId,
+    sub_container: PanelId,
+    sub_entries: Vec<SubNavEntry>,
 }
 
 pub struct Settings {
     pub ui: Ui,
     fields: Vec<Field>,
     navigation: Vec<(PanelId, PanelId)>,
+    nav_tree: Vec<SectionNavEntry>,
     active_section: Option<PanelId>,
+    active_subsection: Option<PanelId>,
     controls: Controls<SettingAction>,
+    search_query: String,
 }
 
-fn key(p: &Xml) -> Option<&str> {
+const ABILITY_BAR_SLOTS: [(&str, &str); 6] = [
+    ("AbilityPrimary1", "1"),
+    ("AbilityPrimary2", "2"),
+    ("AbilityPrimary3", "3"),
+    ("AbilitySecondary1", "4"),
+    ("AbilitySecondary2", "5"),
+    ("AbilityUltimate", "U"),
+];
+
+const INVENTORY_BAR_SLOTS: [&str; 8] = [
+    "Inventory1",
+    "Inventory2",
+    "Inventory3",
+    "Inventory4",
+    "Inventory5",
+    "Inventory6",
+    "InventoryNeutral",
+    "InventoryTP",
+];
+
+const DEFAULT_CHAT_WHEEL_TOKENS: [&str; 8] = [
+    "#dota_chatwheel_label_Okay",
+    "#dota_chatwheel_label_WellPlayed",
+    "#dota_chatwheel_label_Care",
+    "#dota_chatwheel_label_GetBack",
+    "#dota_chatwheel_label_NeedWards",
+    "#dota_chatwheel_label_Stun",
+    "#dota_chatwheel_label_Help",
+    "#dota_chatwheel_label_Push",
+];
+
+fn explicit_key(p: &Xml) -> Option<&str> {
     p.attr("convar")
         .or_else(|| p.attr("bind"))
         .or_else(|| (p.id.as_deref() == Some("VSyncToggle")).then_some("VSyncToggle"))
 }
 
-fn is_interactive_widget(kind: &str) -> bool {
-    matches!(
-        kind,
-        "ToggleButton"
-            | "RadioButton"
-            | "Button"
-            | "TextButton"
-            | "TabButton"
-            | "Slider"
-            | "SlottedSlider"
-            | "DropDown"
-            | "TextEntry"
-            | "DOTASettingsCheckbox"
-            | "DOTASettingsSlider"
-            | "DOTASettingsEnum"
-            | "DOTASettingsEnumDropDown"
-            | "DOTASettingsKeyBinder"
-            | "DOTASettingsKeybinderV2"
-    ) || kind.starts_with("DOTASettings")
-}
-
-fn has_controls_or_subsections(node: &Xml) -> bool {
-    if key(node).is_some() || is_interactive_widget(&node.kind) || node.attr("subsection").is_some()
-    {
-        return true;
+fn humanize_identifier(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 8);
+    let mut prev_lower = false;
+    let mut prev_alpha = false;
+    for ch in name.chars() {
+        if ch == '_' {
+            if !out.ends_with(' ') && !out.is_empty() {
+                out.push(' ');
+            }
+            prev_lower = false;
+            prev_alpha = false;
+            continue;
+        }
+        if ((ch.is_ascii_uppercase() && prev_lower) || (ch.is_ascii_digit() && prev_alpha))
+            && !out.ends_with(' ')
+            && !out.is_empty()
+        {
+            out.push(' ');
+        }
+        out.push(ch);
+        prev_lower = ch.is_ascii_lowercase();
+        prev_alpha = ch.is_ascii_alphabetic();
     }
-    node.children.iter().any(has_controls_or_subsections)
+    out
 }
 
-fn is_section_header(node: &Xml) -> bool {
-    node.classes
-        .iter()
-        .any(|c| c == "SettingsSectionTitleContainer" || c == "SettingsSectionTitle")
+fn set_attr(node: &mut Xml, name: &str, value: impl Into<String>) {
+    let val = value.into();
+    if let Some(a) = node.attributes.iter_mut().find(|a| a.name == name) {
+        a.value = val;
+    } else {
+        node.attributes.push(Attribute {
+            name: name.into(),
+            value: val,
+        });
+    }
 }
 
-fn is_divider_or_spacer(node: &Xml) -> bool {
-    node.kind == "Panel"
+fn label_option(id: &str, text: &str, value: &str) -> Xml {
+    Xml {
+        kind: "Label".into(),
+        id: Some(id.into()),
+        attributes: vec![
+            Attribute {
+                name: "text".into(),
+                value: text.into(),
+            },
+            Attribute {
+                name: "value".into(),
+                value: value.into(),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+fn populate_empty_dropdowns(node: &mut Xml) {
+    if matches!(node.kind.as_str(), "DropDown" | "DOTASettingsEnumDropDown")
         && node.children.is_empty()
-        && node.attr("src").is_none()
-        && node.attr("text").is_none()
-        && (node.classes.is_empty()
-            || node
-                .classes
-                .iter()
-                .all(|c| c.contains("Divider") || c.contains("Spacer")))
+    {
+        match node.id.as_deref() {
+            Some("DisplayDropDown") => {
+                node.children
+                    .push(label_option("display_primary", "Primary Display", "0"));
+            }
+            Some("ResolutionDropDown") => {
+                node.children
+                    .push(label_option("res_1280x720", "1280 x 720", "1280x720"));
+                node.children
+                    .push(label_option("res_1920x1080", "1920 x 1080", "1920x1080"));
+                node.children
+                    .push(label_option("res_2560x1440", "2560 x 1440", "2560x1440"));
+                node.children
+                    .push(label_option("res_3840x2160", "3840 x 2160", "3840x2160"));
+            }
+            Some("RenderSystemDropDown") => {
+                node.children
+                    .push(label_option("api_vulkan", "Vulkan", "vulkan"));
+                node.children
+                    .push(label_option("api_webgpu", "WebGPU", "webgpu"));
+                node.children
+                    .push(label_option("api_dx12", "Direct3D 12", "dx12"));
+                node.children
+                    .push(label_option("api_metal", "Metal", "metal"));
+            }
+            Some("SoundDeviceDropDown") => {
+                node.children.push(label_option(
+                    "sound_default",
+                    "#dota_settings_defaultaudio",
+                    "default",
+                ));
+            }
+            Some("VoiceDeviceDropDown") => {
+                node.children.push(label_option(
+                    "voice_default",
+                    "#dota_settings_defaultaudio",
+                    "default",
+                ));
+            }
+            Some("UILanguage") => {
+                node.children
+                    .push(label_option("ui_lang_en", "English", "english"));
+            }
+            Some("AudioLanguage") => {
+                node.children
+                    .push(label_option("audio_lang_en", "English", "english"));
+            }
+            _ => {}
+        }
+    }
+    for child in &mut node.children {
+        populate_empty_dropdowns(child);
+    }
 }
 
-fn prune_unwired_widgets(node: &mut Xml) {
+/// Remove strictly Valve-online buttons (`DOTAShowSteamTextFilterSettings`), filter out only
+/// explicitly capability-denied keys (e.g. `VSyncToggle` on Web), and ensure every
+/// `DOTASettingsKeyBinder` has a valid title token or human-readable fallback.
+fn prepare_controls(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Locale) {
     node.children.retain_mut(|child| {
-        if is_interactive_widget(&child.kind) && key(child).is_none() {
+        if child
+            .attr("onactivate")
+            .is_some_and(|a| a.contains("DOTAShowSteamTextFilterSettings"))
+        {
             return false;
         }
-        prune_unwired_widgets(child);
+        if let Some(k) = explicit_key(child)
+            && !accept(k)
+        {
+            return false;
+        }
+        if child.kind == "DOTASettingsKeyBinder"
+            && let Some(bind) = child.attr("bind").map(str::to_owned)
+        {
+            let needs_title = match child.attr("text") {
+                None | Some("") => true,
+                Some(t) if t.starts_with('#') => locale.token(t).is_err(),
+                Some(_) => false,
+            };
+            if needs_title {
+                let candidate = format!("#dota_settings_bind_{bind}");
+                if locale.token(&candidate).is_ok() {
+                    set_attr(child, "text", candidate);
+                } else {
+                    set_attr(child, "text", humanize_identifier(&bind));
+                }
+            }
+        }
+        prepare_controls(child, accept, locale);
         true
     });
 }
 
-fn trim_orphan_dividers(children: &mut Vec<Xml>) {
-    let mut cleaned: Vec<Xml> = Vec::with_capacity(children.len());
-    for child in children.drain(..) {
-        if is_divider_or_spacer(&child)
-            && (cleaned.is_empty() || cleaned.last().is_some_and(is_divider_or_spacer))
+fn collect_subsections(node: &Xml, out: &mut Vec<String>) {
+    for child in &node.children {
+        if let Some(sub) = child.attr("subsection")
+            && child.attr("exclude_navigation") != Some("true")
         {
-            continue;
+            out.push(sub.to_owned());
         }
-        cleaned.push(child);
     }
-    while cleaned.last().is_some_and(is_divider_or_spacer) {
-        cleaned.pop();
-    }
-    *children = cleaned;
 }
 
-fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Locale) -> bool {
-    if let Some(name) = key(node) {
-        if !accept(name) {
-            return false;
-        }
-        // Native key titles also live in the generated bind-token namespace.
-        if node.attr("bind").is_some() {
-            let token = format!("#dota_settings_bind_{name}");
-            if let Some(title) = node.attributes.iter_mut().find(|a| a.name == "text")
-                && locale.token(&title.value).is_err()
-                && locale.token(&token).is_ok()
-            {
-                title.value = token;
+fn prepare_ability_bar_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAAbilityBarSettings")?;
+    let slot_snippet = layout
+        .snippets
+        .iter()
+        .find(|s| s.name == "AbilityHotkeyBind")
+        .map(|s| s.panel.clone());
+    let tree = root(&mut layout)?;
+    if let Some(snippet) = slot_snippet
+        && let Ok(container) = element(tree, "AbilitiesContainer")
+    {
+        container.children.clear();
+        for &(bind_name, _) in &ABILITY_BAR_SLOTS {
+            let mut slot = snippet.clone();
+            slot.id = Some(bind_name.into());
+            if !slot.classes.iter().any(|c| c == "HasAbility") {
+                slot.classes.push("HasAbility".into());
             }
+            if !slot.classes.iter().any(|c| c == "ShowDefaultText") {
+                slot.classes.push("ShowDefaultText".into());
+            }
+            set_attr(&mut slot, "bind", bind_name);
+            container.children.push(slot);
         }
-        return true;
     }
-    // Prune every unwired interactive widget (`RadioButton`, `ToggleButton`, `SlottedSlider`,
-    // `DropDown`, `Button`, etc.) instead of leaving dead Valve controls in the modal.
-    if is_interactive_widget(&node.kind) {
-        return false;
-    }
-    let mut keep_flags = Vec::with_capacity(node.children.len());
-    let mut any = false;
-    for child in &mut node.children {
-        if is_section_header(child) {
-            // Keep section title banners whenever their parent section survives, while still
-            // stripping any unwired auxiliary buttons (such as ResetDefaultsButton) inside them.
-            prune_unwired_widgets(child);
-            keep_flags.push(true);
-            continue;
+    for inv_id in INVENTORY_BAR_SLOTS {
+        if let Ok(inv) = element(tree, inv_id) {
+            set_attr(inv, "bind", inv_id);
         }
-        let had_controls = has_controls_or_subsections(child);
-        let found = supported(child, accept, locale);
-        any |= found;
-        keep_flags.push(found || !had_controls);
     }
-    if !any {
-        node.children.clear();
-        return false;
-    }
-    let mut flags = keep_flags.into_iter();
-    node.children.retain(|_| flags.next().unwrap_or(false));
-    trim_orphan_dividers(&mut node.children);
-    true
+    Ok(layout)
+}
+
+fn prepare_chat_wheel_layout(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
+    let mut layout = stock.layout("DOTAChatWheelSettings")?;
+    let tree = root(&mut layout)?;
+    // Emoticons tab displays a Valve Dota Plus upsell icon.
+    remove(tree, &["EmoticonSectionButton"]);
+    Ok(layout)
 }
 
 fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Document, Error> {
     let mut layout = stock.layout("PopupSettingsReborn")?;
-    let button = layout
+    let section_btn = layout
         .snippets
         .iter()
         .find(|s| s.name == "SettingsSectionNavigationButton")
         .ok_or_else(|| Error::MissingSnippet("SettingsSectionNavigationButton".into()))?
         .panel
         .clone();
+    let sub_container_tpl = layout
+        .snippets
+        .iter()
+        .find(|s| s.name == "SettingsSubSectionNavigationContainer")
+        .ok_or_else(|| Error::MissingSnippet("SettingsSubSectionNavigationContainer".into()))?
+        .panel
+        .clone();
+    let sub_btn_tpl = layout
+        .snippets
+        .iter()
+        .find(|s| s.name == "SettingsSubSectionNavigationButton")
+        .ok_or_else(|| Error::MissingSnippet("SettingsSubSectionNavigationButton".into()))?
+        .panel
+        .clone();
     let tree = root(&mut layout)?;
     tree.classes.retain(|name| name != "Hidden");
-    remove(tree, &["ReloadPageButton"]);
+    // Remove only strictly nonexistent Valve online/account/debug chrome.
+    remove(
+        tree,
+        &[
+            "ReloadPageButton",
+            "NewSection",
+            "LabsSection",
+            "AccountSection",
+        ],
+    );
     let body = element(tree, "SettingsBody")?;
-    body.children.retain_mut(|section| {
-        section.attr("section").is_some() && supported(section, &accept, stock.locale())
+    body.children.retain(|section| {
+        section.attr("section").is_some() && section.attr("exclude_navigation") != Some("true")
     });
-    // Fold Spectator Hotkeys under the Hotkeys tab so Settings presents the clean 4-tab
-    // structure (Hotkeys, Options, Audio, Video) matching Dota 7.42a + original gemdota.
-    if let Some(spec_idx) = body
-        .children
-        .iter()
-        .position(|s| s.id.as_deref() == Some("SpectatorHotkeysSection"))
-        && body
-            .children
-            .iter()
-            .any(|s| s.id.as_deref() == Some("HotkeysSection"))
-    {
-        let mut spec = body.children.remove(spec_idx);
-        spec.attributes.retain(|a| a.name != "section");
-        if let Some(hotkeys) = body
-            .children
-            .iter_mut()
-            .find(|s| s.id.as_deref() == Some("HotkeysSection"))
-        {
-            hotkeys.children.push(spec);
-        }
+    for section in &mut body.children {
+        prepare_controls(section, &accept, stock.locale());
+        populate_empty_dropdowns(section);
     }
-    // Use the stock `#dota_settings_options` title on OptionsSection so the 4 tabs read
-    // HOTKEYS, OPTIONS, AUDIO, VIDEO across all installed languages.
-    if stock.locale().token("#dota_settings_options").is_ok()
-        && let Some(options) = body
-            .children
-            .iter_mut()
-            .find(|s| s.id.as_deref() == Some("OptionsSection"))
-    {
-        if let Some(attr) = options.attributes.iter_mut().find(|a| a.name == "section") {
-            attr.value = "#dota_settings_options".into();
-        }
-        fn set_section_title(node: &mut Xml, token: &str) {
-            if node.classes.iter().any(|c| c == "SettingsSectionTitle")
-                && let Some(a) = node.attributes.iter_mut().find(|a| a.name == "text")
-            {
-                a.value = token.into();
-            }
-            for child in &mut node.children {
-                set_section_title(child, token);
-            }
-        }
-        set_section_title(options, "#dota_settings_options");
-    }
-    // Canonical 4-tab order: Hotkeys, Options, Audio, Video.
-    body.children.sort_by_key(|s| match s.id.as_deref() {
-        Some("HotkeysSection") => 0u8,
-        Some("OptionsSection") => 1,
-        Some("AudioSection") => 2,
-        Some("GraphicsSection") => 3,
-        _ => 4,
-    });
-    let mut tabs = Vec::new();
+    let mut nav_items = Vec::new();
     for (n, section) in body.children.iter().enumerate() {
-        let mut tab = button.clone();
+        let mut tab = section_btn.clone();
         tab.id = Some(format!("Section{n}"));
         if let Some(path) = section.attr("icon") {
             element(&mut tab, "SectionIcon")?
@@ -267,23 +395,193 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
                     value: path.into(),
                 });
         }
-        tabs.push(tab);
+        nav_items.push(tab);
+
+        let mut subsections = Vec::new();
+        collect_subsections(section, &mut subsections);
+        let mut sub_box = sub_container_tpl.clone();
+        sub_box.id = Some(format!("SubSectionList{n}"));
+        // Stock CSS sets height: 0px on .SettingsSectionSubNavigationContainer and expands via
+        // inline height in C++; fit-children lets visibility toggle expand/collapse naturally.
+        set_attr(&mut sub_box, "style", "height: fit-children;");
+        for (m, _) in subsections.iter().enumerate() {
+            let mut sub_btn = sub_btn_tpl.clone();
+            sub_btn.id = Some(format!("SubSection{n}_{m}"));
+            sub_box.children.push(sub_btn);
+        }
+        nav_items.push(sub_box);
     }
-    element(tree, "SettingsNavigationButtonsContainer")?.children = tabs;
+    element(tree, "SettingsNavigationButtonsContainer")?.children = nav_items;
     let mut doc = Document::from(layout);
     doc.register(stock.layout("DOTASettingsSlider")?)?;
     doc.register(stock.layout("DOTASettingsEnum")?)?;
     doc.register(stock.layout("DOTASettingsKeyBinder")?)?;
+    if let Ok(kv2) = stock.layout("DOTASettingsKeybinderV2") {
+        doc.register(kv2)?;
+    }
+    if let Ok(ability_bar) = prepare_ability_bar_layout(stock) {
+        doc.register(ability_bar)?;
+    }
+    if let Ok(chat_wheel) = prepare_chat_wheel_layout(stock) {
+        doc.register(chat_wheel)?;
+    }
+    if let Ok(chat_msg) = stock.layout("DOTAChatWheelMessage") {
+        doc.register(chat_msg)?;
+    }
+    if let Ok(ping_wheel) = stock.layout("DOTAPingWheelSettings") {
+        doc.register(ping_wheel)?;
+    }
     Ok(doc)
 }
 
+fn format_slider_text(row: &crate::Panel, min: Amount, max: Amount, v: Amount) -> UiText {
+    if row.attr("percentage") == Some("true") {
+        if let Some(denom) = row
+            .attr("value100percent")
+            .and_then(|s| decimal(s, 1000, 1))
+            .filter(|&d| d > 0)
+        {
+            return UiText::Percentage(crate::geometry::div_round(
+                i64::from(v.0) * 100,
+                i64::from(denom),
+            ));
+        }
+        if let Some(min_pct) = row
+            .attr("mindisplaypercentage")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            let span = (i64::from(max.0) - i64::from(min.0)).max(1);
+            let pct = min_pct.saturating_add(crate::geometry::div_round(
+                (i64::from(v.0) - i64::from(min.0)) * 100,
+                span,
+            ));
+            return UiText::Percentage(pct);
+        }
+        if min.0 < 0 || max.0 > 1000 {
+            let span = (i64::from(max.0) - i64::from(min.0)).max(1);
+            let pct = crate::geometry::div_round((i64::from(v.0) - i64::from(min.0)) * 100, span);
+            return UiText::Percentage(pct);
+        }
+        UiText::Percentage(crate::geometry::div_round(i64::from(v.0) * 100, 1000))
+    } else {
+        UiText::Fixed {
+            millis: v.0,
+            precision: row
+                .attr("displayprecision")
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0),
+        }
+    }
+}
+
+fn resolve_token_or_player(ui: &Ui, raw: &str) -> Option<UiText> {
+    if raw.starts_with('#')
+        && let Ok(tok) = ui.token(raw)
+    {
+        return Some(UiText::Token(tok));
+    }
+    PlayerText::new(raw.trim_start_matches('#'))
+        .ok()
+        .map(UiText::Player)
+}
+
+fn bind_stock_placeholders(ui: &mut Ui) -> Result<(), Error> {
+    // Collapse KeybinderV2 modal overlay until activated.
+    if let Ok(kv2) = ui.named("DOTASettingsKeybinderV2") {
+        ui.set_visible(kv2, false)?;
+        let _ = ui.string(
+            kv2,
+            "keybind_label",
+            UiText::Player(PlayerText::new("").expect("empty player text")),
+        );
+        let _ = ui.string(
+            kv2,
+            "key_pressed",
+            UiText::Player(PlayerText::new("").expect("empty player text")),
+        );
+    }
+    // Bind AbilityBarSettings slot labels and default hero selector text.
+    if let Ok(ability_bar) = ui.named("AbilityBarSettings") {
+        let hero_text = resolve_token_or_player(ui, "#dota_settings_abilitybar_default")
+            .unwrap_or_else(|| UiText::Player(PlayerText::new("Default").expect("valid label")));
+        let _ = ui.string(ability_bar, "selected_hero", hero_text);
+        for &(bind_name, symbol) in &ABILITY_BAR_SLOTS {
+            if let Ok(slot_id) = ui.resolve(ability_bar, bind_name) {
+                let _ = ui.string(
+                    slot_id,
+                    "ability_text",
+                    UiText::Player(PlayerText::new(symbol).expect("valid symbol")),
+                );
+                let _ = ui.string(
+                    slot_id,
+                    "key",
+                    UiText::Player(PlayerText::new("").expect("empty key")),
+                );
+            }
+        }
+        for inv_id in INVENTORY_BAR_SLOTS {
+            if let Ok(slot_id) = ui.resolve(ability_bar, inv_id) {
+                let _ = ui.string(
+                    slot_id,
+                    "key",
+                    UiText::Player(PlayerText::new("").expect("empty key")),
+                );
+            }
+        }
+    }
+    // Bind HealthbarsPreview ally name so `{s:name}` never renders blank.
+    if let Ok(preview) = ui.named("HealthbarsPreview") {
+        let ally_name = resolve_token_or_player(ui, "#npc_dota_hero_legion_commander")
+            .unwrap_or_else(|| {
+                UiText::Player(PlayerText::new("Legion Commander").expect("valid ally name"))
+            });
+        let _ = ui.string(preview, "name", ally_name);
+    }
+    // Bind ChatWheelSettings1 / ChatWheelSettings2 names and default wheel slot labels.
+    for (id_name, title_tok) in [
+        ("ChatWheelSettings1", "#dota_settings_chatwheel1"),
+        ("ChatWheelSettings2", "#dota_settings_chatwheel2"),
+    ] {
+        if let Ok(wheel) = ui.named(id_name) {
+            if let Some(title) = resolve_token_or_player(ui, title_tok) {
+                let _ = ui.string(wheel, "chat_wheel_name", title);
+            }
+            for (slot_idx, phrase_tok) in DEFAULT_CHAT_WHEEL_TOKENS.iter().enumerate() {
+                if let Ok(btn) = ui.resolve(wheel, &format!("ChatWheelButton{slot_idx}")) {
+                    let _ = ui.string(
+                        btn,
+                        "chat_wheel_all_prefix",
+                        UiText::Player(PlayerText::new("").expect("empty prefix")),
+                    );
+                    if let Some(label) = resolve_token_or_player(ui, phrase_tok) {
+                        let _ = ui.string(btn, "chat_wheel_label", label);
+                    }
+                }
+            }
+        }
+    }
+    // Bind NoSearchResultsText variable `{s:no_result}`.
+    if let Ok(no_res) = ui.named("NoSearchResultsContainer") {
+        let text =
+            resolve_token_or_player(ui, "#dota_settings_no_search_results").unwrap_or_else(|| {
+                UiText::Player(PlayerText::new("No settings found").expect("valid label"))
+            });
+        let _ = ui.string(no_res, "no_result", text);
+    }
+    Ok(())
+}
+
 impl Settings {
-    /// The host supplies the set of supported convars and key actions.
+    /// Mount the full stock `PopupSettingsReborn` tree, omitting only capability-gated keys
+    /// rejected by `accept` (e.g. `VSyncToggle` on hosts without swapchain present-mode control).
     pub fn mount(mut stock: Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Self, Error> {
         let doc = prepare(&mut stock, accept)?;
         let mut ui = stock.mount(doc)?;
+        bind_stock_placeholders(&mut ui)?;
+
         let mut controls = Controls::new();
         let mut navigation = Vec::new();
+        let mut nav_tree = Vec::new();
         let body = ui.named("SettingsBody")?;
         let sections = ui
             .descendants(body)?
@@ -302,91 +600,334 @@ impl Settings {
             ui.string(tab, "section_name", UiText::Token(label))?;
             controls.bind(&mut ui, button, SettingAction::Section(panel), 0)?;
             navigation.push((panel, button));
-        }
-        let mut fields = Vec::new();
-        for p in ui.descendants(body)? {
-            let Some(key) = p
-                .attr("convar")
-                .or_else(|| p.attr("bind"))
-                .or_else(|| (p.name.as_deref() == Some("VSyncToggle")).then_some("VSyncToggle"))
-            else {
-                continue;
-            };
-            let kind = match p.kind.as_str() {
-                "DOTASettingsCheckbox" | "ToggleButton" => FieldKind::Check,
-                "DOTASettingsKeyBinder" => FieldKind::Key,
-                "DOTASettingsEnumDropDown" => FieldKind::DropDown,
-                "DOTASettingsEnum" => FieldKind::Choice(
-                    ui.descendants(p.id)?
-                        .iter()
-                        .filter_map(|c| c.attr("value").map(|v| (c.id, v.to_owned())))
-                        .collect(),
-                ),
-                "DOTASettingsSlider" => {
-                    let number = |key| {
-                        p.attr(key)
-                            .and_then(|s| decimal(s, 1000, 1))
-                            .map(Amount)
-                            .ok_or(Error::InvalidBinding("missing slider bounds"))
-                    };
-                    FieldKind::Slider {
-                        min: number("min")?,
-                        max: number("max")?,
-                    }
-                }
-                _ => continue,
-            };
-            fields.push(Field {
-                panel: p.id,
-                kind,
-                name: key.to_owned(),
+
+            let sub_container = ui.named(&format!("SubSectionList{n}"))?;
+            let sub_targets: Vec<(PanelId, String)> = ui
+                .descendants(panel)?
+                .iter()
+                .filter(|p| {
+                    p.parent == Some(panel)
+                        && p.attr("subsection").is_some()
+                        && p.attr("exclude_navigation") != Some("true")
+                })
+                .filter_map(|p| Some((p.id, p.attr("subsection")?.to_owned())))
+                .collect();
+            let mut sub_entries = Vec::with_capacity(sub_targets.len());
+            for (m, (target, sub_tok)) in sub_targets.into_iter().enumerate() {
+                let Ok(wrapper) = ui.named(&format!("SubSection{n}_{m}")) else {
+                    continue;
+                };
+                let sub_button = ui.resolve(wrapper, "SubSectionButton")?;
+                let ui_text = resolve_token_or_player(&ui, &sub_tok).unwrap_or_else(|| {
+                    UiText::Player(
+                        PlayerText::new(&humanize_identifier(&sub_tok))
+                            .unwrap_or_else(|_| PlayerText::new("Section").expect("valid label")),
+                    )
+                });
+                let label_text = ui
+                    .locale
+                    .token(&sub_tok)
+                    .ok()
+                    .and_then(|k| ui.locale.get(&k))
+                    .unwrap_or_else(|| sub_tok.trim_start_matches('#'))
+                    .to_owned();
+                ui.string(wrapper, "subsection_name", ui_text)?;
+                controls.bind(
+                    &mut ui,
+                    sub_button,
+                    SettingAction::SubSection {
+                        section: panel,
+                        target,
+                        button: sub_button,
+                    },
+                    0,
+                )?;
+                sub_entries.push(SubNavEntry {
+                    target,
+                    wrapper,
+                    button: sub_button,
+                    label_text,
+                });
+            }
+            nav_tree.push(SectionNavEntry {
+                section: panel,
+                wrapper: tab,
+                button,
+                sub_container,
+                sub_entries,
             });
         }
+
+        // Track panels belonging to DOTASettingsEnum so standalone RadioButtons can be grouped cleanly.
+        let mut enum_children = std::collections::BTreeSet::new();
+        let mut fields = Vec::new();
+        let mut radio_groups: BTreeMap<String, Vec<(PanelId, String)>> = BTreeMap::new();
+        let mut clear_key_binds: Vec<(PanelId, PanelId)> = Vec::new();
+        let mut reset_buttons: Vec<(PanelId, ResetScope)> = Vec::new();
+
+        let body_descendants: Vec<(PanelId, String, Option<String>, Vec<String>)> = ui
+            .descendants(body)?
+            .iter()
+            .map(|p| (p.id, p.kind.clone(), p.name.clone(), p.classes.clone()))
+            .collect();
+
+        for (panel_id, kind, name, classes) in &body_descendants {
+            let p = ui.panel(*panel_id)?;
+            if kind == "Button" && classes.iter().any(|c| c == "ResetDefaultsButton") {
+                let scope = if p.attr("onactivate").is_some_and(|a| a.contains("Video")) {
+                    ResetScope::Video
+                } else if p.attr("onactivate").is_some_and(|a| a.contains("Audio")) {
+                    ResetScope::Audio
+                } else if p
+                    .attr("onactivate")
+                    .is_some_and(|a| a.contains("PingWheel"))
+                {
+                    ResetScope::PingWheel
+                } else {
+                    ResetScope::Hotkeys
+                };
+                reset_buttons.push((*panel_id, scope));
+                continue;
+            }
+            if name.as_deref() == Some("ApplyResolutionButton") {
+                controls.bind(&mut ui, *panel_id, SettingAction::ApplyResolution, 0)?;
+                continue;
+            }
+            if kind == "DOTASettingsEnum" {
+                let field_name = p.attr("convar").or(name.as_deref()).map(str::to_owned);
+                let Some(field_name) = field_name else {
+                    continue;
+                };
+                let opts: Vec<(PanelId, String)> = ui
+                    .descendants(*panel_id)?
+                    .iter()
+                    .filter_map(|c| {
+                        let v = c.attr("value")?.to_owned();
+                        enum_children.insert(c.id);
+                        Some((c.id, v))
+                    })
+                    .collect();
+                if !opts.is_empty() {
+                    fields.push(Field {
+                        panel: *panel_id,
+                        name: field_name,
+                        kind: FieldKind::Choice(opts),
+                    });
+                }
+                continue;
+            }
+            if kind == "RadioButton" && !enum_children.contains(panel_id) {
+                if let Some(group) = p.attr("group").map(str::to_owned) {
+                    let opt_val = name
+                        .clone()
+                        .or_else(|| p.attr("value").map(str::to_owned))
+                        .or_else(|| p.attr("text").map(str::to_owned))
+                        .unwrap_or_else(|| format!("{}", panel_id.index()));
+                    radio_groups
+                        .entry(group)
+                        .or_default()
+                        .push((*panel_id, opt_val));
+                }
+                continue;
+            }
+            if kind == "DOTASettingsCheckbox" || kind == "ToggleButton" {
+                let field_name = p
+                    .attr("convar")
+                    .or(name.as_deref())
+                    .or_else(|| p.attr("text"))
+                    .map(str::to_owned);
+                if let Some(field_name) = field_name {
+                    fields.push(Field {
+                        panel: *panel_id,
+                        name: field_name,
+                        kind: FieldKind::Check,
+                    });
+                }
+                continue;
+            }
+            if kind == "DOTASettingsKeyBinder" {
+                if let Some(bind_name) = p.attr("bind").map(str::to_owned) {
+                    if let Some(clear_btn) = ui
+                        .descendants(*panel_id)?
+                        .iter()
+                        .find(|c| c.classes.iter().any(|cl| cl == "ClearKeybinding"))
+                        .map(|c| c.id)
+                    {
+                        clear_key_binds.push((clear_btn, *panel_id));
+                    }
+                    fields.push(Field {
+                        panel: *panel_id,
+                        name: bind_name,
+                        kind: FieldKind::Key,
+                    });
+                }
+                continue;
+            }
+            // DOTAAbilityBarSettings ability & inventory bind slots carry `bind="..."` on a Panel.
+            if kind == "Panel"
+                && let Some(bind_name) = p.attr("bind").map(str::to_owned)
+            {
+                fields.push(Field {
+                    panel: *panel_id,
+                    name: bind_name,
+                    kind: FieldKind::Key,
+                });
+                continue;
+            }
+            if kind == "DOTASettingsSlider" {
+                let Some(field_name) = p.attr("convar").or(name.as_deref()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                let number = |attr_key| {
+                    p.attr(attr_key)
+                        .and_then(|s| decimal(s, 1000, 1))
+                        .map(Amount)
+                        .ok_or(Error::InvalidBinding("missing slider bounds"))
+                };
+                fields.push(Field {
+                    panel: *panel_id,
+                    name: field_name,
+                    kind: FieldKind::Slider {
+                        min: number("min")?,
+                        max: number("max")?,
+                    },
+                });
+                continue;
+            }
+            if kind == "SlottedSlider" {
+                let Some(field_name) = name.clone() else {
+                    continue;
+                };
+                let notches = p
+                    .attr("notches")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(4)
+                    .max(2);
+                fields.push(Field {
+                    panel: *panel_id,
+                    name: field_name,
+                    kind: FieldKind::Slider {
+                        min: Amount(0),
+                        max: Amount((notches - 1) * 1000),
+                    },
+                });
+                continue;
+            }
+            if kind == "DOTASettingsEnumDropDown" || kind == "DropDown" {
+                let Some(field_name) = p.attr("convar").or(name.as_deref()).map(str::to_owned)
+                else {
+                    continue;
+                };
+                fields.push(Field {
+                    panel: *panel_id,
+                    name: field_name,
+                    kind: FieldKind::DropDown,
+                });
+            }
+        }
+
+        // Register grouped standalone RadioButtons (VideoDetails, CustomResolution, AspectRatioButtons, etc.).
+        for (group_name, options) in radio_groups {
+            if let Some(&(first_panel, _)) = options.first() {
+                fields.push(Field {
+                    panel: first_panel,
+                    name: group_name,
+                    kind: FieldKind::Choice(options),
+                });
+            }
+        }
+
         for field in &fields {
-            controls.bind(&mut ui, field.panel, SettingAction::Change(field.panel), 0)?;
-            if let FieldKind::Choice(values) = &field.kind {
-                for &(option, _) in values {
-                    controls.bind(
-                        &mut ui,
-                        option,
-                        SettingAction::Choose {
-                            field: field.panel,
+            match &field.kind {
+                FieldKind::Choice(values) => {
+                    for &(option, _) in values {
+                        controls.bind(
+                            &mut ui,
                             option,
-                        },
-                        0,
-                    )?;
+                            SettingAction::Choose {
+                                field: field.panel,
+                                option,
+                            },
+                            0,
+                        )?;
+                    }
+                }
+                FieldKind::DropDown => {
+                    controls.bind(&mut ui, field.panel, SettingAction::Change(field.panel), 0)?;
+                    if let Ok(opts) = ui.dropdown_options(field.panel).map(<[PanelId]>::to_vec) {
+                        for option in opts {
+                            controls.bind(
+                                &mut ui,
+                                option,
+                                SettingAction::Choose {
+                                    field: field.panel,
+                                    option,
+                                },
+                                0,
+                            )?;
+                        }
+                    }
+                }
+                _ => {
+                    controls.bind(&mut ui, field.panel, SettingAction::Change(field.panel), 0)?;
                 }
             }
-            let title = match field.kind {
-                FieldKind::Slider { .. } => "Title",
-                FieldKind::Choice(_) | FieldKind::Key => "title",
-                _ => continue,
+            let title_id = match field.kind {
+                FieldKind::Slider { .. } if ui.panel(field.panel)?.kind == "DOTASettingsSlider" => {
+                    Some("Title")
+                }
+                FieldKind::Choice(_) if ui.panel(field.panel)?.kind == "DOTASettingsEnum" => {
+                    Some("title")
+                }
+                FieldKind::Key if ui.panel(field.panel)?.kind == "DOTASettingsKeyBinder" => {
+                    Some("title")
+                }
+                _ => None,
             };
-            if let Some(text) = ui
-                .panel(field.panel)?
-                .attr("text")
-                .filter(|s| s.starts_with('#'))
-                && let Ok(key) = ui.token(text)
+            if let Some(title) = title_id
+                && let Some(text) = ui.panel(field.panel)?.attr("text").map(str::to_owned)
             {
-                ui.set_token(ui.resolve(field.panel, title)?, Some(key))?;
+                let target = ui.resolve(field.panel, title)?;
+                if text.starts_with('#') {
+                    if let Ok(key) = ui.token(&text) {
+                        ui.set_token(target, Some(key))?;
+                    } else if let Ok(pt) = PlayerText::new(&humanize_identifier(&field.name)) {
+                        ui.native_text(target, Some(UiText::Player(pt)))?;
+                    }
+                } else if !text.is_empty()
+                    && let Ok(pt) = PlayerText::new(&text)
+                {
+                    ui.native_text(target, Some(UiText::Player(pt)))?;
+                }
             }
         }
-        for (name, action) in [
-            ("CloseButton", SettingAction::Close),
-            (
-                "SettingsNavigationSearchClearButton",
-                SettingAction::ClearSearch,
-            ),
-        ] {
-            let id = ui.named(name)?;
-            controls.bind(&mut ui, id, action, 0)?;
+
+        for (clear_btn, key_field) in clear_key_binds {
+            controls.bind(&mut ui, clear_btn, SettingAction::ClearKey(key_field), 0)?;
         }
+        for (btn, scope) in reset_buttons {
+            controls.bind(&mut ui, btn, SettingAction::ResetDefaults(scope), 0)?;
+        }
+        let root_id = ui.root();
+        let close_btn = ui
+            .descendants(root_id)?
+            .iter()
+            .find(|p| p.parent == Some(root_id) && p.name.as_deref() == Some("CloseButton"))
+            .map(|p| p.id)
+            .ok_or_else(|| Error::MissingPanel("CloseButton".into()))?;
+        controls.bind(&mut ui, close_btn, SettingAction::Close, 0)?;
+        let clear_search = ui.named("SettingsNavigationSearchClearButton")?;
+        controls.bind(&mut ui, clear_search, SettingAction::ClearSearch, 0)?;
         let mut result = Self {
             ui,
             fields,
             navigation,
+            nav_tree,
             active_section: None,
+            active_subsection: None,
             controls,
+            search_query: String::new(),
         };
         if let Some(&(section, _)) = result.navigation.first() {
             result.select(section)?;
@@ -407,6 +948,14 @@ impl Settings {
         self.fields.iter().find(|f| f.name == name)
     }
 
+    #[must_use]
+    pub fn is_inverted(&self, panel: PanelId) -> bool {
+        self.ui
+            .panel(panel)
+            .ok()
+            .is_some_and(|p| p.attr("invert") == Some("true"))
+    }
+
     pub fn sections(&self) -> &[(PanelId, PanelId)] {
         &self.navigation
     }
@@ -420,15 +969,50 @@ impl Settings {
         })
     }
 
+    /// Find a subsection panel inside any section by its `subsection="..."` token attribute.
+    pub fn subsection_by_attr(&self, attr: &str) -> Option<(PanelId, PanelId, PanelId)> {
+        for entry in &self.nav_tree {
+            for sub in &entry.sub_entries {
+                if self
+                    .ui
+                    .panel(sub.target)
+                    .ok()
+                    .and_then(|p| p.attr("subsection"))
+                    == Some(attr)
+                {
+                    return Some((entry.section, sub.target, sub.button));
+                }
+            }
+        }
+        None
+    }
+
     pub fn active_section(&self) -> Option<PanelId> {
         self.active_section
+    }
+
+    pub fn active_subsection(&self) -> Option<PanelId> {
+        self.active_subsection
+    }
+
+    #[must_use]
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+
+    #[must_use]
+    pub fn search_focused(&self) -> bool {
+        self.ui
+            .focused()
+            .and_then(|f| self.ui.panel(f).ok())
+            .is_some_and(|p| p.name.as_deref() == Some("SettingsNavigationSearchTextEntry"))
     }
 
     pub fn action(&self, target: Target) -> Option<SettingAction> {
         self.controls.resolve(&self.ui, target)
     }
 
-    /// Highlight one `DOTASettingsKeyBinder` while waiting for the next key press.
+    /// Highlight one keybind control while waiting for the next key press.
     pub fn set_listening(&mut self, field: Option<PanelId>) -> Result<(), Error> {
         for f in &self.fields {
             if f.kind == FieldKind::Key {
@@ -438,7 +1022,8 @@ impl Settings {
         Ok(())
     }
 
-    /// Map a layout-space pointer position inside a `DOTASettingsSlider` track to a clamped `Amount`.
+    /// Map a layout-space pointer position inside a `DOTASettingsSlider` or `SlottedSlider` track
+    /// to a clamped `Amount`.
     pub fn slider_value_at(&self, field: PanelId, point: [LayoutUnit; 2]) -> Option<Amount> {
         let entry = self.fields.iter().find(|f| f.panel == field)?;
         let FieldKind::Slider { min, max } = entry.kind else {
@@ -447,7 +1032,16 @@ impl Settings {
         if max <= min {
             return None;
         }
-        let slider = self.ui.resolve(field, "Slider").ok()?;
+        let is_slotted = self
+            .ui
+            .panel(field)
+            .ok()
+            .is_some_and(|p| p.kind == "SlottedSlider");
+        let slider = if is_slotted {
+            field
+        } else {
+            self.ui.resolve(field, "Slider").ok()?
+        };
         let bounds = self.ui.panel(slider).ok()?.geometry.bounds();
         let width = bounds.size[0].raw();
         if width <= 0 {
@@ -455,27 +1049,298 @@ impl Settings {
         }
         let rel = (point[0].raw() - bounds.origin[0].raw()).clamp(0, width);
         let span = i64::from(max.millis()) - i64::from(min.millis());
-        let val = i64::from(min.millis())
+        let mut val = i64::from(min.millis())
             + (span * i64::from(rel) + i64::from(width) / 2) / i64::from(width);
+        if is_slotted {
+            val = ((val + 500) / 1000) * 1000;
+        }
         Some(Amount::from_millis(
             val.clamp(i64::from(min.millis()), i64::from(max.millis())) as i32,
         ))
+    }
+
+    /// Scroll `#SettingsBody` so `target` sits near the top of the scroll viewport.
+    pub fn scroll_to_panel(&mut self, target: PanelId) -> Result<(), Error> {
+        let body = self.ui.named("SettingsBody")?;
+        let y = self.ui.panel(target)?.geometry.rect.origin[1]
+            - self.ui.panel(body)?.geometry.content_box.origin[1]
+            + self.ui.panel(body)?.geometry.scroll[1];
+        let clamped = y.max(LayoutUnit::ZERO).min(self.max_body_scroll(body));
+        self.ui.set_scroll(body, [LayoutUnit::ZERO, clamped])
+    }
+
+    /// Scroll `#SettingsBody` vertically by `delta_px` (positive scrolls down) and sync active
+    /// section/subsection highlighting.
+    pub fn scroll_by(&mut self, delta_px: i32) -> Result<(), Error> {
+        let body = self.ui.named("SettingsBody")?;
+        let current = self.ui.panel(body)?.geometry.scroll[1];
+        let next = (current + LayoutUnit::px(delta_px))
+            .max(LayoutUnit::ZERO)
+            .min(self.max_body_scroll(body));
+        self.ui.set_scroll(body, [LayoutUnit::ZERO, next])?;
+        self.ui.flush();
+        self.sync_active_from_scroll()?;
+        Ok(())
+    }
+
+    fn max_body_scroll(&self, body: PanelId) -> LayoutUnit {
+        let Ok(body_panel) = self.ui.panel(body) else {
+            return LayoutUnit::ZERO;
+        };
+        let body_top = body_panel.geometry.content_box.origin[1];
+        let body_height = body_panel.geometry.content_box.size[1];
+        let current_scroll = body_panel.geometry.scroll[1];
+        let mut max_bottom = LayoutUnit::ZERO;
+        for entry in &self.nav_tree {
+            if let Ok(sec) = self.ui.panel(entry.section)
+                && sec.geometry.visible
+            {
+                let bottom = sec.geometry.rect.end(1) - body_top + current_scroll;
+                if bottom > max_bottom {
+                    max_bottom = bottom;
+                }
+            }
+        }
+        (max_bottom - body_height).max(LayoutUnit::ZERO)
+    }
+
+    fn sync_active_from_scroll(&mut self) -> Result<(), Error> {
+        let body = self.ui.named("SettingsBody")?;
+        let threshold = self.ui.panel(body)?.geometry.content_box.origin[1] + LayoutUnit::px(120);
+        let mut active_sec = None;
+        let mut active_sub = None;
+        for entry in &self.nav_tree {
+            let sec = self.ui.panel(entry.section)?;
+            if !sec.geometry.visible {
+                continue;
+            }
+            if sec.geometry.rect.origin[1] <= threshold || active_sec.is_none() {
+                active_sec = Some(entry.section);
+                active_sub = None;
+                for sub in &entry.sub_entries {
+                    let sub_panel = self.ui.panel(sub.target)?;
+                    if sub_panel.geometry.visible && sub_panel.geometry.rect.origin[1] <= threshold
+                    {
+                        active_sub = Some(sub.target);
+                    }
+                }
+            }
+        }
+        if let Some(sec) = active_sec {
+            self.apply_active_highlights(sec, active_sub)?;
+        }
+        Ok(())
+    }
+
+    fn apply_active_highlights(
+        &mut self,
+        section: PanelId,
+        subsection: Option<PanelId>,
+    ) -> Result<(), Error> {
+        let searching = !self.search_query.trim().is_empty();
+        for entry in &self.nav_tree {
+            let is_sec = entry.section == section;
+            self.ui.set_selected(entry.button, is_sec)?;
+            self.ui.toggle(entry.section, "ActiveSection", is_sec)?;
+            let show_subs = is_sec || searching;
+            self.ui.set_visible(
+                entry.sub_container,
+                show_subs && !entry.sub_entries.is_empty(),
+            )?;
+            for sub in &entry.sub_entries {
+                let is_sub = subsection == Some(sub.target);
+                self.ui.set_selected(sub.button, is_sub)?;
+                self.ui.toggle(sub.target, "ActiveSection", is_sub)?;
+            }
+        }
+        self.active_section = Some(section);
+        self.active_subsection = subsection;
+        Ok(())
     }
 
     pub fn select(&mut self, section: PanelId) -> Result<(), Error> {
         if !self.navigation.iter().any(|(p, _)| *p == section) {
             return Err(Error::InvalidBinding("unknown settings section"));
         }
-        for &(id, button) in &self.navigation {
-            self.ui.set_selected(button, id == section)?;
-            self.ui.toggle(id, "ActiveSection", id == section)?;
+        let first_sub = self
+            .nav_tree
+            .iter()
+            .find(|e| e.section == section)
+            .and_then(|e| e.sub_entries.first())
+            .map(|s| s.target);
+        self.apply_active_highlights(section, first_sub)?;
+        self.scroll_to_panel(section)
+    }
+
+    pub fn select_subsection(&mut self, section: PanelId, target: PanelId) -> Result<(), Error> {
+        if !self.navigation.iter().any(|(p, _)| *p == section) {
+            return Err(Error::InvalidBinding("unknown settings section"));
         }
-        self.active_section = Some(section);
+        self.apply_active_highlights(section, Some(target))?;
+        self.scroll_to_panel(target)
+    }
+
+    /// Filter visible sections and subsections live by case-insensitive substring query.
+    pub fn set_search(&mut self, query: &str) -> Result<(), Error> {
+        self.search_query = query.to_owned();
+        if let Ok(entry) = self.ui.named("SettingsNavigationSearchTextEntry") {
+            let text = (!query.is_empty())
+                .then(|| PlayerText::new(query).ok().map(UiText::Player))
+                .flatten();
+            self.ui.native_text(entry, text)?;
+        }
+        if let Ok(clear_btn) = self.ui.named("SettingsNavigationSearchClearButton") {
+            self.ui
+                .toggle(clear_btn, "ShowClearButton", !query.is_empty())?;
+        }
+        let needle = query.trim().to_ascii_lowercase();
+        let mut any_match = false;
+        let mut first_visible_sec = None;
+        for entry_idx in 0..self.nav_tree.len() {
+            let section = self.nav_tree[entry_idx].section;
+            let wrapper = self.nav_tree[entry_idx].wrapper;
+            let sub_container = self.nav_tree[entry_idx].sub_container;
+            let sub_count = self.nav_tree[entry_idx].sub_entries.len();
+
+            if needle.is_empty() {
+                self.ui.set_visible(section, true)?;
+                self.ui.set_visible(wrapper, true)?;
+                for m in 0..sub_count {
+                    let target = self.nav_tree[entry_idx].sub_entries[m].target;
+                    let sub_wrap = self.nav_tree[entry_idx].sub_entries[m].wrapper;
+                    self.ui.set_visible(target, true)?;
+                    self.ui.set_visible(sub_wrap, true)?;
+                }
+                any_match = true;
+                if first_visible_sec.is_none() {
+                    first_visible_sec = Some(section);
+                }
+                continue;
+            }
+
+            let section_matches = self.panel_subtree_matches(section, &needle);
+            let mut any_sub_visible = false;
+            for m in 0..sub_count {
+                let target = self.nav_tree[entry_idx].sub_entries[m].target;
+                let sub_wrap = self.nav_tree[entry_idx].sub_entries[m].wrapper;
+                let sub_title = self.nav_tree[entry_idx].sub_entries[m]
+                    .label_text
+                    .to_ascii_lowercase();
+                let sub_hit =
+                    sub_title.contains(&needle) || self.panel_subtree_matches(target, &needle);
+                self.ui.set_visible(target, sub_hit)?;
+                self.ui.set_visible(sub_wrap, sub_hit)?;
+                any_sub_visible |= sub_hit;
+            }
+            let sec_visible = any_sub_visible || (sub_count == 0 && section_matches);
+            self.ui.set_visible(section, sec_visible)?;
+            self.ui.set_visible(wrapper, sec_visible)?;
+            self.ui
+                .set_visible(sub_container, sec_visible && any_sub_visible)?;
+            if sec_visible {
+                any_match = true;
+                if first_visible_sec.is_none() {
+                    first_visible_sec = Some(section);
+                }
+            }
+        }
+        if let Ok(nav) = self.ui.named("SettingsNavigationContainer") {
+            self.ui
+                .toggle(nav, "NoSearchResults", !needle.is_empty() && !any_match)?;
+        }
+        if let Some(sec) = first_visible_sec {
+            let first_sub = self
+                .nav_tree
+                .iter()
+                .find(|e| e.section == sec)
+                .and_then(|e| {
+                    e.sub_entries.iter().find(|s| {
+                        self.ui
+                            .panel(s.target)
+                            .ok()
+                            .is_some_and(|p| p.geometry.visible)
+                    })
+                })
+                .map(|s| s.target);
+            self.apply_active_highlights(sec, first_sub)?;
+        }
         let body = self.ui.named("SettingsBody")?;
-        let y = self.ui.panel(section)?.geometry.rect.origin[1]
-            - self.ui.panel(body)?.geometry.content_box.origin[1]
-            + self.ui.panel(body)?.geometry.scroll[1];
-        self.ui.set_scroll(body, [crate::LayoutUnit::ZERO, y])
+        self.ui
+            .set_scroll(body, [LayoutUnit::ZERO, LayoutUnit::ZERO])?;
+        Ok(())
+    }
+
+    fn panel_subtree_matches(&self, root_id: PanelId, needle: &str) -> bool {
+        let Ok(desc) = self.ui.descendants(root_id) else {
+            return false;
+        };
+        for p in desc {
+            if let Some(t) = p.text.as_deref()
+                && t.to_ascii_lowercase().contains(needle)
+            {
+                return true;
+            }
+            if let Some(c) = p.attr("convar")
+                && c.to_ascii_lowercase().contains(needle)
+            {
+                return true;
+            }
+            if let Some(b) = p.attr("bind")
+                && b.to_ascii_lowercase().contains(needle)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Update stock CSS state classes and enabled flags for interrelated Settings containers
+    /// (Custom Resolution, Basic/Advanced Video, Direct Cast Ability Bar, and Minimap Preview).
+    pub fn sync_dependent_states(
+        &mut self,
+        use_custom_res: bool,
+        use_advanced_video: bool,
+        direct_cast: bool,
+        minimap_bg: &str,
+        minimap_primary: &str,
+        minimap_secondary: &str,
+    ) {
+        if let Ok(panel) = self.ui.named("CustomVideoResolution") {
+            let _ = self.ui.set_enabled(panel, use_custom_res);
+        }
+        if let Ok(panel) = self.ui.named("BasicVideo") {
+            let _ = self.ui.set_enabled(panel, !use_advanced_video);
+        }
+        if let Ok(panel) = self.ui.named("AdvancedVideo") {
+            let _ = self.ui.set_enabled(panel, use_advanced_video);
+        }
+        if let Ok(bar) = self.ui.named("AbilityBarSettings") {
+            let _ = self.ui.toggle(bar, "DirectCastEnabled", direct_cast);
+        }
+        if let Ok(minimap) = self.ui.named("MinimapContainer") {
+            let _ = self.ui.toggle(minimap, "NoBackground", minimap_bg == "0");
+            let _ = self
+                .ui
+                .toggle(minimap, "SimpleBackground", minimap_bg == "1");
+            for (val, class) in [
+                ("0", "PrimaryUseHeroIconsWithArrow"),
+                ("1", "PrimaryArrowPlayerColors"),
+                ("2", "PrimaryArrowTeamColors"),
+                ("3", "PrimaryUseHeroIconsOnly"),
+                ("4", "PrimaryUseHeroNames"),
+            ] {
+                let _ = self.ui.toggle(minimap, class, minimap_primary == val);
+            }
+            for (val, class) in [
+                ("0", "SecondaryUseHeroIconsWithArrow"),
+                ("1", "SecondaryArrowPlayerColors"),
+                ("2", "SecondaryArrowTeamColors"),
+                ("3", "SecondaryUseHeroIconsOnly"),
+                ("4", "SecondaryUseHeroNames"),
+            ] {
+                let _ = self.ui.toggle(minimap, class, minimap_secondary == val);
+            }
+        }
     }
 
     pub fn set(&mut self, id: PanelId, value: SettingValue<'_>) -> Result<(), Error> {
@@ -486,7 +1351,14 @@ impl Settings {
             .ok_or(Error::InvalidBinding("unknown settings control"))?;
         let ui = &mut self.ui;
         match (&field.kind, value) {
-            (FieldKind::Check, SettingValue::Check(v)) => ui.set_selected(id, v),
+            (FieldKind::Check, SettingValue::Check(v)) => {
+                let display = if ui.panel(id)?.attr("invert") == Some("true") {
+                    !v
+                } else {
+                    v
+                };
+                ui.set_selected(id, display)
+            }
             (FieldKind::Choice(values), SettingValue::Choice(choice))
                 if values.iter().any(|(_, v)| v == choice) =>
             {
@@ -496,35 +1368,28 @@ impl Settings {
                 Ok(())
             }
             (FieldKind::Key, SettingValue::Key(k)) => {
-                ui.native_text(ui.resolve(id, "value")?, k.map(UiText::Player))
+                if let Ok(val_panel) = ui.resolve(id, "value") {
+                    ui.native_text(val_panel, k.map(UiText::Player))
+                } else {
+                    let text = k
+                        .map(UiText::Player)
+                        .unwrap_or_else(|| UiText::Player(PlayerText::new("").expect("empty key")));
+                    ui.string(id, "key", text)
+                }
             }
             (FieldKind::DropDown, SettingValue::DropDown(key)) => ui.native_text(id, Some(key)),
             (FieldKind::Slider { min, max }, SettingValue::Slider(v))
                 if *min <= v && v <= *max && max > min =>
             {
                 let fraction = Ratio::fraction(v.0.abs_diff(min.0), max.0.abs_diff(min.0));
-                ui.set_progress(ui.resolve(id, "Slider")?, fraction)?;
-                let row = ui.panel(id)?;
-                let value = if row.attr("percentage") == Some("true") {
-                    let denom = row
-                        .attr("value100percent")
-                        .and_then(|s| decimal(s, 1000, 1))
-                        .filter(|&v| v > 0)
-                        .unwrap_or(1000);
-                    UiText::Percentage(crate::geometry::div_round(
-                        i64::from(v.0) * 100,
-                        i64::from(denom),
-                    ))
+                if ui.panel(id)?.kind == "SlottedSlider" {
+                    ui.set_progress(id, fraction)
                 } else {
-                    UiText::Fixed {
-                        millis: v.0,
-                        precision: row
-                            .attr("displayprecision")
-                            .and_then(|s| s.parse().ok())
-                            .unwrap_or(0),
-                    }
-                };
-                ui.native_text(ui.resolve(id, "Value")?, Some(value))
+                    ui.set_progress(ui.resolve(id, "Slider")?, fraction)?;
+                    let row = ui.panel(id)?;
+                    let formatted = format_slider_text(row, *min, *max, v);
+                    ui.native_text(ui.resolve(id, "Value")?, Some(formatted))
+                }
             }
             _ => Err(Error::InvalidBinding(
                 "value outside the installed setting's domain",

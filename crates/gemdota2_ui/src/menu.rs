@@ -14,7 +14,7 @@ pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroInspectStats, HeroPick,
     PickAction, PickSlot, PickView,
 };
-pub use settings::{Amount, Field, FieldKind, SettingAction, SettingValue, Settings};
+pub use settings::{Amount, Field, FieldKind, ResetScope, SettingAction, SettingValue, Settings};
 
 struct Controls<A>(Vec<(PanelId, A)>);
 

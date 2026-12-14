@@ -260,7 +260,11 @@ impl Ui {
             text: None,
             runs: Vec::new(),
             label: None,
-            image: crate::Image::stock_with_size(&self.css, attr("src"), explicit_size),
+            image: if xml.kind == "MoviePanel" {
+                None
+            } else {
+                crate::Image::stock_with_size(&self.css, attr("src"), explicit_size)
+            },
             geometry: Default::default(),
         });
         if is_text_leaf_kind(&xml.kind) && attr("text").is_some() {
@@ -284,6 +288,25 @@ impl Ui {
             }
         }
 
+        // Synthesize standard internal labels / popups for native Panorama controls.
+        let text_attr = attr("text").map(str::to_owned);
+        let html_attr = attr("html").map(str::to_owned);
+        let needs_own_label_before_children = matches!(
+            xml.kind.as_str(),
+            "ToggleButton" | "DOTASettingsCheckbox" | "RadioButton"
+        ) && text_attr.is_some();
+        if needs_own_label_before_children {
+            let has_textless_child_label = defaults
+                .iter()
+                .chain(direct_xml_children.iter())
+                .any(|c| c.kind == "Label" && c.attr("text").is_none());
+            if !has_textless_child_label {
+                let piece = synth_label_xml(text_attr.as_deref(), html_attr.as_deref(), None);
+                let label_slot = self.mount_child(ctx, slot, id, &piece, depth + 1, scope)?;
+                self.nodes[slot].synth_label = Some(label_slot);
+            }
+        }
+
         for child in defaults {
             self.mount_child(ctx, slot, id, child, depth + 1, template_scope)?;
         }
@@ -291,9 +314,6 @@ impl Ui {
             self.mount_child(ctx, slot, id, child, depth + 1, scope)?;
         }
 
-        // Synthesize standard internal labels / popups for native Panorama controls.
-        let text_attr = attr("text").map(str::to_owned);
-        let html_attr = attr("html").map(str::to_owned);
         if is_dropdown {
             let initial_text = xml
                 .children
@@ -329,7 +349,7 @@ impl Ui {
                 | "DOTAUserRichPresence" => true,
                 _ => false,
             };
-            if needs_label {
+            if needs_label && self.nodes[slot].synth_label.is_none() {
                 let label_slot = if let Some(existing) = existing_label {
                     existing
                 } else {

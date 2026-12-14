@@ -1563,6 +1563,8 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         "menu_dashboard_home_play_replays",
         "menu_dashboard_popup_blur",
         "menu_settings_video_and_hotkeys",
+        "menu_settings_options",
+        "menu_settings_audio",
         "menu_settings_over_hud",
         "menu_hero_pick_and_draft",
     ] {

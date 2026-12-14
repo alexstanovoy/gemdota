@@ -1514,6 +1514,10 @@ impl Client {
     }
 
     pub fn on_wheel(&mut self, _at: Instant, steps: i32) {
+        if self.menu.settings_open() {
+            let _ = self.menu.on_settings_wheel(steps);
+            return;
+        }
         self.camera.zoom(steps);
     }
 
@@ -1847,7 +1851,7 @@ impl Client {
                 },
                 &mut self.camera,
                 &mut self.audio,
-                self.router.keys(),
+                self.router.keys_mut(),
             )?;
             self.settings_requested = self.menu.settings_open();
             return Ok(None);

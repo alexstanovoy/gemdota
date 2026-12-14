@@ -279,7 +279,7 @@ impl DrawList {
                 },
                 source: Source::Solid,
                 corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
-                clip: [ox, oy, ox.saturating_add(sw), oy.saturating_add(sh)],
+                clip: [x0, y0, x1, y1],
                 uv_q16: PaintRegion::FULL_UV,
                 tint,
                 brightness: Ratio::ONE,
@@ -772,6 +772,26 @@ fn corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
 fn scissor(vp: Viewport, clip: Rect) -> [i32; 4] {
     let [left, top, w, h] = vp.physical(clip).map(PhysicalPx::raw);
     [left, top, left.saturating_add(w), top.saturating_add(h)]
+}
+
+fn quad_intersects_clip(points: Corners, clip: [i32; 4]) -> bool {
+    let min_x = points[0][0]
+        .min(points[1][0])
+        .min(points[2][0])
+        .min(points[3][0]);
+    let min_y = points[0][1]
+        .min(points[1][1])
+        .min(points[2][1])
+        .min(points[3][1]);
+    let max_x = points[0][0]
+        .max(points[1][0])
+        .max(points[2][0])
+        .max(points[3][0]);
+    let max_y = points[0][1]
+        .max(points[1][1])
+        .max(points[2][1])
+        .max(points[3][1]);
+    max_x > clip[0] && min_x < clip[2] && max_y > clip[1] && min_y < clip[3]
 }
 
 fn blur_pad_px(sigma_q6: i32, passes: u8) -> i32 {
@@ -1933,6 +1953,9 @@ impl Writer<'_> {
     }
 
     fn emit_quad(&mut self, points: Corners, source: Source, tint: Color, spec: QuadSpec) {
+        if !quad_intersects_clip(points, self.clip) {
+            return;
+        }
         self.stream
             .ops
             .push(Op::Quad(self.base.quad + self.stream.quads.len() as u32));
@@ -1969,6 +1992,29 @@ impl Writer<'_> {
         };
         let g = p.geometry;
         let text_shadow = p.style.text.shadow.filter(|sh| sh.color[3] > 0);
+        // Conservative early-out for labels scrolled completely outside their active clip rect.
+        let mut text_bounds = g.transform.bounds(g.content_box);
+        let pad = U::px(64)
+            + text_shadow.map_or(U::ZERO, |sh| {
+                U::from_raw(
+                    sh.offset[0]
+                        .raw()
+                        .saturating_abs()
+                        .max(sh.offset[1].raw().saturating_abs()),
+                ) + sh.blur
+            });
+        text_bounds.origin[0] -= pad;
+        text_bounds.origin[1] -= pad;
+        text_bounds.size[0] += pad + pad;
+        text_bounds.size[1] += pad + pad;
+        let tb = scissor(self.viewport, text_bounds);
+        if tb[2] <= self.clip[0]
+            || tb[0] >= self.clip[2]
+            || tb[3] <= self.clip[1]
+            || tb[1] >= self.clip[3]
+        {
+            return;
+        }
         let shadow_delta = text_shadow.map(|sh| {
             let off_y = if sh.offset == [U::ZERO; 2] && sh.blur > U::ZERO {
                 U::px(1)
@@ -2007,6 +2053,9 @@ impl Writer<'_> {
                     for pt in &mut points {
                         pt[0] = pt[0].saturating_add(delta[0]);
                         pt[1] = pt[1].saturating_add(delta[1]);
+                    }
+                    if !quad_intersects_clip(points, self.clip) {
+                        continue;
                     }
                     self.stream
                         .ops
@@ -2096,6 +2145,9 @@ impl Writer<'_> {
                 else {
                     continue;
                 };
+                if !quad_intersects_clip(points, self.clip) {
+                    continue;
+                }
                 let quad_index = self.base.quad + self.stream.quads.len() as u32;
                 let extend = current.and_then(|index| {
                     let span: &mut Text = &mut self.stream.text[index];

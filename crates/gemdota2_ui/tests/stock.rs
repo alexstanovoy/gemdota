@@ -2433,56 +2433,49 @@ fn settings_vsync_toggle_respects_host_capability_gating() {
 }
 
 #[test]
-fn settings_prunes_all_unwired_valve_controls_and_stays_within_container() {
+fn settings_mounts_full_stock_reborn_sections_and_stays_within_container() {
     use gemdota2_ui::menu::Settings;
-    let screen = Settings::mount(mount(48), |key| {
-        matches!(
-            key,
-            "VSyncToggle"
-                | "volume"
-                | "snd_gamevolume"
-                | "snd_musicvolume"
-                | "snd_voipvolume"
-                | "snd_gamevoicevolume"
-                | "dota_camera_edgemove"
-                | "dota_camera_speed"
-                | "dota_camera_disable_zoom"
-                | "dota_camera_hold_select_to_follow"
-                | "dota_minimap_position_option"
-                | "HeroAttack"
-                | "HeroMove"
-                | "HeroStop"
-                | "HeroHold"
-                | "SpectatorPause"
-                | "SpectatorStats"
-        )
-    })
-    .unwrap();
-    let section_names: Vec<(String, String)> = screen
+    let mut screen = Settings::mount(mount(48), |_| true).unwrap();
+    let section_ids: Vec<String> = screen
         .sections()
         .iter()
-        .map(|&(sec, btn)| {
-            let p = screen.ui.panel(sec).unwrap();
-            let text = screen
+        .map(|&(sec, _)| {
+            screen
                 .ui
-                .descendants(btn)
+                .panel(sec)
                 .unwrap()
-                .iter()
-                .find_map(|c| c.text.as_deref().map(str::to_owned))
-                .unwrap_or_default();
-            (p.name.as_deref().unwrap_or("?").to_owned(), text)
+                .name
+                .as_deref()
+                .unwrap_or("?")
+                .to_owned()
         })
         .collect();
-    assert_eq!(
-        section_names,
-        [
-            ("HotkeysSection".into(), "HOTKEYS".into()),
-            ("OptionsSection".into(), "OPTIONS".into()),
-            ("AudioSection".into(), "AUDIO".into()),
-            ("GraphicsSection".into(), "VIDEO".into()),
-        ],
-        "Settings must expose the clean 4-tab layout: {section_names:?}"
-    );
+    for expected in [
+        "HotkeysSection",
+        "OptionsSection",
+        "GraphicsSection",
+        "AudioSection",
+        "CommunicationWheelSection",
+        "SocialSection",
+        "SpectatorHotkeysSection",
+        "LanguageSection",
+    ] {
+        assert!(
+            section_ids.iter().any(|s| s == expected),
+            "full stock Settings must mount {expected}, got: {section_ids:?}"
+        );
+    }
+    for forbidden in [
+        "NewSection",
+        "LabsSection",
+        "AccountSection",
+        "ReloadPageButton",
+    ] {
+        assert!(
+            screen.ui.resolve(screen.ui.root(), forbidden).is_err(),
+            "Valve online/debug chrome {forbidden} must not be mounted in Settings"
+        );
+    }
     let vsync = screen.ui.resolve(screen.ui.root(), "VSyncToggle").unwrap();
     let vp = screen.ui.panel(vsync).unwrap();
     assert!(
@@ -2501,8 +2494,7 @@ fn settings_prunes_all_unwired_valve_controls_and_stays_within_container() {
                 && c.geometry.rect.size[0] >= U::px(16)),
         "VSyncToggle must display a non-zero visible .TickBox child"
     );
-    // Every section keeps its visible `.SettingsSectionTitle` heading (never accidentally pruned),
-    // and GraphicsSection has zero orphan trailing dividers.
+    // Every section keeps its visible `.SettingsSectionTitle` heading.
     for &(sec, _) in screen.sections() {
         assert!(
             screen.ui.descendants(sec).unwrap().iter().any(|c| {
@@ -2514,33 +2506,83 @@ fn settings_prunes_all_unwired_valve_controls_and_stays_within_container() {
             screen.ui.panel(sec).unwrap().name
         );
     }
-    let gfx = screen
-        .ui
-        .resolve(screen.ui.root(), "GraphicsSection")
-        .unwrap();
-    assert!(
-        !screen
-            .ui
-            .descendants(gfx)
-            .unwrap()
-            .iter()
-            .any(|d| d.classes.iter().any(|c| c == "SettingsSectionDivider")),
-        "GraphicsSection should not retain orphan SettingsSectionDivider lines after pruning"
-    );
-    for dead in [
+    // Full stock Settings mounts all core controls without pruning.
+    for required in [
+        "AbilityBarSettings",
+        "AbilityPrimary1",
+        "Inventory1",
+        "UseNativeResolution",
+        "UseCustomResolution",
         "UseBasicVideoButton",
         "UseAdvancedVideoButton",
         "VideoPresetsSlider",
         "NormalMapToggle",
         "GrassToggle",
         "FSRToggle",
-        "ResetDefaultsButton",
+        "TextureEnum",
+        "ParticleEnum",
+        "ShadowEnum",
+        "RenderQuality",
+        "FpsMaxSlider",
+        "MinimapPreview",
+        "HealthbarsPreview",
+        "SoundDeviceDropDown",
+        "SpeakerConfig",
     ] {
         assert!(
-            screen.ui.resolve(screen.ui.root(), dead).is_err(),
-            "unwired Valve control {dead} must be pruned from Settings"
+            screen.ui.resolve(screen.ui.root(), required).is_ok(),
+            "full stock Settings control {required} must be mounted (zero pruning)"
         );
     }
+    // Live search filtering narrows visible subsections and clears cleanly.
+    screen.set_search("vsync").unwrap();
+    screen.ui.flush();
+    assert!(
+        screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "GraphicsSection")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !screen
+            .ui
+            .panel(screen.ui.resolve(screen.ui.root(), "AudioSection").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    screen.set_search("").unwrap();
+    screen.ui.flush();
+    assert!(
+        screen
+            .ui
+            .panel(screen.ui.resolve(screen.ui.root(), "AudioSection").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    // Zero unresolved #token strings in any visible label.
+    let raw_tokens: Vec<(Option<String>, String)> = screen
+        .ui
+        .panels()
+        .iter()
+        .filter(|p| p.geometry.visible)
+        .filter_map(|p| {
+            let t = p.text.as_deref()?;
+            t.starts_with('#').then(|| (p.name.clone(), t.to_owned()))
+        })
+        .collect();
+    assert!(
+        raw_tokens.is_empty(),
+        "Settings rendered unresolved #token strings: {raw_tokens:?}"
+    );
     let container_id = screen
         .ui
         .resolve(screen.ui.root(), "SettingsContainer")

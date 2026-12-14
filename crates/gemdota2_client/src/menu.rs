@@ -7,6 +7,7 @@ use crate::{
 };
 use dotaoss_proto::{Fixed, Role};
 use gemdota2_assets::{Link, Texture};
+use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
     CameraRig, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective, Phase,
@@ -17,7 +18,7 @@ use gemdota2_ui::{
     menu::{
         ActiveMatchDock, Amount, Dashboard, DashboardState, FieldKind, LadderFilter, LadderRow,
         LobbiesTab, LobbyRow, MenuAction, MenuPage, ProfileTab, QueueCard, RecordingRow,
-        SettingAction, SettingValue, Settings,
+        ResetScope, SettingAction, SettingValue, Settings,
     },
 };
 use std::{
@@ -181,6 +182,240 @@ impl DashboardView {
     }
 }
 
+/// Client-side backing store for all stock `PopupSettingsReborn` convars, radios, sliders,
+/// dropdowns, and auxiliary keybinds so every stock control binds and persists live.
+#[derive(Clone, Debug)]
+struct SettingsStore {
+    bools: BTreeMap<String, bool>,
+    choices: BTreeMap<String, String>,
+    sliders: BTreeMap<String, Amount>,
+    dropdowns: BTreeMap<String, String>,
+    custom_keys: BTreeMap<String, Option<Chord>>,
+}
+
+impl Default for SettingsStore {
+    fn default() -> Self {
+        let mut store = Self {
+            bools: BTreeMap::new(),
+            choices: BTreeMap::new(),
+            sliders: BTreeMap::new(),
+            dropdowns: BTreeMap::new(),
+            custom_keys: BTreeMap::new(),
+        };
+        store.reset_hotkeys();
+        store.reset_options();
+        store.reset_video();
+        store.reset_audio();
+        store.reset_ping_wheel();
+        store
+    }
+}
+
+impl SettingsStore {
+    fn set_bool(&mut self, key: &str, value: bool) {
+        self.bools.insert(key.to_owned(), value);
+    }
+
+    fn set_choice(&mut self, key: &str, value: &str) {
+        self.choices.insert(key.to_owned(), value.to_owned());
+    }
+
+    fn set_slider(&mut self, key: &str, millis: i32) {
+        self.sliders
+            .insert(key.to_owned(), Amount::from_millis(millis));
+    }
+
+    fn set_dropdown(&mut self, key: &str, value: &str) {
+        self.dropdowns.insert(key.to_owned(), value.to_owned());
+    }
+
+    fn set_key(&mut self, key: &str, chord: &str) {
+        self.custom_keys
+            .insert(key.to_owned(), chord.parse::<Chord>().ok());
+    }
+
+    fn reset_hotkeys(&mut self) {
+        self.set_bool("dota_quickcast_onkeydown", true);
+        self.set_bool("DirectCastBindingCheckBox", false);
+        self.set_bool("DefaultAbilityQuickcastCheckBox", false);
+        self.set_bool("DefaultItemQuickcastCheckBox", false);
+        self.set_bool("LegacyKeysCheckBox", false);
+        self.set_bool("AllowGuiKeyToBindCheckbox", false);
+        self.set_bool("ButtonCodeIsScanCodeCheckbox", false);
+        self.set_bool("MirrorSpectatorButton", false);
+        self.set_choice("hotkey_unit", "#dota_settings_abilitybar_default");
+        self.set_choice("cast", "#dota_settings_cast");
+        self.set_choice("itemcast", "#dota_settings_cast");
+        for (bind, chord) in [
+            ("Inventory1", "Z"),
+            ("Inventory2", "X"),
+            ("Inventory3", "C"),
+            ("Inventory4", "V"),
+            ("Inventory5", "B"),
+            ("Inventory6", "N"),
+            ("InventoryNeutral", "T"),
+            ("InventoryTP", "Y"),
+            ("ChatWheel", "G"),
+        ] {
+            self.set_key(bind, chord);
+        }
+    }
+
+    fn reset_options(&mut self) {
+        for (k, v) in [
+            ("dota_player_add_summoned_to_selection", false),
+            ("dota_player_multipler_orders", true),
+            ("dota_player_auto_repeat_right_mouse", false),
+            ("dota_selection_groups", true),
+            ("dota_player_smart_multiunit_cast", true),
+            ("dota_player_teleport_requires_halt", true),
+            ("dota_player_channels_require_stop", false),
+            ("dota_player_interaction_channels_require_stop", false),
+            ("dota_ability_quick_cast", true),
+            ("dota_item_double_tap_self_cast", true),
+            ("dota_smart_doubletap", true),
+            ("dota_settings_quick_target_attack", false),
+            ("dota_disable_autoattack_during_stop", true),
+            ("dota_toggle_autoattack_automatically_during_orders", false),
+            ("dota_settings_targeted_attack_move", true),
+            ("dota_settings_quick_move", false),
+            ("dota_continue_click_movement_after_cast_cancel", false),
+            ("cl_dota_alt_unit_movetodirection", false),
+            ("dota_hud_extra_large_minimap", false),
+            ("dota_minimap_hero_scalar", true),
+            ("dota_camera_reverse", false),
+            ("dota_reset_camera_on_spawn", false),
+            ("dota_leftclick_cameragrip_new", false),
+            ("dota_screen_shake", true),
+            ("dota_camera_dotatv_smooth_drag", true),
+            ("dota_spectator_enable_edgepan_temporary_free_camera", true),
+            ("dota_shop_force_hotkeys", false),
+            ("dota_shop_search_autofocus", false),
+            ("dota_enable_new_player_shop", false),
+            ("dota_enable_range_finder", true),
+            ("dota_show_range_finder_on_quickcast_down", false),
+            ("dota_camera_deatheffect", true),
+            ("dota_hud_disable_damage_numbers", false),
+            ("dota_hud_new_query_panel", false),
+            ("dota_hud_queued_orders_enable", true),
+            ("dota_show_ability_video_in_tooltips", true),
+            ("dota_hud_colorblind", false),
+            ("cl_dota_preview_hero_vision", true),
+            ("r_dota_render_occluded_npcs", true),
+            ("dota_show_hero_finder", true),
+            ("dota_alt_shows_neutral_spawn_boxes", true),
+            ("dota_alt_shows_tower_attack_range", true),
+            ("dota_alt_right_range_hint", true),
+            ("HelpTipsEnabled", true),
+            ("dota_hide_tips_on_loading_screens", false),
+            ("dota_hero_grid_show_persona_portraits", true),
+            ("AutoCursorScaleButton", true),
+            ("dota_hud_healthbar_local_player_high_visibility", true),
+            ("SelfFocus", false),
+            ("dota_health_bar_hurt_effect", true),
+            ("dota_health_bar_healing_effect", true),
+            ("dota_hud_healthbar_disable_status_display", false),
+            ("dota_toasts_show_itempickups", true),
+            ("dota_toasts_show_foundneutralitems", true),
+            ("dota_toasts_show_talentchanges", true),
+            ("dota_toasts_show_spellsteals", true),
+            ("dota_toasts_show_courierleftfountain", true),
+            ("dota_activate_window_on_match_found", true),
+            ("dota_activate_window_on_hero_picking_start", false),
+            ("dota_activate_window_on_unpause", false),
+            ("dota_activate_window_on_ready_check", true),
+            ("dota_hud_netgraph", false),
+            ("EnableConsoleCheckbox", false),
+            ("dota_chat_enable_whispers", true),
+            ("dota_chat_allow_global", true),
+            ("dota_chat_filter_settings_apply_to_spectators", true),
+        ] {
+            self.set_bool(k, v);
+        }
+        self.set_choice("dota_player_units_auto_attack_mode", "1");
+        self.set_choice("dota_force_right_click_attack", "0");
+        self.set_choice("dota_summoned_units_auto_attack_mode_2", "-1");
+        self.set_choice("dota_minimap_primary_option", "0");
+        self.set_choice("dota_minimap_secondary_option", "3");
+        self.set_choice("dota_minimap_background_option", "2");
+        self.set_choice("dota_overlaymap_togglemode", "0");
+        self.set_choice("dota_overlaymap_inputmode", "0");
+        self.set_choice("dota_overlaymap_position", "0");
+        self.set_choice("dota_hero_overhead_names", "0");
+        self.set_choice("netquality", "HighNetQuality");
+        self.set_choice("dota_chat_filter_settings", "3");
+        self.set_slider("dota_ability_self_cast_timeout", 600);
+        self.set_slider("dota_minimap_hero_size", 600_000);
+        self.set_slider("dota_minimap_misclick_time", 200);
+        self.set_slider("dota_overlaymap_opacity", 600);
+        self.set_slider("dota_camera_accelerate", 49_000);
+        self.set_slider("dota_camera_temporary_freecamera_time", 0);
+        self.set_slider("cl_cursor_scale", 1000);
+    }
+
+    fn reset_video(&mut self) {
+        self.set_choice("CustomResolution", "UseNativeResolution");
+        self.set_choice("AspectRatioButtons", "16x9Button");
+        self.set_choice("VideoDetails", "UseAdvancedVideoButton");
+        self.set_slider("VideoPresetsSlider", 3000);
+        self.set_slider("r_fullscreen_gamma", 2200);
+        self.set_slider("mat_viewportscale", 1000);
+        self.set_slider("fps_max", 120_000);
+        self.set_slider("fps_max_ui", 120_000);
+        for (k, v) in [
+            ("dota_portrait_animate", true),
+            ("r_deferred_additive_pass", true),
+            ("r_deferred_simple_light", true),
+            ("r_ssao", true),
+            ("NormalMapToggle", true),
+            ("r_dota_allow_parallax_mapping", true),
+            ("dota_ambient_creatures", true),
+            ("dota_ambient_cloth", true),
+            ("GrassToggle", true),
+            ("r_dota_fxaa", true),
+            ("r_deferred_specular", true),
+            ("r_deferred_specular_bloom", true),
+            ("dota_cheap_water", false),
+            ("r_deferred_height_fog", true),
+            ("r_dashboard_render_quality", true),
+            ("r_dota_allow_wind_on_trees", true),
+            ("r_dota_bloom_compute_shader", true),
+            ("FSRToggle", false),
+        ] {
+            self.set_bool(k, v);
+        }
+        self.set_choice("r_texture_stream_mip_bias", "0");
+        self.set_choice("cl_particle_fallback_base", "0");
+        self.set_choice("cl_globallight_shadow_mode", "2");
+        self.set_dropdown("DisplayModeDropDown", "no_border");
+        self.set_dropdown("ResolutionDropDown", "1920x1080");
+        self.set_dropdown("RenderSystemDropDown", "vulkan");
+        self.set_dropdown("r_low_latency", "1");
+    }
+
+    fn reset_audio(&mut self) {
+        self.set_bool("snd_mute_losefocus", false);
+        self.set_bool("chat_sound", true);
+        self.set_bool("dota_mute_cobroadcasters", false);
+        self.set_bool("closecaption", false);
+        self.set_bool("dota_force_default_respawn_stinger", false);
+        self.set_bool("dota_force_default_death_stinger", false);
+        self.set_bool("snd_autodetect_latency", true);
+        self.set_bool("voice_always_sample_mic", false);
+        self.set_bool("PartyOpenMicCheckbox", false);
+        self.set_bool("TeamOpenMicCheckbox", false);
+        self.set_choice("dota_speech_level", "2");
+        self.set_slider("voice_threshold", -30_000);
+        self.set_dropdown("sound_device_override", "default");
+        self.set_dropdown("speaker_config", "-1");
+        self.set_dropdown("VoiceDeviceDropDown", "default");
+    }
+
+    fn reset_ping_wheel(&mut self) {
+        self.set_slider("dota_ping_menu_delay", 250);
+    }
+}
+
 pub struct MenuStage {
     dashboard: Option<(Dashboard, UiSurface)>,
     settings: Option<(Settings, UiSurface)>,
@@ -192,6 +427,7 @@ pub struct MenuStage {
     popup_blur: bool,
     settings_needs_remount: bool,
     listening_key: Option<(PanelId, String)>,
+    settings_store: SettingsStore,
     minimap_right: bool,
     view: DashboardView,
     history: Vec<DashboardView>,
@@ -231,6 +467,7 @@ impl Default for MenuStage {
             popup_blur: false,
             settings_needs_remount: false,
             listening_key: None,
+            settings_store: SettingsStore::default(),
             minimap_right: false,
             view: DashboardView::Home,
             history: vec![DashboardView::Home],
@@ -259,22 +496,14 @@ impl Default for MenuStage {
     }
 }
 
-/// Filter predicate deciding which stock `PopupSettingsReborn` convars/binds are mounted.
+/// Filter predicate deciding which stock `PopupSettingsReborn` capability-gated keys are mounted.
+/// Mounts the complete stock Dota settings tree without pruning convars; only omits
+/// platform-unavailable hardware capabilities (such as swapchain `VSyncToggle` on Web).
 #[must_use]
 pub fn accept_setting_key(key: &str, caps: &MenuCapabilities) -> bool {
     match key {
         "VSyncToggle" => caps.can_toggle_vsync(),
-        "volume"
-        | "snd_gamevolume"
-        | "snd_musicvolume"
-        | "snd_voipvolume"
-        | "snd_gamevoicevolume"
-        | "dota_camera_edgemove"
-        | "dota_camera_speed"
-        | "dota_camera_disable_zoom"
-        | "dota_camera_hold_select_to_follow"
-        | "dota_minimap_position_option" => true,
-        other => action_hotkey(other).is_some(),
+        _ => true,
     }
 }
 
@@ -511,6 +740,48 @@ impl MenuStage {
         Ok(true)
     }
 
+    pub fn select_settings_subsection(
+        &mut self,
+        subsection_attr: &str,
+    ) -> Result<bool, ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(false);
+        };
+        let Some((section, target, _)) = settings.subsection_by_attr(subsection_attr) else {
+            return Ok(false);
+        };
+        settings
+            .select_subsection(section, target)
+            .map_err(|e| ClientError::Ui(format!("settings subsection: {e:?}")))?;
+        settings.ui.flush();
+        Ok(true)
+    }
+
+    pub fn set_settings_search(&mut self, query: &str) -> Result<(), ClientError> {
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(());
+        };
+        settings
+            .set_search(query)
+            .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+        settings.ui.flush();
+        Ok(())
+    }
+
+    pub fn on_settings_wheel(&mut self, steps: i32) -> Result<bool, ClientError> {
+        if !self.settings_open() {
+            return Ok(false);
+        }
+        let Some((settings, _)) = &mut self.settings else {
+            return Ok(false);
+        };
+        settings
+            .scroll_by(-steps.saturating_mul(72))
+            .map_err(|e| ClientError::Ui(format!("settings scroll: {e:?}")))?;
+        settings.ui.flush();
+        Ok(true)
+    }
+
     pub fn drain_commands(&mut self) -> Vec<HostCommand> {
         self.commands.drain(..).collect()
     }
@@ -640,7 +911,8 @@ impl MenuStage {
         Ok(())
     }
 
-    /// Synchronize every mounted Settings widget from live engine/audio/camera/key/GPU state.
+    /// Synchronize every mounted Settings widget from live engine/audio/camera/key/GPU state
+    /// and the client `SettingsStore`.
     pub fn sync_settings_values(
         &mut self,
         camera: &CameraRig,
@@ -653,6 +925,23 @@ impl MenuStage {
         let gains = audio.gains();
         let fields = settings.fields().to_vec();
         for field in fields {
+            if field.kind == FieldKind::DropDown {
+                if let Some(wanted) = self.settings_store.dropdowns.get(&field.name)
+                    && let Ok(opts) = settings
+                        .ui
+                        .dropdown_options(field.panel)
+                        .map(<[PanelId]>::to_vec)
+                    && let Some(opt_id) = opts.into_iter().find(|&o| {
+                        settings.ui.panel(o).ok().is_some_and(|p| {
+                            p.attr("value") == Some(wanted.as_str())
+                                || p.name.as_deref() == Some(wanted.as_str())
+                        })
+                    })
+                {
+                    let _ = settings.ui.set_dropdown_selected(field.panel, opt_id);
+                }
+                continue;
+            }
             let val = match field.name.as_str() {
                 "VSyncToggle" => Some(SettingValue::Check(self.present_mode.is_vsync())),
                 "volume" => Some(SettingValue::Slider(Amount::from_millis(
@@ -684,13 +973,49 @@ impl MenuStage {
                         "0"
                     }))
                 }
-                other if field.kind == FieldKind::Key => {
-                    let text = keys
-                        .chord_for_action(other)
-                        .and_then(|c| PlayerText::new(&c.display()).ok());
-                    Some(SettingValue::Key(text))
-                }
-                _ => None,
+                other => match &field.kind {
+                    FieldKind::Key => {
+                        let chord = if action_hotkey(other).is_some() {
+                            keys.chord_for_action(other)
+                        } else {
+                            self.settings_store
+                                .custom_keys
+                                .get(other)
+                                .copied()
+                                .flatten()
+                        };
+                        let text = chord.and_then(|c| PlayerText::new(&c.display()).ok());
+                        Some(SettingValue::Key(text))
+                    }
+                    FieldKind::Check => Some(SettingValue::Check(
+                        self.settings_store
+                            .bools
+                            .get(other)
+                            .copied()
+                            .unwrap_or(false),
+                    )),
+                    FieldKind::Choice(opts) => {
+                        let chosen = self
+                            .settings_store
+                            .choices
+                            .get(other)
+                            .map(String::as_str)
+                            .or_else(|| opts.first().map(|(_, v)| v.as_str()));
+                        chosen.map(SettingValue::Choice)
+                    }
+                    FieldKind::Slider { min, max } => {
+                        let raw = self
+                            .settings_store
+                            .sliders
+                            .get(other)
+                            .copied()
+                            .unwrap_or(*min);
+                        let clamped =
+                            Amount::from_millis(raw.millis().clamp(min.millis(), max.millis()));
+                        Some(SettingValue::Slider(clamped))
+                    }
+                    FieldKind::DropDown => None,
+                },
             };
             if let Some(value) = val
                 && settings.set(field.panel, value).is_err()
@@ -698,6 +1023,46 @@ impl MenuStage {
                 continue;
             }
         }
+        // Apply stock CSS state classes driven by interrelated settings.
+        let use_custom_res = self
+            .settings_store
+            .choices
+            .get("CustomResolution")
+            .is_some_and(|v| v == "UseCustomResolution");
+        let use_advanced_video = self
+            .settings_store
+            .choices
+            .get("VideoDetails")
+            .is_none_or(|v| v == "UseAdvancedVideoButton");
+        let direct_cast = self
+            .settings_store
+            .bools
+            .get("DirectCastBindingCheckBox")
+            .copied()
+            .unwrap_or(false);
+        let bg = self
+            .settings_store
+            .choices
+            .get("dota_minimap_background_option")
+            .map_or("2", String::as_str);
+        let primary = self
+            .settings_store
+            .choices
+            .get("dota_minimap_primary_option")
+            .map_or("0", String::as_str);
+        let secondary = self
+            .settings_store
+            .choices
+            .get("dota_minimap_secondary_option")
+            .map_or("3", String::as_str);
+        settings.sync_dependent_states(
+            use_custom_res,
+            use_advanced_video,
+            direct_cast,
+            bg,
+            primary,
+            secondary,
+        );
         settings.ui.flush();
         Ok(())
     }
@@ -1102,6 +1467,14 @@ impl MenuStage {
                         .map_err(|e| ClientError::Ui(format!("settings unlisten: {e:?}")))?;
                     settings.ui.flush();
                 }
+            } else if let Some((settings, _)) = &mut self.settings
+                && !settings.search_query().is_empty()
+            {
+                settings
+                    .set_search("")
+                    .map_err(|e| ClientError::Ui(format!("settings search clear: {e:?}")))?;
+                let _ = settings.ui.set_focus(None);
+                settings.ui.flush();
             } else {
                 self.open_settings(false);
             }
@@ -1113,10 +1486,14 @@ impl MenuStage {
             else {
                 return Ok(true);
             };
-            if let Some((_, name)) = self.listening_key.take()
-                && keys.rebind_action(&name, chord).is_err()
-            {
-                self.rebind_errors = self.rebind_errors.saturating_add(1);
+            if let Some((_, name)) = self.listening_key.take() {
+                if action_hotkey(&name).is_some() {
+                    if keys.rebind_action(&name, chord).is_err() {
+                        self.rebind_errors = self.rebind_errors.saturating_add(1);
+                    }
+                } else {
+                    self.settings_store.custom_keys.insert(name, Some(chord));
+                }
             }
             if let Some((settings, _)) = &mut self.settings {
                 settings
@@ -1124,6 +1501,37 @@ impl MenuStage {
                     .map_err(|e| ClientError::Ui(format!("settings unlisten: {e:?}")))?;
             }
             self.sync_settings_values(camera, audio, keys)?;
+            return Ok(true);
+        }
+        if let Some((settings, _)) = &mut self.settings
+            && settings.search_focused()
+        {
+            match code {
+                "Enter" | "NumpadEnter" => {
+                    let _ = settings.ui.set_focus(None);
+                    settings.ui.flush();
+                }
+                "Backspace" => {
+                    let mut next = settings.search_query().to_owned();
+                    next.pop();
+                    settings
+                        .set_search(&next)
+                        .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+                    settings.ui.flush();
+                }
+                _ => {
+                    if let Some(ch) = crate::w3c_printable_char(code, modifiers) {
+                        let mut next = settings.search_query().to_owned();
+                        if next.chars().count() < 64 {
+                            next.push(ch);
+                            settings
+                                .set_search(&next)
+                                .map_err(|e| ClientError::Ui(format!("settings search: {e:?}")))?;
+                            settings.ui.flush();
+                        }
+                    }
+                }
+            }
             return Ok(true);
         }
         Ok(true)
@@ -1136,7 +1544,7 @@ impl MenuStage {
         pointer: SettingsPointer,
         camera: &mut CameraRig,
         audio: &mut AudioStage,
-        keys: &Keys,
+        keys: &mut Keys,
     ) -> Result<(), ClientError> {
         let Some((settings, _)) = &mut self.settings else {
             return Ok(());
@@ -1171,26 +1579,87 @@ impl MenuStage {
                     .map_err(|e| ClientError::Ui(format!("settings select: {e:?}")))?;
                 settings.ui.flush();
             }
-            SettingAction::ClearSearch => {}
-            SettingAction::Choose { field, option } => {
-                let chosen = settings
-                    .fields()
-                    .iter()
-                    .find(|f| f.panel == field)
-                    .and_then(|f| {
-                        if let FieldKind::Choice(opts) = &f.kind {
-                            opts.iter()
-                                .find(|(id, _)| *id == option)
-                                .map(|(_, val)| (f.name.clone(), val.clone()))
-                        } else {
-                            None
-                        }
-                    });
-                if let Some((name, val)) = chosen {
-                    if name == "dota_minimap_position_option" {
-                        self.minimap_right = val == "1";
+            SettingAction::SubSection {
+                section, target, ..
+            } => {
+                settings
+                    .select_subsection(section, target)
+                    .map_err(|e| ClientError::Ui(format!("settings subsection: {e:?}")))?;
+                settings.ui.flush();
+            }
+            SettingAction::ClearSearch => {
+                settings
+                    .set_search("")
+                    .map_err(|e| ClientError::Ui(format!("settings clear search: {e:?}")))?;
+                settings.ui.flush();
+            }
+            SettingAction::ApplyResolution => {
+                self.sync_settings_values(camera, audio, keys)?;
+            }
+            SettingAction::ClearKey(panel) => {
+                if let Some(field) = settings.fields().iter().find(|f| f.panel == panel).cloned() {
+                    if action_hotkey(&field.name).is_some() {
+                        keys.unbind_action(&field.name);
+                    } else {
+                        self.settings_store.custom_keys.insert(field.name, None);
                     }
                     self.sync_settings_values(camera, audio, keys)?;
+                }
+            }
+            SettingAction::ResetDefaults(scope) => {
+                match scope {
+                    ResetScope::Hotkeys => {
+                        keys.reset_defaults();
+                        self.settings_store.reset_hotkeys();
+                    }
+                    ResetScope::Video => {
+                        self.settings_store.reset_video();
+                        if let Some(mode) = self.capabilities.vsync_on_mode()
+                            && self.present_mode != mode
+                        {
+                            self.present_mode = mode;
+                            self.push_command(HostCommand::SetPresentMode(mode));
+                        }
+                    }
+                    ResetScope::Audio => {
+                        audio.set_gains(AudioGains::default());
+                        self.settings_store.reset_audio();
+                    }
+                    ResetScope::PingWheel => {
+                        self.settings_store.reset_ping_wheel();
+                    }
+                }
+                self.sync_settings_values(camera, audio, keys)?;
+            }
+            SettingAction::Choose { field, option } => {
+                let entry = settings.fields().iter().find(|f| f.panel == field).cloned();
+                if let Some(entry) = entry {
+                    match &entry.kind {
+                        FieldKind::Choice(opts) => {
+                            if let Some((_, val)) = opts.iter().find(|(id, _)| *id == option) {
+                                if entry.name == "dota_minimap_position_option" {
+                                    self.minimap_right = val == "1";
+                                } else {
+                                    self.settings_store
+                                        .choices
+                                        .insert(entry.name.clone(), val.clone());
+                                }
+                                self.sync_settings_values(camera, audio, keys)?;
+                            }
+                        }
+                        FieldKind::DropDown => {
+                            if let Ok(opt_panel) = settings.ui.panel(option)
+                                && let Some(val) = opt_panel
+                                    .attr("value")
+                                    .or(opt_panel.name.as_deref())
+                                    .map(str::to_owned)
+                            {
+                                self.settings_store.dropdowns.insert(entry.name, val);
+                            }
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
+                        _ => {}
+                    }
                 }
             }
             SettingAction::Change(panel) => {
@@ -1234,7 +1703,16 @@ impl MenuStage {
                             camera.set_hold_select_to_follow(next);
                             self.sync_settings_values(camera, audio, keys)?;
                         }
-                        _ => {}
+                        other => {
+                            let cur = self
+                                .settings_store
+                                .bools
+                                .get(other)
+                                .copied()
+                                .unwrap_or(false);
+                            self.settings_store.bools.insert(other.to_owned(), !cur);
+                            self.sync_settings_values(camera, audio, keys)?;
+                        }
                     },
                     FieldKind::Slider { .. } => {
                         if let Some(amount) = settings.slider_value_at(panel, pt) {
@@ -1264,7 +1742,9 @@ impl MenuStage {
                                     let speed_int = (millis / 1000).clamp(2000, 8000) as i32;
                                     camera.set_pan_speed(at, Fixed::from_int(speed_int));
                                 }
-                                _ => {}
+                                other => {
+                                    self.settings_store.sliders.insert(other.to_owned(), amount);
+                                }
                             }
                             self.sync_settings_values(camera, audio, keys)?;
                         }
