@@ -28,7 +28,7 @@ use gemdota2_client::{
     overlay_pages::OverlayPageSource,
 };
 use gemdota2_draw::{
-    Bone, MAX_PARTICLE_DRAWS, OverlayPageId, PORTABLE_MAX_BUFFER_BYTES, SpriteDraw,
+    Bone, MAX_PARTICLE_DRAWS, OverlayPageId, PORTABLE_MAX_BUFFER_BYTES, ResidencyKey, SpriteDraw,
 };
 use gemdota2_engine::api::{
     AllyClick, CameraRig, FrameHeader, Gesture, Hover, Input, Instant, Keys, MatchHud,
@@ -38,8 +38,9 @@ use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenParticleScene,
-    OffscreenPlan, OffscreenScenePanel, Overlay, Page, PageId, Projection, Renderer, Scene,
-    Transform as GpuTransform, Upload, WorldInstance, from_wgpu_format, texture_page,
+    OffscreenPlan, OffscreenScenePanel, Overlay, Page, PageId, PreparedWorld, Projection,
+    RenderDevice, Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance,
+    from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{collections::BTreeMap, sync::Arc};
@@ -101,14 +102,13 @@ impl From<gemdota2_render::Error> for PresentError {
 }
 
 struct GpuTarget {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    render_device: RenderDevice,
     format: PageFormat,
     size: [u32; 2],
     batching: Batching,
 }
 
-struct GpuScene {
+pub(crate) struct GpuScene {
     revision: u64,
     epoch: u64,
     size: [u32; 2],
@@ -120,7 +120,15 @@ struct GpuScene {
     actor_pool_caps: BTreeMap<ModelId, usize>,
     particle_pages: BTreeMap<Link<Texture>, PageId>,
     has_overlay: bool,
+    #[cfg(feature = "snapshot")]
+    base_overlay_pages: usize,
     uploaded_overlay_pages: usize,
+    #[cfg(feature = "snapshot")]
+    signature: Option<capture::SceneSignature>,
+    #[cfg(feature = "snapshot")]
+    initial_overlay_fallbacks: u64,
+    #[cfg(feature = "snapshot")]
+    initial_particle_failures: u64,
 }
 
 /// Thin GPU presenter wrapping pure-CPU `gemdota2_client::Client` and driving `Renderer`.
@@ -134,6 +142,8 @@ pub struct Presenter {
     particle_upload_failures: u64,
     particle_draws_dropped: u64,
     actors_capped: u64,
+    #[cfg(feature = "snapshot")]
+    capture_pool: Option<capture::SharedScenePool>,
     #[cfg(feature = "snapshot")]
     last_capture: Option<capture::LastPresent>,
 }
@@ -157,6 +167,8 @@ impl Presenter {
             particle_draws_dropped: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
+            capture_pool: None,
+            #[cfg(feature = "snapshot")]
             last_capture: None,
         }
     }
@@ -175,6 +187,10 @@ impl Presenter {
         self.client
     }
 
+    pub fn set_hydration_cache(&mut self, cache: Arc<gemdota2_client::hydrate::HydrationCache>) {
+        self.client.set_hydration_cache(cache);
+    }
+
     pub fn attach_gpu(
         &mut self,
         device: wgpu::Device,
@@ -183,18 +199,45 @@ impl Presenter {
         size: [u32; 2],
         batching: Batching,
     ) -> Result<(), PresentError> {
+        let rd = RenderDevice::new(device, queue);
+        self.attach_render_device(rd, format, size, batching)
+    }
+
+    /// Attach a shared `RenderDevice` (reusing compiled shaders, layouts, samplers,
+    /// pipelines, and immutable GPU texture views) for presentation.
+    pub fn attach_render_device(
+        &mut self,
+        render_device: RenderDevice,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+        batching: Batching,
+    ) -> Result<(), PresentError> {
         let clamped = [size[0].max(1), size[1].max(1)];
         let page_format = from_wgpu_format(format)?;
         self.client.resize(clamped);
         self.gpu = Some(GpuTarget {
-            device,
-            queue,
+            render_device,
             format: page_format,
             size: clamped,
             batching,
         });
         self.scene = None;
         Ok(())
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn set_capture_pool(&mut self, pool: Option<capture::SharedScenePool>) {
+        self.capture_pool = pool;
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn return_cached_scene(&mut self) {
+        if let Some(pool) = &self.capture_pool
+            && let Some(scene) = self.scene.take()
+            && let Some(sig) = scene.signature.clone()
+        {
+            pool.with_mut(|guard| guard.put_scene(sig, scene));
+        }
     }
 
     // --- Narrow explicit host-safe forwarding methods (no Deref to Client) ---
@@ -686,6 +729,13 @@ impl Presenter {
         self.last_capture.as_ref()
     }
 
+    /// Run the pure-CPU prefix of `present` (`advance_frame` + `sync_scene_state`).
+    #[cfg(feature = "snapshot")]
+    pub fn prepare_cpu_frame(&mut self, at: Instant) -> Result<Option<FrameHeader>, PresentError> {
+        self.client.advance_frame(at)?;
+        Ok(self.client.sync_scene_state(at)?)
+    }
+
     /// Advance the pure-CPU client, rebuild GPU residency only when `scene_revision` or `epoch`
     /// changes, consume the canonical `DrawFrame`, and render one frame into `output`.
     pub fn present(
@@ -704,16 +754,102 @@ impl Presenter {
         let Some(cut) = self.client.sync_scene_state(at)? else {
             return Ok(None);
         };
+        self.present_with_cut(at, cut, output)
+    }
+
+    pub(crate) fn present_with_cut(
+        &mut self,
+        at: Instant,
+        cut: FrameHeader,
+        output: &wgpu::TextureView,
+    ) -> Result<Option<FrameStats>, PresentError> {
         let revision = self.client.scene_revision();
-        let gpu = self.gpu.as_ref().expect("checked gpu present");
+        let gpu = self
+            .gpu
+            .as_ref()
+            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
 
         let need_rebuild = self.scene.as_ref().is_none_or(|s| s.revision != revision);
         if need_rebuild {
+            #[cfg(feature = "snapshot")]
+            let reused = if let Some(pool) = &self.capture_pool {
+                if let Some(prev) = self.scene.take()
+                    && let Some(prev_sig) = prev.signature.clone()
+                {
+                    pool.with_mut(|guard| guard.put_scene(prev_sig, prev));
+                }
+                let sig =
+                    capture::SceneSignature::from_client(gpu.format, gpu.batching, &self.client);
+                let hit = pool.with_mut(|g| g.take_scene(&sig)).flatten();
+                if let Some(mut cached) = hit {
+                    cached.renderer.reset_for_capture(
+                        Epoch::new(cut.epoch),
+                        cut.sequence,
+                        gpu.size,
+                        cached.base_overlay_pages,
+                    )?;
+                    cached
+                        .projection
+                        .rebase(Epoch::new(cut.epoch), cut.sequence);
+                    cached.revision = revision;
+                    cached.epoch = cut.epoch;
+                    cached.size = gpu.size;
+                    cached.uploaded_overlay_pages = cached.base_overlay_pages;
+                    self.overlay_upload_fallbacks = self
+                        .overlay_upload_fallbacks
+                        .saturating_add(cached.initial_overlay_fallbacks);
+                    self.particle_upload_failures = self
+                        .particle_upload_failures
+                        .saturating_add(cached.initial_particle_failures);
+                    Some((cached, sig))
+                } else {
+                    let prepared_world = get_or_build_prepared_world(pool, &self.client);
+                    let mut initial_fallbacks = 0u64;
+                    let mut initial_failures = 0u64;
+                    let mut built = rebuild_gpu_scene(
+                        gpu,
+                        &self.client,
+                        cut,
+                        revision,
+                        prepared_world.as_deref(),
+                        &mut initial_fallbacks,
+                        &mut initial_failures,
+                    )?;
+                    built.signature = Some(sig.clone());
+                    built.initial_overlay_fallbacks = initial_fallbacks;
+                    built.initial_particle_failures = initial_failures;
+                    self.overlay_upload_fallbacks = self
+                        .overlay_upload_fallbacks
+                        .saturating_add(initial_fallbacks);
+                    self.particle_upload_failures = self
+                        .particle_upload_failures
+                        .saturating_add(initial_failures);
+                    Some((built, sig))
+                }
+            } else {
+                None
+            };
+            #[cfg(feature = "snapshot")]
+            let built = if let Some((scene, _)) = reused {
+                scene
+            } else {
+                rebuild_gpu_scene(
+                    gpu,
+                    &self.client,
+                    cut,
+                    revision,
+                    None,
+                    &mut self.overlay_upload_fallbacks,
+                    &mut self.particle_upload_failures,
+                )?
+            };
+            #[cfg(not(feature = "snapshot"))]
             let built = rebuild_gpu_scene(
                 gpu,
                 &self.client,
                 cut,
                 revision,
+                None,
                 &mut self.overlay_upload_fallbacks,
                 &mut self.particle_upload_failures,
             )?;
@@ -735,16 +871,24 @@ impl Presenter {
             if scene.has_overlay {
                 let entries = self.client.overlay_page_entries();
                 if entries.len() > scene.uploaded_overlay_pages {
+                    let keys = self.client.overlay_page_keys();
                     let app = self.client.session().app();
                     let (pack, assets) = (app.pack(), app.assets());
-                    for entry in &entries[scene.uploaded_overlay_pages..] {
-                        let owned = stage_overlay_page(
+                    for (idx, entry) in entries
+                        .iter()
+                        .enumerate()
+                        .skip(scene.uploaded_overlay_pages)
+                    {
+                        let (owned, cache_key) = stage_overlay_page(
                             entry,
+                            keys.get(idx).copied(),
                             pack,
                             assets,
                             &mut self.overlay_upload_fallbacks,
                         );
-                        let added = scene.renderer.add_overlay_page(&owned.as_page())?;
+                        let added = scene
+                            .renderer
+                            .add_overlay_page_cached(cache_key, &owned.as_page())?;
                         debug_assert_eq!(added.get() as usize, scene.uploaded_overlay_pages);
                         scene.uploaded_overlay_pages += 1;
                     }
@@ -977,25 +1121,69 @@ fn placeholder_overlay_page() -> OwnedPage {
     }
 }
 
+fn pack_texture_cache_key(graph: [u8; 32], link: Link<Texture>) -> ResidencyKey {
+    let mut buf = [0u8; 48];
+    buf[..32].copy_from_slice(&graph);
+    buf[32..].copy_from_slice(&link.digest());
+    ResidencyKey::from_tagged(b"render.pack_tex.", &buf)
+}
+
 fn stage_overlay_page(
     source: &OverlayPageSource,
+    entry_key: Option<ResidencyKey>,
     pack: Option<&Pack>,
     assets: Option<&Assets>,
     fallbacks: &mut u64,
-) -> OwnedPage {
+) -> (OwnedPage, Option<ResidencyKey>) {
     match source {
-        OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => placeholder_overlay_page(),
-        OverlayPageSource::Owned(page) => page.clone(),
+        OverlayPageSource::GlyphAtlas | OverlayPageSource::Dynamic(_) => {
+            (placeholder_overlay_page(), None)
+        }
+        OverlayPageSource::Owned(page) => (page.clone(), entry_key),
         OverlayPageSource::Pack(link) => {
             if let (Some(pack), Some(assets)) = (pack, assets)
                 && let Ok(page) = texture_page(pack, assets, *link)
             {
-                return page;
+                return (page, Some(pack_texture_cache_key(pack.graph(), *link)));
             }
             *fallbacks = fallbacks.saturating_add(1);
-            placeholder_overlay_page()
+            (placeholder_overlay_page(), None)
         }
     }
+}
+
+#[cfg(feature = "snapshot")]
+fn get_or_build_prepared_world(
+    pool: &capture::SharedScenePool,
+    client: &Client,
+) -> Option<Arc<PreparedWorld>> {
+    let app = client.session().app();
+    let (pack, assets) = (app.pack()?, app.assets()?);
+    let desc = app.descriptor();
+    let world = gemdota2_client::hydrate::ready_world(pack, assets, desc)?;
+    let water_flow = gemdota2_client::hydrate::ready_water_flow(pack, assets, desc);
+    let key = (
+        pack.graph(),
+        assets.census().ready,
+        desc.and_then(|d| d.map_world),
+        water_flow,
+    );
+    if let Some(cached) = pool.with(|guard| guard.get_prepared_world(&key)).flatten() {
+        return Some(cached);
+    }
+    let world_budget =
+        Upload::max_draws().saturating_sub(ACTOR_BUCKET_BUDGET + RESERVED_BUCKET_HEADROOM);
+    let prepared = Arc::new(PreparedWorld::build(
+        pack,
+        assets,
+        world,
+        water_flow,
+        world_budget,
+        PORTABLE_MAX_BUFFER_BYTES,
+        768 << 20,
+    ));
+    pool.with_mut(|guard| guard.put_prepared_world(key, Arc::clone(&prepared)));
+    Some(prepared)
 }
 
 fn rebuild_gpu_scene(
@@ -1003,6 +1191,7 @@ fn rebuild_gpu_scene(
     client: &Client,
     cut: FrameHeader,
     revision: u64,
+    prepared_world: Option<&PreparedWorld>,
     overlay_upload_fallbacks: &mut u64,
     particle_upload_failures: &mut u64,
 ) -> Result<GpuScene, PresentError> {
@@ -1032,16 +1221,26 @@ fn rebuild_gpu_scene(
     };
     let app = client.session().app();
     let (pack_opt, assets_opt) = (app.pack(), app.assets());
-    let staged_overlay: Vec<OwnedPage> = if has_overlay {
-        client
-            .overlay_page_entries()
-            .iter()
-            .skip(1)
-            .map(|entry| stage_overlay_page(entry, pack_opt, assets_opt, overlay_upload_fallbacks))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let mut staged_overlay: Vec<OwnedPage> = Vec::new();
+    let mut overlay_cache_keys: Vec<Option<ResidencyKey>> = Vec::new();
+    if has_overlay {
+        let entries = client.overlay_page_entries();
+        let keys = client.overlay_page_keys();
+        staged_overlay.reserve(entries.len().saturating_sub(1));
+        overlay_cache_keys.reserve(entries.len());
+        overlay_cache_keys.push(None); // Slot 0: mutable glyph atlas
+        for (idx, entry) in entries.iter().enumerate().skip(1) {
+            let (page, cache_key) = stage_overlay_page(
+                entry,
+                keys.get(idx).copied(),
+                pack_opt,
+                assets_opt,
+                overlay_upload_fallbacks,
+            );
+            staged_overlay.push(page);
+            overlay_cache_keys.push(cache_key);
+        }
+    }
     let extra: Vec<Page<'_>> = staged_overlay.iter().map(OwnedPage::as_page).collect();
     let uploaded_overlay_pages = if has_overlay { 1 + extra.len() } else { 0 };
     let overlay_cap = gemdota2_client::hud::DEFAULT_OVERLAY_CAPACITY;
@@ -1113,14 +1312,22 @@ fn rebuild_gpu_scene(
         // Fixed deterministic world budget independent of how many unit templates have been seen.
         let world_budget =
             Upload::max_draws().saturating_sub(ACTOR_BUCKET_BUDGET + RESERVED_BUCKET_HEADROOM);
-        let (world_model, world_instances) = if let Some(world) =
-            gemdota2_client::hydrate::ready_world(pack, assets, desc)
-        {
-            let uploaded = upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?;
-            (uploaded.static_model, uploaded.instances)
-        } else {
-            (None, Vec::new())
-        };
+        let (world_model, world_instances) =
+            if let Some(world) = gemdota2_client::hydrate::ready_world(pack, assets, desc) {
+                let uploaded = if let Some(prepared) = prepared_world {
+                    upload.world_scene_prepared(
+                        prepared,
+                        world,
+                        world_budget,
+                        PORTABLE_MAX_BUFFER_BYTES,
+                    )?
+                } else {
+                    upload.world_scene(world, world_budget, PORTABLE_MAX_BUFFER_BYTES)?
+                };
+                (uploaded.static_model, uploaded.instances)
+            } else {
+                (None, Vec::new())
+            };
 
         let mut particle_pages = BTreeMap::new();
         for &link in client.particle_texture_links() {
@@ -1134,11 +1341,18 @@ fn rebuild_gpu_scene(
             }
         }
 
+        let page_keys = upload.page_keys();
         let overlay_atlas = has_overlay.then_some((glyph_atlas, overlay_cap));
         let (renderer, projection) =
             upload.scene_with_overlay(cut, fog_size, overlay_atlas, &extra, |scene| {
                 Ok::<_, gemdota2_render::Error>((
-                    Renderer::new(&gpu.device, &gpu.queue, config, scene)?,
+                    Renderer::with_device_cached(
+                        &gpu.render_device,
+                        config,
+                        scene,
+                        &page_keys,
+                        &overlay_cache_keys,
+                    )?,
                     Projection::new(scene, &limits)?,
                 ))
             })?;
@@ -1170,7 +1384,13 @@ fn rebuild_gpu_scene(
             fog_size,
             overlay,
         };
-        let renderer = Renderer::new(&gpu.device, &gpu.queue, config, &scene)?;
+        let renderer = Renderer::with_device_cached(
+            &gpu.render_device,
+            config,
+            &scene,
+            &[],
+            &overlay_cache_keys,
+        )?;
         let projection = Projection::new(&scene, &limits)?;
         (
             renderer,
@@ -1195,6 +1415,14 @@ fn rebuild_gpu_scene(
         actor_pool_caps,
         particle_pages,
         has_overlay,
+        #[cfg(feature = "snapshot")]
+        base_overlay_pages: uploaded_overlay_pages,
         uploaded_overlay_pages,
+        #[cfg(feature = "snapshot")]
+        signature: None,
+        #[cfg(feature = "snapshot")]
+        initial_overlay_fallbacks: 0,
+        #[cfg(feature = "snapshot")]
+        initial_particle_failures: 0,
     })
 }

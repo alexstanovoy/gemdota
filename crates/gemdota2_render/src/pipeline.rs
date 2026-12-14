@@ -1,5 +1,6 @@
 use crate::{
-    Blend, Config, Material,
+    Blend, Config, Material, PageFormat,
+    device::RenderDevice,
     gpu::*,
     texture::{self, DEPTH, HDR},
 };
@@ -114,16 +115,17 @@ pub(crate) struct Bindings<'a> {
 
 impl SurfacePass {
     pub fn new(
-        device: &Device,
+        rd: &RenderDevice,
         inputs: Bindings<'_>,
         materials: &[Material],
         buckets: &[GpuBucket],
         fixed: bool,
     ) -> Self {
-        let scene_layout = Surface0::layout(device);
-        let page_layout = Surface1::layout(device);
-        let light_layout = Surface2::layout(device);
-        let repeat_sampler = sampler(device, true, false);
+        let device = rd.device();
+        let scene_layout = rd.surface_scene_layout.clone();
+        let page_layout = &rd.surface_page_layout;
+        let light_layout = rd.surface_light_layout.clone();
+        let repeat_sampler = rd.repeat_sampler.clone();
         let scene = Surface0 {
             frame: inputs.frame,
             slots: inputs.slots,
@@ -132,8 +134,8 @@ impl SurfacePass {
             repeat_sampler: &repeat_sampler,
         }
         .bind(device, &scene_layout);
-        let clamp_sampler = sampler(device, false, false);
-        let compare_sampler = sampler(device, false, true);
+        let clamp_sampler = rd.clamp_sampler.clone();
+        let compare_sampler = rd.compare_sampler.clone();
         let lighting = Surface2 {
             sight: &inputs.fog.create_view(&Default::default()),
             clamp_sampler: &clamp_sampler,
@@ -165,19 +167,9 @@ impl SurfacePass {
                     fresnel_warp: view(normal(2).or(m.fresnel)),
                     diffuse_warp: view(normal(3).or(m.diffuse_warp)),
                 }
-                .bind(device, &page_layout)
+                .bind(device, page_layout)
             })
             .collect();
-        let module = shader(
-            device,
-            "surface",
-            include_str!(concat!(env!("OUT_DIR"), "/surface.wgsl")),
-        );
-        let main = layout(
-            device,
-            &[Some(&scene_layout), Some(&page_layout), Some(&light_layout)],
-        );
-        let depth = layout(device, &[Some(&scene_layout), Some(&page_layout)]);
         let mut variants = Vec::new();
         let mut keys = Vec::new();
         let per_draw = buckets
@@ -189,8 +181,7 @@ impl SurfacePass {
                 if let Some(index) = keys.iter().position(|&other| key == other) {
                     return index;
                 }
-                let layout = if shadow { &depth } else { &main };
-                variants.push(surface(device, &module, layout, material, shadow, fixed));
+                variants.push(rd.surface_pipeline(material, shadow, fixed));
                 keys.push(key);
                 keys.len() - 1
             })
@@ -283,7 +274,7 @@ const _: () = {
     assert!(std::mem::offset_of!(GpuVertex, weights) == VERTEX[5].offset as usize);
 };
 
-fn surface(
+pub(crate) fn create_surface_pipeline(
     device: &Device,
     module: &ShaderModule,
     layout: &wgpu::PipelineLayout,
@@ -369,44 +360,46 @@ pub(crate) struct Composite {
     group_layout: BindGroupLayout,
 }
 
+pub(crate) fn create_composite_pipeline(
+    device: &Device,
+    module: &ShaderModule,
+    pipe_layout: &wgpu::PipelineLayout,
+    format: PageFormat,
+) -> RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        layout: Some(pipe_layout),
+        label: Some("composite"),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("fullscreen"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("composite"),
+            compilation_options: Default::default(),
+            targets: &[Some(color(texture::to_wgpu_format(format), Blend::Opaque))],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Composite {
-    pub fn new(device: &Device, frame: &wgpu::Buffer, targets: &Targets, config: Config) -> Self {
-        let module = shader(
-            device,
-            "composite",
-            include_str!(concat!(env!("OUT_DIR"), "/post.wgsl")),
-        );
-        let group = Post0::layout(device);
+    pub fn new(rd: &RenderDevice, frame: &wgpu::Buffer, targets: &Targets, config: Config) -> Self {
+        let device = rd.device();
+        let group = rd.post_layout.clone();
         let bind = Post0 {
             frame,
             hdr: &targets.hdr,
             selection: &targets.selection,
         }
         .bind(device, &group);
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            layout: Some(&layout(device, &[Some(&group)])),
-            label: Some("composite"),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("fullscreen"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("composite"),
-                compilation_options: Default::default(),
-                targets: &[Some(color(
-                    texture::to_wgpu_format(config.format),
-                    Blend::Opaque,
-                ))],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = rd.composite_pipeline(config.format);
         Self {
             pipeline,
             bind,

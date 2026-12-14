@@ -11,7 +11,9 @@ pub use crate::{
 };
 
 #[cfg(feature = "snapshot")]
-pub use crate::capture::{self, CaptureSpec, FrameCapture, execute_capture};
+pub use crate::capture::{
+    self, CaptureSession, CaptureSpec, FrameCapture, execute_capture, execute_capture_cached,
+};
 
 pub use dotaoss_proto::{Role, SlotId, Team};
 

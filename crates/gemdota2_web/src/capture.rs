@@ -2,12 +2,15 @@
 //! Compiled strictly behind `snapshot` + `deterministic-render` on `wasm32`,
 //! and rejected in production builds by `tools/product_guard.rs`.
 use gemdota2_assets::{
-    Descriptor, Request,
+    Completion, Descriptor, Request,
     web::{Budget, Manifest, WebPack},
 };
-use gemdota2_present::api::{CaptureSpec, Clock, Manual, Match, Presenter, execute_capture, gpu};
+use gemdota2_present::api::{
+    CaptureSession, CaptureSpec, Clock, Manual, Match, Presenter, execute_capture,
+    execute_capture_cached, gpu,
+};
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -40,16 +43,18 @@ enum RunnerPack {
         desc: Box<Descriptor>,
         web_pack: WebPack,
         requests: Vec<Request>,
-        shards: BTreeMap<usize, Vec<u8>>,
+        shards: BTreeMap<usize, Completion>,
     },
 }
 
-/// Reusable headless WebGPU capture runner holding one WebGPU device and a
-/// verified HTTP-206 pack bundle across isolated per-spec `Presenter` runs.
+/// Reusable headless WebGPU capture runner holding one WebGPU device, a
+/// `CaptureSession` cache, and a verified decoded HTTP-206 pack bundle across
+/// isolated per-spec `Presenter` runs.
 #[wasm_bindgen]
 pub struct WebCaptureRunner {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    session: RefCell<Option<CaptureSession>>,
     adapter_label: String,
     pack: Option<RunnerPack>,
 }
@@ -67,9 +72,11 @@ impl WebCaptureRunner {
             ctx.info.backend,
             ctx.tier.expect("compression tier required")
         );
+        let session = CaptureSession::new(ctx.device.clone(), ctx.queue.clone());
         Ok(WebCaptureRunner {
             device: ctx.device,
             queue: ctx.queue,
+            session: RefCell::new(Some(session)),
             adapter_label,
             pack: None,
         })
@@ -160,12 +167,12 @@ impl WebCaptureRunner {
             .range(req)
             .and_then(|r| r.check_headers(status, content_range, bytes.len()))
             .map_err(|e| JsValue::from_str(&format!("shard {ordinal} headers: {e}")))?;
-        // Verify BLAKE3 shard digest at ingest while keeping compressed shard bytes in memory.
-        web_pack
+        // Verify BLAKE3 shard digest and retain immutable decoded pages (Arc<[Page]>) directly.
+        let completion = web_pack
             .pack()
             .decode(req, bytes)
             .map_err(|e| JsValue::from_str(&format!("shard {ordinal} verify: {e}")))?;
-        shards.insert(idx, bytes.to_vec());
+        shards.insert(idx, completion);
         Ok(())
     }
 
@@ -176,6 +183,67 @@ impl WebCaptureRunner {
     ) -> Result<CaptureOutput, JsValue> {
         let spec = CaptureSpec::from_json(spec_json)
             .map_err(|e| JsValue::from_str(&format!("spec: {e}")))?;
+        let (mut presenter, base) = self.mount_presenter(&spec, recording_bytes)?;
+        let mut session = self
+            .session
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| JsValue::from_str("concurrent web capture in progress"))?;
+        let result = execute_capture_cached(
+            &mut session,
+            &mut presenter,
+            base,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            &spec,
+            "web-webgpu",
+        )
+        .await;
+        *self.session.borrow_mut() = Some(session);
+        let capture = result.map_err(|e| JsValue::from_str(&format!("execute capture: {e}")))?;
+        let json = capture
+            .to_json()
+            .map_err(|e| JsValue::from_str(&format!("encode json: {e}")))?;
+        Ok(CaptureOutput {
+            json,
+            rgba8: capture.rgba8,
+        })
+    }
+
+    /// Execute one cold, uncached capture (bypassing `CaptureSession` device/hydration/scene caches)
+    /// for automated cold-vs-warm bitwise parity verification on Chromium WebGPU.
+    pub async fn capture_cold(
+        &self,
+        spec_json: &str,
+        recording_bytes: &[u8],
+    ) -> Result<CaptureOutput, JsValue> {
+        let spec = CaptureSpec::from_json(spec_json)
+            .map_err(|e| JsValue::from_str(&format!("spec: {e}")))?;
+        let (mut presenter, base) = self.mount_presenter(&spec, recording_bytes)?;
+        let capture = execute_capture(
+            &mut presenter,
+            base,
+            &self.device,
+            &self.queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            &spec,
+            "web-webgpu",
+        )
+        .await
+        .map_err(|e| JsValue::from_str(&format!("execute cold capture: {e}")))?;
+        let json = capture
+            .to_json()
+            .map_err(|e| JsValue::from_str(&format!("encode json: {e}")))?;
+        Ok(CaptureOutput {
+            json,
+            rgba8: capture.rgba8,
+        })
+    }
+
+    fn mount_presenter(
+        &self,
+        spec: &CaptureSpec,
+        recording_bytes: &[u8],
+    ) -> Result<(Presenter, gemdota2_present::api::Instant), JsValue> {
         let Some(RunnerPack::Loaded {
             desc,
             web_pack,
@@ -201,11 +269,10 @@ impl WebCaptureRunner {
             .map_err(|e| JsValue::from_str(&format!("mount pack: {e}")))?;
         let reqs: Vec<Request> = web_pack.pack().requests(epoch).collect();
         for (idx, req) in reqs.into_iter().enumerate() {
-            if let Some(bytes) = shards.get(&idx) {
-                let completion = web_pack
-                    .pack()
-                    .decode(req, bytes)
-                    .map_err(|e| JsValue::from_str(&format!("decode shard {idx}: {e}")))?;
+            if let Some(stored) = shards.get(&idx) {
+                let completion = stored
+                    .rebind(req)
+                    .map_err(|e| JsValue::from_str(&format!("rebind shard {idx}: {e}")))?;
                 presenter
                     .on_pack_ready(base, completion)
                     .map_err(|e| JsValue::from_str(&format!("publish shard {idx}: {e}")))?;
@@ -215,24 +282,7 @@ impl WebCaptureRunner {
                     .map_err(|e| JsValue::from_str(&format!("missing shard {idx}: {e}")))?;
             }
         }
-        let capture = execute_capture(
-            &mut presenter,
-            base,
-            &self.device,
-            &self.queue,
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            &spec,
-            "web-webgpu",
-        )
-        .await
-        .map_err(|e| JsValue::from_str(&format!("execute capture: {e}")))?;
-        let json = capture
-            .to_json()
-            .map_err(|e| JsValue::from_str(&format!("encode json: {e}")))?;
-        Ok(CaptureOutput {
-            json,
-            rgba8: capture.rgba8,
-        })
+        Ok((presenter, base))
     }
 }
 

@@ -150,6 +150,7 @@ pub struct Client {
     fog: fog::FogGrid,
     scene_reader: SceneReader,
     audio: audio::AudioStage,
+    hydration_cache: Option<Arc<hydrate::HydrationCache>>,
     hydrated: hydrate::Hydrated,
     overlay_pages: overlay_pages::OverlayPageRegistry,
     viewport: [u32; 2],
@@ -162,6 +163,8 @@ pub struct Client {
     last_digest: Option<FrameDigest>,
     input_errors: u64,
     pending_scrub_seek: Option<(Instant, Tick)>,
+    last_at: Instant,
+    settings_requested: bool,
 }
 
 impl Client {
@@ -184,6 +187,7 @@ impl Client {
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
             scene_reader: SceneReader::default(),
             audio: audio::AudioStage::silent(at),
+            hydration_cache: None,
             hydrated: hydrate::Hydrated::default(),
             overlay_pages: overlay_pages::OverlayPageRegistry::new(),
             viewport: clamped,
@@ -196,7 +200,15 @@ impl Client {
             last_digest: None,
             input_errors: 0,
             pending_scrub_seek: None,
+            last_at: at,
+            settings_requested: false,
         }
+    }
+
+    /// Attach a shared immutable `HydrationCache` keyed by `Pack::graph()`.
+    pub fn set_hydration_cache(&mut self, cache: Arc<hydrate::HydrationCache>) {
+        self.hydrated.shared_cache = Some(Arc::clone(&cache));
+        self.hydration_cache = Some(cache);
     }
 
     fn bump_scene_revision(&mut self) {
@@ -225,13 +237,18 @@ impl Client {
                 observe_tick(audio, effects, terrain, &ctx);
             },
         )?;
-        self.hydrated = hydrate::Hydrated::default();
+        self.hydrated = hydrate::Hydrated {
+            shared_cache: self.hydration_cache.clone(),
+            ..hydrate::Hydrated::default()
+        };
         self.overlay_pages.reset();
         self.cast.reset();
         self.effects.reset_compiled();
         self.hud.clear();
         self.menu.clear();
         self.last_active_surface = ActiveSurface::None;
+        self.settings_requested = false;
+        self.last_at = at;
         self.audio.clear();
         if !self.custom_terrain {
             self.terrain = TerrainGrid::default();
@@ -358,18 +375,44 @@ impl Client {
         })
     }
 
-    /// Hydrate keys, terrain, Panorama HUD, audio, and particles from newly-ready pack shards.
+    /// Hydrate keys, terrain, active Panorama screens, audio, and particles from newly-ready pack shards.
     pub fn hydrate_pack(&mut self, at: Instant) {
+        self.last_at = at;
+        let phase = self.phase();
+        let want_settings = self.settings_requested
+            || self.menu.settings_open()
+            || self.menu.settings_needs_remount();
+        let want_hud = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
+        let want_selection = phase == Phase::Selecting;
+        let want_dashboard = !want_settings
+            && matches!(
+                phase,
+                Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+            );
+
         let app = self.session.app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return;
         };
         let version = app.residency_version();
+        let need_hud = want_hud
+            && !self.hydrated.hud_hydrated
+            && !self.hydrated.hud_failed
+            && !self.hud.is_mounted();
+        let need_dashboard =
+            want_dashboard && !self.hydrated.dashboard_hydrated && !self.menu.has_dashboard();
+        let need_settings = want_settings
+            && (!self.hydrated.settings_hydrated
+                || !self.menu.has_settings()
+                || self.menu.settings_needs_remount());
+        let need_selection =
+            want_selection && !self.hydrated.selection_hydrated && !self.menu.has_selection();
         let all_hydrated = (self.hydrated.keys_hydrated || self.hydrated.keys_failed)
             && (self.hydrated.terrain_hydrated || self.hydrated.terrain_failed)
-            && (self.hydrated.hud_hydrated || self.hydrated.hud_failed)
-            && self.hydrated.menu_hydrated
-            && !self.menu.settings_needs_remount()
+            && !need_hud
+            && !need_dashboard
+            && !need_settings
+            && !need_selection
             && self.hydrated.particles_hydrated
             && self.hydrated.audio_hydrated;
         if all_hydrated && self.hydrated.last_residency_version == version {
@@ -422,32 +465,69 @@ impl Client {
             }
         }
 
-        // 2. Stock Panorama HUD from cooked layouts/CSS/fonts/locales/ShopCatalog/HudArt.
+        // 2. Stock Panorama screens mounted on demand for the active phase/modal.
         let mut hud_mounted = false;
-        if !self.hydrated.hud_hydrated
-            && !self.hydrated.hud_failed
-            && !self.hud.is_mounted()
+        let need_any_menu = need_dashboard || need_settings || need_selection;
+        let panorama_shared = if (need_hud || need_any_menu)
             && let Some(desc) = desc
         {
+            match hydrate::resolve_panorama_shared(&mut self.hydrated, pack, assets, desc) {
+                Some(Ok(shared)) => Some(shared),
+                Some(Err(local_errors)) => {
+                    if need_hud {
+                        self.hydrated.errors.merge(local_errors);
+                        if local_errors.total() > 0 {
+                            self.hydrated.hud_failed = true;
+                        } else if assets.census().pending == 0 {
+                            self.hydrated.hud_hydrated = true;
+                        }
+                    }
+                    if assets.census().pending == 0 {
+                        if need_dashboard {
+                            self.hydrated.dashboard_hydrated = true;
+                        }
+                        if need_settings {
+                            self.hydrated.settings_hydrated = true;
+                        }
+                        if need_selection {
+                            self.hydrated.selection_hydrated = true;
+                        }
+                    }
+                    None
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        if need_hud
+            && let Some(desc) = desc
+            && let Some(shared) = &panorama_shared
+        {
             let before_errors = self.hydrated.errors.total();
-            if let Some(built) = hydrate::build_hud_from_pack(
+            if let Some(built) = hydrate::build_hud_with_shared(
                 pack,
                 assets,
                 desc,
+                shared,
                 self.viewport,
                 at,
                 &mut self.hydrated.errors,
             ) {
+                self.hydrated.hud_image_links.extend(built.image_links);
                 let (texture_regions, regions) = hydrate::register_overlay_textures(
                     &mut self.overlay_pages,
                     pack,
                     assets,
                     &built.texture_links,
-                    &built.image_links,
+                    &self.hydrated.hud_image_links,
                 );
                 self.hydrated.hud_texture_links = built.texture_links;
-                self.hydrated.hud_image_links = built.image_links;
-                if self.hud.mount(built.hud, Vec::new(), regions).is_ok() {
+                if self
+                    .hud
+                    .mount(built.hud, Vec::new(), regions.clone())
+                    .is_ok()
+                {
                     if let Some((_, surface)) = &mut self.hud.hud {
                         surface.texture_links = self.hydrated.hud_texture_links.clone();
                         surface.texture_regions = texture_regions;
@@ -466,99 +546,160 @@ impl Client {
             }
         }
 
-        // 2b. Stock Panorama Menu screens (Dashboard, Settings, Hero Pick/Draft).
+        // 2b. Stock Panorama Menu screens (mounted on demand: Dashboard, Settings, SelectionScreen).
         let mut menu_mounted = false;
-        if (!self.hydrated.menu_hydrated || self.menu.settings_needs_remount())
+        let mut menu_regions_updated = false;
+        if need_any_menu
             && let Some(desc) = desc
+            && let Some(shared) = &panorama_shared
         {
             let caps = self.menu.capabilities().clone();
-            if let Some(built) = hydrate::build_menu_from_pack(
-                pack,
-                assets,
-                desc,
-                self.viewport,
-                at,
-                caps.can_quit,
-                |k| menu::accept_setting_key(k, &caps),
-            ) {
-                self.hydrated.hud_image_links.extend(built.image_links);
-                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+            if need_dashboard {
+                match hydrate::build_dashboard_with_shared(
+                    pack,
+                    assets,
+                    shared,
+                    hydrate::MenuBuildOptions {
+                        viewport: self.viewport,
+                        at,
+                        can_quit: caps.can_quit,
+                    },
+                ) {
+                    Some(Some(built)) => {
+                        self.hydrated.hud_image_links.extend(built.image_links);
+                        let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &self.hydrated.menu_texture_links,
+                            &self.hydrated.hud_image_links,
+                        );
+                        self.menu.set_locale(built.locale);
+                        if self
+                            .menu
+                            .mount_dashboard(
+                                built.dashboard,
+                                self.hydrated.menu_texture_links.clone(),
+                                menu_tex_regions,
+                                regions,
+                            )
+                            .is_ok()
+                        {
+                            menu_mounted = true;
+                            menu_regions_updated = true;
+                        }
+                        self.hydrated.dashboard_hydrated = true;
+                    }
+                    Some(None) if assets.census().pending == 0 => {
+                        self.hydrated.dashboard_hydrated = true;
+                    }
+                    Some(None) | None => {}
+                }
+            }
+            if need_settings {
+                match hydrate::build_settings_with_shared(
+                    pack,
+                    assets,
+                    shared,
+                    self.viewport,
+                    at,
+                    |k| menu::accept_setting_key(k, &caps),
+                ) {
+                    Some(Some(built)) => {
+                        self.hydrated.hud_image_links.extend(built.image_links);
+                        let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &self.hydrated.menu_texture_links,
+                            &self.hydrated.hud_image_links,
+                        );
+                        self.menu.set_locale(built.locale);
+                        if self
+                            .menu
+                            .mount_settings(
+                                built.settings,
+                                self.hydrated.menu_texture_links.clone(),
+                                menu_tex_regions,
+                                regions,
+                            )
+                            .is_ok()
+                        {
+                            if self
+                                .menu
+                                .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+                                .is_err()
+                            {
+                                self.hydrated.errors.hud_layout =
+                                    self.hydrated.errors.hud_layout.saturating_add(1);
+                            }
+                            if self.settings_requested {
+                                self.menu.open_settings(true);
+                            }
+                            menu_mounted = true;
+                            menu_regions_updated = true;
+                        }
+                        self.hydrated.settings_hydrated = true;
+                    }
+                    Some(None) if assets.census().pending == 0 => {
+                        self.hydrated.settings_hydrated = true;
+                    }
+                    Some(None) | None => {}
+                }
+            }
+            if need_selection {
+                match hydrate::build_selection_with_shared(
+                    pack,
+                    assets,
+                    desc,
+                    shared,
+                    self.viewport,
+                    at,
+                ) {
+                    Some(Some(built)) => {
+                        self.hydrated.hud_image_links.extend(built.image_links);
+                        self.hydrated.menu_texture_links = built.texture_links;
+                        let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                            &mut self.overlay_pages,
+                            pack,
+                            assets,
+                            &self.hydrated.menu_texture_links,
+                            &self.hydrated.hud_image_links,
+                        );
+                        self.menu.set_locale(built.locale);
+                        if self
+                            .menu
+                            .mount_selection_with_textures(
+                                built.selection,
+                                self.hydrated.menu_texture_links.clone(),
+                                menu_tex_regions,
+                                regions,
+                            )
+                            .is_ok()
+                        {
+                            menu_mounted = true;
+                            menu_regions_updated = true;
+                        }
+                        self.hydrated.selection_hydrated = true;
+                    }
+                    Some(None) if assets.census().pending == 0 => {
+                        self.hydrated.selection_hydrated = true;
+                    }
+                    Some(None) | None => {}
+                }
+            }
+            if menu_regions_updated && self.hud.is_mounted() {
+                let (hud_tex_regions, regions) = hydrate::register_overlay_textures(
                     &mut self.overlay_pages,
                     pack,
                     assets,
-                    &built.texture_links,
+                    &self.hydrated.hud_texture_links,
                     &self.hydrated.hud_image_links,
                 );
-                self.hydrated.menu_texture_links = built.texture_links;
-                self.menu.set_locale(built.locale);
-                let remount_settings_only =
-                    self.hydrated.menu_hydrated && self.menu.settings_needs_remount();
-                if !remount_settings_only {
-                    if let Some(dash) = built.dashboard
-                        && self
-                            .menu
-                            .mount_dashboard(
-                                dash,
-                                self.hydrated.menu_texture_links.clone(),
-                                menu_tex_regions.clone(),
-                                regions.clone(),
-                            )
-                            .is_ok()
-                    {
-                        menu_mounted = true;
-                    }
-                    if let Some(sel) = built.selection
-                        && !self.menu.has_selection()
-                        && self
-                            .menu
-                            .mount_selection_with_textures(
-                                sel,
-                                self.hydrated.menu_texture_links.clone(),
-                                menu_tex_regions.clone(),
-                                regions.clone(),
-                            )
-                            .is_ok()
-                    {
-                        menu_mounted = true;
-                    }
+                if self.hud.set_regions(hud_tex_regions, regions).is_err() {
+                    self.hydrated.errors.hud_layout =
+                        self.hydrated.errors.hud_layout.saturating_add(1);
                 }
-                if let Some(settings) = built.settings
-                    && self
-                        .menu
-                        .mount_settings(
-                            settings,
-                            self.hydrated.menu_texture_links.clone(),
-                            menu_tex_regions,
-                            regions.clone(),
-                        )
-                        .is_ok()
-                {
-                    if self
-                        .menu
-                        .sync_settings_values(&self.camera, &self.audio, self.router.keys())
-                        .is_err()
-                    {
-                        self.hydrated.errors.hud_layout =
-                            self.hydrated.errors.hud_layout.saturating_add(1);
-                    }
-                    menu_mounted = true;
-                }
-                if self.hud.is_mounted() {
-                    let (hud_tex_regions, _) = hydrate::register_overlay_textures(
-                        &mut self.overlay_pages,
-                        pack,
-                        assets,
-                        &self.hydrated.hud_texture_links,
-                        &self.hydrated.hud_image_links,
-                    );
-                    if self.hud.set_regions(hud_tex_regions, regions).is_err() {
-                        self.hydrated.errors.hud_layout =
-                            self.hydrated.errors.hud_layout.saturating_add(1);
-                    }
-                }
-                self.hydrated.menu_hydrated = true;
-            } else if assets.census().pending == 0 {
-                self.hydrated.menu_hydrated = true;
             }
         }
 
@@ -568,9 +709,14 @@ impl Client {
             && let Some(desc) = desc
         {
             let before_tex = self.hydrated.particle_textures.len();
-            let saw_pending =
-                self.effects
-                    .hydrate(pack, assets, desc, &mut self.hydrated.particle_textures);
+            let cache_ref = self.hydrated.shared_cache.as_deref();
+            let saw_pending = self.effects.hydrate(
+                pack,
+                assets,
+                desc,
+                cache_ref,
+                &mut self.hydrated.particle_textures,
+            );
             if !saw_pending && assets.census().pending == 0 {
                 self.hydrated.particles_hydrated = true;
             }
@@ -593,7 +739,8 @@ impl Client {
             let world_epoch = snap.frame.as_ref().map(|f| f.header().epoch);
             let (audio_view, seed, _) = audio::audio_identity(perspective, seat, match_id);
             let audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
-            if let Some((routing, media, mut track)) = hydrate::build_audio_from_pack(
+            let cache_ref = self.hydrated.shared_cache.as_deref();
+            if let Some((routing, media, mut track)) = hydrate::build_audio_cached(
                 pack,
                 assets,
                 desc,
@@ -604,6 +751,7 @@ impl Client {
                     seed,
                     game_tick,
                 },
+                cache_ref,
                 &mut self.hydrated.errors,
             ) {
                 if let Some(pb) = snap.playback {
@@ -770,6 +918,10 @@ impl Client {
     }
 
     pub fn open_settings(&mut self, open: bool) {
+        self.settings_requested = open;
+        if open && (!self.menu.has_settings() || self.menu.settings_needs_remount()) {
+            self.hydrate_pack(self.last_at);
+        }
         self.menu.open_settings(open);
         if self.menu.settings_open()
             && self
@@ -787,6 +939,12 @@ impl Client {
     }
 
     pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, ClientError> {
+        if !self.menu.has_settings() || self.menu.settings_needs_remount() {
+            let prev = self.settings_requested;
+            self.settings_requested = true;
+            self.hydrate_pack(self.last_at);
+            self.settings_requested = prev || self.menu.settings_open();
+        }
         self.menu.select_settings_section(section_id)
     }
 
@@ -1242,6 +1400,7 @@ impl Client {
             &self.camera,
             &self.audio,
         )? {
+            self.settings_requested = self.menu.settings_open();
             return Ok(());
         }
         if self.phase() == Phase::Selecting
@@ -1501,10 +1660,19 @@ impl Client {
                 &mut self.audio,
                 self.router.keys(),
             )?;
+            self.settings_requested = self.menu.settings_open();
             return Ok(None);
         }
         let phase = self.phase();
         if phase == Phase::Selecting {
+            if matches!(gesture, Gesture::Up)
+                && (!self.menu.has_settings() || self.menu.settings_needs_remount())
+            {
+                self.settings_requested = true;
+                self.hydrate_pack(at);
+                self.settings_requested = false;
+                self.menu.open_settings(false);
+            }
             let submitted = self.menu.pointer_selection(
                 at,
                 self.session.app().lobby(),
@@ -1512,6 +1680,9 @@ impl Client {
                 gesture,
                 self.cursor,
             )?;
+            if self.menu.settings_open() {
+                self.settings_requested = true;
+            }
             if let Some(input) = submitted {
                 self.input(at, input)?;
             }
@@ -1521,9 +1692,20 @@ impl Client {
             phase,
             Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
         ) {
+            if matches!(gesture, Gesture::Up)
+                && (!self.menu.has_settings() || self.menu.settings_needs_remount())
+            {
+                self.settings_requested = true;
+                self.hydrate_pack(at);
+                self.settings_requested = false;
+                self.menu.open_settings(false);
+            }
             let submitted =
                 self.menu
                     .on_dashboard_pointer(at, phase, source, gesture, self.cursor)?;
+            if self.menu.settings_open() {
+                self.settings_requested = true;
+            }
             if let Some(input) = submitted {
                 self.input(at, input)?;
             }

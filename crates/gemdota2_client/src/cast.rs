@@ -483,28 +483,7 @@ fn build_single_rig(
     let source = model.source?;
     let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
     let lod = model.levels().next()?;
-    let scale_q16 = appearance.scale.q16();
-    let pick_mesh = PickMesh::from_model(
-        template,
-        scale_q16,
-        model,
-        &graph,
-        lod,
-        model.default_mask,
-        "default",
-    )
-    .or_else(|_| {
-        PickMesh::from_model(
-            template,
-            scale_q16,
-            model,
-            &graph,
-            lod,
-            model.default_mask,
-            "select_low",
-        )
-    })
-    .ok();
+    let pick_mesh = hydrate::pick_mesh(hydrated, pack, template, appearance, model, &graph, lod);
 
     let mut wearables = Vec::new();
     if appearance.hero.is_some() {

@@ -3,6 +3,7 @@
 //! final Panorama overlay compositing.
 use crate::{
     BlurPass, Error, InstanceId, View, cull,
+    device::RenderDevice,
     gpu::*,
     overlay::Paint,
     pipeline::{self, SurfacePass},
@@ -147,47 +148,50 @@ pub(crate) struct ScenePanelContext<'a> {
     pub water: Option<usize>,
 }
 
+pub(crate) fn create_blur_pipeline(
+    device: &Device,
+    module: &wgpu::ShaderModule,
+    blur_layout: &wgpu::BindGroupLayout,
+) -> RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("offscreen-blur"),
+        layout: Some(&pipeline::layout(device, &[Some(blur_layout)])),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("blur_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("blur_fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: TextureFormat::Rgba8UnormSrgb,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 impl Offscreen {
     pub fn new(
-        device: &Device,
+        rd: &RenderDevice,
         slots: &Buffer,
         bones: &Buffer,
         parameters: &Buffer,
         surface: &SurfacePass,
     ) -> (Self, DynamicViews) {
-        let blur_layout = Blur0::layout(device);
-        let module = pipeline::shader(
-            device,
-            "offscreen-blur",
-            include_str!(concat!(env!("OUT_DIR"), "/blur.wgsl")),
-        );
-        let blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("offscreen-blur"),
-            layout: Some(&pipeline::layout(device, &[Some(&blur_layout)])),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("blur_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("blur_fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: TextureFormat::Rgba8UnormSrgb,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let linear_sampler = pipeline::sampler(device, false, false);
+        let device = rd.device();
+        let blur_layout = &rd.blur_layout;
+        let blur_pipeline = rd.blur_pipeline.clone();
+        let linear_sampler = &rd.clamp_sampler;
         let params_table = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen-blur-params"),
             size: (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64,
@@ -202,21 +206,21 @@ impl Offscreen {
         let blur_h_src_bind = Blur0 {
             params_table: &params_table,
             source_tex: &blur_src_2d,
-            linear_sampler: &linear_sampler,
+            linear_sampler,
         }
-        .bind(device, &blur_layout);
+        .bind(device, blur_layout);
         let blur_h_out_bind = Blur0 {
             params_table: &params_table,
             source_tex: &blur_out_2d,
-            linear_sampler: &linear_sampler,
+            linear_sampler,
         }
-        .bind(device, &blur_layout);
+        .bind(device, blur_layout);
         let blur_v_bind = Blur0 {
             params_table: &params_table,
             source_tex: &blur_tmp_2d,
-            linear_sampler: &linear_sampler,
+            linear_sampler,
         }
-        .bind(device, &blur_layout);
+        .bind(device, blur_layout);
 
         let sampled = Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING;
         let mut portrait_frames = Vec::with_capacity(MAX_SCENE_PANELS);
@@ -269,9 +273,9 @@ impl Offscreen {
         let portrait_blit_bind = Blur0 {
             params_table: &params_table,
             source_tex: &portrait_hdr,
-            linear_sampler: &linear_sampler,
+            linear_sampler,
         }
-        .bind(device, &blur_layout);
+        .bind(device, blur_layout);
 
         let particle_frames: Vec<Buffer> = (0..MAX_PARTICLE_SCENES)
             .map(|_| uniform_buffer(device, "ui-particle-view", size_of::<GpuFrame>() as u64))
@@ -305,9 +309,9 @@ impl Offscreen {
         let particle_blit_bind = Blur0 {
             params_table: &params_table,
             source_tex: &particle_hdr,
-            linear_sampler: &linear_sampler,
+            linear_sampler,
         }
-        .bind(device, &blur_layout);
+        .bind(device, blur_layout);
 
         let offscreen = Self {
             blur_pipeline,
@@ -342,6 +346,15 @@ impl Offscreen {
             particle: particle_out_array,
         };
         (offscreen, views)
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub fn clear_for_capture(&mut self, encoder: &mut CommandEncoder) {
+        encoder.clear_buffer(&self.params_table, 0, None);
+        encoder.clear_buffer(&self.portrait_visible, 0, None);
+        Self::clear_target(encoder, "offscreen-blur-reset", &self.blur_out_2d);
+        Self::clear_target(encoder, "offscreen-portrait-reset", &self.portrait_out_2d);
+        Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
     }
 
     fn blit_region_slot(

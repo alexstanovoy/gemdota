@@ -4,21 +4,22 @@
 //! This module is the ONLY decoder boundary allowed to invoke `heatel::*`,
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 use crate::overlay_pages::OverlayPageRegistry;
-use dotaoss_proto::{AbilityId, HeroId, ItemId};
+use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
 use gemdota2_anim::SequenceGraph;
 use gemdota2_assets::{
-    AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Pack, SourceModel, SourcePanorama,
-    SourceParticle, SourceSound, Texture, World,
+    AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Model, Pack, SourceModel,
+    SourcePanorama, SourceParticle, SourceSound, Texture, World,
+    model::Lod,
     texture::{Class, Role},
     world::WorldLighting,
 };
 use gemdota2_audio::{
-    Bindings, Catalog, Clip, Cooker, Epoch as AudioEpoch, Media, Perspective as AudioPerspective,
-    Routing, Seed,
+    Bindings, Catalog, Clip, ClipId, Cooker, Epoch as AudioEpoch, Media,
+    Perspective as AudioPerspective, Routing, Seed,
 };
 use gemdota2_draw::Blend;
 use gemdota2_engine::api::{
-    Instant, MatchHud, MinimapSprites, PaintRegion, SelectionScreen, Soundtrack, TickRate,
+    Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen, Soundtrack, TickRate,
 };
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
@@ -31,7 +32,7 @@ use gemdota2_ui::{
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Assertable hydration/parse failure counters surfaced through `MountStats`.
@@ -62,7 +63,7 @@ impl HydrationErrors {
             + self.audio_clip
     }
 
-    fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, other: Self) {
         self.keymap = self.keymap.saturating_add(other.keymap);
         self.terrain = self.terrain.saturating_add(other.terrain);
         self.hud_layout = self.hud_layout.saturating_add(other.hud_layout);
@@ -72,6 +73,68 @@ impl HydrationErrors {
         self.audio_manifest = self.audio_manifest.saturating_add(other.audio_manifest);
         self.audio_script = self.audio_script.saturating_add(other.audio_script);
         self.audio_clip = self.audio_clip.saturating_add(other.audio_clip);
+    }
+}
+
+/// Immutable pack-derived Panorama metadata (`LayoutIndex`, `Fonts`, `Locale`) shared
+/// between Match HUD and Menu screens without duplicate parsing.
+pub struct PanoramaShared {
+    pub index: Arc<LayoutIndex>,
+    pub fonts: Arc<Fonts>,
+    pub locale: Arc<Locale>,
+    pub errors: HydrationErrors,
+}
+
+/// Immutable pack-derived compiled audio catalog, bindings, and decoded clips.
+pub struct CompiledAudio {
+    pub catalog: Arc<Catalog>,
+    pub bindings: Arc<Bindings>,
+    pub bound_abilities: Vec<AbilityId>,
+    pub clips: Vec<(ClipId, Clip)>,
+    pub errors: HydrationErrors,
+}
+
+/// Immutable pack-derived compiled particle definitions and texture links.
+pub struct CompiledParticles {
+    pub defs: BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    pub textures: BTreeSet<Link<Texture>>,
+}
+
+type PickMeshKey = (UnitTemplateId, Link<Model>, i32);
+
+#[derive(Default)]
+struct HydrationCacheState {
+    panorama: Option<Result<Arc<PanoramaShared>, HydrationErrors>>,
+    audio: Option<(Option<Arc<CompiledAudio>>, HydrationErrors)>,
+    particles: Option<Arc<CompiledParticles>>,
+    sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
+    pick_meshes: BTreeMap<PickMeshKey, Option<PickMesh>>,
+}
+
+/// Immutable pack-graph-keyed CPU decode cache shared across `Client` instances mounted
+/// against the same content-addressed `Pack::graph()`.
+pub struct HydrationCache {
+    graph: [u8; 32],
+    state: Mutex<HydrationCacheState>,
+}
+
+impl HydrationCache {
+    #[must_use]
+    pub fn new(graph: [u8; 32]) -> Self {
+        Self {
+            graph,
+            state: Mutex::new(HydrationCacheState::default()),
+        }
+    }
+
+    #[must_use]
+    pub const fn graph(&self) -> [u8; 32] {
+        self.graph
+    }
+
+    #[must_use]
+    pub fn is_panorama_warm(&self) -> bool {
+        self.state.lock().ok().is_some_and(|s| s.panorama.is_some())
     }
 }
 
@@ -86,15 +149,27 @@ pub struct Hydrated {
     pub terrain_failed: bool,
     pub hud_hydrated: bool,
     pub hud_failed: bool,
-    pub menu_hydrated: bool,
+    pub dashboard_hydrated: bool,
+    pub settings_hydrated: bool,
+    pub selection_hydrated: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
     pub errors: HydrationErrors,
+    pub shared_cache: Option<Arc<HydrationCache>>,
+    pub panorama_shared: Option<Arc<PanoramaShared>>,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
     pub menu_texture_links: Vec<Link<Texture>>,
     pub particle_textures: BTreeSet<Link<Texture>>,
+}
+
+impl Hydrated {
+    pub fn cache_for(&self, pack: &Pack) -> Option<&HydrationCache> {
+        self.shared_cache
+            .as_deref()
+            .filter(|cache| cache.graph == pack.graph())
+    }
 }
 
 /// Decode and cache a `SequenceGraph` by its content-addressed `Link<SourceModel>`.
@@ -108,6 +183,19 @@ pub fn sequence_graph(
     if let Some(cached) = hydrated.sequence_graphs.get(&source) {
         return cached.as_ref().map(Arc::clone);
     }
+    let cached_hit = hydrated.cache_for(pack).and_then(|cache| {
+        cache
+            .state
+            .lock()
+            .ok()?
+            .sequence_graphs
+            .get(&source)
+            .cloned()
+    });
+    if let Some(out) = cached_hit {
+        hydrated.sequence_graphs.insert(source, out.clone());
+        return out;
+    }
     let key = pack.key(source)?;
     let AssetState::Ready(raw) = assets.get(key) else {
         return None;
@@ -116,8 +204,60 @@ pub fn sequence_graph(
         .ok()
         .and_then(|resource| SequenceGraph::read(&resource).ok())
         .map(Arc::new);
+    if let Some(cache) = hydrated.cache_for(pack)
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.sequence_graphs.insert(source, parsed.clone());
+    }
     hydrated.sequence_graphs.insert(source, parsed.clone());
     parsed
+}
+
+/// Build or fetch a cached `PickMesh` for `(template, appearance.base.model, scale_q16)`.
+pub fn pick_mesh(
+    hydrated: &Hydrated,
+    pack: &Pack,
+    template: UnitTemplateId,
+    appearance: &gemdota2_assets::Appearance,
+    model: &Model,
+    graph: &SequenceGraph,
+    lod: Lod,
+) -> Option<PickMesh> {
+    let scale_q16 = appearance.scale.q16();
+    let cache_key = (template, appearance.base.model, scale_q16);
+    if let Some(cache) = hydrated.cache_for(pack)
+        && let Ok(state) = cache.state.lock()
+        && let Some(cached) = state.pick_meshes.get(&cache_key)
+    {
+        return cached.clone();
+    }
+    let built = PickMesh::from_model(
+        template,
+        scale_q16,
+        model,
+        graph,
+        lod,
+        model.default_mask,
+        "default",
+    )
+    .or_else(|_| {
+        PickMesh::from_model(
+            template,
+            scale_q16,
+            model,
+            graph,
+            lod,
+            model.default_mask,
+            "select_low",
+        )
+    })
+    .ok();
+    if let Some(cache) = hydrated.cache_for(pack)
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.pick_meshes.insert(cache_key, built.clone());
+    }
+    built
 }
 
 /// Extract sprite texture path and draw blend mode from a particle renderer node.
@@ -288,25 +428,15 @@ fn stock_texture_is_pending(pack: &Pack, assets: &Assets, raw: &str) -> bool {
         .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
 }
 
-/// Mounted Panorama HUD plus its resolved texture link tables.
-pub struct BuiltHud {
-    pub hud: MatchHud,
-    pub texture_links: Vec<Link<Texture>>,
-    pub image_links: BTreeMap<String, Link<Texture>>,
-}
-
-/// Mount the stock Panorama HUD from cooked pack entries (layouts, stylesheets,
-/// OpenType fonts, localization tables, cooked `ShopCatalog`, and `HudArt`).
-pub fn build_hud_from_pack(
+/// Parse shared immutable Panorama metadata (`LayoutIndex`, `Fonts`, `Locale`) once per pack.
+/// Returns `None` while any required entry is still `Pending`.
+pub fn build_panorama_shared(
     pack: &Pack,
     assets: &Assets,
     desc: &Descriptor,
-    viewport: [u32; 2],
-    at: Instant,
-    errors: &mut HydrationErrors,
-) -> Option<BuiltHud> {
+) -> Option<Result<Arc<PanoramaShared>, HydrationErrors>> {
     if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
-        return None;
+        return Some(Err(HydrationErrors::default()));
     }
     let mut local_errors = HydrationErrors::default();
     let mut index = LayoutIndex::default();
@@ -336,8 +466,7 @@ pub fn build_hud_from_pack(
         }
     }
     if observed == 0 {
-        errors.merge(local_errors);
-        return None;
+        return Some(Err(local_errors));
     }
 
     let mut fonts = Fonts::default();
@@ -362,8 +491,7 @@ pub fn build_hud_from_pack(
         }
     }
     if loaded_fonts == 0 {
-        errors.merge(local_errors);
-        return None;
+        return Some(Err(local_errors));
     }
 
     let saw_pending = Cell::new(false);
@@ -395,6 +523,91 @@ pub fn build_hud_from_pack(
     if saw_pending.get() {
         return None;
     }
+
+    Some(Ok(Arc::new(PanoramaShared {
+        index: Arc::new(index),
+        fonts: Arc::new(fonts),
+        locale: Arc::new(locale),
+        errors: local_errors,
+    })))
+}
+
+/// Resolve `PanoramaShared` from the per-client cache or shared `HydrationCache`, building
+/// it once when ready.
+pub fn resolve_panorama_shared(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+) -> Option<Result<Arc<PanoramaShared>, HydrationErrors>> {
+    if let Some(shared) = &hydrated.panorama_shared {
+        return Some(Ok(Arc::clone(shared)));
+    }
+    let cached_hit = if assets.census().pending == 0 {
+        hydrated
+            .cache_for(pack)
+            .and_then(|cache| cache.state.lock().ok()?.panorama.clone())
+    } else {
+        None
+    };
+    if let Some(cached) = cached_hit {
+        if let Ok(shared) = &cached {
+            hydrated.panorama_shared = Some(Arc::clone(shared));
+        }
+        return Some(cached);
+    }
+    let result = build_panorama_shared(pack, assets, desc)?;
+    if let Ok(shared) = &result {
+        hydrated.panorama_shared = Some(Arc::clone(shared));
+    }
+    if assets.census().pending == 0
+        && let Some(cache) = hydrated.cache_for(pack)
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.panorama = Some(result.clone());
+    }
+    Some(result)
+}
+
+/// Mounted Panorama HUD plus its resolved texture link tables.
+pub struct BuiltHud {
+    pub hud: MatchHud,
+    pub texture_links: Vec<Link<Texture>>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mount the stock Panorama HUD from cooked pack entries (layouts, stylesheets,
+/// OpenType fonts, localization tables, cooked `ShopCatalog`, and `HudArt`).
+pub fn build_hud_from_pack(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    viewport: [u32; 2],
+    at: Instant,
+    errors: &mut HydrationErrors,
+) -> Option<BuiltHud> {
+    let shared = match build_panorama_shared(pack, assets, desc)? {
+        Ok(shared) => shared,
+        Err(local_errors) => {
+            errors.merge(local_errors);
+            return None;
+        }
+    };
+    build_hud_with_shared(pack, assets, desc, &shared, viewport, at, errors)
+}
+
+/// Mount the stock Panorama HUD reusing pre-parsed `PanoramaShared` metadata.
+pub fn build_hud_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+    errors: &mut HydrationErrors,
+) -> Option<BuiltHud> {
+    let mut local_errors = shared.errors;
+    let saw_pending = Cell::new(false);
 
     // If the descriptor omits map_frame, wait for the World shard before capturing minimap_bounds.
     if desc.map_frame.is_none()
@@ -493,16 +706,14 @@ pub fn build_hud_from_pack(
 
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
-    let fonts = Arc::new(fonts);
-    let locale = Arc::new(locale);
     let make_stock = || {
         Stock::new(
             DocumentId::new(1).expect("nonzero doc id"),
             vp,
             ui_time,
-            &index,
-            Arc::clone(&fonts),
-            Arc::clone(&locale),
+            &shared.index,
+            Arc::clone(&shared.fonts),
+            Arc::clone(&shared.locale),
             |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
         )
     };
@@ -575,6 +786,28 @@ pub fn build_hud_from_pack(
     })
 }
 
+/// Mounted Panorama `Dashboard` plus its resolved stock image links.
+pub struct BuiltDashboard {
+    pub dashboard: Dashboard,
+    pub locale: Arc<Locale>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mounted Panorama `Settings` plus its resolved stock image links.
+pub struct BuiltSettings {
+    pub settings: Settings,
+    pub locale: Arc<Locale>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mounted Panorama `SelectionScreen` plus its resolved portrait and stock image links.
+pub struct BuiltSelection {
+    pub selection: SelectionScreen,
+    pub locale: Arc<Locale>,
+    pub texture_links: Vec<Link<Texture>>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
 /// Mounted Panorama menu screens (`Dashboard`, `Settings`, `SelectionScreen`) plus resolved texture links.
 pub struct BuiltMenu {
     pub dashboard: Option<Dashboard>,
@@ -585,94 +818,135 @@ pub struct BuiltMenu {
     pub image_links: BTreeMap<String, Link<Texture>>,
 }
 
-/// Mount stock Dashboard, Settings, and SelectionScreen from cooked pack entries.
-/// Gracefully skips any screen whose optional stock layouts are absent in a minimal pack.
-pub fn build_menu_from_pack(
+/// Parameters for mounting Panorama menu screens from a pack.
+pub struct MenuBuildOptions {
+    pub viewport: [u32; 2],
+    pub at: Instant,
+    pub can_quit: bool,
+}
+
+/// Mount stock `Dashboard` reusing pre-parsed `PanoramaShared`.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+pub fn build_dashboard_with_shared(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
-    viewport: [u32; 2],
-    at: Instant,
-    can_quit: bool,
-    accept_setting: impl Fn(&str) -> bool,
-) -> Option<BuiltMenu> {
-    if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
-        return None;
-    }
-    let mut index = LayoutIndex::default();
-    let mut observed = 0usize;
-    for path in &desc.hud_layouts {
-        let Ok(link) = Link::<SourcePanorama>::panorama(path) else {
-            continue;
-        };
-        let Some(key) = pack.key(link) else {
-            continue;
-        };
-        match assets.get(key) {
-            AssetState::Pending => return None,
-            AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => {
-                if let Ok(layout) = heatel::panorama::read_layout(&src.bytes)
-                    && index.observe(path, &layout).is_ok()
-                {
-                    observed += 1;
-                }
-            }
-        }
-    }
-    if observed == 0 {
-        return None;
-    }
-    let mut fonts = Fonts::default();
-    let mut loaded_fonts = 0usize;
-    for path in &desc.fonts {
-        let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
-            continue;
-        };
-        let Some(key) = pack.key(link) else {
-            continue;
-        };
-        match assets.get(key) {
-            AssetState::Pending => return None,
-            AssetState::Missing(_) => continue,
-            AssetState::Ready(src) => {
-                if fonts.add_opentype(src.bytes.clone().into()).is_ok() {
-                    loaded_fonts += 1;
-                }
-            }
-        }
-    }
-    if loaded_fonts == 0 {
-        return None;
+    shared: &PanoramaShared,
+    options: MenuBuildOptions,
+) -> Option<Option<BuiltDashboard>> {
+    let vp = Viewport::new(
+        options.viewport[0].max(1) as i32,
+        options.viewport[1].max(1) as i32,
+    )?;
+    let ui_time = UiTime::from_micros(options.at.nanos() / 1000);
+    if shared.index.path("DOTADashboard").is_err() || shared.index.path("DOTAPlay").is_err() {
+        return Some(None);
     }
     let saw_pending = Cell::new(false);
-    let mut locale = Locale::new("en");
-    let mut loc_ready = Vec::new();
-    for path in &desc.locales {
-        if let Ok(link) = Link::<SourcePanorama>::panorama_file(path)
-            && let Some(key) = pack.key(link)
-        {
-            match assets.get(key) {
-                AssetState::Pending => return None,
-                AssetState::Missing(_) => continue,
-                AssetState::Ready(_) => loc_ready.push(path.clone()),
+    let stock = Stock::new(
+        DocumentId::new(2).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    );
+    let dashboard = match Dashboard::mount(stock, 16) {
+        Ok(mut dash) => {
+            if dash.set_can_quit(options.can_quit).is_ok() {
+                dash.ui.flush();
             }
+            dash
         }
-    }
-    if !loc_ready.is_empty()
-        && locale
-            .load_tables("english", loc_ready, |p| {
-                read_panorama_entry_checked(pack, assets, p, &saw_pending)
-            })
-            .is_err()
-        && saw_pending.get()
-    {
-        return None;
-    }
+        Err(_) => {
+            if saw_pending.get() {
+                return None;
+            }
+            return Some(None);
+        }
+    };
     if saw_pending.get() {
         return None;
     }
+    let list = dashboard.ui.draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &list) {
+        return None;
+    }
+    let mut image_links = BTreeMap::new();
+    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    Some(Some(BuiltDashboard {
+        dashboard,
+        locale: Arc::clone(&shared.locale),
+        image_links,
+    }))
+}
 
+/// Mount stock `Settings` reusing pre-parsed `PanoramaShared`.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+pub fn build_settings_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+    accept_setting: impl Fn(&str) -> bool,
+) -> Option<Option<BuiltSettings>> {
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    if shared.index.path("PopupSettingsReborn").is_err() {
+        return Some(None);
+    }
+    let saw_pending = Cell::new(false);
+    let stock = Stock::new(
+        DocumentId::new(3).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    );
+    let settings = match Settings::mount(stock, accept_setting) {
+        Ok(s) => s,
+        Err(_) => {
+            if saw_pending.get() {
+                return None;
+            }
+            return Some(None);
+        }
+    };
+    if saw_pending.get() {
+        return None;
+    }
+    let list = settings.ui.draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &list) {
+        return None;
+    }
+    let mut image_links = BTreeMap::new();
+    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    Some(Some(BuiltSettings {
+        settings,
+        locale: Arc::clone(&shared.locale),
+        image_links,
+    }))
+}
+
+/// Mount stock `SelectionScreen` reusing pre-parsed `PanoramaShared`.
+/// Returns `None` while any required shard is still `Pending`, `Some(None)` if absent from pack.
+pub fn build_selection_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    shared: &PanoramaShared,
+    viewport: [u32; 2],
+    at: Instant,
+) -> Option<Option<BuiltSelection>> {
+    if shared.index.path("DOTAHudPreGame").is_err() || shared.index.path("DOTAHeroGridNew").is_err()
+    {
+        return Some(None);
+    }
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
     let mut texture_links: Vec<Link<Texture>> = Vec::new();
     let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
     let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
@@ -709,98 +983,107 @@ pub fn build_menu_from_pack(
         }
     }
 
-    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
-    let ui_time = UiTime::from_micros(at.nanos() / 1000);
-    let fonts = Arc::new(fonts);
-    let locale = Arc::new(locale);
-    let make_stock = |doc_id: u32| {
-        Stock::new(
-            DocumentId::new(doc_id).expect("nonzero doc id"),
-            vp,
-            ui_time,
-            &index,
-            Arc::clone(&fonts),
-            Arc::clone(&locale),
-            |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
-        )
-    };
-
-    let dashboard = if index.path("DOTADashboard").is_ok() && index.path("DOTAPlay").is_ok() {
-        match Dashboard::mount(make_stock(2), 16) {
-            Ok(mut dash) => {
-                if dash.set_can_quit(can_quit).is_ok() {
-                    dash.ui.flush();
-                }
-                Some(dash)
+    let saw_pending = Cell::new(false);
+    let stock = Stock::new(
+        DocumentId::new(4).expect("nonzero doc id"),
+        vp,
+        ui_time,
+        &shared.index,
+        Arc::clone(&shared.fonts),
+        Arc::clone(&shared.locale),
+        |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+    );
+    let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
+    let selection = match SelectionScreen::mount(stock, &shared.locale, &roster, |id| {
+        selection_portraits.get(&id).cloned()
+    }) {
+        Ok(sel) => sel,
+        Err(_) => {
+            if saw_pending.get() {
+                return None;
             }
-            Err(_) => {
-                if saw_pending.get() {
-                    return None;
-                }
-                None
-            }
+            return Some(None);
         }
-    } else {
-        None
     };
-
-    let settings = if index.path("PopupSettingsReborn").is_ok() {
-        match Settings::mount(make_stock(3), accept_setting) {
-            Ok(s) => Some(s),
-            Err(_) => {
-                if saw_pending.get() {
-                    return None;
-                }
-                None
-            }
-        }
-    } else {
-        None
-    };
-
-    let selection = if index.path("DOTAHudPreGame").is_ok() && index.path("DOTAHeroGridNew").is_ok()
-    {
-        let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
-        match SelectionScreen::mount(make_stock(4), &locale, &roster, |id| {
-            selection_portraits.get(&id).cloned()
-        }) {
-            Ok(sel) => Some(sel),
-            Err(_) => {
-                if saw_pending.get() {
-                    return None;
-                }
-                None
-            }
-        }
-    } else {
-        None
-    };
-
     if saw_pending.get() {
         return None;
     }
+    let list = selection.ui().draw_list();
+    if draw_list_has_pending_stock_images(pack, assets, &list) {
+        return None;
+    }
+    let mut image_links = BTreeMap::new();
+    collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+    Some(Some(BuiltSelection {
+        selection,
+        locale: Arc::clone(&shared.locale),
+        texture_links,
+        image_links,
+    }))
+}
+
+/// Mount stock Dashboard, Settings, and SelectionScreen from cooked pack entries.
+/// Gracefully skips any screen whose optional stock layouts are absent in a minimal pack.
+pub fn build_menu_from_pack(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    viewport: [u32; 2],
+    at: Instant,
+    can_quit: bool,
+    accept_setting: impl Fn(&str) -> bool,
+) -> Option<BuiltMenu> {
+    let shared = build_panorama_shared(pack, assets, desc)?.ok()?;
+    build_menu_with_shared(
+        pack,
+        assets,
+        desc,
+        &shared,
+        MenuBuildOptions {
+            viewport,
+            at,
+            can_quit,
+        },
+        accept_setting,
+    )
+}
+
+/// Mount stock Dashboard, Settings, and SelectionScreen reusing pre-parsed `PanoramaShared`.
+pub fn build_menu_with_shared(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    shared: &PanoramaShared,
+    options: MenuBuildOptions,
+    accept_setting: impl Fn(&str) -> bool,
+) -> Option<BuiltMenu> {
+    let viewport = options.viewport;
+    let at = options.at;
+    let dash = build_dashboard_with_shared(pack, assets, shared, options)?;
+    let set = build_settings_with_shared(pack, assets, shared, viewport, at, accept_setting)?;
+    let sel = build_selection_with_shared(pack, assets, desc, shared, viewport, at)?;
 
     let mut image_links = BTreeMap::new();
-    for ui in [
-        dashboard.as_ref().map(|d| &d.ui),
-        settings.as_ref().map(|s| &s.ui),
-        selection.as_ref().map(SelectionScreen::ui),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        let list = ui.draw_list();
-        if draw_list_has_pending_stock_images(pack, assets, &list) {
-            return None;
-        }
-        collect_stock_image_links(pack, assets, &list, &mut image_links, None);
-    }
+    let dashboard = dash.map(|b| {
+        image_links.extend(b.image_links);
+        b.dashboard
+    });
+    let settings = set.map(|b| {
+        image_links.extend(b.image_links);
+        b.settings
+    });
+    let mut texture_links = Vec::new();
+    let selection = sel.map(|b| {
+        image_links.extend(b.image_links);
+        texture_links = b.texture_links;
+        b.selection
+    });
 
     Some(BuiltMenu {
         dashboard,
         settings,
         selection,
-        locale,
+        locale: Arc::clone(&shared.locale),
         texture_links,
         image_links,
     })
@@ -939,6 +1222,45 @@ pub fn build_audio_from_pack(
     init: AudioInit,
     errors: &mut HydrationErrors,
 ) -> Option<(Arc<Routing>, Media, Soundtrack)> {
+    build_audio_cached(pack, assets, desc, init, None, errors)
+}
+
+/// Hydrate `Routing`, `Catalog`, `Media`, and `Soundtrack`, sharing compiled sound
+/// catalogs, bindings, and decoded clips through `cache` when available.
+pub fn build_audio_cached(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    init: AudioInit,
+    cache: Option<&HydrationCache>,
+    errors: &mut HydrationErrors,
+) -> Option<(Arc<Routing>, Media, Soundtrack)> {
+    if let Some(cache) = cache
+        && cache.graph == pack.graph()
+        && assets.census().pending == 0
+        && let Ok(state) = cache.state.lock()
+        && let Some((compiled, local_errors)) = &state.audio
+    {
+        errors.merge(*local_errors);
+        return compiled.as_ref().and_then(|c| instantiate_audio(c, init));
+    }
+    let (compiled, local_errors) = compile_audio_from_pack(pack, assets, desc)?;
+    if let Some(cache) = cache
+        && cache.graph == pack.graph()
+        && assets.census().pending == 0
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.audio = Some((compiled.clone(), local_errors));
+    }
+    errors.merge(local_errors);
+    compiled.and_then(|c| instantiate_audio(&c, init))
+}
+
+fn compile_audio_from_pack(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+) -> Option<(Option<Arc<CompiledAudio>>, HydrationErrors)> {
     if pack
         .keys::<SourceSound>()
         .any(|key| matches!(assets.get(key), AssetState::Pending))
@@ -947,8 +1269,14 @@ pub fn build_audio_from_pack(
     }
     let mut local_errors = HydrationErrors::default();
     let saw_pending = Cell::new(false);
-    let mixers_path = desc.sound_mixers.as_deref()?;
-    let mixers_bytes = read_sound_entry_checked(pack, assets, mixers_path, &saw_pending).ok()?;
+    let Some(mixers_path) = desc.sound_mixers.as_deref() else {
+        return Some((None, local_errors));
+    };
+    let mixers_bytes = match read_sound_entry_checked(pack, assets, mixers_path, &saw_pending) {
+        Ok(b) => b,
+        Err(_) if saw_pending.get() => return None,
+        Err(_) => return Some((None, local_errors)),
+    };
     let vmix_bytes = desc
         .sound_vmix
         .as_deref()
@@ -956,7 +1284,9 @@ pub fn build_audio_from_pack(
     if saw_pending.get() {
         return None;
     }
-    let routing = Routing::read(&mixers_bytes, vmix_bytes.as_deref()).ok()?;
+    let Ok(routing) = Routing::read(&mixers_bytes, vmix_bytes.as_deref()) else {
+        return Some((None, local_errors));
+    };
 
     let mut read = |path: &str| read_sound_entry_checked(pack, assets, path, &saw_pending);
     let mut cooker = Cooker::default();
@@ -979,7 +1309,12 @@ pub fn build_audio_from_pack(
         }
     }
 
-    let mut bindings = Bindings::read(&mut read).ok()?;
+    let Ok(mut bindings) = Bindings::read(&mut read) else {
+        if saw_pending.get() {
+            return None;
+        }
+        return Some((None, local_errors));
+    };
     if saw_pending.get() {
         return None;
     }
@@ -1005,22 +1340,28 @@ pub fn build_audio_from_pack(
         }
     }
     if event_names.is_empty() {
-        errors.merge(local_errors);
-        return None;
+        return Some((None, local_errors));
     }
 
     let roots: Vec<&str> = event_names.iter().map(String::as_str).collect();
-    let catalog = Arc::new(Catalog::compile(&cooker.graph, routing, roots).ok()?);
-    let shared_routing = catalog.routing().clone();
-    let mut media = Media::new(64 << 20);
+    let Ok(catalog) = Catalog::compile(&cooker.graph, routing, roots) else {
+        return Some((None, local_errors));
+    };
+    let catalog = Arc::new(catalog);
+    let mut used_pcm = 0usize;
+    let pcm_limit = 64 << 20;
+    let mut clips = Vec::new();
     for clip_id in catalog.clips() {
         match read_sound_entry_checked(pack, assets, catalog.path(clip_id), &saw_pending) {
             Ok(bytes) => match Clip::decode(&bytes) {
                 Ok(clip) => {
-                    if media.insert(clip_id, clip).is_err() {
+                    let bytes_len = size_of_val(clip.samples());
+                    if bytes_len > pcm_limit - used_pcm {
                         local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
                         break;
                     }
+                    used_pcm += bytes_len;
+                    clips.push((clip_id, clip));
                 }
                 Err(_) => {
                     local_errors.audio_clip = local_errors.audio_clip.saturating_add(1);
@@ -1035,17 +1376,40 @@ pub fn build_audio_from_pack(
     if saw_pending.get() {
         return None;
     }
+    Some((
+        Some(Arc::new(CompiledAudio {
+            catalog,
+            bindings: Arc::new(bindings),
+            bound_abilities,
+            clips,
+            errors: local_errors,
+        })),
+        local_errors,
+    ))
+}
 
+fn instantiate_audio(
+    compiled: &CompiledAudio,
+    init: AudioInit,
+) -> Option<(Arc<Routing>, Media, Soundtrack)> {
+    let shared_routing = compiled.catalog.routing().clone();
+    let mut media = Media::new(64 << 20);
+    for (clip_id, clip) in &compiled.clips {
+        if media.insert(*clip_id, clip.clone()).is_err() {
+            break;
+        }
+    }
     let mut soundtrack = Soundtrack::new(
-        catalog,
+        Arc::clone(&compiled.catalog),
         init.epoch,
         init.perspective,
         init.seed,
         init.rate,
         init.game_tick,
     );
-    soundtrack.bind_casts(&bindings, &bound_abilities).ok()?;
-    errors.merge(local_errors);
+    soundtrack
+        .bind_casts(&compiled.bindings, &compiled.bound_abilities)
+        .ok()?;
     Some((shared_routing, media, soundtrack))
 }
 
@@ -1125,6 +1489,31 @@ pub fn compile_ability_particles(
     compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
     textures_out: &mut BTreeSet<Link<Texture>>,
 ) -> bool {
+    compile_ability_particles_cached(pack, assets, desc, None, compiled, textures_out)
+}
+
+/// Like `compile_ability_particles`, sharing compiled immutable `SystemDefinition`s
+/// and texture sets through `cache` when the full pack is resident.
+pub fn compile_ability_particles_cached(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    cache: Option<&HydrationCache>,
+    compiled: &mut BTreeMap<AbilityId, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> bool {
+    if let Some(cache) = cache
+        && cache.graph == pack.graph()
+        && assets.census().pending == 0
+        && let Ok(state) = cache.state.lock()
+        && let Some(cached) = &state.particles
+    {
+        for (&ab_id, def) in &cached.defs {
+            compiled.entry(ab_id).or_insert_with(|| Arc::clone(def));
+        }
+        textures_out.extend(cached.textures.iter().copied());
+        return false;
+    }
     let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
     for def in &dotaoss_core::HEROES {
         for &ab in def.abilities.iter().chain(&def.innate) {
@@ -1189,6 +1578,17 @@ pub fn compile_ability_particles(
             }
             compiled.insert(ab_id, program.definition);
         }
+    }
+    if !any_pending
+        && assets.census().pending == 0
+        && let Some(cache) = cache
+        && cache.graph == pack.graph()
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.particles = Some(Arc::new(CompiledParticles {
+            defs: compiled.clone(),
+            textures: textures_out.clone(),
+        }));
     }
     any_pending
 }

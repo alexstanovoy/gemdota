@@ -170,6 +170,26 @@ impl<'a> Surfaces<'a> {
         })
     }
 
+    /// Content-addressed GPU residency keys matching `Self::pages()` order 1:1.
+    #[must_use]
+    pub fn page_keys(&self) -> Vec<Option<crate::ResidencyKey>> {
+        let graph = self.pack.graph();
+        self.pages
+            .iter()
+            .map(|input| match input {
+                Input::Solid(rgba) => {
+                    Some(crate::ResidencyKey::from_tagged(b"render.solid.", rgba))
+                }
+                Input::Texture(link, _, _) => {
+                    let mut buf = [0u8; 48];
+                    buf[..32].copy_from_slice(&graph);
+                    buf[32..].copy_from_slice(&link.digest());
+                    Some(crate::ResidencyKey::from_tagged(b"render.pack_tex.", &buf))
+                }
+            })
+            .collect()
+    }
+
     pub fn materials(&self) -> impl Iterator<Item = Material> + '_ {
         self.table.iter().map(|(_, _, material)| *material)
     }

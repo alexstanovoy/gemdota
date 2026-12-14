@@ -1,13 +1,12 @@
 use crate::{
     ClipRegion, Config, Delta, Error, Gradient, Overlay, OverlayBlend, OverlayPageId,
-    OverlayShadow, Quad,
-    device::Limits,
+    OverlayShadow, PageFormat, Quad, ResidencyKey,
+    device::{Limits, RenderDevice},
     gpu::*,
-    pipeline::{layout, sampler, shader},
     texture,
 };
 use std::f32::consts::TAU;
-use wgpu::{Buffer, Device, Queue};
+use wgpu::{Buffer, Device};
 
 // Eight regular page bindings plus the permanent mask atlas. Core
 // WebGPU needs neither descriptor arrays nor non-uniform indexing.
@@ -50,6 +49,7 @@ pub(crate) struct Paint {
     atlas_sampler: wgpu::Sampler,
     views: Vec<wgpu::TextureView>,
     pages: Vec<Sheet>,
+    page_bytes: Vec<u64>,
     groups: Vec<wgpu::BindGroup>,
     blur_groups: Vec<wgpu::BindGroup>,
     mask_groups: Vec<wgpu::BindGroup>,
@@ -115,34 +115,143 @@ pub(crate) fn validate_overlay(
     Ok(())
 }
 
+pub(crate) fn create_overlay_pipeline(
+    device: &Device,
+    module: &wgpu::ShaderModule,
+    pipe_layout: &wgpu::PipelineLayout,
+    label: &'static str,
+    format: wgpu::TextureFormat,
+    blend: wgpu::BlendState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        layout: Some(pipe_layout),
+        label: Some(label),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("overlay_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("overlay_fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) fn create_overlay_pipelines(
+    device: &Device,
+    module: &wgpu::ShaderModule,
+    pipe_layout: &wgpu::PipelineLayout,
+    format: PageFormat,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    let surface_format = texture::to_wgpu_format(format);
+    let pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay",
+        surface_format,
+        wgpu::BlendState::ALPHA_BLENDING,
+    );
+    let screen_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
+    let screen_pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay-screen",
+        surface_format,
+        screen_blend,
+    );
+    (pipeline, screen_pipeline)
+}
+
+pub(crate) fn create_overlay_blur_pipelines(
+    device: &Device,
+    module: &wgpu::ShaderModule,
+    pipe_layout: &wgpu::PipelineLayout,
+) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    let screen_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent::OVER,
+    };
+    // Porter-Duff source-over storing linear premultiplied RGBA into the offscreen blur source
+    // target so separable Gaussian blur never creates dark halos against transparent pixels.
+    let blur_premul_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let blur_pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay-blur-src",
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        blur_premul_blend,
+    );
+    let blur_screen_pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay-blur-src-screen",
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        screen_blend,
+    );
+    (blur_pipeline, blur_screen_pipeline)
+}
+
 impl Paint {
     pub fn new(
-        device: &Device,
-        queue: &Queue,
+        rd: &RenderDevice,
         config: Config,
         frame: &Buffer,
         overlay: Overlay<'_>,
+        overlay_keys: &[Option<ResidencyKey>],
     ) -> Self {
+        let device = rd.device();
         let views: Vec<_> = overlay
             .pages
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                texture::upload_overlay_page(
-                    p,
-                    device,
-                    queue,
-                    i == OverlayPageId::ATLAS.get() as usize,
-                )
+                let mutable = i == OverlayPageId::ATLAS.get() as usize;
+                let key = overlay_keys.get(i).copied().flatten();
+                rd.upload_cached_overlay_page(key, p, mutable)
             })
             .collect();
-        let module = shader(
-            device,
-            "overlay",
-            include_str!(concat!(env!("OUT_DIR"), "/overlay.wgsl")),
-        );
-        let group0 = Overlay0::layout(device);
-        let group1 = Overlay1::layout(device);
+        let page_bytes: Vec<u64> = overlay.pages.iter().map(|p| p.data.len() as u64).collect();
+        let group0 = rd.overlay_group0_layout.clone();
+        let group1 = rd.overlay_group1_layout.clone();
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("paint order"),
             size: u64::from(overlay.capacity) * size_of::<GpuQuad>() as u64,
@@ -185,7 +294,7 @@ impl Paint {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let atlas_sampler = sampler(device, false, false);
+        let atlas_sampler = rd.clamp_sampler.clone();
         let atlas = &views[OverlayPageId::ATLAS.get() as usize];
         let bind_chunk = |v: &[wgpu::TextureView],
                           frame_buf: &Buffer,
@@ -239,70 +348,9 @@ impl Paint {
                 layers: page.layers,
             })
             .collect();
-        let pipe_layout = layout(device, &[Some(&group0), Some(&group1)]);
-        let make_pipeline =
-            |label: &'static str, format: wgpu::TextureFormat, blend: wgpu::BlendState| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    layout: Some(&pipe_layout),
-                    label: Some(label),
-                    vertex: wgpu::VertexState {
-                        module: &module,
-                        entry_point: Some("overlay_vertex"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &module,
-                        entry_point: Some("overlay_fragment"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format,
-                            blend: Some(blend),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let surface_format = texture::to_wgpu_format(config.format);
-        let pipeline = make_pipeline("overlay", surface_format, wgpu::BlendState::ALPHA_BLENDING);
-        let screen_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        };
-        let screen_pipeline = make_pipeline("overlay-screen", surface_format, screen_blend);
-        // Porter-Duff source-over storing linear premultiplied RGBA into the offscreen blur source
-        // target so separable Gaussian blur never creates dark halos against transparent pixels.
-        let blur_premul_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::One,
-                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let blur_pipeline = make_pipeline(
-            "overlay-blur-src",
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            blur_premul_blend,
-        );
-        let blur_screen_pipeline = make_pipeline(
-            "overlay-blur-src-screen",
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            screen_blend,
-        );
+        let (pipeline, screen_pipeline) = rd.overlay_pipelines(config.format);
+        let blur_pipeline = rd.overlay_blur_pipeline.clone();
+        let blur_screen_pipeline = rd.overlay_blur_screen_pipeline.clone();
         let atlas_tex = views[OverlayPageId::ATLAS.get() as usize].texture().clone();
         Self {
             pipeline,
@@ -314,6 +362,7 @@ impl Paint {
             atlas_sampler,
             views,
             pages,
+            page_bytes,
             groups,
             blur_groups,
             mask_groups,
@@ -343,22 +392,29 @@ impl Paint {
 
     pub fn add_page(
         &mut self,
-        device: &Device,
-        queue: &Queue,
+        rd: &RenderDevice,
         frame: &Buffer,
+        key: Option<ResidencyKey>,
         page: &crate::Page<'_>,
     ) -> OverlayPageId {
+        let device = rd.device();
         let id = OverlayPageId::new(self.pages.len() as u32);
-        let view = texture::upload_overlay_page(page, device, queue, false);
+        let view = rd.upload_cached_overlay_page(key, page, false);
         self.pages.push(Sheet {
             scale: std::array::from_fn(|i| page.display[i] as f32 / page.size[i] as f32),
             layers: page.layers,
         });
+        self.page_bytes.push(page.data.len() as u64);
         let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
         self.mask_groups.push(mask_group);
         self.views.push(view);
 
         let chunk_index = (self.views.len() - 1) / GROUP;
+        self.rebind_chunk(device, frame, chunk_index);
+        id
+    }
+
+    fn rebind_chunk(&mut self, device: &Device, frame: &Buffer, chunk_index: usize) {
         let chunk_start = chunk_index * GROUP;
         let chunk = &self.views[chunk_start..];
         let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
@@ -404,7 +460,47 @@ impl Paint {
             self.groups.push(bind);
             self.blur_groups.push(blur_bind);
         }
-        id
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub fn reset_for_capture(
+        &mut self,
+        rd: &RenderDevice,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &Buffer,
+        base_pages: usize,
+    ) -> u64 {
+        self.len = 0;
+        self.clips_len = 0;
+        self.gradients_len = 0;
+        self.order.clear();
+        self.pending.clear();
+        self.runs.clear();
+        self.next_runs.clear();
+        self.blur_runs.clear();
+        encoder.clear_buffer(&self.buffer, 0, None);
+        encoder.clear_buffer(&self.clips_buffer, 0, None);
+        encoder.clear_buffer(&self.gradients_buffer, 0, None);
+        encoder.clear_buffer(&self.blur_frame_buffer, 0, None);
+        encoder.clear_buffer(&self.blur_quads_buffer, 0, None);
+        encoder.clear_buffer(&self.blur_clips_buffer, 0, None);
+        encoder.clear_buffer(&self.blur_gradients_buffer, 0, None);
+        rd.zero_r8_texture(&self.atlas);
+
+        let mut removed_bytes = 0u64;
+        if self.views.len() > base_pages && base_pages > 0 {
+            removed_bytes = self.page_bytes.drain(base_pages..).sum();
+            self.views.truncate(base_pages);
+            self.pages.truncate(base_pages);
+            self.mask_groups.truncate(base_pages);
+            let group_count = base_pages.div_ceil(GROUP);
+            self.groups.truncate(group_count);
+            self.blur_groups.truncate(group_count);
+            if !base_pages.is_multiple_of(GROUP) {
+                self.rebind_chunk(rd.device(), frame, group_count - 1);
+            }
+        }
+        removed_bytes
     }
 
     pub fn page_count(&self) -> usize {

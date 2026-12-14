@@ -1,11 +1,12 @@
 use crate::{
-    Batch, Batching, Config, Error, FrameStats, OverlayPageId, Scene, Timing, View, cull,
-    device::Limits,
+    Batch, Batching, Config, Error, FrameStats, OverlayPageId, ResidencyKey, Scene, Timing, View,
+    cull,
+    device::{DeviceShared, Limits, RenderDevice},
     geometry::Geometry,
     gpu::*,
     offscreen::{self, Offscreen, OffscreenPlan},
     overlay::{self, Paint},
-    pipeline::{self, Bindings, Composite, SurfacePass, Targets},
+    pipeline::{Bindings, Composite, SurfacePass, Targets},
     state::State,
     texture,
     timer::Timer,
@@ -17,13 +18,14 @@ use wgpu::{
 /// One device, pack and authorized viewer epoch. Recreate from a complete
 /// scene on an epoch change. The host owns surface acquisition and present.
 pub struct Renderer {
+    render_device: RenderDevice,
     pub(crate) device: Device,
     pub(crate) queue: Queue,
     pub(crate) config: Config,
     pub(crate) state: State,
     pub(crate) buffers: Buffers,
     pub(crate) targets: Targets,
-    pub(crate) particle_pipelines: crate::particles::ParticlePipelines,
+    pub(crate) particle_pipelines: DeviceShared<crate::particles::ParticlePipelines>,
     pub(crate) particles: Option<crate::particles::Particles>,
     pub(crate) pages: Vec<TextureView>,
     surface: SurfacePass,
@@ -133,16 +135,11 @@ enum Visibility {
 }
 
 impl Visibility {
-    fn new(device: &Device, mode: Batching, buffers: &Buffers, g: &Geometry) -> Self {
+    fn new(rd: &RenderDevice, mode: Batching, buffers: &Buffers, g: &Geometry) -> Self {
         if mode == Batching::Direct {
             return Self::Direct(vec![[0; 2]; g.visible as usize]);
         }
-        let module = pipeline::shader(
-            device,
-            "cull",
-            include_str!(concat!(env!("OUT_DIR"), "/cull.wgsl")),
-        );
-        let layout = Cull0::layout(device);
+        let device = rd.device();
         let bind = Cull0 {
             frame: &buffers.frame,
             slots: &buffers.slots,
@@ -150,15 +147,8 @@ impl Visibility {
             draws: &buffers.draws,
             visible: &buffers.visible,
         }
-        .bind(device, &layout);
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("compact"),
-            layout: Some(&pipeline::layout(device, &[Some(&layout)])),
-            module: &module,
-            entry_point: Some("cull"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        .bind(device, &rd.cull_layout);
+        let pipeline = rd.cull_pipeline();
         Self::Indirect(pipeline, bind)
     }
 }
@@ -195,15 +185,54 @@ impl Renderer {
         config: Config,
         scene: &Scene<'_>,
     ) -> Result<Self, Error> {
-        Self::create(
-            device,
-            queue,
+        let rd = RenderDevice::new(device.clone(), queue.clone());
+        Self::create_with_device(
+            &rd,
             config,
             scene,
+            &[],
+            &[],
             cfg!(feature = "deterministic-render"),
         )
     }
 
+    /// Construct a `Renderer` reusing compiled shaders, layouts, samplers, and pipelines
+    /// owned by `render_device`.
+    pub fn with_device(
+        render_device: &RenderDevice,
+        config: Config,
+        scene: &Scene<'_>,
+    ) -> Result<Self, Error> {
+        Self::create_with_device(
+            render_device,
+            config,
+            scene,
+            &[],
+            &[],
+            cfg!(feature = "deterministic-render"),
+        )
+    }
+
+    /// Construct a `Renderer` reusing `render_device` pipelines plus content-addressed
+    /// immutable GPU texture views keyed by `page_keys` and `overlay_keys`.
+    pub fn with_device_cached(
+        render_device: &RenderDevice,
+        config: Config,
+        scene: &Scene<'_>,
+        page_keys: &[Option<ResidencyKey>],
+        overlay_keys: &[Option<ResidencyKey>],
+    ) -> Result<Self, Error> {
+        Self::create_with_device(
+            render_device,
+            config,
+            scene,
+            page_keys,
+            overlay_keys,
+            cfg!(feature = "deterministic-render"),
+        )
+    }
+
+    #[cfg(feature = "snapshot")]
     pub(crate) fn create(
         device: &Device,
         queue: &Queue,
@@ -211,6 +240,20 @@ impl Renderer {
         scene: &Scene<'_>,
         fixed: bool,
     ) -> Result<Self, Error> {
+        let rd = RenderDevice::new(device.clone(), queue.clone());
+        Self::create_with_device(&rd, config, scene, &[], &[], fixed)
+    }
+
+    pub(crate) fn create_with_device(
+        rd: &RenderDevice,
+        config: Config,
+        scene: &Scene<'_>,
+        page_keys: &[Option<ResidencyKey>],
+        overlay_keys: &[Option<ResidencyKey>],
+        fixed: bool,
+    ) -> Result<Self, Error> {
+        let device = rd.device();
+        let queue = rd.queue();
         let limits = validate_config(config, device, scene)?;
         let mut g = Geometry::new(scene, &limits)?;
         if config.batching == Batching::Indirect
@@ -226,7 +269,11 @@ impl Renderer {
         let pages: Vec<_> = scene
             .pages
             .iter()
-            .map(|p| texture::upload_page(p, device, queue))
+            .enumerate()
+            .map(|(i, p)| {
+                let key = page_keys.get(i).copied().flatten();
+                rd.upload_cached_world_page(key, p)
+            })
             .collect();
         let fog = texture::texture(
             device,
@@ -246,16 +293,16 @@ impl Renderer {
             fog: &fog,
             targets: &targets,
         };
-        let surface = SurfacePass::new(device, inputs, scene.materials, &g.buckets, fixed);
-        let composite = Composite::new(device, &buffers.frame, &targets, config);
-        let visibility = Visibility::new(device, config.batching, &buffers, &g);
-        let particle_pipelines = crate::particles::ParticlePipelines::new(device);
+        let surface = SurfacePass::new(rd, inputs, scene.materials, &g.buckets, fixed);
+        let composite = Composite::new(rd, &buffers.frame, &targets, config);
+        let visibility = Visibility::new(rd, config.batching, &buffers, &g);
+        let particle_pipelines = DeviceShared::clone(&rd.particle_pipelines);
         let mut paint = scene
             .overlay
-            .map(|overlay| Paint::new(device, queue, config, &buffers.frame, overlay));
+            .map(|overlay| Paint::new(rd, config, &buffers.frame, overlay, overlay_keys));
         let offscreen = if let Some(paint) = &mut paint {
             let (offscreen, views) = Offscreen::new(
-                device,
+                rd,
                 &buffers.slots,
                 &buffers.bones,
                 &buffers.parameters,
@@ -280,6 +327,7 @@ impl Renderer {
         };
         let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
         Ok(Self {
+            render_device: rd.clone(),
             device: device.clone(),
             queue: queue.clone(),
             config,
@@ -337,9 +385,69 @@ impl Renderer {
         self.previous = None;
     }
 
+    /// Cold-equivalent in-place reset for deterministic capture scene reuse: restores
+    /// frame counters, dynamic buffers, fog, glyph atlas, offscreen targets, and appended
+    /// overlay pages so the next capture produces bit-exact output and `FrameStats` identical
+    /// to a freshly constructed `Renderer`.
+    #[cfg(feature = "snapshot")]
+    pub fn reset_for_capture(
+        &mut self,
+        epoch: crate::Epoch,
+        first_sequence: u64,
+        size: [u32; 2],
+        base_overlay_pages: usize,
+    ) -> Result<(), Error> {
+        if size != self.config.size {
+            self.resize(size)?;
+        }
+        if let Some(particles) = self.particles.take() {
+            self.resident = self.resident.saturating_sub(particles.bytes);
+        }
+        if let Some(animation) = self.animation.take() {
+            self.resident = self.resident.saturating_sub(animation.bytes);
+        }
+        self.offscreen_plan = OffscreenPlan::default();
+        self.previous = None;
+        self.frame = 0;
+        for draw in &mut self.draws {
+            draw.instance_count = 0;
+        }
+        if let Visibility::Direct(indices) = &mut self.visibility {
+            indices.fill([0; 2]);
+        }
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&self.buffers.slots, 0, None);
+        encoder.clear_buffer(&self.buffers.bones, 0, None);
+        encoder.clear_buffer(&self.buffers.visible, 0, None);
+        let removed_overlay_bytes = self.state.reset_for_capture(
+            epoch,
+            first_sequence,
+            &self.render_device,
+            &mut encoder,
+            &self.buffers.frame,
+            base_overlay_pages,
+        );
+        self.resident = self.resident.saturating_sub(removed_overlay_bytes);
+        if let Some(offscreen) = &mut self.offscreen {
+            offscreen.clear_for_capture(&mut encoder);
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
     /// Incrementally append one overlay texture page without rebuilding the GPU scene.
     pub fn add_overlay_page(
         &mut self,
+        page: &crate::Page<'_>,
+    ) -> Result<crate::OverlayPageId, Error> {
+        self.add_overlay_page_cached(None, page)
+    }
+
+    /// Incrementally append one overlay texture page, sharing immutable GPU texture
+    /// residency through `RenderDevice` when `key` is provided.
+    pub fn add_overlay_page_cached(
+        &mut self,
+        key: Option<ResidencyKey>,
         page: &crate::Page<'_>,
     ) -> Result<crate::OverlayPageId, Error> {
         let next_id = {
@@ -361,7 +469,7 @@ impl Renderer {
             .paint
             .as_mut()
             .expect("validated overlay present");
-        let id = paint.add_page(&self.device, &self.queue, &self.buffers.frame, page);
+        let id = paint.add_page(&self.render_device, &self.buffers.frame, key, page);
         self.resident = self.resident.saturating_add(bytes);
         Ok(id)
     }

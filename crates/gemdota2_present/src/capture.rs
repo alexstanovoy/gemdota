@@ -2,17 +2,21 @@
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
 use crate::{
-    DashboardView, HostEvent, LocalRecording, MenuCapabilities, Modifiers, PresentError, Presenter,
+    Client, DashboardView, GpuScene, HostEvent, LocalRecording, MenuCapabilities, Modifiers,
+    PageFormat, PresentError, Presenter,
 };
 use dotaoss_proto::{
     CaptainsModePhase, CaptainsModeState, LobbySlot, PickPhase, PlayerId, Role, SeatKey, ServerMsg,
     SlotId, Team, TickMode, UnitView, Vec2, WorldView,
 };
+use gemdota2_assets::{Link, Model, Texture, World};
+use gemdota2_client::hydrate::HydrationCache;
 use gemdota2_engine::api::{
-    AllyClick, CameraRig, Control, Duration, Gesture, Input, Instant, Perspective, Tick,
+    AllyClick, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant, Perspective,
+    Tick,
 };
 use gemdota2_render::{
-    Batching, Environment, FrameStats, View,
+    Batching, Environment, FrameStats, PreparedWorld, RenderDevice, View,
     snapshot::{Draw, Snapshot},
 };
 use gemdota2_ui::{
@@ -21,7 +25,10 @@ use gemdota2_ui::{
     hud::Edge,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const Q16_INV: f32 = 1.0 / 65536.0;
 const BASE_NANOS: u64 = 1_000_000_000;
@@ -707,6 +714,354 @@ fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
         .map_err(|e| PresentError::Capture(format!("capture clock: {e:?}")))
 }
 
+#[cfg(target_arch = "wasm32")]
+const MAX_CACHED_SCENES: usize = 8;
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_CACHED_SCENES: usize = 12;
+const MAX_PREPARED_WORLDS: usize = 2;
+
+type PreparedWorldKey = ([u8; 32], usize, Option<Link<World>>, Option<Link<Texture>>);
+
+type ActorRigKey = (Link<Model>, u16, bool, Vec<(Link<Model>, u16)>);
+
+/// Complete bijection over every input consumed by `rebuild_gpu_scene`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SceneSignature {
+    pack_graph: Option<[u8; 32]>,
+    pack_ready_count: usize,
+    format: PageFormat,
+    batching: Batching,
+    has_overlay: bool,
+    base_overlay_keys_hash: [u8; 32],
+    has_world: bool,
+    desc_world: Option<Link<World>>,
+    water_flow: Option<Link<Texture>>,
+    actor_rigs: Vec<ActorRigKey>,
+    particle_textures: Vec<Link<Texture>>,
+}
+
+impl SceneSignature {
+    pub(crate) fn from_client(format: PageFormat, batching: Batching, client: &Client) -> Self {
+        let app = client.session().app();
+        let (pack_graph, pack_ready_count, has_world, desc_world, water_flow) =
+            if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
+                let desc = app.descriptor();
+                (
+                    Some(pack.graph()),
+                    assets.census().ready,
+                    gemdota2_client::hydrate::ready_world(pack, assets, desc).is_some(),
+                    desc.and_then(|d| d.map_world),
+                    gemdota2_client::hydrate::ready_water_flow(pack, assets, desc),
+                )
+            } else {
+                (None, 0, false, None, None)
+            };
+        let mut h = blake3::Hasher::new();
+        let keys = client.overlay_page_keys();
+        h.update(&(keys.len() as u64).to_le_bytes());
+        for key in keys {
+            h.update(&key.0);
+        }
+        let base_overlay_keys_hash = *h.finalize().as_bytes();
+        let actor_rigs = client
+            .cast()
+            .ordered_rigs()
+            .map(|(_, rig)| {
+                let wearables = rig
+                    .wearables
+                    .iter()
+                    .map(|w| (w.model, w.skin))
+                    .collect::<Vec<_>>();
+                (rig.model, rig.skin, rig.is_hero, wearables)
+            })
+            .collect();
+        let particle_textures = client.particle_texture_links().iter().copied().collect();
+        Self {
+            pack_graph,
+            pack_ready_count,
+            format,
+            batching,
+            has_overlay: client.has_overlay(),
+            base_overlay_keys_hash,
+            has_world,
+            desc_world,
+            water_flow,
+            actor_rigs,
+            particle_textures,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ScenePool {
+    prepared_worlds: Vec<(PreparedWorldKey, Arc<PreparedWorld>)>,
+    scenes: Vec<(SceneSignature, GpuScene)>,
+}
+
+impl ScenePool {
+    pub(crate) fn get_prepared_world(&self, key: &PreparedWorldKey) -> Option<Arc<PreparedWorld>> {
+        self.prepared_worlds
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, w)| Arc::clone(w))
+    }
+
+    pub(crate) fn put_prepared_world(&mut self, key: PreparedWorldKey, world: Arc<PreparedWorld>) {
+        if let Some(pos) = self.prepared_worlds.iter().position(|(k, _)| k == &key) {
+            self.prepared_worlds.remove(pos);
+        }
+        while self.prepared_worlds.len() >= MAX_PREPARED_WORLDS {
+            self.prepared_worlds.remove(0);
+        }
+        self.prepared_worlds.push((key, world));
+    }
+
+    pub(crate) fn take_scene(&mut self, sig: &SceneSignature) -> Option<GpuScene> {
+        let pos = self.scenes.iter().position(|(s, _)| s == sig)?;
+        Some(self.scenes.remove(pos).1)
+    }
+
+    pub(crate) fn put_scene(&mut self, sig: SceneSignature, scene: GpuScene) {
+        if let Some(pos) = self.scenes.iter().position(|(s, _)| s == &sig) {
+            self.scenes.remove(pos);
+        }
+        while self.scenes.len() >= MAX_CACHED_SCENES {
+            self.scenes.remove(0);
+        }
+        self.scenes.push((sig, scene));
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SharedScenePool {
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: Arc<std::sync::Mutex<ScenePool>>,
+    #[cfg(target_arch = "wasm32")]
+    inner: std::rc::Rc<std::cell::RefCell<ScenePool>>,
+}
+
+impl SharedScenePool {
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&ScenePool) -> R) -> Option<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.inner.lock().ok().map(|guard| f(&guard))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inner.try_borrow().ok().map(|guard| f(&guard))
+        }
+    }
+
+    pub(crate) fn with_mut<R>(&self, f: impl FnOnce(&mut ScenePool) -> R) -> Option<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.inner.lock().ok().map(|mut guard| f(&mut guard))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inner
+                .try_borrow_mut()
+                .ok()
+                .map(|mut guard| f(&mut guard))
+        }
+    }
+}
+
+/// Reusable deterministic capture session shared across Native Vulkan and Chromium WebGPU.
+/// Caches immutable device pipelines, content-addressed textures, CPU pack decode artifacts,
+/// pre-baked world geometry, and reset-clean GPU scenes without leaking state between frames.
+pub struct CaptureSession {
+    render_device: RenderDevice,
+    hydration_caches: BTreeMap<[u8; 32], Arc<HydrationCache>>,
+    scene_pool: SharedScenePool,
+    targets: Vec<(
+        [u32; 2],
+        wgpu::TextureFormat,
+        wgpu::Texture,
+        wgpu::TextureView,
+    )>,
+}
+
+impl CaptureSession {
+    #[must_use]
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        Self {
+            render_device: RenderDevice::new(device, queue),
+            hydration_caches: BTreeMap::new(),
+            scene_pool: SharedScenePool::default(),
+            targets: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn render_device(&self) -> &RenderDevice {
+        &self.render_device
+    }
+
+    pub fn hydration_cache(&mut self, graph: [u8; 32]) -> Arc<HydrationCache> {
+        Arc::clone(
+            self.hydration_caches
+                .entry(graph)
+                .or_insert_with(|| Arc::new(HydrationCache::new(graph))),
+        )
+    }
+
+    fn target_texture(
+        &mut self,
+        viewport: [u32; 2],
+        format: wgpu::TextureFormat,
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        if let Some((_, _, tex, view)) = self
+            .targets
+            .iter()
+            .find(|(vp, fmt, _, _)| *vp == viewport && *fmt == format)
+        {
+            return (tex.clone(), view.clone());
+        }
+        let texture = create_capture_target(self.render_device.device(), viewport, format);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.targets
+            .push((viewport, format, texture.clone(), view.clone()));
+        (texture, view)
+    }
+}
+
+fn create_capture_target(
+    device: &wgpu::Device,
+    viewport: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gemdota2-capture-target"),
+        size: wgpu::Extent3d {
+            width: viewport[0],
+            height: viewport[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+struct CaptureTarget<'a> {
+    format: wgpu::TextureFormat,
+    viewport: [u32; 2],
+    texture: &'a wgpu::Texture,
+    view: &'a wgpu::TextureView,
+}
+
+/// Pure-CPU prepared capture state (hydrated UI, sought timeline, synced first cut)
+/// ready for sequential GPU presentation on a `CaptureSession`.
+pub struct PreparedCaptureCpu {
+    presenter: Presenter,
+    at: Instant,
+    first_cut: Option<FrameHeader>,
+    spec: CaptureSpec,
+}
+
+/// Execute the pure-CPU prefix of a capture (`hydrate_pack`, timeline/menu setup, camera,
+/// and the first `advance_frame` + `sync_scene_state`) with zero GPU access.
+pub fn prepare_capture_cpu(
+    mut presenter: Presenter,
+    base: Instant,
+    spec: CaptureSpec,
+) -> Result<PreparedCaptureCpu, PresentError> {
+    let at = prepare_capture_scene_cpu(&mut presenter, base, &spec)?;
+    let first_cut = presenter.prepare_cpu_frame(at)?;
+    Ok(PreparedCaptureCpu {
+        presenter,
+        at,
+        first_cut,
+        spec,
+    })
+}
+
+/// Finish a `PreparedCaptureCpu` on GPU reusing immutable device/pack/scene caches owned
+/// by `session`. Produces bitwise identical output to `execute_capture_cached` / `execute_capture`.
+pub async fn execute_prepared_capture_cached(
+    session: &mut CaptureSession,
+    mut prepared: PreparedCaptureCpu,
+    format: wgpu::TextureFormat,
+    backend: &str,
+) -> Result<FrameCapture, PresentError> {
+    let viewport = [
+        prepared.spec.viewport[0].max(1),
+        prepared.spec.viewport[1].max(1),
+    ];
+    if let Some(pack) = prepared.presenter.client().session().app().pack() {
+        let cache = session.hydration_cache(pack.graph());
+        prepared.presenter.set_hydration_cache(cache);
+    }
+    prepared.presenter.attach_render_device(
+        session.render_device.clone(),
+        format,
+        viewport,
+        prepared.spec.batching.to_render(),
+    )?;
+    prepared
+        .presenter
+        .set_capture_pool(Some(session.scene_pool.clone()));
+    let (texture, target_view) = session.target_texture(viewport, format);
+    let target = CaptureTarget {
+        format,
+        viewport,
+        texture: &texture,
+        view: &target_view,
+    };
+    let result = execute_capture_from_prepared(
+        &mut prepared.presenter,
+        prepared.at,
+        prepared.first_cut,
+        &target,
+        &prepared.spec,
+        backend,
+    )
+    .await;
+    prepared.presenter.return_cached_scene();
+    prepared.presenter.set_capture_pool(None);
+    result
+}
+
+/// Execute `spec` on an already-mounted `Presenter` reusing immutable device/pack/scene
+/// caches owned by `session`. Every mutable GPU buffer, texture, overlay surface, and
+/// frame counter is reset to cold-equivalent state before rendering.
+pub async fn execute_capture_cached(
+    session: &mut CaptureSession,
+    presenter: &mut Presenter,
+    base: Instant,
+    format: wgpu::TextureFormat,
+    spec: &CaptureSpec,
+    backend: &str,
+) -> Result<FrameCapture, PresentError> {
+    let viewport = [spec.viewport[0].max(1), spec.viewport[1].max(1)];
+    if let Some(pack) = presenter.client().session().app().pack() {
+        let cache = session.hydration_cache(pack.graph());
+        presenter.set_hydration_cache(cache);
+    }
+    presenter.attach_render_device(
+        session.render_device.clone(),
+        format,
+        viewport,
+        spec.batching.to_render(),
+    )?;
+    presenter.set_capture_pool(Some(session.scene_pool.clone()));
+    let (texture, target_view) = session.target_texture(viewport, format);
+    let target = CaptureTarget {
+        format,
+        viewport,
+        texture: &texture,
+        view: &target_view,
+    };
+    let result = execute_capture_body(presenter, base, &target, spec, backend).await;
+    presenter.return_cached_scene();
+    presenter.set_capture_pool(None);
+    result
+}
+
 /// Execute `spec` on an already-mounted `Presenter` (either live `dotaoss_server` or `.drp` recording,
 /// with pack shards loaded) and read back canonical `FrameDigest`, RGBA8 pixels, depth hash,
 /// draws, UI draw list, and WorldView through ONE unified presentation pipeline.
@@ -727,11 +1082,38 @@ pub async fn execute_capture(
         viewport,
         spec.batching.to_render(),
     )?;
-    presenter.hydrate_pack(base);
+    let texture = create_capture_target(device, viewport, format);
+    let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let target = CaptureTarget {
+        format,
+        viewport,
+        texture: &texture,
+        view: &target_view,
+    };
+    execute_capture_body(presenter, base, &target, spec, backend).await
+}
 
+async fn execute_capture_body(
+    presenter: &mut Presenter,
+    base: Instant,
+    target: &CaptureTarget<'_>,
+    spec: &CaptureSpec,
+    backend: &str,
+) -> Result<FrameCapture, PresentError> {
+    let at = prepare_capture_scene_cpu(presenter, base, spec)?;
+    let first_cut = presenter.prepare_cpu_frame(at)?;
+    execute_capture_from_prepared(presenter, at, first_cut, target, spec, backend).await
+}
+
+fn prepare_capture_scene_cpu(
+    presenter: &mut Presenter,
+    base: Instant,
+    spec: &CaptureSpec,
+) -> Result<Instant, PresentError> {
     let auth = presenter.match_snapshot(base).authority;
-    let mut at = match &spec.scene {
+    let at = match &spec.scene {
         CaptureScene::Match if auth.seek.is_some() => {
+            presenter.hydrate_pack(base);
             // When the caller passes an explicit non-zero timestamp `base` (e.g. matching a live
             // capture instant), seek and pause directly at `base` so both Live and Recorded run at
             // the exact same host `UiTime`. When starting at 0, advance to `BASE_NANOS` as before.
@@ -788,7 +1170,10 @@ pub async fn execute_capture(
                 t
             }
         }
-        CaptureScene::Match => base,
+        CaptureScene::Match => {
+            presenter.hydrate_pack(base);
+            base
+        }
         CaptureScene::Dashboard {
             open_play,
             show_recordings,
@@ -842,8 +1227,8 @@ pub async fn execute_capture(
                 MenuCapabilities::web()
             };
             presenter.set_menu_capabilities(caps);
-            presenter.hydrate_pack(t);
             presenter.open_settings(true);
+            presenter.hydrate_pack(t);
             if !section.is_empty() && !presenter.select_settings_section(section)? {
                 return Err(PresentError::Capture(format!(
                     "missing settings section {section:?}"
@@ -922,6 +1307,7 @@ pub async fn execute_capture(
                     heroes: pool,
                 },
             )?;
+            presenter.hydrate_pack(t2);
             t2
         }
     };
@@ -940,26 +1326,39 @@ pub async fn execute_capture(
             presenter.on_wheel(at, spec.zoom_steps);
         }
     }
+    Ok(at)
+}
 
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("gemdota2-capture-target"),
-        size: wgpu::Extent3d {
-            width: viewport[0],
-            height: viewport[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+async fn execute_capture_from_prepared(
+    presenter: &mut Presenter,
+    mut at: Instant,
+    first_cut: Option<FrameHeader>,
+    target: &CaptureTarget<'_>,
+    spec: &CaptureSpec,
+    backend: &str,
+) -> Result<FrameCapture, PresentError> {
+    let format = target.format;
+    let viewport = target.viewport;
+    let texture = target.texture;
+    let target_view = target.view;
+    let mut pending_first_cut: Option<Option<FrameHeader>> = Some(first_cut);
+    let mut present_once = |presenter: &mut Presenter,
+                            at: Instant,
+                            target_view: &wgpu::TextureView|
+     -> Result<Option<FrameStats>, PresentError> {
+        if let Some(cut_opt) = pending_first_cut.take() {
+            match cut_opt {
+                Some(cut) => presenter.present_with_cut(at, cut, target_view),
+                None => Ok(None),
+            }
+        } else {
+            presenter.present(at, target_view)
+        }
+    };
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
     if !spec.scene.is_match() {
-        let initial = presenter.present(at, &target_view)?;
+        let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
             return Err(PresentError::Capture(
                 "initial menu present returned None".into(),
@@ -969,7 +1368,7 @@ pub async fn execute_capture(
         at = advance_ns(at, 1_000_000_000)?;
     }
     if !spec.key_steps.is_empty() || !spec.pointer_steps.is_empty() {
-        let initial = presenter.present(at, &target_view)?;
+        let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
             return Err(PresentError::Capture(
                 "initial layout present returned None".into(),
@@ -992,13 +1391,13 @@ pub async fn execute_capture(
             let has_more = idx + 1 < spec.key_steps.len() || !spec.pointer_steps.is_empty();
             if step.settle_ns > 0 {
                 // Present once at the event timestamp so CSS transitions start at `at`.
-                presenter.present(at, &target_view)?;
+                present_once(presenter, at, target_view)?;
                 at = advance_ns(at, step.settle_ns)?;
                 if has_more {
-                    presenter.present(at, &target_view)?;
+                    present_once(presenter, at, target_view)?;
                 }
             } else if has_more {
-                presenter.present(at, &target_view)?;
+                present_once(presenter, at, target_view)?;
             }
         }
         for (idx, step) in spec.pointer_steps.iter().enumerate() {
@@ -1056,10 +1455,10 @@ pub async fn execute_capture(
             let has_more = idx + 1 < spec.pointer_steps.len();
             if step.settle_ns > 0 {
                 // Present once at the event timestamp so state-driven transitions start at `at`.
-                presenter.present(at, &target_view)?;
+                present_once(presenter, at, target_view)?;
                 at = advance_ns(at, step.settle_ns)?;
                 if has_more {
-                    presenter.present(at, &target_view)?;
+                    present_once(presenter, at, target_view)?;
                 }
             } else if has_more
                 && matches!(
@@ -1067,16 +1466,16 @@ pub async fn execute_capture(
                     PointerGesture::Down | PointerGesture::Up | PointerGesture::Context
                 )
             {
-                presenter.present(at, &target_view)?;
+                present_once(presenter, at, target_view)?;
             }
         }
     }
 
-    let final_stats = presenter.present(at, &target_view)?;
+    let final_stats = present_once(presenter, at, target_view)?;
     if final_stats.is_none() {
         return Err(PresentError::Capture("final present returned None".into()));
     }
-    let snap = presenter.snapshot(&texture).await?;
+    let snap = presenter.snapshot(texture).await?;
     let last = presenter
         .last_capture_meta()
         .cloned()

@@ -39,6 +39,7 @@ mod texture;
 mod timer;
 mod upload;
 
+pub use device::RenderDevice;
 pub use gemdota2_draw::{
     ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, Delta, DrawError,
     DrawFrame, DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats, GameMicros,
@@ -55,7 +56,7 @@ pub use projection::{Body, Projection};
 pub use renderer::Renderer;
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
-pub use upload::{Upload, UploadedWorld, WorldInstance, WorldUploadStats};
+pub use upload::{PreparedWorld, Upload, UploadedWorld, WorldInstance, WorldUploadStats};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]

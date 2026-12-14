@@ -1,18 +1,19 @@
 //! Headless Chromium WebGPU capture backend (`WebHarness`).
 //! Serves the dev-gated `gemdota2_web` wasm-bindgen package, `.drp` replays, and
-//! HTTP-206 range-streamable cooked packs over an in-process localhost server.
+//! HTTP-206 range-streamable cooked packs over an in-process localhost HTTP/1.1
+//! keep-alive server driving a persistent headless Chromium WebGPU worker.
 use super::{CaptureBackend, CaptureError, CaptureSpec, FrameCapture, FrameSpec};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     env,
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -22,7 +23,8 @@ use std::{
 
 const MAX_POST_BYTES: usize = 64 << 20;
 const MAX_RANGE_BYTES: u64 = 64 << 20;
-const CHROMIUM_TIMEOUT: Duration = Duration::from_secs(180);
+const CHROMIUM_TIMEOUT_MS: u64 = 180_000;
+const POLL_STEP_MS: u64 = 200;
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -67,42 +69,58 @@ async function loadPack(runner, baseUrl) {
             runner.push_pack_shard(ord, shard.status, shard.contentRange, shard.bytes);
         }
     }
-    const lanes = Math.min(4, Math.max(1, count));
+    const lanes = Math.min(6, Math.max(1, count));
     await Promise.all(Array.from({ length: lanes }, () => worker()));
 }
 
 try {
     await init();
-    const jobsResp = await fetch("/jobs.json", { cache: "no-store" });
-    if (!jobsResp.ok) throw new Error(`jobs.json HTTP ${jobsResp.status}`);
-    const jobs = await jobsResp.json();
     const runner = await WebCaptureRunner.init();
     await fetch("/adapter", { method: "POST", body: runner.adapter_info() });
     let mountedPack = null;
-    for (const job of jobs) {
-        if (mountedPack !== job.pack_url) {
-            await loadPack(runner, job.pack_url);
-            mountedPack = job.pack_url;
+    const replayCache = new Map();
+    const emptyBytes = new Uint8Array(0);
+    while (true) {
+        const batchResp = await fetch("/next-batch", { cache: "no-store" });
+        if (batchResp.status === 204) break;
+        if (!batchResp.ok) throw new Error(`next-batch HTTP ${batchResp.status}`);
+        const batch = await batchResp.json();
+        for (const job of batch.jobs) {
+            if (mountedPack !== job.pack_url) {
+                await loadPack(runner, job.pack_url);
+                mountedPack = job.pack_url;
+            }
+            let replayBytes = emptyBytes;
+            if (job.replay_url) {
+                replayBytes = replayCache.get(job.replay_url);
+                if (!replayBytes) {
+                    const replayResp = await fetch(job.replay_url, { cache: "no-store" });
+                    if (!replayResp.ok) throw new Error(`replay HTTP ${replayResp.status}`);
+                    replayBytes = new Uint8Array(await replayResp.arrayBuffer());
+                    replayCache.set(job.replay_url, replayBytes);
+                }
+            }
+            const specJson = JSON.stringify(job.spec);
+            const out = job.cold
+                ? await runner.capture_cold(specJson, replayBytes)
+                : await runner.capture(specJson, replayBytes);
+            const jsonBytes = new TextEncoder().encode(out.json);
+            const rgba = out.rgba8;
+            out.free();
+            const payload = new Uint8Array(4 + jsonBytes.length + rgba.length);
+            new DataView(payload.buffer).setUint32(0, jsonBytes.length, true);
+            payload.set(jsonBytes, 4);
+            payload.set(rgba, 4 + jsonBytes.length);
+            const post = await fetch(`/result/${batch.id}/${job.index}`, {
+                method: "POST",
+                body: payload,
+            });
+            if (!post.ok) throw new Error(`POST /result/${batch.id}/${job.index} HTTP ${post.status}`);
         }
-        const replayResp = await fetch(job.replay_url, { cache: "no-store" });
-        if (!replayResp.ok) throw new Error(`replay HTTP ${replayResp.status}`);
-        const replayBytes = new Uint8Array(await replayResp.arrayBuffer());
-        const out = await runner.capture(JSON.stringify(job.spec), replayBytes);
-        const jsonBytes = new TextEncoder().encode(out.json);
-        const rgba = out.rgba8;
-        out.free();
-        const payload = new Uint8Array(4 + jsonBytes.length + rgba.length);
-        new DataView(payload.buffer).setUint32(0, jsonBytes.length, true);
-        payload.set(jsonBytes, 4);
-        payload.set(rgba, 4 + jsonBytes.length);
-        const post = await fetch(`/result/${job.index}`, {
-            method: "POST",
-            body: payload,
-        });
-        if (!post.ok) throw new Error(`POST /result/${job.index} HTTP ${post.status}`);
+        const done = await fetch(`/batch-done/${batch.id}`, { method: "POST", body: "ok" });
+        if (!done.ok) throw new Error(`POST /batch-done/${batch.id} HTTP ${done.status}`);
     }
     runner.free();
-    await fetch("/done", { method: "POST", body: "ok" });
 } catch (err) {
     const msg = err && err.stack ? String(err.stack) : String(err);
     await fetch("/error", { method: "POST", body: msg });
@@ -110,9 +128,11 @@ try {
 </script>"#;
 
 /// Headless Chromium WebGPU deterministic capture harness.
+/// Reuses one persistent Chromium WebGPU worker across batches and shuts it down cleanly on `Drop`.
 pub struct WebHarness {
     pkg_dir: PathBuf,
     chromium_path: PathBuf,
+    worker: Mutex<Option<PersistentWorker>>,
 }
 
 impl WebHarness {
@@ -123,6 +143,7 @@ impl WebHarness {
         Ok(Self {
             pkg_dir,
             chromium_path,
+            worker: Mutex::new(None),
         })
     }
 
@@ -142,6 +163,39 @@ impl WebHarness {
     pub fn chromium_path(&self) -> &Path {
         &self.chromium_path
     }
+
+    /// Execute one cold, uncached single-frame capture inside Chromium WebGPU
+    /// (bypassing `CaptureSession` caches) for cold-vs-warm proof tests.
+    pub fn capture_cold(&self, spec: &FrameSpec) -> Result<FrameCapture, CaptureError> {
+        let mut results = self.run_specs(std::slice::from_ref(spec), true)?;
+        results
+            .pop()
+            .ok_or_else(|| CaptureError::Web("browser returned no cold capture".into()))
+    }
+
+    fn run_specs(
+        &self,
+        specs: &[FrameSpec],
+        cold: bool,
+    ) -> Result<Vec<FrameCapture>, CaptureError> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut worker_slot = self
+            .worker
+            .lock()
+            .map_err(|_| CaptureError::Web("web worker lock poisoned".into()))?;
+        if worker_slot.is_none() {
+            *worker_slot = Some(PersistentWorker::spawn(&self.pkg_dir, &self.chromium_path)?);
+        }
+        let worker = worker_slot.as_mut().expect("worker spawned above");
+        let res = worker.execute_batch(specs, cold);
+        if res.is_err() {
+            // Tear down broken browser session so any subsequent call starts cleanly.
+            let _ = worker_slot.take();
+        }
+        res
+    }
 }
 
 impl CaptureBackend for WebHarness {
@@ -157,58 +211,124 @@ impl CaptureBackend for WebHarness {
     }
 
     fn capture_batch(&self, specs: &[FrameSpec]) -> Result<Vec<FrameCapture>, CaptureError> {
-        if specs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut pack_dirs: Vec<PathBuf> = Vec::new();
-        let mut pack_index: BTreeMap<PathBuf, usize> = BTreeMap::new();
-        let mut replays: Vec<Vec<u8>> = Vec::with_capacity(specs.len());
-        let mut jobs: Vec<BrowserJob> = Vec::with_capacity(specs.len());
+        self.run_specs(specs, false)
+    }
+}
 
-        for (index, spec) in specs.iter().enumerate() {
-            let pack_dir = fs::canonicalize(&spec.pack_dir).map_err(|e| {
-                CaptureError::Pack(format!(
-                    "canonicalize pack dir {}: {e}",
-                    spec.pack_dir.display()
-                ))
-            })?;
-            for required in ["pack.desc", "pack.manifest", "pack.bin"] {
-                if !pack_dir.join(required).is_file() {
-                    return Err(CaptureError::Pack(format!(
-                        "web bundle missing {required} in {}",
-                        pack_dir.display()
-                    )));
-                }
+#[derive(Serialize)]
+struct BrowserBatch {
+    id: u64,
+    jobs: Vec<BrowserJob>,
+}
+
+#[derive(Serialize)]
+struct BrowserJob {
+    index: usize,
+    pack_url: String,
+    replay_url: String,
+    cold: bool,
+    spec: CaptureSpec,
+}
+
+enum ServerEvent {
+    BatchDone(u64),
+    Error(String),
+}
+
+struct PendingBatch {
+    next_id: u64,
+    queued: Option<Vec<u8>>,
+    shutdown: bool,
+}
+
+type PackRegistry = (BTreeMap<(PathBuf, [u8; 32]), usize>, Vec<PathBuf>);
+
+struct ServerState {
+    pkg_dir: PathBuf,
+    packs: Mutex<PackRegistry>,
+    replays: Mutex<BTreeMap<String, Vec<u8>>>,
+    batch: Mutex<PendingBatch>,
+    batch_cv: Condvar,
+    results: Mutex<BTreeMap<(u64, usize), FrameCapture>>,
+    events: Mutex<Option<mpsc::Sender<ServerEvent>>>,
+}
+
+impl ServerState {
+    fn register_pack(&self, pack_dir: &Path) -> Result<usize, CaptureError> {
+        let canonical = fs::canonicalize(pack_dir).map_err(|e| {
+            CaptureError::Pack(format!("canonicalize pack dir {}: {e}", pack_dir.display()))
+        })?;
+        for required in ["pack.desc", "pack.manifest", "pack.bin"] {
+            if !canonical.join(required).is_file() {
+                return Err(CaptureError::Pack(format!(
+                    "web bundle missing {required} in {}",
+                    canonical.display()
+                )));
             }
-            let pack_id = match pack_index.get(&pack_dir).copied() {
-                Some(id) => id,
-                None => {
-                    let id = pack_dirs.len();
-                    pack_dirs.push(pack_dir.clone());
-                    pack_index.insert(pack_dir, id);
-                    id
-                }
-            };
-            replays.push(spec.load_replay_bytes()?);
-            jobs.push(BrowserJob {
-                index,
-                pack_url: format!("/pack/{pack_id}"),
-                replay_url: format!("/replays/{index}.drp"),
-                spec: spec.to_capture_spec(),
-            });
         }
+        let desc_bytes = fs::read(canonical.join("pack.desc"))?;
+        let desc_hash = *blake3::hash(&desc_bytes).as_bytes();
+        let mut guard = self
+            .packs
+            .lock()
+            .map_err(|_| CaptureError::Web("packs lock poisoned".into()))?;
+        let key = (canonical.clone(), desc_hash);
+        if let Some(&id) = guard.0.get(&key) {
+            return Ok(id);
+        }
+        let id = guard.1.len();
+        guard.1.push(canonical);
+        guard.0.insert(key, id);
+        Ok(id)
+    }
 
-        let jobs_json = serde_json::to_vec(&jobs)?;
-        let (tx, rx) = mpsc::channel::<ServerEvent>();
+    fn pack_root(&self, id: usize) -> Option<PathBuf> {
+        self.packs.lock().ok()?.1.get(id).cloned()
+    }
+
+    fn register_replay(&self, bytes: Vec<u8>) -> Result<String, CaptureError> {
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        let mut guard = self
+            .replays
+            .lock()
+            .map_err(|_| CaptureError::Web("replays lock poisoned".into()))?;
+        guard.entry(hash.clone()).or_insert(bytes);
+        Ok(hash)
+    }
+
+    fn send_event(&self, event: ServerEvent) {
+        if let Ok(guard) = self.events.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            drop(tx.send(event));
+        }
+    }
+}
+
+struct PersistentWorker {
+    port: u16,
+    state: Arc<ServerState>,
+    stop: Arc<AtomicBool>,
+    child: ChildGuard,
+    server_thread: Option<thread::JoinHandle<()>>,
+    profile_dir: PathBuf,
+}
+
+impl PersistentWorker {
+    fn spawn(pkg_dir: &Path, chromium_path: &Path) -> Result<Self, CaptureError> {
         let state = Arc::new(ServerState {
-            pkg_dir: self.pkg_dir.clone(),
-            pack_dirs,
-            replays,
-            jobs_json,
+            pkg_dir: pkg_dir.to_path_buf(),
+            packs: Mutex::new((BTreeMap::new(), Vec::new())),
+            replays: Mutex::new(BTreeMap::new()),
+            batch: Mutex::new(PendingBatch {
+                next_id: 1,
+                queued: None,
+                shutdown: false,
+            }),
+            batch_cv: Condvar::new(),
             results: Mutex::new(BTreeMap::new()),
-            events: tx,
+            events: Mutex::new(None),
         });
-
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let port = listener.local_addr()?.port();
         let stop = Arc::new(AtomicBool::new(false));
@@ -220,52 +340,132 @@ impl CaptureBackend for WebHarness {
             PROFILE_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         if let Err(err) = fs::remove_dir_all(&profile_dir)
-            && err.kind() != std::io::ErrorKind::NotFound
+            && err.kind() != ErrorKind::NotFound
         {
             return Err(err.into());
         }
         fs::create_dir_all(&profile_dir)?;
 
         let url = format!("http://127.0.0.1:{port}/");
-        let mut child = ChildGuard::spawn(&self.chromium_path, &profile_dir, &url)?;
-        let wait_result = rx.recv_timeout(CHROMIUM_TIMEOUT);
+        let child = ChildGuard::spawn(chromium_path, &profile_dir, &url)?;
+        Ok(Self {
+            port,
+            state,
+            stop,
+            child,
+            server_thread: Some(server_thread),
+            profile_dir,
+        })
+    }
 
-        let stderr_tail = child.stop_and_read_stderr();
-        stop.store(true, Ordering::Relaxed);
-        // Best-effort wake for blocking accept(); listener may already have closed.
-        drop(TcpStream::connect(("127.0.0.1", port)));
-        if let Err(err) = server_thread.join() {
-            eprintln!("capture http server thread panicked: {err:?}");
+    fn execute_batch(
+        &mut self,
+        specs: &[FrameSpec],
+        cold: bool,
+    ) -> Result<Vec<FrameCapture>, CaptureError> {
+        let mut jobs = Vec::with_capacity(specs.len());
+        for (index, spec) in specs.iter().enumerate() {
+            let pack_id = self.state.register_pack(&spec.pack_dir)?;
+            let replay_url = if spec.scene.is_match() {
+                let hash = self.state.register_replay(spec.load_replay_bytes()?)?;
+                format!("/replays/{hash}.drp")
+            } else {
+                String::new()
+            };
+            jobs.push(BrowserJob {
+                index,
+                pack_url: format!("/pack/{pack_id}"),
+                replay_url,
+                cold,
+                spec: spec.to_capture_spec(),
+            });
         }
-        if let Err(err) = fs::remove_dir_all(&profile_dir)
-            && err.kind() != std::io::ErrorKind::NotFound
+
+        let (tx, rx) = mpsc::channel::<ServerEvent>();
         {
-            eprintln!("cleanup temp profile {}: {err}", profile_dir.display());
+            let mut events = self
+                .state
+                .events
+                .lock()
+                .map_err(|_| CaptureError::Web("events lock poisoned".into()))?;
+            *events = Some(tx);
         }
 
-        match wait_result {
-            Ok(ServerEvent::Done) => {}
-            Ok(ServerEvent::Error(msg)) => {
-                return Err(CaptureError::Web(format!(
-                    "browser capture failed: {msg}\nstderr: {stderr_tail}"
-                )));
+        let batch_id = {
+            let mut pending = self
+                .state
+                .batch
+                .lock()
+                .map_err(|_| CaptureError::Web("batch lock poisoned".into()))?;
+            let id = pending.next_id;
+            pending.next_id = pending.next_id.saturating_add(1);
+            let payload = serde_json::to_vec(&BrowserBatch { id, jobs })?;
+            pending.queued = Some(payload);
+            self.state.batch_cv.notify_all();
+            id
+        };
+
+        let max_polls = CHROMIUM_TIMEOUT_MS / POLL_STEP_MS;
+        let mut outcome: Option<Result<(), CaptureError>> = None;
+        for _ in 0..max_polls {
+            match rx.recv_timeout(Duration::from_millis(POLL_STEP_MS)) {
+                Ok(ServerEvent::BatchDone(done_id)) if done_id == batch_id => {
+                    outcome = Some(Ok(()));
+                    break;
+                }
+                Ok(ServerEvent::BatchDone(_)) => {}
+                Ok(ServerEvent::Error(msg)) => {
+                    let stderr_tail = self.child.stop_and_read_stderr();
+                    outcome = Some(Err(CaptureError::Web(format!(
+                        "browser capture failed: {msg}\nstderr: {stderr_tail}"
+                    ))));
+                    break;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(status) = self.child.try_exited() {
+                        let stderr_tail = self.child.stop_and_read_stderr();
+                        outcome = Some(Err(CaptureError::Web(format!(
+                            "browser exited prematurely ({status})\nstderr: {stderr_tail}"
+                        ))));
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let stderr_tail = self.child.stop_and_read_stderr();
+                    outcome = Some(Err(CaptureError::Web(format!(
+                        "browser event channel closed\nstderr: {stderr_tail}"
+                    ))));
+                    break;
+                }
             }
-            Err(_) => {
+        }
+        if let Ok(mut events) = self.state.events.lock() {
+            *events = None;
+        }
+
+        match outcome {
+            Some(Ok(())) => {}
+            Some(Err(err)) => return Err(err),
+            None => {
+                let stderr_tail = self.child.stop_and_read_stderr();
                 return Err(CaptureError::Web(format!(
                     "browser capture timed out after {}s\nstderr: {stderr_tail}",
-                    CHROMIUM_TIMEOUT.as_secs()
+                    CHROMIUM_TIMEOUT_MS / 1000
                 )));
             }
         }
 
-        let mut map = state
+        let mut map = self
+            .state
             .results
             .lock()
             .map_err(|_| CaptureError::Web("result lock poisoned".into()))?;
         let mut out = Vec::with_capacity(specs.len());
         for idx in 0..specs.len() {
-            let cap = map.remove(&idx).ok_or_else(|| {
-                CaptureError::Web(format!("missing capture result for job {idx}"))
+            let cap = map.remove(&(batch_id, idx)).ok_or_else(|| {
+                CaptureError::Web(format!(
+                    "missing capture result for batch {batch_id} job {idx}"
+                ))
             })?;
             out.push(cap);
         }
@@ -273,26 +473,27 @@ impl CaptureBackend for WebHarness {
     }
 }
 
-#[derive(Serialize)]
-struct BrowserJob {
-    index: usize,
-    pack_url: String,
-    replay_url: String,
-    spec: CaptureSpec,
-}
-
-enum ServerEvent {
-    Done,
-    Error(String),
-}
-
-struct ServerState {
-    pkg_dir: PathBuf,
-    pack_dirs: Vec<PathBuf>,
-    replays: Vec<Vec<u8>>,
-    jobs_json: Vec<u8>,
-    results: Mutex<BTreeMap<usize, FrameCapture>>,
-    events: mpsc::Sender<ServerEvent>,
+impl Drop for PersistentWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut pending) = self.state.batch.lock() {
+            pending.shutdown = true;
+            self.state.batch_cv.notify_all();
+        }
+        let _ = self.child.stop_and_read_stderr();
+        // Best-effort wake for blocking accept(); listener may already have closed.
+        drop(TcpStream::connect(("127.0.0.1", self.port)));
+        if let Some(handle) = self.server_thread.take()
+            && let Err(err) = handle.join()
+        {
+            eprintln!("capture http server thread panicked: {err:?}");
+        }
+        if let Err(err) = fs::remove_dir_all(&self.profile_dir)
+            && err.kind() != ErrorKind::NotFound
+        {
+            eprintln!("cleanup temp profile {}: {err}", self.profile_dir.display());
+        }
+    }
 }
 
 struct ChildGuard {
@@ -318,6 +519,10 @@ impl ChildGuard {
             .spawn()
             .map_err(|e| CaptureError::Web(format!("spawn {}: {e}", chromium.display())))?;
         Ok(Self { child: Some(child) })
+    }
+
+    fn try_exited(&mut self) -> Option<std::process::ExitStatus> {
+        self.child.as_mut()?.try_wait().ok().flatten()
     }
 
     fn stop_and_read_stderr(&mut self) -> String {
@@ -360,7 +565,7 @@ fn spawn_http_server(
     stop: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let mut workers = Vec::new();
+        let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
         for stream in listener.incoming() {
             if stop.load(Ordering::Relaxed) {
                 break;
@@ -371,9 +576,13 @@ fn spawn_http_server(
             if let Err(err) = stream.set_nodelay(true) {
                 eprintln!("capture http nodelay: {err}");
             }
+            workers.retain(|h| !h.is_finished());
             let state = state.clone();
+            let stop_worker = stop.clone();
             workers.push(thread::spawn(move || {
-                if let Err(err) = handle_connection(stream, &state) {
+                if let Err(err) = handle_connection(stream, &state, &stop_worker)
+                    && !is_expected_disconnect(&err)
+                {
                     eprintln!("capture http connection error: {err}");
                 }
             }));
@@ -386,63 +595,112 @@ fn spawn_http_server(
     })
 }
 
-fn handle_connection(mut stream: TcpStream, state: &ServerState) -> std::io::Result<()> {
+fn is_expected_disconnect(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::ConnectionReset
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::ConnectionAborted
+    )
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    state: &ServerState,
+    stop: &AtomicBool,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
-    }
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let raw_target = parts.next().unwrap_or("/");
-    let path = raw_target.split('?').next().unwrap_or("/");
-
-    let mut content_length: usize = 0;
-    let mut range_header: Option<String> = None;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            break;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((name, val)) = trimmed.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse().unwrap_or(0);
-            } else if name.eq_ignore_ascii_case("range") {
-                range_header = Some(val.trim().to_owned());
+        let mut request_line = String::new();
+        match reader.read_line(&mut request_line) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                continue;
             }
+            Err(err) => return Err(err),
         }
-    }
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let raw_target = parts.next().unwrap_or("/");
+        let path = raw_target.split('?').next().unwrap_or("/");
 
-    match method {
-        "GET" | "HEAD" => {
-            let head_only = method == "HEAD";
-            serve_get(&mut stream, state, path, range_header.as_deref(), head_only)
-        }
-        "POST" => {
-            if content_length > MAX_POST_BYTES {
-                return send_simple(
-                    &mut stream,
-                    413,
-                    "Payload Too Large",
-                    "text/plain",
-                    b"too large",
-                );
+        let mut content_length: usize = 0;
+        let mut range_header: Option<String> = None;
+        let mut want_close = false;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                return Ok(());
             }
-            let mut body = vec![0_u8; content_length];
-            reader.read_exact(&mut body)?;
-            serve_post(&mut stream, state, path, &body)
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = trimmed.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.trim().parse().unwrap_or(0);
+                } else if name.eq_ignore_ascii_case("range") {
+                    range_header = Some(val.trim().to_owned());
+                } else if name.eq_ignore_ascii_case("connection")
+                    && val.trim().eq_ignore_ascii_case("close")
+                {
+                    want_close = true;
+                }
+            }
         }
-        _ => send_simple(
-            &mut stream,
-            405,
-            "Method Not Allowed",
-            "text/plain",
-            b"method",
-        ),
+
+        let keep_alive = !want_close && !stop.load(Ordering::Relaxed);
+        let should_continue = match method {
+            "GET" | "HEAD" => {
+                let head_only = method == "HEAD";
+                serve_get(
+                    &mut stream,
+                    state,
+                    path,
+                    range_header.as_deref(),
+                    head_only,
+                    keep_alive,
+                )?
+            }
+            "POST" => {
+                if content_length > MAX_POST_BYTES {
+                    send_simple(
+                        &mut stream,
+                        413,
+                        "Payload Too Large",
+                        "text/plain",
+                        b"too large",
+                        false,
+                    )?;
+                    return Ok(());
+                }
+                let mut body = vec![0_u8; content_length];
+                reader.read_exact(&mut body)?;
+                serve_post(&mut stream, state, path, &body, keep_alive)?;
+                keep_alive
+            }
+            _ => {
+                send_simple(
+                    &mut stream,
+                    405,
+                    "Method Not Allowed",
+                    "text/plain",
+                    b"method",
+                    keep_alive,
+                )?;
+                keep_alive
+            }
+        };
+        stream.flush()?;
+        if !should_continue {
+            return Ok(());
+        }
     }
 }
 
@@ -452,40 +710,100 @@ fn serve_get(
     path: &str,
     range: Option<&str>,
     head_only: bool,
-) -> std::io::Result<()> {
+    keep_alive: bool,
+) -> std::io::Result<bool> {
     if path == "/" || path == "/index.html" {
-        return send_bytes(
+        send_bytes(
             stream,
             "text/html; charset=utf-8",
             DRIVER_HTML.as_bytes(),
             head_only,
-        );
+            keep_alive,
+        )?;
+        return Ok(keep_alive);
     }
-    if path == "/jobs.json" {
-        return send_bytes(stream, "application/json", &state.jobs_json, head_only);
+    if path == "/next-batch" {
+        let next_payload = {
+            let Ok(mut pending) = state.batch.lock() else {
+                send_simple(stream, 204, "No Content", "text/plain", b"", false)?;
+                return Ok(false);
+            };
+            loop {
+                if let Some(payload) = pending.queued.take() {
+                    break Some(payload);
+                }
+                if pending.shutdown {
+                    break None;
+                }
+                let Ok(guard) = state.batch_cv.wait(pending) else {
+                    break None;
+                };
+                pending = guard;
+            }
+        };
+        return match next_payload {
+            Some(payload) => {
+                send_bytes(stream, "application/json", &payload, head_only, keep_alive)?;
+                Ok(keep_alive)
+            }
+            None => {
+                send_simple(stream, 204, "No Content", "text/plain", b"", false)?;
+                Ok(false)
+            }
+        };
     }
     if let Some(rel) = path.strip_prefix("/pkg/") {
         let Some(target) = safe_join(&state.pkg_dir, rel) else {
-            return send_simple(stream, 404, "Not Found", "text/plain", b"not found");
+            send_simple(
+                stream,
+                404,
+                "Not Found",
+                "text/plain",
+                b"not found",
+                keep_alive,
+            )?;
+            return Ok(keep_alive);
         };
-        return send_file(stream, &target, range, head_only);
+        send_file(stream, &target, range, head_only, keep_alive)?;
+        return Ok(keep_alive);
     }
     if let Some(rest) = path.strip_prefix("/replays/")
-        && let Some(num) = rest.strip_suffix(".drp")
-        && let Ok(idx) = num.parse::<usize>()
-        && let Some(bytes) = state.replays.get(idx)
+        && let Some(hash) = rest.strip_suffix(".drp")
     {
-        return send_bytes(stream, "application/octet-stream", bytes, head_only);
+        let bytes = state
+            .replays
+            .lock()
+            .ok()
+            .and_then(|map| map.get(hash).cloned());
+        if let Some(bytes) = bytes {
+            send_bytes(
+                stream,
+                "application/octet-stream",
+                &bytes,
+                head_only,
+                keep_alive,
+            )?;
+            return Ok(keep_alive);
+        }
     }
     if let Some(rest) = path.strip_prefix("/pack/")
         && let Some((id_str, rel)) = rest.split_once('/')
         && let Ok(id) = id_str.parse::<usize>()
-        && let Some(pack_root) = state.pack_dirs.get(id)
-        && let Some(target) = safe_join(pack_root, rel)
+        && let Some(pack_root) = state.pack_root(id)
+        && let Some(target) = safe_join(&pack_root, rel)
     {
-        return send_file(stream, &target, range, head_only);
+        send_file(stream, &target, range, head_only, keep_alive)?;
+        return Ok(keep_alive);
     }
-    send_simple(stream, 404, "Not Found", "text/plain", b"not found")
+    send_simple(
+        stream,
+        404,
+        "Not Found",
+        "text/plain",
+        b"not found",
+        keep_alive,
+    )?;
+    Ok(keep_alive)
 }
 
 fn serve_post(
@@ -493,63 +811,93 @@ fn serve_post(
     state: &ServerState,
     path: &str,
     body: &[u8],
+    keep_alive: bool,
 ) -> std::io::Result<()> {
     if path == "/adapter" {
         eprintln!("WEB_CAPTURE_ADAPTER: {}", String::from_utf8_lossy(body));
-        return send_simple(stream, 200, "OK", "text/plain", b"ok");
+        return send_simple(stream, 200, "OK", "text/plain", b"ok", keep_alive);
     }
-    if path == "/done" {
-        if let Err(err) = state.events.send(ServerEvent::Done) {
-            eprintln!("capture /done receiver closed: {err}");
-        }
-        return send_simple(stream, 200, "OK", "text/plain", b"ok");
+    if let Some(id_str) = path.strip_prefix("/batch-done/")
+        && let Ok(batch_id) = id_str.parse::<u64>()
+    {
+        state.send_event(ServerEvent::BatchDone(batch_id));
+        return send_simple(stream, 200, "OK", "text/plain", b"ok", keep_alive);
     }
     if path == "/error" {
         let msg = String::from_utf8_lossy(body).into_owned();
-        if let Err(err) = state.events.send(ServerEvent::Error(msg)) {
-            eprintln!("capture /error receiver closed: {err}");
-        }
-        return send_simple(stream, 200, "OK", "text/plain", b"recorded");
+        state.send_event(ServerEvent::Error(msg));
+        return send_simple(stream, 200, "OK", "text/plain", b"recorded", false);
     }
-    if let Some(idx_str) = path.strip_prefix("/result/")
-        && let Ok(idx) = idx_str.parse::<usize>()
+    if let Some(rest) = path.strip_prefix("/result/")
+        && let Some((batch_str, idx_str)) = rest.split_once('/')
+        && let (Ok(batch_id), Ok(idx)) = (batch_str.parse::<u64>(), idx_str.parse::<usize>())
     {
         if body.len() < 4 {
-            return send_simple(stream, 400, "Bad Request", "text/plain", b"short body");
+            return send_simple(
+                stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"short body",
+                keep_alive,
+            );
         }
         let json_len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
         if body.len() < 4 + json_len {
-            return send_simple(stream, 400, "Bad Request", "text/plain", b"truncated json");
+            return send_simple(
+                stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"truncated json",
+                keep_alive,
+            );
         }
         let Ok(json_str) = std::str::from_utf8(&body[4..4 + json_len]) else {
-            return send_simple(stream, 400, "Bad Request", "text/plain", b"invalid utf8");
+            return send_simple(
+                stream,
+                400,
+                "Bad Request",
+                "text/plain",
+                b"invalid utf8",
+                keep_alive,
+            );
         };
         let rgba8 = body[4 + json_len..].to_vec();
         match FrameCapture::from_json(json_str, rgba8) {
             Ok(capture) => {
                 if let Ok(mut guard) = state.results.lock() {
-                    guard.insert(idx, capture);
+                    guard.insert((batch_id, idx), capture);
                 }
-                return send_simple(stream, 200, "OK", "text/plain", b"ok");
+                return send_simple(stream, 200, "OK", "text/plain", b"ok", keep_alive);
             }
             Err(err) => {
-                if let Err(send_err) = state
-                    .events
-                    .send(ServerEvent::Error(format!("decode result {idx}: {err}")))
-                {
-                    eprintln!("capture result error receiver closed: {send_err}");
-                }
+                state.send_event(ServerEvent::Error(format!(
+                    "decode result {batch_id}/{idx}: {err}"
+                )));
                 return send_simple(
                     stream,
                     400,
                     "Bad Request",
                     "text/plain",
                     b"bad capture json",
+                    false,
                 );
             }
         }
     }
-    send_simple(stream, 404, "Not Found", "text/plain", b"not found")
+    send_simple(
+        stream,
+        404,
+        "Not Found",
+        "text/plain",
+        b"not found",
+        keep_alive,
+    )
+}
+
+fn conn_header(keep_alive: bool) -> &'static str {
+    if keep_alive { "keep-alive" } else { "close" }
 }
 
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
@@ -582,13 +930,18 @@ fn send_simple(
     reason: &str,
     ctype: &str,
     body: &[u8],
+    keep_alive: bool,
 ) -> std::io::Result<()> {
+    let conn = conn_header(keep_alive);
     write!(
         stream,
-        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n",
         body.len()
     )?;
-    stream.write_all(body)
+    if !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    Ok(())
 }
 
 fn send_bytes(
@@ -596,13 +949,15 @@ fn send_bytes(
     ctype: &str,
     body: &[u8],
     head_only: bool,
+    keep_alive: bool,
 ) -> std::io::Result<()> {
+    let conn = conn_header(keep_alive);
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n",
         body.len()
     )?;
-    if !head_only {
+    if !head_only && !body.is_empty() {
         stream.write_all(body)?;
     }
     Ok(())
@@ -613,10 +968,12 @@ fn send_file(
     path: &Path,
     range: Option<&str>,
     head_only: bool,
+    keep_alive: bool,
 ) -> std::io::Result<()> {
     let mut file = File::open(path)?;
     let size = file.metadata()?.len();
     let ctype = mime_for(path);
+    let conn = conn_header(keep_alive);
     if let Some(hdr) = range {
         let Some((start, end)) = parse_byte_range(hdr) else {
             return send_simple(
@@ -625,15 +982,23 @@ fn send_file(
                 "Range Not Satisfiable",
                 "text/plain",
                 b"bad range",
+                keep_alive,
             );
         };
         let len = end.saturating_sub(start).saturating_add(1);
         if start > end || end >= size || len == 0 || len > MAX_RANGE_BYTES {
-            return send_simple(stream, 416, "Range Not Satisfiable", "text/plain", b"range");
+            return send_simple(
+                stream,
+                416,
+                "Range Not Satisfiable",
+                "text/plain",
+                b"range",
+                keep_alive,
+            );
         }
         write!(
             stream,
-            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Range: bytes {start}-{end}/{size}\r\nContent-Length: {len}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n"
         )?;
         if !head_only {
             file.seek(SeekFrom::Start(start))?;
@@ -643,7 +1008,7 @@ fn send_file(
     }
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Type: {ctype}\r\nContent-Length: {size}\r\nCache-Control: no-store\r\nConnection: {conn}\r\n\r\n"
     )?;
     if !head_only {
         stream_exact(&mut file, stream, size)?;

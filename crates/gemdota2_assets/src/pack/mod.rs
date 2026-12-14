@@ -375,7 +375,7 @@ impl Pack {
             request,
             heap_bytes,
             start: range.start,
-            pages,
+            pages: pages.into(),
         })
     }
 }

@@ -1,8 +1,56 @@
-//! Single centralized WebGPU adapter/device limits bridge for `gemdota2_render` (G28).
+//! Single centralized WebGPU adapter/device limits bridge (G28) and reusable
+//! device-scoped shader, pipeline, sampler, and immutable texture cache (`RenderDevice`).
 use crate::{
-    Batching, Error,
-    gpu::{GpuFrame, GpuMaterial, GpuVertex},
+    Batching, Error, Material, Page, PageFormat, ResidencyKey,
+    gpu::{
+        Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1, Post0, Surface0,
+        Surface1, Surface2,
+    },
+    offscreen, overlay,
+    particles::ParticlePipelines,
+    pipeline, texture,
 };
+use std::collections::BTreeMap;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type DeviceShared<T> = std::sync::Arc<T>;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type DeviceShared<T> = std::rc::Rc<T>;
+
+#[derive(Clone, Default)]
+struct SharedCaches {
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: std::sync::Arc<std::sync::Mutex<DeviceCaches>>,
+    #[cfg(target_arch = "wasm32")]
+    inner: std::rc::Rc<std::cell::RefCell<DeviceCaches>>,
+}
+
+impl SharedCaches {
+    fn with<R>(&self, f: impl FnOnce(&DeviceCaches) -> R) -> Option<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.inner.lock().ok().map(|guard| f(&guard))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inner.try_borrow().ok().map(|guard| f(&guard))
+        }
+    }
+
+    fn with_mut<R>(&self, f: impl FnOnce(&mut DeviceCaches) -> R) -> Option<R> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.inner.lock().ok().map(|mut guard| f(&mut guard))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inner
+                .try_borrow_mut()
+                .ok()
+                .map(|mut guard| f(&mut guard))
+        }
+    }
+}
 
 /// Immutable device limits snapshot used for validation inside `gemdota2_render`.
 #[derive(Clone, Debug)]
@@ -113,5 +161,361 @@ impl Limits {
             ));
         }
         Ok(())
+    }
+}
+
+const MAX_CACHED_TEXTURES: usize = 8192;
+
+#[derive(Default)]
+struct DeviceCaches {
+    surface: BTreeMap<(bool, u8, bool, bool), wgpu::RenderPipeline>,
+    composite: BTreeMap<u8, wgpu::RenderPipeline>,
+    overlay: BTreeMap<u8, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    cull_pipeline: Option<wgpu::ComputePipeline>,
+    textures: BTreeMap<ResidencyKey, wgpu::TextureView>,
+    #[cfg(feature = "snapshot")]
+    zero_scratch: Vec<u8>,
+}
+
+/// Device-scoped immutable shader, layout, sampler, pipeline, and content-addressed
+/// texture residency cache shared across `Renderer` instances on one `wgpu::Device`.
+#[derive(Clone)]
+pub struct RenderDevice {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pub(crate) surface_module: wgpu::ShaderModule,
+    pub(crate) surface_scene_layout: wgpu::BindGroupLayout,
+    pub(crate) surface_page_layout: wgpu::BindGroupLayout,
+    pub(crate) surface_light_layout: wgpu::BindGroupLayout,
+    pub(crate) surface_main_layout: wgpu::PipelineLayout,
+    pub(crate) surface_depth_layout: wgpu::PipelineLayout,
+    pub(crate) repeat_sampler: wgpu::Sampler,
+    pub(crate) clamp_sampler: wgpu::Sampler,
+    pub(crate) compare_sampler: wgpu::Sampler,
+    pub(crate) post_module: wgpu::ShaderModule,
+    pub(crate) post_layout: wgpu::BindGroupLayout,
+    pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) cull_layout: wgpu::BindGroupLayout,
+    pub(crate) overlay_module: wgpu::ShaderModule,
+    pub(crate) overlay_group0_layout: wgpu::BindGroupLayout,
+    pub(crate) overlay_group1_layout: wgpu::BindGroupLayout,
+    pub(crate) overlay_pipeline_layout: wgpu::PipelineLayout,
+    pub(crate) overlay_blur_pipeline: wgpu::RenderPipeline,
+    pub(crate) overlay_blur_screen_pipeline: wgpu::RenderPipeline,
+    pub(crate) blur_layout: wgpu::BindGroupLayout,
+    pub(crate) blur_pipeline: wgpu::RenderPipeline,
+    pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
+    caches: SharedCaches,
+}
+
+impl RenderDevice {
+    /// Compile shared WGSL modules, layouts, samplers, and static pipelines once for `device`.
+    #[must_use]
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let surface_module = pipeline::shader(
+            &device,
+            "surface",
+            include_str!(concat!(env!("OUT_DIR"), "/surface.wgsl")),
+        );
+        let surface_scene_layout = Surface0::layout(&device);
+        let surface_page_layout = Surface1::layout(&device);
+        let surface_light_layout = Surface2::layout(&device);
+        let surface_main_layout = pipeline::layout(
+            &device,
+            &[
+                Some(&surface_scene_layout),
+                Some(&surface_page_layout),
+                Some(&surface_light_layout),
+            ],
+        );
+        let surface_depth_layout = pipeline::layout(
+            &device,
+            &[Some(&surface_scene_layout), Some(&surface_page_layout)],
+        );
+        let repeat_sampler = pipeline::sampler(&device, true, false);
+        let clamp_sampler = pipeline::sampler(&device, false, false);
+        let compare_sampler = pipeline::sampler(&device, false, true);
+
+        let post_module = pipeline::shader(
+            &device,
+            "composite",
+            include_str!(concat!(env!("OUT_DIR"), "/post.wgsl")),
+        );
+        let post_layout = Post0::layout(&device);
+        let post_pipeline_layout = pipeline::layout(&device, &[Some(&post_layout)]);
+
+        let cull_layout = Cull0::layout(&device);
+
+        let overlay_module = pipeline::shader(
+            &device,
+            "overlay",
+            include_str!(concat!(env!("OUT_DIR"), "/overlay.wgsl")),
+        );
+        let overlay_group0_layout = Overlay0::layout(&device);
+        let overlay_group1_layout = Overlay1::layout(&device);
+        let overlay_pipeline_layout = pipeline::layout(
+            &device,
+            &[Some(&overlay_group0_layout), Some(&overlay_group1_layout)],
+        );
+        let (overlay_blur_pipeline, overlay_blur_screen_pipeline) =
+            overlay::create_overlay_blur_pipelines(
+                &device,
+                &overlay_module,
+                &overlay_pipeline_layout,
+            );
+
+        let blur_module = pipeline::shader(
+            &device,
+            "offscreen-blur",
+            include_str!(concat!(env!("OUT_DIR"), "/blur.wgsl")),
+        );
+        let blur_layout = Blur0::layout(&device);
+        let blur_pipeline = offscreen::create_blur_pipeline(&device, &blur_module, &blur_layout);
+
+        let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
+
+        Self {
+            device,
+            queue,
+            surface_module,
+            surface_scene_layout,
+            surface_page_layout,
+            surface_light_layout,
+            surface_main_layout,
+            surface_depth_layout,
+            repeat_sampler,
+            clamp_sampler,
+            compare_sampler,
+            post_module,
+            post_layout,
+            post_pipeline_layout,
+            cull_layout,
+            overlay_module,
+            overlay_group0_layout,
+            overlay_group1_layout,
+            overlay_pipeline_layout,
+            overlay_blur_pipeline,
+            overlay_blur_screen_pipeline,
+            blur_layout,
+            blur_pipeline,
+            particle_pipelines,
+            caches: SharedCaches::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    #[must_use]
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// Release cached content-addressed texture views (e.g. between unrelated packs).
+    pub fn clear_texture_cache(&self) {
+        self.caches.with_mut(|caches| caches.textures.clear());
+    }
+
+    pub(crate) fn surface_pipeline(
+        &self,
+        material: Material,
+        shadow: bool,
+        fixed: bool,
+    ) -> wgpu::RenderPipeline {
+        let key = (shadow, material.blend as u8, material.double_sided, fixed);
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.surface.get(&key).cloned())
+            .flatten()
+        {
+            return p;
+        }
+        let pipe_layout = if shadow {
+            &self.surface_depth_layout
+        } else {
+            &self.surface_main_layout
+        };
+        let compiled = pipeline::create_surface_pipeline(
+            &self.device,
+            &self.surface_module,
+            pipe_layout,
+            material,
+            shadow,
+            fixed,
+        );
+        self.caches.with_mut(|caches| {
+            caches
+                .surface
+                .entry(key)
+                .or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn composite_pipeline(&self, format: PageFormat) -> wgpu::RenderPipeline {
+        let key = format as u8;
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.composite.get(&key).cloned())
+            .flatten()
+        {
+            return p;
+        }
+        let compiled = pipeline::create_composite_pipeline(
+            &self.device,
+            &self.post_module,
+            &self.post_pipeline_layout,
+            format,
+        );
+        self.caches.with_mut(|caches| {
+            caches
+                .composite
+                .entry(key)
+                .or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn overlay_pipelines(
+        &self,
+        format: PageFormat,
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let key = format as u8;
+        if let Some(pair) = self
+            .caches
+            .with(|caches| caches.overlay.get(&key).cloned())
+            .flatten()
+        {
+            return pair;
+        }
+        let compiled = overlay::create_overlay_pipelines(
+            &self.device,
+            &self.overlay_module,
+            &self.overlay_pipeline_layout,
+            format,
+        );
+        self.caches.with_mut(|caches| {
+            caches
+                .overlay
+                .entry(key)
+                .or_insert_with(|| (compiled.0.clone(), compiled.1.clone()));
+        });
+        compiled
+    }
+
+    pub(crate) fn cull_pipeline(&self) -> wgpu::ComputePipeline {
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.cull_pipeline.clone())
+            .flatten()
+        {
+            return p;
+        }
+        let module = pipeline::shader(
+            &self.device,
+            "cull",
+            include_str!(concat!(env!("OUT_DIR"), "/cull.wgsl")),
+        );
+        let compiled = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("compact"),
+                layout: Some(&pipeline::layout(&self.device, &[Some(&self.cull_layout)])),
+                module: &module,
+                entry_point: Some("cull"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        self.caches.with_mut(|caches| {
+            caches.cull_pipeline.get_or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn upload_cached_world_page(
+        &self,
+        key: Option<ResidencyKey>,
+        page: &Page<'_>,
+    ) -> wgpu::TextureView {
+        if let Some(k) = key {
+            if let Some(view) = self
+                .caches
+                .with(|caches| caches.textures.get(&k).cloned())
+                .flatten()
+            {
+                return view;
+            }
+            let view = texture::upload_page(page, &self.device, &self.queue);
+            self.caches.with_mut(|caches| {
+                if caches.textures.len() < MAX_CACHED_TEXTURES {
+                    caches.textures.entry(k).or_insert_with(|| view.clone());
+                }
+            });
+            view
+        } else {
+            texture::upload_page(page, &self.device, &self.queue)
+        }
+    }
+
+    pub(crate) fn upload_cached_overlay_page(
+        &self,
+        key: Option<ResidencyKey>,
+        page: &Page<'_>,
+        mutable: bool,
+    ) -> wgpu::TextureView {
+        if mutable {
+            return texture::upload_overlay_page(page, &self.device, &self.queue, true);
+        }
+        if let Some(k) = key {
+            if let Some(view) = self
+                .caches
+                .with(|caches| caches.textures.get(&k).cloned())
+                .flatten()
+            {
+                return view;
+            }
+            let view = texture::upload_overlay_page(page, &self.device, &self.queue, false);
+            self.caches.with_mut(|caches| {
+                if caches.textures.len() < MAX_CACHED_TEXTURES {
+                    caches.textures.entry(k).or_insert_with(|| view.clone());
+                }
+            });
+            view
+        } else {
+            texture::upload_overlay_page(page, &self.device, &self.queue, false)
+        }
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn zero_r8_texture(&self, target: &wgpu::Texture) {
+        let w = target.width();
+        let h = target.height();
+        let needed = (w as usize) * (h as usize);
+        let uploaded = self.caches.with_mut(|caches| {
+            if caches.zero_scratch.len() < needed {
+                caches.zero_scratch.resize(needed, 0);
+            }
+            let _ = texture::Patch {
+                texture: target,
+                layer: 0,
+                origin: [0, 0],
+                size: [w, h],
+                bytes: &caches.zero_scratch[..needed],
+            }
+            .upload(&self.queue);
+        });
+        if uploaded.is_none() {
+            let zeros = vec![0u8; needed];
+            let _ = texture::Patch {
+                texture: target,
+                layer: 0,
+                origin: [0, 0],
+                size: [w, h],
+                bytes: &zeros,
+            }
+            .upload(&self.queue);
+        }
     }
 }

@@ -1,5 +1,5 @@
 //! Worker completions enter the engine at the instant supplied by the host.
-use std::marker::PhantomData;
+use std::{marker::PhantomData, sync::Arc};
 
 use crate::{Asset, Error, Pack, Request, Result, schema::Page};
 
@@ -52,15 +52,34 @@ impl<T> AssetKey<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct Completion {
     pub(crate) request: Request,
     pub(crate) start: usize,
     pub(crate) heap_bytes: usize,
-    pub(crate) pages: Vec<Page>,
+    pub(crate) pages: Arc<[Page]>,
 }
 impl Completion {
     pub fn request(&self) -> Request {
         self.request
+    }
+
+    /// Rebind an already-decoded shard completion to a fresh `Request` targeting
+    /// the exact same pack graph, shard ordinal, byte length, and BLAKE3 digest.
+    pub fn rebind(&self, request: Request) -> Result<Self> {
+        if request.graph != self.request.graph
+            || request.ordinal() != self.request.ordinal()
+            || request.byte_len() != self.request.byte_len()
+            || request.digest() != self.request.digest()
+        {
+            return Err(Error::Stale);
+        }
+        Ok(Self {
+            request,
+            start: self.start,
+            heap_bytes: self.heap_bytes,
+            pages: Arc::clone(&self.pages),
+        })
     }
 }
 
@@ -92,7 +111,7 @@ pub struct Census {
 enum Slot {
     Pending,
     Missing(MissingReason),
-    Ready(Page),
+    Ready { pages: Arc<[Page]>, index: usize },
 }
 
 /// Per-feed residency. A handle from another index cannot alias the same slot.
@@ -141,8 +160,11 @@ impl Assets {
         let start = completion.start;
         let count = completion.pages.len();
         let slots = self.pending(completion.request, start, count)?;
-        for (slot, page) in slots.iter_mut().zip(completion.pages) {
-            *slot = Slot::Ready(page);
+        for (index, slot) in slots.iter_mut().enumerate() {
+            *slot = Slot::Ready {
+                pages: Arc::clone(&completion.pages),
+                index,
+            };
         }
         self.census.pending -= count;
         self.census.ready += count;
@@ -185,8 +207,8 @@ impl Assets {
         match &self.slots[key.slot] {
             Slot::Pending => AssetState::Pending,
             Slot::Missing(reason) => AssetState::Missing(*reason),
-            Slot::Ready(page) => {
-                AssetState::Ready(T::borrow(page).expect("key type checked by index"))
+            Slot::Ready { pages, index } => {
+                AssetState::Ready(T::borrow(&pages[*index]).expect("key type checked by index"))
             }
         }
     }

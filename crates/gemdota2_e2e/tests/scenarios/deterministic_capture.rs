@@ -1590,3 +1590,128 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         }
     }
 }
+
+#[test]
+fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
+    let native = native_harness();
+    let fx = fixture(native);
+
+    let ids = [
+        "hero_mid_day_spectator",
+        "hud_shop_combines_quickbuy_tooltip",
+        "map_mid_day_radiant_fow",
+        "menu_dashboard_popup_blur",
+        "menu_settings_video_and_hotkeys",
+        "menu_hero_pick_and_draft",
+    ];
+    let specs: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            cases::find_case(id)
+                .expect("registered capture case")
+                .build_spec(&fx.replay_path, &fx.pack_dir)
+        })
+        .collect();
+
+    // 1. Native Vulkan: completely cold single-frame baselines (isolated, zero shared caches)
+    // vs warm forward, reversed, and interleaved captures.
+    let cold_native: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = specs
+            .iter()
+            .map(|spec| scope.spawn(|| native.capture_cold(spec).expect("cold native capture")))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("cold native thread"))
+            .collect()
+    });
+    let warm_native_fwd = native
+        .capture_batch(&specs)
+        .expect("warm native forward batch");
+    let mut rev_specs = specs.clone();
+    rev_specs.reverse();
+    let mut warm_native_rev = native
+        .capture_batch(&rev_specs)
+        .expect("warm native reversed batch");
+    warm_native_rev.reverse();
+    let warm_native_single = native
+        .capture(&specs[1])
+        .expect("warm native interleaved single capture");
+
+    let mut mismatches = Vec::new();
+    let mut check_exact =
+        |label: &str,
+         id: &str,
+         cold: &gemdota2_testkit::capture::FrameCapture,
+         warm: &gemdota2_testkit::capture::FrameCapture| {
+            if warm.rgba8 != cold.rgba8 {
+                mismatches.push(format!("{label} {id}: rgba8 mismatch"));
+            }
+            if warm.frame_digest_blake3 != cold.frame_digest_blake3 {
+                mismatches.push(format!(
+                    "{label} {id}: digest {} != {}",
+                    warm.frame_digest_blake3, cold.frame_digest_blake3
+                ));
+            }
+            if warm != cold {
+                mismatches.push(format!("{label} {id}: FrameCapture struct mismatch"));
+            }
+            let cold_json = cold.to_json().expect("cold json");
+            let warm_json = warm.to_json().expect("warm json");
+            if warm_json != cold_json {
+                mismatches.push(format!("{label} {id}: JSON snapshot mismatch"));
+            }
+        };
+    for (((id, cold), fwd), rev) in ids
+        .iter()
+        .zip(&cold_native)
+        .zip(&warm_native_fwd)
+        .zip(&warm_native_rev)
+    {
+        check_exact("native-forward", id, cold, fwd);
+        check_exact("native-reversed", id, cold, rev);
+    }
+    check_exact(
+        "native-single-after-reversed",
+        ids[1],
+        &cold_native[1],
+        &warm_native_single,
+    );
+
+    // 2. Chromium WebGPU: cold single-frame baselines vs warm forward and reversed captures
+    // across Match HUD + Shop dynamic overlay pages and Dashboard offscreen blur.
+    let web = WebHarness::discover().expect("Chromium WebGPU harness");
+    let web_indices = [1usize, 3];
+    let web_specs: Vec<_> = web_indices.iter().map(|&i| specs[i].clone()).collect();
+    let cold_web: Vec<_> = web_specs
+        .iter()
+        .map(|spec| web.capture_cold(spec).expect("cold web capture"))
+        .collect();
+    let warm_web_fwd = web
+        .capture_batch(&web_specs)
+        .expect("warm web forward batch");
+    let mut web_rev_specs = web_specs.clone();
+    web_rev_specs.reverse();
+    let mut warm_web_rev = web
+        .capture_batch(&web_rev_specs)
+        .expect("warm web reversed batch");
+    warm_web_rev.reverse();
+
+    for (((&idx, cold), fwd), rev) in web_indices
+        .iter()
+        .zip(&cold_web)
+        .zip(&warm_web_fwd)
+        .zip(&warm_web_rev)
+    {
+        check_exact("web-forward", ids[idx], cold, fwd);
+        check_exact("web-reversed", ids[idx], cold, rev);
+    }
+
+    expect(
+        mismatches,
+        Expected::contract(
+            "cached/reused Native Vulkan and Chromium WebGPU captures produce 100.0000% bitwise identical rgba8, frame_digest_blake3, and JSON snapshots to completely cold single-frame captures in any order (forward, reversed, interleaved)",
+            Vec::new(),
+        ),
+    );
+}

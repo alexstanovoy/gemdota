@@ -35,7 +35,6 @@ impl Body<'_> {
 
 #[derive(Clone, Copy)]
 struct Resident {
-    key: Key,
     id: InstanceId,
     instance: Instance,
 }
@@ -47,6 +46,16 @@ pub struct Projection {
     pools: Vec<std::ops::Range<usize>>,
     live: Vec<Option<Resident>>,
     staged: Vec<Option<Resident>>,
+    /// Sorted by `Key = (InstanceKey, part)` -> global slot index in `live`.
+    live_by_key: Vec<(Key, usize)>,
+    /// Scratch index matching `staged` during `publish_with`.
+    staged_by_key: Vec<(Key, usize)>,
+    /// Per-pool monotonic free-slot cursor used during a single `publish_with`.
+    pool_free_cursor: Vec<usize>,
+    /// Scratch buffer for despawned global slot indices (sorted to preserve slot order).
+    despawn_slots: Vec<usize>,
+    /// Scratch parallel to `bodies` recording retained global slot indices from the merge.
+    retained_slots: Vec<Option<usize>>,
     generations: Vec<Option<u32>>,
 }
 
@@ -71,6 +80,7 @@ impl Projection {
         live.try_reserve_exact(size)
             .map_err(|_| Error::Limit("projection slots"))?;
         live.resize(size, None);
+        let pool_count = pools.len();
         Ok(Self {
             epoch: scene.epoch,
             next: scene.first_sequence,
@@ -78,6 +88,11 @@ impl Projection {
             pools,
             staged: live.clone(),
             live,
+            live_by_key: Vec::new(),
+            staged_by_key: Vec::new(),
+            pool_free_cursor: vec![0; pool_count],
+            despawn_slots: Vec::new(),
+            retained_slots: Vec::new(),
             generations: vec![None; size],
         })
     }
@@ -90,6 +105,8 @@ impl Projection {
         self.last = None;
         self.live.fill(None);
         self.staged.fill(None);
+        self.live_by_key.clear();
+        self.staged_by_key.clear();
         self.generations.fill(None);
     }
 
@@ -97,15 +114,17 @@ impl Projection {
     /// sorted deterministically by `part`.
     #[must_use]
     pub fn instance_ids_for_key(&self, key: InstanceKey) -> Vec<InstanceId> {
-        let mut found: Vec<(u32, InstanceId)> = self
-            .live
-            .iter()
-            .flatten()
-            .filter(|r| r.key.0 == key)
-            .map(|r| (r.key.1, r.id))
-            .collect();
-        found.sort_by_key(|&(part, _)| part);
-        found.into_iter().map(|(_, id)| id).collect()
+        let start = self.live_by_key.partition_point(|&(k, _)| k < (key, 0));
+        let mut found = Vec::new();
+        for &(k, slot) in &self.live_by_key[start..] {
+            if k.0 != key {
+                break;
+            }
+            if let Some(resident) = self.live[slot] {
+                found.push(resident.id);
+            }
+        }
+        found
     }
 
     /// Supply all currently visible parts in (entity, part) order and the
@@ -147,18 +166,59 @@ impl Projection {
         }
         out.clear();
         self.staged.copy_from_slice(&self.live);
-        for slot in &mut self.staged {
-            let Some(prior) = *slot else { continue };
-            let retained = bodies
-                .binary_search_by_key(&prior.key, Body::key)
-                .is_ok_and(|i| bodies[i].model == prior.id.model);
-            if !retained {
-                out.push(Delta::Despawn(prior.id));
-                *slot = None;
+        self.despawn_slots.clear();
+        self.retained_slots.clear();
+        self.retained_slots.resize(bodies.len(), None);
+
+        // Two-pointer merge over sorted `live_by_key` and sorted `bodies` in O(N).
+        let mut li = 0usize;
+        let mut bi = 0usize;
+        while li < self.live_by_key.len() && bi < bodies.len() {
+            let (lkey, lslot) = self.live_by_key[li];
+            let bkey = bodies[bi].key();
+            match lkey.cmp(&bkey) {
+                std::cmp::Ordering::Less => {
+                    self.despawn_slots.push(lslot);
+                    li += 1;
+                }
+                std::cmp::Ordering::Equal => {
+                    let same_model =
+                        self.staged[lslot].is_some_and(|prior| prior.id.model == bodies[bi].model);
+                    if same_model {
+                        self.retained_slots[bi] = Some(lslot);
+                    } else {
+                        self.despawn_slots.push(lslot);
+                    }
+                    li += 1;
+                    bi += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    bi += 1;
+                }
             }
         }
-        for body in bodies {
-            self.place(body, out)?;
+        while li < self.live_by_key.len() {
+            self.despawn_slots.push(self.live_by_key[li].1);
+            li += 1;
+        }
+        if self.despawn_slots.len() > 1 {
+            self.despawn_slots.sort_unstable();
+        }
+        for &slot in &self.despawn_slots {
+            if let Some(prior) = self.staged[slot].take() {
+                out.push(Delta::Despawn(prior.id));
+            }
+        }
+
+        for (cursor, pool) in self.pool_free_cursor.iter_mut().zip(&self.pools) {
+            *cursor = pool.start;
+        }
+        self.staged_by_key.clear();
+        self.staged_by_key.reserve(bodies.len());
+        for (idx, body) in bodies.iter().enumerate() {
+            let existing = self.retained_slots[idx];
+            let placed_slot = self.place(body, existing, out)?;
+            self.staged_by_key.push((body.key(), placed_slot));
         }
         out.extend(extra);
         if !out.is_empty() {
@@ -173,9 +233,10 @@ impl Projection {
             })?;
             self.next = next;
             std::mem::swap(&mut self.live, &mut self.staged);
-            for (generation, resident) in self.generations.iter_mut().zip(&self.live) {
-                if let Some(active) = resident {
-                    *generation = Some(active.id.generation);
+            std::mem::swap(&mut self.live_by_key, &mut self.staged_by_key);
+            for &(_, global_slot) in &self.live_by_key {
+                if let Some(active) = self.live[global_slot] {
+                    self.generations[global_slot] = Some(active.id.generation);
                 }
             }
         }
@@ -183,16 +244,22 @@ impl Projection {
         Ok(Sample::from_q16(cut.fraction))
     }
 
-    fn place<'a>(&mut self, body: &Body<'a>, out: &mut Vec<Delta<'a>>) -> Result<(), Error> {
+    fn place<'a>(
+        &mut self,
+        body: &Body<'a>,
+        existing_slot: Option<usize>,
+        out: &mut Vec<Delta<'a>>,
+    ) -> Result<usize, Error> {
+        let model_idx = body.model.get() as usize;
         let pool = self
             .pools
-            .get(body.model.get() as usize)
+            .get(model_idx)
             .ok_or(Error::Invalid("model pool"))?
             .clone();
         let instance = body.placed();
-        let key = body.key();
-        let slots = &mut self.staged[pool.clone()];
-        if let Some(current) = slots.iter_mut().flatten().find(|r| r.key == key) {
+        if let Some(global_slot) = existing_slot
+            && let Some(current) = self.staged[global_slot].as_mut()
+        {
             if current.instance != instance {
                 out.push(Delta::Keyframe(current.id, instance));
                 current.instance = instance;
@@ -200,13 +267,18 @@ impl Projection {
             if !body.palette.is_empty() {
                 out.push(Delta::Palette(current.id, body.palette));
             }
-            return Ok(());
+            return Ok(global_slot);
         }
-        let slot = slots
-            .iter()
-            .position(Option::is_none)
-            .ok_or(Error::Limit("model pool"))?;
-        let generation = match self.generations[pool.start + slot] {
+        let mut cursor = self.pool_free_cursor[model_idx];
+        while cursor < pool.end && self.staged[cursor].is_some() {
+            cursor += 1;
+        }
+        if cursor >= pool.end {
+            return Err(Error::Limit("model pool"));
+        }
+        self.pool_free_cursor[model_idx] = cursor + 1;
+        let slot = cursor - pool.start;
+        let generation = match self.generations[cursor] {
             None => 0,
             Some(old) => old.checked_add(1).ok_or(Error::Limit("model generation"))?,
         };
@@ -215,8 +287,8 @@ impl Projection {
             slot: slot as u32,
             generation,
         };
-        slots[slot] = Some(Resident { key, id, instance });
+        self.staged[cursor] = Some(Resident { id, instance });
         out.push(Delta::Spawn(id, instance, body.palette));
-        Ok(())
+        Ok(cursor)
     }
 }

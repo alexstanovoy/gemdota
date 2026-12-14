@@ -113,6 +113,38 @@ impl State {
         .upload(queue);
     }
 
+    /// Cold-equivalent state reset for deterministic capture scene reuse: clears all
+    /// CPU tables, fog, and overlay surfaces without polluting the next frame's `queued_bytes`
+    /// or `dirty` flags.
+    #[cfg(feature = "snapshot")]
+    pub fn reset_for_capture(
+        &mut self,
+        epoch: Epoch,
+        first_sequence: u64,
+        rd: &crate::device::RenderDevice,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::Buffer,
+        base_overlay_pages: usize,
+    ) -> u64 {
+        self.epoch = epoch;
+        self.sequence = first_sequence;
+        self.life.fill(Life::default());
+        self.pending.fill(None);
+        self.touched.clear();
+        self.slots.fill(GpuSlot::default());
+        self.bones.fill(GpuBone::default());
+        self.dirty_slots.fill(false);
+        self.dirty_palettes.fill(false);
+        self.dirty = false;
+        self.queued_bytes = 0;
+        rd.zero_r8_texture(&self.fog);
+        if let Some(paint) = &mut self.paint {
+            paint.reset_for_capture(rd, encoder, frame, base_overlay_pages)
+        } else {
+            0
+        }
+    }
+
     pub fn check_epoch(&self, epoch: Epoch) -> Result<(), Error> {
         if epoch != self.epoch {
             return Err(Error::Epoch {

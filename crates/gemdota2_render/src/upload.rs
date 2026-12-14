@@ -9,7 +9,7 @@ use gemdota2_gpu_types::FrameHeader;
 use std::{borrow::Cow, collections::BTreeMap};
 
 struct Indexed<'a> {
-    vertices: Vec<Vertex>,
+    vertices: Cow<'a, [Vertex]>,
     indices: Cow<'a, [u32]>,
     material: MaterialId,
 }
@@ -17,6 +17,149 @@ struct Pool<'a> {
     capacity: u32,
     bones: u32,
     parts: Vec<Indexed<'a>>,
+}
+
+type InstKey = (Link<asset::Model>, Option<u64>, Option<u32>, Option<String>);
+type RigidPose = ([i32; 3], [f32; 4], f32);
+type RigidEntry = (usize, RigidPose);
+type InstPart = (Link<asset::Material>, [f32; 4], Vec<Vertex>, Vec<u32>);
+
+struct InstCandidate {
+    saved_verts: usize,
+    max_local_radius: f32,
+    placements: Vec<RigidEntry>,
+    parts: Vec<InstPart>,
+}
+
+struct WorldGroup {
+    priority: u8,
+    link: Link<asset::Material>,
+    vertices: Vec<Vertex>,
+    indices: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pass3Counts {
+    overlay_placements: usize,
+    body_selected_placements: usize,
+    resolved_placements: usize,
+    dropped_unsupported_shader: usize,
+}
+
+type BaseWorldGroup = (Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>));
+
+/// Reusable pre-baked world geometry (terrain, water, instanced prop candidates, and
+/// non-instanced static prop groups) immutable for a fixed `(pack_graph, world)` pair.
+pub struct PreparedWorld {
+    total_placements: usize,
+    base_ranked: Vec<BaseWorldGroup>,
+    candidates: Vec<InstCandidate>,
+    assumed_instanced_flag: Vec<bool>,
+    pass3_ranked: Vec<WorldGroup>,
+    pass3_counts: Pass3Counts,
+}
+
+impl PreparedWorld {
+    /// Pre-bake immutable Pass 1/2/3 world geometry once for reuse across scene uploads.
+    #[must_use]
+    pub fn build(
+        pack: &Pack,
+        assets: &Assets,
+        world: &asset::World,
+        water_flow: Option<Link<asset::Texture>>,
+        max_buckets: usize,
+        max_buffer_bytes: u64,
+        max_bytes: usize,
+    ) -> Self {
+        let base_ranked = collect_base_world_groups(pack, assets, world);
+        let candidates = collect_instanced_candidates(pack, assets, world);
+        let mut assumed_instanced_flag = vec![false; world.placements.len()];
+        if max_buckets > 0 && !world.placements.is_empty() {
+            let mut sim = Surfaces::new(pack, assets);
+            sim.remaining = max_bytes;
+            if let Some(flow) = water_flow {
+                sim = sim.with_water_flow(flow);
+            }
+            let max_vertices =
+                (max_buffer_bytes / size_of::<crate::gpu::GpuVertex>() as u64) as usize;
+            let max_indices = (max_buffer_bytes / size_of::<u32>() as u64) as usize;
+            let mut used_buckets = 0usize;
+            let mut used_vertices = 0usize;
+            let mut used_indices = 0usize;
+            for (link, (_, vertices, indices)) in &base_ranked {
+                if used_buckets >= max_buckets
+                    || used_vertices.saturating_add(vertices.len()) > max_vertices
+                    || used_indices.saturating_add(indices.len()) > max_indices
+                {
+                    continue;
+                }
+                let before = sim.checkpoint();
+                let Ok(material) = sim.bind(*link) else {
+                    sim.restore(before);
+                    continue;
+                };
+                let cost = 1 + usize::from(sim.material_at(material).casts_shadow);
+                let bytes = vertices
+                    .len()
+                    .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                    .saturating_add(indices.len().saturating_mul(size_of::<u32>()));
+                if used_buckets + cost > max_buckets || sim.charge(bytes).is_err() {
+                    sim.restore(before);
+                    continue;
+                }
+                used_buckets += cost;
+                used_vertices += vertices.len();
+                used_indices += indices.len();
+            }
+            let remaining_after_base = max_buckets.saturating_sub(used_buckets);
+            let inst_bucket_cap = used_buckets + (remaining_after_base * 3) / 5;
+            for cand in &candidates {
+                if used_buckets >= inst_bucket_cap {
+                    break;
+                }
+                let pool_verts: usize = cand.parts.iter().map(|p| p.2.len()).sum();
+                let pool_indices: usize = cand.parts.iter().map(|p| p.3.len()).sum();
+                if used_vertices.saturating_add(pool_verts) > max_vertices
+                    || used_indices.saturating_add(pool_indices) > max_indices
+                {
+                    continue;
+                }
+                let before = sim.checkpoint();
+                let mut cost = 0usize;
+                let mut ok = true;
+                for (mat_link, prim_tint, _, _) in &cand.parts {
+                    let Ok(material) = sim.tinted(*mat_link, *prim_tint) else {
+                        ok = false;
+                        break;
+                    };
+                    cost += 1 + usize::from(sim.material_at(material).casts_shadow);
+                }
+                let bytes = pool_verts
+                    .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                    .saturating_add(pool_indices.saturating_mul(size_of::<u32>()));
+                if !ok || used_buckets + cost > inst_bucket_cap || sim.charge(bytes).is_err() {
+                    sim.restore(before);
+                    continue;
+                }
+                used_buckets += cost;
+                used_vertices += pool_verts;
+                used_indices += pool_indices;
+                for &(p_idx, _) in &cand.placements {
+                    assumed_instanced_flag[p_idx] = true;
+                }
+            }
+        }
+        let (pass3_ranked, pass3_counts) =
+            collect_static_prop_groups(pack, assets, world, &assumed_instanced_flag);
+        Self {
+            total_placements: world.placements.len(),
+            base_ranked,
+            candidates,
+            assumed_instanced_flag,
+            pass3_ranked,
+            pass3_counts,
+        }
+    }
 }
 
 /// One hardware-instanced static world placement emitted by `Upload::world_scene`.
@@ -106,6 +249,308 @@ impl<'a> Upload<'a> {
             .sum()
     }
 
+    /// Upload a cooked `World` reusing immutable pre-baked geometry from `prepared`,
+    /// producing bit-exact buckets, materials, vertices, indices, and stats as `world_scene`.
+    pub fn world_scene_prepared(
+        &mut self,
+        prepared: &'a PreparedWorld,
+        world: &'a asset::World,
+        max_buckets: usize,
+        max_buffer_bytes: u64,
+    ) -> Result<UploadedWorld, Error> {
+        let mut stats = WorldUploadStats {
+            total_placements: prepared.total_placements,
+            ..WorldUploadStats::default()
+        };
+        if max_buckets == 0 || world.placements.is_empty() {
+            return Ok(UploadedWorld {
+                static_model: None,
+                instances: Vec::new(),
+                stats,
+            });
+        }
+        let mut used_vertices: usize = self
+            .pools
+            .iter()
+            .flat_map(|pool| &pool.parts)
+            .map(|part| part.vertices.len())
+            .sum();
+        let mut used_indices: usize = self
+            .pools
+            .iter()
+            .flat_map(|pool| &pool.parts)
+            .map(|part| part.indices.len())
+            .sum();
+        let max_vertices = (max_buffer_bytes / size_of::<crate::gpu::GpuVertex>() as u64) as usize;
+        let max_indices = (max_buffer_bytes / size_of::<u32>() as u64) as usize;
+
+        let mut used_buckets = 0usize;
+        let mut parts: Vec<Indexed<'a>> = Vec::new();
+        stats.total_material_groups += prepared.base_ranked.len();
+        for (link, (priority, vertices, indices)) in &prepared.base_ranked {
+            if used_buckets >= max_buckets {
+                stats.dropped_bucket_budget += 1;
+                continue;
+            }
+            if used_vertices.saturating_add(vertices.len()) > max_vertices
+                || used_indices.saturating_add(indices.len()) > max_indices
+            {
+                stats.dropped_buffer_or_bytes += 1;
+                continue;
+            }
+            let before = self.surfaces.checkpoint();
+            let Ok(material) = self.surfaces.bind(*link) else {
+                self.surfaces.restore(before);
+                stats.dropped_bind_error += 1;
+                continue;
+            };
+            let cost = 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
+            if used_buckets + cost > max_buckets {
+                self.surfaces.restore(before);
+                stats.dropped_bucket_budget += 1;
+                continue;
+            }
+            let bytes = vertices
+                .len()
+                .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                .saturating_add(indices.len().saturating_mul(size_of::<u32>()));
+            if self.surfaces.charge(bytes).is_err() {
+                self.surfaces.restore(before);
+                stats.dropped_buffer_or_bytes += 1;
+                continue;
+            }
+            used_buckets += cost;
+            used_vertices += vertices.len();
+            used_indices += indices.len();
+            stats.uploaded_materials += 1;
+            stats.uploaded_buckets += cost;
+            stats.uploaded_vertices += vertices.len();
+            stats.uploaded_triangles += indices.len() / 3;
+            if *priority == 0 {
+                stats.terrain_materials += 1;
+            } else {
+                stats.water_materials += 1;
+            }
+            parts.push(Indexed {
+                vertices: Cow::Borrowed(vertices.as_slice()),
+                indices: Cow::Borrowed(indices.as_slice()),
+                material,
+            });
+        }
+
+        let remaining_after_base = max_buckets.saturating_sub(used_buckets);
+        let inst_bucket_cap = used_buckets + (remaining_after_base * 3) / 5;
+        let mut instanced_flag = vec![false; world.placements.len()];
+        let mut instances = Vec::new();
+        for cand in &prepared.candidates {
+            if used_buckets >= inst_bucket_cap {
+                break;
+            }
+            let pool_verts: usize = cand.parts.iter().map(|p| p.2.len()).sum();
+            let pool_indices: usize = cand.parts.iter().map(|p| p.3.len()).sum();
+            if used_vertices.saturating_add(pool_verts) > max_vertices
+                || used_indices.saturating_add(pool_indices) > max_indices
+            {
+                continue;
+            }
+            let before = self.surfaces.checkpoint();
+            let mut bound_parts = Vec::with_capacity(cand.parts.len());
+            let mut cost = 0usize;
+            let mut ok = true;
+            for (mat_link, prim_tint, verts, indices) in &cand.parts {
+                let Ok(material) = self.surfaces.tinted(*mat_link, *prim_tint) else {
+                    ok = false;
+                    break;
+                };
+                cost += 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
+                bound_parts.push(Indexed {
+                    vertices: Cow::Borrowed(verts.as_slice()),
+                    indices: Cow::Borrowed(indices.as_slice()),
+                    material,
+                });
+            }
+            if !ok || used_buckets + cost > inst_bucket_cap {
+                self.surfaces.restore(before);
+                continue;
+            }
+            let bytes = pool_verts
+                .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                .saturating_add(pool_indices.saturating_mul(size_of::<u32>()));
+            if self.surfaces.charge(bytes).is_err() {
+                self.surfaces.restore(before);
+                continue;
+            }
+            let model_id = ModelId::new(self.pools.len() as u32);
+            let capacity = cand.placements.len() as u32;
+            self.pools.push(Pool {
+                capacity,
+                bones: 0,
+                parts: bound_parts,
+            });
+            used_buckets += cost;
+            used_vertices += pool_verts;
+            used_indices += pool_indices;
+            stats.instanced_models += 1;
+            stats.instanced_placements += cand.placements.len();
+            stats.instanced_buckets += cost;
+            stats.instanced_vertices += pool_verts;
+            stats.instanced_triangles += pool_indices / 3;
+            for &(p_idx, (origin, rotation, scale)) in &cand.placements {
+                instanced_flag[p_idx] = true;
+                let radius = (cand.max_local_radius * scale).ceil().clamp(1.0, 32767.0) as u16;
+                instances.push(WorldInstance {
+                    model: model_id,
+                    transform: crate::Transform {
+                        origin,
+                        facing: 0,
+                        rotation,
+                        scale,
+                    },
+                    radius,
+                    tint: world.placements[p_idx].tint,
+                });
+            }
+        }
+
+        if instanced_flag == prepared.assumed_instanced_flag {
+            stats.overlay_placements += prepared.pass3_counts.overlay_placements;
+            stats.body_selected_placements += prepared.pass3_counts.body_selected_placements;
+            stats.resolved_placements += prepared.pass3_counts.resolved_placements;
+            stats.dropped_unsupported_shader += prepared.pass3_counts.dropped_unsupported_shader;
+            stats.total_material_groups += prepared.pass3_ranked.len();
+            for group in &prepared.pass3_ranked {
+                if used_buckets >= max_buckets {
+                    stats.dropped_bucket_budget += 1;
+                    continue;
+                }
+                if used_vertices.saturating_add(group.vertices.len()) > max_vertices
+                    || used_indices.saturating_add(group.indices.len()) > max_indices
+                {
+                    stats.dropped_buffer_or_bytes += 1;
+                    continue;
+                }
+                let before = self.surfaces.checkpoint();
+                let Ok(material) = self.surfaces.bind(group.link) else {
+                    self.surfaces.restore(before);
+                    stats.dropped_bind_error += 1;
+                    continue;
+                };
+                let cost = 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
+                if used_buckets + cost > max_buckets {
+                    self.surfaces.restore(before);
+                    stats.dropped_bucket_budget += 1;
+                    continue;
+                }
+                let bytes = group
+                    .vertices
+                    .len()
+                    .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                    .saturating_add(group.indices.len().saturating_mul(size_of::<u32>()));
+                if self.surfaces.charge(bytes).is_err() {
+                    self.surfaces.restore(before);
+                    stats.dropped_buffer_or_bytes += 1;
+                    continue;
+                }
+                used_buckets += cost;
+                used_vertices += group.vertices.len();
+                used_indices += group.indices.len();
+                stats.uploaded_materials += 1;
+                stats.uploaded_buckets += cost;
+                stats.uploaded_vertices += group.vertices.len();
+                stats.uploaded_triangles += group.indices.len() / 3;
+                match group.priority {
+                    0 => stats.terrain_materials += 1,
+                    1 => stats.water_materials += 1,
+                    _ => stats.prop_materials += 1,
+                }
+                parts.push(Indexed {
+                    vertices: Cow::Borrowed(group.vertices.as_slice()),
+                    indices: Cow::Borrowed(group.indices.as_slice()),
+                    material,
+                });
+            }
+        } else {
+            let (ranked, counts) = collect_static_prop_groups(
+                self.surfaces.pack(),
+                self.surfaces.assets(),
+                world,
+                &instanced_flag,
+            );
+            stats.overlay_placements += counts.overlay_placements;
+            stats.body_selected_placements += counts.body_selected_placements;
+            stats.resolved_placements += counts.resolved_placements;
+            stats.dropped_unsupported_shader += counts.dropped_unsupported_shader;
+            stats.total_material_groups += ranked.len();
+            for group in ranked {
+                if used_buckets >= max_buckets {
+                    stats.dropped_bucket_budget += 1;
+                    continue;
+                }
+                if used_vertices.saturating_add(group.vertices.len()) > max_vertices
+                    || used_indices.saturating_add(group.indices.len()) > max_indices
+                {
+                    stats.dropped_buffer_or_bytes += 1;
+                    continue;
+                }
+                let before = self.surfaces.checkpoint();
+                let Ok(material) = self.surfaces.bind(group.link) else {
+                    self.surfaces.restore(before);
+                    stats.dropped_bind_error += 1;
+                    continue;
+                };
+                let cost = 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
+                if used_buckets + cost > max_buckets {
+                    self.surfaces.restore(before);
+                    stats.dropped_bucket_budget += 1;
+                    continue;
+                }
+                let bytes = group
+                    .vertices
+                    .len()
+                    .saturating_mul(size_of::<crate::gpu::GpuVertex>())
+                    .saturating_add(group.indices.len().saturating_mul(size_of::<u32>()));
+                if self.surfaces.charge(bytes).is_err() {
+                    self.surfaces.restore(before);
+                    stats.dropped_buffer_or_bytes += 1;
+                    continue;
+                }
+                used_buckets += cost;
+                used_vertices += group.vertices.len();
+                used_indices += group.indices.len();
+                stats.uploaded_materials += 1;
+                stats.uploaded_buckets += cost;
+                stats.uploaded_vertices += group.vertices.len();
+                stats.uploaded_triangles += group.indices.len() / 3;
+                match group.priority {
+                    0 => stats.terrain_materials += 1,
+                    1 => stats.water_materials += 1,
+                    _ => stats.prop_materials += 1,
+                }
+                parts.push(Indexed {
+                    vertices: Cow::Owned(group.vertices),
+                    indices: Cow::Owned(group.indices),
+                    material,
+                });
+            }
+        }
+        let static_model = if parts.is_empty() {
+            None
+        } else {
+            let id = ModelId::new(self.pools.len() as u32);
+            self.pools.push(Pool {
+                capacity: 1,
+                bones: 0,
+                parts,
+            });
+            Some(id)
+        };
+        Ok(UploadedWorld {
+            static_model,
+            instances,
+            stats,
+        })
+    }
+
     /// Upload a cooked `World` using hardware GPU instancing for the highest-impact
     /// repeated rigid prop models (saving hundreds of MiB of vertex buffer memory
     /// and enabling per-instance frustum culling) while batching terrain, water,
@@ -147,90 +592,8 @@ impl<'a> Upload<'a> {
 
         // Pass 1: ALWAYS upload terrain (priority 0) and water (priority 1) first so
         // ground and river are never starved by prop instancing or tight bucket budgets.
-        let mut base_grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> =
-            BTreeMap::new();
-        for placement in &world.placements {
-            let Some(model_key) = self.surfaces.pack().key(placement.model) else {
-                continue;
-            };
-            let AssetState::Ready(model) = self.surfaces.assets().get(model_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_world_skin(model, placement.skin.as_deref());
-            let mask = model
-                .body_mask(placement.body)
-                .unwrap_or(model.default_mask);
-            let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
-                continue;
-            };
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let override_slot = placement
-                        .overrides
-                        .iter()
-                        .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32));
-                    let Some(mat_link) = override_slot
-                        .map(|o| o.material)
-                        .or_else(|| model.material(primitive, skin))
-                    else {
-                        continue;
-                    };
-                    let Some(priority) = world_material_priority(&self.surfaces, mat_link) else {
-                        continue;
-                    };
-                    if priority >= 2 {
-                        continue;
-                    }
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        continue;
-                    };
-                    let mut tint = placement.tint;
-                    for (c, factor) in tint.iter_mut().zip(primitive.tint) {
-                        *c *= factor;
-                    }
-                    if let Some(rgb) = override_slot.and_then(|o| o.tint) {
-                        tint[..3].copy_from_slice(&rgb);
-                    }
-                    let entry = base_grouped
-                        .entry(mat_link)
-                        .or_insert_with(|| (priority, Vec::new(), Vec::new()));
-                    let xform = PlacementTransform {
-                        matrix: placement.transform,
-                        normal: normal_mat,
-                        flip,
-                        tint,
-                    };
-                    append_world_primitive(
-                        &mut entry.1,
-                        &mut entry.2,
-                        buffer,
-                        &primitive.indices,
-                        xform,
-                    );
-                }
-            }
-        }
-        let mut base_ranked: Vec<_> = base_grouped
-            .into_iter()
-            .filter(|(_, (_, _, idx))| !idx.is_empty())
-            .collect();
-        base_ranked.sort_by(|a, b| {
-            a.1.0
-                .cmp(&b.1.0)
-                .then_with(|| b.1.2.len().cmp(&a.1.2.len()))
-                .then(a.0.cmp(&b.0))
-        });
+        let base_ranked =
+            collect_base_world_groups(self.surfaces.pack(), self.surfaces.assets(), world);
         stats.total_material_groups += base_ranked.len();
         for (link, (priority, vertices, indices)) in base_ranked {
             if used_buckets >= max_buckets {
@@ -277,124 +640,15 @@ impl<'a> Upload<'a> {
                 stats.water_materials += 1;
             }
             parts.push(Indexed {
-                vertices,
+                vertices: Cow::Owned(vertices),
                 indices: Cow::Owned(indices),
                 material,
             });
         }
 
         // Pass 2: discover repeated rigid uniform-scale prop placements suitable for GPU instancing.
-        type InstKey = (Link<asset::Model>, Option<u64>, Option<u32>, Option<String>);
-        type RigidPose = ([i32; 3], [f32; 4], f32);
-        type RigidEntry = (usize, RigidPose);
-        type InstPart = (Link<asset::Material>, [f32; 4], Vec<Vertex>, Vec<u32>);
-        let mut rigid_groups: BTreeMap<InstKey, Vec<RigidEntry>> = BTreeMap::new();
-        for (idx, placement) in world.placements.iter().enumerate() {
-            if placement.overrides.is_empty()
-                && let Some(rigid) = rigid_transform(placement.transform)
-            {
-                rigid_groups
-                    .entry((
-                        placement.model,
-                        placement.body,
-                        placement.draw,
-                        placement.skin.clone(),
-                    ))
-                    .or_default()
-                    .push((idx, rigid));
-            }
-        }
-
-        struct InstCandidate {
-            saved_verts: usize,
-            max_local_radius: f32,
-            placements: Vec<RigidEntry>,
-            parts: Vec<InstPart>,
-        }
-        let mut candidates = Vec::new();
-        for ((model_link, body, draw, skin_name), entries) in rigid_groups {
-            if entries.len() < 2 {
-                continue;
-            }
-            let Some(model_key) = self.surfaces.pack().key(model_link) else {
-                continue;
-            };
-            let AssetState::Ready(model) = self.surfaces.assets().get(model_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_world_skin(model, skin_name.as_deref());
-            let mask = model.body_mask(body).unwrap_or(model.default_mask);
-            let max_scale = entries
-                .iter()
-                .map(|(_, (_, _, s))| *s)
-                .fold(0.0_f32, f32::max);
-            let mut local_parts = Vec::new();
-            let mut local_verts = 0usize;
-            let mut max_local_radius = 0.0_f32;
-            let mut eligible = true;
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let Some(mat_link) = model.material(primitive, skin) else {
-                        eligible = false;
-                        break;
-                    };
-                    // Keep terrain (0) and water (1) in Pass 1.
-                    let Some(priority) = world_material_priority(&self.surfaces, mat_link) else {
-                        eligible = false;
-                        break;
-                    };
-                    if priority < 2 {
-                        eligible = false;
-                        break;
-                    }
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        eligible = false;
-                        break;
-                    };
-                    let Some((verts, indices, radius)) =
-                        compact_local_primitive(buffer, &primitive.indices)
-                    else {
-                        eligible = false;
-                        break;
-                    };
-                    if indices.is_empty() {
-                        continue;
-                    }
-                    local_verts += verts.len();
-                    max_local_radius = max_local_radius.max(radius);
-                    local_parts.push((mat_link, primitive.tint, verts, indices));
-                }
-                if !eligible {
-                    break;
-                }
-            }
-            if !eligible || local_parts.is_empty() || max_local_radius * max_scale > 32767.0 {
-                continue;
-            }
-            let saved_verts = local_verts.saturating_mul(entries.len() - 1);
-            // Only dedicate a hardware-instanced pool when it saves meaningful vertex memory.
-            if saved_verts < 8_000 {
-                continue;
-            }
-            candidates.push(InstCandidate {
-                saved_verts,
-                max_local_radius,
-                placements: entries,
-                parts: local_parts,
-            });
-        }
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.saved_verts));
+        let candidates =
+            collect_instanced_candidates(self.surfaces.pack(), self.surfaces.assets(), world);
 
         let remaining_after_base = max_buckets.saturating_sub(used_buckets);
         let inst_bucket_cap = used_buckets + (remaining_after_base * 3) / 5;
@@ -423,7 +677,7 @@ impl<'a> Upload<'a> {
                 };
                 cost += 1 + usize::from(self.surfaces.material_at(material).casts_shadow);
                 bound_parts.push(Indexed {
-                    vertices: verts,
+                    vertices: Cow::Owned(verts),
                     indices: Cow::Owned(indices),
                     material,
                 });
@@ -472,116 +726,17 @@ impl<'a> Upload<'a> {
         }
 
         // Pass 3: batch all remaining non-instanced prop placements (priority >= 2) by material.
-        let mut grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> =
-            BTreeMap::new();
-        for (p_idx, placement) in world.placements.iter().enumerate() {
-            if placement.overlay {
-                stats.overlay_placements += 1;
-            }
-            if placement.body.is_some() {
-                stats.body_selected_placements += 1;
-            }
-            if instanced_flag[p_idx] {
-                stats.resolved_placements += 1;
-                continue;
-            }
-            let Some(model_key) = self.surfaces.pack().key(placement.model) else {
-                continue;
-            };
-            let AssetState::Ready(model) = self.surfaces.assets().get(model_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_world_skin(model, placement.skin.as_deref());
-            let mask = model
-                .body_mask(placement.body)
-                .unwrap_or(model.default_mask);
-            let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
-                continue;
-            };
-            stats.resolved_placements += 1;
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let override_slot = placement
-                        .overrides
-                        .iter()
-                        .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32));
-                    let Some(mat_link) = override_slot
-                        .map(|o| o.material)
-                        .or_else(|| model.material(primitive, skin))
-                    else {
-                        continue;
-                    };
-                    let Some(priority) = world_material_priority(&self.surfaces, mat_link) else {
-                        stats.dropped_unsupported_shader += 1;
-                        continue;
-                    };
-                    if priority < 2 {
-                        continue;
-                    }
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        continue;
-                    };
-                    let mut tint = placement.tint;
-                    for (c, factor) in tint.iter_mut().zip(primitive.tint) {
-                        *c *= factor;
-                    }
-                    if let Some(rgb) = override_slot.and_then(|o| o.tint) {
-                        tint[..3].copy_from_slice(&rgb);
-                    }
-                    let entry = grouped
-                        .entry(mat_link)
-                        .or_insert_with(|| (priority, Vec::new(), Vec::new()));
-                    let xform = PlacementTransform {
-                        matrix: placement.transform,
-                        normal: normal_mat,
-                        flip,
-                        tint,
-                    };
-                    append_world_primitive(
-                        &mut entry.1,
-                        &mut entry.2,
-                        buffer,
-                        &primitive.indices,
-                        xform,
-                    );
-                }
-            }
-        }
-
-        struct WorldGroup {
-            priority: u8,
-            link: Link<asset::Material>,
-            vertices: Vec<Vertex>,
-            indices: Vec<u32>,
-        }
-        let mut ranked: Vec<WorldGroup> = grouped
-            .into_iter()
-            .filter(|(_, (_, _, idx))| !idx.is_empty())
-            .map(|(link, (priority, vertices, indices))| WorldGroup {
-                priority,
-                link,
-                vertices,
-                indices,
-            })
-            .collect();
+        let (ranked, counts) = collect_static_prop_groups(
+            self.surfaces.pack(),
+            self.surfaces.assets(),
+            world,
+            &instanced_flag,
+        );
+        stats.overlay_placements += counts.overlay_placements;
+        stats.body_selected_placements += counts.body_selected_placements;
+        stats.resolved_placements += counts.resolved_placements;
+        stats.dropped_unsupported_shader += counts.dropped_unsupported_shader;
         stats.total_material_groups += ranked.len();
-        ranked.sort_by(|a, b| {
-            a.priority
-                .cmp(&b.priority)
-                .then_with(|| b.indices.len().cmp(&a.indices.len()))
-                .then(a.link.cmp(&b.link))
-        });
 
         for group in ranked {
             if used_buckets >= max_buckets {
@@ -629,7 +784,7 @@ impl<'a> Upload<'a> {
                 _ => stats.prop_materials += 1,
             }
             parts.push(Indexed {
-                vertices: group.vertices,
+                vertices: Cow::Owned(group.vertices),
                 indices: Cow::Owned(group.indices),
                 material,
             });
@@ -849,7 +1004,7 @@ impl<'a> Upload<'a> {
                 _ => stats.prop_materials += 1,
             }
             parts.push(Indexed {
-                vertices: group.vertices,
+                vertices: Cow::Owned(group.vertices),
                 indices: Cow::Owned(group.indices),
                 material,
             });
@@ -915,7 +1070,7 @@ impl<'a> Upload<'a> {
                 )?;
                 let vertices = vertices(data)?;
                 parts.push(Indexed {
-                    vertices,
+                    vertices: Cow::Owned(vertices),
                     indices: Cow::Borrowed(&primitive.indices),
                     material,
                 });
@@ -1000,7 +1155,7 @@ impl<'a> Upload<'a> {
                 pool.parts
                     .iter()
                     .map(|part| Part {
-                        vertices: &part.vertices,
+                        vertices: part.vertices.as_ref(),
                         indices: part.indices.as_ref(),
                         material: part.material,
                         near: 0,
@@ -1034,9 +1189,328 @@ impl<'a> Upload<'a> {
         self.surfaces.pages().count() as u32
     }
 
+    /// Content-addressed GPU residency keys matching `Scene::pages` order 1:1.
+    #[must_use]
+    pub fn page_keys(&self) -> Vec<Option<crate::ResidencyKey>> {
+        self.surfaces.page_keys()
+    }
+
     pub fn overlay_page_count(&self) -> u32 {
         1 + self.overlay_surfaces.pages().count() as u32
     }
+}
+
+fn collect_base_world_groups(
+    pack: &Pack,
+    assets: &Assets,
+    world: &asset::World,
+) -> Vec<BaseWorldGroup> {
+    let mut base_grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> =
+        BTreeMap::new();
+    for placement in &world.placements {
+        let Some(model_key) = pack.key(placement.model) else {
+            continue;
+        };
+        let AssetState::Ready(model) = assets.get(model_key) else {
+            continue;
+        };
+        let Some(lod) = model.levels().next() else {
+            continue;
+        };
+        let skin = resolve_world_skin(model, placement.skin.as_deref());
+        let mask = model
+            .body_mask(placement.body)
+            .unwrap_or(model.default_mask);
+        let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
+            continue;
+        };
+        for (mi, mesh) in model.meshes.iter().enumerate() {
+            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
+                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
+            {
+                continue;
+            }
+            for (di, primitive) in mesh.primitives.iter().enumerate() {
+                if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
+                    continue;
+                }
+                let override_slot = placement
+                    .overrides
+                    .iter()
+                    .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32));
+                let Some(mat_link) = override_slot
+                    .map(|o| o.material)
+                    .or_else(|| model.material(primitive, skin))
+                else {
+                    continue;
+                };
+                let Some(priority) = world_material_priority_pack(pack, assets, mat_link) else {
+                    continue;
+                };
+                if priority >= 2 {
+                    continue;
+                }
+                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                    continue;
+                };
+                let mut tint = placement.tint;
+                for (c, factor) in tint.iter_mut().zip(primitive.tint) {
+                    *c *= factor;
+                }
+                if let Some(rgb) = override_slot.and_then(|o| o.tint) {
+                    tint[..3].copy_from_slice(&rgb);
+                }
+                let entry = base_grouped
+                    .entry(mat_link)
+                    .or_insert_with(|| (priority, Vec::new(), Vec::new()));
+                let xform = PlacementTransform {
+                    matrix: placement.transform,
+                    normal: normal_mat,
+                    flip,
+                    tint,
+                };
+                append_world_primitive(
+                    &mut entry.1,
+                    &mut entry.2,
+                    buffer,
+                    &primitive.indices,
+                    xform,
+                );
+            }
+        }
+    }
+    let mut base_ranked: Vec<_> = base_grouped
+        .into_iter()
+        .filter(|(_, (_, _, idx))| !idx.is_empty())
+        .collect();
+    base_ranked.sort_by(|a, b| {
+        a.1.0
+            .cmp(&b.1.0)
+            .then_with(|| b.1.2.len().cmp(&a.1.2.len()))
+            .then(a.0.cmp(&b.0))
+    });
+    base_ranked
+}
+
+fn collect_instanced_candidates(
+    pack: &Pack,
+    assets: &Assets,
+    world: &asset::World,
+) -> Vec<InstCandidate> {
+    let mut rigid_groups: BTreeMap<InstKey, Vec<RigidEntry>> = BTreeMap::new();
+    for (idx, placement) in world.placements.iter().enumerate() {
+        if placement.overrides.is_empty()
+            && let Some(rigid) = rigid_transform(placement.transform)
+        {
+            rigid_groups
+                .entry((
+                    placement.model,
+                    placement.body,
+                    placement.draw,
+                    placement.skin.clone(),
+                ))
+                .or_default()
+                .push((idx, rigid));
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for ((model_link, body, draw, skin_name), entries) in rigid_groups {
+        if entries.len() < 2 {
+            continue;
+        }
+        let Some(model_key) = pack.key(model_link) else {
+            continue;
+        };
+        let AssetState::Ready(model) = assets.get(model_key) else {
+            continue;
+        };
+        let Some(lod) = model.levels().next() else {
+            continue;
+        };
+        let skin = resolve_world_skin(model, skin_name.as_deref());
+        let mask = model.body_mask(body).unwrap_or(model.default_mask);
+        let max_scale = entries
+            .iter()
+            .map(|(_, (_, _, s))| *s)
+            .fold(0.0_f32, f32::max);
+        let mut local_parts = Vec::new();
+        let mut local_verts = 0usize;
+        let mut max_local_radius = 0.0_f32;
+        let mut eligible = true;
+        for (mi, mesh) in model.meshes.iter().enumerate() {
+            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
+                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
+            {
+                continue;
+            }
+            for (di, primitive) in mesh.primitives.iter().enumerate() {
+                if draw.is_some_and(|d| mi != 0 || di != d as usize) {
+                    continue;
+                }
+                let Some(mat_link) = model.material(primitive, skin) else {
+                    eligible = false;
+                    break;
+                };
+                // Keep terrain (0) and water (1) in Pass 1.
+                let Some(priority) = world_material_priority_pack(pack, assets, mat_link) else {
+                    eligible = false;
+                    break;
+                };
+                if priority < 2 {
+                    eligible = false;
+                    break;
+                }
+                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                    eligible = false;
+                    break;
+                };
+                let Some((verts, indices, radius)) =
+                    compact_local_primitive(buffer, &primitive.indices)
+                else {
+                    eligible = false;
+                    break;
+                };
+                if indices.is_empty() {
+                    continue;
+                }
+                local_verts += verts.len();
+                max_local_radius = max_local_radius.max(radius);
+                local_parts.push((mat_link, primitive.tint, verts, indices));
+            }
+            if !eligible {
+                break;
+            }
+        }
+        if !eligible || local_parts.is_empty() || max_local_radius * max_scale > 32767.0 {
+            continue;
+        }
+        let saved_verts = local_verts.saturating_mul(entries.len() - 1);
+        // Only dedicate a hardware-instanced pool when it saves meaningful vertex memory.
+        if saved_verts < 8_000 {
+            continue;
+        }
+        candidates.push(InstCandidate {
+            saved_verts,
+            max_local_radius,
+            placements: entries,
+            parts: local_parts,
+        });
+    }
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.saved_verts));
+    candidates
+}
+
+fn collect_static_prop_groups(
+    pack: &Pack,
+    assets: &Assets,
+    world: &asset::World,
+    instanced_flag: &[bool],
+) -> (Vec<WorldGroup>, Pass3Counts) {
+    let mut counts = Pass3Counts::default();
+    let mut grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> = BTreeMap::new();
+    for (p_idx, placement) in world.placements.iter().enumerate() {
+        if placement.overlay {
+            counts.overlay_placements += 1;
+        }
+        if placement.body.is_some() {
+            counts.body_selected_placements += 1;
+        }
+        if instanced_flag[p_idx] {
+            counts.resolved_placements += 1;
+            continue;
+        }
+        let Some(model_key) = pack.key(placement.model) else {
+            continue;
+        };
+        let AssetState::Ready(model) = assets.get(model_key) else {
+            continue;
+        };
+        let Some(lod) = model.levels().next() else {
+            continue;
+        };
+        let skin = resolve_world_skin(model, placement.skin.as_deref());
+        let mask = model
+            .body_mask(placement.body)
+            .unwrap_or(model.default_mask);
+        let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
+            continue;
+        };
+        counts.resolved_placements += 1;
+        for (mi, mesh) in model.meshes.iter().enumerate() {
+            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
+                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
+            {
+                continue;
+            }
+            for (di, primitive) in mesh.primitives.iter().enumerate() {
+                if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
+                    continue;
+                }
+                let override_slot = placement
+                    .overrides
+                    .iter()
+                    .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32));
+                let Some(mat_link) = override_slot
+                    .map(|o| o.material)
+                    .or_else(|| model.material(primitive, skin))
+                else {
+                    continue;
+                };
+                let Some(priority) = world_material_priority_pack(pack, assets, mat_link) else {
+                    counts.dropped_unsupported_shader += 1;
+                    continue;
+                };
+                if priority < 2 {
+                    continue;
+                }
+                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                    continue;
+                };
+                let mut tint = placement.tint;
+                for (c, factor) in tint.iter_mut().zip(primitive.tint) {
+                    *c *= factor;
+                }
+                if let Some(rgb) = override_slot.and_then(|o| o.tint) {
+                    tint[..3].copy_from_slice(&rgb);
+                }
+                let entry = grouped
+                    .entry(mat_link)
+                    .or_insert_with(|| (priority, Vec::new(), Vec::new()));
+                let xform = PlacementTransform {
+                    matrix: placement.transform,
+                    normal: normal_mat,
+                    flip,
+                    tint,
+                };
+                append_world_primitive(
+                    &mut entry.1,
+                    &mut entry.2,
+                    buffer,
+                    &primitive.indices,
+                    xform,
+                );
+            }
+        }
+    }
+
+    let mut ranked: Vec<WorldGroup> = grouped
+        .into_iter()
+        .filter(|(_, (_, _, idx))| !idx.is_empty())
+        .map(|(link, (priority, vertices, indices))| WorldGroup {
+            priority,
+            link,
+            vertices,
+            indices,
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| b.indices.len().cmp(&a.indices.len()))
+            .then(a.link.cmp(&b.link))
+    });
+    (ranked, counts)
 }
 
 fn vertices(data: &asset::model::VertexBuffer) -> Result<Vec<Vertex>, Error> {
@@ -1407,8 +1881,16 @@ fn append_world_primitive(
 }
 
 fn world_material_priority(surfaces: &Surfaces<'_>, link: Link<asset::Material>) -> Option<u8> {
-    let key = surfaces.pack().key(link)?;
-    let AssetState::Ready(material) = surfaces.assets().surface(surfaces.pack(), key) else {
+    world_material_priority_pack(surfaces.pack(), surfaces.assets(), link)
+}
+
+fn world_material_priority_pack(
+    pack: &Pack,
+    assets: &Assets,
+    link: Link<asset::Material>,
+) -> Option<u8> {
+    let key = pack.key(link)?;
+    let AssetState::Ready(material) = assets.surface(pack, key) else {
         return None;
     };
     match material.shader.trim_end_matches(".vfx") {

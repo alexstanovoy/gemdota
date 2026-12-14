@@ -193,12 +193,14 @@ impl Joint {
     }
 }
 
+#[derive(Clone)]
 struct Volume {
     bone: usize,
     corners: [[i32; 3]; 2],
     translation_only: bool,
 }
 
+#[derive(Clone)]
 pub struct PickMesh {
     template: UnitTemplateId,
     scale: i32,
