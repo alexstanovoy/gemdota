@@ -4,9 +4,11 @@ use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
 use gemdota2_assets::Cache;
 use gemdota2_native::NativeDevice;
 use gemdota2_present::api::{
-    AllyClick, Batching, Clock, Gesture, HostEvent, HostTime, Input, Instant as EngineInstant,
-    Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    AllyClick, Batching, Clock, Gesture, HostCommand, HostEvent, HostTime, Input,
+    Instant as EngineInstant, Match, Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter,
+    Role,
     gpu::{self, SurfaceState},
+    present_mode_to_wgpu,
 };
 use std::{io, sync::Arc, time::Instant};
 use winit::{
@@ -47,9 +49,13 @@ enum Launch {
         keymap: Option<String>,
         pack: Option<String>,
     },
+    Menu {
+        keymap: Option<String>,
+        pack: Option<String>,
+    },
 }
 
-const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator]";
+const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator] | --pack DIR [--keymap TEMPLATE]";
 
 fn parse_args() -> io::Result<Launch> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -99,6 +105,9 @@ fn parse_args() -> io::Result<Launch> {
             keymap,
             pack,
         });
+    }
+    if positional.is_empty() && !probe && pack.is_some() {
+        return Ok(Launch::Menu { keymap, pack });
     }
     if positional.len() != 2 {
         return Err(io::Error::other(USAGE));
@@ -195,6 +204,49 @@ impl WindowHost {
             eprintln!("network send error: {err}");
         }
     }
+
+    fn process_host_commands(&mut self, event_loop: &ActiveEventLoop) {
+        let cmds = self.presenter.drain_host_commands();
+        for cmd in cmds {
+            match cmd {
+                HostCommand::SetPresentMode(mode) => {
+                    if let Some(surface) = &mut self.surface {
+                        let applied = surface.set_present_mode(present_mode_to_wgpu(mode));
+                        if !applied {
+                            eprintln!("unsupported present mode: {mode:?}");
+                        }
+                    }
+                }
+                HostCommand::Quit => {
+                    let at = self.now();
+                    if let Err(err) = self.presenter.input(at, Input::Leave) {
+                        eprintln!("leave on quit: {err}");
+                    }
+                    self.flush_net();
+                    event_loop.exit();
+                }
+                HostCommand::Connect {
+                    address,
+                    name,
+                    role,
+                } => match Net::connect_with(&address, Redial::OFF) {
+                    Ok(net) => {
+                        self.net = Some(net);
+                        let at = self.now();
+                        if self.presenter.phase() == gemdota2_present::api::Phase::Offline
+                            && let Err(err) =
+                                self.presenter.input(at, Input::Connect { name, role })
+                        {
+                            eprintln!("connect error: {err}");
+                        }
+                        self.flush_net();
+                    }
+                    Err(err) => eprintln!("connect to {address} failed: {err}"),
+                },
+                HostCommand::LaunchPractice | HostCommand::OpenRecording { .. } => {}
+            }
+        }
+    }
 }
 
 impl ApplicationHandler for WindowHost {
@@ -219,6 +271,8 @@ impl ApplicationHandler for WindowHost {
         ))
         .expect("GPU device");
         let state = SurfaceState::new(surface, ctx, dims).expect("surface config");
+        self.presenter
+            .set_supported_present_modes(true, state.supported_present_modes());
         self.presenter
             .attach_gpu(
                 state.device().clone(),
@@ -312,6 +366,7 @@ impl ApplicationHandler for WindowHost {
                         eprintln!("pointer input error: {err}");
                     }
                     self.flush_net();
+                    self.process_host_commands(event_loop);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -343,10 +398,12 @@ impl ApplicationHandler for WindowHost {
                         eprintln!("key input error: {err}");
                     }
                     self.flush_net();
+                    self.process_host_commands(event_loop);
                 }
             }
             WindowEvent::RedrawRequested => {
                 self.sync_net();
+                self.process_host_commands(event_loop);
                 if let Some(surface) = &self.surface
                     && let Err(err) = surface.present_with(|view| {
                         self.presenter
@@ -443,6 +500,18 @@ fn main() -> io::Result<()> {
             let session = Match::recording(bytes, start, perspective)
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+            if let Some(dir) = pack {
+                mount_pack_dir(&mut presenter, &dir, start)?;
+            }
+            if let Some(template) = keymap {
+                presenter
+                    .select_keymap(&template)
+                    .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
+            }
+            (presenter, None)
+        }
+        Launch::Menu { keymap, pack } => {
+            let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
             if let Some(dir) = pack {
                 mount_pack_dir(&mut presenter, &dir, start)?;
             }

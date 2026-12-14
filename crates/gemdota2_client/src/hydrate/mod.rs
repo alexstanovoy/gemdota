@@ -17,12 +17,16 @@ use gemdota2_audio::{
     Routing, Seed,
 };
 use gemdota2_draw::Blend;
-use gemdota2_engine::api::{Instant, MatchHud, MinimapSprites, PaintRegion, Soundtrack, TickRate};
+use gemdota2_engine::api::{
+    Instant, MatchHud, MinimapSprites, PaintRegion, SelectionScreen, Soundtrack, TickRate,
+};
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
-    DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, UiTime, Viewport,
+    DocumentId, Fonts, Image as UiImage, LayoutIndex, Locale, Stock, TextureId, Ui, UiTime,
+    Viewport,
     draw::{DrawList, Source as DrawSource},
     hud::Hud,
+    menu::{Dashboard, Settings},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -82,12 +86,14 @@ pub struct Hydrated {
     pub terrain_failed: bool,
     pub hud_hydrated: bool,
     pub hud_failed: bool,
+    pub menu_hydrated: bool,
     pub audio_hydrated: bool,
     pub particles_hydrated: bool,
     pub errors: HydrationErrors,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
+    pub menu_texture_links: Vec<Link<Texture>>,
     pub particle_textures: BTreeSet<Link<Texture>>,
 }
 
@@ -569,6 +575,246 @@ pub fn build_hud_from_pack(
     })
 }
 
+/// Mounted Panorama menu screens (`Dashboard`, `Settings`, `SelectionScreen`) plus resolved texture links.
+pub struct BuiltMenu {
+    pub dashboard: Option<Dashboard>,
+    pub settings: Option<Settings>,
+    pub selection: Option<SelectionScreen>,
+    pub locale: Arc<Locale>,
+    pub texture_links: Vec<Link<Texture>>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mount stock Dashboard, Settings, and SelectionScreen from cooked pack entries.
+/// Gracefully skips any screen whose optional stock layouts are absent in a minimal pack.
+pub fn build_menu_from_pack(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    viewport: [u32; 2],
+    at: Instant,
+    can_quit: bool,
+    accept_setting: impl Fn(&str) -> bool,
+) -> Option<BuiltMenu> {
+    if desc.hud_layouts.is_empty() || desc.fonts.is_empty() {
+        return None;
+    }
+    let mut index = LayoutIndex::default();
+    let mut observed = 0usize;
+    for path in &desc.hud_layouts {
+        let Ok(link) = Link::<SourcePanorama>::panorama(path) else {
+            continue;
+        };
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        match assets.get(key) {
+            AssetState::Pending => return None,
+            AssetState::Missing(_) => continue,
+            AssetState::Ready(src) => {
+                if let Ok(layout) = heatel::panorama::read_layout(&src.bytes)
+                    && index.observe(path, &layout).is_ok()
+                {
+                    observed += 1;
+                }
+            }
+        }
+    }
+    if observed == 0 {
+        return None;
+    }
+    let mut fonts = Fonts::default();
+    let mut loaded_fonts = 0usize;
+    for path in &desc.fonts {
+        let Ok(link) = Link::<SourcePanorama>::panorama_file(path) else {
+            continue;
+        };
+        let Some(key) = pack.key(link) else {
+            continue;
+        };
+        match assets.get(key) {
+            AssetState::Pending => return None,
+            AssetState::Missing(_) => continue,
+            AssetState::Ready(src) => {
+                if fonts.add_opentype(src.bytes.clone().into()).is_ok() {
+                    loaded_fonts += 1;
+                }
+            }
+        }
+    }
+    if loaded_fonts == 0 {
+        return None;
+    }
+    let saw_pending = Cell::new(false);
+    let mut locale = Locale::new("en");
+    let mut loc_ready = Vec::new();
+    for path in &desc.locales {
+        if let Ok(link) = Link::<SourcePanorama>::panorama_file(path)
+            && let Some(key) = pack.key(link)
+        {
+            match assets.get(key) {
+                AssetState::Pending => return None,
+                AssetState::Missing(_) => continue,
+                AssetState::Ready(_) => loc_ready.push(path.clone()),
+            }
+        }
+    }
+    if !loc_ready.is_empty()
+        && locale
+            .load_tables("english", loc_ready, |p| {
+                read_panorama_entry_checked(pack, assets, p, &saw_pending)
+            })
+            .is_err()
+        && saw_pending.get()
+    {
+        return None;
+    }
+    if saw_pending.get() {
+        return None;
+    }
+
+    let mut texture_links: Vec<Link<Texture>> = Vec::new();
+    let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
+    let mut register_texture = |link: Link<Texture>| -> Result<Option<UiImage>, ()> {
+        if let Some(&(id, display)) = seen_links.get(&link) {
+            return Ok(UiImage::loaded(id, display));
+        }
+        let Some(key) = pack.key(link) else {
+            return Ok(None);
+        };
+        let tex = match assets.get(key) {
+            AssetState::Ready(tex) => tex,
+            AssetState::Pending => return Err(()),
+            AssetState::Missing(_) => return Ok(None),
+        };
+        let display = tex
+            .display()
+            .map(|v| u16::try_from(v.min(u32::from(u16::MAX))).unwrap_or(1));
+        texture_links.push(link);
+        let Some(id) = TextureId::new(texture_links.len() as u32) else {
+            return Ok(None);
+        };
+        seen_links.insert(link, (id, display));
+        Ok(UiImage::loaded(id, display))
+    };
+
+    let mut selection_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    for entry in &desc.hud_art.heroes {
+        let id = HeroId(entry.hero_id);
+        let link = entry.selection_portrait.or(entry.portrait);
+        if let Some(link) = link
+            && let Some(img) = register_texture(link).ok()?
+        {
+            selection_portraits.insert(id, img);
+        }
+    }
+
+    let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
+    let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    let fonts = Arc::new(fonts);
+    let locale = Arc::new(locale);
+    let make_stock = |doc_id: u32| {
+        Stock::new(
+            DocumentId::new(doc_id).expect("nonzero doc id"),
+            vp,
+            ui_time,
+            &index,
+            Arc::clone(&fonts),
+            Arc::clone(&locale),
+            |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
+        )
+    };
+
+    let dashboard = if index.path("DOTADashboard").is_ok() && index.path("DOTAPlay").is_ok() {
+        match Dashboard::mount(make_stock(2), 16) {
+            Ok(mut dash) => {
+                if dash.set_can_quit(can_quit).is_ok() {
+                    dash.ui.flush();
+                }
+                Some(dash)
+            }
+            Err(_) => {
+                if saw_pending.get() {
+                    return None;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let settings = if index.path("PopupSettingsReborn").is_ok() {
+        match Settings::mount(make_stock(3), accept_setting) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                if saw_pending.get() {
+                    return None;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let selection = if index.path("DOTAHudPreGame").is_ok() && index.path("DOTAHeroGridNew").is_ok()
+    {
+        let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
+        match SelectionScreen::mount(make_stock(4), &locale, &roster, |id| {
+            selection_portraits.get(&id).cloned()
+        }) {
+            Ok(sel) => Some(sel),
+            Err(_) => {
+                if saw_pending.get() {
+                    return None;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    if saw_pending.get() {
+        return None;
+    }
+
+    let mut image_links = BTreeMap::new();
+    for ui_opt in [
+        dashboard.as_ref().map(|d| &d.ui),
+        settings.as_ref().map(|s| &s.ui),
+        selection.as_ref().map(SelectionScreen::ui),
+    ] {
+        if let Some(ui) = ui_opt {
+            let list = ui.draw_list();
+            if draw_list_has_pending_stock_images(pack, assets, &list) {
+                return None;
+            }
+            collect_stock_image_links(pack, assets, &list, &mut image_links, None);
+        }
+    }
+
+    Some(BuiltMenu {
+        dashboard,
+        settings,
+        selection,
+        locale,
+        texture_links,
+        image_links,
+    })
+}
+
+pub fn collect_stock_image_links_for_ui(
+    pack: &Pack,
+    assets: &Assets,
+    ui: &Ui,
+    out: &mut BTreeMap<String, Link<Texture>>,
+) -> bool {
+    let list = ui.draw_list();
+    collect_stock_image_links(pack, assets, &list, out, None)
+}
+
 fn register_stock_image_link(
     pack: &Pack,
     assets: &Assets,
@@ -591,7 +837,11 @@ fn register_stock_image_link(
 }
 
 fn draw_list_has_pending_stock_images(pack: &Pack, assets: &Assets, list: &DrawList) -> bool {
-    for quad in list.quads() {
+    for quad in list
+        .quads()
+        .iter()
+        .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
+    {
         if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source
             && stock_texture_is_pending(pack, assets, raw)
         {
@@ -633,7 +883,11 @@ pub fn collect_stock_image_links(
             out.entry(norm).or_insert(link);
         }
     };
-    for quad in list.quads() {
+    for quad in list
+        .quads()
+        .iter()
+        .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
+    {
         if let DrawSource::Image(gemdota2_ui::ImageSource::Stock(raw)) = &quad.source {
             record(raw);
         }

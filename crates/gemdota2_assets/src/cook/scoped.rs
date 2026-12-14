@@ -70,14 +70,28 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTABuff",
     "DOTASpectatorOptions",
     "DOTAHUDReplayScrubber",
+    "DOTADashboard",
+    "DOTAHomePage",
+    "DOTAPlay",
+    "DOTALobbyBrowser",
+    "DOTALobbyBrowserInstance",
+    "DOTALobby",
+    "DOTALobbyPlayerRow",
+    "PopupSettingsReborn",
+    "DOTASettingsSlider",
+    "DOTASettingsEnum",
+    "DOTASettingsKeyBinder",
     "DOTAHeroGridNew",
     "DOTAHudPreGame",
     "DOTAHeroInspect",
+    "DOTAHudHeroPickingPlayer",
+    "DOTAHeroPickingCaptainsModePicksBans",
 ];
 
 const EXTRA_LAYOUT_PATHS: &[&str] = &[
     "panorama/layout/tooltips/tooltip_base.vxml_c",
     "panorama/layout/hud/dota_hud_stat_branch.vxml_c",
+    "panorama/layout/dashboard_background_default.vxml_c",
 ];
 
 const PRIORITY_FONTS: &[&str] = &[

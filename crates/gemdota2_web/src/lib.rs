@@ -7,8 +7,8 @@ use gemdota2_assets::{
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Gesture, HostEvent, HostTime, Input, Instant, Match, Modifiers, PRODUCT_SAFE,
-    Perspective, Pointer, Presenter, Role,
+    AllyClick, Clock, Gesture, HostEvent, HostTime, Input, Instant, Match, MenuCapabilities,
+    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -66,9 +66,11 @@ impl WebClient {
                 },
             )
             .map_err(|e| format!("opening: {e:?}"))?;
+        let mut presenter = Presenter::new(session, at, DEFAULT_SIZE);
+        presenter.set_menu_capabilities(MenuCapabilities::web());
         Ok(WebClient {
             clock,
-            presenter: Presenter::new(session, at, DEFAULT_SIZE),
+            presenter,
             pack: None,
             #[cfg(target_arch = "wasm32")]
             surface: None,
@@ -86,9 +88,11 @@ impl WebClient {
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
         let view: Perspective = perspective.parse().map_err(str::to_owned)?;
         let session = Match::recording(bytes.to_vec(), at, view).map_err(|e| e.to_string())?;
+        let mut presenter = Presenter::new(session, at, DEFAULT_SIZE);
+        presenter.set_menu_capabilities(MenuCapabilities::web());
         Ok(WebClient {
             clock,
-            presenter: Presenter::new(session, at, DEFAULT_SIZE),
+            presenter,
             pack: None,
             #[cfg(target_arch = "wasm32")]
             surface: None,

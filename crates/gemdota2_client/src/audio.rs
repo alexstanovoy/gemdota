@@ -2,9 +2,9 @@
 use crate::ClientError;
 use dotaoss_proto::{SlotId, Team};
 use gemdota2_audio::{
-    Audience as AudioAudience, DeviceSupervisor, Emitter, End as AudioEnd, Epoch as AudioEpoch,
-    Listener as AudioListener, Media, Mixer, Perspective as AudioPerspective, Point, Routing,
-    SAMPLE_RATE, Sample as AudioSample, Seed, View as AudioView,
+    Audience as AudioAudience, AudioGains, DeviceSupervisor, Emitter, End as AudioEnd,
+    Epoch as AudioEpoch, Listener as AudioListener, Media, Mixer, Perspective as AudioPerspective,
+    Point, Routing, SAMPLE_RATE, Sample as AudioSample, Seed, View as AudioView,
 };
 use gemdota2_engine::api::{
     Instant, Perspective, Soundtrack, Speed, TerrainGrid, TickContext, WorldFrame,
@@ -26,6 +26,7 @@ pub struct AudioStage {
     pub(crate) seat: Option<SlotId>,
     pub(crate) last_speed: Option<Option<Speed>>,
     pub(crate) listener: AudioListener,
+    pub(crate) gains: AudioGains,
     pub(crate) frames_produced: u64,
     pub(crate) commands_drained: u64,
     pub(crate) reproject_errors: u64,
@@ -55,6 +56,7 @@ impl AudioStage {
             seat: None,
             last_speed: None,
             listener: AudioListener::default(),
+            gains: AudioGains::UNITY,
             frames_produced: 0,
             commands_drained: 0,
             reproject_errors: 0,
@@ -73,10 +75,22 @@ impl AudioStage {
         }
     }
 
+    pub fn set_gains(&mut self, gains: AudioGains) {
+        let clamped = gains.clamped();
+        self.gains = clamped;
+        self.supervisor.set_gains(clamped);
+    }
+
+    #[must_use]
+    pub fn gains(&self) -> AudioGains {
+        self.gains
+    }
+
     pub(crate) fn clear(&mut self) {
         let at = self.horizon;
         let epoch = self.next_epoch(0);
-        let mixer = Mixer::new(Arc::new(Routing::default()), epoch, at);
+        let mut mixer = Mixer::new(Arc::new(Routing::default()), epoch, at);
+        mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = Media::new(16 << 20);
         self.soundtrack = None;
@@ -95,7 +109,8 @@ impl AudioStage {
         seat: Option<SlotId>,
     ) {
         let at = self.horizon;
-        let mixer = Mixer::new(routing, epoch, at);
+        let mut mixer = Mixer::new(routing, epoch, at);
+        mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.media = media;
         self.soundtrack = Some(soundtrack);
@@ -155,7 +170,8 @@ impl AudioStage {
                 .map_err(|e| ClientError::Audio(format!("reset: {e:?}")))?;
             track.routing().clone()
         };
-        let mixer = Mixer::new(routing, next_epoch, at);
+        let mut mixer = Mixer::new(routing, next_epoch, at);
+        mixer.set_gains(self.gains);
         self.supervisor.reanchor(mixer);
         self.committed = at;
         self.world_epoch = Some(world_epoch);

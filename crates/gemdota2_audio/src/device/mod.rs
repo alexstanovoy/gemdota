@@ -1,6 +1,6 @@
 //! The producer owns the production mixer and its source data. Exactly one
 //! output reads a bounded ring. No game state, decode or locks on the callback.
-use crate::{Command, Media, Mixer, PullError, SAMPLE_RATE, Sample};
+use crate::{AudioGains, Command, Media, Mixer, PullError, SAMPLE_RATE, Sample};
 use std::sync::{
     Arc,
     atomic::{
@@ -98,6 +98,13 @@ impl DeviceSupervisor {
     }
     pub fn mixer(&self) -> &Mixer {
         &self.mixer
+    }
+    pub fn set_gains(&mut self, gains: AudioGains) {
+        self.mixer.set_gains(gains);
+    }
+    #[must_use]
+    pub fn gains(&self) -> AudioGains {
+        self.mixer.gains()
     }
     /// A fresh output generation invalidates the previous callback even if
     /// the audio service invokes it again during teardown.

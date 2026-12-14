@@ -1,2 +1,4 @@
 "DotaOSS_Queue_Players" "Humans only"
 "DotaOSS_Queue_Mixed" "Humans and Bots"
+"DotaOSS_Play_Online" "Play Online"
+"DotaOSS_Local_Replays" "Local Replays"

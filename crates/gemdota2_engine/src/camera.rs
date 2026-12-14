@@ -214,6 +214,9 @@ pub struct CameraRig {
     yaw: Angle,
     pitch_override: Option<Angle>,
     follow: bool,
+    edge_pan_enabled: bool,
+    zoom_enabled: bool,
+    hold_select_to_follow: bool,
 }
 
 impl CameraRig {
@@ -230,6 +233,9 @@ impl CameraRig {
             yaw: DEFAULT_YAW,
             pitch_override: None,
             follow: false,
+            edge_pan_enabled: true,
+            zoom_enabled: true,
+            hold_select_to_follow: true,
         }
     }
 
@@ -255,6 +261,45 @@ impl CameraRig {
     pub fn set_pan_speed(&mut self, at: Instant, units_per_second: Fixed) {
         self.reanchor(at);
         self.pan_speed_q16 = i64::from(units_per_second.raw.max(0));
+    }
+
+    #[must_use]
+    pub fn pan_speed(&self) -> Fixed {
+        Fixed {
+            raw: self
+                .pan_speed_q16
+                .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        }
+    }
+
+    #[must_use]
+    pub fn edge_pan_enabled(&self) -> bool {
+        self.edge_pan_enabled
+    }
+
+    pub fn set_edge_pan_enabled(&mut self, at: Instant, enabled: bool) {
+        self.edge_pan_enabled = enabled;
+        if !enabled {
+            self.clear_edge_pan(at);
+        }
+    }
+
+    #[must_use]
+    pub fn zoom_enabled(&self) -> bool {
+        self.zoom_enabled
+    }
+
+    pub fn set_zoom_enabled(&mut self, enabled: bool) {
+        self.zoom_enabled = enabled;
+    }
+
+    #[must_use]
+    pub fn hold_select_to_follow(&self) -> bool {
+        self.hold_select_to_follow
+    }
+
+    pub fn set_hold_select_to_follow(&mut self, enabled: bool) {
+        self.hold_select_to_follow = enabled;
     }
 
     fn distance_q16(&self) -> i64 {
@@ -375,6 +420,10 @@ impl CameraRig {
     }
 
     pub fn set_edge_pan(&mut self, at: Instant, cursor: [u32; 2], viewport: [u32; 2], margin: u32) {
+        if !self.edge_pan_enabled {
+            self.clear_edge_pan(at);
+            return;
+        }
         if viewport[0] == 0 || viewport[1] == 0 {
             return;
         }
@@ -412,6 +461,9 @@ impl CameraRig {
     }
 
     pub fn zoom(&mut self, steps: i32) {
+        if !self.zoom_enabled {
+            return;
+        }
         let change = i64::from(steps).saturating_mul(ZOOM_STEP_Q16);
         self.zoom_q16 = self.zoom_q16.saturating_sub(change).clamp(0, Q16);
     }

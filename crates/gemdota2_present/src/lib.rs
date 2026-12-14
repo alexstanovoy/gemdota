@@ -10,7 +10,8 @@ pub mod capture;
 pub mod gpu;
 
 pub use gemdota2_client::{
-    Client, ClientError, HostEvent, Modifiers, MountStats, PreparedFrame, TransportStatus,
+    AudioGains, Client, ClientError, DashboardView, HostCommand, HostEvent, LocalRecording,
+    MenuCapabilities, Modifiers, MountStats, PreparedFrame, PresentModeSetting, TransportStatus,
     feed_all_shards, fog, view,
 };
 pub use gemdota2_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
@@ -442,6 +443,21 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        self.client.active_ui()
+    }
+
+    #[must_use]
+    pub fn active_texture_links(&self) -> &[Link<Texture>] {
+        self.client.active_texture_links()
+    }
+
+    #[must_use]
+    pub fn active_image_paths(&self) -> &[String] {
+        self.client.active_image_paths()
+    }
+
+    #[must_use]
     pub fn hud_texture_links(&self) -> &[Link<Texture>] {
         self.client.hud_texture_links()
     }
@@ -449,6 +465,76 @@ impl Presenter {
     #[must_use]
     pub fn hud_image_paths(&self) -> &[String] {
         self.client.hud_image_paths()
+    }
+
+    pub fn set_menu_capabilities(&mut self, caps: MenuCapabilities) {
+        self.client.set_menu_capabilities(caps);
+    }
+
+    pub fn set_supported_present_modes(&mut self, can_quit: bool, modes: &[wgpu::PresentMode]) {
+        let supported_present_modes = modes
+            .iter()
+            .filter_map(|&m| present_mode_from_wgpu(m))
+            .collect();
+        self.client.set_menu_capabilities(MenuCapabilities {
+            can_quit,
+            supported_present_modes,
+        });
+    }
+
+    pub fn set_present_mode_setting(&mut self, mode: PresentModeSetting) -> bool {
+        self.client.set_present_mode_setting(mode)
+    }
+
+    #[must_use]
+    pub fn present_mode_setting(&self) -> PresentModeSetting {
+        self.client.present_mode_setting()
+    }
+
+    pub fn set_connect_target(&mut self, address: String, name: String) {
+        self.client.set_connect_target(address, name);
+    }
+
+    pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
+        self.client.set_local_recordings(items);
+    }
+
+    pub fn set_recording_perspective(&mut self, perspective: gemdota2_engine::api::Perspective) {
+        self.client.set_recording_perspective(perspective);
+    }
+
+    pub fn set_dashboard_view(&mut self, view: DashboardView) {
+        self.client.set_dashboard_view(view);
+    }
+
+    pub fn open_settings(&mut self, open: bool) {
+        self.client.open_settings(open);
+    }
+
+    #[must_use]
+    pub fn settings_open(&self) -> bool {
+        self.client.settings_open()
+    }
+
+    pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, PresentError> {
+        Ok(self.client.select_settings_section(section_id)?)
+    }
+
+    pub fn reset_hotkeys(&mut self) -> Result<(), PresentError> {
+        Ok(self.client.reset_hotkeys()?)
+    }
+
+    #[must_use]
+    pub fn audio_gains(&self) -> AudioGains {
+        self.client.audio_gains()
+    }
+
+    pub fn set_audio_gains(&mut self, gains: AudioGains) {
+        self.client.set_audio_gains(gains);
+    }
+
+    pub fn drain_host_commands(&mut self) -> Vec<HostCommand> {
+        self.client.drain_host_commands()
     }
 
     #[must_use]
@@ -835,6 +921,26 @@ impl Presenter {
             ));
         }
         Ok(Some(stats))
+    }
+}
+
+pub const fn present_mode_from_wgpu(mode: wgpu::PresentMode) -> Option<PresentModeSetting> {
+    match mode {
+        wgpu::PresentMode::Fifo | wgpu::PresentMode::AutoVsync => Some(PresentModeSetting::Fifo),
+        wgpu::PresentMode::FifoRelaxed => Some(PresentModeSetting::FifoRelaxed),
+        wgpu::PresentMode::Mailbox => Some(PresentModeSetting::Mailbox),
+        wgpu::PresentMode::Immediate | wgpu::PresentMode::AutoNoVsync => {
+            Some(PresentModeSetting::Immediate)
+        }
+    }
+}
+
+pub const fn present_mode_to_wgpu(mode: PresentModeSetting) -> wgpu::PresentMode {
+    match mode {
+        PresentModeSetting::Fifo => wgpu::PresentMode::Fifo,
+        PresentModeSetting::FifoRelaxed => wgpu::PresentMode::FifoRelaxed,
+        PresentModeSetting::Mailbox => wgpu::PresentMode::Mailbox,
+        PresentModeSetting::Immediate => wgpu::PresentMode::Immediate,
     }
 }
 

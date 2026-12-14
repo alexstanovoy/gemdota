@@ -458,6 +458,26 @@ class Gates(unittest.TestCase):
             with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
                 gates.check_non_rust(path, bad)
 
+    def test_g34_enforces_dashboard_scope(self):
+        good = 'keep(element(top, "TopBarMainNav")?, &["TopBarHome"]); keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);'
+        gates.dashboard_scope("crates/gemdota2_ui/src/menu/dashboard.rs", good)
+        for bad in (
+            '"TopBarLearn"',
+            '"TopBarArcade"',
+            '"TopBarArmory"',
+            '"TopBarWatch"',
+            '"TopBarHeroes"',
+            '"RankedSection"',
+            '"DOTAPlus"',
+            '"RankTier"',
+            '"FriendList"',
+            '"Shards"',
+        ):
+            # Other files are unaffected by G34.
+            gates.dashboard_scope("crates/gemdota2_ui/src/menu/pick.rs", bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G34"):
+                gates.dashboard_scope("crates/gemdota2_ui/src/menu/dashboard.rs", bad)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,67 @@ pub struct GroupId(pub(crate) u8);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MixId(pub(crate) u8);
 
+/// High-level user volume bus category mapped from authored `soundmixers.txt` groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusCategory {
+    Game,
+    Music,
+    Voice,
+}
+
+/// User volume multipliers in thousandths (`0..=1000`, where `1000` is unity gain).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioGains {
+    pub master: u32,
+    pub game: u32,
+    pub music: u32,
+    pub voice: u32,
+}
+
+impl AudioGains {
+    pub const UNITY: Self = Self {
+        master: 1000,
+        game: 1000,
+        music: 1000,
+        voice: 1000,
+    };
+
+    #[must_use]
+    pub const fn clamped(self) -> Self {
+        Self {
+            master: if self.master > 1000 {
+                1000
+            } else {
+                self.master
+            },
+            game: if self.game > 1000 { 1000 } else { self.game },
+            music: if self.music > 1000 { 1000 } else { self.music },
+            voice: if self.voice > 1000 { 1000 } else { self.voice },
+        }
+    }
+
+    #[must_use]
+    pub fn category_scale(self, category: BusCategory) -> f64 {
+        let raw = match category {
+            BusCategory::Game => self.game,
+            BusCategory::Music => self.music,
+            BusCategory::Voice => self.voice,
+        };
+        f64::from(raw.min(1000)) / 1000.0
+    }
+
+    #[must_use]
+    pub fn master_scale(self) -> f64 {
+        f64::from(self.master.min(1000)) / 1000.0
+    }
+}
+
+impl Default for AudioGains {
+    fn default() -> Self {
+        Self::UNITY
+    }
+}
+
 #[derive(Debug)]
 struct Group {
     name: String,
@@ -181,6 +242,25 @@ impl Routing {
     }
     pub fn priority(&self, id: GroupId) -> i32 {
         self.groups[id.0 as usize].priority
+    }
+    #[must_use]
+    pub fn bus_category(&self, id: GroupId) -> BusCategory {
+        let Some(group) = self.groups.get(id.0 as usize) else {
+            return BusCategory::Game;
+        };
+        let name = group.name.as_str();
+        if name.eq_ignore_ascii_case("Music") || name.eq_ignore_ascii_case("HeroPick") {
+            BusCategory::Music
+        } else if name.eq_ignore_ascii_case("VO")
+            || name.eq_ignore_ascii_case("VOFX")
+            || name.eq_ignore_ascii_case("Announcer")
+            || name.eq_ignore_ascii_case("Debut_VO")
+            || name.eq_ignore_ascii_case("voip")
+        {
+            BusCategory::Voice
+        } else {
+            BusCategory::Game
+        }
     }
     pub fn gain_millionths(&self, mix: MixId, id: GroupId) -> i64 {
         self.mixes[mix.0 as usize].gain[id.0 as usize]

@@ -128,3 +128,24 @@ fn stale_or_reordered_input_silences_the_entire_pull_even_after_a_valid_prefix()
         assert_eq!(mixer.active().count(), 0);
     }
 }
+
+#[test]
+fn audio_gains_scale_master_and_category_buses_deterministically() {
+    let mut media = Media::new(4096);
+    media
+        .insert(ClipId(0), Clip::pcm(SAMPLE_RATE, 1, vec![1.0; 4]).unwrap())
+        .unwrap();
+    let mut mixer = Mixer::new(Arc::new(Routing::default()), Epoch::default(), Sample(0));
+    mixer.set_gains(AudioGains {
+        master: 500,
+        game: 500,
+        music: 1000,
+        voice: 1000,
+    });
+    let mut out = [[0.0_f32; 2]; 4];
+    mixer
+        .pull(&media, &[command(0, Action::Start(start()))], &mut out)
+        .unwrap();
+    // 0.5 master * 0.5 game = 0.25 exact binary fraction.
+    assert_eq!(out, [[0.25, 0.25]; 4]);
+}

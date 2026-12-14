@@ -1,6 +1,6 @@
 use super::{Controls, remove};
 use crate::{
-    Document, Error, PanelId, PlayerText, Ratio, Stock, Target, Ui, UiText,
+    Document, Error, LayoutUnit, PanelId, PlayerText, Ratio, Stock, Target, Ui, UiText, Viewport,
     stock::{element, root},
     style::decimal,
 };
@@ -57,11 +57,14 @@ pub struct Settings {
     pub ui: Ui,
     fields: Vec<Field>,
     navigation: Vec<(PanelId, PanelId)>,
+    active_section: Option<PanelId>,
     controls: Controls<SettingAction>,
 }
 
 fn key(p: &Xml) -> Option<&str> {
-    p.attr("convar").or_else(|| p.attr("bind"))
+    p.attr("convar")
+        .or_else(|| p.attr("bind"))
+        .or_else(|| (p.id.as_deref() == Some("VSyncToggle")).then_some("VSyncToggle"))
 }
 
 fn supported(node: &mut Xml, accept: &impl Fn(&str) -> bool, locale: &crate::Locale) -> bool {
@@ -156,11 +159,15 @@ impl Settings {
         }
         let mut fields = Vec::new();
         for p in ui.descendants(body)? {
-            let Some(key) = p.attr("convar").or_else(|| p.attr("bind")) else {
+            let Some(key) = p
+                .attr("convar")
+                .or_else(|| p.attr("bind"))
+                .or_else(|| (p.name.as_deref() == Some("VSyncToggle")).then_some("VSyncToggle"))
+            else {
                 continue;
             };
             let kind = match p.kind.as_str() {
-                "DOTASettingsCheckbox" => FieldKind::Check,
+                "DOTASettingsCheckbox" | "ToggleButton" => FieldKind::Check,
                 "DOTASettingsKeyBinder" => FieldKind::Key,
                 "DOTASettingsEnumDropDown" => FieldKind::DropDown,
                 "DOTASettingsEnum" => FieldKind::Choice(
@@ -232,6 +239,7 @@ impl Settings {
             ui,
             fields,
             navigation,
+            active_section: None,
             controls,
         };
         if let Some(&(section, _)) = result.navigation.first() {
@@ -241,11 +249,71 @@ impl Settings {
         Ok(result)
     }
 
+    pub fn resize(&mut self, viewport: Viewport) {
+        self.ui.resize(viewport);
+    }
+
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
+
+    pub fn field_by_name(&self, name: &str) -> Option<&Field> {
+        self.fields.iter().find(|f| f.name == name)
+    }
+
+    pub fn sections(&self) -> &[(PanelId, PanelId)] {
+        &self.navigation
+    }
+
+    pub fn section_by_name(&self, id_name: &str) -> Option<PanelId> {
+        self.navigation.iter().find_map(|&(section, _)| {
+            self.ui
+                .panel(section)
+                .ok()
+                .and_then(|p| (p.name.as_deref() == Some(id_name)).then_some(section))
+        })
+    }
+
+    pub fn active_section(&self) -> Option<PanelId> {
+        self.active_section
+    }
+
     pub fn action(&self, target: Target) -> Option<SettingAction> {
         self.controls.resolve(&self.ui, target)
+    }
+
+    /// Highlight one `DOTASettingsKeyBinder` while waiting for the next key press.
+    pub fn set_listening(&mut self, field: Option<PanelId>) -> Result<(), Error> {
+        for f in &self.fields {
+            if f.kind == FieldKind::Key {
+                self.ui.set_selected(f.panel, Some(f.panel) == field)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Map a layout-space pointer position inside a `DOTASettingsSlider` track to a clamped `Amount`.
+    pub fn slider_value_at(&self, field: PanelId, point: [LayoutUnit; 2]) -> Option<Amount> {
+        let entry = self.fields.iter().find(|f| f.panel == field)?;
+        let FieldKind::Slider { min, max } = entry.kind else {
+            return None;
+        };
+        if max <= min {
+            return None;
+        }
+        let slider = self.ui.resolve(field, "Slider").ok()?;
+        let bounds = self.ui.panel(slider).ok()?.geometry.bounds();
+        let width = bounds.size[0].raw();
+        if width <= 0 {
+            return None;
+        }
+        let rel = (point[0].raw() - bounds.origin[0].raw()).clamp(0, width);
+        let span = i64::from(max.millis()) - i64::from(min.millis());
+        let val = i64::from(min.millis())
+            + (span * i64::from(rel) + i64::from(width) / 2) / i64::from(width);
+        Some(Amount::from_millis(
+            val.clamp(i64::from(min.millis()), i64::from(max.millis())) as i32,
+        ))
     }
 
     pub fn select(&mut self, section: PanelId) -> Result<(), Error> {
@@ -256,6 +324,7 @@ impl Settings {
             self.ui.set_selected(button, id == section)?;
             self.ui.toggle(id, "ActiveSection", id == section)?;
         }
+        self.active_section = Some(section);
         let body = self.ui.named("SettingsBody")?;
         let y = self.ui.panel(section)?.geometry.rect.origin[1]
             - self.ui.panel(body)?.geometry.content_box.origin[1]

@@ -1,4 +1,4 @@
-use super::{Buses, Levels, Routing};
+use super::{AudioGains, Buses, GroupId as MixGroupId, Levels, Routing};
 use crate::{
     Action, Clip, Command, Cursor, Epoch, Gain, GroupId, MAX_VOICES, Media, MixId, Rate, Sample,
     Start, Time, VoiceId, time::UNIT,
@@ -37,6 +37,7 @@ pub struct Mixer {
     routing: Arc<Routing>,
     active: Vec<Voice>,
     meters: Meters,
+    gains: AudioGains,
 }
 
 impl Mixer {
@@ -51,7 +52,15 @@ impl Mixer {
             routing,
             active: Vec::with_capacity(MAX_VOICES),
             meters: Meters::default(),
+            gains: AudioGains::UNITY,
         }
+    }
+    pub fn set_gains(&mut self, gains: AudioGains) {
+        self.gains = gains.clamped();
+    }
+    #[must_use]
+    pub fn gains(&self) -> AudioGains {
+        self.gains
     }
     pub fn next_sample(&self) -> Sample {
         self.next
@@ -228,9 +237,22 @@ impl Mixer {
                     &mut self.meters.stream_starved,
                 )
             });
-            let result = self
+            for (i, bus) in buses
+                .iter_mut()
+                .take(self.routing.group_count())
+                .enumerate()
+            {
+                let scale = self
+                    .gains
+                    .category_scale(self.routing.bus_category(MixGroupId(i as u8)));
+                bus[0] *= scale;
+                bus[1] *= scale;
+            }
+            let raw_result = self
                 .levels
                 .output(&self.routing, self.mix, &activity, &mut buses);
+            let master = self.gains.master_scale();
+            let result = [raw_result[0] * master, raw_result[1] * master];
             for (i, [l, r]) in buses.iter().take(self.routing.group_count()).enumerate() {
                 let peak = l.abs().max(r.abs()) as f32;
                 self.meters.peak[i] = self.meters.peak[i].max(peak);

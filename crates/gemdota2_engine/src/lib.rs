@@ -30,7 +30,9 @@ pub mod api {
     pub use super::camera::{CameraRig, TerrainGrid};
     pub use super::glyph::{GlyphAtlas, GlyphError};
     pub use super::input::{Action, InputError, Presented, RoutedOrder};
-    pub use super::keys::{AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey};
+    pub use super::keys::{
+        AbilityKeybind, Chord, Hotkey, KeyError, Keys, PlaybackKey, action_hotkey,
+    };
     pub use super::picking::{AllyClick, Camera, PickError, PickMesh, Picked, Picker, WorldPoint};
     pub use super::playout::{
         Control, Live, Playback, PlayoutMap, Speed, StreamTime, Tick, TickRate, Timeline,

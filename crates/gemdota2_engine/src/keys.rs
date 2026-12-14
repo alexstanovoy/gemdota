@@ -1,7 +1,7 @@
 //! Resolve a cooked Pack v8 `DefaultKeymap` template once at load. Interpret
 //! binder names as data. In particular no console command in a profile is executed.
 use crate::api::Perspective;
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, string::String};
 use core::str::FromStr;
 use dotaoss_proto::Team;
 use gemdota2_assets::DefaultKeymap;
@@ -59,6 +59,30 @@ impl Chord {
         chord.ctrl = ctrl;
         chord.shift = shift;
         Some(chord)
+    }
+
+    /// Render a human-readable keybind label (e.g. `"Q"`, `"ALT+Q"`, `"SPACE"`).
+    #[must_use]
+    pub fn display(&self) -> String {
+        let mut out = String::new();
+        if self.ctrl {
+            out.push_str("CTRL+");
+        }
+        if self.alt {
+            out.push_str("ALT+");
+        }
+        if self.shift {
+            out.push_str("SHIFT+");
+        }
+        let len = self
+            .name
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.name.len());
+        if let Ok(key) = core::str::from_utf8(&self.name[..len]) {
+            out.push_str(key);
+        }
+        out
     }
 
     fn add(&mut self, modifier: &str) -> Result<(), KeyError> {
@@ -168,6 +192,12 @@ pub enum Hotkey {
     Playback(PlaybackKey),
 }
 
+/// Resolve a stock Panorama `DOTASettingsKeyBinder` `bind="..."` or `dotakeys.lst` action name.
+#[must_use]
+pub fn action_hotkey(name: &str) -> Option<Hotkey> {
+    action(name)
+}
+
 fn action(name: &str) -> Option<Hotkey> {
     use Hotkey::*;
     match name {
@@ -183,13 +213,23 @@ fn action(name: &str) -> Option<Hotkey> {
         "HeroHold" => Some(Hold),
         "HeroStop" => Some(Stop),
         "LearnAbilities" => Some(Learn),
-        "TalentTree" => Some(TalentTree),
+        "TalentTree" | "LearnStats" => Some(TalentTree),
         "ScoreboardToggle" | "SpectatorScoreboard" => Some(Scoreboard),
         "ShopToggle" => Some(ShopToggle),
         "PurchaseQuickbuy" => Some(PurchaseQuickbuy),
         "PurchaseSticky" => Some(PurchaseSticky),
         "ChatTeam" | "ChatTeam2" => Some(TeamChat),
         "ChatGlobal" | "ChatGlobal2" => Some(AllChat),
+        "SpectatorPause" => Some(Playback(PlaybackKey::TogglePause)),
+        "SpectatorIncreaseReplaySpeed" => Some(Playback(PlaybackKey::Faster)),
+        "SpectatorDecreaseReplaySpeed" => Some(Playback(PlaybackKey::Slower)),
+        "SpectatorFOWBoth" => Some(Playback(PlaybackKey::Perspective(Perspective::Spectator))),
+        "SpectatorFOWRadient" => Some(Playback(PlaybackKey::Perspective(Perspective::Team(
+            Team::Radiant,
+        )))),
+        "SpectatorFOWDire" => Some(Playback(PlaybackKey::Perspective(Perspective::Team(
+            Team::Dire,
+        )))),
         "Escape" => Some(Cancel),
         _ => {
             let name = name
@@ -221,6 +261,8 @@ fn action(name: &str) -> Option<Hotkey> {
 pub struct Keys {
     bindings: BTreeMap<Chord, Hotkey>,
     playback: BTreeMap<Chord, PlaybackKey>,
+    default_bindings: BTreeMap<Chord, Hotkey>,
+    default_playback: BTreeMap<Chord, PlaybackKey>,
 }
 
 impl Default for Keys {
@@ -228,6 +270,8 @@ impl Default for Keys {
         Self {
             bindings: BTreeMap::new(),
             playback: BTreeMap::new(),
+            default_bindings: BTreeMap::new(),
+            default_playback: BTreeMap::new(),
         }
         .with_playback_defaults()
     }
@@ -249,9 +293,12 @@ impl Keys {
                 return Err(KeyError::Conflict);
             }
         }
+        let default_bindings = keys.clone();
         Ok(Self {
             bindings: keys,
             playback: BTreeMap::new(),
+            default_bindings,
+            default_playback: BTreeMap::new(),
         })
     }
 
@@ -305,7 +352,60 @@ impl Keys {
         ] {
             bind(name, Hotkey::Playback(PlaybackKey::FocusSeat(seat)));
         }
+        self.default_bindings = self.bindings.clone();
+        self.default_playback = self.playback.clone();
         self
+    }
+
+    /// Look up the primary chord currently bound to a stock Panorama bind name.
+    #[must_use]
+    pub fn chord_for_action(&self, name: &str) -> Option<Chord> {
+        let target = action(name)?;
+        if let Some((&chord, _)) = self.bindings.iter().find(|&(_, &hk)| hk == target) {
+            return Some(chord);
+        }
+        if let Hotkey::Playback(pb) = target {
+            return self
+                .playback
+                .iter()
+                .find(|&(_, &entry)| entry == pb)
+                .map(|(&chord, _)| chord);
+        }
+        None
+    }
+
+    /// Rebind a stock Panorama bind action to `chord`, replacing any prior chord for that action
+    /// and clearing any conflicting owner of `chord`.
+    pub fn rebind_action(&mut self, name: &str, chord: Chord) -> Result<Hotkey, KeyError> {
+        let target = action(name).ok_or(KeyError::Syntax)?;
+        self.bindings.retain(|_, hk| *hk != target);
+        self.bindings.insert(chord, target);
+        if let Hotkey::Playback(pb) = target {
+            self.playback.retain(|_, entry| *entry != pb);
+            self.playback.insert(chord, pb);
+        } else {
+            self.playback.remove(&chord);
+        }
+        Ok(target)
+    }
+
+    /// Remove any chord bound to a stock Panorama bind action.
+    pub fn unbind_action(&mut self, name: &str) -> bool {
+        let Some(target) = action(name) else {
+            return false;
+        };
+        let before = self.bindings.len();
+        self.bindings.retain(|_, hk| *hk != target);
+        if let Hotkey::Playback(pb) = target {
+            self.playback.retain(|_, entry| *entry != pb);
+        }
+        self.bindings.len() != before
+    }
+
+    /// Restore the cooked `DefaultKeymap` + default playback bindings loaded at startup.
+    pub fn reset_defaults(&mut self) {
+        self.bindings = self.default_bindings.clone();
+        self.playback = self.default_playback.clone();
     }
 
     pub(crate) fn command(&self, mut chord: Chord) -> Option<(Hotkey, bool)> {
@@ -328,5 +428,61 @@ impl Keys {
             return Some(pb);
         }
         self.playback.get(&chord).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+    use gemdota2_assets::{KeyBinding, KeymapTemplate};
+
+    #[test]
+    fn live_keybind_rebind_and_reset_defaults_roundtrip() {
+        let map = DefaultKeymap {
+            default_template: "default".into(),
+            templates: vec![KeymapTemplate {
+                name: "default".into(),
+                bindings: vec![
+                    KeyBinding {
+                        action: "HeroAttack".into(),
+                        chord: "A".into(),
+                    },
+                    KeyBinding {
+                        action: "HeroStop".into(),
+                        chord: "S".into(),
+                    },
+                    KeyBinding {
+                        action: "ShopToggle".into(),
+                        chord: "B".into(),
+                    },
+                ],
+            }],
+        };
+        let mut keys = Keys::from_keymap(&map, None)
+            .unwrap()
+            .with_playback_defaults();
+        assert_eq!(keys.chord_for_action("HeroAttack").unwrap().display(), "A");
+        assert_eq!(keys.chord_for_action("HeroStop").unwrap().display(), "S");
+
+        // Rebind HeroAttack to ALT+X and verify lookup & display.
+        let alt_x = Chord::from_w3c_code("KeyX", true, false, false).unwrap();
+        assert_eq!(alt_x.display(), "ALT+X");
+        keys.rebind_action("HeroAttack", alt_x).unwrap();
+        assert_eq!(keys.chord_for_action("HeroAttack"), Some(alt_x));
+        assert_eq!(keys.lookup("A".parse().unwrap()), None);
+        assert_eq!(keys.lookup(alt_x), Some(Hotkey::Attack));
+
+        // Rebinding ShopToggle onto S replaces HeroStop cleanly (zero conflict).
+        let key_s = Chord::from_w3c_code("KeyS", false, false, false).unwrap();
+        keys.rebind_action("ShopToggle", key_s).unwrap();
+        assert_eq!(keys.lookup(key_s), Some(Hotkey::ShopToggle));
+        assert_eq!(keys.chord_for_action("HeroStop"), None);
+
+        // Reset restores cooked DefaultKeymap baseline.
+        keys.reset_defaults();
+        assert_eq!(keys.chord_for_action("HeroAttack").unwrap().display(), "A");
+        assert_eq!(keys.chord_for_action("HeroStop").unwrap().display(), "S");
+        assert_eq!(keys.chord_for_action("ShopToggle").unwrap().display(), "B");
     }
 }

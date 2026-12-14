@@ -300,6 +300,16 @@ def map_frame_constants(path, text):
         )
 
 
+def dashboard_scope(path, text):
+    if path == "crates/gemdota2_ui/src/menu/dashboard.rs":
+        forbid(
+            path,
+            text,
+            "G34 out-of-scope dashboard widget",
+            r"TopBarLearn|TopBarArcade|TopBarArmory|TopBarWatch|TopBarHeroes|RankedSection|DOTAPlus|RankTier|FriendList|Shards",
+        )
+
+
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
     glam_features = glam.get("features", []) if isinstance(glam, dict) else []
@@ -386,6 +396,7 @@ def sources():
             no_empty_err_discard(path, text)
             feed_no_floats(name, path, text)
             map_frame_constants(path, text)
+            dashboard_scope(path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

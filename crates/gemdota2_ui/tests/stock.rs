@@ -387,7 +387,53 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
             .iter()
             .any(|p| p.text.as_deref() == Some("PLAY DOTA") && p.geometry.visible)
     );
-    assert!(ui.resolve(ui.root(), "PracticeBotsSection").is_err());
+    // Strict G34 Dashboard scope: out-of-scope tabs/sections/medals must all be absent.
+    for forbidden in [
+        "TopBarHeroes",
+        "TopBarWatch",
+        "TopBarLearn",
+        "TopBarArmory",
+        "TopBarPlus",
+        "ShardsButton",
+        "RankedSection",
+    ] {
+        assert!(
+            ui.resolve(ui.root(), forbidden).is_err(),
+            "{forbidden} must be stripped from Dashboard"
+        );
+    }
+    assert!(ui.resolve(ui.root(), "PracticeBotsSection").is_ok());
+    assert!(ui.resolve(ui.root(), "DOTAQuitButton").is_ok());
+    screen.set_can_quit(false).unwrap();
+    screen.ui.flush();
+    assert!(
+        !screen
+            .ui
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "DOTAQuitButton")
+                    .unwrap()
+            )
+            .unwrap()
+            .geometry
+            .visible
+    );
+    screen.set_can_quit(true).unwrap();
+    screen.set_popup_blur(true).unwrap();
+    screen.ui.flush();
+    assert!(
+        screen
+            .ui
+            .panel(screen.ui.root())
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "PopupBackgroundBlur")
+    );
+    screen.set_popup_blur(false).unwrap();
+    screen.ui.flush();
+    let ui = &screen.ui;
     let point = ui.viewport().point(1680, 1035);
     screen
         .ui
@@ -400,7 +446,7 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
         .activate
         .unwrap();
     assert_eq!(screen.action(click), Some(MenuAction::ShowPlay));
-    screen.bind(at(3), Page::Play(Queue::Humans), 1).unwrap();
+    screen.bind(at(3), Page::Play(Queue::Online), 1).unwrap();
     screen.ui.present(at(1_000_000)).unwrap();
     assert_eq!(screen.action(click), None);
     let options = screen
@@ -422,8 +468,8 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
     assert_eq!(
         options,
         [
-            ("humans only".into(), true, true),
-            ("humans and bots".into(), false, true)
+            ("play vs bots".into(), false, true),
+            ("play online".into(), true, true),
         ]
     );
     let room = LobbyRow {
@@ -1821,4 +1867,79 @@ fn all_stock_hud_and_tooltip_css_gradients_parse_without_error() {
     }
     assert!(total > 100, "expected >100 stock gradients, got {total}");
     assert!(failed.is_empty(), "failed gradients: {failed:#?}");
+}
+
+#[test]
+fn settings_enum_buttons_resolve_styles_under_sub_layout_scoping() {
+    use gemdota2_ui::menu::{FieldKind, Settings};
+    let screen = Settings::mount(mount(39), |key| {
+        matches!(
+            key,
+            "dota_minimap_position_option" | "dota_player_units_auto_attack_mode"
+        )
+    })
+    .unwrap();
+    let check_enum = |name: &str, expected_margin_bottom_px: i32| {
+        let field = screen
+            .fields()
+            .iter()
+            .find(|f| f.name == name)
+            .unwrap_or_else(|| panic!("missing enum field {name}"));
+        let FieldKind::Choice(options) = &field.kind else {
+            panic!("expected DOTASettingsEnum Choice field for {name}");
+        };
+        assert!(!options.is_empty());
+        for &(opt_id, _) in options {
+            let p = screen.ui.panel(opt_id).unwrap();
+            assert!(
+                p.classes.iter().any(|c| c == "EnumButton"),
+                "{name}: option panel should have EnumButton class"
+            );
+            assert!(
+                p.geometry.rect.size[0].raw() > 0 && p.geometry.rect.size[1].raw() > 0,
+                "{name}: EnumButton must lay out with non-zero dimensions: {:?}",
+                p.geometry.rect
+            );
+            assert_eq!(
+                p.style.layout.max[0],
+                gemdota2_ui::Length::Px(U::px(200)),
+                "{name}: .EnumButton max-width: 200px from popup_settings_reborn.vcss_c must apply"
+            );
+            assert_eq!(
+                p.style.layout.margin[2],
+                gemdota2_ui::Length::Px(U::px(expected_margin_bottom_px)),
+                "{name}: expected margin-bottom: {expected_margin_bottom_px}px under sub-layout CSS scoping"
+            );
+        }
+    };
+    // Plain DOTASettingsEnum inherits `DOTASettingsEnum .EnumButton { margin-bottom: 13px; }`.
+    check_enum("dota_player_units_auto_attack_mode", 13);
+    // Minimap DOTASettingsEnum inherits higher-specificity `.MinimapOptionsRow .MinimapOptionsContainer .EnumButton { margin: 0px 2px 2px 6px; }`.
+    check_enum("dota_minimap_position_option", 2);
+}
+
+#[test]
+fn settings_vsync_toggle_respects_host_capability_gating() {
+    use gemdota2_ui::menu::{FieldKind, SettingValue, Settings};
+    let mut native = Settings::mount(mount(40), |key| {
+        matches!(key, "VSyncToggle" | "volume" | "HeroAttack")
+    })
+    .unwrap();
+    let vsync = native
+        .field_by_name("VSyncToggle")
+        .expect("VSyncToggle must be mounted when host supports present-mode selection")
+        .clone();
+    assert_eq!(vsync.kind, FieldKind::Check);
+    native.set(vsync.panel, SettingValue::Check(true)).unwrap();
+    native.ui.flush();
+    assert!(native.ui.panel(vsync.panel).unwrap().state.selected);
+    native.set(vsync.panel, SettingValue::Check(false)).unwrap();
+    native.ui.flush();
+    assert!(!native.ui.panel(vsync.panel).unwrap().state.selected);
+
+    let web = Settings::mount(mount(41), |key| matches!(key, "volume" | "HeroAttack")).unwrap();
+    assert!(
+        web.field_by_name("VSyncToggle").is_none(),
+        "VSyncToggle must be hidden when host exposes no present-mode capability (Web)"
+    );
 }

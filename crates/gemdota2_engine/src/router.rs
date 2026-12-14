@@ -68,6 +68,15 @@ impl InputRouter {
         self.learn = false;
     }
 
+    #[must_use]
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    pub fn keys_mut(&mut self) -> &mut Keys {
+        &mut self.keys
+    }
+
     /// Mode-blind physical down edge routed through one `Keys` table and `MatchSnapshot`.
     pub fn press_snapshot(
         &mut self,

@@ -1,13 +1,14 @@
 use super::{Controls, keep, remove};
 use crate::{
-    Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime, Work,
+    Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Target, Ui, UiText, UiTime,
+    Viewport, Work,
     stock::{element, root, widget},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Queue {
-    Humans,
-    HumansAndBots,
+    Online,
+    Practice,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -50,7 +51,6 @@ pub enum Page<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Home,
-    Heroes,
     Settings,
     Quit,
     ShowPlay,
@@ -74,6 +74,7 @@ pub struct Dashboard {
     play: PanelId,
     lobby: PanelId,
     browser: PanelId,
+    quit_button: PanelId,
     entries: Vec<PanelId>,
     revision: Option<u64>,
 }
@@ -108,10 +109,8 @@ fn shell(stock: &mut Stock<'_>) -> Result<Document, Error> {
             "DOTASettingsButton",
         ],
     );
-    keep(
-        element(top, "TopBarMainNav")?,
-        &["TopBarHome", "TopBarHeroes"],
-    );
+    // Strict Dashboard scope: keep only Home, Settings, and Quit in the top bar.
+    keep(element(top, "TopBarMainNav")?, &["TopBarHome"]);
     keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);
     element(top, "DOTASettingsRebornButton")?
         .classes
@@ -139,13 +138,16 @@ fn play(stock: &mut Stock<'_>, doc: &mut Document, capacity: u16) -> Result<(), 
             "FXSearching",
         ],
     );
+    // Strict Dashboard Play slide-out scope: Play, Practice, and Local Replays / Lobbies.
     keep(
         element(tree, "PlaySlideOutContent")?,
-        &["LobbiesSection", "RankedSection", "GameModeSection"],
+        &["GameModeSection", "PracticeBotsSection", "LobbiesSection"],
     );
-    // The product's two queue choices use the two stock game-style controls.
-    keep(element(tree, "RankedSection")?, &["GameStyle_Ranked"]);
     keep(element(tree, "GameModeSection")?, &["GameStyle_Normal"]);
+    keep(
+        element(tree, "PracticeBotsSection")?,
+        &["GameStyle_PracticeBots"],
+    );
     remove(
         tree,
         &[
@@ -195,22 +197,27 @@ impl Dashboard {
         let play = ui.named("Play")?;
         let browser = ui.resolve(play, "LobbyBrowser")?;
         let lobby = ui.resolve(play, "Lobby")?;
+        let quit_button = ui.named("DOTAQuitButton")?;
         let mut entries = Vec::new();
         for n in 0..browser_capacity {
             entries.push(ui.resolve(browser, &format!("LobbyRow{n}"))?);
         }
         for (panel, key) in [
-            ("GameStyle_Ranked", "DotaOSS_Queue_Players"),
-            ("GameStyle_Normal", "DotaOSS_Queue_Mixed"),
+            ("GameStyle_Normal", "DotaOSS_Play_Online"),
+            ("GameStyle_Lobbies", "DotaOSS_Local_Replays"),
         ] {
             ui.set_token(ui.resolve(play, panel)?, Some(ui.token(key)?))?;
         }
         let mut controls = Controls::new();
         for (name, action) in [
             ("TopBarHome", MenuAction::Home),
-            ("TopBarHeroes", MenuAction::Heroes),
             ("DOTASettingsRebornButton", MenuAction::Settings),
             ("DOTAQuitButton", MenuAction::Quit),
+            ("GameStyle_Normal", MenuAction::Select(Queue::Online)),
+            (
+                "GameStyle_PracticeBots",
+                MenuAction::Select(Queue::Practice),
+            ),
             ("GameStyle_Lobbies", MenuAction::ShowLobbies),
             ("CreateNewLobbyButton", MenuAction::CreateLobby),
             ("CreateLobbyButton", MenuAction::CreateLobby),
@@ -219,8 +226,6 @@ impl Dashboard {
             ("LeaveLobbyButton", MenuAction::Leave),
             ("SettingsEditButton", MenuAction::Edit),
             ("CancelSearch", MenuAction::CancelSearch),
-            ("GameStyle_Ranked", MenuAction::Select(Queue::Humans)),
-            ("GameStyle_Normal", MenuAction::Select(Queue::HumansAndBots)),
         ] {
             let id = ui.named(name)?;
             controls.bind(&mut ui, id, action, 0)?;
@@ -231,12 +236,30 @@ impl Dashboard {
             play,
             lobby,
             browser,
+            quit_button,
             entries,
             revision: None,
         };
         result.update(Page::Home, 0)?;
         result.ui.flush();
         Ok(result)
+    }
+
+    pub fn resize(&mut self, viewport: Viewport) {
+        self.ui.resize(viewport);
+    }
+
+    /// Toggle stock Panorama `PopupBackgroundBlur` (`blur: gaussian(5); wash-color: #657b7baa;`)
+    /// on the dashboard shell while a modal popup such as Settings is open.
+    pub fn set_popup_blur(&mut self, blurred: bool) -> Result<(), Error> {
+        let root = self.ui.root();
+        self.ui.toggle(root, "PopupBackgroundBlur", blurred)
+    }
+
+    /// Show or hide the Quit button based on host capability (enabled on Native, hidden on Web).
+    pub fn set_can_quit(&mut self, can_quit: bool) -> Result<(), Error> {
+        self.ui.set_visible(self.quit_button, can_quit)?;
+        self.ui.set_enabled(self.quit_button, can_quit)
     }
 
     pub fn action(&self, target: Target) -> Option<MenuAction> {
@@ -287,25 +310,33 @@ impl Dashboard {
             ("PlayButtonStartsSearching", matches!(page, Page::Play(_))),
             (
                 "LobbyLeaderStart",
-                matches!(page,Page::Room(l) if l.can_start),
+                matches!(page, Page::Room(l) if l.can_start),
             ),
         ] {
             ui.toggle(self.play, name, enabled)?;
         }
         for (name, selected) in [
+            ("GameStyle_Normal", page == Page::Play(Queue::Online)),
+            (
+                "GameStyle_PracticeBots",
+                page == Page::Play(Queue::Practice),
+            ),
             ("GameStyle_Lobbies", lobbies),
-            ("GameStyle_Ranked", page == Page::Play(Queue::Humans)),
-            ("GameStyle_Normal", page == Page::Play(Queue::HumansAndBots)),
         ] {
             ui.set_selected(ui.resolve(self.play, name)?, selected)?;
         }
         let button = ui.resolve(self.play, "PlayButton")?;
         let (key, action, enabled) = match page {
             Page::Home => ("dota_play", MenuAction::ShowPlay, true),
-            Page::Play(q) => ("DOTA_FindMatch", MenuAction::Find(q), true),
+            Page::Play(Queue::Online) => ("DOTA_FindMatch", MenuAction::Find(Queue::Online), true),
+            Page::Play(Queue::Practice) => (
+                "dota_play_practice_with_bots",
+                MenuAction::Find(Queue::Practice),
+                true,
+            ),
             Page::Room(l) => ("DOTA_LobbyStartGame", MenuAction::Start, l.can_start),
             Page::Browser(_) => ("custom_game_join_lobby", MenuAction::Browse, false),
-            Page::Lobbies => ("DOTA_Create_Lobby", MenuAction::CreateLobby, true),
+            Page::Lobbies => ("dota_play_browse_lobbies", MenuAction::Browse, true),
             Page::Searching { .. } => ("dota_play", MenuAction::CancelSearch, false),
         };
         ui.string(button, "play_button_label", UiText::Token(ui.token(key)?))?;

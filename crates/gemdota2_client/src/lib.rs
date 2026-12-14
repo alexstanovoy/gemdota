@@ -16,7 +16,9 @@ pub mod menu;
 pub mod overlay_pages;
 pub mod view;
 
+pub use gemdota2_audio::AudioGains;
 pub use input::{HostEvent, Modifiers, TransportStatus};
+pub use menu::{DashboardView, HostCommand, LocalRecording, MenuCapabilities, PresentModeSetting};
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_assets::{
@@ -56,6 +58,7 @@ pub struct MountStats {
     pub has_terrain_grid: bool,
     pub actor_count: usize,
     pub has_hud: bool,
+    pub has_menu: bool,
     pub has_audio: bool,
     pub particle_defs: usize,
     pub active_particles: usize,
@@ -119,6 +122,16 @@ pub struct PreparedFrame {
     pub camera: Camera,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ActiveSurface {
+    #[default]
+    None,
+    Dashboard,
+    Settings,
+    Selection,
+    Hud,
+}
+
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
 /// pack hydration, animation rigs/poses, particle sims, FoW grid, Panorama HUD, and audio.
 pub struct Client {
@@ -131,6 +144,7 @@ pub struct Client {
     custom_terrain: bool,
     hud: hud::HudStage,
     menu: menu::MenuStage,
+    last_active_surface: ActiveSurface,
     cast: cast::Cast,
     effects: effects::EffectStage,
     fog: fog::FogGrid,
@@ -164,6 +178,7 @@ impl Client {
             custom_terrain: false,
             hud: hud::HudStage::default(),
             menu: menu::MenuStage::default(),
+            last_active_surface: ActiveSurface::None,
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
@@ -215,6 +230,8 @@ impl Client {
         self.cast.reset();
         self.effects.reset_compiled();
         self.hud.clear();
+        self.menu.clear();
+        self.last_active_surface = ActiveSurface::None;
         self.audio.clear();
         if !self.custom_terrain {
             self.terrain = TerrainGrid::default();
@@ -291,6 +308,7 @@ impl Client {
             return MountStats {
                 has_keys: self.custom_keys || self.hydrated.keys_hydrated,
                 has_hud: self.hud.is_mounted(),
+                has_menu: self.menu.has_any(),
                 has_audio: self.audio.soundtrack.is_some(),
                 has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
                 errors: self.hydrated.errors,
@@ -305,6 +323,7 @@ impl Client {
             has_terrain_grid: !matches!(self.terrain, TerrainGrid::Flat(_)),
             actor_count: self.cast.rig_count(),
             has_hud: self.hud.is_mounted(),
+            has_menu: self.menu.has_any(),
             has_audio: self.audio.soundtrack.is_some(),
             particle_defs: self.effects.def_count(),
             active_particles: self.effects.active_particle_count(),
@@ -349,6 +368,8 @@ impl Client {
         let all_hydrated = (self.hydrated.keys_hydrated || self.hydrated.keys_failed)
             && (self.hydrated.terrain_hydrated || self.hydrated.terrain_failed)
             && (self.hydrated.hud_hydrated || self.hydrated.hud_failed)
+            && self.hydrated.menu_hydrated
+            && !self.menu.settings_needs_remount()
             && self.hydrated.particles_hydrated
             && self.hydrated.audio_hydrated;
         if all_hydrated && self.hydrated.last_residency_version == version {
@@ -445,6 +466,99 @@ impl Client {
             }
         }
 
+        // 2b. Stock Panorama Menu screens (Dashboard, Settings, Hero Pick/Draft).
+        let mut menu_mounted = false;
+        if (!self.hydrated.menu_hydrated || self.menu.settings_needs_remount())
+            && let Some(desc) = desc
+        {
+            let caps = self.menu.capabilities().clone();
+            if let Some(built) = hydrate::build_menu_from_pack(
+                pack,
+                assets,
+                desc,
+                self.viewport,
+                at,
+                caps.can_quit,
+                |k| menu::accept_setting_key(k, &caps),
+            ) {
+                self.hydrated.hud_image_links.extend(built.image_links);
+                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                    &mut self.overlay_pages,
+                    pack,
+                    assets,
+                    &built.texture_links,
+                    &self.hydrated.hud_image_links,
+                );
+                self.hydrated.menu_texture_links = built.texture_links;
+                self.menu.set_locale(built.locale);
+                let remount_settings_only =
+                    self.hydrated.menu_hydrated && self.menu.settings_needs_remount();
+                if !remount_settings_only {
+                    if let Some(dash) = built.dashboard
+                        && self
+                            .menu
+                            .mount_dashboard(
+                                dash,
+                                self.hydrated.menu_texture_links.clone(),
+                                menu_tex_regions.clone(),
+                                regions.clone(),
+                            )
+                            .is_ok()
+                    {
+                        menu_mounted = true;
+                    }
+                    if let Some(sel) = built.selection
+                        && !self.menu.has_selection()
+                        && self
+                            .menu
+                            .mount_selection_with_textures(
+                                sel,
+                                self.hydrated.menu_texture_links.clone(),
+                                menu_tex_regions.clone(),
+                                regions.clone(),
+                            )
+                            .is_ok()
+                    {
+                        menu_mounted = true;
+                    }
+                }
+                if let Some(settings) = built.settings
+                    && self
+                        .menu
+                        .mount_settings(
+                            settings,
+                            self.hydrated.menu_texture_links.clone(),
+                            menu_tex_regions,
+                            regions.clone(),
+                        )
+                        .is_ok()
+                {
+                    let _ = self.menu.sync_settings_values(
+                        &self.camera,
+                        &self.audio,
+                        self.router.keys(),
+                    );
+                    menu_mounted = true;
+                }
+                if self.hud.is_mounted() {
+                    let (hud_tex_regions, _) = hydrate::register_overlay_textures(
+                        &mut self.overlay_pages,
+                        pack,
+                        assets,
+                        &self.hydrated.hud_texture_links,
+                        &self.hydrated.hud_image_links,
+                    );
+                    if self.hud.set_regions(hud_tex_regions, regions).is_err() {
+                        self.hydrated.errors.hud_layout =
+                            self.hydrated.errors.hud_layout.saturating_add(1);
+                    }
+                }
+                self.hydrated.menu_hydrated = true;
+            } else if assets.census().pending == 0 {
+                self.hydrated.menu_hydrated = true;
+            }
+        }
+
         // 3. Particle definitions from cooked ParticleSets.
         let mut particles_changed = false;
         if !self.hydrated.particles_hydrated
@@ -502,7 +616,7 @@ impl Client {
             }
         }
         self.hydrated.last_residency_version = version;
-        if hud_mounted || particles_changed {
+        if hud_mounted || menu_mounted || particles_changed {
             self.bump_scene_revision();
         }
         if let Some((routing, media, track, audio_epoch, world_epoch, seat)) = mounted_audio {
@@ -545,7 +659,7 @@ impl Client {
 
     #[must_use]
     pub fn has_overlay(&self) -> bool {
-        self.hud.is_mounted() || self.menu.has_selection()
+        self.hud.is_mounted() || self.menu.has_any()
     }
 
     #[must_use]
@@ -577,11 +691,131 @@ impl Client {
 
     #[must_use]
     pub fn active_publication(&self, phase: Phase) -> Option<&Publication> {
-        if phase == Phase::Selecting {
-            self.menu.publication()
-        } else {
-            self.hud.publication()
+        if let Some(pub_ref) = self.menu.publication(phase) {
+            return Some(pub_ref);
         }
+        self.hud.publication()
+    }
+
+    #[must_use]
+    pub fn active_ui(&self) -> Option<&gemdota2_ui::Ui> {
+        let phase = self.phase();
+        self.menu.active_ui(phase).or_else(|| self.hud.ui())
+    }
+
+    #[must_use]
+    pub fn active_texture_links(&self) -> &[Link<Texture>] {
+        let phase = self.phase();
+        if self.menu.active_ui(phase).is_some() {
+            self.menu.active_texture_links(phase)
+        } else {
+            self.hud_texture_links()
+        }
+    }
+
+    #[must_use]
+    pub fn active_image_paths(&self) -> &[String] {
+        let phase = self.phase();
+        if self.menu.active_ui(phase).is_some() {
+            &[]
+        } else {
+            self.hud_image_paths()
+        }
+    }
+
+    pub fn set_menu_capabilities(&mut self, caps: MenuCapabilities) {
+        self.menu.set_capabilities(caps);
+    }
+
+    #[must_use]
+    pub fn menu_capabilities(&self) -> &MenuCapabilities {
+        self.menu.capabilities()
+    }
+
+    pub fn set_present_mode_setting(&mut self, mode: PresentModeSetting) -> bool {
+        self.menu.set_present_mode(mode)
+    }
+
+    #[must_use]
+    pub fn present_mode_setting(&self) -> PresentModeSetting {
+        self.menu.present_mode()
+    }
+
+    pub fn set_connect_target(&mut self, address: String, name: String) {
+        self.menu.set_connect_target(address, name);
+    }
+
+    pub fn set_local_recordings(&mut self, items: Vec<LocalRecording>) {
+        self.menu.set_local_recordings(items);
+    }
+
+    pub fn set_recording_perspective(&mut self, perspective: gemdota2_engine::api::Perspective) {
+        self.menu.set_recording_perspective(perspective);
+    }
+
+    pub fn set_dashboard_view(&mut self, view: DashboardView) {
+        self.menu.set_dashboard_view(view);
+    }
+
+    #[must_use]
+    pub fn dashboard_view(&self) -> DashboardView {
+        self.menu.dashboard_view()
+    }
+
+    pub fn open_settings(&mut self, open: bool) {
+        self.menu.open_settings(open);
+        if self.menu.settings_open()
+            && self
+                .menu
+                .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+                .is_err()
+        {
+            self.input_errors = self.input_errors.saturating_add(1);
+        }
+    }
+
+    #[must_use]
+    pub fn settings_open(&self) -> bool {
+        self.menu.settings_open()
+    }
+
+    pub fn select_settings_section(&mut self, section_id: &str) -> Result<bool, ClientError> {
+        self.menu.select_settings_section(section_id)
+    }
+
+    pub fn reset_hotkeys(&mut self) -> Result<(), ClientError> {
+        self.router.keys_mut().reset_defaults();
+        self.menu
+            .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+    }
+
+    #[must_use]
+    pub fn audio_gains(&self) -> AudioGains {
+        self.audio.gains()
+    }
+
+    pub fn set_audio_gains(&mut self, gains: AudioGains) {
+        self.audio.set_gains(gains);
+        if self
+            .menu
+            .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+            .is_err()
+        {
+            self.input_errors = self.input_errors.saturating_add(1);
+        }
+    }
+
+    pub fn drain_host_commands(&mut self) -> Vec<HostCommand> {
+        self.menu.drain_commands()
+    }
+
+    #[must_use]
+    pub fn keys(&self) -> &Keys {
+        self.router.keys()
+    }
+
+    pub fn keys_mut(&mut self) -> &mut Keys {
+        self.router.keys_mut()
     }
 
     #[must_use]
@@ -993,6 +1227,18 @@ impl Client {
         if down {
             self.flush_pending_scrub_seek(at)?;
         }
+        if self.menu.on_settings_key(
+            code,
+            modifiers.alt,
+            modifiers.ctrl,
+            modifiers.shift,
+            down,
+            self.router.keys_mut(),
+            &self.camera,
+            &self.audio,
+        )? {
+            return Ok(());
+        }
         let alt_now = if matches!(code, "AltLeft" | "AltRight") {
             down
         } else {
@@ -1081,6 +1327,16 @@ impl Client {
                 if let KeyRoute::Scoreboard(show) = self.router.key_up(chord) {
                     self.hud.show_scores(show);
                 }
+                if self.router.keys().lookup(chord)
+                    == Some(gemdota2_engine::api::Hotkey::SelectHero)
+                    && self.camera.following()
+                {
+                    let hero_pos = auth
+                        .seat
+                        .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
+                        .map(|h| h.observation().pos);
+                    self.camera.set_follow(at, false, hero_pos);
+                }
                 return Ok(());
             }
             let hero_pos = auth
@@ -1157,6 +1413,9 @@ impl Client {
                     && let Some(pos) = hero_pos
                 {
                     self.camera.center_on(at, pos);
+                    if self.camera.hold_select_to_follow() {
+                        self.camera.set_follow(at, true, Some(pos));
+                    }
                 }
                 self.input(at, input)?;
                 if recenter_focus {
@@ -1208,11 +1467,39 @@ impl Client {
             pixel[0].min(self.viewport[0].saturating_sub(1)),
             pixel[1].min(self.viewport[1].saturating_sub(1)),
         ];
+        if self.menu.settings_open() {
+            self.menu.on_settings_pointer(
+                at,
+                source,
+                gesture,
+                self.cursor,
+                &mut self.camera,
+                &mut self.audio,
+                self.router.keys(),
+            )?;
+            return Ok(None);
+        }
         let phase = self.phase();
         if phase == Phase::Selecting {
+            let submitted = self.menu.pointer_selection(
+                at,
+                self.session.app().lobby(),
+                source,
+                gesture,
+                self.cursor,
+            )?;
+            if let Some(input) = submitted {
+                self.input(at, input)?;
+            }
+            return Ok(None);
+        }
+        if matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        ) {
             let submitted =
                 self.menu
-                    .pointer(at, self.session.app().lobby(), source, gesture, self.cursor)?;
+                    .on_dashboard_pointer(at, phase, source, gesture, self.cursor)?;
             if let Some(input) = submitted {
                 self.input(at, input)?;
             }
@@ -1459,7 +1746,25 @@ impl Client {
             {
                 revision_bumped = true;
             }
-            if snap.phase != Phase::Selecting
+            if self.menu.active_ui(snap.phase).is_some()
+                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
+                && let Some(ui) = self.menu.active_ui(snap.phase)
+                && hydrate::collect_stock_image_links_for_ui(
+                    pack,
+                    assets,
+                    ui,
+                    &mut self.hydrated.hud_image_links,
+                )
+            {
+                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                    &mut self.overlay_pages,
+                    pack,
+                    assets,
+                    &self.hydrated.menu_texture_links,
+                    &self.hydrated.hud_image_links,
+                );
+                self.menu.set_regions(&menu_tex_regions, &regions)?;
+            } else if snap.phase != Phase::Selecting
                 && snap.frame.is_some()
                 && self.hud.bind_snapshot(app, &snap)?
                 && self.hydrated.hud_hydrated
@@ -1566,42 +1871,77 @@ impl Client {
             particle_scene: true,
         };
 
-        let page_keys = self.overlay_pages.keys();
-        let (ui_ready, mut overlay, detected_offscreen) = if phase == Phase::Selecting {
-            match self
-                .menu
-                .bind_and_refresh(at, snap.lobby, page_keys, offscreen_avail)?
-            {
-                Some((frame, detected)) => (true, frame, detected),
-                None => (
-                    false,
-                    OverlayFrame::default(),
-                    hud::DetectedOffscreen::default(),
-                ),
-            }
-        } else if snap.frame.is_some() {
-            let frustum = self.project_minimap_frustum(at, hero_pos);
-            self.hud.set_minimap_frustum(frustum);
-            let refreshed = if bind_hud {
-                self.hud
-                    .bind_and_refresh(self.session.app(), &snap, page_keys, offscreen_avail)?
-            } else {
-                self.hud.refresh_surface(page_keys, offscreen_avail)?
-            };
-            match refreshed {
-                Some((frame, detected)) => (true, frame, detected),
-                None => (
-                    false,
-                    OverlayFrame::default(),
-                    hud::DetectedOffscreen::default(),
-                ),
-            }
+        let target_surface = if self.menu.settings_open() {
+            ActiveSurface::Settings
+        } else if phase == Phase::Selecting && self.menu.has_selection() {
+            ActiveSurface::Selection
+        } else if matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        ) && self.menu.has_dashboard()
+        {
+            ActiveSurface::Dashboard
+        } else if snap.frame.is_some() && self.hud.is_mounted() {
+            ActiveSurface::Hud
         } else {
-            (
+            ActiveSurface::None
+        };
+        if target_surface != self.last_active_surface {
+            match target_surface {
+                ActiveSurface::Dashboard => self.menu.invalidate_dashboard()?,
+                ActiveSurface::Settings => self.menu.invalidate_settings()?,
+                ActiveSurface::Selection => self.menu.invalidate_selection()?,
+                ActiveSurface::Hud => self.hud.invalidate()?,
+                ActiveSurface::None => {}
+            }
+            self.last_active_surface = target_surface;
+        }
+
+        let page_keys = self.overlay_pages.keys();
+        let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
+            ActiveSurface::Settings | ActiveSurface::Selection | ActiveSurface::Dashboard => {
+                match self.menu.bind_and_refresh_active(
+                    at,
+                    phase,
+                    snap.lobby,
+                    page_keys,
+                    offscreen_avail,
+                )? {
+                    Some((frame, detected)) => (true, frame, detected),
+                    None => (
+                        false,
+                        OverlayFrame::default(),
+                        hud::DetectedOffscreen::default(),
+                    ),
+                }
+            }
+            ActiveSurface::Hud => {
+                let frustum = self.project_minimap_frustum(at, hero_pos);
+                self.hud.set_minimap_frustum(frustum);
+                let refreshed = if bind_hud {
+                    self.hud.bind_and_refresh(
+                        self.session.app(),
+                        &snap,
+                        page_keys,
+                        offscreen_avail,
+                    )?
+                } else {
+                    self.hud.refresh_surface(page_keys, offscreen_avail)?
+                };
+                match refreshed {
+                    Some((frame, detected)) => (true, frame, detected),
+                    None => (
+                        false,
+                        OverlayFrame::default(),
+                        hud::DetectedOffscreen::default(),
+                    ),
+                }
+            }
+            ActiveSurface::None => (
                 false,
                 OverlayFrame::default(),
                 hud::DetectedOffscreen::default(),
-            )
+            ),
         };
         if ui_ready {
             overlay.offscreen.blur = detected_offscreen.blur;
