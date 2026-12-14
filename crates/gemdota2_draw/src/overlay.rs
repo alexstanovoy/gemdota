@@ -82,6 +82,8 @@ pub struct Publication {
     pub missing: Vec<QuadIndex>,
     /// Count of transformed or rounded ancestor clips active in this cut.
     pub complex_clips: u32,
+    /// Count of active complex clips that overflowed `MAX_COMPLEX_CLIPS` and fell back to rectangular clipping.
+    pub complex_clip_fallbacks: u32,
     masks: Vec<Mask>,
 }
 
@@ -171,6 +173,7 @@ impl Publication {
     ) {
         self.length = summary.length;
         self.complex_clips = summary.complex_clips;
+        self.complex_clip_fallbacks = summary.complex_clip_fallbacks;
         self.missing.clear();
         self.missing
             .extend(summary.missing.iter().copied().map(QuadIndex::new));

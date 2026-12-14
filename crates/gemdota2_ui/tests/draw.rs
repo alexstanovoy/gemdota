@@ -277,3 +277,75 @@ fn text_color_gradient_parses_and_emits_gradient_glyph_quads() {
         assert_eq!(q.tint, [255, 255, 255, 255]);
     }
 }
+
+#[test]
+fn complex_clip_limit_falls_back_to_rect_clip_instead_of_blanking() {
+    use gemdota2_ui::draw::Panorama;
+
+    let mut children = Vec::with_capacity(280);
+    for i in 0..280 {
+        let col = i % 20;
+        let row = i / 20;
+        let x = col * 60;
+        let y = row * 40;
+        children.push(Panel {
+            kind: "Panel".into(),
+            id: Some(format!("Card{i}")),
+            classes: vec!["Card".into()],
+            attributes: vec![Attribute {
+                name: "style".into(),
+                value: format!("x: {x}px; y: {y}px;"),
+            }],
+            children: vec![Panel {
+                kind: "Panel".into(),
+                id: Some(format!("Fill{i}")),
+                classes: vec!["Fill".into()],
+                ..Panel::default()
+            }],
+            ..Panel::default()
+        });
+    }
+    let root = Panel {
+        kind: "Panel".into(),
+        id: Some("Root".into()),
+        children,
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(root),
+        styles: vec![StyleInclude {
+            path: "many_clips.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = r#"
+        #Root { width: 1920px; height: 1080px; }
+        .Card { width: 50px; height: 30px; border-radius: 6px; background-color: #203040ff; }
+        .Fill { width: 40px; height: 20px; background-color: #4080c0ff; }
+    "#;
+    let mut ui = Ui::from_styles(
+        DocumentId::new(104).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(parse_css(css).unwrap()),
+    )
+    .unwrap();
+    ui.flush();
+
+    let list = ui.draw_list();
+    let mut adapter = Panorama::new(&list, 64).unwrap();
+    let cut = adapter
+        .prepare(&list, |_| None)
+        .expect("exceeding 256 rounded clips must fall back to rect clip instead of Err(Limit)");
+    assert_eq!(cut.clips().len(), 256);
+    assert_eq!(cut.complex_clips, 256);
+    assert_eq!(cut.complex_clip_fallbacks(), 24);
+    assert_eq!(cut.length, 560, "all 280 cards + 280 fills must still render");
+    let quads: Vec<_> = cut.ranges().flat_map(|r| r.items.iter().copied()).collect();
+    assert_eq!(quads.len(), 560);
+    // The 257th card's fill quad fell back to rectangular clip (clip_node == 0) with intact scissor.
+    let overflow_fill = quads[256 * 2 + 1];
+    assert_eq!(overflow_fill.clip_node, 0);
+    assert!(overflow_fill.clip[2] > overflow_fill.clip[0]);
+    assert!(overflow_fill.clip[3] > overflow_fill.clip[1]);
+}

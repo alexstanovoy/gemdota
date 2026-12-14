@@ -1176,6 +1176,22 @@ impl Client {
     }
 
     #[must_use]
+    pub fn complex_clips(&self) -> u32 {
+        self.active_publication(self.phase())
+            .map_or(0, |p| p.complex_clips)
+    }
+
+    #[must_use]
+    pub fn complex_clip_fallbacks(&self) -> u64 {
+        self.hud.complex_clip_fallbacks()
+            + self.menu.complex_clip_fallbacks()
+            + self
+                .modal_surface
+                .as_ref()
+                .map_or(0, |s| s.complex_clip_fallbacks)
+    }
+
+    #[must_use]
     pub fn rejoin_key(&self) -> Option<SeatKey> {
         self.session.app().session().rejoin_key()
     }

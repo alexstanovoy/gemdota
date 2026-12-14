@@ -691,6 +691,16 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn complex_clips(&self) -> u32 {
+        self.client.complex_clips()
+    }
+
+    #[must_use]
+    pub fn complex_clip_fallbacks(&self) -> u64 {
+        self.client.complex_clip_fallbacks()
+    }
+
+    #[must_use]
     pub fn rejoin_key(&self) -> Option<dotaoss_proto::SeatKey> {
         self.client.rejoin_key()
     }

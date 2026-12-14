@@ -71,6 +71,7 @@ pub struct UiSurface {
     pub texture_regions: Vec<Option<PaintRegion>>,
     pub regions: BTreeMap<String, PaintRegion>,
     pub clamped_frames: u64,
+    pub complex_clip_fallbacks: u64,
     prev_offscreen_active: [bool; 3],
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
     prev_scene_uvs: Vec<(PanelId, [u32; 4])>,
@@ -102,6 +103,7 @@ impl UiSurface {
             texture_regions: Vec::new(),
             regions,
             clamped_frames: 0,
+            complex_clip_fallbacks: 0,
             prev_offscreen_active: [false; 3],
             prev_blur_uvs: Vec::new(),
             prev_scene_uvs: Vec::new(),
@@ -242,6 +244,11 @@ impl UiSurface {
             .map_err(|e| e.to_string())?;
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
+        if self.raw.complex_clip_fallbacks > 0 {
+            self.complex_clip_fallbacks = self
+                .complex_clip_fallbacks
+                .saturating_add(u64::from(self.raw.complex_clip_fallbacks));
+        }
         if self.publication.clamp_to_max_runs(MAX_OVERLAY_DRAWS) {
             self.clamped_frames = self.clamped_frames.saturating_add(1);
         }
@@ -358,6 +365,13 @@ impl HudStage {
     #[must_use]
     pub fn clamped_frames(&self) -> u64 {
         self.hud.as_ref().map_or(0, |(_, s)| s.clamped_frames)
+    }
+
+    #[must_use]
+    pub fn complex_clip_fallbacks(&self) -> u64 {
+        self.hud
+            .as_ref()
+            .map_or(0, |(_, s)| s.complex_clip_fallbacks)
     }
 
     pub fn bind_snapshot(

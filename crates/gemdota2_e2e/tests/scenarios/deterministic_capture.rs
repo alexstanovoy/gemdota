@@ -1563,6 +1563,7 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         "menu_dashboard_home_play_replays",
         "menu_dashboard_popup_blur",
         "menu_settings_video_and_hotkeys",
+        "menu_settings_over_hud",
         "menu_hero_pick_and_draft",
     ] {
         let tc = cases::find_case(id).expect("Wave B3 capture case registered");
@@ -1570,9 +1571,11 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
         let cap = assert_repeat_deterministic(native, &spec)
             .expect("Wave B3 menu/settings/pick capture must be bitwise repeat-deterministic");
         eprintln!(
-            "B3_CAPTURE {id}: quads={} texts={} blur_regions={} scene_panels={} clamped={}",
+            "B3_CAPTURE {id}: quads={} texts={} complex_clips={} clip_fallbacks={} blur_regions={} scene_panels={} clamped={}",
             cap.ui.quad_count,
             cap.ui.text_count,
+            cap.ui.complex_clips,
+            cap.ui.complex_clip_fallbacks,
             cap.ui.blur_regions.len(),
             cap.ui.scene_panel_regions.len(),
             cap.ui.clamped_frames

@@ -35,6 +35,7 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "menu_dashboard_home_play_replays",
     "menu_dashboard_popup_blur",
     "menu_settings_video_and_hotkeys",
+    "menu_settings_over_hud",
     "menu_hero_pick_and_draft",
 ];
 
@@ -60,6 +61,12 @@ impl TestCase {
             errs.push(format!(
                 "expected clamped_frames == 0, got {}",
                 capture.ui.clamped_frames
+            ));
+        }
+        if capture.ui.complex_clip_fallbacks != 0 {
+            errs.push(format!(
+                "expected complex_clip_fallbacks == 0, got {} (complex_clips={})",
+                capture.ui.complex_clip_fallbacks, capture.ui.complex_clips
             ));
         }
         verify_aspect_preserving_images(capture, &mut errs);
@@ -139,7 +146,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 21] = [
+static ALL_CASES: [TestCase; 22] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -259,6 +266,12 @@ static ALL_CASES: [TestCase; 21] = [
         description: "Wave B3 Settings Modal: Video VSyncToggle capability control and Hotkeys keybinders with sub-layout CSS scoping",
         build: build_menu_settings_video_and_hotkeys,
         verify: verify_menu_settings_video_and_hotkeys,
+    },
+    TestCase {
+        id: "menu_settings_over_hud",
+        description: "Settings modal composited over live playing Match HUD (ActiveSurface::ModalOverHud) verifying complex-clip headroom and zero fallbacks",
+        build: build_menu_settings_over_hud,
+        verify: verify_menu_settings_over_hud,
     },
     TestCase {
         id: "menu_hero_pick_and_draft",
@@ -1011,6 +1024,12 @@ fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> 
     if let Some(tip) = &cap.ui.active_tooltip {
         check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
     }
+    if cap.ui.complex_clips > 200 {
+        errs.push(format!(
+            "HUD+Shop complex_clips headroom exceeded: {} > 200 (cap=256)",
+            cap.ui.complex_clips
+        ));
+    }
     errs
 }
 
@@ -1089,6 +1108,12 @@ fn verify_hud_scoreboard_spectator(cap: &FrameCapture) -> Vec<String> {
         .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("right")));
     if !has_dire {
         errs.push("expected SeatIdentity name 'right' visible in Spectator Scoreboard".into());
+    }
+    if cap.ui.complex_clips > 200 {
+        errs.push(format!(
+            "Scoreboard complex_clips headroom exceeded: {} > 200 (cap=256)",
+            cap.ui.complex_clips
+        ));
     }
     errs
 }
@@ -1848,6 +1873,24 @@ fn build_menu_settings_video_and_hotkeys(replay: &Path, pack: &Path) -> FrameSpe
     spec.scene = CaptureScene::Settings {
         section: "GraphicsSection".into(),
         native_capabilities: true,
+        over_hud: false,
+    };
+    spec
+}
+
+fn build_menu_settings_over_hud(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_settings_over_hud",
+        replay,
+        pack,
+        1080,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Settings {
+        section: "HotkeysSection".into(),
+        native_capabilities: true,
+        over_hud: true,
     };
     spec
 }
@@ -2214,6 +2257,41 @@ fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
         .any(|t| t.starts_with('#'));
     if has_raw_token {
         errs.push("Settings modal rendered an unresolved #token string".into());
+    }
+    errs
+}
+
+fn verify_menu_settings_over_hud(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.ui.quad_count == 0 {
+        errs.push("Settings-over-HUD emitted 0 UI quads".into());
+    }
+    if cap.world.units.is_empty() {
+        errs.push("Settings-over-HUD must be staged over a live Match world".into());
+    }
+    if cap.gpu.draw_count == 0 {
+        errs.push("Settings-over-HUD must still render the 3D match world behind the modal".into());
+    }
+    if cap.ui.complex_clips > 224 {
+        errs.push(format!(
+            "ModalOverHud complex_clips headroom exceeded: {} > 224 (cap=256)",
+            cap.ui.complex_clips
+        ));
+    }
+    for required in ["SettingsContainer", "SettingsBody", "HotkeysSection"] {
+        if find_panel(&cap.ui.panels, required).is_none() {
+            errs.push(format!("missing visible Settings panel {required} in ModalOverHud"));
+        }
+    }
+    let has_raw_token = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .any(|t| t.starts_with('#'));
+    if has_raw_token {
+        errs.push("Settings-over-HUD modal rendered an unresolved #token string".into());
     }
     errs
 }

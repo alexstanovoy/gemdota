@@ -7,8 +7,9 @@ use crate::{
     gradient::parse_gradient,
 };
 use gemdota2_gpu_types::overlay::{
-    MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, OverlayClip, OverlayGradient, OverlayMask,
-    OverlayOpacityMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion, PaintSource,
+    MAX_BLUR_CLIPS, MAX_BLUR_GRADIENTS, MAX_COMPLEX_CLIPS, OverlayClip, OverlayGradient,
+    OverlayMask, OverlayOpacityMask, OverlayQuad, OverlayRange, OverlaySummary, PaintRegion,
+    PaintSource,
 };
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
@@ -54,6 +55,8 @@ pub struct OverlayCut {
     pub length: u32,
     pub missing: Vec<u32>,
     pub complex_clips: u32,
+    /// Number of complex clips that exceeded `MAX_COMPLEX_CLIPS` and fell back to rectangular scissor clipping.
+    pub complex_clip_fallbacks: u32,
     /// Number of blur layers that hit a resource limit during compilation and fell back to sharp rendering.
     pub blur_fallbacks: u32,
     masks: Vec<MaskData>,
@@ -65,6 +68,7 @@ impl OverlayCut {
             side: self.side,
             length: self.length,
             complex_clips: self.complex_clips,
+            complex_clip_fallbacks: self.complex_clip_fallbacks,
             missing: &self.missing,
             clips: &self.clips,
             clips_changed: self.clips_changed,
@@ -101,6 +105,10 @@ impl OverlayCut {
         self.blur_fallbacks
     }
 
+    pub fn complex_clip_fallbacks(&self) -> u32 {
+        self.complex_clip_fallbacks
+    }
+
     pub fn masks(&self) -> impl Iterator<Item = OverlayMask<'_>> + Clone {
         self.masks.iter().map(|m| OverlayMask {
             origin: m.origin,
@@ -117,6 +125,53 @@ impl OverlayCut {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingClip {
+    complex_index: Option<usize>,
+    materialized: Option<u32>,
+}
+
+fn resolve_active_clip(
+    stack: &mut [PendingClip],
+    base_clip: u32,
+    clips_src: &[draw::Clip],
+    cut: &mut OverlayCut,
+) -> u32 {
+    let mut active = base_clip;
+    for entry in stack.iter_mut() {
+        if let Some(id) = entry.materialized {
+            active = id;
+            continue;
+        }
+        if let Some(idx) = entry.complex_index {
+            let clip = &clips_src[idx];
+            let node = OverlayClip {
+                parent: active,
+                corners: clip.corners,
+                axes: clip.axes,
+                radii: clip.radii,
+            };
+            if let Some(pos) = cut.clips.iter().position(|c| *c == node) {
+                let id = (pos + 1) as u32;
+                entry.materialized = Some(id);
+                active = id;
+            } else if cut.clips.len() >= MAX_COMPLEX_CLIPS {
+                cut.complex_clip_fallbacks = cut.complex_clip_fallbacks.saturating_add(1);
+                entry.materialized = Some(active);
+            } else {
+                cut.clips.push(node);
+                cut.complex_clips = cut.clips.len() as u32;
+                let id = cut.clips.len() as u32;
+                entry.materialized = Some(id);
+                active = id;
+            }
+        } else {
+            entry.materialized = Some(active);
+        }
+    }
+    active
+}
+
 pub struct Panorama {
     document: DocumentId,
     fonts: Arc<Fonts>,
@@ -127,7 +182,7 @@ pub struct Panorama {
     quad_clips: Vec<u32>,
     prev_clips: Vec<OverlayClip>,
     prev_gradients: Vec<OverlayGradient>,
-    clip_stack: Vec<u32>,
+    clip_stack: Vec<PendingClip>,
     fallback_layers: Vec<Option<Vec<OverlayQuad>>>,
     had_blur_fallback: bool,
     baseline: bool,
@@ -193,6 +248,7 @@ impl Panorama {
         cut.side = self.side;
         cut.length = list.quads().len() as u32;
         cut.complex_clips = 0;
+        cut.complex_clip_fallbacks = 0;
         cut.blur_fallbacks = 0;
         cut.quads.clear();
         cut.clips.clear();
@@ -207,39 +263,44 @@ impl Panorama {
         self.fallback_layers.clear();
         self.fallback_layers.resize(list.blur_layers().len(), None);
 
-        // Traverse the op stream once in flat paint order, tracking nested
-        // transformed or rounded ancestor clips and validating text spans.
+        // Traverse the op stream once in flat paint order, lazily materializing nested
+        // transformed or rounded ancestor clips only when a quad/text op draws under them.
+        // Past MAX_COMPLEX_CLIPS, fall back cleanly to rectangular scissor clipping instead
+        // of aborting and blanking the frame.
         let mut next = 0u32;
         let mut active_clip = 0u32;
+        let mut active_dirty = false;
+        let clips_src = list.clips();
         for op in list.ops() {
             match *op {
                 Op::PushClip(i) => {
-                    self.clip_stack.push(active_clip);
-                    let clip = list
-                        .clips()
+                    let clip = clips_src
                         .get(i as usize)
                         .ok_or(PanoramaError::Invalid("Panorama clip index"))?;
-                    if draw::is_complex_clip(clip) {
-                        cut.complex_clips += 1;
-                        if cut.clips.len() >= 256 {
-                            return Err(PanoramaError::Limit("complex clip count"));
-                        }
-                        cut.clips.push(OverlayClip {
-                            parent: active_clip,
-                            corners: clip.corners,
-                            axes: clip.axes,
-                            radii: clip.radii,
-                        });
-                        active_clip = cut.clips.len() as u32;
+                    let complex_index = draw::is_complex_clip(clip).then_some(i as usize);
+                    self.clip_stack.push(PendingClip {
+                        complex_index,
+                        materialized: None,
+                    });
+                    if complex_index.is_some() {
+                        active_dirty = true;
                     }
                 }
                 Op::PopClip => {
-                    active_clip = self
+                    let popped = self
                         .clip_stack
                         .pop()
                         .ok_or(PanoramaError::Invalid("Panorama clip pop"))?;
+                    if popped.complex_index.is_some() {
+                        active_dirty = true;
+                    }
                 }
                 Op::Quad(i) if i == next => {
+                    if active_dirty {
+                        active_clip =
+                            resolve_active_clip(&mut self.clip_stack, 0, clips_src, cut);
+                        active_dirty = false;
+                    }
                     self.quad_clips[i as usize] = active_clip;
                     next += 1;
                 }
@@ -252,8 +313,15 @@ impl Panorama {
                     if r.start != next || r.end > cut.length {
                         return Err(PanoramaError::Invalid("Panorama text span"));
                     }
-                    for slot in &mut self.quad_clips[r.start as usize..r.end as usize] {
-                        *slot = active_clip;
+                    if r.start < r.end {
+                        if active_dirty {
+                            active_clip =
+                                resolve_active_clip(&mut self.clip_stack, 0, clips_src, cut);
+                            active_dirty = false;
+                        }
+                        for slot in &mut self.quad_clips[r.start as usize..r.end as usize] {
+                            *slot = active_clip;
+                        }
                     }
                     next = r.end;
                 }
@@ -427,34 +495,40 @@ impl Panorama {
     ) -> Result<Vec<OverlayQuad>, PanoramaError> {
         let len = layer.quads.len();
         let mut quad_clips = vec![host_clip_node; len];
-        let mut clip_stack = Vec::new();
+        let mut clip_stack: Vec<PendingClip> = Vec::new();
         let mut next = 0u32;
         let mut active_clip = host_clip_node;
+        let mut active_dirty = false;
         for op in &layer.ops {
             match *op {
                 Op::PushClip(i) => {
-                    clip_stack.push(active_clip);
                     let clip = layer
                         .clips
                         .get(i as usize)
                         .ok_or(PanoramaError::Invalid("blur fallback clip index"))?;
-                    if draw::is_complex_clip(clip) && cut.clips.len() < 256 {
-                        cut.complex_clips += 1;
-                        cut.clips.push(OverlayClip {
-                            parent: active_clip,
-                            corners: clip.corners,
-                            axes: clip.axes,
-                            radii: clip.radii,
-                        });
-                        active_clip = cut.clips.len() as u32;
+                    let complex_index = draw::is_complex_clip(clip).then_some(i as usize);
+                    clip_stack.push(PendingClip {
+                        complex_index,
+                        materialized: None,
+                    });
+                    if complex_index.is_some() {
+                        active_dirty = true;
                     }
                 }
                 Op::PopClip => {
-                    active_clip = clip_stack
+                    let popped = clip_stack
                         .pop()
                         .ok_or(PanoramaError::Invalid("blur fallback clip pop"))?;
+                    if popped.complex_index.is_some() {
+                        active_dirty = true;
+                    }
                 }
                 Op::Quad(i) if i == next => {
+                    if active_dirty {
+                        active_clip =
+                            resolve_active_clip(&mut clip_stack, host_clip_node, &layer.clips, cut);
+                        active_dirty = false;
+                    }
                     quad_clips[i as usize] = active_clip;
                     next += 1;
                 }
@@ -467,8 +541,19 @@ impl Panorama {
                     if r.start != next || r.end as usize > len {
                         return Err(PanoramaError::Invalid("blur fallback text span"));
                     }
-                    for slot in &mut quad_clips[r.start as usize..r.end as usize] {
-                        *slot = active_clip;
+                    if r.start < r.end {
+                        if active_dirty {
+                            active_clip = resolve_active_clip(
+                                &mut clip_stack,
+                                host_clip_node,
+                                &layer.clips,
+                                cut,
+                            );
+                            active_dirty = false;
+                        }
+                        for slot in &mut quad_clips[r.start as usize..r.end as usize] {
+                            *slot = active_clip;
+                        }
                     }
                     next = r.end;
                 }

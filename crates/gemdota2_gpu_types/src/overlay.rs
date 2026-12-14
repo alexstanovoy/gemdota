@@ -19,6 +19,9 @@ pub const MAX_BLUR_REGIONS: usize = 16;
 /// Maximum source quads across all active per-panel blur layers in one frame.
 pub const MAX_BLUR_QUADS: usize = 4096;
 
+/// Maximum distinct transformed or rounded ancestor clips in one frame's main overlay clip table.
+pub const MAX_COMPLEX_CLIPS: usize = 256;
+
 /// Maximum complex clips across all active per-panel blur layers in one frame.
 pub const MAX_BLUR_CLIPS: usize = 64;
 
@@ -306,6 +309,7 @@ pub struct OverlaySummary<'a> {
     pub side: u32,
     pub length: u32,
     pub complex_clips: u32,
+    pub complex_clip_fallbacks: u32,
     pub missing: &'a [u32],
     pub clips: &'a [OverlayClip],
     pub clips_changed: bool,

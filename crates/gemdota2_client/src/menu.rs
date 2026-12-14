@@ -1029,6 +1029,21 @@ impl MenuStage {
             + self.selection.as_ref().map_or(0, |(_, s)| s.clamped_frames)
     }
 
+    #[must_use]
+    pub fn complex_clip_fallbacks(&self) -> u64 {
+        self.dashboard
+            .as_ref()
+            .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+            + self
+                .settings
+                .as_ref()
+                .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+            + self
+                .selection
+                .as_ref()
+                .map_or(0, |(_, s)| s.complex_clip_fallbacks)
+    }
+
     fn bump_dashboard_revision(&mut self) {
         self.dashboard_revision = self.dashboard_revision.wrapping_add(1).max(1);
     }

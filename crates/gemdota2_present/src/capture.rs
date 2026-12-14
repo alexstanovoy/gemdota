@@ -256,6 +256,8 @@ pub enum CaptureScene {
         section: String,
         #[serde(default)]
         native_capabilities: bool,
+        #[serde(default)]
+        over_hud: bool,
     },
     HeroPick {
         #[serde(default)]
@@ -266,7 +268,7 @@ pub enum CaptureScene {
 impl CaptureScene {
     #[must_use]
     pub const fn is_match(&self) -> bool {
-        matches!(self, Self::Match)
+        matches!(self, Self::Match | Self::Settings { over_hud: true, .. })
     }
 }
 
@@ -639,6 +641,10 @@ pub struct UiSnapshot {
     pub draw_list_blake3: String,
     #[serde(default)]
     pub clamped_frames: u64,
+    #[serde(default)]
+    pub complex_clips: u32,
+    #[serde(default)]
+    pub complex_clip_fallbacks: u64,
     #[serde(default)]
     pub offscreen_blur: bool,
     #[serde(default)]
@@ -1118,7 +1124,9 @@ fn prepare_capture_scene_cpu(
 ) -> Result<Instant, PresentError> {
     let auth = presenter.match_snapshot(base).authority;
     let at = match &spec.scene {
-        CaptureScene::Match if auth.seek.is_some() => {
+        CaptureScene::Match | CaptureScene::Settings { over_hud: true, .. }
+            if auth.seek.is_some() =>
+        {
             presenter.hydrate_pack(base);
             // When the caller passes an explicit non-zero timestamp `base` (e.g. matching a live
             // capture instant), seek and pause directly at `base` so both Live and Recorded run at
@@ -1170,14 +1178,55 @@ fn prepare_capture_scene_cpu(
                 t = advance_ns(t, advance)?;
             }
             presenter.input(t, Input::Transport(Control::Pause))?;
-            if base.nanos() == 0 {
+            let settled = if base.nanos() == 0 {
                 advance_ns(t, 1_000_000)?
             } else {
                 t
+            };
+            if let CaptureScene::Settings {
+                section,
+                native_capabilities,
+                over_hud: true,
+            } = &spec.scene
+            {
+                let caps = if *native_capabilities {
+                    MenuCapabilities::default()
+                } else {
+                    MenuCapabilities::web()
+                };
+                presenter.set_menu_capabilities(caps);
+                presenter.open_settings(true);
+                presenter.hydrate_pack(settled);
+                if !section.is_empty() && !presenter.select_settings_section(section)? {
+                    return Err(PresentError::Capture(format!(
+                        "missing settings section {section:?}"
+                    )));
+                }
             }
+            settled
         }
         CaptureScene::Match => {
             presenter.hydrate_pack(base);
+            base
+        }
+        CaptureScene::Settings {
+            section,
+            native_capabilities,
+            over_hud: true,
+        } => {
+            let caps = if *native_capabilities {
+                MenuCapabilities::default()
+            } else {
+                MenuCapabilities::web()
+            };
+            presenter.set_menu_capabilities(caps);
+            presenter.open_settings(true);
+            presenter.hydrate_pack(base);
+            if !section.is_empty() && !presenter.select_settings_section(section)? {
+                return Err(PresentError::Capture(format!(
+                    "missing settings section {section:?}"
+                )));
+            }
             base
         }
         CaptureScene::Dashboard {
@@ -1224,6 +1273,7 @@ fn prepare_capture_scene_cpu(
         CaptureScene::Settings {
             section,
             native_capabilities,
+            over_hud: false,
         } => {
             let t = if base.nanos() == 0 {
                 advance_ns(base, BASE_NANOS)?
@@ -1366,7 +1416,7 @@ async fn execute_capture_from_prepared(
     };
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
-    if !spec.scene.is_match() {
+    if !matches!(spec.scene, CaptureScene::Match) {
         let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
             return Err(PresentError::Capture(
@@ -1513,6 +1563,8 @@ async fn execute_capture_from_prepared(
         })
         .unwrap_or_else(empty_ui_snapshot);
     ui_snapshot.clamped_frames = presenter.clamped_frames();
+    ui_snapshot.complex_clips = presenter.complex_clips();
+    ui_snapshot.complex_clip_fallbacks = presenter.complex_clip_fallbacks();
     ui_snapshot.offscreen_blur = last.offscreen_blur;
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
     let mut blur_regions = last.blur_regions;
@@ -1749,6 +1801,8 @@ fn empty_ui_snapshot() -> UiSnapshot {
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
         clamped_frames: 0,
+        complex_clips: 0,
+        complex_clip_fallbacks: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
         blur_regions: Vec::new(),
@@ -1941,6 +1995,8 @@ fn snapshot_ui(
         clip_count: list.clips().len(),
         draw_list_blake3,
         clamped_frames: 0,
+        complex_clips: 0,
+        complex_clip_fallbacks: 0,
         offscreen_blur: false,
         offscreen_scene_panel: false,
         blur_regions: Vec::new(),
