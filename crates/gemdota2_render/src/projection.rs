@@ -93,6 +93,21 @@ impl Projection {
         self.generations.fill(None);
     }
 
+    /// Return all currently live `InstanceId`s belonging to `key` (base model + wearables),
+    /// sorted deterministically by `part`.
+    #[must_use]
+    pub fn instance_ids_for_key(&self, key: InstanceKey) -> Vec<InstanceId> {
+        let mut found: Vec<(u32, InstanceId)> = self
+            .live
+            .iter()
+            .flatten()
+            .filter(|r| r.key.0 == key)
+            .map(|r| (r.key.1, r.id))
+            .collect();
+        found.sort_by_key(|&(part, _)| part);
+        found.into_iter().map(|(_, id)| id).collect()
+    }
+
     /// Supply all currently visible parts in (entity, part) order and the
     /// scratch delta vector. Advance slot generations only after acceptance.
     pub fn publish<'a>(

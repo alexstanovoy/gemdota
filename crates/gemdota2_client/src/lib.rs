@@ -27,7 +27,7 @@ use gemdota2_audio::{
 };
 use gemdota2_draw::{
     Bone, DrawError, DrawFrame, FrameDigest, GameMicros, OverlayFrame, OverlayPageId, OwnedPage,
-    ResidencyKey, Sample, overlay::Publication,
+    ParticleFrame, ParticleScenePass, ResidencyKey, Sample, ScenePanelPass, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, FrameHeader, Gesture, Hover, Input,
@@ -1352,26 +1352,85 @@ impl Client {
             ),
         };
 
+        let sample = Sample::from_q16(cut.fraction);
+        let inspected_seat = snap.frame.as_ref().and_then(|frame| {
+            snap.viewpoint
+                .focus
+                .or(snap.authority.seat)
+                .or_else(|| frame.players().first().map(|p| p.slot))
+        });
+        let portrait_actor = snap.frame.as_ref().and_then(|frame| {
+            self.cast
+                .portrait_target(frame, inspected_seat, &self.terrain)
+        });
+        let offscreen_avail = hud::OffscreenAvailability {
+            blur: true,
+            scene_panel: portrait_actor.is_some(),
+            particle_scene: true,
+        };
+
         let page_keys = self.overlay_pages.keys();
-        let (ui_ready, overlay) = if phase == Phase::Selecting {
+        let (ui_ready, mut overlay, detected_offscreen) = if phase == Phase::Selecting {
             match self.menu.bind_and_refresh(at, snap.lobby, page_keys)? {
-                Some(frame) => (true, frame),
-                None => (false, OverlayFrame::default()),
+                Some(frame) => (true, frame, hud::DetectedOffscreen::default()),
+                None => (
+                    false,
+                    OverlayFrame::default(),
+                    hud::DetectedOffscreen::default(),
+                ),
             }
         } else if snap.frame.is_some() {
             let refreshed = if bind_hud {
                 self.hud
-                    .bind_and_refresh(self.session.app(), &snap, page_keys)?
+                    .bind_and_refresh(self.session.app(), &snap, page_keys, offscreen_avail)?
             } else {
-                self.hud.refresh_surface(page_keys)?
+                self.hud.refresh_surface(page_keys, offscreen_avail)?
             };
             match refreshed {
-                Some(frame) => (true, frame),
-                None => (false, OverlayFrame::default()),
+                Some((frame, detected)) => (true, frame, detected),
+                None => (
+                    false,
+                    OverlayFrame::default(),
+                    hud::DetectedOffscreen::default(),
+                ),
             }
         } else {
-            (false, OverlayFrame::default())
+            (
+                false,
+                OverlayFrame::default(),
+                hud::DetectedOffscreen::default(),
+            )
         };
+        if ui_ready {
+            overlay.offscreen.blur = detected_offscreen.blur;
+            if let (Some(actor), Some(aspect)) =
+                (portrait_actor, detected_offscreen.scene_panel_aspect)
+            {
+                let (pview, clear_color) = view::portrait_view(&actor, sample, aspect);
+                overlay.offscreen.scene_panel = Some(ScenePanelPass {
+                    target_page: OverlayPageId::SCENE_PORTRAIT,
+                    size: [256, 256],
+                    actor_key: actor.actor_key,
+                    model_key: actor.model_key,
+                    view: pview,
+                    clear_color,
+                });
+            }
+            if let Some((particle_name, aspect)) = detected_offscreen.particle_scene {
+                let scene_key = ResidencyKey::from_tagged(
+                    b"offscreen.particle_scene.",
+                    particle_name.as_deref().unwrap_or("").as_bytes(),
+                );
+                overlay.offscreen.particle_scene = Some(ParticleScenePass {
+                    target_page: OverlayPageId::SCENE_PARTICLE,
+                    size: [256, 256],
+                    scene_key,
+                    view: view::particle_scene_view(sample, aspect),
+                    clear_color: [0.0, 0.0, 0.0, 0.0],
+                    particles: ParticleFrame::default(),
+                });
+            }
+        }
 
         if let Some(frame) = &snap.frame {
             self.audio.project_frame(frame, &self.terrain)?;
@@ -1423,7 +1482,7 @@ impl Client {
             snap.frame.as_ref(),
             lighting,
             lighting_origin,
-            Sample::from_q16(cut.fraction),
+            sample,
             fog_bounds_opt.unwrap_or([0.0, 0.0, 1.0, 1.0]),
         );
 

@@ -36,9 +36,10 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
-    Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, Overlay, Page, PageId,
-    Projection, Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance,
-    from_wgpu_format, texture_page,
+    Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenBlur,
+    OffscreenParticleScene, OffscreenPlan, OffscreenScenePanel, Overlay, Page, PageId, Projection,
+    Renderer, Scene, Transform as GpuTransform, Upload, WorldInstance, from_wgpu_format,
+    texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{collections::BTreeMap, sync::Arc};
@@ -786,6 +787,32 @@ impl Presenter {
                     renderer.apply(batch)
                 })?;
 
+        let offscreen = &prepared.draw.overlay.offscreen;
+        let plan = OffscreenPlan {
+            blur: offscreen.blur.map(|b| OffscreenBlur {
+                radius_px: b.radius_px,
+                uv_bounds: b.uv_bounds,
+            }),
+            scene_panel: offscreen.scene_panel.as_ref().and_then(|sp| {
+                let instances = scene.projection.instance_ids_for_key(sp.actor_key);
+                (!instances.is_empty()).then_some(OffscreenScenePanel {
+                    view: sp.view,
+                    instances,
+                    clear_color: sp.clear_color,
+                })
+            }),
+            particle_scene: offscreen
+                .particle_scene
+                .as_ref()
+                .map(|ps| OffscreenParticleScene {
+                    view: ps.view,
+                    clear_color: ps.clear_color,
+                }),
+        };
+        #[cfg(feature = "snapshot")]
+        let offscreen_flags = (plan.blur.is_some(), plan.scene_panel.is_some());
+        scene.renderer.set_offscreen(plan);
+
         let stats =
             scene
                 .renderer
@@ -793,13 +820,10 @@ impl Presenter {
         #[cfg(feature = "snapshot")]
         {
             self.last_capture = Some(capture::LastPresent::from_present(
-                &prepared.camera,
+                &prepared,
                 self.client.camera(),
-                prepared.draw.view,
                 stats,
-                prepared.cut,
-                prepared.draw.game_micros.get(),
-                prepared.digest,
+                offscreen_flags,
             ));
         }
         Ok(Some(stats))

@@ -302,6 +302,50 @@ impl Paint {
         self.pages.len()
     }
 
+    /// Bind a renderer-owned dynamic offscreen texture view (`D2Array`, 1 layer)
+    /// into one reserved dynamic overlay slot (`1..OVERLAY_STATIC_PAGE_BASE`).
+    pub fn set_dynamic_page(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        page: OverlayPageId,
+        view: wgpu::TextureView,
+    ) {
+        let idx = page.get() as usize;
+        if idx == 0 || idx >= self.views.len() {
+            return;
+        }
+        self.pages[idx] = Sheet {
+            scale: [1.0, 1.0],
+            layers: 1,
+        };
+        self.mask_groups[idx] = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
+        self.views[idx] = view;
+
+        let chunk_index = idx / GROUP;
+        let chunk_start = chunk_index * GROUP;
+        let chunk = &self.views[chunk_start..];
+        let atlas = &self.views[OverlayPageId::ATLAS.get() as usize];
+        let at = |i| chunk.get(i).unwrap_or(atlas);
+        self.groups[chunk_index] = Overlay0 {
+            frame,
+            quads: &self.buffer,
+            atlas,
+            atlas_sampler: &self.atlas_sampler,
+            page0: at(0),
+            page1: at(1),
+            page2: at(2),
+            page3: at(3),
+            page4: at(4),
+            page5: at(5),
+            page6: at(6),
+            page7: at(7),
+            clips: &self.clips_buffer,
+            gradients: &self.gradients_buffer,
+        }
+        .bind(device, &self.group0_layout);
+    }
+
     pub fn validate_clips(&self, items: &[ClipRegion]) -> Result<u32, Error> {
         if items.len() > MAX_CLIPS {
             return Err(Error::Limit("overlay clips"));

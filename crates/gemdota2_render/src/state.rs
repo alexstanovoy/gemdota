@@ -58,6 +58,16 @@ impl State {
         }
     }
 
+    pub(crate) fn slot_index(&self, id: InstanceId) -> Option<u32> {
+        let pool = self
+            .pools
+            .get(id.model.get() as usize)
+            .filter(|pool| id.slot < pool.count)?;
+        let index = pool.first + id.slot;
+        let life = self.life[index as usize];
+        (life.live && life.generation == Some(id.generation)).then_some(index)
+    }
+
     pub fn palette_range(&self, id: InstanceId) -> Result<(u32, u32), Error> {
         let pool = self
             .pools

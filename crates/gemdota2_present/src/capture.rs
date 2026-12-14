@@ -1,11 +1,10 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
-use crate::{FrameDigest, PresentError, Presenter};
+use crate::{PresentError, Presenter};
 use dotaoss_proto::{SlotId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{
-    AllyClick, Camera, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant,
-    Perspective, Tick,
+    AllyClick, CameraRig, Control, Duration, Gesture, Input, Instant, Perspective, Tick,
 };
 use gemdota2_render::{
     Batching, Environment, FrameStats, View,
@@ -193,18 +192,22 @@ pub struct LastPresent {
     pub tick: u32,
     pub fraction_q16: u16,
     pub game_micros: i64,
+    pub offscreen_blur: bool,
+    pub offscreen_scene_panel: bool,
 }
 
 impl LastPresent {
     pub(crate) fn from_present(
-        camera: &Camera,
+        prepared: &crate::PreparedFrame,
         rig: &CameraRig,
-        render_view: View,
         stats: FrameStats,
-        cut: FrameHeader,
-        game_micros: i64,
-        digest: FrameDigest,
+        offscreen_flags: (bool, bool),
     ) -> Self {
+        let camera = &prepared.camera;
+        let render_view = prepared.draw.view;
+        let cut = prepared.cut;
+        let game_micros = prepared.draw.game_micros.get();
+        let digest = prepared.digest;
         let eye_raw = camera.eye().raw();
         let eye_q16 = [
             eye_raw[0].clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
@@ -245,6 +248,8 @@ impl LastPresent {
             tick: cut.tick,
             fraction_q16: cut.fraction,
             game_micros,
+            offscreen_blur: offscreen_flags.0,
+            offscreen_scene_panel: offscreen_flags.1,
         }
     }
 }
@@ -417,6 +422,8 @@ pub struct TooltipSnapshot {
     pub anchor_side: String,
     pub rect_q6: [i32; 4],
     pub rect_px: [i32; 4],
+    #[serde(default)]
+    pub opacity_q16: i32,
     pub quad_count: usize,
     pub title: Option<String>,
     pub body_texts: Vec<String>,
@@ -428,6 +435,10 @@ pub struct UiSnapshot {
     pub text_count: usize,
     pub clip_count: usize,
     pub draw_list_blake3: String,
+    #[serde(default)]
+    pub offscreen_blur: bool,
+    #[serde(default)]
+    pub offscreen_scene_panel: bool,
     pub panels: Vec<PanelSnapshot>,
     pub active_tooltip: Option<TooltipSnapshot>,
 }
@@ -641,7 +652,7 @@ pub async fn execute_capture(
     let world_view = presenter
         .world_view(at)
         .ok_or_else(|| PresentError::Capture("missing world view for capture".into()))?;
-    let ui_snapshot = presenter
+    let mut ui_snapshot = presenter
         .hud_ui()
         .map(|ui| {
             snapshot_ui(
@@ -651,6 +662,8 @@ pub async fn execute_capture(
             )
         })
         .unwrap_or_else(empty_ui_snapshot);
+    ui_snapshot.offscreen_blur = last.offscreen_blur;
+    ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
     let actual_perspective =
         CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
 
@@ -829,6 +842,8 @@ fn empty_ui_snapshot() -> UiSnapshot {
         text_count: 0,
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
+        offscreen_blur: false,
+        offscreen_scene_panel: false,
         panels: Vec::new(),
         active_tooltip: None,
     }
@@ -918,6 +933,8 @@ fn snapshot_ui(
         text_count: list.text().len(),
         clip_count: list.clips().len(),
         draw_list_blake3,
+        offscreen_blur: false,
+        offscreen_scene_panel: false,
         panels,
         active_tooltip,
     }
@@ -988,6 +1005,7 @@ fn snapshot_tooltip(ui: &Ui, list: &DrawList) -> Option<TooltipSnapshot> {
         anchor_side,
         rect_q6,
         rect_px,
+        opacity_q16: panel.geometry.opacity.raw(),
         quad_count,
         title,
         body_texts,

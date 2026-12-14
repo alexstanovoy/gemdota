@@ -115,6 +115,7 @@ impl Publication {
             quads: self.retained_quads.clone(),
             clips: self.clips.clone(),
             gradients: self.gradients.clone(),
+            offscreen: crate::OffscreenPasses::default(),
         }
     }
 

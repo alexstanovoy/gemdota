@@ -32,6 +32,12 @@ id!(GameMicros, i64);
 impl OverlayPageId {
     /// Pinned mutable glyph/mask atlas slot in the isolated overlay page table.
     pub const ATLAS: Self = Self(0);
+    /// Dynamic offscreen slot `1`: separable Gaussian backdrop blur (`blur: gaussian(...)`).
+    pub const BLUR: Self = Self(1);
+    /// Dynamic offscreen slot `2`: `<DOTAScenePanel>` / `<DOTAPortrait>` 3D sub-viewport target.
+    pub const SCENE_PORTRAIT: Self = Self(2);
+    /// Dynamic offscreen slot `3`: `<DOTAParticleScenePanel>` UI particle sub-viewport target.
+    pub const SCENE_PARTICLE: Self = Self(3);
 }
 
 /// Presentation fraction in the current pair of published observations.

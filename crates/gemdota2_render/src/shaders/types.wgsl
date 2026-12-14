@@ -181,3 +181,9 @@ struct GpuSprite {
     center_radius: vec4i,
     identity: vec4u,
 }
+
+struct GpuBlurParams {
+    direction_radius: vec4f,
+    uv_bounds: vec4f,
+    exposure_flags: vec4f,
+}

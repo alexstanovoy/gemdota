@@ -2,8 +2,8 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    Blend, Bone, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, ParticleRow,
-    Quad, View,
+    Blend, Bone, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
+    ParticleRow, Quad, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
@@ -103,6 +103,46 @@ pub struct ParticleFrame {
     pub draws: Vec<ParticleDraw>,
 }
 
+/// Separable Gaussian backdrop blur offscreen pre-pass (`blur: gaussian(...)`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlurPass {
+    pub target_page: OverlayPageId,
+    /// Blur radius in physical pixels.
+    pub radius_px: f32,
+    /// Union normalized viewport UV bounds `[u0, v0, u1, v1]` sampled by active blur panels.
+    pub uv_bounds: [f32; 4],
+}
+
+/// Bounded offscreen 3D sub-viewport pre-pass for `<DOTAScenePanel>` / `<DOTAPortrait>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScenePanelPass {
+    pub target_page: OverlayPageId,
+    pub size: [u32; 2],
+    pub actor_key: InstanceKey,
+    pub model_key: ResidencyKey,
+    pub view: View,
+    pub clear_color: [f32; 4],
+}
+
+/// Bounded offscreen UI particle pre-pass for `<DOTAParticleScenePanel>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParticleScenePass {
+    pub target_page: OverlayPageId,
+    pub size: [u32; 2],
+    pub scene_key: ResidencyKey,
+    pub view: View,
+    pub clear_color: [f32; 4],
+    pub particles: ParticleFrame,
+}
+
+/// Bounded offscreen Panorama GPU pre-passes executed before final overlay compositing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OffscreenPasses {
+    pub blur: Option<BlurPass>,
+    pub scene_panel: Option<ScenePanelPass>,
+    pub particle_scene: Option<ParticleScenePass>,
+}
+
 /// Complete retained Panorama overlay frame emitted by the UI stage.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OverlayFrame {
@@ -116,6 +156,8 @@ pub struct OverlayFrame {
     pub clips: Vec<ClipRegion>,
     /// Full active analytical CSS gradient table.
     pub gradients: Vec<Gradient>,
+    /// Bounded offscreen GPU pre-passes feeding reserved dynamic `OverlayPageId` slots (`1..5`).
+    pub offscreen: OffscreenPasses,
 }
 
 /// Complete, deterministic, GPU-independent CPU→GPU frame description.
@@ -478,18 +520,62 @@ impl CanonicalHasher {
         self.bytes(&frame.fog_visibility);
     }
 
-    fn particles_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
-        self.u64(frame.particles.rows.len() as u64);
-        for row in &frame.particles.rows {
+    fn particle_frame(&mut self, particles: &ParticleFrame) -> Result<(), DrawError> {
+        self.u64(particles.rows.len() as u64);
+        for row in &particles.rows {
             self.particle_row(row)?;
         }
-        self.u64(frame.particles.draws.len() as u64);
-        for draw in &frame.particles.draws {
+        self.u64(particles.draws.len() as u64);
+        for draw in &particles.draws {
             self.fixed_bytes(&draw.texture.digest());
             self.residency_key(draw.texture_key);
             self.u32(draw.count);
             self.u8(draw.blend as u8);
             self.f32_slice("particle.draw.uv", &draw.uv)?;
+        }
+        Ok(())
+    }
+
+    fn particles_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
+        self.particle_frame(&frame.particles)
+    }
+
+    fn offscreen_passes(&mut self, offscreen: &OffscreenPasses) -> Result<(), DrawError> {
+        match &offscreen.blur {
+            Some(blur) => {
+                self.u8(1);
+                self.u32(blur.target_page.get());
+                self.f32("offscreen.blur.radius_px", blur.radius_px)?;
+                self.f32_slice("offscreen.blur.uv_bounds", &blur.uv_bounds)?;
+            }
+            None => self.u8(0),
+        }
+        match &offscreen.scene_panel {
+            Some(panel) => {
+                self.u8(1);
+                self.u32(panel.target_page.get());
+                self.u32(panel.size[0]);
+                self.u32(panel.size[1]);
+                self.u32(panel.actor_key.slot);
+                self.u32(panel.actor_key.generation);
+                self.residency_key(panel.model_key);
+                self.view(&panel.view)?;
+                self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
+            }
+            None => self.u8(0),
+        }
+        match &offscreen.particle_scene {
+            Some(scene) => {
+                self.u8(1);
+                self.u32(scene.target_page.get());
+                self.u32(scene.size[0]);
+                self.u32(scene.size[1]);
+                self.residency_key(scene.scene_key);
+                self.view(&scene.view)?;
+                self.f32_slice("offscreen.particle_scene.clear_color", &scene.clear_color)?;
+                self.particle_frame(&scene.particles)?;
+            }
+            None => self.u8(0),
         }
         Ok(())
     }
@@ -518,6 +604,7 @@ impl CanonicalHasher {
         for grad in &frame.overlay.gradients {
             self.gradient(grad)?;
         }
+        self.offscreen_passes(&frame.overlay.offscreen)?;
         Ok(())
     }
 
@@ -672,6 +759,7 @@ mod tests {
                 quads: vec![Quad::default()],
                 clips: Vec::new(),
                 gradients: Vec::new(),
+                offscreen: OffscreenPasses::default(),
             },
         }
     }

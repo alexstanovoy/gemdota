@@ -91,6 +91,8 @@ impl Targets {
 
 pub(crate) struct SurfacePass {
     pub scene: BindGroup,
+    pub scene_layout: BindGroupLayout,
+    pub repeat_sampler: wgpu::Sampler,
     pub lighting: BindGroup,
     light_layout: BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
@@ -121,12 +123,13 @@ impl SurfacePass {
         let scene_layout = Surface0::layout(device);
         let page_layout = Surface1::layout(device);
         let light_layout = Surface2::layout(device);
+        let repeat_sampler = sampler(device, true, false);
         let scene = Surface0 {
             frame: inputs.frame,
             slots: inputs.slots,
             bones: inputs.bones,
             materials: inputs.parameters,
-            repeat_sampler: &sampler(device, true, false),
+            repeat_sampler: &repeat_sampler,
         }
         .bind(device, &scene_layout);
         let clamp_sampler = sampler(device, false, false);
@@ -194,6 +197,8 @@ impl SurfacePass {
             .collect();
         Self {
             scene,
+            scene_layout,
+            repeat_sampler,
             lighting,
             light_layout,
             clamp_sampler,

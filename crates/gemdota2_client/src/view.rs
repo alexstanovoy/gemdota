@@ -1,10 +1,12 @@
 //! Exact projection and asset-driven regional lighting matching
 //! `gemdota2_engine::api::Camera` and cooked `gemdota2_assets::WorldLighting`
 //! to `gemdota2_draw::View`.
+use crate::cast::PortraitActor;
 use gemdota2_assets::world::{LightZone, WorldLighting, ZoneShade};
 use gemdota2_draw::{Environment, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
 use glam::{Mat4, Vec3, Vec4};
+use std::f32::consts::TAU;
 
 const Q16_INV: f32 = 1.0 / 65536.0;
 const Q30_INV: f32 = 1.0 / 1_073_741_824.0;
@@ -338,6 +340,198 @@ pub fn camera_view(
         ambient: [0.0; 3],
         fog_bounds,
         fog_light: 0.0,
+        exposure: 1.0,
+    }
+}
+
+const OFF_FRUSTUM_LIGHT_PROJECTION: [[f32; 4]; 4] = [
+    [0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0],
+    [10.0, 10.0, 10.0, 1.0],
+];
+
+fn angle_vectors(angles_deg: [f32; 3]) -> (Vec3, Vec3, Vec3) {
+    let (sp, cp) = libm::sincosf(angles_deg[0].to_radians());
+    let (sy, cy) = libm::sincosf(angles_deg[1].to_radians());
+    let (sr, cr) = libm::sincosf(angles_deg[2].to_radians());
+    let forward = Vec3::new(cp * cy, cp * sy, -sp);
+    let right = Vec3::new(-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp);
+    let up = Vec3::new(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp);
+    (forward, right, up)
+}
+
+fn interp_q16(a: i32, b: i32, alpha: u32) -> i32 {
+    let start = i64::from(a);
+    let delta = i64::from(b) - start;
+    (start + ((delta * i64::from(alpha)) >> 16)) as i32
+}
+
+fn clamp_q16(value: f32) -> i32 {
+    let scaled = (f64::from(value) * 65536.0).round();
+    scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+fn portrait_perspective(
+    eye: Vec3,
+    basis: [Vec3; 3],
+    fov_deg: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> [[f32; 4]; 4] {
+    let [right, up, forward] = basis;
+    let sy = 1.0 / libm::tanf(0.5 * fov_deg.clamp(5.0, 90.0).to_radians()).max(0.01);
+    let sx = sy / aspect.clamp(0.25, 4.0);
+    let a = far / (far - near);
+    let b = -far * near / (far - near);
+    let view = Mat4::from_cols(
+        Vec4::new(right.x, up.x, forward.x, 0.0),
+        Vec4::new(right.y, up.y, forward.y, 0.0),
+        Vec4::new(right.z, up.z, forward.z, 0.0),
+        Vec4::new(-right.dot(eye), -up.dot(eye), -forward.dot(eye), 1.0),
+    );
+    let proj = Mat4::from_cols(
+        Vec4::new(sx, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, sy, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, a, 1.0),
+        Vec4::new(0.0, 0.0, b, 0.0),
+    );
+    (proj * view).to_cols_array_2d()
+}
+
+/// Build the offscreen `<DOTAPortrait>` / `<DOTAScenePanel>` 3D view and linear clear color
+/// from the hero's live interpolated world transform and cooked `scripts/npc/portraits.txt` spec.
+#[must_use]
+pub fn portrait_view(actor: &PortraitActor, sample: Sample, aspect: f32) -> (View, [f32; 4]) {
+    let alpha = sample.raw();
+    let ox = interp_q16(actor.bracket[0].xy[0], actor.bracket[1].xy[0], alpha) as f32 * Q16_INV;
+    let oy = interp_q16(actor.bracket[0].xy[1], actor.bracket[1].xy[1], alpha) as f32 * Q16_INV;
+    let oz = actor.z_q16 as f32 * Q16_INV;
+    let world_origin = Vec3::new(ox, oy, oz);
+
+    let a_face = i32::from(actor.bracket[0].facing);
+    let b_face = i32::from(actor.bracket[1].facing);
+    let delta = ((b_face - a_face + 32768) & 65535) - 32768;
+    let facing_brads = (a_face + ((delta * alpha as i32) >> 16)) & 65535;
+    let yaw_rad = facing_brads as f32 * (TAU / 65536.0);
+    let (sy_w, cy_w) = libm::sincosf(yaw_rad);
+    let rot_z = |v: Vec3| Vec3::new(v.x * cy_w - v.y * sy_w, v.x * sy_w + v.y * cy_w, v.z);
+
+    let scale = actor.scale.clamp(0.1, 8.0);
+    let (
+        local_eye,
+        local_fwd,
+        local_right,
+        local_up,
+        fov_deg,
+        far,
+        local_light,
+        sun,
+        ambient,
+        clear,
+    ) = if let Some(spec) = actor.spec {
+        let (fwd, right, up) = angle_vectors(spec.angles);
+        let (light_fwd, _, _) = angle_vectors(spec.light_angles);
+        let to_lin_255 = |c: f32, mult: f32| {
+            let srgb = (c / 255.0).clamp(0.0, 1.0);
+            (gemdota2_draw::overlay::srgb_to_linear(srgb) * mult.max(0.0)).clamp(0.0, 8.0)
+        };
+        let raw_sun = spec.light_color.map(|c| to_lin_255(c, spec.light_scale));
+        let sun = if raw_sun.iter().copied().fold(0.0_f32, f32::max) > 0.05 {
+            raw_sun
+        } else {
+            [1.8, 1.7, 1.6]
+        };
+        let raw_amb = spec
+            .ambient_color
+            .map(|c| to_lin_255(c, spec.ambient_scale));
+        let ambient = if raw_amb.iter().copied().fold(0.0_f32, f32::max) > 0.02 {
+            raw_amb
+        } else {
+            [0.35, 0.4, 0.45]
+        };
+        let clear = match spec.background_tint {
+            Some([r, g, b]) => [
+                (0.06 * r.clamp(0.1, 2.5)).clamp(0.02, 0.35),
+                (0.07 * g.clamp(0.1, 2.5)).clamp(0.02, 0.35),
+                (0.09 * b.clamp(0.1, 2.5)).clamp(0.02, 0.35),
+                1.0,
+            ],
+            None => [0.04, 0.05, 0.07, 1.0],
+        };
+        (
+            Vec3::from_array(spec.position) * scale,
+            fwd,
+            right,
+            up,
+            spec.fov.clamp(5.0, 90.0),
+            spec.far.clamp(256.0, 8192.0),
+            -light_fwd,
+            sun,
+            ambient,
+            clear,
+        )
+    } else {
+        let local_eye = Vec3::new(170.0, -70.0, 145.0) * scale;
+        let target = Vec3::new(0.0, 0.0, 120.0) * scale;
+        let fwd = (target - local_eye).normalize_or(Vec3::NEG_X);
+        let right = fwd.cross(Vec3::Z).normalize_or(Vec3::Y);
+        let up = right.cross(fwd).normalize_or(Vec3::Z);
+        (
+            local_eye,
+            fwd,
+            right,
+            up,
+            24.0,
+            2048.0,
+            Vec3::new(0.5, -0.4, 0.75).normalize_or(Vec3::Z),
+            [1.8, 1.7, 1.6],
+            [0.4, 0.45, 0.5],
+            [0.04, 0.05, 0.07, 1.0],
+        )
+    };
+
+    let eye = world_origin + rot_z(local_eye);
+    let forward = rot_z(local_fwd).normalize_or(Vec3::X);
+    let right = rot_z(local_right).normalize_or(Vec3::NEG_Y);
+    let up = rot_z(local_up).normalize_or(Vec3::Z);
+    let light_direction = rot_z(local_light).normalize_or(Vec3::Z).to_array();
+    let view_projection =
+        portrait_perspective(eye, [right, up, forward], fov_deg, aspect, 4.0, far);
+    let view = View {
+        environment: None,
+        sample,
+        view_projection,
+        light_projection: OFF_FRUSTUM_LIGHT_PROJECTION,
+        eye: [clamp_q16(eye.x), clamp_q16(eye.y), clamp_q16(eye.z)],
+        light_direction,
+        sun,
+        ambient,
+        fog_bounds: [0.0, 0.0, 1.0, 1.0],
+        fog_light: 1.0,
+        exposure: 1.0,
+    };
+    (view, clear)
+}
+
+/// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera.
+#[must_use]
+pub fn particle_scene_view(sample: Sample, aspect: f32) -> View {
+    let eye = Vec3::new(0.0, -240.0, 0.0);
+    let view_projection =
+        portrait_perspective(eye, [Vec3::X, Vec3::Z, Vec3::Y], 35.0, aspect, 4.0, 2048.0);
+    View {
+        environment: None,
+        sample,
+        view_projection,
+        light_projection: OFF_FRUSTUM_LIGHT_PROJECTION,
+        eye: [clamp_q16(eye.x), clamp_q16(eye.y), clamp_q16(eye.z)],
+        light_direction: Vec3::Z.to_array(),
+        sun: [1.0; 3],
+        ambient: [1.0; 3],
+        fog_bounds: [-1024.0, -1024.0, 2048.0, 2048.0],
+        fog_light: 1.0,
         exposure: 1.0,
     }
 }

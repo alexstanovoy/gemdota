@@ -19,11 +19,22 @@ pub type Corners = [[i32; 2]; 4];
 const MAX_REPEAT_TILES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OffscreenSource {
+    /// Separable Gaussian backdrop blur (`blur: gaussian(...)`), radius in Q26.6 physical pixels.
+    BackdropBlur { radius_q6: i32 },
+    /// `<DOTAScenePanel>` / `<DOTAPortrait>` offscreen 3D sub-viewport target.
+    ScenePanel { kind: Arc<str> },
+    /// `<DOTAParticleScenePanel>` offscreen UI particle target.
+    ParticleScene { particle: Option<Arc<str>> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Solid,
     Image(ImageSource),
     Gradient(Arc<str>),
     Glyph { key: RasterKey, cluster: u32 },
+    Offscreen(OffscreenSource),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -298,6 +309,22 @@ fn corners(vp: Viewport, map: Affine, r: Rect) -> Corners {
 fn scissor(vp: Viewport, clip: Rect) -> [i32; 4] {
     let [left, top, w, h] = vp.physical(clip).map(PhysicalPx::raw);
     [left, top, left.saturating_add(w), top.saturating_add(h)]
+}
+
+fn screen_uv(vp: Viewport, rect: Rect) -> [u32; 4] {
+    let (_, [vp_w, vp_h]) = vp.physical_bounds();
+    let [left, top, w, h] = vp.physical(rect).map(PhysicalPx::raw);
+    let denom_x = i64::from(vp_w.max(1)) * 64;
+    let denom_y = i64::from(vp_h.max(1)) * 64;
+    let frac = |num: i32, denom: i64| -> u32 {
+        div_round(i64::from(num) * 65536, denom).clamp(0, 65536) as u32
+    };
+    [
+        frac(left, denom_x),
+        frac(top, denom_y),
+        frac(left.saturating_add(w), denom_x),
+        frac(top.saturating_add(h), denom_y),
+    ]
 }
 
 fn glyph_corners(vp: Viewport, map: Affine, origin: [U; 2], glyph: &Glyph) -> Option<Corners> {
@@ -620,6 +647,27 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
             }
         }
 
+        // 1b. Offscreen separable Gaussian backdrop blur (`blur: gaussian(...)`).
+        if style.blur > U::ZERO {
+            let radius_q6 = viewport.scale(style.blur).raw().max(64);
+            let uv_q16 = screen_uv(viewport, g.transform.bounds(g.rect));
+            w.emit_rect(
+                g.rect,
+                Source::Offscreen(OffscreenSource::BackdropBlur { radius_q6 }),
+                style.wash.unwrap_or([255; 4]),
+                QuadSpec {
+                    uv_q16,
+                    radii,
+                    border: [0; 4],
+                    shadow_blur: 0,
+                    shadow_mode: ShadowMode::None,
+                    silhouette: false,
+                    gradient: None,
+                    mask_rect: g.rect,
+                },
+            );
+        }
+
         // 2. Background color or gradient.
         if let Some(color) = style.background {
             w.rect(g.rect, Source::Solid, color, radii);
@@ -698,6 +746,57 @@ fn emit(stream: &mut Stream, ui: &Ui, panel: &Panel, viewport: Viewport, base: O
                     },
                 );
             }
+        }
+
+        // 4b. Offscreen 3D <DOTAPortrait>/<DOTAScenePanel> and <DOTAParticleScenePanel> targets.
+        let is_particle_scene = panel.kind == "DOTAParticleScenePanel"
+            || (panel.kind == "DOTAScenePanel" && panel.attr("particleonly") == Some("true"));
+        let is_portrait_scene = panel.kind == "DOTAPortrait"
+            || (panel.kind == "DOTAScenePanel"
+                && !is_particle_scene
+                && (panel.attr("unit").is_some() || panel.attr("map").is_none()));
+        if is_portrait_scene && g.content_box.size[0] > U::ZERO && g.content_box.size[1] > U::ZERO {
+            w.emit_rect(
+                g.content_box,
+                Source::Offscreen(OffscreenSource::ScenePanel {
+                    kind: panel.kind.as_str().into(),
+                }),
+                tint,
+                QuadSpec {
+                    uv_q16: PaintRegion::FULL_UV,
+                    radii,
+                    border: [0; 4],
+                    shadow_blur: 0,
+                    shadow_mode: ShadowMode::None,
+                    silhouette: false,
+                    gradient: None,
+                    mask_rect: g.content_box,
+                },
+            );
+        } else if is_particle_scene
+            && g.content_box.size[0] > U::ZERO
+            && g.content_box.size[1] > U::ZERO
+        {
+            let particle = panel
+                .attr("particleName")
+                .or_else(|| panel.attr("particle"))
+                .or_else(|| panel.attr("map"))
+                .map(Arc::from);
+            w.emit_rect(
+                g.content_box,
+                Source::Offscreen(OffscreenSource::ParticleScene { particle }),
+                tint,
+                QuadSpec {
+                    uv_q16: PaintRegion::FULL_UV,
+                    radii,
+                    border: [0; 4],
+                    shadow_blur: 0,
+                    shadow_mode: ShadowMode::None,
+                    silhouette: false,
+                    gradient: None,
+                    mask_rect: g.content_box,
+                },
+            );
         }
 
         // 5. Minimap sight & markers.

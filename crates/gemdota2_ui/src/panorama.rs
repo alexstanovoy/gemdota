@@ -285,6 +285,13 @@ impl Panorama {
                             PaintSource::Solid
                         }
                     }
+                    Source::Offscreen(_) => match resolve(&q.source) {
+                        Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
+                        None => {
+                            srgb[3] = 0;
+                            PaintSource::Solid
+                        }
+                    },
                     src => match resolve(src) {
                         Some(region) => PaintSource::Image(region.sub_uv(q.uv_q16)),
                         None => {

@@ -1,8 +1,9 @@
 use crate::{
-    Batch, Batching, Config, Error, FrameStats, Scene, Timing, View, cull,
+    Batch, Batching, Config, Error, FrameStats, OverlayPageId, Scene, Timing, View, cull,
     device::Limits,
     geometry::Geometry,
     gpu::*,
+    offscreen::{self, Offscreen, OffscreenPlan},
     overlay::{self, Paint},
     pipeline::{self, Bindings, Composite, SurfacePass, Targets},
     state::State,
@@ -27,6 +28,8 @@ pub struct Renderer {
     pub(crate) pages: Vec<TextureView>,
     surface: SurfacePass,
     composite: Composite,
+    offscreen: Option<Offscreen>,
+    offscreen_plan: OffscreenPlan,
     visibility: Visibility,
     pub(crate) buckets: Vec<GpuBucket>,
     pub(crate) draws: Vec<GpuDraw>,
@@ -44,6 +47,7 @@ pub(crate) struct Buffers {
     pub frame: Buffer,
     pub slots: Buffer,
     pub bones: Buffer,
+    pub parameters: Buffer,
     pub vertices: Buffer,
     indices: Buffer,
     pub visible: Buffer,
@@ -104,6 +108,7 @@ impl Buffers {
             ),
             slots: table("instances", g.slots, size_of::<GpuSlot>() as u64),
             bones: table("palettes", g.bones, size_of::<GpuBone>() as u64),
+            parameters: upload(device, "parameters", &g.materials, U::STORAGE),
             vertices: upload(device, "geometry", &g.vertices, vertex),
             indices: upload(device, "triangles", &g.indices, U::INDEX),
             visible: storage(
@@ -236,7 +241,7 @@ impl Renderer {
             frame: &buffers.frame,
             slots: &buffers.slots,
             bones: &buffers.bones,
-            parameters: &upload(device, "parameters", &g.materials, U::STORAGE),
+            parameters: &buffers.parameters,
             pages: &pages,
             fog: &fog,
             targets: &targets,
@@ -245,9 +250,36 @@ impl Renderer {
         let composite = Composite::new(device, &buffers.frame, &targets, config);
         let visibility = Visibility::new(device, config.batching, &buffers, &g);
         let particle_pipelines = crate::particles::ParticlePipelines::new(device);
-        let paint = scene
+        let mut paint = scene
             .overlay
             .map(|overlay| Paint::new(device, queue, config, &buffers.frame, overlay));
+        let offscreen = if let Some(paint) = &mut paint {
+            let (offscreen, views) = Offscreen::new(
+                device,
+                config.size,
+                &targets.hdr,
+                &buffers.slots,
+                &buffers.bones,
+                &buffers.parameters,
+                &surface,
+            );
+            paint.set_dynamic_page(device, &buffers.frame, OverlayPageId::BLUR, views.blur);
+            paint.set_dynamic_page(
+                device,
+                &buffers.frame,
+                OverlayPageId::SCENE_PORTRAIT,
+                views.portrait,
+            );
+            paint.set_dynamic_page(
+                device,
+                &buffers.frame,
+                OverlayPageId::SCENE_PARTICLE,
+                views.particle,
+            );
+            Some(offscreen)
+        } else {
+            None
+        };
         let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
         Ok(Self {
             device: device.clone(),
@@ -261,6 +293,8 @@ impl Renderer {
             pages,
             surface,
             composite,
+            offscreen,
+            offscreen_plan: OffscreenPlan::default(),
             visibility,
             buckets: g.buckets,
             draws: g.draws,
@@ -288,6 +322,11 @@ impl Renderer {
         crate::overlay::MAX_OVERLAY_DRAWS
     }
 
+    /// Set the bounded offscreen Panorama pre-pass plan for subsequent `draw`/`draw_at` calls.
+    pub fn set_offscreen(&mut self, plan: OffscreenPlan) {
+        self.offscreen_plan = plan;
+    }
+
     /// Re-anchor epoch/sequence and clear instances, particles, animations, and fog in place
     /// without recompiling pipelines or rebuilding geometry, world textures, or overlay pages.
     pub fn rebase(&mut self, epoch: crate::Epoch, first_sequence: u64) {
@@ -296,6 +335,7 @@ impl Renderer {
             self.resident = self.resident.saturating_sub(particles.bytes);
         }
         self.clear_animation();
+        self.offscreen_plan = OffscreenPlan::default();
         self.previous = None;
     }
 
@@ -375,8 +415,19 @@ impl Renderer {
             return Err(Error::Invalid("target, shadow or fog size"));
         }
         let has_water = self.water.is_some();
-        let old_bytes = viewport_bytes(self.config.size, has_water);
-        let new_bytes = viewport_bytes(size, has_water);
+        let has_offscreen = self.offscreen.is_some();
+        let old_bytes = viewport_bytes(self.config.size, has_water)
+            + if has_offscreen {
+                offscreen::blur_bytes(self.config.size)
+            } else {
+                0
+            };
+        let new_bytes = viewport_bytes(size, has_water)
+            + if has_offscreen {
+                offscreen::blur_bytes(size)
+            } else {
+                0
+            };
         let next_resident = self.resident - old_bytes + new_bytes;
         if next_resident > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
@@ -390,6 +441,15 @@ impl Renderer {
         }
         self.composite
             .rebind_targets(&self.device, &self.buffers.frame, &self.targets);
+        if let (Some(offscreen), Some(paint)) = (&mut self.offscreen, &mut self.state.paint) {
+            let blur_view = offscreen.resize(&self.device, size, &self.targets.hdr);
+            paint.set_dynamic_page(
+                &self.device,
+                &self.buffers.frame,
+                OverlayPageId::BLUR,
+                blur_view,
+            );
+        }
         self.previous = None;
         Ok(())
     }
@@ -563,6 +623,35 @@ impl Renderer {
             }
             main += self.geometry(&mut encoder, false, true, water..self.buckets.len());
         }
+        let mut offscreen_draws = 0u32;
+        if let Some(offscreen) = &mut self.offscreen {
+            if let Some(blur) = self.offscreen_plan.blur {
+                let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, blur, view.exposure);
+                offscreen_draws += d;
+                uploaded_bytes += b;
+            }
+            if let Some(panel) = &self.offscreen_plan.scene_panel {
+                let ctx = offscreen::ScenePanelContext {
+                    state: &self.state,
+                    vertices: &self.buffers.vertices,
+                    indices: &self.buffers.indices,
+                    surface: &self.surface,
+                    buckets: &self.buckets,
+                    draws_table: &self.draws,
+                    shadows: self.shadows,
+                    water: self.water,
+                };
+                let (d, b) =
+                    offscreen.execute_scene_panel(&self.queue, &mut encoder, panel, &ctx)?;
+                offscreen_draws += d;
+                uploaded_bytes += b;
+            }
+            if let Some(scene) = &self.offscreen_plan.particle_scene {
+                let (d, b) = offscreen.execute_particle_scene(&self.queue, &mut encoder, scene)?;
+                offscreen_draws += d;
+                uploaded_bytes += b;
+            }
+        }
         let final_draws = self.composite(&mut encoder, output);
         let slot = self.timer.as_mut().and_then(|timer| {
             timer.resolve(
@@ -578,7 +667,7 @@ impl Renderer {
         Ok(FrameStats {
             frame: self.frame,
             uploaded_bytes,
-            draws: shadows + main + final_draws,
+            draws: shadows + main + offscreen_draws + final_draws,
             compute_dispatches: u32::from(compute) + u32::from(animated) + u32::from(motion),
         })
     }
@@ -724,7 +813,9 @@ fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
-        + scene.overlay.map_or(0, |o| overlay::overlay_bytes(&o))
+        + scene.overlay.map_or(0, |o| {
+            overlay::overlay_bytes(&o) + offscreen::total_bytes(config.size)
+        })
         + table(g.slots, size_of::<GpuSlot>())
         + table(g.bones, size_of::<GpuBone>())
         + table(g.vertices.len() as u32, size_of::<GpuVertex>())

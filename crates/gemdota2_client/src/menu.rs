@@ -1,5 +1,8 @@
 //! Menu and hero-selection UI stage (Phase B3 Dashboard/Settings + SelectionScreen).
-use crate::{ClientError, hud::UiSurface};
+use crate::{
+    ClientError,
+    hud::{OffscreenAvailability, UiSurface},
+};
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
     Gesture, Input, Instant, LobbyView, PaintRegion, SelectionAction, SelectionScreen,
@@ -87,7 +90,18 @@ impl MenuStage {
         screen
             .bind(at, lobby)
             .map_err(|e| ClientError::Ui(format!("selection bind: {e:?}")))?;
-        surface.refresh(screen.ui()).map_err(ClientError::Ui)?;
-        Ok(Some(surface.overlay_frame(page_keys)))
+        let detected = surface
+            .refresh_with_offscreen(
+                screen.ui(),
+                OffscreenAvailability {
+                    blur: true,
+                    scene_panel: false,
+                    particle_scene: false,
+                },
+            )
+            .map_err(ClientError::Ui)?;
+        let mut overlay = surface.overlay_frame(page_keys);
+        overlay.offscreen.blur = detected.blur;
+        Ok(Some(overlay))
     }
 }

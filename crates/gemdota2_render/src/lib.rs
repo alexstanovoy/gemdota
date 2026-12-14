@@ -26,6 +26,7 @@ mod gpu {
     include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 }
 pub mod material;
+mod offscreen;
 mod overlay;
 pub mod particles;
 mod pipeline;
@@ -39,15 +40,17 @@ mod timer;
 mod upload;
 
 pub use gemdota2_draw::{
-    ActorDraw, Batch, Batching, Blend, Bone, ClipRegion, Config, Delta, DrawError, DrawFrame,
-    DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats, GameMicros, Gradient,
-    GradientStop, Image, Instance, InstanceId, Layer, Material, MaterialId, Model, ModelId,
-    NormalPacking, OpacityMask, Overlay, OverlayBlend, OverlayFrame, OverlayImage, OverlayPageId,
-    OverlayShadow, OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, PageId, Part,
-    ParticleDraw, ParticleFrame, ParticleRow, Quad, QuadIndex, RadialClip, ResidencyKey, Sample,
-    Scene, SpriteDraw, Style, Surface, Transform, Vertex, View, Water, overlay as panorama,
+    ActorDraw, Batch, Batching, Blend, BlurPass, Bone, ClipRegion, Config, Delta, DrawError,
+    DrawFrame, DrawKey, DrawPass, Environment, Epoch, Finish, FrameDigest, FrameStats, GameMicros,
+    Gradient, GradientStop, Image, Instance, InstanceId, Layer, Material, MaterialId, Model,
+    ModelId, NormalPacking, OffscreenPasses, OpacityMask, Overlay, OverlayBlend, OverlayFrame,
+    OverlayImage, OverlayPageId, OverlayShadow, OwnedPage, PORTABLE_MAX_BUFFER_BYTES, Page,
+    PageFormat, PageId, Part, ParticleDraw, ParticleFrame, ParticleRow, ParticleScenePass, Quad,
+    QuadIndex, RadialClip, ResidencyKey, Sample, Scene, ScenePanelPass, SpriteDraw, Style, Surface,
+    Transform, Vertex, View, Water, overlay as panorama,
 };
 pub use material::texture_page;
+pub use offscreen::{OffscreenBlur, OffscreenParticleScene, OffscreenPlan, OffscreenScenePanel};
 pub use projection::{Body, Projection};
 pub use renderer::Renderer;
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};

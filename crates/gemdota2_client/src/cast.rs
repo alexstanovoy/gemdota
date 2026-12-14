@@ -1,7 +1,7 @@
 //! Resident per-`UnitTemplateId` animation rigs and independent `EntityId`-keyed live poses.
 //! Pure CPU: zero `wgpu`, zero `heatel` (delegates graph decoding strictly to `hydrate`).
 use crate::hydrate::{self, Hydrated};
-use dotaoss_proto::{EntityId, Fixed, UnitTemplateId};
+use dotaoss_proto::{EntityId, Fixed, SlotId, UnitTemplateId};
 use gemdota2_anim::{Age, BoneMatrices, BonePose, PoseInputs, PoseSampler, SequenceGraph};
 use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Link, Model, Pack};
 use gemdota2_draw::{
@@ -9,6 +9,7 @@ use gemdota2_draw::{
 };
 use gemdota2_engine::api::{ClientApp, PickMesh, Picker, TerrainGrid, UnitSample, WorldFrame};
 use gemdota2_feed::Session;
+use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -27,6 +28,32 @@ pub struct WearableSpec {
     pub bone_merge: Vec<Option<u16>>,
 }
 
+/// Cooked `scripts/npc/portraits.txt` 3D camera, lighting, and background parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortraitSpec {
+    pub position: [f32; 3],
+    pub angles: [f32; 3],
+    pub fov: f32,
+    pub far: f32,
+    pub light_angles: [f32; 3],
+    pub light_color: [f32; 3],
+    pub light_scale: f32,
+    pub ambient_color: [f32; 3],
+    pub ambient_scale: f32,
+    pub background_tint: Option<[f32; 3]>,
+}
+
+/// Resolved live actor instance targeted by the Match HUD 3D `<DOTAPortrait>` / `<DOTAScenePanel>`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortraitActor {
+    pub actor_key: InstanceKey,
+    pub model_key: ResidencyKey,
+    pub bracket: [BracketTransform; 2],
+    pub z_q16: i32,
+    pub scale: f32,
+    pub spec: Option<PortraitSpec>,
+}
+
 /// Shared, immutable-topology CPU animation rig + pick hitboxes per `UnitTemplateId`.
 pub struct ActorRig {
     pub appearance_key: Option<AssetKey<Appearance>>,
@@ -38,6 +65,7 @@ pub struct ActorRig {
     pub bone_count: usize,
     pub pick_mesh: Option<PickMesh>,
     pub wearables: Vec<WearableSpec>,
+    pub portrait: Option<PortraitSpec>,
 }
 
 /// Per-entity live pose and skinning palette over a shared `ActorRig`.
@@ -204,6 +232,29 @@ impl Cast {
     #[must_use]
     pub fn pose_palette(&self, id: EntityId) -> Option<&[Bone]> {
         self.poses.get(&id).map(|p| p.palette.as_slice())
+    }
+
+    /// Resolve the currently inspected hero's live rig and cooked portrait framing for `<DOTAPortrait>`.
+    #[must_use]
+    pub fn portrait_target(
+        &self,
+        frame: &WorldFrame<'_>,
+        inspected_seat: Option<SlotId>,
+        terrain: &TerrainGrid,
+    ) -> Option<PortraitActor> {
+        let seat = inspected_seat.or_else(|| frame.players().first().map(|p| p.slot))?;
+        let hero = frame.hero(seat)?;
+        let obs = hero.observation();
+        let template = obs.template?;
+        let rig = self.rigs.get(&template)?;
+        Some(PortraitActor {
+            actor_key: hero.key(),
+            model_key: ResidencyKey::from_link(rig.model),
+            bracket: hero.bracket(),
+            z_q16: terrain.height_at(obs.pos).raw,
+            scale: rig.scale,
+            spec: rig.portrait,
+        })
     }
 
     /// Iterate resident rigs in canonical, history-independent heroes-first order
@@ -484,6 +535,19 @@ fn build_single_rig(
         }
     }
 
+    let portrait = appearance.portrait.as_ref().map(|p| PortraitSpec {
+        position: p.position,
+        angles: p.angles,
+        fov: p.fov,
+        far: p.far,
+        light_angles: p.light.angles,
+        light_color: p.light.color,
+        light_scale: p.light.scale,
+        ambient_color: p.light.ambient,
+        ambient_scale: p.light.ambient_scale,
+        background_tint: p.background.as_ref().map(|b| b.tints[0]),
+    });
+
     Some(ActorRig {
         appearance_key,
         model: appearance.base.model,
@@ -494,5 +558,6 @@ fn build_single_rig(
         bone_count: model.bones.len(),
         pick_mesh,
         wearables,
+        portrait,
     })
 }
