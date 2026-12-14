@@ -102,6 +102,23 @@ fn is_dropdown_kind(kind: &str) -> bool {
     matches!(kind, "DropDown" | "DOTASettingsEnumDropDown")
 }
 
+pub(crate) fn is_scrollbar_kind(kind: &str) -> bool {
+    matches!(kind, "VerticalScrollBar" | "HorizontalScrollBar")
+}
+
+fn synth_scrollbar_xml(kind: &str) -> Xml {
+    Xml {
+        kind: kind.into(),
+        children: vec![Xml {
+            kind: "Panel".into(),
+            id: Some("ScrollThumb".into()),
+            classes: vec!["ScrollThumb".into()],
+            ..Default::default()
+        }],
+        ..Default::default()
+    }
+}
+
 fn synth_label_xml(text: Option<&str>, html: Option<&str>, id: Option<&str>) -> Xml {
     let mut attributes = vec![Attribute {
         name: "hittest".into(),
@@ -225,6 +242,7 @@ impl Ui {
             binding: Default::default(),
             synth_label: None,
             placeholder: None,
+            synth_scrollbar: false,
         });
         let state = State {
             disabled: !flag("enabled", true),
@@ -321,11 +339,25 @@ impl Ui {
             }
         }
 
+        let mut mounted_direct_into_slot = false;
         for child in defaults {
-            self.mount_child(ctx, slot, id, child, depth + 1, template_scope)?;
+            let child_slot = self.mount_child(ctx, slot, id, child, depth + 1, template_scope)?;
+            if !mounted_direct_into_slot
+                && xml.kind == "DOTASettingsEnum"
+                && self.rows[child_slot].name.as_deref() == Some("values")
+            {
+                let values_id = self.rows[child_slot].id;
+                for authored in direct_xml_children {
+                    self.mount_child(ctx, child_slot, values_id, authored, depth + 2, scope)?;
+                }
+                self.nodes[child_slot].end = self.rows.len();
+                mounted_direct_into_slot = true;
+            }
         }
-        for child in direct_xml_children {
-            self.mount_child(ctx, slot, id, child, depth + 1, scope)?;
+        if !mounted_direct_into_slot {
+            for child in direct_xml_children {
+                self.mount_child(ctx, slot, id, child, depth + 1, scope)?;
+            }
         }
 
         if is_dropdown {
@@ -476,6 +508,27 @@ impl Ui {
             }
         }
 
+        if !is_scrollbar_kind(&xml.kind) {
+            let scroll_axes = self
+                .css
+                .may_scroll(&self.rows, slot, &self.nodes[slot].inline);
+            for (axis, bar_kind) in [
+                (0usize, "HorizontalScrollBar"),
+                (1usize, "VerticalScrollBar"),
+            ] {
+                if scroll_axes[axis]
+                    && !self.nodes[slot]
+                        .children
+                        .iter()
+                        .any(|&c| self.rows[c].kind == bar_kind)
+                {
+                    let bar = synth_scrollbar_xml(bar_kind);
+                    let sb_slot = self.mount_child(ctx, slot, id, &bar, depth + 1, scope)?;
+                    self.nodes[sb_slot].synth_scrollbar = true;
+                }
+            }
+        }
+
         if parent.is_none() {
             let deferred = std::mem::take(&mut ctx.deferred_dropdowns);
             for dd in deferred {
@@ -500,6 +553,7 @@ impl Ui {
                 let options: Vec<PanelId> = self.nodes[menu_slot]
                     .children
                     .iter()
+                    .filter(|&&c| !is_scrollbar_kind(&self.rows[c].kind))
                     .map(|&c| self.rows[c].id)
                     .collect();
                 let dd_idx = self.dropdowns.len();

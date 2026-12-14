@@ -19,11 +19,14 @@ mod scenarios {
     mod feed;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod glyphs;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod hud_interactions;
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
     mod keys;
     mod local_lobby;
+    mod menu;
     mod network;
     mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]

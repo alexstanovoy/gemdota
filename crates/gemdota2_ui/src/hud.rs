@@ -25,9 +25,16 @@ mod tooltip;
 mod transport;
 pub use crate::SpecialValue;
 use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
+use heatel::panorama::StyleInclude;
 use slots::Slots;
+
+const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
+pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";
+const HUD_CSS_PATH: &str = "panorama/styles/gemdota/hud.vcss_c";
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
-pub use status::{BuffSlot, HeroStats, PrimaryAttribute, Resource, Stats, TopBar, TopPlayer};
+pub use status::{
+    BuffSlot, HeroStats, PrimaryAttribute, Resource, Stats, TopBar, TopPlayer, UltStatus,
+};
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{
     Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody, UnitDamageArmor,
@@ -120,6 +127,9 @@ impl Hud {
             return Err(Error::Limit("ability capacity"));
         }
         let mut hud = stock.layout("DOTAHud")?;
+        hud.styles.push(StyleInclude {
+            path: HUD_CSS_INCLUDE.into(),
+        });
         let tree = root(&mut hud)?;
         tree.classes
             .extend(["Reborn", "IsInGame", "ShowLowerHUD", "ShowMinimap"].map(String::from));
@@ -132,8 +142,10 @@ impl Hud {
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
+        transport::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
-        let mut ui = stock.mount(doc)?;
+        let mut ui =
+            stock.mount_with_styles(doc, |path| (path == HUD_CSS_PATH).then_some(HUD_CSS))?;
         let tooltips = tooltip::Tooltips::new(&mut ui)?;
         let chat = chat::Chat::new(&mut ui, chat_capacity)?;
         let buttons = controls::Controls::new(&ui)?;
@@ -205,8 +217,14 @@ impl Hud {
     pub fn scan_panel(&self) -> PanelId {
         self.buttons.scan_panel()
     }
+    pub fn courier_panel(&self) -> PanelId {
+        self.buttons.courier_panel()
+    }
     pub fn courier_select_panel(&self) -> PanelId {
         self.buttons.courier_select_panel()
+    }
+    pub fn set_alt_pressed(&mut self, held: bool) -> Result<(), Error> {
+        self.status.set_alt_pressed(&mut self.ui, held)
     }
     pub fn stats_tooltip_panel(&self) -> PanelId {
         self.status.stats_tooltip_panel()

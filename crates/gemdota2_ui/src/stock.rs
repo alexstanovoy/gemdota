@@ -182,12 +182,6 @@ impl<'a> Stock<'a> {
         Ok(read_layout(&bytes)?)
     }
 
-    pub(crate) fn stylesheet(&mut self, raw: &str) -> Result<heatel::panorama::Stylesheet, Error> {
-        let path = crate::cascade::style_path(raw)?;
-        let bytes = (self.read)(&path).ok_or(Error::MissingSheet(path))?;
-        Ok(read_style(&bytes)?)
-    }
-
     pub fn open(mut self, tag: &str) -> Result<Ui, Error> {
         let layout = self.layout(tag)?;
         self.mount(layout.into())

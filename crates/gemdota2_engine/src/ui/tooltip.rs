@@ -108,10 +108,10 @@ pub(super) fn resolve(
             });
         }
         if let Some(index) = hud.buff_panels().iter().position(|&id| id == cursor) {
-            return buff_tooltip(ui, cursor, unit?, false, index, rate);
+            return buff_tooltip(ui, cursor, unit?, false, index, rate, art);
         }
         if let Some(index) = hud.debuff_panels().iter().position(|&id| id == cursor) {
-            return buff_tooltip(ui, cursor, unit?, true, index, rate);
+            return buff_tooltip(ui, cursor, unit?, true, index, rate, art);
         }
         if cursor == hud.gold_panel() {
             let p = player?;
@@ -207,12 +207,20 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Item(details),
             });
         }
-        if cursor == hud.courier_select_panel()
-            && let Some(tok) = opt_token(ui, "DOTA_HUD_SelectCourier")
+        let courier_select = hud.courier_select_panel();
+        let over_courier_select = cursor == courier_select
+            || (cursor == hud.courier_panel()
+                && ui.pointer_pos().is_some_and(|pt| {
+                    ui.panel(courier_select)
+                        .is_ok_and(|p| p.geometry.visible && p.geometry.bounds().contains(pt))
+                }));
+        if over_courier_select
+            && let Some(tok) = opt_token(ui, "dota_settings_selectcourier")
+                .or_else(|| opt_token(ui, "DOTA_HUD_SelectCourier"))
         {
             return Some(hud::Tooltip {
                 target: target(ui, cursor)?,
-                side: edge(ui, cursor, cursor, hud::Edge::Above),
+                side: edge(ui, cursor, courier_select, hud::Edge::Above),
                 body: hud::TooltipBody::Text {
                     title: None,
                     text: tok,
@@ -220,8 +228,13 @@ pub(super) fn resolve(
                 },
             });
         }
+        if let Some(index) = hud.top_player_panels().iter().position(|&id| id == cursor)
+            && let Some(tip) = topbar_tooltip(ui, frame, cursor, index, rate, art)
+        {
+            return Some(tip);
+        }
         if let Some(handler) = ui.panel(cursor).ok().and_then(|p| p.attr("onmouseover"))
-            && let Some(tip) = resolve_xml_handler(ui, cursor, handler, unit, rate)
+            && let Some(tip) = resolve_xml_handler(ui, cursor, handler, frame, unit, rate)
         {
             return Some(tip);
         }
@@ -234,6 +247,7 @@ fn resolve_xml_handler(
     ui: &Ui,
     panel: PanelId,
     handler: &str,
+    frame: &WorldFrame<'_>,
     unit: Option<&UnitView>,
     rate: TickRate,
 ) -> Option<hud::Tooltip> {
@@ -244,6 +258,26 @@ fn resolve_xml_handler(
             target: target(ui, panel)?,
             side: edge(ui, panel, panel, hud::Edge::Above),
             body: hud::TooltipBody::UnitDamageArmor(Box::new(info)),
+        });
+    }
+    if trimmed.contains("DOTAHUDShowRoshanTimerTooltip") {
+        let roshan = super::controls::compute_boss_timers(frame).roshan?;
+        let text_key = match roshan.status {
+            hud::RoshanStatus::Alive => "DOTA_Tooltip_RoshanTimerMessage_RoshanIsAlive",
+            hud::RoshanStatus::BaseTimer => "DOTA_Tooltip_RoshanTimerMessage_BaseTime",
+            hud::RoshanStatus::VariableTimer => "DOTA_Tooltip_RoshanTimerMessage_VariableTime",
+            hud::RoshanStatus::AegisHeld => "DOTA_Tooltip_RoshanTimerMessage_AegisHeld",
+        };
+        let text = opt_token(ui, text_key)?;
+        let title = opt_token(ui, "dota_page_match_details_kill_info_roshan");
+        return Some(hud::Tooltip {
+            target: target(ui, panel)?,
+            side: edge(ui, panel, panel, hud::Edge::Right),
+            body: hud::TooltipBody::Text {
+                title,
+                text,
+                style_class: None,
+            },
         });
     }
     if let Some((title_raw, text_raw, style_class)) = parse_text_tooltip_call(trimmed) {
@@ -594,6 +628,7 @@ fn buff_tooltip(
     harmful: bool,
     index: usize,
     rate: TickRate,
+    art: &TooltipArt<'_>,
 ) -> Option<hud::Tooltip> {
     let effect = visible_effects(unit, harmful).nth(index)?;
     let def = dotaoss_core::effect_def(effect.id)?;
@@ -623,6 +658,28 @@ fn buff_tooltip(
             (name, desc)
         }
     };
+    let (inflictor_key, level) = match effect.inflictor {
+        Some(Inflictor::Ability(ab)) => {
+            let key = dotaoss_core::ability_def(ab).map(|a| a.key);
+            let lvl = unit
+                .abilities
+                .iter()
+                .find(|a| a.id == ab)
+                .and_then(|a| a.level)
+                .map(u16::from)
+                .filter(|&l| l > 0);
+            (key, lvl)
+        }
+        Some(Inflictor::Item(it)) => (dotaoss_core::item_def(it).map(|i| i.key), Some(1)),
+        _ => (None, None),
+    };
+    let mut specials = inflictor_key
+        .and_then(|k| art.ability_specials.get(k))
+        .cloned()
+        .unwrap_or_default();
+    if let Some(raw_desc) = ui.locale().get(&description) {
+        append_modifier_property_specials(raw_desc, effect, unit, level, &mut specials);
+    }
     let seconds = effect.ticks_left.map(|t| ticks_to_secs(t, rate));
     Some(hud::Tooltip {
         target: target(ui, panel)?,
@@ -631,6 +688,207 @@ fn buff_tooltip(
             name,
             description,
             seconds,
+            level,
+            specials,
+        },
+    })
+}
+
+/// Resolve stock Dota `%dMODIFIER_PROPERTY_*%` / `%fMODIFIER_PROPERTY_*%` placeholders generically
+/// from effect stack counts, cooked inflictor ability specials, and live unit attribute deltas.
+fn append_modifier_property_specials(
+    raw: &str,
+    effect: &EffectView,
+    unit: &UnitView,
+    level: Option<u16>,
+    specials: &mut Vec<SpecialValue>,
+) {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'%') else {
+            break;
+        };
+        let end = start + rel_end;
+        if end == start {
+            i = end + 1;
+            continue;
+        }
+        let token = &raw[start..end];
+        let lower = token.to_ascii_lowercase();
+        if let Some(prop) = lower
+            .strip_prefix("dmodifier_property_")
+            .or_else(|| lower.strip_prefix("fmodifier_property_"))
+            && !specials.iter().any(|s| s.name.as_ref() == lower)
+        {
+            let resolved = resolve_modifier_property(prop, effect, unit, level, specials);
+            specials.push(SpecialValue {
+                name: Arc::from(lower),
+                levels: alloc::vec![Arc::from(resolved)],
+            });
+        }
+        i = end + 1;
+    }
+}
+
+fn resolve_modifier_property(
+    prop: &str,
+    effect: &EffectView,
+    unit: &UnitView,
+    level: Option<u16>,
+    specials: &[SpecialValue],
+) -> String {
+    if let Some(stacks) = effect.stacks {
+        return stacks.to_string();
+    }
+    let keywords: &[&str] = if prop.contains("strength") {
+        &["strength", "str"]
+    } else if prop.contains("agility") {
+        &["agility", "agi"]
+    } else if prop.contains("intellect") {
+        &["intellect", "int"]
+    } else if prop.contains("armor") {
+        &["armor"]
+    } else if prop.contains("movespeed") {
+        &["movespeed", "move_speed", "speed", "slow"]
+    } else if prop.contains("attackspeed") {
+        &["attack_speed", "attackspeed"]
+    } else if prop.contains("damage") {
+        &["damage", "dmg"]
+    } else if prop.contains("magical_resistance") {
+        &["magic_resist", "magical_resist", "resistance"]
+    } else if prop.contains("health_regen") || prop.contains("hp_regen") {
+        &["regen", "health_regen"]
+    } else if prop.contains("mana_regen") {
+        &["mana_regen", "regen"]
+    } else if prop.contains("evasion") {
+        &["evasion"]
+    } else if prop.contains("cast_range") {
+        &["cast_range", "range"]
+    } else if prop.contains("attack_range") {
+        &["attack_range", "range"]
+    } else if prop.contains("cooldown") {
+        &["cooldown"]
+    } else if prop.contains("lifesteal") {
+        &["lifesteal"]
+    } else if prop.contains("health") {
+        &["health", "hp"]
+    } else if prop.contains("mana") {
+        &["mana"]
+    } else {
+        &[]
+    };
+    let idx = level.unwrap_or(1).saturating_sub(1) as usize;
+    for kw in keywords {
+        if let Some(spec) = specials.iter().find(|s| s.name.contains(kw))
+            && let Some(val) = spec.levels.get(idx).or_else(|| spec.levels.last())
+        {
+            return val.to_string();
+        }
+    }
+    if let Some(hero_id) = unit.hero
+        && let Some(def) = dotaoss_core::hero_def(hero_id)
+    {
+        let base = dotaoss_core::attributes_at_level(def.unit, unit.level);
+        if prop.contains("strength") {
+            return (unit.attributes.strength.to_int() - base.strength.to_int())
+                .max(0)
+                .to_string();
+        }
+        if prop.contains("agility") {
+            return (unit.attributes.agility.to_int() - base.agility.to_int())
+                .max(0)
+                .to_string();
+        }
+        if prop.contains("intellect") {
+            return (unit.attributes.intelligence.to_int() - base.intelligence.to_int())
+                .max(0)
+                .to_string();
+        }
+    }
+    String::from("0")
+}
+
+fn topbar_tooltip(
+    ui: &Ui,
+    frame: &WorldFrame<'_>,
+    panel: PanelId,
+    index: usize,
+    rate: TickRate,
+    art: &TooltipArt<'_>,
+) -> Option<hud::Tooltip> {
+    let (team, team_idx) = if index < 5 {
+        (dotaoss_proto::Team::Radiant, index)
+    } else {
+        (dotaoss_proto::Team::Dire, index - 5)
+    };
+    let p = frame
+        .players()
+        .iter()
+        .filter(|row| row.team == team)
+        .nth(team_idx)?;
+    let enemy = matches!(frame.perspective(), crate::api::Perspective::Team(vt) if vt != p.team);
+    let hovered = ui.hovered();
+    let ult_panel = ui.resolve(panel, "TopBarUltIndicator").ok();
+    let over_ult = ult_panel.is_some_and(|u| {
+        let mut cur = hovered;
+        while let Some(id) = cur {
+            if id == u {
+                return true;
+            }
+            if id == panel {
+                break;
+            }
+            cur = ui.panel(id).ok().and_then(|row| row.parent);
+        }
+        false
+    });
+    if over_ult && !enemy {
+        let abilities = frame
+            .hero(p.slot)
+            .map(|h| h.observation().abilities.as_slice())
+            .or_else(|| p.kit.as_ref().map(|k| k.abilities.as_slice()))?;
+        let ult = abilities
+            .iter()
+            .find(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.ultimate))
+            .or_else(|| abilities.iter().rfind(|a| a.visible))?;
+        if ult.level.unwrap_or(0) > 0 {
+            let details = ability_details(
+                ui,
+                AbilityQuery {
+                    id: ult.id,
+                    level: ult.level.map(u16::from),
+                    current_mana: ult.mana_cost,
+                    aim: ult.aim,
+                    passive: ult.passive,
+                },
+                rate,
+                art.ability_icons,
+                art.ability_specials,
+            )?;
+            let anchor = ult_panel.unwrap_or(panel);
+            return Some(hud::Tooltip {
+                target: target(ui, anchor)?,
+                side: edge(ui, anchor, anchor, hud::Edge::Below),
+                body: hud::TooltipBody::Ability(details),
+            });
+        }
+    }
+    let hero_def = dotaoss_core::hero_def(p.hero)?;
+    let text = opt_token(ui, hero_def.key)?;
+    let anchor = ui.resolve(panel, "HeroImage").unwrap_or(panel);
+    Some(hud::Tooltip {
+        target: target(ui, anchor)?,
+        side: edge(ui, anchor, anchor, hud::Edge::Below),
+        body: hud::TooltipBody::Text {
+            title: None,
+            text,
+            style_class: None,
         },
     })
 }

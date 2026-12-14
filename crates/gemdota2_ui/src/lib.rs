@@ -196,6 +196,7 @@ struct Node {
     binding: dialog::Binding,
     synth_label: Option<usize>,
     placeholder: Option<usize>,
+    synth_scrollbar: bool,
 }
 
 impl Node {

@@ -1503,6 +1503,7 @@ fn stock_command_buttons_death_and_victory_follow_disclosed_actions() {
         buyback: Some(Buyback {
             cost: 310,
             cooldown_seconds: 0,
+            not_enough_gold: false,
             action: action(5),
         }),
     });
@@ -1863,6 +1864,8 @@ fn tooltip_switches_keep_their_own_data_and_target_arrow() {
                     .token("DOTA_Tooltip_ability_axe_berserkers_call_Description")
                     .unwrap(),
                 seconds: Some(62),
+                level: None,
+                specials: Vec::new(),
             },
             "1:02",
         ),
@@ -2422,10 +2425,153 @@ fn settings_enum_buttons_resolve_styles_under_sub_layout_scoping() {
             );
         }
     };
-    // Plain DOTASettingsEnum inherits `DOTASettingsEnum .EnumButton { margin-bottom: 13px; }`.
-    check_enum("dota_player_units_auto_attack_mode", 13);
-    // Minimap DOTASettingsEnum inherits higher-specificity `.MinimapOptionsRow .MinimapOptionsContainer .EnumButton { margin: 0px 2px 2px 6px; }`.
+    // Declarative settings.css normalizes DOTASettingsEnum .EnumButton to match stock `.EnumButton` (2px bottom margin)
+    // and reparents authored RadioButtons into template `#values`.
+    check_enum("dota_player_units_auto_attack_mode", 2);
     check_enum("dota_minimap_position_option", 2);
+    let aa_field = screen
+        .fields()
+        .iter()
+        .find(|f| f.name == "dota_player_units_auto_attack_mode")
+        .unwrap();
+    let values = screen.ui.resolve(aa_field.panel, "values").unwrap();
+    if let FieldKind::Choice(options) = &aa_field.kind {
+        for &(opt_id, _) in options {
+            assert_eq!(
+                screen.ui.panel(opt_id).unwrap().parent,
+                Some(values),
+                "DOTASettingsEnum authored RadioButtons must mount inside template #values"
+            );
+        }
+    }
+}
+
+#[test]
+fn settings_reset_defaults_buttons_and_vertical_scrollbar_are_interactive() {
+    use gemdota2_ui::{
+        Pointer, PointerEvent, UiTime,
+        menu::{ResetScope, SettingAction, Settings},
+    };
+    let mut screen = Settings::mount(mount(49), |_| true).unwrap();
+    let body = screen.ui.resolve(screen.ui.root(), "SettingsBody").unwrap();
+    let sb = screen
+        .ui
+        .descendants(body)
+        .unwrap()
+        .iter()
+        .find(|p| p.parent == Some(body) && p.kind == "VerticalScrollBar")
+        .map(|p| p.id)
+        .expect("SettingsBody with overflow: squish scroll must synthesize VerticalScrollBar");
+    let thumb = screen
+        .ui
+        .resolve(sb, "ScrollThumb")
+        .expect("VerticalScrollBar must synthesize #ScrollThumb");
+    let sb_geom = screen.ui.panel(sb).unwrap().geometry;
+    let thumb_geom0 = screen.ui.panel(thumb).unwrap().geometry;
+    assert!(sb_geom.visible && sb_geom.rect.size[0] > U::ZERO && sb_geom.rect.size[1] > U::px(100));
+    assert!(
+        thumb_geom0.visible
+            && thumb_geom0.rect.size[0] > U::ZERO
+            && thumb_geom0.rect.size[1] >= U::px(32)
+            && thumb_geom0.rect.size[1] < sb_geom.rect.size[1],
+        "ScrollThumb must be proportionally sized inside track: thumb={:?} track={:?}",
+        thumb_geom0.rect,
+        sb_geom.rect
+    );
+    // Dragging the thumb down scrolls SettingsBody and moves the thumb downward.
+    let drag_start = [
+        thumb_geom0.rect.origin[0] + U::from_raw(thumb_geom0.rect.size[0].raw() / 2),
+        thumb_geom0.rect.origin[1] + U::from_raw(thumb_geom0.rect.size[1].raw() / 2),
+    ];
+    let drag_end = [drag_start[0], drag_start[1] + U::px(180)];
+    screen
+        .ui
+        .pointer(
+            UiTime::from_micros(100),
+            Pointer::Mouse,
+            PointerEvent::Down(drag_start),
+        )
+        .unwrap();
+    screen
+        .ui
+        .pointer(
+            UiTime::from_micros(101),
+            Pointer::Mouse,
+            PointerEvent::Move(drag_end),
+        )
+        .unwrap();
+    screen
+        .ui
+        .pointer(
+            UiTime::from_micros(102),
+            Pointer::Mouse,
+            PointerEvent::Up(drag_end),
+        )
+        .unwrap();
+    let scroll_after_drag = screen.ui.panel(body).unwrap().geometry.scroll[1];
+    let thumb_geom1 = screen.ui.panel(thumb).unwrap().geometry;
+    assert!(
+        scroll_after_drag > U::px(100),
+        "dragging ScrollThumb must scroll SettingsBody, got {scroll_after_drag:?}"
+    );
+    assert!(
+        thumb_geom1.rect.origin[1] > thumb_geom0.rect.origin[1] + U::px(100),
+        "ScrollThumb must move with scroll position: before={:?} after={:?}",
+        thumb_geom0.rect,
+        thumb_geom1.rect
+    );
+
+    // Every ResetDefaultsButton scope must be hittable and activatable when its section is scrolled into view.
+    for (scope, section_name) in [
+        (ResetScope::Hotkeys, "HotkeysSection"),
+        (ResetScope::Video, "GraphicsSection"),
+        (ResetScope::Audio, "AudioSection"),
+        (ResetScope::PingWheel, "CommunicationWheelSection"),
+    ] {
+        let btn = screen
+            .reset_button(scope)
+            .unwrap_or_else(|| panic!("missing ResetDefaultsButton for {scope:?}"));
+        let section = screen.section_by_name(section_name).unwrap();
+        screen.select(section).unwrap();
+        screen.scroll_to_panel(btn).unwrap();
+        screen.ui.flush();
+        let geom = screen.ui.panel(btn).unwrap().geometry;
+        assert!(
+            geom.visible && geom.hittable,
+            "ResetDefaultsButton ({scope:?}) must be visible and hittable: {geom:?}"
+        );
+        let center = [
+            geom.rect.origin[0] + U::from_raw(geom.rect.size[0].raw() / 2),
+            geom.rect.origin[1] + U::from_raw(geom.rect.size[1].raw() / 2),
+        ];
+        screen
+            .ui
+            .pointer(
+                UiTime::from_micros(200 + scope as u64 * 10),
+                Pointer::Mouse,
+                PointerEvent::Down(center),
+            )
+            .unwrap();
+        let res = screen
+            .ui
+            .pointer(
+                UiTime::from_micros(201 + scope as u64 * 10),
+                Pointer::Mouse,
+                PointerEvent::Up(center),
+            )
+            .unwrap();
+        let act = res.activate.and_then(|t| screen.action(t));
+        assert_eq!(
+            act,
+            Some(SettingAction::ResetDefaults(scope)),
+            "clicking ResetDefaultsButton ({scope:?}) at {center:?} must activate ResetDefaults({scope:?}); hit={:?}",
+            screen
+                .ui
+                .hit_test(center)
+                .and_then(|id| screen.ui.panel(id).ok())
+                .map(|p| (p.id, p.name.clone(), p.kind.clone()))
+        );
+    }
 }
 
 #[test]
@@ -3104,6 +3250,16 @@ fn stock_stat_branch_hotkey_collapses_when_unbound_and_displays_bound_key() {
         Visibility::Visible
     );
     assert!(hud.ui.panel(hk).unwrap().geometry.rect.size[0] >= U::px(14));
+    assert!(
+        hud.ui.panel(hk).unwrap().geometry.rect.size[0] <= U::px(80),
+        "StatBranchHotkey must remain compact, got {:?}",
+        hud.ui.panel(hk).unwrap().geometry.rect.size
+    );
+    assert!(
+        hud.ui.panel(cb).unwrap().geometry.rect.size[0] < U::px(1200),
+        "center_block must not stretch full-width when StatBranchHotkey is visible, got {:?}",
+        hud.ui.panel(cb).unwrap().geometry.rect.size
+    );
     assert_eq!(
         hud.ui
             .descendants(hk)
@@ -3148,6 +3304,7 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
                     roshan: Some(RoshanTimer {
                         status: RoshanStatus::Alive,
                         spectator: true,
+                        night: false,
                         exact_seconds: None,
                         progress: None,
                     }),
@@ -3265,6 +3422,7 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
                     roshan: Some(RoshanTimer {
                         status: RoshanStatus::BaseTimer,
                         spectator: true,
+                        night: false,
                         exact_seconds: Some(300),
                         progress: None,
                     }),
@@ -3476,17 +3634,28 @@ fn stock_shop_large_category_blocks_and_centered_combines_with_connectors() {
         "CombineParts midpoint {parts_mid} not centered on ItemCombines {ic_mid}"
     );
     let conn_box = ui.resolve(ic, "ConnectorsContainer").unwrap();
-    let conn_ids: std::collections::BTreeSet<_> = ui
+    let conn_panels: Vec<_> = ui
         .descendants(conn_box)
         .unwrap()
         .iter()
         .filter(|p| p.geometry.visible && p.classes.iter().any(|c| c == "Connector"))
-        .map(|p| p.id)
+        .map(|p| (p.id, p.style.transform.rotation))
         .collect();
-    assert!(
-        conn_ids.len() >= 6,
-        "expected visible top + bottom .Connector segments, got {}",
+    let conn_ids: std::collections::BTreeSet<_> = conn_panels.iter().map(|&(id, _)| id).collect();
+    // 1 upgrade + 4 recipe parts = 5 direct diagonal .Connector beams.
+    assert_eq!(
+        conn_ids.len(),
+        5,
+        "expected 5 diagonal .Connector beams (1 upgrade + 4 parts), got {}",
         conn_ids.len()
+    );
+    let angled = conn_panels
+        .iter()
+        .filter(|&&(_, rot)| rot != 0 && rot.abs() != 16384 && rot.abs() != 32768)
+        .count();
+    assert_eq!(
+        angled, 4,
+        "expected 4 diagonally rotated part connectors, got {angled} ({conn_panels:?})"
     );
     let dl = ui.draw_list();
     let conn_quads = dl
@@ -3495,7 +3664,7 @@ fn stock_shop_large_category_blocks_and_centered_combines_with_connectors() {
         .filter(|q| conn_ids.contains(&q.panel))
         .count();
     assert!(
-        conn_quads >= 6,
+        conn_quads >= 5,
         "expected rendered .Connector quads in #ConnectorsContainer, got {conn_quads}"
     );
 }

@@ -1,5 +1,22 @@
 /* Compact modifier for stock DOTADashboard #FriendlistBottom + DOTAProfileBattleStatsPage #Header,
-   and conditional bottom-right Active Match dock. */
+   declarative TopBar right-rail fill & Exit slot mask, and conditional bottom-right Active Match dock. */
+#TopBarRightFill {
+    x: 891px;
+    y: 0px;
+    width: 970px;
+    height: 61px;
+    transform-origin: 0% 0%;
+    transform: skewX(-19deg);
+    background-image: url("s2r://panorama/images/topbar/topbar_png.vtex");
+    background-size: 2750px 164px;
+    background-position: -1755px 0px;
+    background-repeat: no-repeat;
+}
+#TopBarDefaultBackground {
+    width: 77px;
+    height: 61px;
+    opacity-mask: url("s2r://panorama/images/topbar/armory_backer_exit_hover_png.vtex") 1.0;
+}
 #FriendlistBottom:hover {
     brightness: 1.15;
 }

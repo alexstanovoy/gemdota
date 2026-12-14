@@ -64,6 +64,15 @@ pub struct BuffSlot {
     pub undispellable: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UltStatus {
+    #[default]
+    Unlearned,
+    Ready,
+    ReadyNoMana,
+    OnCooldown,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TopPlayer {
     pub hero: Option<HeroId>,
@@ -72,6 +81,9 @@ pub struct TopPlayer {
     pub disconnected: bool,
     pub health: Option<Ratio>,
     pub mana: Option<Ratio>,
+    pub enemy: bool,
+    pub ult: UltStatus,
+    pub buyback_ready: bool,
     pub action: Option<ActionId>,
     pub selected: bool,
 }
@@ -80,6 +92,7 @@ pub struct TopPlayer {
 pub struct TopBar {
     pub game_seconds: Option<i32>,
     pub night: bool,
+    pub alt_pressed: bool,
     pub radiant_score: u16,
     pub dire_score: u16,
     pub radiant: [TopPlayer; 5],
@@ -231,11 +244,23 @@ impl Status {
         &self.debuff_panels
     }
 
+    pub fn set_alt_pressed(&mut self, ui: &mut Ui, held: bool) -> Result<(), Error> {
+        ui.toggle(ui.root(), "AltPressed", held)?;
+        if let Ok(death_panel) = ui.named("death_panel_buyback") {
+            ui.toggle(death_panel, "AltPressed", held)?;
+        }
+        if let Some(prev) = &mut self.previous {
+            prev.alt_pressed = held;
+        }
+        Ok(())
+    }
+
     fn hero(&self, ui: &mut Ui, hero: Option<&HeroStats>) -> Result<(), Error> {
-        ui.toggle(self.health, "ValidUnit", hero.is_some())?;
-        ui.toggle(self.stats, "ShowDamageArmorMovement", hero.is_some())?;
-        ui.toggle(self.attrs, "ShowStrAgiInt", hero.is_some())?;
-        ui.set_visible(self.attrs, hero.is_some())?;
+        let has_body = hero.is_some_and(|h| h.health.maximum > 0);
+        ui.toggle(self.health, "ValidUnit", has_body)?;
+        ui.toggle(self.stats, "ShowDamageArmorMovement", has_body)?;
+        ui.toggle(self.attrs, "ShowStrAgiInt", has_body)?;
+        ui.set_visible(self.attrs, has_body)?;
         ui.set_visible(self.xp, hero.is_some())?;
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
         ui.toggle(self.xp, "ShowXPBar", show_xp)?;
@@ -442,6 +467,12 @@ impl Status {
             ui.toggle(self.top, "DayTime", !board.night)?;
             ui.toggle(self.top, "NightTime", board.night)?;
         }
+        if previous.is_none_or(|p| p.alt_pressed != board.alt_pressed) {
+            ui.toggle(ui.root(), "AltPressed", board.alt_pressed)?;
+            if let Ok(death_panel) = ui.named("death_panel_buyback") {
+                ui.toggle(death_panel, "AltPressed", board.alt_pressed)?;
+            }
+        }
         ui.number(self.top, "radiant_score", i32::from(board.radiant_score))?;
         ui.number(self.top, "dire_score", i32::from(board.dire_score))?;
         let time = ui.resolve(self.top, "GameTime")?;
@@ -466,6 +497,7 @@ impl Status {
             ui.set_selected(portrait, player.selected)?;
             ui.toggle(id, "Dead", player.respawn_seconds.is_some())?;
             ui.toggle(id, "Disconnected", player.disconnected)?;
+            ui.toggle(id, "EnemyTeam", player.enemy)?;
             ui.number(
                 id,
                 "respawn_seconds",
@@ -473,6 +505,32 @@ impl Status {
             )?;
             ui.set_progress(ui.resolve(id, "HealthBar")?, player.health)?;
             ui.set_progress(ui.resolve(id, "ManaBar")?, player.mana)?;
+            if let Ok(ult_panel) = ui.resolve(id, "TopBarUltIndicator") {
+                let show_ult = !player.enemy && player.ult != UltStatus::Unlearned;
+                ui.toggle(ult_panel, "UltLearned", show_ult)?;
+                ui.toggle(
+                    ult_panel,
+                    "UltReady",
+                    show_ult && player.ult == UltStatus::Ready,
+                )?;
+                ui.toggle(
+                    ult_panel,
+                    "UltReadyNoMana",
+                    show_ult && player.ult == UltStatus::ReadyNoMana,
+                )?;
+                ui.toggle(
+                    ult_panel,
+                    "UltOnCooldown",
+                    show_ult && player.ult == UltStatus::OnCooldown,
+                )?;
+            }
+            if let Ok(respawn_container) = ui.resolve(id, "RespawnContainer") {
+                ui.toggle(
+                    respawn_container,
+                    "BuybackReady",
+                    !player.enemy && player.buyback_ready,
+                )?;
+            }
         }
         self.previous = Some(board.clone());
         Ok(())

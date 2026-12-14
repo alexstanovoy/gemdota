@@ -261,7 +261,10 @@ impl MatchHud {
     }
 
     pub fn set_alt_held(&mut self, held: bool) {
-        self.alt_held = held;
+        if self.alt_held != held {
+            self.alt_held = held;
+            let _ = self.hud.set_alt_pressed(held).ok();
+        }
     }
 
     /// Synchronize active key bindings so `<DOTAHotkey>` HUD panels reflect live bindings.
@@ -521,7 +524,11 @@ impl MatchHud {
             .and_then(|slot| frame.hero(slot))
             .map(|hero| hero.observation());
         if let Some(seat) = inspected_seat {
-            self.slots(frame, seat, unit, can_command)?;
+            let dead_kit = unit
+                .is_none()
+                .then(|| player.and_then(|p| p.kit.as_ref()))
+                .flatten();
+            self.slots(frame, seat, unit, dead_kit, can_command)?;
         } else {
             self.controls.clear();
             self.abilities.clear();
@@ -688,12 +695,16 @@ impl MatchHud {
         let bosses = controls::compute_boss_timers(frame);
         let (death, glyph, scan) = if can_command && let Some(active_player) = player {
             (
-                self.controls.death(frame, active_player)?,
+                self.controls.death(frame, active_player, true)?,
                 self.controls.glyph(frame)?,
                 self.controls.scan(frame, active_player)?,
             )
         } else {
             self.controls.clear();
+            let death = match player {
+                Some(active_player) => self.controls.death(frame, active_player, false)?,
+                None => None,
+            };
             let glyph = player
                 .and_then(|p| frame.glyph_for(p.team))
                 .map(|g| hud::TeamAbility {
@@ -707,9 +718,10 @@ impl MatchHud {
                 charges: Some(u16::from(s.charges)),
                 ..Default::default()
             });
-            (None, glyph, scan)
+            (death, glyph, scan)
         };
         let mut top = scoreboard(frame)?;
+        top.alt_pressed = self.alt_held;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(unit);
         let portrait = player.and_then(|p| {
@@ -774,11 +786,32 @@ impl MatchHud {
             gold,
             flipped: self.flipped,
             abilities: &self.abilities,
-            inventory: unit
-                .map(|actor| inventory(actor, frame.rate(), &self.item_icons))
-                .transpose()?
-                .unwrap_or_default(),
-            hero: player.zip(unit).map(|(p, actor)| stats(actor, p)),
+            inventory: if let Some(actor) = unit {
+                inventory(
+                    &actor.items,
+                    actor.town_portal.as_ref(),
+                    actor.neutral.as_ref(),
+                    actor.mana,
+                    frame.rate(),
+                    &self.item_icons,
+                )?
+            } else if let Some(kit) = player.and_then(|p| p.kit.as_ref()) {
+                inventory(
+                    &kit.items,
+                    kit.town_portal.as_ref(),
+                    kit.neutral.as_ref(),
+                    0,
+                    frame.rate(),
+                    &self.item_icons,
+                )?
+            } else {
+                hud::Inventory::default()
+            },
+            hero: match (player, unit) {
+                (Some(p), Some(actor)) => Some(stats(actor, p)),
+                (Some(p), None) if p.respawn_left > 0 => Some(dead_stats(p)),
+                _ => None,
+            },
             portrait,
             hero_class,
             scepter,
@@ -1274,6 +1307,7 @@ impl MatchHud {
         frame: &WorldFrame<'_>,
         seat: dotaoss_proto::SlotId,
         actor: Option<&UnitView>,
+        dead_kit: Option<&dotaoss_proto::Kit>,
         can_command: bool,
     ) -> Result<(), Error> {
         let stamp = frame.presented();
@@ -1284,18 +1318,21 @@ impl MatchHud {
         if changed_feed {
             self.controls.clear();
         }
-        let mut slots = actor.into_iter().flat_map(|unit| {
-            unit.abilities
-                .iter()
-                .enumerate()
-                .filter(|(_, ability)| ability.visible)
-                .map(move |(slot, ability)| (unit, slot, ability))
-        });
+        let ability_slice: &[dotaoss_proto::AbilityView] = match (actor, dead_kit) {
+            (Some(unit), _) => &unit.abilities,
+            (None, Some(kit)) => &kit.abilities,
+            (None, None) => &[],
+        };
+        let unit_mana = actor.map_or(0, |u| u.mana);
+        let mut slots = ability_slice
+            .iter()
+            .enumerate()
+            .filter(|(_, ability)| ability.visible);
         self.abilities.clear();
         for (index, button) in self.buttons.iter_mut().enumerate() {
             let visible = slots.next();
-            let binding = if can_command {
-                visible.and_then(|(unit, slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)))
+            let binding = if can_command && let Some(unit) = actor {
+                visible.and_then(|(slot, _)| Binding::at(unit, seat, AbilitySlot(slot as u8)))
             } else {
                 None
             };
@@ -1306,14 +1343,14 @@ impl MatchHud {
                     .ok_or(Error::Limit("ability binding revision"))?;
                 button.binding = binding;
             }
-            if let Some((unit, _, a)) = visible {
+            if let Some((_, a)) = visible {
                 let cost = a.mana_cost.unwrap_or(0);
                 self.abilities.push(hud::AbilitySlot {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
-                    enabled: !a.passive && a.enabled != Some(false),
+                    enabled: actor.is_some() && !a.passive && a.enabled != Some(false),
                     passive: a.passive,
                     learned: a.level.is_some_and(|level| level > 0),
-                    insufficient_mana: cost > unit.mana,
+                    insufficient_mana: actor.is_some() && cost > unit_mana,
                     mana_cost: cost
                         .try_into()
                         .map_err(|_| Error::Limit("ability mana cost"))?,
@@ -1321,7 +1358,8 @@ impl MatchHud {
                     charges: (a.charges > 0 || a.charge_restore_left > 0)
                         .then_some(u16::from(a.charges)),
                     icon: self.ability_icons.get(&a.id).cloned(),
-                    action: can_command.then(|| ActionId::new(index as u32, button.revision)),
+                    action: (can_command && actor.is_some())
+                        .then(|| ActionId::new(index as u32, button.revision)),
                     selected: a.on,
                     ..Default::default()
                 });
@@ -1661,7 +1699,10 @@ fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> 
 }
 
 fn inventory(
-    unit: &UnitView,
+    items: &[Option<ItemView>],
+    town_portal: Option<&ItemView>,
+    neutral: Option<&dotaoss_proto::NeutralEquipmentView>,
+    unit_mana: i32,
     rate: TickRate,
     icons: &BTreeMap<ItemId, Image>,
 ) -> Result<hud::Inventory, Error> {
@@ -1677,20 +1718,20 @@ fn inventory(
                 .mana_cost
                 .try_into()
                 .map_err(|_| Error::Limit("item mana cost"))?,
-            insufficient_mana: value.mana_cost > unit.mana,
+            insufficient_mana: value.mana_cost > unit_mana,
             learned: true,
             ..Default::default()
         })
     };
-    for (slot, value) in slots.items.iter_mut().zip(&unit.items) {
+    for (slot, value) in slots.items.iter_mut().zip(items) {
         if let Some(value) = value {
             *slot = item(value)?;
         }
     }
-    if let Some(scroll) = &unit.town_portal {
+    if let Some(scroll) = town_portal {
         slots.teleport = item(scroll)?;
     }
-    if let Some(neutral) = &unit.neutral {
+    if let Some(neutral) = neutral {
         slots.neutral.content = hud::ItemId::new(u32::from(neutral.artifact.0) + 1);
         slots.neutral.icon = icons.get(&neutral.artifact).cloned();
         slots.neutral.cooldown = cooldown(neutral.cooldown_left, rate)?;
@@ -1755,8 +1796,75 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
     }
 }
 
+fn dead_stats(player: &PlayerView) -> hud::HeroStats {
+    let kit = player.kit.as_ref();
+    let xp = dotaoss_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
+    let experience = kit.and_then(|_| match xp {
+        Some([base, next, ..]) => Ratio::fraction(
+            player.xp.saturating_sub(*base).max(0) as u32,
+            (next - base) as u32,
+        ),
+        _ => None,
+    });
+    let primary = dotaoss_core::hero_def(player.hero).map(|def| match def.unit.primary {
+        Some(dotaoss_proto::Attribute::Strength) => hud::PrimaryAttribute::Strength,
+        Some(dotaoss_proto::Attribute::Agility) => hud::PrimaryAttribute::Agility,
+        Some(dotaoss_proto::Attribute::Intelligence) => hud::PrimaryAttribute::Intelligence,
+        None => hud::PrimaryAttribute::Universal,
+    });
+    let max_hp = kit.map_or(0, |k| k.max_hp.max(0) as u32);
+    let max_mana = kit.map_or(0, |k| k.max_mana.max(0) as u32);
+    hud::HeroStats {
+        hero: crate::selection::hero_key(player.hero),
+        health: hud::Resource {
+            current: 0,
+            maximum: max_hp,
+            regen_tenths: 0,
+        },
+        mana: hud::Resource {
+            current: 0,
+            maximum: max_mana,
+            regen_tenths: 0,
+        },
+        level: u16::from(player.level),
+        experience,
+        dead: true,
+        stats: hud::Stats {
+            primary,
+            ..Default::default()
+        },
+    }
+}
+
+fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hud::UltStatus {
+    let ult = abilities
+        .iter()
+        .find(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.ultimate))
+        .or_else(|| abilities.iter().rfind(|a| a.visible));
+    let Some(ult) = ult else {
+        return hud::UltStatus::Unlearned;
+    };
+    if ult.level.unwrap_or(0) == 0 {
+        return hud::UltStatus::Unlearned;
+    }
+    if ult.cooldown_left > 0 {
+        return hud::UltStatus::OnCooldown;
+    }
+    if let Some(m) = mana
+        && ult.mana_cost.unwrap_or(0) > m
+    {
+        return hud::UltStatus::ReadyNoMana;
+    }
+    hud::UltStatus::Ready
+}
+
 fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
     let seconds = frame.game_time().micros().div_euclid(1_000_000);
+    let tick = frame.header().tick;
+    let viewer = match frame.perspective() {
+        Perspective::Team(team) => Some(team),
+        Perspective::Spectator => None,
+    };
     let mut top = hud::TopBar {
         game_seconds: Some(seconds as i32),
         night: frame.night(),
@@ -1774,15 +1882,28 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
             .checked_add(player.kills)
             .ok_or(Error::Limit("team score"))?;
         let slot = slot.ok_or(Error::Limit("team seats"))?;
+        let enemy = viewer.is_some_and(|vt| vt != player.team);
         slot.hero = Some(crate::selection::hero_key(player.hero));
+        slot.enemy = enemy;
         if player.respawn_left > 0 {
             let seconds = player.respawn_left.div_ceil(u32::from(frame.rate().hz()));
             slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);
         }
-        if let Some(hero) = frame.hero(player.slot) {
-            let u = hero.observation();
-            slot.health = Ratio::fraction(u.hp.max(0) as u32, u.max_hp.max(0) as u32);
-            slot.mana = Ratio::fraction(u.mana.max(0) as u32, u.max_mana.max(0) as u32);
+        if !enemy {
+            if let Some(hero) = frame.hero(player.slot) {
+                let u = hero.observation();
+                slot.health = Ratio::fraction(u.hp.max(0) as u32, u.max_hp.max(0) as u32);
+                slot.mana = Ratio::fraction(u.mana.max(0) as u32, u.max_mana.max(0) as u32);
+                slot.ult = ult_status(&u.abilities, Some(u.mana));
+            } else if let Some(kit) = &player.kit {
+                slot.ult = ult_status(&kit.abilities, None);
+            }
+            slot.buyback_ready = player.buyback.is_some_and(|bb| {
+                player.gold.is_some_and(|gold| {
+                    dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at, false)
+                        .is_ok()
+                })
+            });
         }
     }
     Ok(top)

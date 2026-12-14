@@ -4,7 +4,10 @@ use crate::{
     hud::{Channel, HeroId, Message},
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 use std::collections::{BTreeMap, BTreeSet};
+
+const PREGAME_CSS: &str = include_str!("../../assets/menu/pregame.css");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attribute {
@@ -210,7 +213,10 @@ pub struct HeroPick {
     hero_descriptions: BTreeMap<HeroId, LocKey>,
     hero_abilities: BTreeMap<HeroId, Vec<Image>>,
     similar_icons: BTreeMap<HeroId, [Option<Image>; 3]>,
+    inspect_innate: PanelId,
     inspect_abilities: Vec<PanelId>,
+    inspect_stat_branch: PanelId,
+    inspect_scepter: PanelId,
     active_filters: Vec<HeroFilter>,
     filter_buttons: Vec<(HeroFilter, PanelId)>,
     controls: Controls<PickAction>,
@@ -363,21 +369,35 @@ impl HeroPick {
             }
         }
 
+        layout.styles.push(StyleInclude {
+            path: "s2r://panorama/styles/gemdota/pregame.css".into(),
+        });
         let mut document = Document::from(layout);
         document.register(grid(&mut stock, heroes)?)?;
         let mut inspect_layout = stock.layout("DOTAHeroInspect")?;
         let abilities_box = element(root(&mut inspect_layout)?, "HeroAbilities")?;
         if abilities_box.children.is_empty() {
+            let mut innate = widget("DOTAInnateIcon", "InspectInnate".into());
+            innate.classes.push("InnateAbility".into());
+            abilities_box.children.push(innate);
             for idx in 0..6 {
                 abilities_box
                     .children
                     .push(widget("DOTAAbilityImage", format!("InspectAbility{idx}")));
             }
+            let mut stat_branch = widget("Panel", "InspectStatBranch".into());
+            stat_branch.classes.push("StatBranch".into());
+            abilities_box.children.push(stat_branch);
+            let mut scepter = widget("Panel", "InspectScepterDetails".into());
+            scepter.classes.push("ScepterDetails".into());
+            abilities_box.children.push(scepter);
         }
         document.register(inspect_layout)?;
         document.register(prepare_team_composition(&mut stock)?)?;
         document.register(prepare_pregame_chat(&mut stock)?)?;
-        let mut ui = stock.mount(document)?;
+        let mut ui = stock.mount_with_styles(document, |path| {
+            (path == "panorama/styles/gemdota/pregame.vcss_c").then_some(PREGAME_CSS)
+        })?;
         ui.toggle(ui.root(), "Hidden", false)?;
         let button = ui.named("LockInButton")?;
         let random_button = ui.named("RandomButton").ok();
@@ -423,11 +443,17 @@ impl HeroPick {
         )?;
         let mut inspect_abilities = Vec::with_capacity(6);
         let abilities_box = ui.named("HeroAbilities")?;
+        let inspect_innate = ui.resolve(abilities_box, "InspectInnate")?;
+        ui.set_visible(inspect_innate, false)?;
         for idx in 0..6 {
             let slot = ui.resolve(abilities_box, &format!("InspectAbility{idx}"))?;
             ui.set_visible(slot, false)?;
             inspect_abilities.push(slot);
         }
+        let inspect_stat_branch = ui.resolve(abilities_box, "InspectStatBranch")?;
+        ui.set_visible(inspect_stat_branch, false)?;
+        let inspect_scepter = ui.resolve(abilities_box, "InspectScepterDetails")?;
+        ui.set_visible(inspect_scepter, false)?;
         let desc_panel = ui.named("HeroSimpleDescription")?;
         ui.string(
             desc_panel,
@@ -475,7 +501,11 @@ impl HeroPick {
         let mut cards = Vec::with_capacity(heroes.len());
         for hero in heroes {
             let card = ui.named(&format!("Card{}", hero.id.get()))?;
-            ui.bind_image(ui.resolve(card, "HeroImage")?, hero.portrait.clone())?;
+            ui.bind_hero_image(
+                ui.resolve(card, "HeroImage")?,
+                Some(hero.name.as_str()),
+                hero.portrait.clone(),
+            )?;
             controls.bind(&mut ui, card, PickAction::Inspect(hero.id), 0)?;
             let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
             cards.push(HeroCard {
@@ -516,7 +546,10 @@ impl HeroPick {
             hero_descriptions: BTreeMap::new(),
             hero_abilities: BTreeMap::new(),
             similar_icons: BTreeMap::new(),
+            inspect_innate,
             inspect_abilities,
+            inspect_stat_branch,
+            inspect_scepter,
             active_filters: Vec::new(),
             filter_buttons,
             controls,
@@ -876,11 +909,15 @@ impl HeroPick {
                     bind_inspect_stats(ui, inspect, stats)?;
                 }
                 let ability_list = self.hero_abilities.get(&card.id);
+                let has_abilities = ability_list.is_some_and(|list| !list.is_empty());
+                ui.set_visible(self.inspect_innate, has_abilities)?;
                 for (idx, &slot) in self.inspect_abilities.iter().enumerate() {
                     let icon = ability_list.and_then(|list| list.get(idx)).cloned();
                     ui.bind_image(slot, icon.clone())?;
                     ui.set_visible(slot, icon.is_some())?;
                 }
+                ui.set_visible(self.inspect_stat_branch, has_abilities)?;
+                ui.set_visible(self.inspect_scepter, has_abilities)?;
                 let desc_panel = ui.named("HeroSimpleDescription")?;
                 let desc_text = self
                     .hero_descriptions
@@ -911,10 +948,10 @@ impl HeroPick {
                     ui.bind_image(hero_movie, card.portrait.clone())?;
                 }
                 if let Ok(icon) = ui.named("CaptainsModeSelectButtonHeroIcon") {
-                    ui.bind_image(icon, card.portrait.clone())?;
+                    ui.bind_hero_image(icon, Some(card.name.as_str()), card.portrait.clone())?;
                 }
                 if let Ok(icon) = ui.named("CaptainsModeBanButtonHeroIcon") {
-                    ui.bind_image(icon, card.portrait.clone())?;
+                    ui.bind_hero_image(icon, Some(card.name.as_str()), card.portrait.clone())?;
                 }
                 self.controls
                     .bind(ui, self.button, PickAction::LockIn(card.id), state.revision)?;
@@ -931,6 +968,12 @@ impl HeroPick {
                     state.revision,
                 )?;
             } else {
+                ui.set_visible(self.inspect_innate, false)?;
+                for &slot in &self.inspect_abilities {
+                    ui.set_visible(slot, false)?;
+                }
+                ui.set_visible(self.inspect_stat_branch, false)?;
+                ui.set_visible(self.inspect_scepter, false)?;
                 ui.bind_action(self.button, None)?;
                 ui.bind_action(self.cm_ban_button, None)?;
                 ui.bind_action(self.cm_select_button, None)?;
@@ -969,22 +1012,37 @@ impl HeroPick {
             // Bind the 10 team header slots (0..5 Radiant, 5..10 Dire).
             for (idx, &slot_panel) in self.team_slots.iter().enumerate() {
                 let slot = state.slots.get(idx);
+                let is_local = slot.is_some_and(|s| s.local);
                 let is_captain = slot.is_some_and(|s| s.captain);
-                ui.toggle(
-                    slot_panel,
-                    "IsLocalPlayerPawn",
-                    slot.is_some_and(|s| s.local),
-                )?;
+                let locked_hero = slot.and_then(|s| s.hero.as_ref());
+                let tentative =
+                    is_local && !state.locked && locked_hero.is_none() && selected.is_some();
+                let pick_none = locked_hero.is_none() && !tentative;
+                ui.toggle(slot_panel, "IsLocalPlayerPawn", is_local)?;
                 ui.toggle(slot_panel, "IsCaptain", is_captain)?;
+                ui.toggle(slot_panel, "HeroPickTentative", tentative)?;
+                ui.toggle(slot_panel, "HeroPickNone", pick_none)?;
+                ui.toggle(slot_panel, "PlayerInControl", is_local && !state.locked)?;
                 if let Ok(hero_img) = ui.resolve(slot_panel, "HeroImage") {
-                    let img = slot.and_then(|s| s.hero.as_ref().and_then(|(_, i)| i.clone()));
-                    ui.bind_image(hero_img, img)?;
+                    if let Some((hero_tok, img)) = locked_hero {
+                        ui.bind_hero_image(hero_img, Some(hero_tok.as_str()), img.clone())?;
+                    } else if tentative && let Some(card) = selected {
+                        ui.bind_hero_image(
+                            hero_img,
+                            Some(card.name.as_str()),
+                            card.portrait.clone(),
+                        )?;
+                    } else {
+                        ui.bind_image(hero_img, None)?;
+                    }
                 }
                 if let Some(player) = slot.and_then(|s| s.player.clone()) {
                     ui.string(slot_panel, "player_name", UiText::Player(player))?;
                 }
-                if let Some((hero_tok, _)) = slot.and_then(|s| s.hero.as_ref()) {
+                if let Some((hero_tok, _)) = locked_hero {
                     ui.string(slot_panel, "hero_id", UiText::Token(hero_tok.clone()))?;
+                } else if tentative && let Some(card) = selected {
+                    ui.string(slot_panel, "hero_id", UiText::Token(card.name.clone()))?;
                 }
             }
 

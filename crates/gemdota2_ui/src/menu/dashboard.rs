@@ -569,72 +569,12 @@ fn build_ladder_page() -> Result<(Vec<StyleInclude>, Xml), Error> {
     Ok((layout.styles, root_xml))
 }
 
-/// Derive the stock right-side Exit slot box and slant opacity-mask directly from `dashboard.vcss_c`
-/// (`#TopBarExitHover` width & picture, `.TopBarRightBackground` art height) so `#TopBarDefaultBackground`
-/// shows only the slanted Exit slot without unused Valve slots.
-fn exit_slot_inline_style(
-    stock: &mut Stock<'_>,
-    styles: &[StyleInclude],
-) -> Result<Option<String>, Error> {
-    let mut exit_width: Option<String> = None;
-    let mut exit_shape: Option<String> = None;
-    let mut right_height: Option<String> = None;
-    for include in styles {
-        let Ok(sheet) = stock.stylesheet(&include.path) else {
-            continue;
-        };
-        for rule in &sheet.rules {
-            let is_exit_hover = rule.selectors.iter().any(|sel| {
-                matches!(
-                    sel.segments.as_slice(),
-                    [only]
-                        if only.compound.id.as_deref() == Some("TopBarExitHover")
-                            && only.compound.classes.is_empty()
-                            && only.compound.pseudos.is_empty()
-                )
-            });
-            let is_right_bg = rule.selectors.iter().any(|sel| {
-                matches!(
-                    sel.segments.as_slice(),
-                    [only]
-                        if only.compound.id.is_none()
-                            && only.compound.classes == ["TopBarRightBackground"]
-                            && only.compound.pseudos.is_empty()
-                )
-            });
-            for decl in &rule.declarations {
-                if is_exit_hover {
-                    if decl.property == "width" {
-                        exit_width = Some(decl.value.trim().to_owned());
-                    } else if decl.property == "background-image" {
-                        exit_shape = Some(decl.value.trim().to_owned());
-                    }
-                }
-                if is_right_bg && decl.property == "background-size" {
-                    let mut parts = decl.value.split_ascii_whitespace();
-                    let _ = parts.next();
-                    if let Some(h) = parts.next() {
-                        right_height = Some(h.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    Ok(match (exit_width, right_height, exit_shape) {
-        (Some(w), Some(h), Some(shape)) => Some(format!(
-            "width: {w}; height: {h}; opacity-mask: {shape} 1.0;"
-        )),
-        _ => None,
-    })
-}
-
 fn build_shell(
     stock: &mut Stock<'_>,
     browser_capacity: u16,
     heroes: &[Hero],
 ) -> Result<Document, Error> {
     let mut layout = stock.layout("DOTADashboard")?;
-    let exit_slot_style = exit_slot_inline_style(stock, &layout.styles)?;
     let dashboard = root(&mut layout)?;
     dashboard.classes.retain(|s| s != "InitialDisplay");
     if !dashboard.classes.iter().any(|s| s == "HighResTopBar") {
@@ -750,14 +690,15 @@ fn build_shell(
     keep(element(top, "TopBarRightButtons")?, &["DOTAQuitButton"]);
     let top_bg = element(top, "TopBarBackground")?;
     keep(top_bg, &["TopBarDefaultBackground", "TopBarExitHover"]);
-    if let Some(style) = &exit_slot_style
-        && let Ok(default_bg) = element(top_bg, "TopBarDefaultBackground")
-    {
-        default_bg
-            .attributes
-            .retain(|a| !a.name.eq_ignore_ascii_case("style"));
-        default_bg.attributes.push(attr("style", style));
-    }
+    top_bg.children.insert(
+        0,
+        Xml {
+            kind: "Panel".into(),
+            id: Some("TopBarRightFill".into()),
+            attributes: vec![attr("hittest", "false")],
+            ..Default::default()
+        },
+    );
     let settings_btn = element(top, "DOTASettingsButton")?;
     if !settings_btn
         .classes

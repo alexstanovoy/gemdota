@@ -61,6 +61,7 @@ pub enum RoshanStatus {
 pub struct RoshanTimer {
     pub status: RoshanStatus,
     pub spectator: bool,
+    pub night: bool,
     pub exact_seconds: Option<u16>,
     pub progress: Option<Ratio>,
 }
@@ -96,6 +97,7 @@ pub struct BossTimers {
 pub struct Buyback {
     pub cost: u32,
     pub cooldown_seconds: u16,
+    pub not_enough_gold: bool,
     pub action: Option<ActionId>,
 }
 
@@ -198,6 +200,9 @@ impl Controls {
     pub fn scan_panel(&self) -> PanelId {
         self.scan
     }
+    pub fn courier_panel(&self) -> PanelId {
+        self.courier
+    }
     pub fn courier_select_panel(&self) -> PanelId {
         self.courier_select
     }
@@ -244,6 +249,19 @@ impl Controls {
                 ui.optional(
                     id,
                     "roshan_timer_text",
+                    r.exact_seconds.map(|s| UiText::Clock(i32::from(s))),
+                )?;
+                let cave_key = if r.night {
+                    "DOTA_Location_Name_TopLane"
+                } else {
+                    "DOTA_Location_Name_BotLane"
+                };
+                if let Ok(tok) = ui.token(cave_key) {
+                    ui.set_tooltip_var(id, "roshan_cave_location", Some(UiText::Token(tok)))?;
+                }
+                ui.set_tooltip_var(
+                    id,
+                    "roshan_respawn_time",
                     r.exact_seconds.map(|s| UiText::Clock(i32::from(s))),
                 )?;
             }
@@ -414,12 +432,15 @@ impl Controls {
         )?;
         ui.toggle(id, "BuybackVisible", buyback.is_some())?;
         let action = buyback.and_then(|s| s.action);
-        ui.toggle(id, "BuybackDisabled", action.is_none())?;
+        let on_cooldown = buyback.is_some_and(|s| s.cooldown_seconds > 0);
+        let not_enough_gold = buyback.is_some_and(|s| s.not_enough_gold);
         ui.toggle(
             id,
-            "BuybackOnCooldown",
-            buyback.is_some_and(|s| s.cooldown_seconds > 0),
+            "BuybackDisabled",
+            buyback.is_none() || on_cooldown || not_enough_gold,
         )?;
+        ui.toggle(id, "BuybackOnCooldown", on_cooldown)?;
+        ui.toggle(id, "BuybackNotEnoughGold", not_enough_gold)?;
         ui.optional(
             id,
             "buyback_cost",

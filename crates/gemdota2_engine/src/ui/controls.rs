@@ -128,6 +128,7 @@ impl Controls {
         &mut self,
         frame: &WorldFrame<'_>,
         player: &PlayerView,
+        can_command: bool,
     ) -> Result<Option<hud::Death>, Error> {
         if player.respawn_left == 0 {
             self.controls[4].command = None;
@@ -146,7 +147,8 @@ impl Controls {
                 dotaoss_core::buyback_refusal(true, gold, quote.cost, tick, quote.ready_at, false)
                     .is_ok()
             });
-            let action = affordable
+            let not_enough_gold = player.gold.is_some_and(|gold| gold < quote.cost);
+            let action = (can_command && affordable)
                 .then(|| self.bind(4, Command::Buyback(quote)))
                 .transpose()?;
             buyback = Some(hud::Buyback {
@@ -155,6 +157,7 @@ impl Controls {
                     .try_into()
                     .map_err(|_| Error::InvalidBinding("negative buyback cost"))?,
                 cooldown_seconds: seconds(quote.ready_at.saturating_sub(tick))?,
+                not_enough_gold,
                 action,
             });
         }
@@ -349,6 +352,7 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         Some(hud::RoshanTimer {
             status,
             spectator,
+            night: frame.night(),
             exact_seconds,
             progress,
         })

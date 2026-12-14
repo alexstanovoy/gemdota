@@ -7,7 +7,9 @@ use super::{
     CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameCapture, FrameSpec,
     KeyStep, PanelSnapshot, PointerGesture, PointerStep, luma_rgb, mean_rgb_center,
 };
-use std::path::Path;
+use dotaoss_proto::{AbilitySlot, Cheat, HeroId, ItemId, Target, Team, UnitKind, Vec2};
+use gemdota2_engine::api::{Action, Input, Phase};
+use std::{env, fs, path::Path, sync::OnceLock};
 
 pub const DEFAULT_VIEWPORT: [u32; 2] = [1280, 720];
 pub const MID_CENTER: i32 = 9216;
@@ -40,6 +42,24 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "menu_settings_audio",
     "menu_settings_over_hud",
     "menu_hero_pick_and_draft",
+    "hud_topbar_live_player_ult_diamond",
+    "hud_topbar_alt_held_bars",
+    "hud_death_allied_buyback",
+    "hud_death_enemy_fow_safe",
+    "hud_shop_basics_green_use_tooltip",
+    "hud_shop_neutrals_tab",
+    "hud_hover_innate_tooltip",
+    "hud_hover_aghs_tooltip",
+    "hud_hover_buff_tooltip",
+    "hud_hover_scan_tooltip",
+    "hud_hover_roshan_tooltip",
+    "hud_hover_courier_tooltip",
+    "hud_hover_topbar_ult_tooltip",
+    "hud_active_press_feedback",
+    "hud_dropdown_fog_open",
+    "menu_settings_dropdown_open",
+    "menu_hero_pick_chat_typing_and_filter",
+    "menu_dashboard_hover_and_tabs",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -149,7 +169,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 25] = [
+static ALL_CASES: [TestCase; 43] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -278,9 +298,9 @@ static ALL_CASES: [TestCase; 25] = [
     },
     TestCase {
         id: "menu_settings_options",
-        description: "Full stock PopupSettingsReborn Options tab with Unit Orders, Minimap Preview, Camera, and Interface",
+        description: "Full stock PopupSettingsReborn Options tab with Unit Orders, Minimap Preview, Camera, compact DOTASettingsEnum spacing, and synthesized VerticalScrollBar",
         build: build_menu_settings_options,
-        verify: verify_menu_settings_section_common,
+        verify: verify_menu_settings_options,
     },
     TestCase {
         id: "menu_settings_audio",
@@ -299,6 +319,114 @@ static ALL_CASES: [TestCase; 25] = [
         description: "Wave B3 Hero Pick / Draft Screen: attribute hero grid, team slots, hero inspection, LockInButton, and multi-panel DOTAScenePanel preview",
         build: build_menu_hero_pick_and_draft,
         verify: verify_menu_hero_pick_and_draft,
+    },
+    TestCase {
+        id: "hud_topbar_live_player_ult_diamond",
+        description: "Team-perspective TopBar: ally green UltReady diamond visible, NO HP/MP bars under portraits, enemy ult & bars strictly hidden",
+        build: build_hud_topbar_live_player_ult_diamond,
+        verify: verify_hud_topbar_live_player_ult_diamond,
+    },
+    TestCase {
+        id: "hud_topbar_alt_held_bars",
+        description: "Alt-held TopBar: .AltPressed reveals allied HP/MP bars while keeping enemy bars & ult strictly hidden",
+        build: build_hud_topbar_alt_held_bars,
+        verify: verify_hud_topbar_alt_held_bars,
+    },
+    TestCase {
+        id: "hud_death_allied_buyback",
+        description: "Allied/local hero death HUD: .UnitDead portrait/bars, #death_panel_buyback respawn countdown & buyback cost, TopBar dead portrait + gold .BuybackReady",
+        build: build_hud_death_allied_buyback,
+        verify: verify_hud_death_allied_buyback,
+    },
+    TestCase {
+        id: "hud_death_enemy_fow_safe",
+        description: "Enemy hero death HUD under FoW: .UnitDead portrait & respawn timer without leaking enemy buyback, gold, or body stats",
+        build: build_hud_death_enemy_fow_safe,
+        verify: verify_hud_death_enemy_fow_safe,
+    },
+    TestCase {
+        id: "hud_shop_basics_green_use_tooltip",
+        description: "Shop Basics tab left-aligned #GridMainTabs + LMB/hover consumable showing green .IsItem.Consumable Use: header (item_tooltip_use_psd.vtex) and item cost",
+        build: build_hud_shop_basics_green_use_tooltip,
+        verify: verify_hud_shop_basics_green_use_tooltip,
+    },
+    TestCase {
+        id: "hud_shop_neutrals_tab",
+        description: "Shop Neutrals tab: all 5 tier rows (.NeutralTier1..5), neutral item grid, and hovered neutral item tooltip",
+        build: build_hud_shop_neutrals_tab,
+        verify: verify_hud_shop_neutrals_tab,
+    },
+    TestCase {
+        id: "hud_hover_innate_tooltip",
+        description: "Hover #InnateIcon: opens DOTATooltipAbility for hero innate with zero unexpanded %var% tokens",
+        build: build_hud_hover_innate_tooltip,
+        verify: verify_hud_hover_innate_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_aghs_tooltip",
+        description: "Hover #AghsStatusScepter: opens DOTATooltipAbility for Aghanim's Scepter with zero unexpanded %var% tokens",
+        build: build_hud_hover_aghs_tooltip,
+        verify: verify_hud_hover_aghs_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_buff_tooltip",
+        description: "Hover active #buffs DOTABuff: opens DOTATooltipBuff with localized name, description, and countdown",
+        build: build_hud_hover_buff_tooltip,
+        verify: verify_hud_hover_buff_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_scan_tooltip",
+        description: "Hover #RadarButton under Radiant perspective: opens DOTATooltipRadar with charges and recharge cooldown",
+        build: build_hud_hover_scan_tooltip,
+        verify: verify_hud_hover_scan_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_roshan_tooltip",
+        description: "Hover #RoshanTimer: opens TitleTextTooltip with Roshan pit location and zero unresolved tokens",
+        build: build_hud_hover_roshan_tooltip,
+        verify: verify_hud_hover_roshan_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_courier_tooltip",
+        description: "Hover #SelectCourierButton: opens localized TextTooltip for courier selection",
+        build: build_hud_hover_courier_tooltip,
+        verify: verify_hud_hover_courier_tooltip,
+    },
+    TestCase {
+        id: "hud_hover_topbar_ult_tooltip",
+        description: "Hover allied TopBar #TopBarUltIndicator diamond: opens DOTATooltipAbility for hero ultimate anchored below TopBar",
+        build: build_hud_hover_topbar_ult_tooltip,
+        verify: verify_hud_hover_topbar_ult_tooltip,
+    },
+    TestCase {
+        id: "hud_active_press_feedback",
+        description: "Pointer Down press-and-hold on #ShopButton: deterministic :active mouse-down visual feedback",
+        build: build_hud_active_press_feedback,
+        verify: verify_hud_active_press_feedback,
+    },
+    TestCase {
+        id: "hud_dropdown_fog_open",
+        description: "Open HUD #FogDropDown menu: #FogDropDownDropDownMenu visible with FogBoth/FogRadiant/FogDire options",
+        build: build_hud_dropdown_fog_open,
+        verify: verify_hud_dropdown_fog_open,
+    },
+    TestCase {
+        id: "menu_settings_dropdown_open",
+        description: "Open Settings #DisplayDropDown menu: #DisplayDropDownDropDownMenu visible above settings modal",
+        build: build_menu_settings_dropdown_open,
+        verify: verify_menu_settings_dropdown_open,
+    },
+    TestCase {
+        id: "menu_hero_pick_chat_typing_and_filter",
+        description: "Hero Pick interactive chat typing draft ('gl hf' in #ChatInput) + Carry filter toggle + Support hover",
+        build: build_menu_hero_pick_chat_typing_and_filter,
+        verify: verify_menu_hero_pick_chat_typing_and_filter,
+    },
+    TestCase {
+        id: "menu_dashboard_hover_and_tabs",
+        description: "Main Menu interactive tab switch (LOBBIES) + hover feedback (LADDER) + seamless #TopBarRightFill",
+        build: build_menu_dashboard_hover_and_tabs,
+        verify: verify_menu_dashboard_hover_and_tabs,
     },
 ];
 
@@ -590,7 +718,7 @@ fn build_hud_transport_bar_scrub_and_perspective(replay: &Path, pack: &Path) -> 
         &["FogDropDownDropDownMenu", "FogRadiant"],
         false,
         false,
-        0,
+        200_000_000,
     );
     spec
 }
@@ -1064,7 +1192,7 @@ fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> 
         }
     }
     if let Some(conn_box) = find_panel(&cap.ui.panels, "ConnectorsContainer") {
-        let conn_quads: u32 = cap
+        let conn_panels: Vec<_> = cap
             .ui
             .panels
             .iter()
@@ -1073,13 +1201,53 @@ fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> 
                     && p.classes.iter().any(|c| c == "Connector")
                     && is_descendant_of(p, conn_box.slot, &by_slot)
             })
-            .map(|p| p.quad_count)
-            .sum();
-        if conn_quads == 0 {
-            errs.push("expected visible .Connector quads in #ConnectorsContainer".into());
+            .collect();
+        let conn_quads: u32 = conn_panels.iter().map(|p| p.quad_count).sum();
+        if conn_panels.len() < 4 || conn_quads == 0 {
+            errs.push(format!(
+                "expected >= 4 diagonal .Connector beams with quads in #ConnectorsContainer, got panels={} quads={conn_quads}",
+                conn_panels.len()
+            ));
         }
     } else {
         errs.push("expected visible #ConnectorsContainer in #ItemCombines".into());
+    }
+    if let (Some(headers), Some(tabs)) = (
+        find_panel(&cap.ui.panels, "GridShopHeaders"),
+        find_panel(&cap.ui.panels, "GridMainTabs"),
+    ) {
+        let vh = i64::from(cap.meta.viewport[1].max(1));
+        let dx_design =
+            (i64::from(tabs.rect_q6[0]) - i64::from(headers.rect_q6[0])) * 1080 / (64 * vh);
+        if !(0..=18).contains(&dx_design) {
+            errs.push(format!(
+                "expected left-aligned #GridMainTabs within 0..=18 design px of #GridShopHeaders, got dx={dx_design}px"
+            ));
+        }
+    }
+    if let Some(hdr) = find_panel(&cap.ui.panels, "DescHeader0") {
+        if !hdr.classes.iter().any(|c| c == "Active") {
+            errs.push(format!(
+                "expected DescHeader0 to carry .Active for Active: header banner, got {:?}",
+                hdr.classes
+            ));
+        }
+    } else {
+        errs.push("expected visible DescHeader0 Active: header in DOTAAbilityDetails".into());
+    }
+    if !find_panel(&cap.ui.panels, "BuyCostLabel")
+        .and_then(|p| p.text.as_deref())
+        .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()))
+    {
+        errs.push("expected #BuyCostLabel gold cost visible in item tooltip".into());
+    }
+    if !find_panel(&cap.ui.panels, "AbilityAttributes")
+        .and_then(|p| p.text.as_deref())
+        .is_some_and(|t| t.contains("All Attributes"))
+    {
+        errs.push(
+            "expected #AbilityAttributes (+3 All Attributes) visible in Magic Wand tooltip".into(),
+        );
     }
 
     verify_innate_and_hotkeys(cap, &by_slot, &mut errs);
@@ -1446,6 +1614,23 @@ fn verify_hud_transport_bar_scrub_and_perspective(cap: &FrameCapture) -> Vec<Str
             "expected #FogRadiant click to switch replay perspective to Radiant, got {:?}",
             cap.meta.perspective
         ));
+    }
+    // Switching to Fog: Radiant must drop IsLocalPlayerSpectatingAllTeams so TopBar HP/MP bars hide.
+    if let Some(rad0) = find_panel(&cap.ui.panels, "RadiantPlayer0") {
+        for bar in ["HealthBar", "ManaBar"] {
+            if let Some(p) = cap
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.visible && p.id == bar && is_descendant_of(p, rad0.slot, &by_slot))
+                && p.opacity_q16 != 0
+            {
+                errs.push(format!(
+                    "expected TopBar {bar} hidden (opacity 0) under Fog: Radiant, got opacity {}",
+                    p.opacity_q16
+                ));
+            }
+        }
     }
     errs
 }
@@ -2073,6 +2258,7 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
         "TopBarLearn",
         "DOTASettingsButton",
         "DOTAQuitButton",
+        "TopBarRightFill",
         "TopBarDefaultBackground",
         "FriendlistBottom",
         "Header",
@@ -2611,8 +2797,912 @@ fn verify_menu_hero_pick_and_draft(cap: &FrameCapture) -> Vec<String> {
         if !has_hp_digits {
             errs.push("expected non-empty HP numbers inside #HealthRow".into());
         }
+        // #HeroAbilities must sit cleanly above #HealthRow without vertical overlap.
+        if let Some(abilities) = find_panel(&cap.ui.panels, "HeroAbilities") {
+            let ab_bottom = abilities.rect_q6[1] + abilities.rect_q6[3];
+            if ab_bottom > health_row.rect_q6[1] + 64 {
+                errs.push(format!(
+                    "#HeroAbilities bottom ({ab_bottom}) overlaps #HealthRow top ({})",
+                    health_row.rect_q6[1]
+                ));
+            }
+        }
     } else {
         errs.push("expected visible #HealthRow inside #HeroInspect".into());
+    }
+    // #HeroPickMinimap must preserve 1:1 square aspect (un-squished).
+    if let Some(mm) = find_panel(&cap.ui.panels, "HeroPickMinimap") {
+        let [w, h] = [mm.rect_q6[2], mm.rect_q6[3]];
+        if w <= 0 || h <= 0 || (w - h).abs() > 128 {
+            errs.push(format!(
+                "expected square #HeroPickMinimap (width == height), got rect {:?}",
+                mm.rect_q6
+            ));
+        }
+    }
+    // Local player's clicked-but-unpicked hero card must mark TeamPickSlot0 with .HeroPickTentative.
+    if let Some(slot0) = find_panel(&cap.ui.panels, "TeamPickSlot0")
+        && !slot0.classes.iter().any(|c| c == "HeroPickTentative")
+    {
+        errs.push(format!(
+            "expected local player TeamPickSlot0 to have .HeroPickTentative after card click, got {:?}",
+            slot0.classes
+        ));
+    }
+    errs
+}
+
+static RICH_HUD_REPLAY: OnceLock<(Vec<u8>, u32)> = OnceLock::new();
+
+fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
+    RICH_HUD_REPLAY.get_or_init(|| {
+        let path = env::temp_dir().join(format!(
+            "gemdota2_rich_hud_capture_{}.drp",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path).ok();
+        let capture_tick;
+        {
+            let server = crate::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+
+            // Give Radiant Axe Lv10, learn Berserker's Call + Culling Blade (ally Ult Ready!),
+            // grant gold + Tango/Magic Wand + 4 Rapiers for fast deterministic combat kill,
+            // and give Dire Pudge buyback gold.
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 9 })));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Gold { amount: 2500 })));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Setup(Cheat::Gold { amount: 1500 })));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Learn(AbilitySlot(0))));
+            for key in [
+                "item_tango",
+                "item_magic_wand",
+                "item_rapier",
+                "item_rapier",
+                "item_rapier",
+                "item_rapier",
+            ] {
+                if let Some(item) = ItemId::from_key(key) {
+                    let rs = radiant.frame().presented();
+                    radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item })));
+                }
+            }
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(MID_CENTER, MID_CENTER),
+                }),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(MID_CENTER - 60, MID_CENTER - 60),
+                }),
+            ));
+            for _ in 0..3 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(0))));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Learn(AbilitySlot(3))));
+            for _ in 0..2 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+
+            // Kill Dire Pudge deterministically in combat, then cast Berserker's Call so at
+            // `capture_tick` Dire Pudge is dead with respawn + buyback ready while Radiant Axe
+            // is alive with Culling Blade ready and active armor buff.
+            if let Some(pudge_id) = radiant
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .find(|u| u.team == Team::Dire && u.kind == UnitKind::Hero)
+                .map(|u| u.id)
+            {
+                let rs = radiant.frame().presented();
+                radiant.act(Input::Play(rs, Action::Attack(Target::Unit(pudge_id))));
+            }
+            let mut pudge_died = false;
+            for _ in 0..90 {
+                crate::Client::step(&mut radiant, &mut dire);
+                if radiant
+                    .frame()
+                    .players()
+                    .iter()
+                    .any(|p| p.team == Team::Dire && p.respawn_left > 0)
+                {
+                    pudge_died = true;
+                    break;
+                }
+            }
+            assert!(
+                pudge_died,
+                "rich_hud_replay expected Radiant Axe to kill Dire Pudge"
+            );
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+            for _ in 0..10 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            capture_tick = radiant.frame().header().tick;
+            assert!(
+                radiant
+                    .frame()
+                    .players()
+                    .iter()
+                    .any(|p| p.team == Team::Dire && p.respawn_left > 0),
+                "Dire Pudge must still be dead at rich_hud_replay capture_tick={capture_tick}"
+            );
+            for _ in 0..15 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("rich capture replay ended", |app| {
+                matches!(app.phase(), Phase::Ended(_))
+            });
+        }
+        let bytes = fs::read(&path).expect("read rich HUD replay");
+        let _ = fs::remove_file(&path).ok();
+        (bytes, capture_tick)
+    })
+}
+
+fn rich_spec(
+    id: &str,
+    pack: &Path,
+    perspective: CapturePerspective,
+    camera: CameraTarget,
+) -> FrameSpec {
+    let (bytes, tick) = rich_hud_replay();
+    FrameSpec {
+        id: id.to_owned(),
+        scene: CaptureScene::Match,
+        replay_path: None,
+        replay_bytes: Some(bytes.clone()),
+        pack_dir: pack.to_path_buf(),
+        tick: *tick,
+        play_from_tick: None,
+        fraction_q16: 0,
+        perspective,
+        viewport: DEFAULT_VIEWPORT,
+        camera,
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_menu_settings_options(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_menu_settings_section_common(cap);
+    let has_thumb = cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.visible && p.id == "ScrollThumb" && p.rect_q6[3] > 0 && p.quad_count > 0);
+    if !has_thumb {
+        errs.push(
+            "expected visible synthesized #ScrollThumb on scrollable Settings Options column"
+                .into(),
+        );
+    }
+    errs
+}
+
+fn build_hud_topbar_live_player_ult_diamond(_replay: &Path, pack: &Path) -> FrameSpec {
+    rich_spec(
+        "hud_topbar_live_player_ult_diamond",
+        pack,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    )
+}
+
+fn verify_hud_topbar_live_player_ult_diamond(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if cap.ui.panels.iter().any(|p| {
+        p.kind == "DOTAHud"
+            && p.classes
+                .iter()
+                .any(|c| c == "IsLocalPlayerSpectatingAllTeams")
+    }) {
+        errs.push("expected IsLocalPlayerSpectatingAllTeams absent in Radiant team view".into());
+    }
+    if let Some(rad0) = find_panel(&cap.ui.panels, "RadiantPlayer0") {
+        for bar in ["HealthBar", "ManaBar"] {
+            if let Some(p) = cap
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.visible && p.id == bar && is_descendant_of(p, rad0.slot, &by_slot))
+                && p.opacity_q16 != 0
+            {
+                errs.push(format!(
+                    "expected allied TopBar {bar} hidden without Alt (opacity 0), got {}",
+                    p.opacity_q16
+                ));
+            }
+        }
+        let ult_ready = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.id == "TopBarUltIndicator"
+                && is_descendant_of(p, rad0.slot, &by_slot)
+                && p.classes.iter().any(|c| c == "UltLearned")
+                && p.classes.iter().any(|c| c == "UltReady")
+                && p.opacity_q16 == 65536
+        });
+        if !ult_ready {
+            errs.push("expected visible allied #TopBarUltIndicator with .UltLearned.UltReady and opacity 65536".into());
+        }
+    } else {
+        errs.push("missing visible RadiantPlayer0 in TopBar".into());
+    }
+    if let Some(dire0) = find_panel(&cap.ui.panels, "DirePlayer0") {
+        if !dire0.classes.iter().any(|c| c == "EnemyTeam") {
+            errs.push("expected .EnemyTeam on DirePlayer0 in Radiant perspective".into());
+        }
+        for id in ["HealthBar", "ManaBar", "TopBarUltIndicator"] {
+            if let Some(p) = cap
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.visible && p.id == id && is_descendant_of(p, dire0.slot, &by_slot))
+                && p.opacity_q16 != 0
+            {
+                errs.push(format!(
+                    "expected enemy TopBar {id} hidden (opacity 0), got {}",
+                    p.opacity_q16
+                ));
+            }
+        }
+    }
+    errs
+}
+
+fn build_hud_topbar_alt_held_bars(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hud_topbar_alt_held_bars",
+        pack,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    );
+    let mut alt = KeyStep::down("AltLeft", 250_000_000);
+    alt.alt = true;
+    spec.key_steps.push(alt);
+    spec
+}
+
+fn verify_hud_topbar_alt_held_bars(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if let Some(rad0) = find_panel(&cap.ui.panels, "RadiantPlayer0") {
+        for bar in ["HealthBar", "ManaBar"] {
+            let shown = cap.ui.panels.iter().any(|p| {
+                p.visible
+                    && p.id == bar
+                    && is_descendant_of(p, rad0.slot, &by_slot)
+                    && p.opacity_q16 == 65536
+            });
+            if !shown {
+                errs.push(format!(
+                    "expected allied TopBar {bar} visible (opacity 65536) while Alt is held"
+                ));
+            }
+        }
+    } else {
+        errs.push("missing visible RadiantPlayer0 in Alt-held TopBar".into());
+    }
+    if let Some(dire0) = find_panel(&cap.ui.panels, "DirePlayer0") {
+        for id in ["HealthBar", "ManaBar", "TopBarUltIndicator"] {
+            if let Some(p) = cap
+                .ui
+                .panels
+                .iter()
+                .find(|p| p.visible && p.id == id && is_descendant_of(p, dire0.slot, &by_slot))
+                && p.opacity_q16 != 0
+            {
+                errs.push(format!(
+                    "expected enemy TopBar {id} STILL hidden (opacity 0) while Alt is held, got {}",
+                    p.opacity_q16
+                ));
+            }
+        }
+    }
+    errs
+}
+
+fn build_hud_death_allied_buyback(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hud_death_allied_buyback",
+        pack,
+        CapturePerspective::Dire,
+        CameraTarget::FocusSeat(1),
+    );
+    // Settle 250ms so TopBar's 0.2s `#RespawnTimer` transition finishes cleanly.
+    spec.pointer_steps
+        .push(PointerStep::move_pixel([640, 200], 250_000_000));
+    spec
+}
+
+fn verify_hud_death_allied_buyback(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if !find_panel(&cap.ui.panels, "center_block")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "UnitDead"))
+    {
+        errs.push("expected .UnitDead on #center_block for dead allied hero".into());
+    }
+    if let Some(dp) = find_panel(&cap.ui.panels, "death_panel_buyback") {
+        for cls in ["Dead", "ValidUnit", "ShowRespawnLabel", "BuybackVisible"] {
+            if !dp.classes.iter().any(|c| c == cls) {
+                errs.push(format!(
+                    "expected .{cls} on #death_panel_buyback for allied dead hero, got {:?}",
+                    dp.classes
+                ));
+            }
+        }
+    } else {
+        errs.push("expected visible #death_panel_buyback for allied dead hero".into());
+    }
+    if !find_panel(&cap.ui.panels, "RespawnLabel")
+        .and_then(|p| p.text.as_deref())
+        .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()))
+    {
+        errs.push("expected countdown digits in #RespawnLabel".into());
+    }
+    if find_panel(&cap.ui.panels, "BuybackButton").is_none() {
+        errs.push("expected visible #BuybackButton for allied dead hero".into());
+    }
+    if !find_panel(&cap.ui.panels, "BuybackCostLabel")
+        .and_then(|p| p.text.as_deref())
+        .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()))
+    {
+        errs.push("expected gold digits in #BuybackCostLabel".into());
+    }
+    if let Some(dire0) = find_panel(&cap.ui.panels, "DirePlayer0") {
+        if !dire0.classes.iter().any(|c| c == "Dead") {
+            errs.push("expected .Dead on DirePlayer0 in TopBar".into());
+        }
+        let bb_ready = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.id == "RespawnContainer"
+                && is_descendant_of(p, dire0.slot, &by_slot)
+                && p.classes.iter().any(|c| c == "BuybackReady")
+        });
+        if !bb_ready {
+            errs.push("expected .BuybackReady on DirePlayer0 #RespawnContainer for allied dead hero with gold".into());
+        }
+    }
+    errs
+}
+
+fn build_hud_death_enemy_fow_safe(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hud_death_enemy_fow_safe",
+        pack,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(1),
+    );
+    // Settle 250ms so TopBar's 0.2s `#RespawnTimer` transition finishes cleanly.
+    spec.pointer_steps
+        .push(PointerStep::move_pixel([640, 200], 250_000_000));
+    spec
+}
+
+fn verify_hud_death_enemy_fow_safe(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if !find_panel(&cap.ui.panels, "center_block")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "UnitDead"))
+    {
+        errs.push("expected .UnitDead on #center_block when inspecting dead enemy hero".into());
+    }
+    if let Some(dp) = find_panel(&cap.ui.panels, "death_panel_buyback") {
+        if !dp.classes.iter().any(|c| c == "Dead") {
+            errs.push("expected .Dead on #death_panel_buyback for dead enemy".into());
+        }
+        if dp.classes.iter().any(|c| c == "BuybackVisible") {
+            errs.push(
+                "FoW violation: #death_panel_buyback leaked .BuybackVisible for dead enemy".into(),
+            );
+        }
+    } else {
+        errs.push("expected visible #death_panel_buyback respawn countdown for dead enemy".into());
+    }
+    if find_panel(&cap.ui.panels, "BuybackButton").is_some() {
+        errs.push("FoW violation: #BuybackButton must NOT be visible for dead enemy".into());
+    }
+    if find_panel(&cap.ui.panels, "health_mana")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "ValidUnit"))
+    {
+        errs.push(
+            "FoW violation: #health_mana must NOT show ValidUnit stats for FoW-hidden dead enemy"
+                .into(),
+        );
+    }
+    if let Some(dire0) = find_panel(&cap.ui.panels, "DirePlayer0") {
+        if !dire0.classes.iter().any(|c| c == "Dead")
+            || !dire0.classes.iter().any(|c| c == "EnemyTeam")
+        {
+            errs.push(format!(
+                "expected .Dead and .EnemyTeam on dead enemy DirePlayer0, got {:?}",
+                dire0.classes
+            ));
+        }
+        let leaked_bb = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.id == "RespawnContainer"
+                && is_descendant_of(p, dire0.slot, &by_slot)
+                && p.classes.iter().any(|c| c == "BuybackReady")
+        });
+        if leaked_bb {
+            errs.push("FoW violation: leaked .BuybackReady on dead enemy DirePlayer0".into());
+        }
+    }
+    errs
+}
+
+fn build_hud_shop_basics_green_use_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_shop_basics_green_use_tooltip".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["quickbuy", "ShopButton"],
+        false,
+        false,
+        250_000_000,
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["shop", "GridBasicItemsCategory", "@first:DOTAShopItem"],
+        false,
+        false,
+        50_000_000,
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["shop", "GridBasicItemsCategory", "@first:DOTAShopItem"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_shop_basics_green_use_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if find_panel(&cap.ui.panels, "GridBasicItemsCategory").is_none() {
+        errs.push("expected visible #GridBasicItemsCategory on Basics tab".into());
+    }
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+    }
+    let has_consumable = cap.ui.panels.iter().any(|p| {
+        p.visible
+            && p.id == "DOTATooltipAbilityWindow"
+            && p.classes.iter().any(|c| c == "IsItem")
+            && p.classes.iter().any(|c| c == "Consumable")
+    });
+    if !has_consumable {
+        errs.push(
+            "expected .IsItem.Consumable (green Use: styling) on Basics consumable tooltip".into(),
+        );
+    }
+    if !find_panel(&cap.ui.panels, "DescHeader0")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "Active"))
+    {
+        errs.push("expected styled .Active DescHeader0 on Basics consumable tooltip".into());
+    }
+    errs
+}
+
+fn build_hud_shop_neutrals_tab(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_shop_neutrals_tab".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["quickbuy", "ShopButton"],
+        false,
+        false,
+        250_000_000,
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["shop", "GridNeutralsTab"],
+        false,
+        false,
+        250_000_000,
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["shop", "GridNeutralsCategory", "@first:DOTAShopItem"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_shop_neutrals_tab(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if let Some(cat) = find_panel(&cap.ui.panels, "GridNeutralsCategory") {
+        if !cat.classes.iter().any(|c| c == "ShowAllNeutralItems") {
+            errs.push("expected .ShowAllNeutralItems on #GridNeutralsCategory".into());
+        }
+    } else {
+        errs.push("expected visible #GridNeutralsCategory after clicking #GridNeutralsTab".into());
+    }
+    for tier in 1..=dotaoss_core::NEUTRAL_CRAFTING.tiers.len() {
+        let want = format!("Tier {tier}");
+        let found = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.text
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(&want))
+        });
+        if !found {
+            errs.push(format!("expected visible neutral tier label {want:?}"));
+        }
+    }
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+    }
+    errs
+}
+
+fn build_hud_hover_innate_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_innate_tooltip".to_owned();
+    spec.pointer_steps
+        .push(PointerStep::hover_panel(&["InnateIcon"], TOOLTIP_SETTLE_NS));
+    spec
+}
+
+fn verify_hud_hover_innate_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled innate tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_aghs_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_aghs_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &[
+            "center_block",
+            "@first:DOTAAghsStatusDisplay",
+            "AghsStatusScepter",
+        ],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_aghs_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        if !joined.contains("AGHANIM") {
+            errs.push(format!(
+                "expected Aghs Scepter tooltip to mention AGHANIM, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_buff_tooltip(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hud_hover_buff_tooltip",
+        pack,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["buffs", "@first:DOTABuff"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_buff_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipBuff", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled buff tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_scan_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_hover_scan_tooltip",
+        replay,
+        pack,
+        1080,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["RadarButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_scan_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipRadar", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        if tip.opacity_q16 != 65536 {
+            errs.push(format!(
+                "expected settled scan tooltip opacity 65536, got {}",
+                tip.opacity_q16
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_roshan_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_hover_roshan_tooltip".to_owned();
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["RoshanTimer"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_roshan_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "TitleTextTooltip", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        let joined = tip.body_texts.join(" ");
+        if !joined.to_ascii_lowercase().contains("roshan") {
+            errs.push(format!(
+                "expected Roshan tooltip text, got {:?}",
+                tip.body_texts
+            ));
+        }
+        if joined.contains("{s:") || joined.contains("{d:") {
+            errs.push(format!(
+                "unresolved dialog variable in Roshan tooltip: {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_courier_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_hover_courier_tooltip",
+        replay,
+        pack,
+        1260,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["quickbuy", "courier", "SelectCourierButton"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_courier_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "TextTooltip", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        let joined = tip.body_texts.join(" ").to_ascii_lowercase();
+        if !joined.contains("courier") {
+            errs.push(format!(
+                "expected Courier tooltip text to mention courier, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_hover_topbar_ult_tooltip(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hud_hover_topbar_ult_tooltip",
+        pack,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.pointer_steps.push(PointerStep::panel_gesture_at(
+        &["topbar", "RadiantPlayer0", "TopBarUltIndicator"],
+        [50, 75],
+        PointerGesture::Move,
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn verify_hud_hover_topbar_ult_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        let joined = tip.body_texts.join(" ").to_ascii_uppercase();
+        if !joined.contains("CULLING BLADE") {
+            errs.push(format!(
+                "expected TopBar ult hover tooltip to show CULLING BLADE, got {:?}",
+                tip.body_texts
+            ));
+        }
+    }
+    errs
+}
+
+fn build_hud_active_press_feedback(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_active_press_feedback".to_owned();
+    spec.pointer_steps.push(PointerStep::panel_gesture(
+        &["quickbuy", "ShopButton"],
+        PointerGesture::Down,
+        150_000_000,
+    ));
+    spec
+}
+
+fn verify_hud_active_press_feedback(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if find_panel(&cap.ui.panels, "ShopButton").is_none() {
+        errs.push("expected visible #ShopButton under :active mouse-down press".into());
+    }
+    if cap.ui.quad_count == 0 {
+        errs.push("active press HUD emitted 0 UI quads".into());
+    }
+    errs
+}
+
+fn build_hud_dropdown_fog_open(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_dropdown_fog_open".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["spectator_options", "FogDropDown"],
+        false,
+        false,
+        200_000_000,
+    );
+    spec
+}
+
+fn verify_hud_dropdown_fog_open(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    for id in [
+        "FogDropDownDropDownMenu",
+        "FogBoth",
+        "FogRadiant",
+        "FogDire",
+    ] {
+        if find_panel(&cap.ui.panels, id).is_none() {
+            errs.push(format!("expected open HUD Fog dropdown panel {id:?}"));
+        }
+    }
+    errs
+}
+
+fn build_menu_settings_dropdown_open(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_menu_settings_video_and_hotkeys(replay, pack);
+    spec.id = "menu_settings_dropdown_open".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["DisplayDropDown"],
+        false,
+        false,
+        200_000_000,
+    );
+    spec
+}
+
+fn verify_menu_settings_dropdown_open(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_menu_settings_video_and_hotkeys(cap);
+    if find_panel(&cap.ui.panels, "DisplayDropDownDropDownMenu").is_none() {
+        errs.push("expected open Settings #DisplayDropDownDropDownMenu".into());
+    }
+    errs
+}
+
+fn build_menu_hero_pick_chat_typing_and_filter(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_hero_pick_chat_typing_and_filter",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::HeroPick {
+        captains_mode: false,
+    };
+    for code in ["Enter", "KeyG", "KeyL", "Space", "KeyH", "KeyF"] {
+        spec.key_steps.push(KeyStep::down(code, 0));
+    }
+    push_click(
+        &mut spec.pointer_steps,
+        &["CarryButton"],
+        false,
+        false,
+        100_000_000,
+    );
+    spec.pointer_steps
+        .push(PointerStep::hover_panel(&["SupportButton"], 150_000_000));
+    spec
+}
+
+fn verify_menu_hero_pick_chat_typing_and_filter(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let has_draft = cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("gl hf")));
+    if !has_draft {
+        errs.push("expected active Hero Pick chat typing draft 'gl hf' inside #ChatInput".into());
+    }
+    if find_panel(&cap.ui.panels, "CarryButton").is_none() {
+        errs.push("expected visible #CarryButton filter in Hero Pick".into());
+    }
+    errs
+}
+
+fn build_menu_dashboard_hover_and_tabs(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_menu_dashboard_home_play_replays(replay, pack);
+    spec.id = "menu_dashboard_hover_and_tabs".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["TopBarCollection"],
+        false,
+        false,
+        250_000_000,
+    );
+    spec.pointer_steps
+        .push(PointerStep::hover_panel(&["TopBarLearn"], 200_000_000));
+    spec
+}
+
+fn verify_menu_dashboard_hover_and_tabs(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if find_panel(&cap.ui.panels, "TopBarRightFill").is_none() {
+        errs.push("expected seamless declarative #TopBarRightFill on Dashboard TopBar".into());
+    }
+    if !find_panel(&cap.ui.panels, "TopBarBackground")
+        .is_some_and(|p| p.classes.iter().any(|c| c == "TopBarCollection"))
+    {
+        errs.push("expected TopBarBackground active .TopBarCollection highlight after clicking LOBBIES tab".into());
+    }
+    if cap.ui.quad_count == 0 {
+        errs.push("Dashboard tab/hover capture emitted 0 UI quads".into());
     }
     errs
 }

@@ -4,8 +4,10 @@ use crate::{
     stock::{element, root},
     style::decimal,
 };
-use heatel::panorama::{Attribute, Panel as Xml};
+use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
 use std::collections::BTreeMap;
+
+const SETTINGS_CSS: &str = include_str!("../../assets/menu/settings.css");
 
 /// A convar in thousandths of one unit. The accepted range and display
 /// precision come from each installed slider.
@@ -93,6 +95,7 @@ pub struct Settings {
     fields: Vec<Field>,
     navigation: Vec<(PanelId, PanelId)>,
     nav_tree: Vec<SectionNavEntry>,
+    reset_buttons: Vec<(ResetScope, PanelId)>,
     active_section: Option<PanelId>,
     active_subsection: Option<PanelId>,
     controls: Controls<SettingAction>,
@@ -401,9 +404,6 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
         collect_subsections(section, &mut subsections);
         let mut sub_box = sub_container_tpl.clone();
         sub_box.id = Some(format!("SubSectionList{n}"));
-        // Stock CSS sets height: 0px on .SettingsSectionSubNavigationContainer and expands via
-        // inline height in C++; fit-children lets visibility toggle expand/collapse naturally.
-        set_attr(&mut sub_box, "style", "height: fit-children;");
         for (m, _) in subsections.iter().enumerate() {
             let mut sub_btn = sub_btn_tpl.clone();
             sub_btn.id = Some(format!("SubSection{n}_{m}"));
@@ -412,6 +412,9 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
         nav_items.push(sub_box);
     }
     element(tree, "SettingsNavigationButtonsContainer")?.children = nav_items;
+    layout.styles.push(StyleInclude {
+        path: "s2r://panorama/styles/gemdota/settings.css".into(),
+    });
     let mut doc = Document::from(layout);
     doc.register(stock.layout("DOTASettingsSlider")?)?;
     doc.register(stock.layout("DOTASettingsEnum")?)?;
@@ -588,7 +591,9 @@ impl Settings {
     /// rejected by `accept` (e.g. `VSyncToggle` on hosts without swapchain present-mode control).
     pub fn mount(mut stock: Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Self, Error> {
         let doc = prepare(&mut stock, accept)?;
-        let mut ui = stock.mount(doc)?;
+        let mut ui = stock.mount_with_styles(doc, |path| {
+            (path == "panorama/styles/gemdota/settings.vcss_c").then_some(SETTINGS_CSS)
+        })?;
         bind_stock_placeholders(&mut ui)?;
 
         let mut controls = Controls::new();
@@ -598,7 +603,7 @@ impl Settings {
         let sections = ui
             .descendants(body)?
             .iter()
-            .filter(|p| p.parent == Some(body))
+            .filter(|p| p.parent == Some(body) && p.attr("section").is_some())
             .map(|p| p.id)
             .collect::<Vec<_>>();
         for (n, panel) in sections.into_iter().enumerate() {
@@ -918,8 +923,10 @@ impl Settings {
         for (clear_btn, key_field) in clear_key_binds {
             controls.bind(&mut ui, clear_btn, SettingAction::ClearKey(key_field), 0)?;
         }
+        let mut reset_by_scope = Vec::with_capacity(reset_buttons.len());
         for (btn, scope) in reset_buttons {
             controls.bind(&mut ui, btn, SettingAction::ResetDefaults(scope), 0)?;
+            reset_by_scope.push((scope, btn));
         }
         let root_id = ui.root();
         let close_btn = ui
@@ -936,6 +943,7 @@ impl Settings {
             fields,
             navigation,
             nav_tree,
+            reset_buttons: reset_by_scope,
             active_section: None,
             active_subsection: None,
             controls,
@@ -979,6 +987,12 @@ impl Settings {
                 .ok()
                 .and_then(|p| (p.name.as_deref() == Some(id_name)).then_some(section))
         })
+    }
+
+    pub fn reset_button(&self, scope: ResetScope) -> Option<PanelId> {
+        self.reset_buttons
+            .iter()
+            .find_map(|&(s, id)| (s == scope).then_some(id))
     }
 
     /// Find a subsection panel inside any section by its `subsection="..."` token attribute.

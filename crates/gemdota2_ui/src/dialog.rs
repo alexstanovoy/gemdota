@@ -76,6 +76,13 @@ impl Locale {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocKey(Arc<str>);
 
+impl LocKey {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_ref()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerText(Arc<str>);
 
@@ -280,6 +287,10 @@ impl Ui {
         self.resync_dropdown_captions();
     }
 
+    pub fn locale(&self) -> &Locale {
+        &self.locale
+    }
+
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
         self.locale.token(name)
     }
@@ -346,6 +357,22 @@ impl Ui {
             self.nodes[i].binding.token = key;
             self.prepare_label(i);
         }
+        Ok(())
+    }
+
+    /// Bind rich Panorama HTML markup (supporting `<h1>`, `<span>`, `<br>`, `%special%`, etc.)
+    /// directly onto a label panel without requiring a standalone localization token.
+    pub(crate) fn set_rich_html(&mut self, id: PanelId, html: Option<&str>) -> Result<(), Error> {
+        let raw_i = self.check(id)?;
+        let i = self.nodes[raw_i].synth_label.unwrap_or(raw_i);
+        let binding = &mut self.nodes[i].binding;
+        binding.token = None;
+        binding.native = None;
+        let src = html
+            .filter(|s| s.len() <= MAX_TEXT_BYTES)
+            .unwrap_or_default();
+        binding.pattern(src, true);
+        self.dirty_text.push(i);
         Ok(())
     }
 
@@ -430,6 +457,45 @@ impl Ui {
         for j in i..self.nodes[i].end {
             if self.nodes[j].binding.uses(&var.field) {
                 self.dirty_text.push(j);
+            }
+        }
+        Ok(())
+    }
+
+    /// Bind or clear an ancestor-scoped text dialog variable consumed by dynamic tooltips
+    /// via `copy_ancestor_vars` (does not require a local descendant reference on `scope`).
+    pub(crate) fn set_tooltip_var(
+        &mut self,
+        scope: PanelId,
+        name: &str,
+        value: Option<UiText>,
+    ) -> Result<(), Error> {
+        let i = self.check(scope)?;
+        let field = Field {
+            kind: Kind::Text,
+            name: name.into(),
+        };
+        let values = &mut self.nodes[i].binding.values;
+        match value {
+            Some(val) => {
+                if let UiText::Token(token) = &val
+                    && self.locale.get(token).is_none()
+                {
+                    return Err(Error::UnknownToken(token.0.to_string()));
+                }
+                if let Some((_, old)) = values.iter_mut().find(|(f, _)| f == &field) {
+                    if *old == val {
+                        return Ok(());
+                    }
+                    *old = val;
+                } else {
+                    values.push((field, val));
+                }
+            }
+            None => {
+                if let Some(index) = values.iter().position(|(f, _)| f == &field) {
+                    values.swap_remove(index);
+                }
             }
         }
         Ok(())
@@ -545,7 +611,8 @@ impl Ui {
             binding.native.as_ref()?.write_to(&self.locale, &mut text)?;
             apply_case(&mut text, 0, parent.case, self.locale.language());
         }
-        for part in &binding.parts {
+        let part_count = binding.parts.len();
+        for (part_idx, part) in binding.parts.iter().enumerate() {
             let start = text.len();
             match part {
                 Part::Literal(literal) => text.push_str(literal),
@@ -650,7 +717,7 @@ impl Ui {
                 }
                 Part::CloseBlock => {
                     stack.pop();
-                    if !text.is_empty() && !text.ends_with('\n') {
+                    if part_idx + 1 < part_count && !text.is_empty() && !text.ends_with('\n') {
                         text.push('\n');
                     }
                     continue;

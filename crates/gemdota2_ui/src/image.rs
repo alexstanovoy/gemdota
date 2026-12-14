@@ -199,6 +199,11 @@ impl Ui {
             if let Some(src) = row.attr("src").filter(|s| !s.is_empty()) {
                 out.insert(normalize_image_key(src));
             }
+            if let Some(ImageSource::Stock(path)) = row.image.as_ref().map(Image::source)
+                && !path.is_empty()
+            {
+                out.insert(normalize_image_key(path));
+            }
             if let Some(mask) = &row.style.opacity_mask {
                 out.insert(normalize_image_key(&mask.path));
             }
@@ -237,6 +242,46 @@ impl Ui {
             self.invalidate(i, true);
         }
         Ok(())
+    }
+
+    /// Bind a hero image to a `DOTAHeroImage` (or hero portrait container),
+    /// honoring its XML `heroimagestyle` attribute (`"portrait"`, `"icon"`, or
+    /// stock default `"landscape"`).
+    pub fn bind_hero_image(
+        &mut self,
+        id: PanelId,
+        hero_key: Option<&str>,
+        fallback: Option<Image>,
+    ) -> Result<(), Error> {
+        let i = self.check(id)?;
+        let style = self.rows[i]
+            .attr("heroimagestyle")
+            .unwrap_or("landscape")
+            .trim()
+            .to_ascii_lowercase();
+        let key = hero_key
+            .map(|k| k.strip_suffix(":n").unwrap_or(k))
+            .filter(|k| !k.is_empty());
+        let image = match (style.as_str(), key, fallback) {
+            ("portrait", _, Some(img)) => Some(img),
+            ("portrait", Some(k), None) => Image::stock_with_size(
+                &self.css,
+                Some(&format!("panorama/images/heroes/selection/{k}_png.vtex")),
+                None,
+            ),
+            ("icon", Some(k), _) => Image::stock_with_size(
+                &self.css,
+                Some(&format!("panorama/images/heroes/icons/{k}_png.vtex")),
+                None,
+            ),
+            (_, Some(k), _) => Image::stock_with_size(
+                &self.css,
+                Some(&format!("panorama/images/heroes/{k}_png.vtex")),
+                None,
+            ),
+            (_, None, img) => img,
+        };
+        self.bind_image(id, image)
     }
 }
 

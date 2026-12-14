@@ -1,9 +1,20 @@
 //! Capability-driven Panorama Spectator / Replay Transport Bar (`DOTASpectatorOptions` +
 //! `DOTAHUDReplayScrubber`). Shown strictly when `Authority` grants local pause, seek, or
 //! multi-perspective switching — zero mode checks, 100% stock Panorama layouts and CSS.
+use super::HUD_CSS_INCLUDE;
 use crate::{
-    ActionId, DialogVar, Error, Image, LayoutUnit, PanelId, Ratio, Ui, UiText, style::decimal,
+    ActionId, DialogVar, Document, Error, Image, LayoutUnit, PanelId, Ratio, Stock, Ui, UiText,
+    style::decimal,
 };
+use heatel::panorama::StyleInclude;
+
+pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+    let mut sheet = stock.layout("DOTASpectatorOptions")?;
+    sheet.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(sheet)
+}
 
 /// Supported speed step multipliers in quarters (`1 = 0.25x`, `2 = 0.5x`, `4 = 1x`, `8 = 2x`, `16 = 4x`).
 pub const TRANSPORT_SPEED_QUARTERS: [u8; 5] = [1, 2, 4, 8, 16];
@@ -280,7 +291,7 @@ impl Transport {
         ui.toggle(
             hud_root,
             "IsLocalPlayerSpectatingAllTeams",
-            view.visible && persp_count > 1,
+            view.visible && view.perspective == TransportPerspective::Spectator,
         )?;
         if !view.visible {
             self.last = Some(view.clone());

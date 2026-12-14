@@ -46,6 +46,15 @@ pub struct PointerResult {
     pub work: Work,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ScrollDrag {
+    pointer: Pointer,
+    container: PanelId,
+    scrollbar: PanelId,
+    axis: usize,
+    grab_offset: LayoutUnit,
+}
+
 #[derive(Default)]
 pub(crate) struct Input {
     pointer: Option<(Pointer, [LayoutUnit; 2])>,
@@ -53,12 +62,16 @@ pub(crate) struct Input {
     hover_since: Option<UiTime>,
     focus: Option<PanelId>,
     capture: Option<(Pointer, Target)>,
+    scroll_drag: Option<ScrollDrag>,
     last_dropdown_pick: Option<PanelId>,
 }
 
 impl Ui {
     pub fn hovered(&self) -> Option<PanelId> {
         self.input.hover
+    }
+    pub fn pointer_pos(&self) -> Option<[LayoutUnit; 2]> {
+        self.input.pointer.map(|(_, pos)| pos)
     }
     pub fn hover_since(&self) -> Option<UiTime> {
         self.input.hover_since
@@ -250,9 +263,78 @@ impl Ui {
     }
 
     fn release_capture(&mut self) -> Option<Target> {
+        self.input.scroll_drag = None;
         let (_, target) = self.input.capture.take()?;
         self.set_active_chain(target.panel, false);
         Some(target)
+    }
+
+    fn scrollbar_for_hit(
+        &self,
+        hit: PanelId,
+    ) -> Option<(PanelId, PanelId, usize, Option<PanelId>)> {
+        let row = &self.rows[hit.index()];
+        let (scrollbar, thumb) = match row.kind.as_str() {
+            "HorizontalScrollBar" | "VerticalScrollBar" => (hit, None),
+            _ if row.classes.iter().any(|c| c == "ScrollThumb") => {
+                let parent = row.parent?;
+                (parent, Some(hit))
+            }
+            _ => return None,
+        };
+        let sb_row = &self.rows[scrollbar.index()];
+        let axis = match sb_row.kind.as_str() {
+            "HorizontalScrollBar" => 0,
+            "VerticalScrollBar" => 1,
+            _ => return None,
+        };
+        let container = sb_row.parent?;
+        let container_row = &self.rows[container.index()];
+        if container_row.style.layout.overflow[axis] != crate::Overflow::Scroll
+            || container_row.geometry.content[axis] <= container_row.geometry.content_box.size[axis]
+        {
+            return None;
+        }
+        let thumb_id = thumb.or_else(|| {
+            self.nodes[scrollbar.index()]
+                .children
+                .iter()
+                .copied()
+                .find(|&c| self.rows[c].classes.iter().any(|cl| cl == "ScrollThumb"))
+                .map(|c| self.rows[c].id)
+        });
+        Some((container, scrollbar, axis, thumb_id))
+    }
+
+    fn apply_scrollbar_drag(&mut self, drag: ScrollDrag, point: [LayoutUnit; 2]) {
+        let axis = drag.axis;
+        let sb_geom = self.rows[drag.scrollbar.index()].geometry;
+        let container_geom = self.rows[drag.container.index()].geometry;
+        let track_origin = sb_geom.content_box.origin[axis];
+        let track_len = sb_geom.content_box.size[axis];
+        let max_scroll = (container_geom.content[axis] - container_geom.content_box.size[axis])
+            .max(LayoutUnit::ZERO);
+        if max_scroll <= LayoutUnit::ZERO || track_len <= LayoutUnit::ZERO {
+            return;
+        }
+        let thumb_len = self.nodes[drag.scrollbar.index()]
+            .children
+            .iter()
+            .copied()
+            .find(|&c| self.rows[c].classes.iter().any(|cl| cl == "ScrollThumb"))
+            .map_or(LayoutUnit::ZERO, |c| self.rows[c].geometry.rect.size[axis]);
+        let travel = (track_len - thumb_len).max(LayoutUnit::ZERO);
+        if travel <= LayoutUnit::ZERO {
+            return;
+        }
+        let desired =
+            (point[axis] - track_origin - drag.grab_offset).clamp(LayoutUnit::ZERO, travel);
+        let raw_scroll = ((i128::from(desired.raw()) * i128::from(max_scroll.raw())
+            + i128::from(travel.raw()) / 2)
+            / i128::from(travel.raw())) as i32;
+        let mut next = self.rows[drag.container.index()].geometry.scroll;
+        next[axis] = LayoutUnit::from_raw(raw_scroll).clamp(LayoutUnit::ZERO, max_scroll);
+        let _ = self.set_scroll(drag.container, next).ok();
     }
 
     pub(crate) fn route(&mut self, event: Option<(Pointer, PointerEvent)>) -> Option<Target> {
@@ -287,32 +369,72 @@ impl Ui {
                 }
                 PointerEvent::Move(point) | PointerEvent::Down(point) | PointerEvent::Up(point) => {
                     self.input.pointer = Some((pointer, point));
+                    if matches!(event, PointerEvent::Move(_))
+                        && let Some(drag) = self.input.scroll_drag
+                        && drag.pointer == pointer
+                    {
+                        self.apply_scrollbar_drag(drag, point);
+                    }
                     let raw_hit = self.hit_test(point);
                     let target = raw_hit.and_then(|p| self.target(p));
                     if matches!(event, PointerEvent::Down(_)) && self.input.capture.is_none() {
-                        if self.dropdowns.iter().any(|d| d.open) {
-                            let inside_open = raw_hit.is_some_and(|h| {
-                                let hi = h.index();
-                                self.dropdowns.iter().any(|d| {
-                                    d.open
-                                        && ((hi >= d.menu.index()
-                                            && hi < self.nodes[d.menu.index()].end)
-                                            || (hi >= d.button.index()
-                                                && hi < self.nodes[d.button.index()].end))
-                                })
-                            });
-                            if !inside_open {
-                                self.close_all_dropdowns();
+                        if let Some(hit) = raw_hit
+                            && let Some((container, scrollbar, axis, thumb_id)) =
+                                self.scrollbar_for_hit(hit)
+                        {
+                            let thumb_rect = thumb_id
+                                .map(|id| self.rows[id.index()].geometry.rect)
+                                .unwrap_or_default();
+                            let hit_thumb = thumb_id == Some(hit);
+                            let grab_offset = if hit_thumb {
+                                point[axis] - thumb_rect.origin[axis]
+                            } else {
+                                thumb_rect.size[axis].scaled(1, 2)
+                            };
+                            let drag = ScrollDrag {
+                                pointer,
+                                container,
+                                scrollbar,
+                                axis,
+                                grab_offset,
+                            };
+                            self.input.scroll_drag = Some(drag);
+                            if !hit_thumb {
+                                self.apply_scrollbar_drag(drag, point);
                             }
-                        }
-                        self.focus(target.map(|t| t.panel));
-                        if let Some(t) = target {
+                            let t = Target {
+                                panel: hit,
+                                action: None,
+                            };
                             self.input.capture = Some((pointer, t));
-                            self.set_active_chain(t.panel, true);
+                            self.set_active_chain(hit, true);
+                        } else {
+                            if self.dropdowns.iter().any(|d| d.open) {
+                                let inside_open = raw_hit.is_some_and(|h| {
+                                    let hi = h.index();
+                                    self.dropdowns.iter().any(|d| {
+                                        d.open
+                                            && ((hi >= d.menu.index()
+                                                && hi < self.nodes[d.menu.index()].end)
+                                                || (hi >= d.button.index()
+                                                    && hi < self.nodes[d.button.index()].end))
+                                    })
+                                });
+                                if !inside_open {
+                                    self.close_all_dropdowns();
+                                }
+                            }
+                            self.focus(target.map(|t| t.panel));
+                            if let Some(t) = target {
+                                self.input.capture = Some((pointer, t));
+                                self.set_active_chain(t.panel, true);
+                            }
                         }
                     }
                     if matches!(event, PointerEvent::Up(_)) {
-                        if self.release_capture() == target {
+                        let was_scroll_drag = self.input.scroll_drag.is_some();
+                        let released = self.release_capture();
+                        if !was_scroll_drag && released == target {
                             if let Some(t) = target {
                                 if let Some(dd_idx) =
                                     self.dropdowns.iter().position(|d| d.button == t.panel)

@@ -83,6 +83,8 @@ pub(crate) struct Cache {
     /// Whether this panel's own size on axis `a` is bounded (fixed/percent/fill/max
     /// or constrained by parent squish), so `overflow: squish` applies to its children.
     bounded: [bool; 2],
+    /// Intrinsic measured text width (including padding/border, clamped to min/max) for Label panels.
+    text_width: Option<U>,
 }
 
 pub(crate) fn clip_axes(overflow: [Overflow; 2], rounded: bool) -> [bool; 2] {
@@ -346,12 +348,17 @@ impl Ui {
         }
         for a in 0..2 {
             let relative = match l.size[a] {
-                Length::Width(f) => size[0].map(|v| f.apply(v)),
-                Length::Height(f) => size[1].map(|v| f.apply(v)),
+                Length::Width(f) => size[0].map(|v| (0, f, f.apply(v))),
+                Length::Height(f) => size[1].map(|v| (1, f, f.apply(v))),
                 _ => None,
             };
-            if let Some(v) = relative {
-                size[a] = Some(clamp(a, v));
+            if let Some((source_axis, factor, v)) = relative {
+                let clamped = clamp(a, v);
+                size[a] = Some(clamped);
+                if clamped < v && factor.raw() > 0 && size[source_axis].is_some() {
+                    let adjusted = clamped.scaled(Ratio::ONE.raw(), factor.raw());
+                    size[source_axis] = Some(clamp(source_axis, adjusted));
+                }
             }
         }
         let bounded: [bool; 2] = std::array::from_fn(|a| {
@@ -362,10 +369,12 @@ impl Ui {
         self.nodes[i].cache.bounded = bounded;
         let available = std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, limit[a])));
         let room = inset.inside(available);
+        let mut text_width = None;
         let resolved = if l.visibility == Visibility::Collapse {
             ZERO
         } else if self.rows[i].text.is_some() || self.rows[i].label.is_some() {
             let text_fit = self.measure_label(i, room, size[0].is_some(), work);
+            text_width = Some(clamp(0, text_fit[0] + inset.total(0)));
             if self.nodes[i].children.is_empty() {
                 std::array::from_fn(|a| {
                     size[a].unwrap_or_else(|| clamp(a, text_fit[a] + inset.total(a)))
@@ -417,6 +426,7 @@ impl Ui {
         cache.inset = inset;
         cache.squish_used = squish_used;
         cache.bounded = bounded;
+        cache.text_width = text_width;
     }
 
     /// Measure non-filling children first. Allocate the remainder by cumulative
@@ -508,6 +518,9 @@ impl Ui {
         let mut line = Line::default();
         let mut free = ZERO;
         let mut fills = [false; 2];
+        let mut fill_limit = ZERO;
+        let mut has_intrinsic = [false; 2];
+        let bounded = self.nodes[i].cache.bounded;
         for &child in &self.nodes[i].children {
             let l = self.rows[child].style.layout;
             if l.visibility == Visibility::Collapse || l.fixed_position {
@@ -518,18 +531,40 @@ impl Ui {
             // with no intrinsic extent inherits its containing constraint (both axes
             // for Flow::None, and horizontal width for a bounded Flow::Down column
             // whose children are all width: 100%).
+            // A width: 100% Label inside an unbounded Flow::None fit-children host
+            // (e.g. DOTAHotkey) centers text inside its host instead of stretching the
+            // host to the viewport width.
             // Internal CircularProgressBar _BG/_FG pieces fill their host
             // instead of expanding an unsized CircularProgressBar.
-            let bounded = self.nodes[i].cache.bounded;
+            let label_fit_w = self.rows[child].kind == "Label"
+                && flow == Flow::None
+                && !bounded[0]
+                && fitting[0]
+                && matches!(l.size[0], Length::Percent(_));
             if self.rows[i].kind != "CircularProgressBar" {
                 for axis in 0..2 {
-                    if flow == Flow::None || (flow == Flow::Down && axis == 0 && bounded[0]) {
-                        fills[axis] |= fitting[axis] && l.size[axis] == Length::Percent(Ratio::ONE);
+                    if axis == 0 && label_fit_w {
+                        continue;
+                    }
+                    if (flow == Flow::None || (flow == Flow::Down && axis == 0 && bounded[0]))
+                        && fitting[axis]
+                        && l.size[axis] == Length::Percent(Ratio::ONE)
+                    {
+                        fills[axis] = true;
+                        fill_limit[axis] = fill_limit[axis].max(cache.extent(axis).min(room[axis]));
                     }
                 }
             }
+            for axis in 0..2 {
+                if !matches!(l.size[axis], Length::Percent(_)) && cache.extent(axis) > U::ZERO {
+                    has_intrinsic[axis] = true;
+                }
+            }
             let extent = |axis: usize| {
-                if fitting[axis] && matches!(l.size[axis], Length::Percent(_)) {
+                if axis == 0 && label_fit_w {
+                    let intrinsic = cache.text_width.unwrap_or(U::ZERO) + cache.margin.total(0);
+                    intrinsic.max(U::ZERO).min(cache.extent(0))
+                } else if fitting[axis] && matches!(l.size[axis], Length::Percent(_)) {
                     cache.margin.total(axis).max(U::ZERO)
                 } else {
                     cache.extent(axis)
@@ -548,8 +583,13 @@ impl Ui {
         free[a] = free[a].max(line.longest);
         free[b] = free[b].max(line.top + line.height);
         for axis in 0..2 {
-            if fills[axis] && free[axis] == U::ZERO {
-                free[axis] = room[axis];
+            let expand = if flow == Flow::Down && axis == 0 && bounded[0] {
+                !has_intrinsic[axis]
+            } else {
+                free[axis] == U::ZERO
+            };
+            if fills[axis] && expand {
+                free[axis] = fill_limit[axis];
             }
         }
         free
@@ -656,17 +696,106 @@ impl Ui {
     }
 
     fn position_children(&mut self, i: usize, room: Pair, base: Placement, work: &mut Work) {
-        let flow = self.rows[i].style.layout.flow;
+        let parent_layout = self.rows[i].style.layout;
+        let parent_geom = self.rows[i].geometry;
+        let parent_scroll = parent_geom.scroll;
+        let parent_content = parent_geom.content;
+        let content_origin: Pair = [
+            base.origin[0] + parent_scroll[0],
+            base.origin[1] + parent_scroll[1],
+        ];
+        let flow = parent_layout.flow;
         let a = flow.axis();
         let b = 1 - a;
         let mut line = Line::default();
         let (packed, mut cursors) = self.flow_cursors(i, flow, room[a]);
+        let scrollbar_axis = match self.rows[i].kind.as_str() {
+            "HorizontalScrollBar" => Some(0usize),
+            "VerticalScrollBar" => Some(1usize),
+            _ => None,
+        };
         for n in 0..self.nodes[i].children.len() {
             let j = self.nodes[i].children[n];
             let l = self.rows[j].style.layout;
             if l.visibility == Visibility::Collapse {
                 self.collapse(j);
                 continue;
+            }
+            if let Some(sb_axis) = scrollbar_axis
+                && self.rows[j].classes.iter().any(|c| c == "ScrollThumb")
+                && let Some(host_slot) = self.rows[i].parent.map(PanelId::index)
+            {
+                let host_geom = self.rows[host_slot].geometry;
+                let host_room = host_geom.content_box.size[sb_axis];
+                let host_content = host_geom.content[sb_axis];
+                let host_scroll = host_geom.scroll[sb_axis];
+                let track_len = room[sb_axis];
+                if host_content > host_room && host_room > U::ZERO && track_len > U::ZERO {
+                    let cross = 1 - sb_axis;
+                    let min_thumb = l.min[sb_axis]
+                        .resolve(track_len)
+                        .max(U::px(16))
+                        .min(track_len);
+                    let raw_len = ((i128::from(track_len.raw()) * i128::from(host_room.raw()))
+                        / i128::from(host_content.raw())) as i32;
+                    let thumb_len = U::from_raw(raw_len).clamp(min_thumb, track_len);
+                    let max_scroll = (host_content - host_room).max(U::from_raw(1));
+                    let travel = (track_len - thumb_len).max(U::ZERO);
+                    let raw_pos = ((i128::from(travel.raw()) * i128::from(host_scroll.raw())
+                        + i128::from(max_scroll.raw()) / 2)
+                        / i128::from(max_scroll.raw())) as i32;
+                    let thumb_pos = U::from_raw(raw_pos).clamp(U::ZERO, travel);
+                    let cross_size = if self.nodes[j].cache.size[cross] > U::ZERO {
+                        self.nodes[j].cache.size[cross]
+                    } else {
+                        room[cross]
+                    };
+                    let mut next_size = self.nodes[j].cache.size;
+                    next_size[sb_axis] = thumb_len;
+                    next_size[cross] = cross_size;
+                    let cache = &mut self.nodes[j].cache;
+                    if cache.size != next_size {
+                        cache.size = next_size;
+                        cache.arranged = None;
+                    }
+                    let cross_off = self.offset(j, room)[cross];
+                    let mut thumb_origin = base.origin;
+                    thumb_origin[sb_axis] = base.origin[sb_axis] + thumb_pos;
+                    thumb_origin[cross] = base.origin[cross] + cross_off;
+                    self.arrange(
+                        j,
+                        Placement {
+                            origin: thumb_origin,
+                            ..base
+                        },
+                        work,
+                    );
+                    continue;
+                }
+            }
+            if let Some(child_sb_axis) = match self.rows[j].kind.as_str() {
+                "HorizontalScrollBar" => Some(0usize),
+                "VerticalScrollBar" => Some(1usize),
+                _ => None,
+            } {
+                let scrolls = parent_layout.overflow[child_sb_axis] == Overflow::Scroll;
+                if self.nodes[j].synth_scrollbar
+                    && (!scrolls || parent_content[child_sb_axis] <= room[child_sb_axis])
+                {
+                    self.collapse(j);
+                    continue;
+                }
+                if scrolls {
+                    if parent_content[child_sb_axis] <= room[child_sb_axis] {
+                        self.collapse(j);
+                        continue;
+                    }
+                    let off = self.offset(j, room);
+                    let origin = std::array::from_fn(|axis| content_origin[axis] + off[axis]);
+                    self.nodes[j].cache.arranged = None;
+                    self.arrange(j, Placement { origin, ..base }, work);
+                    continue;
+                }
             }
             if self.rows[i].kind == "ProgressBar" {
                 let value = self.rows[i].value;
@@ -751,9 +880,8 @@ impl Ui {
             let mut child_size = self.nodes[j].cache.size;
             let child_margin = self.nodes[j].cache.margin;
             let origin = if l.fixed_position {
-                let bounds = self.viewport.bounds();
-                let off = self.offset(j, bounds.size);
-                std::array::from_fn(|axis| bounds.origin[axis] + off[axis])
+                let off = self.offset(j, room);
+                std::array::from_fn(|axis| content_origin[axis] + off[axis])
             } else {
                 let mut offset = self.offset(j, room);
                 if flow != Flow::None && !l.ignore_flow {
@@ -885,6 +1013,7 @@ fn fill(flow: Flow, child: LayoutStyle) -> Option<Ratio> {
     if flow == Flow::None
         || flow.wraps()
         || child.ignore_flow
+        || child.fixed_position
         || child.visibility == Visibility::Collapse
     {
         return None;

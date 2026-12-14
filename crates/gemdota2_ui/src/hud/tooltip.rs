@@ -1,11 +1,14 @@
 //! Tooltip content is bound by the native widget to a displayed target.
 //! The same XML arrow, frame, cascade, layout and input tree cover every type.
-use super::PrimaryAttribute;
+use super::{HUD_CSS_INCLUDE, PrimaryAttribute};
 use crate::{
-    Document, Error, Image, LocKey, PanelId, PlayerText, Ratio, SpecialValue, Stock, Target, Ui,
-    UiText, UiTime,
+    Document, Error, Image, LocKey, Locale, PanelId, PlayerText, Ratio, SpecialValue, Stock,
+    Target, Ui, UiText, UiTime,
     stock::{element, root, widget},
 };
+use heatel::panorama::{Attribute, StyleInclude};
+
+const MAX_DESC_BLOCKS: usize = 4;
 
 /// Hover-delay before a freshly hovered HUD tooltip starts its `.TooltipVisible` fade-in.
 /// Stock `tooltip_base.vcss_c` sets `transition-delay: 0s` on `.TooltipContainer.TooltipVisible`;
@@ -94,6 +97,8 @@ pub enum TooltipBody {
         name: LocKey,
         description: LocKey,
         seconds: Option<u16>,
+        level: Option<u16>,
+        specials: Vec<SpecialValue>,
     },
     Gold {
         reliable: i32,
@@ -185,9 +190,29 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         frame_tooltip(kind, inner)?;
     }
     let mut details = stock.layout("DOTAAbilityDetails")?;
-    element(root(&mut details)?, "AbilityDescriptionContainer")?
-        .children
-        .push(widget("Label", "DescriptionText".into()));
+    details.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    let details_root = root(&mut details)?;
+    {
+        let desc_box = element(details_root, "AbilityDescriptionContainer")?;
+        let html_attr = || Attribute {
+            name: "html".into(),
+            value: "true".into(),
+        };
+        let mut plain = widget("Label", "DescriptionText".into());
+        plain.attributes.push(html_attr());
+        desc_box.children.push(plain);
+        for idx in 0..MAX_DESC_BLOCKS {
+            let mut hdr = widget("Label", format!("DescHeader{idx}"));
+            hdr.classes.push("Header".into());
+            hdr.attributes.push(html_attr());
+            let mut body = widget("Label", format!("DescBody{idx}"));
+            body.attributes.push(html_attr());
+            desc_box.children.push(hdr);
+            desc_box.children.push(body);
+        }
+    }
     doc.register(details)
 }
 
@@ -305,7 +330,10 @@ impl Tooltips {
                 name,
                 description,
                 seconds,
+                level,
+                specials,
             } => {
+                ui.set_specials(id, *level, specials.clone())?;
                 ui.set_token(ui.resolve(id, "BuffName")?, Some(name.clone()))?;
                 ui.set_token(
                     ui.resolve(id, "BuffDescription")?,
@@ -442,6 +470,15 @@ impl Tooltips {
             ui.set_class(id, &class, !item)?;
         }
         ui.toggle(id, "HideLore", d.lore.is_none())?;
+        let has_target = !item
+            && (d.cast_type.is_some()
+                || d.target_type.is_some()
+                || d.immunity.is_some()
+                || d.dispel.is_some());
+        ui.toggle(id, "TargetHasContent", has_target)?;
+        ui.toggle(window, "ShowItemCost", item && d.cost.is_some())?;
+        ui.toggle(window, "HasCooldown", item && !d.cooldown.is_empty())?;
+        ui.toggle(window, "HasManaCost", item && !d.mana.is_empty())?;
         let name = d
             .name
             .as_ref()
@@ -455,9 +492,68 @@ impl Tooltips {
         }
         ui.set_specials(id, d.level, d.specials.clone())?;
         ui.bind_image(ui.resolve(id, "ItemImage")?, d.icon.clone())?;
-        let text = ui.resolve(id, "DescriptionText")?;
-        ui.set_token(text, d.description.clone())?;
-        ui.set_visible(text, d.description.is_some())?;
+
+        // Split stock `<h1>Active:/Use:/Passive:</h1>` blocks into Dota's `Label.Header` + body pairs
+        // so cooked `item_tooltip_{passive,active,use}_psd.vtex` banners and green Use/Active styling apply.
+        let raw_desc = d
+            .description
+            .as_ref()
+            .and_then(|key| ui.locale.get(key))
+            .map(str::to_owned);
+        let (preamble, blocks) = match &raw_desc {
+            Some(raw) if item && raw.contains("<h1") => split_description_blocks(raw),
+            Some(raw) if item && raw.contains("<H1") => split_description_blocks(raw),
+            _ => (None, Vec::new()),
+        };
+        let is_consumable = item && blocks.iter().any(|b| b.kind == DescBlockKind::Use);
+        ui.toggle(window, "Consumable", is_consumable)?;
+
+        let plain = ui.resolve(id, "DescriptionText")?;
+        if blocks.is_empty() {
+            ui.set_token(plain, d.description.clone())?;
+            ui.set_visible(plain, d.description.is_some())?;
+        } else {
+            let show_pre = preamble.as_deref().is_some_and(|s| !s.is_empty());
+            ui.set_rich_html(plain, preamble.as_deref())?;
+            ui.set_visible(plain, show_pre)?;
+        }
+        for idx in 0..MAX_DESC_BLOCKS {
+            let Ok(hdr) = ui.resolve(id, &format!("DescHeader{idx}")) else {
+                continue;
+            };
+            let Ok(body) = ui.resolve(id, &format!("DescBody{idx}")) else {
+                continue;
+            };
+            if let Some(block) = blocks.get(idx) {
+                let active_style = block.kind != DescBlockKind::Passive;
+                ui.toggle(hdr, "Active", active_style)?;
+                ui.set_rich_html(hdr, Some(&format!("<h1>{}</h1>", block.header)))?;
+                ui.set_visible(hdr, true)?;
+                let has_body = !block.body.is_empty();
+                ui.toggle(body, "Active", active_style)?;
+                ui.set_rich_html(body, has_body.then_some(block.body.as_str()))?;
+                ui.set_visible(body, has_body)?;
+            } else {
+                ui.set_visible(hdr, false)?;
+                ui.set_visible(body, false)?;
+            }
+        }
+
+        // Format cooked special values into stock `#AbilityAttributes` (`+3 All Attributes`)
+        // and `#AbilityExtraAttributes` (`RADIUS: 315`, `DURATION: 1.8 / 2.2 / ...`).
+        let (attrs_html, extra_html) =
+            format_special_attributes(&ui.locale, name.as_str(), d.level, &d.specials);
+        if let Ok(attrs_panel) = ui.resolve(id, "AbilityAttributes") {
+            let show = !attrs_html.is_empty();
+            ui.set_visible(attrs_panel, show)?;
+            ui.set_rich_html(attrs_panel, show.then_some(attrs_html.as_str()))?;
+        }
+        if let Ok(extra_panel) = ui.resolve(id, "AbilityExtraAttributes") {
+            let show = !extra_html.is_empty();
+            ui.set_visible(extra_panel, show)?;
+            ui.set_rich_html(extra_panel, show.then_some(extra_html.as_str()))?;
+        }
+
         for (key, field, token) in [
             ("AbilityCastType", "casttype", &d.cast_type),
             ("AbilityTargetType", "targettype", &d.target_type),
@@ -479,6 +575,16 @@ impl Tooltips {
                 ui.string(panel, field, UiText::Levels(values.clone().into()))?;
             }
         }
+        ui.optional(
+            id,
+            "current_cooldown",
+            (item && !d.cooldown.is_empty()).then(|| UiText::Levels(d.cooldown.clone().into())),
+        )?;
+        ui.optional(
+            id,
+            "current_manacost",
+            (item && !d.mana.is_empty()).then(|| UiText::Levels(d.mana.clone().into())),
+        )?;
         ui.optional(id, "buy_cost", d.cost.map(UiText::Number))?;
         Ok(())
     }
@@ -682,6 +788,169 @@ impl Tooltips {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DescBlockKind {
+    Passive,
+    Active,
+    Use,
+}
+
+struct DescBlock {
+    header: String,
+    body: String,
+    kind: DescBlockKind,
+}
+
+fn find_tag_ci(s: &str, needle: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.len() > bytes.len() {
+        return None;
+    }
+    (0..=bytes.len() - nb.len()).find(|&i| bytes[i..i + nb.len()].eq_ignore_ascii_case(nb))
+}
+
+fn trim_edge_breaks(mut s: &str) -> &str {
+    loop {
+        let t = s.trim();
+        let next = t
+            .strip_prefix("<br>")
+            .or_else(|| t.strip_prefix("<br/>"))
+            .or_else(|| t.strip_prefix("<BR>"))
+            .or_else(|| t.strip_prefix("\\n"))
+            .or_else(|| t.strip_suffix("<br>"))
+            .or_else(|| t.strip_suffix("<br/>"))
+            .or_else(|| t.strip_suffix("<BR>"))
+            .or_else(|| t.strip_suffix("\\n"));
+        match next {
+            Some(trimmed) => s = trimmed,
+            None => return t,
+        }
+    }
+}
+
+fn classify_header_block(header: &str) -> DescBlockKind {
+    let trimmed = header.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("use:") || lower.starts_with("consume:") {
+        DescBlockKind::Use
+    } else if lower.starts_with("active:") || lower.starts_with("toggle:") {
+        DescBlockKind::Active
+    } else {
+        DescBlockKind::Passive
+    }
+}
+
+fn split_description_blocks(raw: &str) -> (Option<String>, Vec<DescBlock>) {
+    let mut blocks = Vec::new();
+    let mut rest = raw;
+    let Some(first_h1) = find_tag_ci(rest, "<h1>") else {
+        return (None, blocks);
+    };
+    let preamble = trim_edge_breaks(&rest[..first_h1]);
+    let preamble = (!preamble.is_empty()).then(|| preamble.to_owned());
+    rest = &rest[first_h1..];
+    while let Some(open) = find_tag_ci(rest, "<h1>") {
+        let after_open = &rest[open + 4..];
+        let Some(close) = find_tag_ci(after_open, "</h1>") else {
+            break;
+        };
+        let header = after_open[..close].trim().to_owned();
+        let after_close = &after_open[close + 5..];
+        let next_open = find_tag_ci(after_close, "<h1>");
+        let body_raw = match next_open {
+            Some(pos) => &after_close[..pos],
+            None => after_close,
+        };
+        let body = trim_edge_breaks(body_raw).to_owned();
+        let kind = classify_header_block(&header);
+        blocks.push(DescBlock { header, body, kind });
+        match next_open {
+            Some(pos) => rest = &after_close[pos..],
+            None => break,
+        }
+    }
+    (preamble, blocks)
+}
+
+fn format_levels_html(levels: &[std::sync::Arc<str>], active: Option<u16>, pct: bool) -> String {
+    let suffix = if pct { "%" } else { "" };
+    if levels.len() == 1 {
+        return format!(
+            "<span class=\"GameplayVariable\">{}{suffix}</span>",
+            levels[0]
+        );
+    }
+    let active_idx = active.and_then(|l| usize::from(l).checked_sub(1));
+    let mut out = String::new();
+    for (idx, val) in levels.iter().enumerate() {
+        if idx > 0 {
+            out.push_str(" / ");
+        }
+        let class = match active_idx {
+            Some(a) if a == idx => "GameplayValues GameplayVariable",
+            None => "GameplayVariable",
+            _ => "GameplayValues",
+        };
+        out.push_str(&format!("<span class=\"{class}\">{val}{suffix}</span>"));
+    }
+    out
+}
+
+fn format_special_attributes(
+    locale: &Locale,
+    name_key: &str,
+    level: Option<u16>,
+    specials: &[SpecialValue],
+) -> (String, String) {
+    let prefix = name_key.strip_suffix(":n").unwrap_or(name_key);
+    let mut attrs = Vec::new();
+    let mut extras = Vec::new();
+    for spec in specials {
+        if spec.levels.is_empty()
+            || matches!(
+                spec.name.as_ref(),
+                "abilitymanacost" | "abilitycooldown" | "abilitycastrange"
+            )
+        {
+            continue;
+        }
+        let tok_name = format!("{prefix}_{}", spec.name);
+        let Ok(tok) = locale.token(&tok_name) else {
+            continue;
+        };
+        let Some(raw_label) = locale.get(&tok).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(after_plus) = raw_label.strip_prefix('+') {
+            let (pct, rest) = match after_plus.strip_prefix('%') {
+                Some(r) => (true, r),
+                None => (false, after_plus),
+            };
+            let label = if let Some(var_name) = rest.strip_prefix('$') {
+                let var_key = format!("dota_ability_variable_{}", var_name.trim());
+                locale
+                    .token(&var_key)
+                    .ok()
+                    .and_then(|k| locale.get(&k))
+                    .unwrap_or(var_name)
+            } else {
+                rest
+            };
+            let vals = format_levels_html(&spec.levels, level, pct);
+            attrs.push(format!("+{vals} {label}"));
+        } else {
+            let (pct, label) = match raw_label.strip_prefix('%') {
+                Some(r) => (true, r),
+                None => (false, raw_label),
+            };
+            let vals = format_levels_html(&spec.levels, level, pct);
+            extras.push(format!("{label} {vals}"));
+        }
+    }
+    (attrs.join("<br>"), extras.join("<br>"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Details, Edge, Tooltip, TooltipBody, Tooltips};
@@ -733,6 +1002,13 @@ mod tests {
             .Item {}
             .IsAbility {}
             .HideLore {}
+            .Consumable {}
+            .TargetHasContent {}
+            .ShowItemCost {}
+            .HasCooldown {}
+            .HasManaCost {}
+            .Header {}
+            .Active {}
             .ShowDeathCost {}
             .ShowDeathTime {}
             .ShowBuybackCost {}

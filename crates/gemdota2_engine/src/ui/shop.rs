@@ -13,6 +13,7 @@ const FIRST_PRODUCT: u32 = 1 << 16;
 const SHOP_TOGGLE_KEY: u32 = (1 << 17) + 1;
 const SHOP_TAB_BASICS_KEY: u32 = (1 << 17) + 2;
 const SHOP_TAB_UPGRADES_KEY: u32 = (1 << 17) + 3;
+const SHOP_TAB_NEUTRALS_KEY: u32 = (1 << 17) + 7;
 const SHOP_SEARCH_KEY: u32 = (1 << 17) + 4;
 const SHOP_CLEAR_QB_KEY: u32 = (1 << 17) + 5;
 const SHOP_STICKY_KEY: u32 = (1 << 17) + 6;
@@ -225,6 +226,38 @@ impl MatchHud {
                 )?);
                 ids.push(item);
                 secret_flags.push(entry.secret_shop);
+            }
+        }
+        // Append Dota 7.42a neutral item artifacts (Tiers 1..5) for the Neutrals shop tab.
+        for (tier_idx, tier) in dotaoss_core::NEUTRAL_CRAFTING.tiers.iter().enumerate() {
+            let tier_num = (tier_idx + 1).min(5);
+            let Ok(category) = locale.token(&format!("DOTA_HUD_Shop_Neutral_Tier{tier_num}"))
+            else {
+                continue;
+            };
+            for pool in tier.artifact_pools {
+                for art in pool.artifacts {
+                    let item = art.item;
+                    if ids.contains(&item) {
+                        continue;
+                    }
+                    let Some(def) = dotaoss_core::item_def(item) else {
+                        continue;
+                    };
+                    let Ok(product) = hud::Product::from_key(
+                        locale,
+                        handle(item),
+                        def.key,
+                        category.clone(),
+                        hud::ShopTab::Neutrals,
+                        icon(item),
+                    ) else {
+                        continue;
+                    };
+                    products.push(product);
+                    ids.push(item);
+                    secret_flags.push(false);
+                }
             }
         }
         let mut result = Self::new(hud::Hud::with_history(
@@ -668,6 +701,7 @@ impl Shop {
             offers: &self.offers,
             basics_tab_action: Some(ActionId::new(SHOP_TAB_BASICS_KEY, self.revision)),
             upgrades_tab_action: Some(ActionId::new(SHOP_TAB_UPGRADES_KEY, self.revision)),
+            neutrals_tab_action: Some(ActionId::new(SHOP_TAB_NEUTRALS_KEY, self.revision)),
             search_action: Some(ActionId::new(SHOP_SEARCH_KEY, self.revision)),
             search_focused: self.search_focused,
             combines: self.combines.as_ref(),
@@ -733,6 +767,12 @@ impl Shop {
         }
         if key == SHOP_TAB_UPGRADES_KEY {
             self.tab = hud::ShopTab::Upgrades;
+            self.search_focused = false;
+            self.last = None;
+            return Some(HudPress::HudStateChanged);
+        }
+        if key == SHOP_TAB_NEUTRALS_KEY {
+            self.tab = hud::ShopTab::Neutrals;
             self.search_focused = false;
             self.last = None;
             return Some(HudPress::HudStateChanged);

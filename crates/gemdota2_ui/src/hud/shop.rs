@@ -1,8 +1,9 @@
-use super::ItemId;
+use super::{HUD_CSS_INCLUDE, ItemId};
 use crate::{
     ActionId, Document, Error, Image, LocKey, Locale, PanelId, PlayerText, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 use std::collections::BTreeSet;
 
 /// Fixed slot capacity for the `DOTAShopItemCombines` recipe component breakdown.
@@ -13,15 +14,20 @@ pub const MAX_COMBINE_UPGRADES: usize = 6;
 pub const MAX_QUICKBUY_SLOTS: usize = 8;
 
 const COMBINE_CANVAS_W: i32 = 384;
-const COMBINE_CANVAS_H: i32 = 86;
 const COMBINE_CENTER_X: i32 = COMBINE_CANVAS_W / 2;
 const CONNECTOR_THICKNESS: i32 = 3;
+
+const CORDIC_ATAN_TENTHOUSANDTHS_DEG: [i64; 20] = [
+    450000, 265651, 140362, 71250, 35763, 17899, 8952, 4476, 2238, 1119, 560, 280, 140, 70, 35, 17,
+    9, 4, 2, 1,
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShopTab {
     #[default]
     Basics,
     Upgrades,
+    Neutrals,
 }
 
 /// Catalog order is authored column order within each tab. The engine
@@ -122,6 +128,7 @@ pub struct ShopView<'a> {
     pub offers: &'a [Offer],
     pub basics_tab_action: Option<ActionId>,
     pub upgrades_tab_action: Option<ActionId>,
+    pub neutrals_tab_action: Option<ActionId>,
     pub search_action: Option<ActionId>,
     pub search_focused: bool,
     pub combines: Option<&'a CombineTree>,
@@ -134,6 +141,9 @@ pub(super) fn compose(
     products: &[Product],
 ) -> Result<(), Error> {
     let mut sheet = stock.layout("DOTAHUDShop")?;
+    sheet.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
     let column = sheet
         .snippets
         .iter()
@@ -141,9 +151,17 @@ pub(super) fn compose(
         .ok_or_else(|| Error::MissingSnippet("ShopItemsLayout".into()))?
         .panel
         .clone();
+    let neutral_tier_snippet = sheet
+        .snippets
+        .iter()
+        .find(|s| s.name == "NeutralItemsTier")
+        .map(|s| s.panel.clone());
     let shop = root(&mut sheet)?;
     shop.classes.push("ShowMainShop".into());
     shop.classes.push("ShopLarge".into());
+    if let Ok(neutrals_cat) = element(shop, "GridNeutralsCategory") {
+        neutrals_cat.classes.push("ShowAllNeutralItems".into());
+    }
     let mut search = stock.layout("DOTAHUDShopSearchResults")?;
     let template = search
         .snippets
@@ -157,39 +175,67 @@ pub(super) fn compose(
     let mut previous = None;
     let mut basic_cols = 0usize;
     let mut upgrade_cols = 0usize;
+    let mut neutral_tiers = 0usize;
     for (index, p) in products.iter().enumerate() {
         if !seen.insert(p.id) {
             return Err(Error::InvalidBinding("duplicate catalog item"));
         }
-        let section = match p.tab {
-            ShopTab::Basics => "GridBasicItems",
-            ShopTab::Upgrades => "GridUpgradeItems",
-        };
-        let rows = &mut element(shop, section)?.children;
-        if previous != Some((&p.category, p.tab)) {
-            previous = Some((&p.category, p.tab));
-            let col_in_tab = match p.tab {
-                ShopTab::Basics => {
-                    let c = basic_cols;
-                    basic_cols += 1;
-                    c
-                }
-                ShopTab::Upgrades => {
-                    let c = upgrade_cols;
-                    upgrade_cols += 1;
-                    c
-                }
-            };
-            let mut row = column.clone();
-            row.id = Some(format!("ShopColumn{index}"));
-            if col_in_tab.is_multiple_of(2) {
-                row.classes.push("LeftRow".into());
-            }
-            rows.push(row);
-        }
         let cell = widget("DOTAShopItem", format!("Product{index}"));
-        let row = rows.last_mut().ok_or(Error::NoRoot)?;
-        element(row, "ShopItemsContainer")?.children.push(cell);
+        match p.tab {
+            ShopTab::Basics | ShopTab::Upgrades => {
+                let section = match p.tab {
+                    ShopTab::Basics => "GridBasicItems",
+                    ShopTab::Upgrades => "GridUpgradeItems",
+                    ShopTab::Neutrals => unreachable!(),
+                };
+                let rows = &mut element(shop, section)?.children;
+                if previous != Some((&p.category, p.tab)) {
+                    previous = Some((&p.category, p.tab));
+                    let col_in_tab = match p.tab {
+                        ShopTab::Basics => {
+                            let c = basic_cols;
+                            basic_cols += 1;
+                            c
+                        }
+                        ShopTab::Upgrades => {
+                            let c = upgrade_cols;
+                            upgrade_cols += 1;
+                            c
+                        }
+                        ShopTab::Neutrals => unreachable!(),
+                    };
+                    let mut row = column.clone();
+                    row.id = Some(format!("ShopColumn{index}"));
+                    if col_in_tab.is_multiple_of(2) {
+                        row.classes.push("LeftRow".into());
+                    }
+                    rows.push(row);
+                }
+                let row = rows.last_mut().ok_or(Error::NoRoot)?;
+                element(row, "ShopItemsContainer")?.children.push(cell);
+            }
+            ShopTab::Neutrals => {
+                let rows = &mut element(shop, "GridNeutralItems")?.children;
+                if previous != Some((&p.category, p.tab)) {
+                    previous = Some((&p.category, p.tab));
+                    neutral_tiers += 1;
+                    let mut tier = neutral_tier_snippet
+                        .as_ref()
+                        .cloned()
+                        .unwrap_or_else(|| column.clone());
+                    tier.id = Some(format!("ShopColumn{index}"));
+                    tier.classes
+                        .push(format!("NeutralTier{}", neutral_tiers.min(5)));
+                    rows.push(tier);
+                }
+                let tier = rows.last_mut().ok_or(Error::NoRoot)?;
+                if let Ok(list) = element(tier, "NeutralItemsList") {
+                    list.children.push(cell);
+                } else {
+                    element(tier, "ShopItemsContainer")?.children.push(cell);
+                }
+            }
+        }
         let mut result = template.clone();
         result.id = Some(format!("Result{index}"));
         results.children.push(result);
@@ -197,62 +243,39 @@ pub(super) fn compose(
     doc.register(sheet)?;
     doc.register(search)?;
     let mut combines = stock.layout("DOTAShopItemCombines")?;
+    combines.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
     {
-        let canvas_style = format!(
-            "width: {COMBINE_CANVAS_W}px; height: {COMBINE_CANVAS_H}px; horizontal-align: center; vertical-align: center;"
-        );
         let no_hit = || heatel::panorama::Attribute {
             name: "hittest".into(),
             value: "false".into(),
         };
-        let make_connector = |id: String, vertical: bool| {
+        let make_connector = |id: String| {
             let mut panel = widget("Panel", id);
             panel.classes.push("Connector".into());
-            if vertical {
-                panel.classes.push("VerticalConnector".into());
-            }
             panel.attributes.push(no_hit());
             panel
         };
         {
             let connectors_box = element(root(&mut combines)?, "ConnectorsContainer")?;
             let mut inner = widget("Panel", "CombineConnectorsInner".into());
-            inner.attributes.push(heatel::panorama::Attribute {
-                name: "style".into(),
-                value: canvas_style.clone(),
-            });
             inner.attributes.push(no_hit());
-            inner
-                .children
-                .push(make_connector("CombineUpStem".into(), true));
-            inner
-                .children
-                .push(make_connector("CombineUpBar".into(), false));
             for i in 0..MAX_COMBINE_UPGRADES {
                 inner
                     .children
-                    .push(make_connector(format!("CombineUpDrop{i}"), true));
+                    .push(make_connector(format!("CombineUpConn{i}")));
             }
-            inner
-                .children
-                .push(make_connector("CombinePartStem".into(), true));
-            inner
-                .children
-                .push(make_connector("CombinePartBar".into(), false));
             for i in 0..MAX_COMBINE_PARTS {
                 inner
                     .children
-                    .push(make_connector(format!("CombinePartDrop{i}"), true));
+                    .push(make_connector(format!("CombinePartConn{i}")));
             }
             connectors_box.children.push(inner);
         }
         {
             let items_box = element(root(&mut combines)?, "ItemsContainer")?;
             let mut inner = widget("Panel", "CombineItemsInner".into());
-            inner.attributes.push(heatel::panorama::Attribute {
-                name: "style".into(),
-                value: canvas_style,
-            });
             inner.attributes.push(no_hit());
             let mut up_row = widget("Panel", "CombineUpgradesRow".into());
             up_row.attributes.push(no_hit());
@@ -293,12 +316,6 @@ struct Listing {
     last: Option<Offer>,
 }
 
-struct CombineConnectors {
-    stem: PanelId,
-    bar: PanelId,
-    drops: Vec<PanelId>,
-}
-
 struct CombinePanels {
     host: PanelId,
     selected_row: PanelId,
@@ -308,8 +325,8 @@ struct CombinePanels {
     parts: Vec<PanelId>,
     upgrades_row: PanelId,
     upgrades: Vec<PanelId>,
-    up_connectors: CombineConnectors,
-    part_connectors: CombineConnectors,
+    up_connectors: Vec<PanelId>,
+    part_connectors: Vec<PanelId>,
 }
 
 struct QuickBuyPanels {
@@ -335,6 +352,7 @@ pub(super) struct Shop {
     grid: PanelId,
     basics_tab: PanelId,
     upgrades_tab: PanelId,
+    neutrals_tab: Option<PanelId>,
     search: PanelId,
     results: PanelId,
     listings: Vec<Listing>,
@@ -354,19 +372,27 @@ impl Shop {
         let grid = ui.resolve(host, "GridMainShop")?;
         let basics_tab = ui.resolve(grid, "GridBasicsTab")?;
         let upgrades_tab = ui.resolve(grid, "GridUpgradesTab")?;
+        let neutrals_tab = ui.resolve(grid, "GridNeutralsTab").ok();
         let search = ui.resolve(host, "SearchTextEntry")?;
         let results = ui.resolve(host, "SearchResults")?;
         let mut listings = Vec::new();
         let mut previous = None;
+        let mut neutral_tier = 0i32;
         for (index, item) in catalog.iter().enumerate() {
             if previous != Some((&item.category, item.tab)) {
                 previous = Some((&item.category, item.tab));
                 let column = ui.resolve(grid, &format!("ShopColumn{index}"))?;
-                ui.string(
-                    column,
-                    "shop_row_title",
-                    UiText::Token(item.category.clone()),
-                )?;
+                if item.tab == ShopTab::Neutrals {
+                    neutral_tier += 1;
+                    ui.number(column, "tier_number", neutral_tier)?;
+                    ui.string(column, "tier_times", UiText::Player(PlayerText::default()))?;
+                } else {
+                    ui.string(
+                        column,
+                        "shop_row_title",
+                        UiText::Token(item.category.clone()),
+                    )?;
+                }
             }
             let cell = ui.resolve(grid, &format!("Product{index}"))?;
             let result = ui.resolve(results, &format!("Result{index}"))?;
@@ -401,20 +427,12 @@ impl Shop {
             let upgrades = (0..MAX_COMBINE_UPGRADES)
                 .filter_map(|i| ui.resolve(c, &format!("CombineInto{i}")).ok())
                 .collect();
-            let up_connectors = CombineConnectors {
-                stem: ui.resolve(c, "CombineUpStem").ok()?,
-                bar: ui.resolve(c, "CombineUpBar").ok()?,
-                drops: (0..MAX_COMBINE_UPGRADES)
-                    .filter_map(|i| ui.resolve(c, &format!("CombineUpDrop{i}")).ok())
-                    .collect(),
-            };
-            let part_connectors = CombineConnectors {
-                stem: ui.resolve(c, "CombinePartStem").ok()?,
-                bar: ui.resolve(c, "CombinePartBar").ok()?,
-                drops: (0..MAX_COMBINE_PARTS)
-                    .filter_map(|i| ui.resolve(c, &format!("CombinePartDrop{i}")).ok())
-                    .collect(),
-            };
+            let up_connectors = (0..MAX_COMBINE_UPGRADES)
+                .filter_map(|i| ui.resolve(c, &format!("CombineUpConn{i}")).ok())
+                .collect();
+            let part_connectors = (0..MAX_COMBINE_PARTS)
+                .filter_map(|i| ui.resolve(c, &format!("CombinePartConn{i}")).ok())
+                .collect();
             Some(CombinePanels {
                 host: c,
                 selected_row,
@@ -452,6 +470,7 @@ impl Shop {
             grid,
             basics_tab,
             upgrades_tab,
+            neutrals_tab,
             search,
             results,
             listings,
@@ -516,6 +535,9 @@ impl Shop {
         }
         ui.bind_action(self.basics_tab, view.basics_tab_action)?;
         ui.bind_action(self.upgrades_tab, view.upgrades_tab_action)?;
+        if let Some(neutrals_tab) = self.neutrals_tab {
+            ui.bind_action(neutrals_tab, view.neutrals_tab_action)?;
+        }
         ui.bind_action(self.search, view.search_action)?;
         ui.set_selected(self.search, view.search_focused)?;
         if self
@@ -573,18 +595,25 @@ impl Shop {
         let has_up = up_count > 0;
         let has_parts = part_count > 0;
 
-        // Pick symmetric tier metrics fitting inside COMBINE_CANVAS_H (86px) while preserving
-        // stock 72.7% DOTAShopItem aspect ratio and leaving crisp gaps for .Connector lines.
-        let (item_w, item_h, pitch, up_y, sel_y, part_y) = match (has_up, has_parts) {
-            (true, true) => (32, 23, 44, 0, 32, 63),
-            (true, false) => (40, 29, 52, 6, 51, 0),
-            (false, true) => (40, 29, 52, 0, 6, 51),
-            (false, false) => (40, 29, 52, 0, 28, 0),
+        // Pick symmetric tier metrics fitting inside the 82px combine canvas while preserving
+        // stock 72.7% DOTAShopItem aspect ratio and spreading items adaptively across the row.
+        let (item_w, item_h, up_y, sel_y, part_y) = match (has_up, has_parts) {
+            (true, true) => (32, 23, 0, 30, 59),
+            (true, false) => (40, 29, 4, 49, 0),
+            (false, true) => (40, 29, 0, 4, 49),
+            (false, false) => (40, 29, 0, 26, 0),
         };
+        let up_pitch = adaptive_combine_pitch(up_count, item_w);
+        let part_pitch = adaptive_combine_pitch(part_count, item_w);
+        let sel_center_y = sel_y + item_h / 2;
+        let sel_gold = tree
+            .selected
+            .as_ref()
+            .is_some_and(|s| s.owned || s.can_purchase);
 
         ui.set_inline_style(
             panels.selected_row,
-            &format!("width: 100%; height: {item_h}px; margin-top: {sel_y}px;"),
+            &format!("height: {item_h}px; margin-top: {sel_y}px;"),
         )?;
         if let Some(sel) = &tree.selected {
             bind_combine_node(ui, panels.selected, Some(sel))?;
@@ -605,10 +634,7 @@ impl Shop {
             if show_cost {
                 ui.set_inline_style(
                     panels.cost_label,
-                    &format!(
-                        "margin-left: {}px; vertical-align: center; font-size: 14px; color: #f6d56b;",
-                        COMBINE_CENTER_X + item_w / 2 + 8
-                    ),
+                    &format!("margin-left: {}px;", COMBINE_CENTER_X + item_w / 2 + 8),
                 )?;
             }
         }
@@ -617,14 +643,14 @@ impl Shop {
         if has_up {
             ui.set_inline_style(
                 panels.upgrades_row,
-                &format!("width: 100%; height: {item_h}px; margin-top: {up_y}px;"),
+                &format!("height: {item_h}px; margin-top: {up_y}px;"),
             )?;
         }
         for (idx, &slot_panel) in panels.upgrades.iter().enumerate() {
             let node = tree.builds_into.get(idx);
             bind_combine_node(ui, slot_panel, node)?;
             if let Some(n) = node {
-                let cx = combine_slot_center_x(up_count, idx, pitch);
+                let cx = combine_slot_center_x(up_count, idx, up_pitch);
                 ui.set_inline_style(
                     slot_panel,
                     &format!(
@@ -635,28 +661,28 @@ impl Shop {
                 self.combine_items.push((slot_panel, n.item));
             }
         }
-        bind_combine_connectors(
+        bind_diagonal_connectors(
             ui,
             &panels.up_connectors,
             &tree.builds_into[..up_count],
-            pitch,
-            up_y + item_h,
-            sel_y,
-            true,
+            sel_gold,
+            sel_center_y,
+            up_y + item_h / 2,
+            up_pitch,
         )?;
 
         ui.set_visible(panels.parts_row, has_parts)?;
         if has_parts {
             ui.set_inline_style(
                 panels.parts_row,
-                &format!("width: 100%; height: {item_h}px; margin-top: {part_y}px;"),
+                &format!("height: {item_h}px; margin-top: {part_y}px;"),
             )?;
         }
         for (idx, &slot_panel) in panels.parts.iter().enumerate() {
             let node = tree.parts.get(idx);
             bind_combine_node(ui, slot_panel, node)?;
             if let Some(n) = node {
-                let cx = combine_slot_center_x(part_count, idx, pitch);
+                let cx = combine_slot_center_x(part_count, idx, part_pitch);
                 ui.set_inline_style(
                     slot_panel,
                     &format!(
@@ -667,14 +693,14 @@ impl Shop {
                 self.combine_items.push((slot_panel, n.item));
             }
         }
-        bind_combine_connectors(
+        bind_diagonal_connectors(
             ui,
             &panels.part_connectors,
             &tree.parts[..part_count],
-            pitch,
-            sel_y + item_h,
-            part_y,
-            false,
+            sel_gold,
+            sel_center_y,
+            part_y + item_h / 2,
+            part_pitch,
         )?;
 
         self.last_combines = Some(owned_tree);
@@ -774,15 +800,35 @@ impl Shop {
             ui.resolve(self.grid, "GridHeaderAndMainContent")?,
             !searching,
         )?;
-        for (tab, control, panel) in [
-            (ShopTab::Basics, "GridBasicsTab", "GridBasicItemsCategory"),
-            (ShopTab::Upgrades, "GridUpgradesTab", "GridUpgradesCategory"),
+        for (tab, control, panel, tab_class) in [
+            (
+                ShopTab::Basics,
+                "GridBasicsTab",
+                "GridBasicItemsCategory",
+                "ShowBasicItemsTab",
+            ),
+            (
+                ShopTab::Upgrades,
+                "GridUpgradesTab",
+                "GridUpgradesCategory",
+                "ShowUpgradeItemsTab",
+            ),
+            (
+                ShopTab::Neutrals,
+                "GridNeutralsTab",
+                "GridNeutralsCategory",
+                "ShowNeutralItemsTab",
+            ),
         ] {
             let selected = view.tab == tab;
-            ui.set_selected(ui.resolve(self.grid, control)?, selected)?;
-            let contents = ui.resolve(self.grid, panel)?;
-            ui.set_visible(contents, selected)?;
-            ui.set_selected(contents, selected)?;
+            ui.toggle(self.grid, tab_class, selected)?;
+            if let Ok(tab_panel) = ui.resolve(self.grid, control) {
+                ui.set_selected(tab_panel, selected)?;
+            }
+            if let Ok(contents) = ui.resolve(self.grid, panel) {
+                ui.set_visible(contents, selected)?;
+                ui.set_selected(contents, selected)?;
+            }
         }
         if searching {
             let mut empty = true;
@@ -858,125 +904,108 @@ fn bind_combine_node(ui: &mut Ui, panel: PanelId, node: Option<&CombineNode>) ->
     Ok(())
 }
 
+fn adaptive_combine_pitch(count: usize, item_w: i32) -> i32 {
+    if count <= 1 {
+        return 0;
+    }
+    let usable = COMBINE_CANVAS_W - item_w - 28;
+    (usable / count as i32).clamp(item_w + 8, 108)
+}
+
 fn combine_slot_center_x(count: usize, index: usize, pitch: i32) -> i32 {
     let span = (count.saturating_sub(1) as i32) * pitch;
     COMBINE_CENTER_X - span / 2 + (index as i32) * pitch
 }
 
-fn bind_connector_segment(
-    ui: &mut Ui,
-    panel: PanelId,
-    rect: Option<(i32, i32, i32, i32)>,
-    gold: bool,
-) -> Result<(), Error> {
-    ui.set_visible(panel, rect.is_some())?;
-    ui.toggle(panel, "Visible", rect.is_some())?;
-    ui.toggle(panel, "GoldtoGold", gold)?;
-    ui.toggle(panel, "NothingtoNothing", !gold)?;
-    if let Some((x, y, w, h)) = rect {
-        ui.set_inline_style(
-            panel,
-            &format!("margin-left: {x}px; margin-top: {y}px; width: {w}px; height: {h}px;"),
-        )?;
+/// Integer `round(10 * hypot(dx, dy))` via Newton `isqrt`, zero float arithmetic.
+fn hypot_tenths(dx: i32, dy: i32) -> i32 {
+    let sq = (i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) * 400;
+    if sq == 0 {
+        return 0;
     }
-    Ok(())
+    let mut x = sq.isqrt();
+    if x * x > sq {
+        x -= 1;
+    }
+    ((x + 1) / 2) as i32
 }
 
-/// Lay out orthogonal stock `.Connector` segments linking the centered selected item to either
-/// the upgrades tier above (`above == true`) or the component parts tier below (`above == false`).
-fn bind_combine_connectors(
-    ui: &mut Ui,
-    connectors: &CombineConnectors,
-    nodes: &[CombineNode],
-    pitch: i32,
-    y_top: i32,
-    y_bottom: i32,
-    above: bool,
-) -> Result<(), Error> {
-    let count = nodes.len().min(connectors.drops.len());
-    let half_t = CONNECTOR_THICKNESS / 2;
-    if count == 0 || y_bottom <= y_top {
-        bind_connector_segment(ui, connectors.stem, None, false)?;
-        bind_connector_segment(ui, connectors.bar, None, false)?;
-        for &drop in &connectors.drops {
-            bind_connector_segment(ui, drop, None, false)?;
-        }
-        return Ok(());
+/// Integer `round(100 * degrees(atan2(dy, dx)))` via 20-step CORDIC vectoring (<0.01° error).
+fn atan2_hundredths_deg(dy: i32, dx: i32) -> i32 {
+    if dx == 0 && dy == 0 {
+        return 0;
     }
-    let any_gold = nodes[..count].iter().any(|n| n.owned || n.can_purchase);
-    if count == 1 {
-        let gold = nodes[0].owned || nodes[0].can_purchase;
-        bind_connector_segment(
-            ui,
-            connectors.stem,
-            Some((
-                COMBINE_CENTER_X - half_t,
-                y_top,
-                CONNECTOR_THICKNESS,
-                y_bottom - y_top,
-            )),
-            gold,
-        )?;
-        bind_connector_segment(ui, connectors.bar, None, false)?;
-        for &drop in &connectors.drops {
-            bind_connector_segment(ui, drop, None, false)?;
-        }
-        return Ok(());
-    }
-    let y_mid = (y_top + y_bottom - CONNECTOR_THICKNESS) / 2;
-    let first_cx = combine_slot_center_x(count, 0, pitch);
-    let last_cx = combine_slot_center_x(count, count - 1, pitch);
-    let (stem_y, stem_h) = if above {
-        (y_mid, (y_bottom - y_mid).max(CONNECTOR_THICKNESS))
-    } else {
-        (
-            y_top,
-            (y_mid + CONNECTOR_THICKNESS - y_top).max(CONNECTOR_THICKNESS),
-        )
-    };
-    bind_connector_segment(
-        ui,
-        connectors.stem,
-        Some((
-            COMBINE_CENTER_X - half_t,
-            stem_y,
-            CONNECTOR_THICKNESS,
-            stem_h,
-        )),
-        any_gold,
-    )?;
-    bind_connector_segment(
-        ui,
-        connectors.bar,
-        Some((
-            first_cx - half_t,
-            y_mid,
-            (last_cx - first_cx + CONNECTOR_THICKNESS).max(CONNECTOR_THICKNESS),
-            CONNECTOR_THICKNESS,
-        )),
-        any_gold,
-    )?;
-    for (idx, &drop) in connectors.drops.iter().enumerate() {
-        if idx < count {
-            let cx = combine_slot_center_x(count, idx, pitch);
-            let gold = nodes[idx].owned || nodes[idx].can_purchase;
-            let (drop_y, drop_h) = if above {
-                (
-                    y_top,
-                    (y_mid + CONNECTOR_THICKNESS - y_top).max(CONNECTOR_THICKNESS),
-                )
-            } else {
-                (y_mid, (y_bottom - y_mid).max(CONNECTOR_THICKNESS))
-            };
-            bind_connector_segment(
-                ui,
-                drop,
-                Some((cx - half_t, drop_y, CONNECTOR_THICKNESS, drop_h)),
-                gold,
-            )?;
+    let mut x = i64::from(dx.unsigned_abs()) << 24;
+    let mut y = i64::from(dy.unsigned_abs()) << 24;
+    let mut ang = 0i64;
+    for (k, &step) in CORDIC_ATAN_TENTHOUSANDTHS_DEG.iter().enumerate() {
+        let (nx, ny) = if y > 0 {
+            ang += step;
+            (x + (y >> k), y - (x >> k))
         } else {
-            bind_connector_segment(ui, drop, None, false)?;
-        }
+            ang -= step;
+            (x - (y >> k), y + (x >> k))
+        };
+        x = nx;
+        y = ny;
+    }
+    let mut deg100 = ((ang + 50) / 100) as i32;
+    if dx < 0 {
+        deg100 = 18000 - deg100;
+    }
+    if dy < 0 {
+        deg100 = -deg100;
+    }
+    deg100
+}
+
+fn format_hundredths(v: i32) -> String {
+    let sign = if v < 0 { "-" } else { "" };
+    let abs = v.unsigned_abs();
+    format!("{sign}{}.{:02}", abs / 100, abs % 100)
+}
+
+/// Lay out stock diagonal `.Connector` beams (`transform-origin: 0% 50%` + `rotateZ(atan2)`)
+/// connecting the selected item center straight to each upgrade/component item center.
+fn bind_diagonal_connectors(
+    ui: &mut Ui,
+    connectors: &[PanelId],
+    nodes: &[CombineNode],
+    start_gold: bool,
+    start_y: i32,
+    end_y: i32,
+    pitch: i32,
+) -> Result<(), Error> {
+    let count = nodes.len().min(connectors.len());
+    let half_t = CONNECTOR_THICKNESS / 2;
+    for (idx, &panel) in connectors.iter().enumerate() {
+        let Some(node) = (idx < count).then(|| &nodes[idx]) else {
+            ui.set_visible(panel, false)?;
+            ui.toggle(panel, "Visible", false)?;
+            continue;
+        };
+        let end_x = combine_slot_center_x(count, idx, pitch);
+        let dx = end_x - COMBINE_CENTER_X;
+        let dy = end_y - start_y;
+        let len_tenths = hypot_tenths(dx, dy).max(10);
+        let deg100 = atan2_hundredths_deg(dy, dx);
+        let end_gold = node.owned || node.can_purchase;
+        ui.set_visible(panel, true)?;
+        ui.toggle(panel, "Visible", true)?;
+        ui.toggle(panel, "GoldtoGold", start_gold && end_gold)?;
+        ui.toggle(panel, "GoldtoNothing", start_gold && !end_gold)?;
+        ui.toggle(panel, "NothingtoGold", !start_gold && end_gold)?;
+        ui.toggle(panel, "NothingtoNothing", !start_gold && !end_gold)?;
+        ui.set_inline_style(
+            panel,
+            &format!(
+                "margin-left: {COMBINE_CENTER_X}px; margin-top: {}px; width: {}.{}px; transform: rotateZ({}deg);",
+                start_y - half_t,
+                len_tenths / 10,
+                len_tenths % 10,
+                format_hundredths(deg100),
+            ),
+        )?;
     }
     Ok(())
 }

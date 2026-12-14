@@ -1,0 +1,10 @@
+/* Declarative PopupSettingsReborn overlay styles. */
+
+.SettingsSectionSubNavigationContainer {
+    height: fit-children;
+}
+
+DOTASettingsEnum .EnumButton {
+    margin: 0px 2px 2px 6px;
+    wash-color: none;
+}

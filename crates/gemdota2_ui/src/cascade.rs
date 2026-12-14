@@ -19,7 +19,10 @@ struct Property {
 }
 
 #[derive(Default)]
-pub(crate) struct Block(Vec<Property>);
+pub(crate) struct Block {
+    props: Vec<Property>,
+    pub(crate) scroll_axes: [bool; 2],
+}
 
 impl Block {
     fn compile(
@@ -28,11 +31,17 @@ impl Block {
         unsupported: &mut BTreeSet<String>,
     ) -> Result<Self, Error> {
         let mut props = Vec::with_capacity(declarations.len());
+        let mut scroll_axes = [false; 2];
         for d in declarations {
             let important = d.value.strip_suffix("!important");
             let value = expand(important.unwrap_or(&d.value).trim(), defines)?;
             if !Style::is_supported_property(&d.property) {
                 unsupported.insert(d.property.clone());
+            }
+            if d.property == "overflow" {
+                let axes = crate::style::overflow_scroll_axes(&value);
+                scroll_axes[0] |= axes[0];
+                scroll_axes[1] |= axes[1];
             }
             props.push(Property {
                 name: d.property.into(),
@@ -40,11 +49,11 @@ impl Block {
                 important: important.is_some(),
             });
         }
-        Ok(Self(props))
+        Ok(Self { props, scroll_axes })
     }
 
     fn apply(&self, style: &mut Style, important: bool) {
-        for prop in &self.0 {
+        for prop in &self.props {
             if prop.important == important {
                 style.apply(&prop.name, &prop.value);
             }
@@ -52,7 +61,7 @@ impl Block {
     }
 
     pub(crate) fn image_paths(&self, out: &mut BTreeSet<String>) {
-        for prop in &self.0 {
+        for prop in &self.props {
             if matches!(prop.name.as_ref(), "background-image" | "opacity-mask")
                 && let Some(path) = crate::draw::url(&prop.value).filter(|p| !p.is_empty())
             {
@@ -103,6 +112,7 @@ pub(crate) struct Cascade {
     ancestor_active_classes: BTreeSet<String>,
     ancestor_active_tags: BTreeSet<String>,
     ancestor_active_any: bool,
+    scroll_rules: Vec<usize>,
 }
 
 impl Cascade {
@@ -122,6 +132,9 @@ impl Cascade {
         // Stable order preserves document order across selectors with equal specificity.
         css.rules.sort_by_key(|rule| rule.specificity);
         for (index, rule) in css.rules.iter().enumerate() {
+            if css.blocks[rule.block].scroll_axes != [false, false] {
+                css.scroll_rules.push(index);
+            }
             for seg in &rule.selector.segments {
                 index_classes(&mut css.classes, &seg.compound);
             }
@@ -275,6 +288,45 @@ impl Cascade {
 
     pub fn has_active(&self) -> bool {
         self.has_active
+    }
+
+    /// True per axis `[x, y]` if `inline` or any matching rule in `rows[i]`'s scope
+    /// declares `overflow: ... scroll` on that axis.
+    pub(crate) fn may_scroll(&self, rows: &[Panel], i: usize, inline: &Block) -> [bool; 2] {
+        let mut axes = inline.scroll_axes;
+        if axes == [true, true] || self.scroll_rules.is_empty() {
+            return axes;
+        }
+        let row = &rows[i];
+        let subject = Subject {
+            tag: &row.tag,
+            name: row.name.as_ref(),
+            classes: &row.classes,
+            state: row.state,
+        };
+        let mut ancestors = [0; MAX_LAYOUT_DEPTH];
+        let mut depth = 0;
+        let mut next = row.parent;
+        while depth < MAX_LAYOUT_DEPTH
+            && let Some(parent) = next
+        {
+            ancestors[depth] = parent.index();
+            depth += 1;
+            next = rows[parent.index()].parent;
+        }
+        let ancestors = &ancestors[..depth];
+        for &k in &self.scroll_rules {
+            let rule = &self.rules[k];
+            if row.scope.has(rule.sheet) && matches(&rule.selector, rows, subject, ancestors) {
+                let b = self.blocks[rule.block].scroll_axes;
+                axes[0] |= b[0];
+                axes[1] |= b[1];
+                if axes == [true, true] {
+                    break;
+                }
+            }
+        }
+        axes
     }
 
     /// True iff any ancestor-`:active` selector compound in loaded stylesheets could match `panel`.

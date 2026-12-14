@@ -1216,6 +1216,15 @@ fn align(s: &str) -> Option<Align> {
     })
 }
 
+pub(crate) fn overflow_scroll_axes(v: &str) -> [bool; 2] {
+    let mut parts = v.split_whitespace();
+    let Some(first) = parts.next().and_then(overflow) else {
+        return [false, false];
+    };
+    let second = parts.next().and_then(overflow).unwrap_or(first);
+    [first == Overflow::Scroll, second == Overflow::Scroll]
+}
+
 fn overflow(s: &str) -> Option<Overflow> {
     Some(match s {
         "squish" => Overflow::Squish,
