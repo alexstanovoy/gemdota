@@ -1466,11 +1466,18 @@ fn emit(
         // 8. Text (with optional text-shadow and underline).
         w.text();
     }
-    let axes = panel
+    let explicit = panel
         .style
         .layout
         .overflow
         .map(|o| matches!(o, Overflow::Clip | Overflow::Scroll));
+    let axes = if explicit != [false, false] {
+        crate::layout::clip_axes(panel.style.layout.overflow, radii != [0; 4])
+    } else if radii != [0; 4] && !ui.nodes[panel.id.index()].children.is_empty() {
+        crate::layout::clip_axes(panel.style.layout.overflow, true)
+    } else {
+        [false, false]
+    };
     if axes != [false, false] {
         let index = base.clip + w.stream.clips.len() as u32;
         w.stream.ops.push(Op::PushClip(index));
@@ -2271,5 +2278,94 @@ mod tests {
         assert_eq!(particles[0].1, Some("particles/ui/glow.vpcf"));
         assert_eq!(particles[0].2.fov_q6, Some(1920));
         assert!(particles[0].2.square_pixels);
+    }
+
+    #[test]
+    fn border_radius_with_default_squish_pushes_rounded_clip() {
+        let css = r#"
+            #Root { width: 200px; height: 200px; }
+            #Slot { width: 44px; height: 44px; border-radius: 50%; background-color: #202020ff; }
+            #Art { width: 76px; height: 58px; background-color: #ffcc00ff; }
+        "#;
+        let sheet = parse_css(css).unwrap();
+        let vp = Viewport::new(1920, 1080).unwrap();
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "radius_clip.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![XmlPanel {
+                    kind: "Panel".into(),
+                    id: Some("Slot".into()),
+                    children: vec![XmlPanel {
+                        kind: "Panel".into(),
+                        id: Some("Art".into()),
+                        ..XmlPanel::default()
+                    }],
+                    ..XmlPanel::default()
+                }],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui = Ui::from_styles(DocumentId::new(10).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui.flush();
+        let slot = ui.resolve(ui.root(), "Slot").unwrap();
+        let list = ui.draw_list();
+        let clip = list
+            .clips()
+            .iter()
+            .find(|c| c.panel == slot)
+            .expect("rounded panel with default overflow: squish must push a rounded clip");
+        assert_eq!(clip.axes, [true, true]);
+        assert_eq!(clip.radii, [22 * 64; 4]);
+    }
+
+    #[test]
+    fn border_radius_with_noclip_skips_clip() {
+        let css = r#"
+            #Root { width: 200px; height: 200px; }
+            #Slot { width: 44px; height: 44px; border-radius: 50%; overflow: noclip; background-color: #202020ff; }
+            #Art { width: 76px; height: 58px; background-color: #ffcc00ff; }
+        "#;
+        let sheet = parse_css(css).unwrap();
+        let vp = Viewport::new(1920, 1080).unwrap();
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "radius_noclip.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![XmlPanel {
+                    kind: "Panel".into(),
+                    id: Some("Slot".into()),
+                    children: vec![XmlPanel {
+                        kind: "Panel".into(),
+                        id: Some("Art".into()),
+                        ..XmlPanel::default()
+                    }],
+                    ..XmlPanel::default()
+                }],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui = Ui::from_styles(DocumentId::new(11).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui.flush();
+        let slot = ui.resolve(ui.root(), "Slot").unwrap();
+        let list = ui.draw_list();
+        assert!(
+            !list.clips().iter().any(|c| c.panel == slot),
+            "rounded panel with explicit overflow: noclip must skip pushing a clip"
+        );
     }
 }

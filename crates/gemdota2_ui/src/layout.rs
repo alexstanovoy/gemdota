@@ -50,7 +50,10 @@ impl Edges {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Constraints {
     room: Pair,
-    squish: [bool; 2],
+    /// Per-axis squish budget when parent `overflow[a] == Overflow::Squish`.
+    /// For sequential non-wrapping flow containers, the flow axis holds remaining
+    /// space `(room[axis] - occupied).max(0)` while `room` keeps the parent `%` basis.
+    squish: [Option<U>; 2],
     share: Option<(usize, U)>,
 }
 
@@ -74,10 +77,18 @@ pub(crate) struct Cache {
     inset: Edges,
     size: Pair,
     scroll: Pair,
+    /// True when axis `a` depended on `query.squish[a]` (either `size[a]` was `Fit`
+    /// or `clamp` actually reduced the resolved size to the squish cap).
+    squish_used: [bool; 2],
+    /// Whether this panel's own size on axis `a` is bounded (fixed/percent/fill/max
+    /// or constrained by parent squish), so `overflow: squish` applies to its children.
+    bounded: [bool; 2],
 }
 
-fn clips(o: Overflow) -> bool {
-    matches!(o, Overflow::Scroll | Overflow::Clip)
+pub(crate) fn clip_axes(overflow: [Overflow; 2], rounded: bool) -> [bool; 2] {
+    overflow.map(|o| {
+        matches!(o, Overflow::Scroll | Overflow::Clip) || (rounded && o != Overflow::NoClip)
+    })
 }
 
 impl Geometry {
@@ -174,9 +185,10 @@ impl Ui {
             let mut next = g.clip_parent;
             while let Some(parent) = next {
                 let row = &self.rows[parent.index()];
+                let rounded = row.geometry.radii != [U::ZERO; 4];
                 if !row
                     .geometry
-                    .contains(point, row.style.layout.overflow.map(clips))
+                    .contains(point, clip_axes(row.style.layout.overflow, rounded))
                 {
                     return false;
                 }
@@ -255,7 +267,7 @@ impl Ui {
             0,
             Constraints {
                 room: bounds.size,
-                squish: [true; 2],
+                squish: [Some(bounds.size[0]), Some(bounds.size[1])],
                 share: None,
             },
             work,
@@ -278,7 +290,16 @@ impl Ui {
     }
 
     fn measure(&mut self, i: usize, query: Constraints, work: &mut Work) {
-        if self.nodes[i].cache.measured == Some(query) {
+        if let Some(prev) = self.nodes[i].cache.measured
+            && prev.room == query.room
+            && prev.share == query.share
+            && (0..2).all(|a| {
+                prev.squish[a] == query.squish[a]
+                    || (!self.nodes[i].cache.squish_used[a]
+                        && query.squish[a]
+                            .is_none_or(|budget| self.nodes[i].cache.extent(a) <= budget))
+            })
+        {
             return;
         }
         work.measured += 1;
@@ -286,14 +307,20 @@ impl Ui {
         let margin = Edges::resolve(l.margin, query.room, [U::ZERO; 4]);
         let inset = Edges::resolve(l.padding, query.room, l.border);
         let limit = margin.inside(query.room);
-        let clamp = |a: usize, v: U| {
+        let mut squish_used = [false; 2];
+        let mut clamp = |a: usize, v: U| {
             let basis = query.room[a];
+            let min = l.min[a].resolve(basis).max(U::ZERO);
             let max = l.max[a].absolute(basis).unwrap_or(U::from_raw(i32::MAX));
-            let mut value = v.min(max).max(l.min[a].resolve(basis)).max(U::ZERO);
-            if query.squish[a] {
-                value = value.min(limit[a]);
+            let mut value = v.min(max);
+            if let Some(budget) = query.squish[a] {
+                let cap = (budget - margin.total(a)).max(U::ZERO);
+                if cap < value {
+                    value = cap;
+                    squish_used[a] = true;
+                }
             }
-            value
+            value.max(min)
         };
         let mut size = [None; 2];
         for a in 0..2 {
@@ -318,6 +345,12 @@ impl Ui {
                 size[a] = Some(clamp(a, v));
             }
         }
+        let bounded: [bool; 2] = std::array::from_fn(|a| {
+            size[a].is_some()
+                || l.max[a].absolute(query.room[a]).is_some()
+                || query.squish[a].is_some()
+        });
+        self.nodes[i].cache.bounded = bounded;
         let available = std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, limit[a])));
         let room = inset.inside(available);
         let resolved = if l.visibility == Visibility::Collapse {
@@ -351,25 +384,35 @@ impl Ui {
             let fit = self.content_size(i, room, size.map(|x| x.is_none()));
             std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
         };
+        for a in 0..2 {
+            if size[a].is_none() && query.squish[a].is_some() {
+                squish_used[a] = true;
+            }
+        }
         let cache = &mut self.nodes[i].cache;
         cache.measured = Some(query);
         cache.arranged = None;
         cache.size = resolved;
         cache.margin = margin;
         cache.inset = inset;
+        cache.squish_used = squish_used;
+        cache.bounded = bounded;
     }
 
     /// Measure non-filling children first. Allocate the remainder by cumulative
     /// weight so rounded shares add up to exactly the available width or height.
     fn measure_children(&mut self, i: usize, room: Pair, work: &mut Work) {
         let l = self.rows[i].style.layout;
+        let bounded = self.nodes[i].cache.bounded;
         let axis = l.flow.axis();
+        let sequential_squish = l.flow != Flow::None
+            && !l.flow.wraps()
+            && l.overflow[axis] == Overflow::Squish
+            && bounded[axis];
         let count = self.nodes[i].children.len();
-        let mut query = Constraints {
-            room,
-            squish: l.overflow.map(|o| o == Overflow::Squish),
-            share: None,
-        };
+        let base_squish: [Option<U>; 2] = std::array::from_fn(|a| {
+            (l.overflow[a] == Overflow::Squish && bounded[a]).then_some(room[a])
+        });
         let mut occupied = U::ZERO;
         let mut weight = 0i64;
         for n in 0..count {
@@ -384,8 +427,17 @@ impl Ui {
                 weight += i64::from(f.raw());
                 continue;
             }
+            let mut squish = base_squish;
+            if sequential_squish && !child_style.ignore_flow && !child_style.fixed_position {
+                squish[axis] = Some((room[axis] - occupied).max(U::ZERO));
+            }
+            let query = Constraints {
+                room,
+                squish,
+                share: None,
+            };
             self.measure(child, query, work);
-            if !child_style.ignore_flow {
+            if !child_style.ignore_flow && !child_style.fixed_position {
                 occupied += self.nodes[child].cache.extent(axis);
             }
         }
@@ -395,6 +447,11 @@ impl Ui {
         let free = (room[axis] - occupied).max(U::ZERO);
         let mut cumulative = 0i64;
         let mut previous = U::ZERO;
+        let mut query = Constraints {
+            room,
+            squish: base_squish,
+            share: None,
+        };
         for n in 0..count {
             let child = self.nodes[i].children[n];
             let Some(f) = fill(l.flow, self.rows[child].style.layout) else {
@@ -497,8 +554,9 @@ impl Ui {
         let mut clip = placement.clip;
         let mut clip_parent = placement.clip_parent;
         let mut scroll = ZERO;
+        let axes = clip_axes(l.overflow, radii != [U::ZERO; 4]);
         for a in 0..2 {
-            if clips(l.overflow[a]) {
+            if axes[a] {
                 clip_parent = Some(self.rows[i].id);
                 let clipped = clip.intersect(transform.bounds(rect));
                 clip.origin[a] = clipped.origin[a];
@@ -802,4 +860,93 @@ fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) 
         Edge::Below => point[1] = anchor.end(1),
     }
     std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DocumentId;
+    use heatel::panorama::{Layout, Panel as XmlPanel, StyleInclude, parse_css};
+
+    fn mount_css(css: &str, root: XmlPanel) -> Ui {
+        let vp = Viewport::new(1920, 1080).unwrap();
+        let sheet = parse_css(css).unwrap();
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "layout_test.css".into(),
+            }],
+            root: Some(root),
+            ..Layout::default()
+        };
+        let mut ui =
+            Ui::from_styles(DocumentId::new(1).unwrap(), vp, layout, |_| Ok(sheet.clone()))
+                .unwrap();
+        ui.flush();
+        ui
+    }
+
+    fn box_panel(id: &str, children: Vec<XmlPanel>) -> XmlPanel {
+        XmlPanel {
+            kind: "Panel".into(),
+            id: Some(id.into()),
+            children,
+            ..XmlPanel::default()
+        }
+    }
+
+    #[test]
+    fn flow_right_squish_clamps_trailing_100pct_child_to_remaining_space() {
+        let css = r#"
+            #Root { width: 1320px; height: 800px; flow-children: right; }
+            #Nav { width: 330px; height: 100%; }
+            #Body { width: 100%; height: 100%; }
+        "#;
+        let ui = mount_css(
+            css,
+            box_panel("Root", vec![box_panel("Nav", vec![]), box_panel("Body", vec![])]),
+        );
+        let nav = ui.panel(ui.resolve(ui.root(), "Nav").unwrap()).unwrap();
+        let body = ui.panel(ui.resolve(ui.root(), "Body").unwrap()).unwrap();
+        assert_eq!(nav.geometry.rect, Rect::px(0, 0, 330, 800));
+        assert_eq!(body.geometry.rect, Rect::px(330, 0, 990, 800));
+    }
+
+    #[test]
+    fn flow_down_scroll_does_not_squish_vertical_children() {
+        let css = r#"
+            #Root { width: 990px; height: 400px; flow-children: down; overflow: squish scroll; }
+            #A { width: 1200px; height: 300px; }
+            #B { width: 100%; height: 300px; }
+        "#;
+        let ui = mount_css(
+            css,
+            box_panel("Root", vec![box_panel("A", vec![]), box_panel("B", vec![])]),
+        );
+        let root = ui.panel(ui.root()).unwrap();
+        let a = ui.panel(ui.resolve(ui.root(), "A").unwrap()).unwrap();
+        let b = ui.panel(ui.resolve(ui.root(), "B").unwrap()).unwrap();
+        assert_eq!(a.geometry.rect, Rect::px(0, 0, 990, 300));
+        assert_eq!(b.geometry.rect, Rect::px(0, 300, 990, 300));
+        assert_eq!(root.geometry.content[1], U::px(600));
+    }
+
+    #[test]
+    fn flow_right_two_50pct_children_keep_equal_halves() {
+        let css = r#"
+            #Root { width: 400px; height: 100px; flow-children: right; }
+            #Left { width: 50%; height: 100%; }
+            #Right { width: 50%; height: 100%; }
+        "#;
+        let ui = mount_css(
+            css,
+            box_panel(
+                "Root",
+                vec![box_panel("Left", vec![]), box_panel("Right", vec![])],
+            ),
+        );
+        let left = ui.panel(ui.resolve(ui.root(), "Left").unwrap()).unwrap();
+        let right = ui.panel(ui.resolve(ui.root(), "Right").unwrap()).unwrap();
+        assert_eq!(left.geometry.rect, Rect::px(0, 0, 200, 100));
+        assert_eq!(right.geometry.rect, Rect::px(200, 0, 200, 100));
+    }
 }
