@@ -202,11 +202,16 @@ fn a_live_lobby_binds_the_two_sides_to_their_stock_player_rows() {
     let ui = &menu.ui;
     for (row, expected, local) in [("LobbySlot0", "june", true), ("LobbySlot5", "march", false)] {
         let id = ui.resolve(ui.root(), row).unwrap();
-        let label = ui
-            .panel(ui.resolve(id, "LobbyPlayerName").unwrap())
-            .unwrap();
+        let name_id = ui.resolve(id, "LobbyPlayerName").unwrap();
+        let label = ui.panel(name_id).unwrap();
+        let name_text = label.text.as_deref().or_else(|| {
+            ui.descendants(name_id)
+                .ok()?
+                .iter()
+                .find_map(|p| p.text.as_deref())
+        });
         expect(
-            (label.text.as_deref(), label.geometry.visible),
+            (name_text, label.geometry.visible),
             Expected::owner("room shows the disclosed name", (Some(expected), true)),
         );
         expect(
