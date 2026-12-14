@@ -135,6 +135,16 @@ impl Ui {
         while let Some(id) = next {
             let p = &self.rows[id.index()];
             if p.geometry.hittable {
+                if self
+                    .dropdowns
+                    .iter()
+                    .any(|d| d.button == id || (d.open && d.options.contains(&id)))
+                {
+                    return Some(Target {
+                        panel: id,
+                        action: p.action,
+                    });
+                }
                 if p.action.is_some() {
                     return Some(Target {
                         panel: id,
@@ -172,11 +182,12 @@ impl Ui {
         if self.input.focus == panel {
             return;
         }
-        for (mut next, on) in [(self.input.focus, false), (panel, true)] {
+        let prev = self.input.focus;
+        for (mut next, on) in [(prev, false), (panel, true)] {
             while let Some(id) = next {
                 let i = id.index();
                 let state = &mut self.rows[i].state;
-                if next == if on { panel } else { self.input.focus } {
+                if next == if on { panel } else { prev } {
                     state.focused = on;
                 } else {
                     state.descendant_focus = on;
@@ -186,6 +197,12 @@ impl Ui {
             }
         }
         self.input.focus = panel;
+        if let Some(id) = prev {
+            self.sync_placeholder(id.index());
+        }
+        if let Some(id) = panel {
+            self.sync_placeholder(id.index());
+        }
     }
 
     fn hover(&mut self, hit: Option<PanelId>) {
@@ -265,8 +282,24 @@ impl Ui {
                 }
                 PointerEvent::Move(point) | PointerEvent::Down(point) | PointerEvent::Up(point) => {
                     self.input.pointer = Some((pointer, point));
-                    let target = self.hit_test(point).and_then(|p| self.target(p));
+                    let raw_hit = self.hit_test(point);
+                    let target = raw_hit.and_then(|p| self.target(p));
                     if matches!(event, PointerEvent::Down(_)) && self.input.capture.is_none() {
+                        if self.dropdowns.iter().any(|d| d.open) {
+                            let inside_open = raw_hit.is_some_and(|h| {
+                                let hi = h.index();
+                                self.dropdowns.iter().any(|d| {
+                                    d.open
+                                        && ((hi >= d.menu.index()
+                                            && hi < self.nodes[d.menu.index()].end)
+                                            || (hi >= d.button.index()
+                                                && hi < self.nodes[d.button.index()].end))
+                                })
+                            });
+                            if !inside_open {
+                                self.close_all_dropdowns();
+                            }
+                        }
                         self.focus(target.map(|t| t.panel));
                         if let Some(t) = target {
                             self.input.capture = Some((pointer, t));
@@ -275,6 +308,27 @@ impl Ui {
                     }
                     if matches!(event, PointerEvent::Up(_)) {
                         if self.release_capture() == target {
+                            if let Some(t) = target {
+                                if let Some(dd_idx) =
+                                    self.dropdowns.iter().position(|d| d.button == t.panel)
+                                {
+                                    let next_open = !self.dropdowns[dd_idx].open;
+                                    self.set_dropdown_open(dd_idx, next_open);
+                                } else if let Some((dd_idx, opt_idx)) =
+                                    self.dropdowns.iter().enumerate().find_map(|(di, d)| {
+                                        d.open
+                                            .then(|| {
+                                                d.options
+                                                    .iter()
+                                                    .position(|&o| o == t.panel)
+                                                    .map(|oi| (di, oi))
+                                            })
+                                            .flatten()
+                                    })
+                                {
+                                    self.select_dropdown_index(dd_idx, opt_idx);
+                                }
+                            }
                             activated = target;
                         }
                         if matches!(pointer, Pointer::Touch(_)) {

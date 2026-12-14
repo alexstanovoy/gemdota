@@ -166,8 +166,8 @@ enum Part {
 #[derive(Default)]
 pub(crate) struct Binding {
     pub rich: bool,
-    native: Option<UiText>,
-    token: Option<LocKey>,
+    pub(crate) native: Option<UiText>,
+    pub(crate) token: Option<LocKey>,
     parts: Vec<Part>,
     values: Vec<(Field, UiText)>,
     specials: Vec<SpecialValue>,
@@ -269,13 +269,15 @@ impl Ui {
         }
         self.locale = locale;
         for i in 0..self.rows.len() {
-            if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
+            if (crate::document::is_text_leaf_kind(&self.rows[i].kind)
+                && self.rows[i].attr("text").is_some_and(|s| !s.is_empty()))
                 || self.nodes[i].binding.token.is_some()
             {
                 self.prepare_label(i);
                 self.invalidate_label(i);
             }
         }
+        self.resync_dropdown_captions();
     }
 
     pub fn token(&self, name: &str) -> Result<LocKey, Error> {
@@ -283,7 +285,12 @@ impl Ui {
     }
     /// Native text controls with no XML text pattern (e.g. search input).
     pub(crate) fn native_text(&mut self, id: PanelId, value: Option<UiText>) -> Result<(), Error> {
-        let i = self.check(id)?;
+        let raw_i = self.check(id)?;
+        if let Some(label_slot) = self.nodes[raw_i].synth_label {
+            let label_id = self.rows[label_slot].id;
+            return self.set_synth_native_text(label_id, value);
+        }
+        let i = raw_i;
         if self.rows[i].attr("text").is_some_and(|s| !s.is_empty())
             || self.nodes[i].binding.token.is_some()
         {
@@ -298,9 +305,38 @@ impl Ui {
         }
         Ok(())
     }
+
+    /// Replace text directly on a synthesized native control label (e.g. DropDown or DOTAHotkey).
+    pub(crate) fn set_synth_native_text(
+        &mut self,
+        id: PanelId,
+        value: Option<UiText>,
+    ) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.set_synth_native_text_slot(i, value);
+        Ok(())
+    }
+
+    pub(crate) fn set_synth_native_text_slot(&mut self, i: usize, value: Option<UiText>) {
+        self.rows[i]
+            .attributes
+            .retain(|a| !a.name.eq_ignore_ascii_case("text"));
+        let binding = &mut self.nodes[i].binding;
+        let changed =
+            !binding.parts.is_empty() || binding.token.is_some() || binding.native != value;
+        if changed {
+            binding.parts.clear();
+            binding.rich = false;
+            binding.token = None;
+            binding.native = value;
+            self.dirty_text.push(i);
+        }
+    }
+
     /// Bind a localization token to a native label. None restores the authored pattern.
     pub fn set_token(&mut self, id: PanelId, key: Option<LocKey>) -> Result<(), Error> {
-        let i = self.check(id)?;
+        let raw_i = self.check(id)?;
+        let i = self.nodes[raw_i].synth_label.unwrap_or(raw_i);
         if let Some(token) = &key
             && self.locale.get(token).is_none()
         {
@@ -624,6 +660,7 @@ impl Ui {
                 self.text_changed(i, work);
                 self.changed.push(self.rows[i].id);
             }
+            self.sync_placeholder(i);
         }
         self.dirty_text.clear();
     }

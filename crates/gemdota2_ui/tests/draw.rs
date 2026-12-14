@@ -199,3 +199,81 @@ fn blur_layer_limit_error_falls_back_to_sharp_rendering_and_bumps_counter() {
         "sharp fallback must still emit the blurred subtree's solid background quad"
     );
 }
+
+#[test]
+fn text_color_gradient_parses_and_emits_gradient_glyph_quads() {
+    let label = Panel {
+        kind: "Label".into(),
+        id: Some("Heading".into()),
+        attributes: vec![Attribute {
+            name: "text".into(),
+            value: "VIDEO".into(),
+        }],
+        ..Panel::default()
+    };
+    let root = Panel {
+        kind: "Panel".into(),
+        id: Some("Root".into()),
+        children: vec![label],
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(root),
+        styles: vec![StyleInclude {
+            path: "grad_text.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = r#"
+        #Root { width: 400px; height: 120px; }
+        #Heading {
+            font-size: 28px;
+            width: 240px;
+            height: 40px;
+            color: gradient( linear, 0% 0%, 0% 100%, from( #ffffff ), to( #4f94cd ) );
+        }
+    "#;
+    let mut ui = Ui::from_styles(
+        DocumentId::new(103).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(parse_css(css).unwrap()),
+    )
+    .unwrap();
+    let mut fonts = Fonts::default();
+    let game = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    fonts
+        .add_opentype(
+            std::fs::read(game.join("panorama/fonts/radiancem-regular.otf"))
+                .unwrap()
+                .into(),
+        )
+        .unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+
+    let heading = ui.resolve(ui.root(), "Heading").unwrap();
+    let grad = ui
+        .panel(heading)
+        .unwrap()
+        .style
+        .text
+        .color_gradient
+        .expect("CSS color: gradient(...) must populate TextStyle::color_gradient");
+    assert!(!grad.radial);
+    assert_eq!(grad.stop_count, 2);
+    assert_eq!(grad.stops[0].srgb, [255, 255, 255, 255]);
+    assert_eq!(grad.stops[1].srgb, [0x4f, 0x94, 0xcd, 255]);
+
+    let list = ui.draw_list();
+    let glyph_quads: Vec<_> = list
+        .quads()
+        .iter()
+        .filter(|q| q.panel == heading && matches!(q.source, Source::Glyph { .. }))
+        .collect();
+    assert_eq!(glyph_quads.len(), 5, "expected 5 glyph quads for VIDEO");
+    for q in &glyph_quads {
+        assert_eq!(q.opacity_brush, Some(grad));
+        assert_eq!(q.tint, [255, 255, 255, 255]);
+    }
+}

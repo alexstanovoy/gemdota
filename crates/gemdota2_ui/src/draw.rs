@@ -1755,18 +1755,21 @@ impl Writer<'_> {
 
     fn quad(&mut self, points: Corners, source: Source, mut tint: Color, spec: QuadSpec) {
         let style = &self.panel.style;
+        let is_glyph = matches!(source, Source::Glyph { .. });
+        let text_gradient = is_glyph.then_some(spec.gradient).flatten();
+        let quad_gradient = if is_glyph { None } else { spec.gradient };
         let opacity_brush = if self.suppress_root_effects {
-            None
+            text_gradient
         } else {
             match style.opacity_brush {
                 Some(Brush::Solid(c)) => {
                     for ch in 0..4 {
                         tint[ch] = div_round(i64::from(tint[ch]) * i64::from(c[ch]), 255) as u8;
                     }
-                    None
+                    text_gradient
                 }
                 Some(Brush::Gradient(g)) => Some(g),
-                None => None,
+                None => text_gradient,
             }
         };
         tint[3] = div_round(
@@ -1807,7 +1810,7 @@ impl Writer<'_> {
             shadow_mode: spec.shadow_mode,
             silhouette: spec.silhouette,
             blend,
-            gradient: spec.gradient,
+            gradient: quad_gradient,
             opacity_mask,
             opacity_brush,
         });
@@ -1942,6 +1945,12 @@ impl Writer<'_> {
                     continue;
                 }
                 let color = run.map_or(p.style.text.color, |r| r.style.color);
+                let text_gradient = run.map_or(p.style.text.color_gradient, |r| r.style.color_gradient);
+                let glyph_tint = if text_gradient.is_some() {
+                    [255, 255, 255, 255]
+                } else {
+                    color
+                };
                 let underline = p.style.text.underline || run.is_some_and(|r| r.underline);
                 if underline {
                     let x0 = g.content_box.origin[0] + glyph.origin[0];
@@ -1999,7 +2008,7 @@ impl Writer<'_> {
                 self.quad(
                     points,
                     Source::Glyph { key, cluster },
-                    color,
+                    glyph_tint,
                     QuadSpec {
                         uv_q16: PaintRegion::FULL_UV,
                         radii: [0; 4],
@@ -2007,7 +2016,7 @@ impl Writer<'_> {
                         shadow_blur: 0,
                         shadow_mode: ShadowMode::None,
                         silhouette: false,
-                        gradient: None,
+                        gradient: text_gradient,
                         mask_rect: g.content_box,
                     },
                 );

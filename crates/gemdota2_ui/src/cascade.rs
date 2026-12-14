@@ -344,14 +344,35 @@ impl Cascade {
         }
         previous.clone_from(scratch);
         let mut style = Style::default();
-        if node.kind == "Label" {
-            style.layout.flow = crate::Flow::Right;
+        match node.kind.as_str() {
+            "Label" | "ToggleButton" | "DOTASettingsCheckbox" | "RadioButton" => {
+                style.layout.flow = crate::Flow::Right;
+            }
+            "DropDown" | "DOTASettingsEnumDropDown" => {
+                style.layout.overflow = [crate::Overflow::Clip; 2];
+            }
+            "DropDownMenu" => {
+                style.layout.flow = crate::Flow::Down;
+                style.z_index = 1000;
+            }
+            "DOTAHotkey" if node.classes.iter().any(|c| c == "Hidden") => {
+                style.layout.visibility = crate::Visibility::Collapse;
+            }
+            _ => {}
         }
         let mut scale = style.scale;
         if let Some(id) = node.parent {
             let parent = id.index();
             style.text.clone_from(&rows[parent].style.text);
             scale = rows[parent].style.scale;
+            if node.kind == "Label"
+                && matches!(
+                    rows[parent].kind.as_str(),
+                    "DropDown" | "DOTASettingsEnumDropDown"
+                )
+            {
+                style.text.wrap = false;
+            }
         }
         self.apply(&mut style, inline);
         style.scale_lengths(scale);

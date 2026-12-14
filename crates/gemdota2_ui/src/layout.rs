@@ -262,6 +262,15 @@ impl Ui {
         if let Some((_, _, id, _)) = self.tooltip_anchor {
             self.invalidate(id.index(), false);
         }
+        let open_menus: Vec<usize> = self
+            .dropdowns
+            .iter()
+            .filter(|d| d.open)
+            .map(|d| d.menu.index())
+            .collect();
+        for menu_idx in open_menus {
+            self.invalidate(menu_idx, false);
+        }
         let bounds = self.viewport.bounds();
         self.measure(
             0,
@@ -356,8 +365,19 @@ impl Ui {
         let resolved = if l.visibility == Visibility::Collapse {
             ZERO
         } else if self.rows[i].text.is_some() || self.rows[i].label.is_some() {
-            let fit = self.measure_label(i, room, size[0].is_some(), work);
-            std::array::from_fn(|a| size[a].unwrap_or_else(|| clamp(a, fit[a] + inset.total(a))))
+            let text_fit = self.measure_label(i, room, size[0].is_some(), work);
+            if self.nodes[i].children.is_empty() {
+                std::array::from_fn(|a| {
+                    size[a].unwrap_or_else(|| clamp(a, text_fit[a] + inset.total(a)))
+                })
+            } else {
+                self.measure_children(i, room, work);
+                let child_fit = self.content_size(i, room, size.map(|x| x.is_none()));
+                std::array::from_fn(|a| {
+                    let fit = text_fit[a].max(child_fit[a]);
+                    size[a].unwrap_or_else(|| clamp(a, fit + inset.total(a)))
+                })
+            }
         } else if let [Some(w), Some(h)] = size {
             [w, h]
         } else if let Some([w, h]) = self.rows[i]
@@ -431,8 +451,22 @@ impl Ui {
             if sequential_squish && !child_style.ignore_flow && !child_style.fixed_position {
                 squish[axis] = Some((room[axis] - occupied).max(U::ZERO));
             }
+            let mut child_room = room;
+            if i == 0
+                && child_style.size[0] == Length::Fit
+                && let Some(button) = self
+                    .dropdowns
+                    .iter()
+                    .find(|d| d.menu == self.rows[child].id)
+                    .map(|d| d.button)
+            {
+                let anchor_w = self.nodes[button.index()].cache.size[0];
+                if anchor_w > U::ZERO {
+                    child_room[0] = anchor_w;
+                }
+            }
             let query = Constraints {
-                room,
+                room: child_room,
                 squish,
                 share: None,
             };
@@ -709,7 +743,8 @@ impl Ui {
                     _ => {}
                 }
             }
-            let cache = &self.nodes[j].cache;
+            let mut child_size = self.nodes[j].cache.size;
+            let child_margin = self.nodes[j].cache.margin;
             let origin = if l.fixed_position {
                 let bounds = self.viewport.bounds();
                 let off = self.offset(j, bounds.size);
@@ -717,12 +752,12 @@ impl Ui {
             } else {
                 let mut offset = self.offset(j, room);
                 if flow != Flow::None && !l.ignore_flow {
-                    let advance = cache.extent(a);
+                    let advance = self.nodes[j].cache.extent(a);
                     let delta = |axis: usize| {
-                        cache.margin.before[axis] + l.offset[axis].resolve(room[axis])
+                        child_margin.before[axis] + l.offset[axis].resolve(room[axis])
                     };
                     if flow.wraps() {
-                        let [x, y] = line.push(advance, cache.extent(b), Some(room[a]));
+                        let [x, y] = line.push(advance, self.nodes[j].cache.extent(b), Some(room[a]));
                         offset[a] = x + delta(a);
                         offset[b] = y + delta(b);
                     } else if flow.reverse() {
@@ -737,12 +772,32 @@ impl Ui {
                 std::array::from_fn(|axis| base.origin[axis] + offset[axis])
             };
             let mut child = Placement { origin, ..base };
+            if i == 0
+                && let Some(dd_button) = self
+                    .dropdowns
+                    .iter()
+                    .find(|d| d.menu == self.rows[j].id)
+                    .map(|d| d.button)
+            {
+                let anchor = self.rows[dd_button.index()].geometry;
+                child.visible &= anchor.visible;
+                let anchor_bounds = anchor.bounds();
+                if self.rows[j].style.layout.size[0] == Length::Fit
+                    && child_size[0] < anchor_bounds.size[0]
+                {
+                    child_size[0] = anchor_bounds.size[0];
+                    self.nodes[j].cache.size[0] = anchor_bounds.size[0];
+                    self.nodes[j].cache.arranged = None;
+                }
+                child.origin =
+                    dropdown_menu_origin(self.viewport.bounds(), anchor_bounds, child_size);
+            }
             if let Some((window, target, arrow, side)) = self.tooltip_anchor {
                 if j == window.index() {
                     let anchor = self.rows[target.index()].geometry;
                     child.visible &= anchor.visible;
                     child.origin =
-                        tooltip_origin(self.viewport.bounds(), anchor.bounds(), cache.size, side);
+                        tooltip_origin(self.viewport.bounds(), anchor.bounds(), child_size, side);
                 } else if j == arrow.index() {
                     let axis = usize::from(matches!(
                         side,
@@ -750,11 +805,11 @@ impl Ui {
                     ));
                     let anchor = self.rows[target.index()].geometry.bounds();
                     let centered =
-                        anchor.origin[axis] + (anchor.size[axis] - cache.size[axis]).scaled(1, 2);
-                    let start = base.origin[axis] + cache.margin.before[axis];
+                        anchor.origin[axis] + (anchor.size[axis] - child_size[axis]).scaled(1, 2);
+                    let start = base.origin[axis] + child_margin.before[axis];
                     let end = base.origin[axis] + room[axis]
-                        - cache.size[axis]
-                        - cache.margin.after[axis];
+                        - child_size[axis]
+                        - child_margin.after[axis];
                     child.origin[axis] = centered.clamp(start, end.max(start));
                 }
             }
@@ -860,6 +915,20 @@ fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) 
         Edge::Below => point[1] = anchor.end(1),
     }
     std::array::from_fn(|a| point[a].clamp(U::ZERO, (view.size[a] - size[a]).max(U::ZERO)))
+}
+
+fn dropdown_menu_origin(view: Rect, anchor: Rect, size: Pair) -> Pair {
+    let x = anchor
+        .origin[0]
+        .clamp(view.origin[0], (view.end(0) - size[0]).max(view.origin[0]));
+    let below = anchor.end(1);
+    let y = if below + size[1] <= view.end(1) || anchor.origin[1] < size[1] {
+        below
+    } else {
+        anchor.origin[1] - size[1]
+    };
+    let y = y.clamp(view.origin[1], (view.end(1) - size[1]).max(view.origin[1]));
+    [x, y]
 }
 
 #[cfg(test)]

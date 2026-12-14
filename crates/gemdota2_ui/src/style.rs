@@ -378,6 +378,7 @@ pub struct TextStyle {
     pub paragraph_spacing: U,
     pub case: Case,
     pub color: Color,
+    pub color_gradient: Option<OverlayGradient>,
     pub align: Align,
     pub wrap: bool,
     pub shrink: bool,
@@ -398,6 +399,7 @@ impl Default for TextStyle {
             paragraph_spacing: U::ZERO,
             case: Case::None,
             color: [255; 4],
+            color_gradient: None,
             align: Align::Start,
             wrap: true,
             shrink: false,
@@ -802,7 +804,15 @@ impl Style {
                     self.background_gradient = None;
                 }
             }
-            "color" => set(&mut self.text.color, color(v)),
+            "color" => {
+                if let Some(grad) = parse_gradient(v) {
+                    self.text.color_gradient = Some(grad);
+                    self.text.color = grad.stops[0].srgb;
+                } else if let Some(c) = color(v) {
+                    self.text.color = c;
+                    self.text.color_gradient = None;
+                }
+            }
             "font-family" => self.text.family = value.clone(),
             "font-size" => set(&mut self.text.size, px(v).filter(|p| *p > U::ZERO)),
             "font-style" => {

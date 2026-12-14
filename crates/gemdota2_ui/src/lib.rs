@@ -187,6 +187,8 @@ struct Node {
     children_shown: bool,
     shape_key: Option<(LayoutUnit, bool)>,
     binding: dialog::Binding,
+    synth_label: Option<usize>,
+    placeholder: Option<usize>,
 }
 
 impl Node {
@@ -230,6 +232,7 @@ pub struct Ui {
     order: Vec<PanelId>,
     order_dirty: bool,
     tooltip_anchor: Option<(PanelId, PanelId, PanelId, hud::Edge)>,
+    dropdowns: Vec<document::DropDownState>,
     revision: u64,
     order_revision: u64,
 }
@@ -278,6 +281,7 @@ impl Ui {
             order: Vec::new(),
             order_dirty: true,
             tooltip_anchor: None,
+            dropdowns: Vec::new(),
             revision: 0,
             order_revision: 0,
         };
@@ -451,7 +455,7 @@ impl Ui {
         let mut activate = None;
         if event.is_some() || !self.changed.is_empty() {
             activate = self.route(event);
-            if !self.dirty.is_empty() {
+            if !self.dirty.is_empty() || !self.dirty_text.is_empty() {
                 self.resolve_dirty(&mut work);
             }
         }
@@ -471,94 +475,99 @@ impl Ui {
     }
 
     fn resolve_dirty(&mut self, work: &mut Work) {
-        self.dirty.sort_unstable();
-        let mut end = 0;
-        for n in 0..self.dirty.len() {
-            let start = self.dirty[n];
-            if start < end {
-                continue;
-            }
-            end = self.nodes[start].end;
-            for i in start..end {
-                if self.nodes[i].binding.rich {
-                    self.dirty_text.push(i);
-                }
-                let inherited = i != start
-                    && self.rows[i]
-                        .parent
-                        .is_some_and(|p| self.nodes[p.index()].inherited_changed);
-                let parent_disabled = self.rows[i].parent.is_some_and(|parent| {
-                    let state = self.rows[parent.index()].state;
-                    state.disabled || state.parent_disabled
-                });
-                let node = &mut self.nodes[i];
-                node.inherited_changed = false;
-                let force = std::mem::take(&mut node.own_dirty)
-                    || !self.initialized
-                    || inherited
-                    || self.rows[i].state.parent_disabled != parent_disabled;
-                self.rows[i].state.parent_disabled = parent_disabled;
-                work.matched += 1;
-                let Some(mut style) =
-                    self.css
-                        .compute(&self.rows, i, &node.inline, &mut node.matched, force)
-                else {
+        for _ in 0..2 {
+            self.dirty.sort_unstable();
+            let mut end = 0;
+            for n in 0..self.dirty.len() {
+                let start = self.dirty[n];
+                if start < end {
                     continue;
-                };
-                if !self.nodes[i].visible {
-                    style.layout.visibility = Visibility::Collapse;
                 }
-                let shown = style.layout.visibility == Visibility::Visible
-                    && self.rows[i]
-                        .parent
-                        .is_none_or(|p| self.nodes[p.index()].children_shown);
-                let prev_shown = self.nodes[i].shown;
-                let prev_children_shown = self.nodes[i].children_shown;
-                self.nodes[i].shown = shown;
-                self.retarget(i, &mut style);
-                let children_shown =
-                    shown && (style.opacity > Ratio::ZERO || self.nodes[i].moving());
-                self.nodes[i].children_shown = children_shown;
-                self.nodes[i].inherited_changed =
-                    shown != prev_shown || children_shown != prev_children_shown;
-                let old = &self.rows[i].style;
-                if old.text.case != style.text.case {
-                    self.dirty_text.push(i);
+                end = self.nodes[start].end;
+                for i in start..end {
+                    if self.nodes[i].binding.rich {
+                        self.dirty_text.push(i);
+                    }
+                    let inherited = i != start
+                        && self.rows[i]
+                            .parent
+                            .is_some_and(|p| self.nodes[p.index()].inherited_changed);
+                    let parent_disabled = self.rows[i].parent.is_some_and(|parent| {
+                        let state = self.rows[parent.index()].state;
+                        state.disabled || state.parent_disabled
+                    });
+                    let node = &mut self.nodes[i];
+                    node.inherited_changed = false;
+                    let force = std::mem::take(&mut node.own_dirty)
+                        || !self.initialized
+                        || inherited
+                        || self.rows[i].state.parent_disabled != parent_disabled;
+                    self.rows[i].state.parent_disabled = parent_disabled;
+                    work.matched += 1;
+                    let Some(mut style) =
+                        self.css
+                            .compute(&self.rows, i, &node.inline, &mut node.matched, force)
+                    else {
+                        continue;
+                    };
+                    if !self.nodes[i].visible {
+                        style.layout.visibility = Visibility::Collapse;
+                    }
+                    let shown = style.layout.visibility == Visibility::Visible
+                        && self.rows[i]
+                            .parent
+                            .is_none_or(|p| self.nodes[p.index()].children_shown);
+                    let prev_shown = self.nodes[i].shown;
+                    let prev_children_shown = self.nodes[i].children_shown;
+                    self.nodes[i].shown = shown;
+                    self.retarget(i, &mut style);
+                    let children_shown =
+                        shown && (style.opacity > Ratio::ZERO || self.nodes[i].moving());
+                    self.nodes[i].children_shown = children_shown;
+                    self.nodes[i].inherited_changed =
+                        shown != prev_shown || children_shown != prev_children_shown;
+                    let old = &self.rows[i].style;
+                    if old.text.case != style.text.case {
+                        self.dirty_text.push(i);
+                    }
+                    if old.text != style.text || old.scale != style.scale {
+                        self.nodes[i].inherited_changed = true;
+                        self.nodes[i].shape_key = None;
+                    }
+                    self.order_dirty |= old.z_index != style.z_index;
+                    let layout_changed = old.layout != style.layout
+                        || old.text != style.text
+                        || old.scale != style.scale;
+                    let arrange = layout_changed
+                        || old.opacity != style.opacity
+                        || old.transform != style.transform
+                        || old.pre_scale != style.pre_scale
+                        || old.pre_rotate != style.pre_rotate
+                        || old.transform_origin != style.transform_origin
+                        || old.radius != style.radius
+                        || old.radii != style.radii
+                        || old.opacity_mask != style.opacity_mask;
+                    self.rows[i].style = style;
+                    self.changed.push(self.rows[i].id);
+                    if arrange {
+                        self.invalidate(i, layout_changed);
+                    }
+                    work.styled += 1;
                 }
-                if old.text != style.text || old.scale != style.scale {
-                    self.nodes[i].inherited_changed = true;
-                    self.nodes[i].shape_key = None;
-                }
-                self.order_dirty |= old.z_index != style.z_index;
-                let layout_changed = old.layout != style.layout
-                    || old.text != style.text
-                    || old.scale != style.scale;
-                let arrange = layout_changed
-                    || old.opacity != style.opacity
-                    || old.transform != style.transform
-                    || old.pre_scale != style.pre_scale
-                    || old.pre_rotate != style.pre_rotate
-                    || old.transform_origin != style.transform_origin
-                    || old.radius != style.radius
-                    || old.radii != style.radii
-                    || old.opacity_mask != style.opacity_mask;
-                self.rows[i].style = style;
-                self.changed.push(self.rows[i].id);
-                if arrange {
-                    self.invalidate(i, layout_changed);
-                }
-                work.styled += 1;
+            }
+            if !self.dirty.is_empty() {
+                self.active.retain(|&i| self.nodes[i].moving());
+            }
+            for i in self.pending_transitions.drain(..) {
+                self.nodes[i].pending_transition = None;
+                self.nodes[i].snap_transition = false;
+            }
+            self.dirty.clear();
+            self.update_labels(work);
+            if self.dirty.is_empty() {
+                break;
             }
         }
-        if !self.dirty.is_empty() {
-            self.active.retain(|&i| self.nodes[i].moving());
-        }
-        for i in self.pending_transitions.drain(..) {
-            self.nodes[i].pending_transition = None;
-            self.nodes[i].snap_transition = false;
-        }
-        self.dirty.clear();
-        self.update_labels(work);
         self.layout(work);
     }
 }

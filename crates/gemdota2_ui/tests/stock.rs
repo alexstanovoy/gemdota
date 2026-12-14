@@ -458,11 +458,15 @@ fn dashboard_opens_queue_browser_and_a_ten_seat_lobby_using_stock_controls() {
                 && p.name.as_deref() != Some("GameStyle_Lobbies")
         })
         .map(|p| {
-            (
-                p.text.as_ref().unwrap().to_lowercase(),
-                p.state.selected,
-                p.geometry.visible,
-            )
+            let label = screen
+                .ui
+                .descendants(p.id)
+                .unwrap()
+                .iter()
+                .find_map(|c| c.text.as_deref())
+                .unwrap()
+                .to_lowercase();
+            (label, p.state.selected, p.geometry.visible)
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -692,9 +696,23 @@ fn settings_discover_installed_types_limits_choices_and_keys() {
     assert!(!ui.panel(options[0].0).unwrap().state.selected);
     assert_eq!(child(volume.panel, "Slider").value, Ratio::fraction(3, 4));
     assert_eq!(child(volume.panel, "Value").text.as_deref(), Some("75%"));
+    assert_eq!(ui.panel(volume.panel).unwrap().text, None);
+    assert!(
+        child(volume.panel, "Slider").geometry.rect.size[0] >= U::px(300),
+        "DOTASettingsSlider must not collapse its child slider width to text width: {:?}",
+        child(volume.panel, "Slider").geometry.rect
+    );
     assert_eq!(child(camera.panel, "Value").text.as_deref(), Some("8000"));
     assert_eq!(child(attack.panel, "value").text.as_deref(), Some("A"));
+    assert_eq!(ui.panel(attack.panel).unwrap().text, None);
     assert!(ui.panel(pan.panel).unwrap().state.selected);
+    assert!(
+        ui.descendants(pan.panel)
+            .unwrap()
+            .iter()
+            .any(|c| c.classes.iter().any(|cl| cl == "TickBox")),
+        "DOTASettingsCheckbox must synthesize a .TickBox child"
+    );
     assert_eq!(
         ui.panel(ui.resolve(ui.root(), "SettingsContainer").unwrap())
             .unwrap()
