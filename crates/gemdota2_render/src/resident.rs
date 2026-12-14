@@ -1,5 +1,5 @@
-//! Incremental 3D GPU residency (`Resident`, `MaterialTable`, `StagingRing`, `Readiness`,
-//! and resize-only `ViewState`) decoupled from `RenderDevice` pipeline lifetime.
+//! Incremental 3D GPU residency (`Resident`, `MaterialTable`, and resize-only `ViewState`)
+//! decoupled from `RenderDevice` pipeline lifetime.
 //!
 //! All pages, materials, and models are admitted append-only by content-addressed
 //! BLAKE3 `ResidencyKey`. Draw buckets are ordered strictly by canonical `ResidentDrawKey`
@@ -16,83 +16,18 @@ use crate::{
 use std::collections::BTreeMap;
 use wgpu::{Buffer, BufferUsages as U, Device, Queue, TextureView};
 
-/// Bounded 16 MiB staging ring transfer budget for incremental GPU uploads.
-pub const STAGING_RING_BYTES: u64 = 16 << 20;
-
-/// Readiness barrier outcome returned by [`Resident::prepare_check`] / [`crate::Renderer::prepare`].
+/// Remaining GPU residency headroom reported by [`crate::Renderer::available_budget`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Readiness {
-    /// Every required content key is resident on the GPU.
-    Ready,
-    /// One or more required content keys are not yet resident; rendering proceeds deterministically
-    /// with the currently resident subset.
-    Pending { missing: usize },
-}
-
-/// Bounded 16 MiB incremental upload ring tracking staged CPU→GPU buffer writes.
-pub struct StagingRing {
-    capacity: u64,
-    frame_bytes: u64,
-    total_bytes: u64,
-}
-
-impl Default for StagingRing {
-    fn default() -> Self {
-        Self::new(STAGING_RING_BYTES)
-    }
-}
-
-impl StagingRing {
-    #[must_use]
-    pub const fn new(capacity: u64) -> Self {
-        Self {
-            capacity: if capacity == 0 {
-                STAGING_RING_BYTES
-            } else {
-                capacity
-            },
-            frame_bytes: 0,
-            total_bytes: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn capacity(&self) -> u64 {
-        self.capacity
-    }
-
-    #[must_use]
-    pub const fn total_uploaded_bytes(&self) -> u64 {
-        self.total_bytes
-    }
-
-    pub fn take_frame_bytes(&mut self) -> u64 {
-        std::mem::take(&mut self.frame_bytes)
-    }
-
-    /// Write `bytes` to `buffer` at `offset` in bounded chunks not exceeding `self.capacity`.
-    pub fn write_buffer(&mut self, queue: &Queue, buffer: &Buffer, mut offset: u64, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        let chunk_max = (self.capacity as usize).max(4096) & !3;
-        let mut cursor = 0usize;
-        while cursor < bytes.len() {
-            let end = (cursor + chunk_max).min(bytes.len());
-            let slice = &bytes[cursor..end];
-            queue.write_buffer(buffer, offset, slice);
-            offset += slice.len() as u64;
-            cursor = end;
-        }
-        let len = bytes.len() as u64;
-        self.frame_bytes = self.frame_bytes.saturating_add(len);
-        self.total_bytes = self.total_bytes.saturating_add(len);
-    }
+pub struct ResidencyBudget {
+    pub remaining_buckets: usize,
+    pub remaining_vertex_bytes: u64,
+    pub remaining_index_bytes: u64,
+    pub remaining_payload_bytes: u64,
 }
 
 /// Canonical total-order draw sort key completely independent of GPU slot or arrival order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ResidentDrawKey {
+pub(crate) struct ResidentDrawKey {
     pub stage: u8,
     pub pipeline: (bool, u8, bool),
     pub material_key: ResidencyKey,
@@ -110,7 +45,7 @@ pub(crate) struct DrawEntry {
 }
 
 /// Append-only content-addressed GPU material storage table and per-material `Surface1` bind groups.
-pub struct MaterialTable {
+pub(crate) struct MaterialTable {
     index: BTreeMap<ResidencyKey, MaterialId>,
     pub(crate) materials: Vec<Material>,
     pub(crate) keys: Vec<ResidencyKey>,
@@ -150,23 +85,8 @@ impl MaterialTable {
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.materials.is_empty()
-    }
-
-    #[must_use]
-    pub fn get(&self, key: ResidencyKey) -> Option<MaterialId> {
-        self.index.get(&key).copied()
-    }
-
-    #[must_use]
     pub fn contains(&self, key: ResidencyKey) -> bool {
         self.index.contains_key(&key)
-    }
-
-    #[must_use]
-    pub fn key_of(&self, id: MaterialId) -> ResidencyKey {
-        self.keys[id.get() as usize]
     }
 
     pub(crate) fn admit(
@@ -177,9 +97,9 @@ impl MaterialTable {
         page_metas: &[PageMeta],
         page_views: &[TextureView],
         limits: &Limits,
-    ) -> Result<MaterialId, Error> {
+    ) -> Result<(MaterialId, bool), Error> {
         if let Some(&id) = self.index.get(&key) {
-            return Ok(id);
+            return Ok((id, false));
         }
         bounded::<GpuMaterial>(
             (self.gpu.len() + 1) as u64,
@@ -205,18 +125,12 @@ impl MaterialTable {
         self.keys.push(key);
         self.gpu.push(gpu_mat);
         self.bind_groups.push(bind_group);
-        Ok(id)
+        Ok((id, true))
     }
 
     /// Flush appended materials into GPU storage buffer, growing power-of-two only when needed.
     /// Returns `true` if the backing `wgpu::Buffer` was reallocated (requiring `Surface0` rebind).
-    pub(crate) fn flush(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        ring: &mut StagingRing,
-        limits: &Limits,
-    ) -> bool {
+    pub(crate) fn flush(&mut self, device: &Device, queue: &Queue, limits: &Limits) -> bool {
         if self.gpu.is_empty() {
             return false;
         }
@@ -229,27 +143,20 @@ impl MaterialTable {
                 usage: U::STORAGE | U::COPY_DST,
                 mapped_at_creation: false,
             });
-            ring.write_buffer(queue, &self.buffer, 0, bytemuck::cast_slice(&self.gpu));
+            queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.gpu));
             self.dirty_from = self.gpu.len();
             return true;
         }
         if self.dirty_from < self.gpu.len() {
             let start = self.dirty_from;
-            let slice = bytemuck::cast_slice(&self.gpu[start..]);
-            ring.write_buffer(
-                queue,
+            queue.write_buffer(
                 &self.buffer,
                 (start * size_of::<GpuMaterial>()) as u64,
-                slice,
+                bytemuck::cast_slice(&self.gpu[start..]),
             );
             self.dirty_from = self.gpu.len();
         }
         false
-    }
-
-    #[must_use]
-    pub fn gpu_bytes(&self) -> u64 {
-        (self.capacity * size_of::<GpuMaterial>()) as u64
     }
 }
 
@@ -289,8 +196,7 @@ impl ViewState {
 }
 
 /// Monotonic, content-addressed 3D GPU residency arena owned per active match/viewer session.
-pub struct Resident {
-    pub(crate) ring: StagingRing,
+pub(crate) struct Resident {
     page_index: BTreeMap<ResidencyKey, PageId>,
     pub(crate) page_views: Vec<TextureView>,
     pub(crate) page_metas: Vec<PageMeta>,
@@ -315,7 +221,6 @@ pub struct Resident {
     pub(crate) shadows: usize,
     pub(crate) water: Option<usize>,
     pub(crate) draws_dirty: bool,
-    pub(crate) geometry_dirty: bool,
 }
 
 fn vertex_usage() -> U {
@@ -343,7 +248,6 @@ impl Resident {
             mapped_at_creation: false,
         });
         Self {
-            ring: StagingRing::default(),
             page_index: BTreeMap::new(),
             page_views: Vec::new(),
             page_metas: Vec::new(),
@@ -368,15 +272,7 @@ impl Resident {
             shadows: 0,
             water: None,
             draws_dirty: false,
-            geometry_dirty: false,
         }
-    }
-
-    #[must_use]
-    pub fn has_key(&self, key: ResidencyKey) -> bool {
-        self.page_index.contains_key(&key)
-            || self.materials.contains(key)
-            || self.model_index.contains_key(&key)
     }
 
     #[must_use]
@@ -395,23 +291,20 @@ impl Resident {
     }
 
     #[must_use]
-    pub fn page_count(&self) -> usize {
-        self.page_views.len()
+    pub fn remaining_buckets(&self) -> usize {
+        MAX_DRAWS.saturating_sub(self.entries.len())
     }
 
     #[must_use]
-    pub fn material_count(&self) -> usize {
-        self.materials.len()
+    pub fn remaining_vertex_bytes(&self, limits: &Limits) -> u64 {
+        let used = (self.vertices.len() * size_of::<GpuVertex>()) as u64;
+        limits.buffer_cap().saturating_sub(used)
     }
 
     #[must_use]
-    pub fn prepare_check(&self, required: &[ResidencyKey]) -> Readiness {
-        let missing = required.iter().filter(|&&k| !self.has_key(k)).count();
-        if missing == 0 {
-            Readiness::Ready
-        } else {
-            Readiness::Pending { missing }
-        }
+    pub fn remaining_index_bytes(&self, limits: &Limits) -> u64 {
+        let used = (self.indices.len() * size_of::<u32>()) as u64;
+        limits.buffer_cap().saturating_sub(used)
     }
 
     pub(crate) fn admit_page(
@@ -441,7 +334,7 @@ impl Resident {
         key: ResidencyKey,
         material: Material,
         limits: &Limits,
-    ) -> Result<MaterialId, Error> {
+    ) -> Result<(MaterialId, bool), Error> {
         self.materials.admit(
             rd,
             key,
@@ -631,6 +524,23 @@ impl Resident {
             self.indices.truncate(start_indices);
             return Err(Error::Limit("world and actor draws"));
         }
+        let existing_visible = self.entries.iter().fold(0_u64, |acc, e| {
+            acc.saturating_add(u64::from(e.bucket.count))
+        });
+        let added_visible = added_entries.iter().fold(0_u64, |acc, e| {
+            acc.saturating_add(u64::from(e.bucket.count))
+        });
+        if bounded::<[u32; 2]>(
+            existing_visible.saturating_add(added_visible),
+            storage,
+            "visible instances",
+        )
+        .is_err()
+        {
+            self.vertices.truncate(start_vertices);
+            self.indices.truncate(start_indices);
+            return Err(Error::Limit("visible instances"));
+        }
 
         #[cfg(feature = "snapshot")]
         {
@@ -644,7 +554,6 @@ impl Resident {
         self.bones_count = next_bones;
         self.entries.extend(added_entries);
         self.draws_dirty = true;
-        self.geometry_dirty = true;
         Ok((id, Some(pool)))
     }
 
@@ -681,10 +590,10 @@ impl Resident {
         Ok(())
     }
 
-    /// Flush appended geometry and material buffers via `StagingRing`.
+    /// Flush appended geometry and material buffers directly to GPU buffers.
     /// Returns `true` if the material buffer was reallocated (requiring `Surface0` rebind).
     pub(crate) fn flush_gpu(&mut self, device: &Device, queue: &Queue, limits: &Limits) -> bool {
-        let materials_rebound = self.materials.flush(device, queue, &mut self.ring, limits);
+        let materials_rebound = self.materials.flush(device, queue, limits);
         if !self.vertices.is_empty() {
             if self.vertices.len() > self.vertex_cap {
                 let max_cap = (limits.buffer_cap() as usize / size_of::<GpuVertex>()).max(64);
@@ -695,17 +604,11 @@ impl Resident {
                     usage: vertex_usage(),
                     mapped_at_creation: false,
                 });
-                self.ring.write_buffer(
-                    queue,
-                    &self.vertex_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.vertices),
-                );
+                queue.write_buffer(&self.vertex_buffer, 0, bytemuck::cast_slice(&self.vertices));
                 self.vertices_dirty_from = self.vertices.len();
             } else if self.vertices_dirty_from < self.vertices.len() {
                 let start = self.vertices_dirty_from;
-                self.ring.write_buffer(
-                    queue,
+                queue.write_buffer(
                     &self.vertex_buffer,
                     (start * size_of::<GpuVertex>()) as u64,
                     bytemuck::cast_slice(&self.vertices[start..]),
@@ -723,17 +626,11 @@ impl Resident {
                     usage: U::INDEX | U::COPY_DST,
                     mapped_at_creation: false,
                 });
-                self.ring.write_buffer(
-                    queue,
-                    &self.index_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.indices),
-                );
+                queue.write_buffer(&self.index_buffer, 0, bytemuck::cast_slice(&self.indices));
                 self.indices_dirty_from = self.indices.len();
             } else if self.indices_dirty_from < self.indices.len() {
                 let start = self.indices_dirty_from;
-                self.ring.write_buffer(
-                    queue,
+                queue.write_buffer(
                     &self.index_buffer,
                     (start * size_of::<u32>()) as u64,
                     bytemuck::cast_slice(&self.indices[start..]),
@@ -741,16 +638,7 @@ impl Resident {
                 self.indices_dirty_from = self.indices.len();
             }
         }
-        self.geometry_dirty = false;
         materials_rebound
-    }
-
-    #[must_use]
-    pub fn geometry_bytes(&self) -> u64 {
-        self.page_bytes
-            .saturating_add(self.materials.gpu_bytes())
-            .saturating_add((self.vertex_cap * size_of::<GpuVertex>()) as u64)
-            .saturating_add((self.index_cap * size_of::<u32>()) as u64)
     }
 
     /// Monotonic fallback key preserving declaration order for synthetic unnamed `Scene`s.
@@ -764,7 +652,7 @@ impl Resident {
 
 /// Remap every local `PageId` inside `material` through `page_map` into resident `PageId`s.
 #[must_use]
-pub fn remap_material_pages(mut material: Material, page_map: &[PageId]) -> Material {
+pub(crate) fn remap_material_pages(mut material: Material, page_map: &[PageId]) -> Material {
     let map_img = |img: Image| Image {
         page: page_map[img.page.get() as usize],
         layer: img.layer,

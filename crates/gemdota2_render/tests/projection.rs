@@ -26,6 +26,7 @@ fn an_authorized_cut_maps_to_one_slot_and_a_failed_upload_is_retryable() {
         },
         part: 0,
         model: ModelId::new(0),
+        offscreen: false,
         bracket: [
             Pose {
                 xy: [-37, 93],

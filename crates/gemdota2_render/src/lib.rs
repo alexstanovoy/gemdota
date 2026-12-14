@@ -58,10 +58,7 @@ pub use offscreen::{
 };
 pub use projection::{Body, Projection};
 pub use renderer::Renderer;
-pub use resident::{
-    MaterialTable, Readiness, Resident, ResidentDrawKey, STAGING_RING_BYTES, StagingRing,
-    remap_material_pages,
-};
+pub use resident::ResidencyBudget;
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{PreparedWorld, Upload, UploadedWorld, WorldInstance, WorldUploadStats};

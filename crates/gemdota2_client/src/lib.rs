@@ -27,19 +27,16 @@ use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{Age, BoneMatrices, PoseInputs, PoseSampler, SequenceGraph};
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
-    Link, Model, Pack, ParticleBinding, ParticleSet, Request, SceneCamera, SourceMap,
-    SourcePanorama, SourceSound, Texture, World,
-    appearance::Portrait as CookedPortrait,
-    texture::{Class, Packing, Role},
+    Link, Model, Pack, ParticleSet, Request, SceneCamera, SourceMap, SourcePanorama, SourceSound,
+    Texture, World, appearance::Portrait as CookedPortrait, texture::Packing,
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
 use gemdota2_draw::{
     ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, GameMicros, Instance,
-    MAX_PARTICLE_DRAWS, OverlayFrame, OverlayPageId, OwnedPage, ParticleDraw, ParticleFrame,
-    ParticleRow, ParticleScenePass, PortraitBackground, ResidencyKey, Sample, ScenePanelPass,
-    Transform as DrawTransform, overlay::Publication,
+    OverlayFrame, OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground,
+    ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
@@ -51,9 +48,8 @@ use gemdota2_feed::{Fault, Match, MatchError};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
     ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, GameTime as FxTime,
-    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3,
-    bridge::SystemDefinition,
-    gpu::{Particle as FxParticle, State as FxGpuState},
+    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition,
+    gpu::State as FxGpuState,
 };
 use gemdota2_ui::{Pointer, Viewport};
 use std::{
@@ -373,6 +369,9 @@ impl Client {
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return Vec::new();
         };
+        if assets.census().pending == 0 {
+            return Vec::new();
+        }
         let epoch = assets.epoch();
         let mut out: BTreeMap<usize, Request> = BTreeMap::new();
         // Core UI layouts/styles/fonts/locales, audio, and terrain navigation grid.
@@ -2799,13 +2798,14 @@ impl Client {
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) = (app.pack(), app.assets(), app.descriptor());
             let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
+            const PRE_HORN_BIAS_MICROS: i64 = 3_600_000_000;
             let portrait_age_micros = if snap.frame.is_some() {
-                game_micros.unsigned_abs()
+                game_micros.saturating_add(PRE_HORN_BIAS_MICROS).max(0) as u64
             } else {
                 at.nanos() / 1_000
             };
             let ui_fx_micros = if snap.frame.is_some() {
-                game_micros.max(0)
+                game_micros.saturating_add(PRE_HORN_BIAS_MICROS).max(0)
             } else {
                 (at.nanos() / 1_000).min(i64::MAX as u64) as i64
             };
@@ -2824,14 +2824,16 @@ impl Client {
                     self.requested_templates.insert(unit_attr.to_owned());
                 }
                 if let Some(map_raw) = panel.attrs.map.as_deref() {
-                    let norm_map = normalize_scene_map_ref(map_raw);
-                    let matched_world = desc_opt.and_then(|d| {
-                        d.scene_worlds
-                            .iter()
-                            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_map))
+                    let norm_map = gemdota2_assets::descriptor::normalize_scene_map_name(map_raw);
+                    let matched_world = norm_map.as_deref().and_then(|norm| {
+                        desc_opt.and_then(|d| {
+                            d.scene_worlds
+                                .iter()
+                                .find(|sw| sw.name.eq_ignore_ascii_case(norm))
+                        })
                     });
                     let cam = matched_world.and_then(|sw| sw.cameras.first());
-                    let opaque_bg = phase != Phase::Playing;
+                    let opaque_bg = matched_world.is_some();
                     let (sview, clear_color) = view::scene_panel_view(
                         &panel.attrs,
                         cam,
@@ -2880,7 +2882,7 @@ impl Client {
                     let portrait = appearance.portrait.as_ref().or(default_portrait);
                     let background =
                         portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
-                    let opaque_bg = background.is_some() || phase != Phase::Playing;
+                    let opaque_bg = background.is_some();
                     let (pview, clear_color) = if let Some(p) = portrait {
                         view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
                     } else {
@@ -2894,12 +2896,11 @@ impl Client {
                         )
                     };
                     let isolated_key = InstanceKey {
-                        slot: 0x8000_0000 | (panel.panel_id & 0x0FFF_FFFF),
+                        slot: panel.panel_id,
                         generation: 1,
                     };
-                    let activity = portrait
-                        .map(|p| p.activity.as_str())
-                        .unwrap_or("ACT_DOTA_CAPTURE");
+                    let activity = portrait.map_or("", |p| p.activity.as_str());
+                    let fallback_activity = default_portrait.map_or("", |p| p.activity.as_str());
                     let isolated_actors = stage_isolated_portrait_actors(
                         &mut self.hydrated,
                         pack,
@@ -2908,6 +2909,7 @@ impl Client {
                             appearance,
                             instance_key: isolated_key,
                             preferred_activity: activity,
+                            fallback_activity,
                             age_micros: portrait_age_micros,
                         },
                         &mut self.portrait_graphs,
@@ -2927,14 +2929,13 @@ impl Client {
                         world_key: None,
                     });
                 } else {
-                    let opaque_bg = phase != Phase::Playing;
                     let (sview, clear_color) = view::scene_panel_view(
                         &panel.attrs,
                         None,
                         default_portrait,
                         sample,
                         panel.aspect,
-                        opaque_bg,
+                        false,
                     );
                     overlay.offscreen.scene_panels.push(ScenePanelPass {
                         panel_id: panel.panel_id,
@@ -2952,6 +2953,7 @@ impl Client {
                     });
                 }
             }
+            let mut active_ui_fx = BTreeSet::new();
             for ps in detected_offscreen.particle_scenes {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
@@ -2967,6 +2969,7 @@ impl Client {
                         defs: &mut self.ui_particle_defs,
                         sims: &mut self.ui_particle_sims,
                         textures: &mut self.hydrated.particle_textures,
+                        active_keys: &mut active_ui_fx,
                     };
                     let query = UiParticleQuery {
                         panel_id: ps.panel_id,
@@ -2994,6 +2997,8 @@ impl Client {
                     particles,
                 });
             }
+            self.ui_particle_sims
+                .retain(|key, _| active_ui_fx.contains(key));
         }
 
         if let Some(frame) = &snap.frame {
@@ -3277,32 +3282,6 @@ fn push_link_closure<T: gemdota2_assets::Asset>(
     }
 }
 
-fn normalize_scene_map_ref(raw: &str) -> String {
-    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    for prefix in ["maps/", "file://{resources}/maps/", "s2r://maps/"] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_owned();
-        }
-    }
-    for suffix in [".vpk", ".vmap", ".vwrld_c", ".vwrld"] {
-        if let Some(rest) = s.strip_suffix(suffix) {
-            s = rest.to_owned();
-        }
-    }
-    s.trim_matches('/').to_owned()
-}
-
-fn normalize_ui_particle_ref(raw: &str) -> String {
-    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    for prefix in ["file://{resources}/", "s2r://"] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_owned();
-        }
-    }
-    let s = s.trim_start_matches('/').to_owned();
-    s.strip_suffix("_c").unwrap_or(&s).to_owned()
-}
-
 fn resolve_appearance<'a>(
     pack: &'a Pack,
     assets: &'a Assets,
@@ -3368,8 +3347,9 @@ fn resolve_portrait_background(
 fn pick_portrait_activity(
     graph: &SequenceGraph,
     preferred: &str,
+    fallback: &str,
 ) -> Option<gemdota2_anim::SequenceId> {
-    for name in [preferred, "ACT_DOTA_CAPTURE", "ACT_DOTA_IDLE"] {
+    for name in [preferred, fallback] {
         if name.is_empty() {
             continue;
         }
@@ -3383,18 +3363,19 @@ fn pick_portrait_activity(
             return Some(first.sequence);
         }
     }
-    None
+    graph.sequences().next().map(|(seq, _)| seq)
 }
 
 struct PortraitRigRequest<'a> {
     appearance: &'a Appearance,
     instance_key: InstanceKey,
     preferred_activity: &'a str,
+    fallback_activity: &'a str,
     age_micros: u64,
 }
 
 /// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
-/// playing `preferred_activity` (`ACT_DOTA_CAPTURE` / entry override / `ACT_DOTA_IDLE`),
+/// playing the cooked `portraits.txt` activity (or first sequence in the model graph),
 /// including all default bone-merged wearables.
 fn stage_isolated_portrait_actors(
     hydrated: &mut hydrate::Hydrated,
@@ -3407,6 +3388,7 @@ fn stage_isolated_portrait_actors(
         appearance,
         instance_key,
         preferred_activity,
+        fallback_activity,
         age_micros,
     } = req;
     let base_link = appearance.base.model;
@@ -3433,7 +3415,7 @@ fn stage_isolated_portrait_actors(
     if let Some(graph) = &graph {
         let mut sampler = PoseSampler::new(graph);
         let inputs = PoseInputs::new(graph);
-        if let Some(seq) = pick_portrait_activity(graph, preferred_activity)
+        if let Some(seq) = pick_portrait_activity(graph, preferred_activity, fallback_activity)
             && let Some(duration) = graph.duration(seq, &inputs)
             && let Some(age) = Age::from_micros(age_micros)
         {
@@ -3465,6 +3447,7 @@ fn stage_isolated_portrait_actors(
         radius: 256,
         tint: [1.0; 4],
     };
+    let is_hero = appearance.hero.is_some();
     let mut actors = Vec::new();
     actors.push(ActorDraw {
         draw_key: DrawKey {
@@ -3477,6 +3460,8 @@ fn stage_isolated_portrait_actors(
         },
         model: base_link,
         skin: appearance.base.skin,
+        is_hero,
+        offscreen: true,
         bracket: [origin_pose, origin_pose],
         instance,
         palette: base_palette.clone(),
@@ -3514,6 +3499,8 @@ fn stage_isolated_portrait_actors(
                 },
                 model: part.model,
                 skin: part.skin,
+                is_hero,
+                offscreen: true,
                 bracket: [origin_pose, origin_pose],
                 instance,
                 palette,
@@ -3528,12 +3515,12 @@ struct UiParticleEvalState<'a> {
     defs: &'a mut BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
     sims: &'a mut BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     textures: &'a mut BTreeSet<Link<Texture>>,
+    active_keys: &'a mut BTreeSet<(u32, Link<ParticleSet>, u32)>,
 }
 
 fn compile_ui_particle_def(
     pack: &Pack,
     assets: &Assets,
-    desc: &Descriptor,
     path: &str,
     set: Link<ParticleSet>,
     state: &mut UiParticleEvalState<'_>,
@@ -3541,60 +3528,37 @@ fn compile_ui_particle_def(
     if let Some(cached) = state.defs.get(&set) {
         return cached.clone();
     }
-    let Some(set_key) = pack.key(set) else {
-        state.defs.insert(set, None);
-        return None;
-    };
-    if matches!(assets.get(set_key), AssetState::Pending) {
+    let (def, pending) = hydrate::compile_particle_set(pack, assets, path, set, state.textures);
+    if pending {
         return None;
     }
-    let anchor_ab = dotaoss_core::HEROES
-        .iter()
-        .flat_map(|h| h.abilities.iter().copied())
-        .find_map(|id| dotaoss_core::ability_def(id).map(|def| (id, def.key)))?;
-    let probe_desc = Descriptor {
-        identity: desc.identity,
-        graph: desc.graph,
-        map_world: None,
-        water_flow: None,
-        map_frame: None,
-        hud_layouts: Vec::new(),
-        hud_layout_manifest: Vec::new(),
-        fonts: Vec::new(),
-        locales: Vec::new(),
-        hud_art: gemdota2_assets::HudArt::default(),
-        shop_catalog: gemdota2_assets::ShopCatalog::default(),
-        default_keymap: gemdota2_assets::DefaultKeymap::default(),
-        ability_specials: gemdota2_assets::AbilitySpecials::default(),
-        sound_manifests: Vec::new(),
-        sound_mixers: None,
-        sound_vmix: None,
-        ability_scripts: Vec::new(),
-        hero_scripts: Vec::new(),
-        ability_particles: vec![ParticleBinding {
-            ability: anchor_ab.1.to_owned(),
-            path: path.to_owned(),
-            set,
-        }],
-        appearances: Vec::new(),
-        default_portrait: None,
-        scene_worlds: Vec::new(),
-        ui_particles: Vec::new(),
-    };
-    let mut compiled_one = BTreeMap::new();
-    let saw_pending = hydrate::compile_ability_particles(
-        pack,
-        assets,
-        &probe_desc,
-        &mut compiled_one,
-        state.textures,
-    );
-    if saw_pending {
-        return None;
-    }
-    let def = compiled_one.remove(&anchor_ab.0);
     state.defs.insert(set, def.clone());
     def
+}
+
+fn spawn_ui_particle_sim(
+    def: Arc<SystemDefinition>,
+    origin: [f32; 3],
+    panel_id: u32,
+    idx: usize,
+    start_micros: i64,
+) -> (CpuParticleSim, ControlPoints) {
+    let mut pts = ControlPoints::default();
+    pts.set_transform(
+        CpIndex::ORIGIN,
+        FxVec3::new(origin[0], origin[1], origin[2]),
+        FxQuat::IDENTITY,
+    );
+    let fx_id = FxEffectId::new(((u64::from(panel_id) + 1) << 32) | (idx as u64 + 1))
+        .expect("non-zero ui effect id");
+    let start = FxStart {
+        at: FxTime::from_micros(start_micros),
+        id: fx_id,
+        variation: 0,
+        held: true,
+    };
+    let sim = CpuParticleSim::new(def, start, &pts);
+    (sim, pts)
 }
 
 struct UiParticleQuery<'a> {
@@ -3611,38 +3575,22 @@ fn evaluate_ui_particle_scene<'a>(
     query: UiParticleQuery<'_>,
     state: &mut UiParticleEvalState<'_>,
 ) -> (Option<&'a SceneCamera>, ParticleFrame) {
+    const UI_FX_PREWARM_MICROS: i64 = 1_500_000;
     let mut emitters: Vec<(&str, Link<ParticleSet>, [f32; 3])> = Vec::new();
     let mut cam: Option<&'a SceneCamera> = None;
     if let Some(raw) = query.particle_attr {
-        let norm_p = normalize_ui_particle_ref(raw);
-        if let Some(found) = desc
-            .ui_particles
-            .iter()
-            .find(|p| p.path.eq_ignore_ascii_case(&norm_p))
+        if let Some(norm_p) = gemdota2_assets::descriptor::normalize_ui_particle_path(raw)
+            && let Some(found) = desc
+                .ui_particles
+                .iter()
+                .find(|p| p.path.eq_ignore_ascii_case(&norm_p))
         {
             emitters.push((&found.path, found.set, [0.0; 3]));
-        } else {
-            let norm_m = normalize_scene_map_ref(raw);
-            if let Some(sw) = desc
+        } else if let Some(norm_m) = gemdota2_assets::descriptor::normalize_scene_map_name(raw)
+            && let Some(sw) = desc
                 .scene_worlds
                 .iter()
                 .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
-            {
-                cam = sw.cameras.first();
-                for em in &sw.particles {
-                    emitters.push((&em.path, em.set, em.origin));
-                }
-            }
-        }
-    }
-    if emitters.is_empty()
-        && let Some(raw_map) = query.map_attr
-    {
-        let norm_m = normalize_scene_map_ref(raw_map);
-        if let Some(sw) = desc
-            .scene_worlds
-            .iter()
-            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
         {
             cam = sw.cameras.first();
             for em in &sw.particles {
@@ -3650,143 +3598,66 @@ fn evaluate_ui_particle_scene<'a>(
             }
         }
     }
+    if emitters.is_empty()
+        && let Some(raw_map) = query.map_attr
+        && let Some(norm_m) = gemdota2_assets::descriptor::normalize_scene_map_name(raw_map)
+        && let Some(sw) = desc
+            .scene_worlds
+            .iter()
+            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
+    {
+        cam = sw.cameras.first();
+        for em in &sw.particles {
+            emitters.push((&em.path, em.set, em.origin));
+        }
+    }
     if emitters.is_empty() {
         return (cam, ParticleFrame::default());
     }
 
-    let target_time = FxTime::from_micros(query.now_micros.max(100_000));
+    let seed_micros = query.now_micros.max(0);
+    let target_micros = seed_micros.saturating_add(UI_FX_PREWARM_MICROS);
+    let target_time = FxTime::from_micros(target_micros);
     let mut rows = Vec::new();
     let mut draws = Vec::new();
     let mut gpu_state = FxGpuState::default();
     let mut birth_index: Vec<(u64, usize)> = Vec::new();
 
     for (idx, (path, set, origin)) in emitters.into_iter().enumerate() {
-        let Some(def) = compile_ui_particle_def(pack, assets, desc, path, set, state) else {
+        let Some(def) = compile_ui_particle_def(pack, assets, path, set, state) else {
             continue;
         };
         let key = (query.panel_id, set, idx as u32);
+        state.active_keys.insert(key);
         let (sim, points) = state.sims.entry(key).or_insert_with(|| {
-            let mut pts = ControlPoints::default();
-            pts.set_transform(
-                CpIndex::ORIGIN,
-                FxVec3::new(origin[0], origin[1], origin[2]),
-                FxQuat::IDENTITY,
-            );
-            let fx_id = FxEffectId::new(((u64::from(query.panel_id) + 1) << 32) | (idx as u64 + 1))
-                .expect("non-zero ui effect id");
-            let start = FxStart {
-                at: FxTime::from_micros(0),
-                id: fx_id,
-                variation: 0,
-                held: true,
-            };
-            let sim = CpuParticleSim::new(Arc::clone(&def), start, &pts);
-            (sim, pts)
+            spawn_ui_particle_sim(Arc::clone(&def), origin, query.panel_id, idx, seed_micros)
         });
-        if sim.advance(target_time, points).is_err() || sim.metrics().live == 0 {
+        if sim.advance(target_time, points).is_err() {
+            // Large time gap (>4096 substeps) or backward seek: re-seed cleanly at current time.
+            *sim =
+                spawn_ui_particle_sim(Arc::clone(&def), origin, query.panel_id, idx, seed_micros).0;
+            if sim.advance(target_time, points).is_err() {
+                continue;
+            }
+        }
+        if sim.metrics().live == 0 {
             continue;
         }
-        sim.root().render(|batch| {
-            if draws.len() >= MAX_PARTICLE_DRAWS {
-                return;
-            }
-            let Some((tex_path, blend)) = hydrate::sprite_renderer_info(batch.renderer) else {
-                return;
-            };
-            let Ok(link) = Link::<Texture>::texture(tex_path, Class::Hero, Role::Colour) else {
-                return;
-            };
-            if !state.textures.contains(&link) {
-                return;
-            }
-            let uv = ui_texture_sheet_uv(pack, assets, link);
-            gpu_state.capture(batch.system);
-            let captured =
-                &gpu_state.particles[..batch.particles.len().min(gpu_state.particles.len())];
-            birth_index.clear();
-            birth_index.extend(
-                captured
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
-            );
-            birth_index.sort_unstable_by_key(|&(birth, _)| birth);
-            let start_len = rows.len();
-            for sample in batch.samples() {
-                let Ok(pos) = birth_index.binary_search_by_key(&sample.birth, |&(b, _)| b) else {
-                    continue;
-                };
-                let mut row = captured[birth_index[pos].1];
-                row.position = sample.position.to_array();
-                row.radius = sample.radius.clamp(0.0, 16384.0);
-                row.color = sample
-                    .color
-                    .to_array()
-                    .map(|x| x * sample.paint.map_or(1.0, |p| p.overbright));
-                row.alpha = sample.alpha;
-                row.alpha2 = 1.0;
-                row.rotation = sample.roll;
-                if row
-                    .position
-                    .iter()
-                    .chain(&row.previous)
-                    .all(|x| (-32768.0..32768.0).contains(x))
-                {
-                    rows.push(to_ui_particle_row(row));
-                }
-            }
-            let added = (rows.len() - start_len) as u32;
-            if added > 0 {
-                draws.push(ParticleDraw {
-                    texture: link,
-                    texture_key: ResidencyKey::from_link(link),
-                    count: added,
-                    blend,
-                    uv,
-                });
-            }
-        });
+        effects::render_sim_into(
+            sim,
+            pack,
+            assets,
+            state.textures,
+            &mut effects::ParticleRenderSink {
+                state: &mut gpu_state,
+                birth_index: &mut birth_index,
+                rows: &mut rows,
+                draws: &mut draws,
+                draws_dropped: None,
+            },
+        );
     }
     (cam, ParticleFrame { rows, draws })
-}
-
-fn ui_texture_sheet_uv(pack: &Pack, assets: &Assets, link: Link<Texture>) -> [f32; 4] {
-    pack.key(link)
-        .and_then(|key| match assets.get(key) {
-            AssetState::Ready(tex) => tex
-                .sequences()
-                .first()
-                .and_then(|s| s.frames.first())
-                .and_then(|f| f.images.first())
-                .map(|i| i.cropped),
-            _ => None,
-        })
-        .unwrap_or([0.0, 0.0, 1.0, 1.0])
-}
-
-fn to_ui_particle_row(p: FxParticle) -> ParticleRow {
-    ParticleRow {
-        id: p.id,
-        parent: p.parent,
-        position: p.position,
-        radius: p.radius,
-        previous: p.previous,
-        trail_length: p.trail_length,
-        velocity: p.velocity,
-        age: p.age,
-        color: p.color,
-        alpha: p.alpha,
-        normal: p.normal,
-        alpha2: p.alpha2,
-        rotation: p.rotation,
-        roll_speed: p.roll_speed,
-        yaw: p.yaw,
-        pitch: p.pitch,
-        sequence: p.sequence,
-        second_sequence: p.second_sequence,
-        lifetime: p.lifetime,
-        specular: p.specular,
-    }
 }
 
 fn observe_tick(

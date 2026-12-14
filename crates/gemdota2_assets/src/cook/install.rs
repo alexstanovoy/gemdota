@@ -15,6 +15,7 @@ pub struct Install {
     source: DirSource,
     index: Vpk,
     overlays: Vec<(Option<DirSource>, Vpk)>,
+    fallbacks: Vec<Vpk>,
     shared: Option<(DirSource, Vpk)>,
 }
 
@@ -59,6 +60,7 @@ impl Install {
             source,
             index,
             overlays: Vec::new(),
+            fallbacks: Vec::new(),
             shared: None,
         })
     }
@@ -73,7 +75,7 @@ impl Install {
     /// Mount an overlay VPK in place without consuming `self`.
     pub fn push_overlay(&mut self, archive: &str) -> Result<()> {
         validate_path(archive)?;
-        if self.overlays.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= 64 {
             return Err(Error::Limit("VPK mounts"));
         }
         let package = Vpk::open(&self.source, archive)?;
@@ -82,10 +84,23 @@ impl Install {
         Ok(())
     }
 
+    /// Mount a low-priority scene VPK searched only AFTER `overlays` and the main
+    /// `pak01_dir.vpk` archive so scene-panel maps never shadow game/map assets.
+    pub fn push_fallback_overlay(&mut self, archive: &str) -> Result<()> {
+        validate_path(archive)?;
+        if self.overlays.len() + self.fallbacks.len() >= 64 {
+            return Err(Error::Limit("VPK mounts"));
+        }
+        let package = Vpk::open(&self.source, archive)?;
+        package.verify_directory_md5()?;
+        self.fallbacks.push(package);
+        Ok(())
+    }
+
     /// Mount an overlay VPK from a sibling game directory (e.g. an addon map VPK).
     pub fn overlay_at(mut self, root: impl AsRef<Path>, archive: &str) -> Result<Self> {
         validate_path(archive)?;
-        if self.overlays.len() >= 64 {
+        if self.overlays.len() + self.fallbacks.len() >= 64 {
             return Err(Error::Limit("VPK mounts"));
         }
         let dir = DirSource::new(root.as_ref());
@@ -115,6 +130,7 @@ impl Install {
             .rev()
             .map(|(_, vpk)| vpk)
             .chain(std::iter::once(&self.index))
+            .chain(self.fallbacks.iter())
     }
 
     pub fn world(&self, path: &str) -> Result<heatel::world::WorldDescriptors> {
@@ -210,6 +226,11 @@ impl Install {
         }
         if let Some(entry) = self.index.get(path) {
             return Ok(self.index.read(&self.source, entry)?);
+        }
+        for vpk in &self.fallbacks {
+            if let Some(entry) = vpk.get(path) {
+                return Ok(vpk.read(&self.source, entry)?);
+            }
         }
         if let Some((source, vpk)) = &self.shared {
             return Ok(vpk.read_file(source, path)?);

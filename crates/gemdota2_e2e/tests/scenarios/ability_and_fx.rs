@@ -445,6 +445,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         key: enemy_key,
         part: 0,
         model: ModelId::new(0),
+        offscreen: false,
         bracket: u1.bracket(),
         instance: Instance {
             from: gpu::Transform::IDENTITY,
@@ -532,6 +533,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         key: enemy_key,
         part: 0,
         model: ModelId::new(0),
+        offscreen: false,
         bracket: u3.bracket(),
         instance: Instance {
             from: gpu::Transform::IDENTITY,

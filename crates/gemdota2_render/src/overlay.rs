@@ -33,7 +33,9 @@ enum PaintBlend {
 fn quad_paint_blend(blend: OverlayBlend, page: OverlayPageId, is_gradient: bool) -> PaintBlend {
     if !matches!(blend, OverlayBlend::Normal) {
         PaintBlend::Screen
-    } else if !is_gradient && page == OverlayPageId::SCENE_PARTICLE {
+    } else if !is_gradient
+        && (page == OverlayPageId::SCENE_PARTICLE || page == OverlayPageId::SCENE_PORTRAIT)
+    {
         PaintBlend::Premul
     } else {
         PaintBlend::Normal

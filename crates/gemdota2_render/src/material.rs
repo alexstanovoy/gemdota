@@ -211,7 +211,7 @@ impl<'a> Surfaces<'a> {
         let graph = self.pack.graph();
         self.table
             .iter()
-            .map(|(link, tint, _)| {
+            .map(|(link, tint, mat)| {
                 let mut buf = [0u8; 81];
                 buf[..32].copy_from_slice(&graph);
                 buf[32..48].copy_from_slice(&link.digest());
@@ -219,7 +219,9 @@ impl<'a> Surfaces<'a> {
                     let off = 48 + slot * 4;
                     buf[off..off + 4].copy_from_slice(&bits.to_le_bytes());
                 }
-                if let Some(flow) = self.flow {
+                if mat.surface == Surface::Water
+                    && let Some(flow) = self.flow
+                {
                     buf[64] = 1;
                     buf[65..81].copy_from_slice(&flow.digest());
                 }

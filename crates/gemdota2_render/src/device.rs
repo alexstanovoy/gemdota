@@ -262,6 +262,7 @@ pub struct RenderDevice {
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
     pub(crate) portrait_bg_pipeline: wgpu::RenderPipeline,
     pub(crate) unfogged_sight: wgpu::TextureView,
+    pub(crate) offscreen_lighting: wgpu::BindGroup,
     pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
     caches: SharedCaches,
 }
@@ -360,6 +361,31 @@ impl RenderDevice {
             texture::extent([1, 1], 1),
         );
         let unfogged_sight = unfogged_tex.create_view(&Default::default());
+        let dummy_depth = texture::texture(
+            &device,
+            "offscreen-dummy-depth",
+            [1, 1],
+            texture::DEPTH,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        )
+        .create_view(&Default::default());
+        let dummy_hdr = texture::texture(
+            &device,
+            "offscreen-dummy-hdr",
+            [1, 1],
+            texture::HDR,
+            wgpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let offscreen_lighting = Surface2 {
+            sight: &unfogged_sight,
+            clamp_sampler: &clamp_sampler,
+            shadow: &dummy_depth,
+            background: &dummy_hdr,
+            bed: &dummy_depth,
+            compare: &compare_sampler,
+        }
+        .bind(&device, &surface_light_layout);
         let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
 
         Self {
@@ -390,6 +416,7 @@ impl RenderDevice {
             portrait_bg_layout,
             portrait_bg_pipeline,
             unfogged_sight,
+            offscreen_lighting,
             particle_pipelines,
             caches: SharedCaches::default(),
         }

@@ -160,7 +160,7 @@ fn pack_v7_rejected_with_specific_error() {
     assert!(matches!(pack_err8, Error::Version(8)));
     assert_eq!(pack_err8.to_string(), "pack schema 8, expected 9");
 
-    for old_ver in 1_u16..=4_u16 {
+    for old_ver in 1_u16..=5_u16 {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -168,7 +168,7 @@ fn pack_v7_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 5")
+            format!("descriptor schema {old_ver}, expected 6")
         );
     }
 }
@@ -371,4 +371,56 @@ fn pack_v8_wire_schema_roundtrip() {
         panic!("decoded hero model missing");
     };
     assert_eq!(dec_hero.source, Some(source_link));
+
+    // Reject unsorted or duplicate appearance bindings and invalid scene-camera clip planes.
+    let mut bad_order = desc.clone();
+    bad_order.appearances = vec![
+        crate::AppearanceBinding {
+            name: "unit_b".into(),
+            appearance: Link::from_digest([1; 16]),
+        },
+        crate::AppearanceBinding {
+            name: "unit_a".into(),
+            appearance: Link::from_digest([2; 16]),
+        },
+    ];
+    assert!(matches!(
+        Descriptor::decode(&bad_order.encode()),
+        Err(Error::Invalid("appearance bindings order"))
+    ));
+    let mut dup_app = desc.clone();
+    dup_app.appearances = vec![
+        crate::AppearanceBinding {
+            name: "unit_a".into(),
+            appearance: Link::from_digest([1; 16]),
+        },
+        crate::AppearanceBinding {
+            name: "unit_a".into(),
+            appearance: Link::from_digest([2; 16]),
+        },
+    ];
+    assert!(matches!(
+        Descriptor::decode(&dup_app.encode()),
+        Err(Error::Invalid("appearance bindings order"))
+    ));
+
+    let mut bad_cam = desc.clone();
+    bad_cam.scene_worlds.push(crate::SceneWorldEntry {
+        name: "scenes/home_button".into(),
+        world: world_link,
+        cameras: vec![crate::SceneCamera {
+            name: "cam".into(),
+            origin: [0.0; 3],
+            angles: [0.0; 3],
+            fov: 70.0,
+            near: 100.0,
+            far: 50.0,
+            use_screen_aspect: true,
+        }],
+        particles: Vec::new(),
+    });
+    assert!(matches!(
+        Descriptor::decode(&bad_cam.encode()),
+        Err(Error::Invalid("scene camera"))
+    ));
 }

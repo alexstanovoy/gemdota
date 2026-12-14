@@ -3116,9 +3116,20 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    // Page 0: opaque white color (simulating BC1 g_tColor with alpha=255 everywhere).
-    // Page 1: 4x1 linear g_tScrollSpeed map — left half (G=128, A=0), right half (G=128, A=64).
-    let scroll_bytes = [0u8, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0, 64, 0, 128, 0, 64];
+    // Page 0: 4x1 color map — left half red [255, 0, 0, 255], right half blue [0, 0, 255, 255].
+    let color_bytes = [
+        255u8, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255,
+    ];
+    let color_page = Page {
+        size: [4, 1],
+        display: [4, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &color_bytes,
+    };
+    // Page 1: 4x1 linear g_tScrollSpeed map — G=255 (speed 1.0), left A=0, right A=64.
+    let scroll_bytes = [0u8, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 64, 0, 255, 0, 64];
     let scroll_page = Page {
         size: [4, 1],
         display: [4, 1],
@@ -3135,7 +3146,7 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
             page: PageId::new(1),
             layer: 0,
         }),
-        scroll_uv: [0.0, -1.0, 1.0, 0.0],
+        scroll_uv: [0.5, 0.0, 1.0, 0.0],
         ..Material::unlit(Image {
             page: PageId::new(0),
             layer: 0,
@@ -3148,17 +3159,36 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
             page: PageId::new(1),
             layer: 0,
         }),
-        scroll_uv: [0.0, -1.0, 2.0, 0.0],
+        scroll_uv: [0.5, 0.0, 2.0, 0.0],
         ..Material::unlit(Image {
             page: PageId::new(0),
             layer: 0,
         })
     };
+    let scrolling_grazing = Material {
+        surface: Surface::Unlit,
+        blend: Blend::Additive,
+        scroll_mask: Some(Image {
+            page: PageId::new(1),
+            layer: 0,
+        }),
+        scroll_uv: [0.0, 0.0, 1.0, 2.0],
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+
     let mut verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
     verts[0].uv = [0.0, 0.0];
     verts[1].uv = [1.0, 0.0];
     verts[2].uv = [1.0, 1.0];
     verts[3].uv = [0.0, 1.0];
+    let mut grazing_verts = verts;
+    for v in &mut grazing_verts {
+        v.normal = [0.9, 0.0, 0.4359];
+    }
+
     let parts_add = [Part {
         vertices: &verts,
         indices: &[0, 1, 2, 0, 2, 3],
@@ -3173,6 +3203,13 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
         near: 0,
         far: None,
     }];
+    let parts_grazing = [Part {
+        vertices: &grazing_verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(2),
+        near: 0,
+        far: None,
+    }];
     let models = [
         Model {
             capacity: 1,
@@ -3184,12 +3221,17 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
             bones: 1,
             parts: &parts_opaque,
         },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_grazing,
+        },
     ];
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
-        pages: &[white(), scroll_page],
-        materials: &[scrolling_additive, scrolling_opaque],
+        pages: &[color_page, scroll_page],
+        materials: &[scrolling_additive, scrolling_opaque, scrolling_grazing],
         models: &models,
         fog_size: [1, 1],
         overlay: None,
@@ -3205,6 +3247,11 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
         slot: 0,
         generation: 1,
     };
+    let grazing_id = InstanceId {
+        model: ModelId::new(2),
+        slot: 0,
+        generation: 1,
+    };
     apply(
         &mut renderer,
         0,
@@ -3214,38 +3261,236 @@ fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
         ],
     )
     .unwrap();
-    renderer.draw(camera(), &target).unwrap();
-    let add_px = pollster::block_on(renderer.snapshot(&output))
+    // 1. At t = 0: left half (A=0) fades to 0; right half (u=0.75, A=64/255) renders soft blue.
+    renderer
+        .draw_at(camera(), GameMicros::new(0), &target)
+        .unwrap();
+    let add_t0 = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
-    // Texel 0 center is at u=0.25 (x=4), texel 1 center is at u=0.75 (x=12) on the 2x1 repeat map.
-    let left_edge = add_px[4 * (8 * 16 + 4)];
-    let right_soft = add_px[4 * (8 * 16 + 12)];
+    let left_t0 = &add_t0[4 * (8 * 16 + 4)..4 * (8 * 16 + 4) + 3];
+    let right_t0 = &add_t0[4 * (8 * 16 + 12)..4 * (8 * 16 + 12) + 3];
     assert_eq!(
-        left_edge, 0,
+        left_t0,
+        &[0, 0, 0],
         "F_SCROLL_UV translucent surface must fade to 0 where g_tScrollSpeed.a == 0"
     );
     assert!(
-        right_soft > 80 && right_soft < 180,
-        "F_SCROLL_UV additive surface with g_tScrollSpeed.a=64/255 should render softly (~130 sRGB), got {right_soft}"
+        right_t0[2] > 80 && right_t0[2] < 180 && right_t0[0] == 0,
+        "at t=0 right half should sample soft blue from u=0.75, got {right_t0:?}"
     );
 
-    // Opaque scrolling surface (like liquid_pour_00) must ignore g_tScrollSpeed.a == 0.
+    // 2. At t = 1.0s with scroll_uv.x = 0.5 and G = 1.0: sample_uv shifts by +0.5 -> right half samples red!
+    renderer
+        .draw_at(camera(), GameMicros::new(1_000_000), &target)
+        .unwrap();
+    let add_t1 = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let left_t1 = &add_t1[4 * (8 * 16 + 4)..4 * (8 * 16 + 4) + 3];
+    let right_t1 = &add_t1[4 * (8 * 16 + 12)..4 * (8 * 16 + 12) + 3];
+    assert_eq!(
+        left_t1,
+        &[0, 0, 0],
+        "g_tScrollSpeed.a mask stays un-scrolled at left half"
+    );
+    assert!(
+        right_t1[0] > 80 && right_t1[0] < 180 && right_t1[2] == 0,
+        "at t=1.0s UV scroll must shift right half from blue to red, got {right_t1:?}"
+    );
+
+    // 3. F_ALPHA_ANGLE_POWER (scroll_uv[3] = 2.0): grazing normal attenuates additive brightness vs head-on.
     apply(
         &mut renderer,
         1,
         &[
             Delta::Despawn(add_id),
+            Delta::Spawn(grazing_id, instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer
+        .draw_at(camera(), GameMicros::new(0), &target)
+        .unwrap();
+    let grazing_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let grazing_blue = grazing_px[4 * (8 * 16 + 12) + 2];
+    assert!(
+        grazing_blue > 0 && grazing_blue * 2 < right_t0[2],
+        "non-zero F_ALPHA_ANGLE_POWER must attenuate grazing-angle alpha: grazing={grazing_blue} head_on={}",
+        right_t0[2]
+    );
+
+    // 4. Opaque scrolling surface (like liquid_pour_00) must ignore g_tScrollSpeed.a == 0.
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(grazing_id),
             Delta::Spawn(opaque_id, instance(0), &[Bone::IDENTITY]),
         ],
     )
     .unwrap();
-    renderer.draw(camera(), &target).unwrap();
+    renderer
+        .draw_at(camera(), GameMicros::new(0), &target)
+        .unwrap();
     let op_px = pollster::block_on(renderer.snapshot(&output))
         .unwrap()
         .color;
     assert!(
         op_px[4 * (8 * 16 + 4)] > 200,
         "opaque F_SCROLL_UV surface must remain opaque even when g_tScrollSpeed.a == 0"
+    );
+}
+
+#[test]
+fn offscreen_scene_panel_additive_material_ignores_world_fog_of_war() {
+    use gemdota2_render::{
+        OffscreenPlan, OffscreenScenePanel, Overlay, OverlayPageId, Quad, QuadIndex,
+    };
+
+    let (device, queue) = device_and_queue();
+    let size = [32, 32];
+    let config = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let additive = Material {
+        surface: Surface::Unlit,
+        blend: Blend::Additive,
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts = [Part {
+        vertices: &verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let models = [Model {
+        capacity: 1,
+        bones: 1,
+        parts: &parts,
+    }];
+    let dummy_page = [255u8; 4];
+    let overlay_pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &[255u8],
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white()],
+        materials: &[additive],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let off_id = InstanceId {
+        model: ModelId::new(0),
+        slot: 0,
+        generation: 1,
+    };
+    let q6 = |px: i32| px * 64;
+    let atlas = gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
+    let quad = Quad {
+        corners: [
+            [0, 0],
+            [q6(size[0] as i32), 0],
+            [q6(size[0] as i32), q6(size[1] as i32)],
+            [0, q6(size[1] as i32)],
+        ],
+        clip: [0, 0, q6(size[0] as i32), q6(size[1] as i32)],
+        uv: [0.0, 0.0, 32.0 / atlas[0] as f32, 32.0 / atlas[1] as f32],
+        tint: [1.0; 4],
+        page: Some(OverlayPageId::SCENE_PORTRAIT),
+        ..Quad::default()
+    };
+    let quads = [quad];
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(off_id, instance(0), &[Bone::IDENTITY]),
+            Delta::Offscreen(off_id, true),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &quads,
+            },
+            fog(&[0]),
+        ],
+    )
+    .unwrap();
+    renderer.set_offscreen(OffscreenPlan {
+        blur: None,
+        scene_panels: vec![OffscreenScenePanel {
+            atlas_rect: [0, 0, 32, 32],
+            view: camera(),
+            instances: vec![off_id],
+            clear_color: [0.0, 0.0, 0.0, 0.0],
+        }],
+        particle_scenes: Vec::new(),
+    });
+    renderer.draw(camera(), &target).unwrap();
+    let snap_fogged = pollster::block_on(renderer.snapshot(&output)).unwrap();
+
+    // Offscreen-only instance must never appear in main or shadow passes.
+    assert!(
+        snap_fogged.draws.iter().all(|d| d.visible.is_empty()),
+        "offscreen-only actor must be excluded from main and shadow draws"
+    );
+
+    // Now reveal main-world FoW to 255 and re-render: offscreen additive pixels must stay identical.
+    apply(&mut renderer, 1, &[fog(&[255])]).unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let snap_lit = pollster::block_on(renderer.snapshot(&output)).unwrap();
+
+    let center_fogged = snap_fogged.color[4 * (16 * 32 + 16)];
+    assert!(
+        center_fogged > 128,
+        "offscreen additive panel must render brightly even when main world FoW == 0, got {center_fogged}"
+    );
+    assert_eq!(
+        snap_fogged.color, snap_lit.color,
+        "offscreen additive panel must be invariant to main-world FoW visibility"
     );
 }

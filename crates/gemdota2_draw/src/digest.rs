@@ -81,6 +81,10 @@ pub struct ActorDraw {
     pub draw_key: DrawKey,
     pub model: Link<Model>,
     pub skin: u16,
+    /// Hero vs unit template class (determines deterministic GPU actor pool capacity).
+    pub is_hero: bool,
+    /// True for isolated offscreen portrait/scene-panel rigs excluded from main & shadow passes.
+    pub offscreen: bool,
     pub bracket: [BracketTransform; 2],
     pub instance: Instance,
     pub palette: Vec<Bone>,
@@ -379,6 +383,8 @@ impl CanonicalHasher {
         self.draw_key(actor.draw_key);
         self.fixed_bytes(&actor.model.digest());
         self.u16(actor.skin);
+        self.bool(actor.is_hero);
+        self.bool(actor.offscreen);
         for end in actor.bracket {
             self.i32(end.xy[0]);
             self.i32(end.xy[1]);
@@ -843,6 +849,8 @@ mod tests {
                 },
                 model: Link::from_digest([3; 16]),
                 skin: 0,
+                is_hero: true,
+                offscreen: false,
                 bracket: [
                     BracketTransform {
                         xy: [100, 200],

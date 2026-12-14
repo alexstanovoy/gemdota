@@ -114,6 +114,7 @@ pub(super) fn verify_actor(
         key: unit.key(),
         part: 0,
         model: id,
+        offscreen: false,
         bracket: unit.bracket(),
         palette: &palette,
         instance: gpu::Instance {

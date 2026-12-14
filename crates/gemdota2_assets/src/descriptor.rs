@@ -10,7 +10,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 5;
+pub const DESCRIPTOR_VERSION: u16 = 6;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -42,6 +42,47 @@ pub fn validate_path(path: &str) -> Result<()> {
         return Err(Error::Invalid("relative asset path"));
     }
     Ok(())
+}
+
+/// Canonical lowercase scene-map stem for `<DOTAScenePanel map=...>` references.
+#[must_use]
+pub fn normalize_scene_map_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["maps/", "file://{resources}/maps/", "s2r://maps/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    for suffix in [".vpk", ".vmap", ".vwrld_c", ".vwrld"] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            s = rest.to_owned();
+        }
+    }
+    let s = s.trim_matches('/').to_owned();
+    if s.is_empty() || validate_path(&s).is_err() {
+        return None;
+    }
+    Some(s)
+}
+
+/// Canonical lowercase uncompiled `.vpcf` path for `<DOTAParticleScenePanel>` references.
+#[must_use]
+pub fn normalize_ui_particle_path(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["file://{resources}/", "s2r://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    let s = s.trim_start_matches('/').to_owned();
+    if !s.ends_with(".vpcf") && !s.ends_with(".vpcf_c") {
+        return None;
+    }
+    let trimmed = s.strip_suffix("_c").unwrap_or(&s).to_owned();
+    if validate_path(&trimmed).is_err() {
+        return None;
+    }
+    Some(trimmed)
 }
 
 /// Derive the canonical logical `Link<T>` for an exact normalized path and variant.
@@ -170,12 +211,18 @@ pub struct SceneCamera {
     pub origin: [f32; 3],
     pub angles: [f32; 3],
     pub fov: f32,
+    pub near: f32,
+    pub far: f32,
+    pub use_screen_aspect: bool,
 }
 wire!(SceneCamera {
     name,
     origin,
     angles,
-    fov
+    fov,
+    near,
+    far,
+    use_screen_aspect
 });
 
 /// Cooked `info_particle_system` emitter inside a `<DOTAScenePanel map=...>` world archive.
@@ -339,6 +386,10 @@ impl Descriptor {
                     || cam.origin.iter().chain(&cam.angles).any(|v| !v.is_finite())
                     || !cam.fov.is_finite()
                     || !(1.0..180.0).contains(&cam.fov)
+                    || !cam.near.is_finite()
+                    || cam.near <= 0.0
+                    || !cam.far.is_finite()
+                    || cam.far <= cam.near
                 {
                     return Err(Error::Invalid("scene camera"));
                 }
@@ -355,6 +406,9 @@ impl Descriptor {
             {
                 return Err(Error::Invalid("appearance binding"));
             }
+        }
+        if !self.appearances.windows(2).all(|w| w[0].name < w[1].name) {
+            return Err(Error::Invalid("appearance bindings order"));
         }
         self.hud_art.validate()?;
         self.shop_catalog.validate()?;

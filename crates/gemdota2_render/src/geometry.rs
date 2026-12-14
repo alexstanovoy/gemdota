@@ -93,6 +93,9 @@ pub(crate) fn pack_material_meta(
     material: Material,
     pages: &[PageMeta],
 ) -> Result<GpuMaterial, Error> {
+    if material.fresnel.is_some() && material.scroll_mask.is_some() {
+        return Err(Error::Invalid("material fresnel and scroll_mask conflict"));
+    }
     let images = [
         Some(material.color),
         material.normal.map(|n| n.0),

@@ -337,7 +337,7 @@ impl Cosmetics {
             .and_then(|e| e.activity.as_deref())
             .or(self.portrait_default_activity.as_deref())
             .or_else(|| default_extra.and_then(|e| e.activity.as_deref()))
-            .unwrap_or("ACT_DOTA_CAPTURE")
+            .unwrap_or_default()
             .to_owned();
         let specular = own_extra
             .and_then(|e| e.specular)
@@ -457,97 +457,47 @@ fn parse_rgb_255(raw: &str) -> Option<[f32; 3]> {
         .then_some(rgb)
 }
 
-/// Lightweight brace/quote scan over `scripts/npc/portraits.txt` extracting
-/// `PortraitAnimationActivity` and `PortraitSpecularColor` per top-level entry
-/// without choking on non-strict Valve comments or unquoted fragments.
 fn scan_portrait_extras(bytes: &[u8]) -> (Option<String>, BTreeMap<String, PortraitExtra>) {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return (None, BTreeMap::new());
     };
-    let mut default_activity: Option<String> = None;
+    let Ok(tree) = parse_ordered(text.trim_start_matches('\u{feff}')) else {
+        return (None, BTreeMap::new());
+    };
+    let Some((_, root)) = tree
+        .children()
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("Portraits"))
+    else {
+        return (None, BTreeMap::new());
+    };
+    let mut default_activity = None;
     let mut out: BTreeMap<String, PortraitExtra> = BTreeMap::new();
-    let raw = text.as_bytes();
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    let mut in_portraits = false;
-    let mut current_entry: Option<String> = None;
-    let mut pending_key: Option<String> = None;
-    let mut last_quoted: Option<String> = None;
-    while i < raw.len() {
-        match raw[i] {
-            b'/' if raw.get(i + 1) == Some(&b'/') => {
-                while i < raw.len() && raw[i] != b'\n' {
-                    i += 1;
-                }
+    for (key, value) in root.children() {
+        if key.eq_ignore_ascii_case("DefaultActivity")
+            && let Some(act) = value.as_str()
+            && !act.is_empty()
+            && act.len() <= 128
+        {
+            default_activity = Some(act.to_owned());
+            continue;
+        }
+        let mut extra = PortraitExtra::default();
+        for (field, fv) in value.children() {
+            let Some(val) = fv.as_str() else { continue };
+            if field.eq_ignore_ascii_case("PortraitAnimationActivity")
+                && !val.is_empty()
+                && val.len() <= 128
+            {
+                extra.activity = Some(val.to_owned());
+            } else if field.eq_ignore_ascii_case("PortraitSpecularColor")
+                && let Some(rgb) = parse_rgb_255(val)
+            {
+                extra.specular = Some(rgb);
             }
-            b'"' => {
-                let start = i + 1;
-                let end = text[start..]
-                    .find(['"', '\n'])
-                    .map_or(raw.len(), |n| start + n);
-                let tok = &text[start..end];
-                if depth == 1 && in_portraits {
-                    if let Some(key) = pending_key.take() {
-                        if key.eq_ignore_ascii_case("DefaultActivity")
-                            && !tok.is_empty()
-                            && tok.len() <= 128
-                        {
-                            default_activity = Some(tok.to_owned());
-                        }
-                    } else {
-                        pending_key = Some(tok.to_owned());
-                    }
-                } else if depth == 2 && in_portraits {
-                    if let Some(key) = pending_key.take() {
-                        if let Some(entry_name) = &current_entry {
-                            if key.eq_ignore_ascii_case("PortraitAnimationActivity")
-                                && !tok.is_empty()
-                                && tok.len() <= 128
-                            {
-                                out.entry(entry_name.clone()).or_default().activity =
-                                    Some(tok.to_owned());
-                            } else if key.eq_ignore_ascii_case("PortraitSpecularColor")
-                                && let Some(rgb) = parse_rgb_255(tok)
-                            {
-                                out.entry(entry_name.clone()).or_default().specular = Some(rgb);
-                            }
-                        }
-                    } else {
-                        pending_key = Some(tok.to_owned());
-                    }
-                }
-                last_quoted = Some(tok.to_owned());
-                i = end.saturating_add(1);
-            }
-            b'{' => {
-                depth += 1;
-                pending_key = None;
-                match (depth, in_portraits) {
-                    (1, false) => {
-                        in_portraits = last_quoted
-                            .as_deref()
-                            .is_some_and(|k| k.eq_ignore_ascii_case("Portraits"));
-                    }
-                    (2, true) => {
-                        current_entry = last_quoted.as_deref().map(str::to_ascii_lowercase);
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            b'}' => {
-                if depth == 2 && in_portraits {
-                    current_entry = None;
-                } else if depth == 1 && in_portraits {
-                    in_portraits = false;
-                }
-                pending_key = None;
-                depth = depth.saturating_sub(1);
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+        }
+        if extra.activity.is_some() || extra.specular.is_some() {
+            out.insert(key.to_ascii_lowercase(), extra);
         }
     }
     (default_activity, out)

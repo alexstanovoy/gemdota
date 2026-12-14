@@ -1,8 +1,7 @@
 //! Cold conversion of validated pack records. A missing shader input excludes
 //! the model. No registry paths, archive reads or texture decoding at draw time.
 use crate::{
-    Epoch, Error, Image, MaterialId, Model, ModelId, Overlay, OverlayImage, OverlayPageId, Page,
-    Part, Scene, Vertex, material::Surfaces,
+    Epoch, Error, Image, MaterialId, Model, ModelId, Part, Scene, Vertex, material::Surfaces,
 };
 use gemdota2_assets::{self as asset, AssetState, Assets, Link, Pack, model::Lod};
 use gemdota2_gpu_types::FrameHeader;
@@ -383,7 +382,7 @@ pub struct UploadedWorld {
     pub stats: WorldUploadStats,
 }
 
-/// Upload accounting for `Upload::world_with_stats` / `Upload::world_scene`.
+/// Upload accounting for `Upload::world_scene` / `Upload::world_scene_prepared`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorldUploadStats {
     pub total_placements: usize,
@@ -412,7 +411,6 @@ pub struct WorldUploadStats {
 /// A host-owned staging plan. Release after device admission.
 pub struct Upload<'a> {
     surfaces: Surfaces<'a>,
-    overlay_surfaces: Surfaces<'a>,
     pools: Vec<Pool<'a>>,
 }
 
@@ -420,11 +418,8 @@ impl<'a> Upload<'a> {
     pub fn new(pack: &'a Pack, assets: &'a Assets, max_bytes: usize) -> Self {
         let mut surfaces = Surfaces::new(pack, assets);
         surfaces.remaining = max_bytes;
-        let mut overlay_surfaces = Surfaces::new(pack, assets);
-        overlay_surfaces.remaining = max_bytes;
         Self {
             surfaces,
-            overlay_surfaces,
             pools: Vec::new(),
         }
     }
@@ -440,16 +435,6 @@ impl<'a> Upload<'a> {
     #[must_use]
     pub const fn max_draws() -> usize {
         crate::geometry::MAX_DRAWS
-    }
-
-    /// Exact draw-bucket count across currently staged model pools (including shadow buckets).
-    #[must_use]
-    pub fn bucket_count(&self) -> usize {
-        self.pools
-            .iter()
-            .flat_map(|pool| &pool.parts)
-            .map(|part| 1 + usize::from(self.surfaces.material_at(part.material).casts_shadow))
-            .sum()
     }
 
     /// Upload a cooked `World` reusing immutable pre-baked geometry from `prepared`,
@@ -671,184 +656,6 @@ impl<'a> Upload<'a> {
         })
     }
 
-    /// Bake resident placements of a cooked `World` (terrain, water, static props)
-    /// into a single static world `ModelId` grouped by material, staying within
-    /// `max_buckets` and the device's `max_buffer_bytes` vertex/index buffer limit.
-    /// Any missing model or unsupported material is skipped cleanly.
-    pub fn world(
-        &mut self,
-        world: &'a asset::World,
-        max_buckets: usize,
-        max_buffer_bytes: u64,
-    ) -> Result<Option<ModelId>, Error> {
-        self.world_with_stats(world, max_buckets, max_buffer_bytes)
-            .map(|(id, _)| id)
-    }
-
-    /// Like [`Self::world`], also returning exact placement, material, bucket,
-    /// vertex, and triangle upload accounting.
-    pub fn world_with_stats(
-        &mut self,
-        world: &'a asset::World,
-        max_buckets: usize,
-        max_buffer_bytes: u64,
-    ) -> Result<(Option<ModelId>, WorldUploadStats), Error> {
-        let mut stats = WorldUploadStats {
-            total_placements: world.placements.len(),
-            ..WorldUploadStats::default()
-        };
-        if max_buckets == 0 || world.placements.is_empty() {
-            return Ok((None, stats));
-        }
-        let used_vertices: usize = self
-            .pools
-            .iter()
-            .flat_map(|pool| &pool.parts)
-            .map(|part| part.vertices.len())
-            .sum();
-        let used_indices: usize = self
-            .pools
-            .iter()
-            .flat_map(|pool| &pool.parts)
-            .map(|part| part.indices.len())
-            .sum();
-        let mut budget =
-            WorldBudget::new(max_buckets, max_buffer_bytes, used_vertices, used_indices);
-
-        let mut grouped: BTreeMap<Link<asset::Material>, (u8, Vec<Vertex>, Vec<u32>)> =
-            BTreeMap::new();
-        for placement in &world.placements {
-            if placement.overlay {
-                stats.overlay_placements += 1;
-            }
-            if placement.body.is_some() {
-                stats.body_selected_placements += 1;
-            }
-            let Some(model_key) = self.surfaces.pack().key(placement.model) else {
-                continue;
-            };
-            let AssetState::Ready(model) = self.surfaces.assets().get(model_key) else {
-                continue;
-            };
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_world_skin(model, placement.skin.as_deref());
-            let mask = model
-                .body_mask(placement.body)
-                .unwrap_or(model.default_mask);
-            let Some((normal_mat, flip)) = normal_matrix(placement.transform) else {
-                continue;
-            };
-            stats.resolved_placements += 1;
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
-                    continue;
-                }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if placement.draw.is_some_and(|d| mi != 0 || di != d as usize) {
-                        continue;
-                    }
-                    let override_slot = placement
-                        .overrides
-                        .iter()
-                        .find(|o| o.mesh == mi as u32 && o.draw.is_none_or(|d| d == di as u32));
-                    let Some(mat_link) = override_slot
-                        .map(|o| o.material)
-                        .or_else(|| model.material(primitive, skin))
-                    else {
-                        continue;
-                    };
-                    let Some(priority) = world_material_priority(&self.surfaces, mat_link) else {
-                        stats.dropped_unsupported_shader += 1;
-                        continue;
-                    };
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        continue;
-                    };
-                    let mut tint = placement.tint;
-                    for (c, factor) in tint.iter_mut().zip(primitive.tint) {
-                        *c *= factor;
-                    }
-                    if let Some(rgb) = override_slot.and_then(|o| o.tint) {
-                        tint[..3].copy_from_slice(&rgb);
-                    }
-                    let entry = grouped
-                        .entry(mat_link)
-                        .or_insert_with(|| (priority, Vec::new(), Vec::new()));
-                    let xform = PlacementTransform {
-                        matrix: placement.transform,
-                        normal: normal_mat,
-                        flip,
-                        tint,
-                    };
-                    append_world_primitive(
-                        &mut entry.1,
-                        &mut entry.2,
-                        buffer,
-                        &primitive.indices,
-                        xform,
-                    );
-                }
-            }
-        }
-
-        struct WorldGroup {
-            priority: u8,
-            link: Link<asset::Material>,
-            vertices: Vec<Vertex>,
-            indices: Vec<u32>,
-        }
-        // Prioritize terrain (MultiBlend) and river (Water), then props by triangle count.
-        let mut ranked: Vec<WorldGroup> = grouped
-            .into_iter()
-            .filter(|(_, (_, _, idx))| !idx.is_empty())
-            .map(|(link, (priority, vertices, indices))| WorldGroup {
-                priority,
-                link,
-                vertices,
-                indices,
-            })
-            .collect();
-        stats.total_material_groups = ranked.len();
-        ranked.sort_by(|a, b| {
-            a.priority
-                .cmp(&b.priority)
-                .then_with(|| b.indices.len().cmp(&a.indices.len()))
-                .then(a.link.cmp(&b.link))
-        });
-
-        let mut parts = Vec::new();
-        for group in ranked {
-            if let Some(material) = budget.try_bind_group(
-                &mut self.surfaces,
-                group.link,
-                group.priority,
-                group.vertices.len(),
-                group.indices.len(),
-                &mut stats,
-            ) {
-                parts.push(Indexed {
-                    vertices: Cow::Owned(group.vertices),
-                    indices: Cow::Owned(group.indices),
-                    material,
-                });
-            }
-        }
-        if parts.is_empty() {
-            return Ok((None, stats));
-        }
-        let id = ModelId::new(self.pools.len() as u32);
-        self.pools.push(Pool {
-            capacity: 1,
-            bones: 0,
-            parts,
-        });
-        Ok((Some(id), stats))
-    }
-
     pub fn model(
         &mut self,
         model: &'a asset::Model,
@@ -923,25 +730,6 @@ impl<'a> Upload<'a> {
         self.surfaces.image(link)
     }
 
-    /// Resolve a UI/HUD pack texture onto the isolated overlay page table.
-    /// `OverlayPageId::ATLAS` (`0`) is permanently reserved for the mutable glyph
-    /// atlas, so staged pack UI textures start at `OverlayPageId(1)`.
-    pub fn overlay_image(
-        &mut self,
-        link: asset::Link<asset::Texture>,
-    ) -> Result<(OverlayImage, asset::texture::Packing), Error> {
-        self.overlay_surfaces.remaining = self.surfaces.remaining;
-        let (image, packing) = self.overlay_surfaces.image(link)?;
-        self.surfaces.remaining = self.overlay_surfaces.remaining;
-        Ok((
-            OverlayImage {
-                page: OverlayPageId::new(1 + image.page.get()),
-                layer: image.layer,
-            },
-            packing,
-        ))
-    }
-
     /// The supplied LOD has already been selected by the caller.
     pub fn scene<T>(
         &self,
@@ -949,32 +737,7 @@ impl<'a> Upload<'a> {
         fog_size: [u32; 2],
         build: impl FnOnce(&Scene<'_>) -> T,
     ) -> T {
-        self.scene_with_overlay(cut, fog_size, None, &[], build)
-    }
-
-    /// Build a scene with an optional isolated Panorama overlay.
-    /// 3D `Scene::pages` never contains overlay pages, and `Overlay::pages`
-    /// never contains 3D world pages (`Overlay::pages[0]` is always the mutable
-    /// glyph atlas, followed by staged pack UI textures and `extra_overlay_pages`).
-    pub fn scene_with_overlay<T>(
-        &self,
-        cut: FrameHeader,
-        fog_size: [u32; 2],
-        overlay_atlas: Option<(Page<'_>, u32)>,
-        extra_overlay_pages: &[Page<'_>],
-        build: impl FnOnce(&Scene<'_>) -> T,
-    ) -> T {
         let pages = self.surfaces.pages().collect::<Vec<_>>();
-        let mut overlay_pages = Vec::new();
-        let overlay = overlay_atlas.map(|(atlas, capacity)| {
-            overlay_pages.push(atlas);
-            overlay_pages.extend(self.overlay_surfaces.pages());
-            overlay_pages.extend_from_slice(extra_overlay_pages);
-            Overlay {
-                pages: &overlay_pages,
-                capacity,
-            }
-        });
         let materials = self.surfaces.materials().collect::<Vec<_>>();
         let parts = self
             .pools
@@ -1009,7 +772,7 @@ impl<'a> Upload<'a> {
             materials: &materials,
             models: &models,
             fog_size,
-            overlay,
+            overlay: None,
         })
     }
 
@@ -1039,7 +802,69 @@ impl<'a> Upload<'a> {
         if model_keys.len() != self.pools.len() {
             return Err(Error::Invalid("model residency key count"));
         }
+        // Atomic pre-check: ensure all new pages, materials, and models fit within remaining
+        // GPU payload, vertex/index buffer, and bucket budgets before mutating `Resident`.
+        let avail = renderer.available_budget();
         let page_keys = self.surfaces.page_keys();
+        let mat_keys = self.surfaces.material_keys();
+        let mut needed_payload = 0_u64;
+        let mut needed_vertex_bytes = 0_u64;
+        let mut needed_index_bytes = 0_u64;
+        let mut needed_buckets = 0_usize;
+        for (idx, page) in self.surfaces.pages().enumerate() {
+            let key = page_keys[idx]
+                .unwrap_or_else(|| crate::ResidencyKey::from_tagged(b"render.page.", page.data));
+            if !renderer.has_page(key) {
+                needed_payload = needed_payload.saturating_add(page.data.len() as u64);
+            }
+        }
+        for &key in &mat_keys {
+            if !renderer.has_material(key) {
+                needed_payload =
+                    needed_payload.saturating_add(size_of::<crate::gpu::GpuMaterial>() as u64);
+            }
+        }
+        for (idx, pool) in self.pools.iter().enumerate() {
+            if !renderer.has_model(model_keys[idx]) {
+                let mut v_bytes = 0_u64;
+                let mut i_bytes = 0_u64;
+                for part in &pool.parts {
+                    v_bytes = v_bytes.saturating_add(
+                        (part.vertices.len() as u64)
+                            .saturating_mul(size_of::<crate::gpu::GpuVertex>() as u64),
+                    );
+                    i_bytes = i_bytes.saturating_add((part.indices.len() as u64).saturating_mul(4));
+                    let mat = self.surfaces.material_at(part.material);
+                    needed_buckets =
+                        needed_buckets.saturating_add(1 + usize::from(mat.casts_shadow));
+                }
+                let table_bytes = u64::from(pool.capacity)
+                    .saturating_mul(size_of::<crate::gpu::GpuSlot>() as u64)
+                    .saturating_add(
+                        u64::from(pool.capacity)
+                            .saturating_mul(u64::from(pool.bones))
+                            .saturating_mul(size_of::<crate::gpu::GpuBone>() as u64),
+                    );
+                needed_vertex_bytes = needed_vertex_bytes.saturating_add(v_bytes);
+                needed_index_bytes = needed_index_bytes.saturating_add(i_bytes);
+                needed_payload = needed_payload
+                    .saturating_add(v_bytes)
+                    .saturating_add(i_bytes)
+                    .saturating_add(table_bytes);
+            }
+        }
+        if needed_payload > avail.remaining_payload_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        if needed_vertex_bytes > avail.remaining_vertex_bytes
+            || needed_index_bytes > avail.remaining_index_bytes
+        {
+            return Err(Error::Limit("vertex or index buffer"));
+        }
+        if needed_buckets > avail.remaining_buckets {
+            return Err(Error::Limit("world and actor draws"));
+        }
+
         let mut page_map = Vec::with_capacity(page_keys.len());
         for (idx, page) in self.surfaces.pages().enumerate() {
             let key = page_keys[idx]
@@ -1047,7 +872,6 @@ impl<'a> Upload<'a> {
             let id = renderer.admit_page(key, Some(key), &page)?;
             page_map.push(id);
         }
-        let mat_keys = self.surfaces.material_keys();
         let mut mat_map = Vec::with_capacity(mat_keys.len());
         for (idx, material) in self.surfaces.materials().enumerate() {
             let remapped = crate::resident::remap_material_pages(material, &page_map);
@@ -1075,27 +899,13 @@ impl<'a> Upload<'a> {
             let (id, added) = renderer.admit_model(model_keys[idx], &model)?;
             if added {
                 let proj_id = projection.append_pool(pool.capacity, limits)?;
-                debug_assert_eq!(proj_id, id);
+                if proj_id != id {
+                    return Err(Error::Invalid("projection model pool mismatch"));
+                }
             }
             model_map.push(id);
         }
         Ok(model_map)
-    }
-
-    /// Content-addressed GPU residency keys matching `Scene::pages` order 1:1.
-    #[must_use]
-    pub fn page_keys(&self) -> Vec<Option<crate::ResidencyKey>> {
-        self.surfaces.page_keys()
-    }
-
-    /// Content-addressed GPU residency keys matching `Scene::materials` order 1:1.
-    #[must_use]
-    pub fn material_keys(&self) -> Vec<crate::ResidencyKey> {
-        self.surfaces.material_keys()
-    }
-
-    pub fn overlay_page_count(&self) -> u32 {
-        1 + self.overlay_surfaces.pages().count() as u32
     }
 }
 
@@ -1784,10 +1594,6 @@ fn append_world_primitive(
             indices.push(remap[i]);
         }
     }
-}
-
-fn world_material_priority(surfaces: &Surfaces<'_>, link: Link<asset::Material>) -> Option<u8> {
-    world_material_priority_pack(surfaces.pack(), surfaces.assets(), link)
 }
 
 fn world_material_priority_pack(

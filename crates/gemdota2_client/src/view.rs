@@ -515,6 +515,12 @@ fn clamp_q16(value: f32) -> i32 {
 
 /// Source 2 `PortraitFOV` / `<DOTAScenePanel fov=...>` horizontal-FOV perspective matrix
 /// (`sx = 1 / tan(0.5 * hfov)`, `sy = sx * aspect`), right-handed WebGPU depth `[0..1]`.
+const PORTRAIT_NEAR: f32 = 4.0;
+/// Source 2 `point_camera` entity FGD defaults when neither cooked `SceneCamera` nor `default_portrait` is mounted.
+const POINT_CAMERA_DEFAULT_FOV: f32 = 90.0;
+const POINT_CAMERA_DEFAULT_NEAR: f32 = 4.0;
+const POINT_CAMERA_DEFAULT_FAR: f32 = 10_000.0;
+
 fn portrait_perspective(
     eye: Vec3,
     basis: [Vec3; 3],
@@ -524,8 +530,28 @@ fn portrait_perspective(
     far: f32,
 ) -> [[f32; 4]; 4] {
     let [right, up, forward] = basis;
-    let sx = 1.0 / libm::tanf(0.5 * hfov_deg.clamp(5.0, 120.0).to_radians()).max(0.01);
-    let sy = sx * aspect.clamp(0.25, 4.0);
+    let clamped_fov = if hfov_deg.is_finite() {
+        hfov_deg.clamp(1.0, 179.0)
+    } else {
+        POINT_CAMERA_DEFAULT_FOV
+    };
+    let safe_aspect = if aspect.is_finite() {
+        aspect.max(1e-3)
+    } else {
+        1.0
+    };
+    let near = if near.is_finite() && near > 0.0 {
+        near
+    } else {
+        POINT_CAMERA_DEFAULT_NEAR
+    };
+    let far = if far.is_finite() && far > near {
+        far
+    } else {
+        near + POINT_CAMERA_DEFAULT_FAR
+    };
+    let sx = 1.0 / libm::tanf(0.5 * clamped_fov.to_radians()).max(1e-4);
+    let sy = sx * safe_aspect;
     let a = far / (far - near);
     let b = -far * near / (far - near);
     let view = Mat4::from_cols(
@@ -548,10 +574,7 @@ fn srgb_255_to_linear(c: f32, mult: f32) -> f32 {
     gemdota2_draw::overlay::srgb_to_linear(srgb) * mult.max(0.0)
 }
 
-fn portrait_lighting_fields(
-    light: &PortraitLight,
-    far: f32,
-) -> ([f32; 3], [f32; 3], [f32; 3], Environment) {
+fn portrait_lighting_fields(light: &PortraitLight) -> ([f32; 3], [f32; 3], [f32; 3], Environment) {
     let (light_fwd, _, _) = angle_vectors(light.angles);
     let light_direction = (-light_fwd).normalize_or(Vec3::Z).to_array();
     let sun = light.color.map(|c| srgb_255_to_linear(c, light.scale));
@@ -565,6 +588,7 @@ fn portrait_lighting_fields(
     let ambient_direction = Vec3::from_array(light.ambient_direction)
         .normalize_or(Vec3::Z)
         .to_array();
+    // `fog_start == fog_end == 0.0` cleanly disables distance fog in `surface.wgsl`.
     let env = Environment {
         sky_tint: [1.0; 3],
         ambient_direction,
@@ -573,8 +597,8 @@ fn portrait_lighting_fields(
         specular,
         specular_direction: light_direction,
         distance_fog: [0.0; 3],
-        fog_start: far,
-        fog_end: far + 1.0,
+        fog_start: 0.0,
+        fog_end: 0.0,
         fog_exponent: 1.0,
         veil_tint: [0.0; 3],
     };
@@ -609,11 +633,7 @@ pub fn portrait_view(
         let (fwd, right, up) = angle_vectors(portrait.angles);
         [right, up, fwd]
     };
-    let hfov_deg = attrs
-        .fov_q6
-        .map_or(portrait.fov, |q| q as f32 / 64.0)
-        .clamp(5.0, 120.0);
-    let far = portrait.far.clamp(64.0, 16384.0);
+    let hfov_deg = attrs.fov_q6.map_or(portrait.fov, |q| q as f32 / 64.0);
     // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
     // `squarePixels="true"` therefore uses `eff_aspect == aspect`.
     let eff_aspect = if attrs.square_pixels.unwrap_or(true) {
@@ -621,9 +641,15 @@ pub fn portrait_view(
     } else {
         1.0
     };
-    let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, 4.0, far);
-    let (light_direction, sun, ambient, environment) =
-        portrait_lighting_fields(&portrait.light, far);
+    let view_projection = portrait_perspective(
+        eye,
+        basis,
+        hfov_deg,
+        eff_aspect,
+        PORTRAIT_NEAR,
+        portrait.far,
+    );
+    let (light_direction, sun, ambient, environment) = portrait_lighting_fields(&portrait.light);
     let clear = [0.0, 0.0, 0.0, if opaque_background { 1.0 } else { 0.0 }];
     let view = View {
         environment: Some(environment),
@@ -668,13 +694,15 @@ fn attrs_camera_view(
             raw[2] as f32 / 64.0,
         )
     };
-    let (base_eye, base_basis, base_fov, far) = if let Some(cam) = scene_camera {
+    let (base_eye, base_basis, base_fov, near, far, cam_square) = if let Some(cam) = scene_camera {
         let (fwd, right, up) = angle_vectors(cam.angles);
         (
             Vec3::from_array(cam.origin),
             [right, up, fwd],
             cam.fov,
-            8192.0_f32,
+            cam.near,
+            cam.far,
+            cam.use_screen_aspect,
         )
     } else if let Some(p) = default_portrait {
         let (fwd, right, up) = angle_vectors(p.angles);
@@ -682,10 +710,19 @@ fn attrs_camera_view(
             Vec3::from_array(p.position),
             [right, up, fwd],
             p.fov,
-            p.far.clamp(64.0, 16384.0),
+            PORTRAIT_NEAR,
+            p.far,
+            default_square_pixels,
         )
     } else {
-        (Vec3::ZERO, [Vec3::X, Vec3::Z, Vec3::Y], 45.0, 4096.0)
+        (
+            Vec3::ZERO,
+            [Vec3::X, Vec3::Z, Vec3::Y],
+            POINT_CAMERA_DEFAULT_FOV,
+            POINT_CAMERA_DEFAULT_NEAR,
+            POINT_CAMERA_DEFAULT_FAR,
+            default_square_pixels,
+        )
     };
     let eye = attrs.camera_origin_q6.map_or(base_eye, q6_vec);
     let basis = if let Some(look_at) = attrs.look_at_q6 {
@@ -698,21 +735,18 @@ fn attrs_camera_view(
     } else {
         base_basis
     };
-    let hfov_deg = attrs
-        .fov_q6
-        .map_or(base_fov, |q| q as f32 / 64.0)
-        .clamp(5.0, 120.0);
+    let hfov_deg = attrs.fov_q6.map_or(base_fov, |q| q as f32 / 64.0);
     // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
     // square pixels therefore use `eff_aspect == aspect`.
-    let eff_aspect = if attrs.square_pixels.unwrap_or(default_square_pixels) {
+    let eff_aspect = if attrs.square_pixels.unwrap_or(cam_square) {
         aspect
     } else {
         1.0
     };
-    let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, 4.0, far);
+    let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, near, far);
     let (light_direction, sun, ambient, environment) = match default_portrait {
         Some(p) => {
-            let (ld, s, a, env) = portrait_lighting_fields(&p.light, far);
+            let (ld, s, a, env) = portrait_lighting_fields(&p.light);
             (ld, s, a, Some(env))
         }
         None => ([0.0, 0.0, 1.0], [0.0; 3], [0.0; 3], None),
@@ -750,9 +784,7 @@ pub fn scene_panel_view(
 }
 
 /// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring cooked
-/// scene cameras, `default_portrait`, and XML camera attributes (`cameraOrigin`, `lookAt`, `fov`,
-/// `squarePixels`). Stock standalone `<DOTAParticleScenePanel>` stretches unless `squarePixels="true"`,
-/// whereas cooked Source 2 `point_camera` entities default to screen aspect ratio (`UseScreenAspectRatio`).
+/// scene cameras (`UseScreenAspectRatio`), `default_portrait`, and XML camera attributes.
 #[must_use]
 pub fn particle_scene_view(
     attrs: &ScenePanelAttrs,
@@ -761,15 +793,7 @@ pub fn particle_scene_view(
     sample: Sample,
     aspect: f32,
 ) -> View {
-    let default_square_pixels = scene_camera.is_some();
-    attrs_camera_view(
-        attrs,
-        scene_camera,
-        default_portrait,
-        default_square_pixels,
-        sample,
-        aspect,
-    )
+    attrs_camera_view(attrs, scene_camera, default_portrait, false, sample, aspect)
 }
 
 #[cfg(test)]

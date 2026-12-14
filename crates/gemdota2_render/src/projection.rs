@@ -10,15 +10,16 @@ pub struct Body<'a> {
     pub key: InstanceKey,
     pub part: u32,
     pub model: ModelId,
+    pub offscreen: bool,
     pub bracket: [Transform; 2],
     pub instance: Instance,
     pub palette: &'a [Bone],
 }
 
-type Key = (InstanceKey, u32);
+type Key = (bool, InstanceKey, u32);
 impl Body<'_> {
     fn key(&self) -> Key {
-        (self.key, self.part)
+        (self.offscreen, self.key, self.part)
     }
     fn placed(&self) -> Instance {
         let mut instance = self.instance;
@@ -133,14 +134,16 @@ impl Projection {
         self.generations.fill(None);
     }
 
-    /// Return all currently live `InstanceId`s belonging to `key` (base model + wearables),
-    /// sorted deterministically by `part`.
+    /// Return all currently live `InstanceId`s belonging to `(offscreen, key)`
+    /// (base model + wearables), sorted deterministically by `part`.
     #[must_use]
-    pub fn instance_ids_for_key(&self, key: InstanceKey) -> Vec<InstanceId> {
-        let start = self.live_by_key.partition_point(|&(k, _)| k < (key, 0));
+    pub fn instance_ids_for_key(&self, key: InstanceKey, offscreen: bool) -> Vec<InstanceId> {
+        let start = self
+            .live_by_key
+            .partition_point(|&(k, _)| k < (offscreen, key, 0));
         let mut found = Vec::new();
         for &(k, slot) in &self.live_by_key[start..] {
-            if k.0 != key {
+            if k.0 != offscreen || k.1 != key {
                 break;
             }
             if let Some(resident) = self.live[slot] {
@@ -150,7 +153,7 @@ impl Projection {
         found
     }
 
-    /// Supply all currently visible parts in (entity, part) order and the
+    /// Supply all currently visible parts in `(offscreen, entity, part)` order and the
     /// scratch delta vector. Advance slot generations only after acceptance.
     pub fn publish<'a>(
         &mut self,
@@ -164,25 +167,12 @@ impl Projection {
 
     /// Atomically publish visible body updates together with extra scene deltas
     /// (such as retained Panorama UI cuts or fog updates) on one renderer sequence.
+    /// Any body with `body.offscreen == true` is marked `Delta::Offscreen(id, true)` so
+    /// it renders exclusively inside `<DOTAPortrait>` / `<DOTAScenePanel>` passes.
     pub fn publish_with<'a>(
         &mut self,
         cut: FrameHeader,
         bodies: &[Body<'a>],
-        extra: impl IntoIterator<Item = Delta<'a>>,
-        out: &mut Vec<Delta<'a>>,
-        accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
-    ) -> Result<Sample, Error> {
-        self.publish_with_visibility(cut, bodies, |_| false, extra, out, accept)
-    }
-
-    /// Like [`Self::publish_with`], marking any body whose `InstanceKey` satisfies `is_offscreen`
-    /// as offscreen-only (`Delta::Offscreen(id, true)`) so it renders exclusively inside
-    /// `<DOTAPortrait>` / `<DOTAScenePanel>` passes and never appears in the main 3D world.
-    pub fn publish_with_visibility<'a>(
-        &mut self,
-        cut: FrameHeader,
-        bodies: &[Body<'a>],
-        is_offscreen: impl Fn(InstanceKey) -> bool,
         extra: impl IntoIterator<Item = Delta<'a>>,
         out: &mut Vec<Delta<'a>>,
         accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
@@ -255,7 +245,7 @@ impl Projection {
         self.staged_by_key.reserve(bodies.len());
         for (idx, body) in bodies.iter().enumerate() {
             let existing = self.retained_slots[idx];
-            let placed_slot = self.place(body, existing, is_offscreen(body.key), out)?;
+            let placed_slot = self.place(body, existing, body.offscreen, out)?;
             self.staged_by_key.push((body.key(), placed_slot));
         }
         out.extend(extra);

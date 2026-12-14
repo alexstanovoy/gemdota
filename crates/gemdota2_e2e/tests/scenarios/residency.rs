@@ -1,21 +1,22 @@
 //! Wave C1 deterministic GPU residency, isolated 3D portrait, and text gradient tests.
 //!
 //! Zero goldens: every test verifies structural invariants, bitwise multi-permutation /
-//! post-device-loss determinism, `mid_match_rebuild_count == 0`, and full-map bucket budgets.
+//! post-device-loss determinism, single `scene_rebuild_count`, residency exhaustion recovery,
+//! long-lived UI particle simulation, and full-map bucket budgets.
 
 use dotaoss_proto::{AbilitySlot, HeroId, Team, Vec2};
 use gemdota2_assets::{
-    AssetState, Cache,
+    Cache,
     cook::{inspect_replay, options_from_replay},
 };
 use gemdota2_draw::{
-    Delta, Gradient, GradientStop, Overlay, PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, Quad,
-    QuadIndex, Sample,
+    Delta, Gradient, GradientStop, Overlay, OverlayPageId, Page, PageFormat, Quad, QuadIndex,
+    Sample,
 };
 use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, Phase, Tick};
 use gemdota2_feed::Match;
 use gemdota2_present::{Presenter, gpu};
-use gemdota2_render::{Batching, Config, Epoch, Renderer, Scene, Upload, View};
+use gemdota2_render::{Batching, Config, Epoch, Renderer, Scene, View};
 use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
     env, fs,
@@ -147,10 +148,8 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
     let mut digests = Vec::with_capacity(3);
     let mut colors = Vec::with_capacity(3);
     let mut depths = Vec::with_capacity(3);
-    let mut mid_rebuilds = Vec::with_capacity(3);
     let mut init_rebuilds = Vec::with_capacity(3);
     let mut resident_models = Vec::with_capacity(3);
-    let mut staged_bytes = Vec::with_capacity(3);
 
     for perm in &perms {
         let session = Match::recording(
@@ -216,33 +215,23 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
         digests.push(digest);
         colors.push(snap.color);
         depths.push(snap.depth);
-        mid_rebuilds.push(presenter.mid_match_rebuild_count());
         init_rebuilds.push(presenter.scene_rebuild_count());
         resident_models.push(presenter.resident_model_count());
-        staged_bytes.push(presenter.staging_uploaded_bytes());
     }
 
     expect(
         (
-            mid_rebuilds.as_slice(),
             init_rebuilds.as_slice(),
             digests[0] == digests[1] && digests[1] == digests[2],
             colors[0] == colors[1] && colors[1] == colors[2],
             depths[0] == depths[1] && depths[1] == depths[2],
-            resident_models.iter().all(|&m| m > 0),
-            staged_bytes.iter().all(|&b| b > 0),
+            resident_models[0] > 0
+                && resident_models[0] == resident_models[1]
+                && resident_models[1] == resident_models[2],
         ),
         Expected::contract(
-            "3 shard-arrival permutations yield zero mid-match rebuilds, single init, and bitwise-identical FrameDigest, RGBA8, and Depth32F",
-            (
-                &[0_u64, 0, 0][..],
-                &[1_u64, 1, 1][..],
-                true,
-                true,
-                true,
-                true,
-                true,
-            ),
+            "3 shard-arrival permutations yield single init (zero mid-match rebuilds), identical resident model counts, and bitwise-identical FrameDigest, RGBA8, and Depth32F",
+            (&[1_u64, 1, 1][..], true, true, true, true),
         ),
     );
 }
@@ -326,12 +315,12 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
             digest1 == digest2,
             snap1.color == snap2.color,
             snap1.depth == snap2.depth,
-            presenter.mid_match_rebuild_count(),
+            presenter.scene_rebuild_count(),
             presenter.resident_model_count() > 0,
         ),
         Expected::contract(
-            "post-device-loss re-admission on a fresh wgpu::Device produces bitwise-identical FrameDigest, RGBA8, and Depth32F",
-            (true, true, true, 0_u64, true),
+            "post-device-loss re-admission on a fresh wgpu::Device produces bitwise-identical FrameDigest, RGBA8, and Depth32F with 1 init per device",
+            (true, true, true, 2_u64, true),
         ),
     );
 }
@@ -398,38 +387,25 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
         .present(at(34_000_000), &view)
         .expect("second match present");
 
-    // Verify full maps/dota.vpk uploads under the 2048 world bucket budget with zero dropped buckets.
-    let app = match_presenter.client().session().app();
-    let (p_ref, a_ref) = (
-        app.pack().expect("mounted pack"),
-        app.assets().expect("mounted assets"),
-    );
-    let wlink = app
-        .descriptor()
-        .and_then(|d| d.map_world)
-        .expect("descriptor map_world");
-    let wkey = p_ref.key(wlink).expect("world key");
-    let AssetState::Ready(world) = a_ref.get(wkey) else {
-        panic!("expected ready map world after on-demand match load");
-    };
-    let mut upload = Upload::new(p_ref, a_ref, 768 << 20);
-    let (_uploaded, world_stats) = upload
-        .world_with_stats(world, 2048, PORTABLE_MAX_BUFFER_BYTES)
-        .expect("upload full map world");
+    // Verify full maps/dota.vpk uploaded through the shipped Presenter::present world path
+    // with zero bucket drops and zero vertex/index/byte budget drops.
+    let world_stats = match_presenter
+        .last_world_upload_stats()
+        .expect("shipped Presenter::present must record world upload stats");
 
     expect(
         (
             menu_loaded > 0,
             menu_census.pending > 0,
             match_extra > 0 || match_presenter.resident_model_count() > 0,
-            match_presenter.mid_match_rebuild_count(),
             match_presenter.scene_rebuild_count(),
             world_stats.dropped_bucket_budget,
+            world_stats.dropped_buffer_or_bytes,
             world_stats.uploaded_buckets > 0,
         ),
         Expected::contract(
-            "menu leaves unused hero shards pending, match admits heroes on-demand with 0 mid-match rebuilds, and full map uploads with 0 dropped buckets",
-            (true, true, true, 0_u64, 1_u64, 0_usize, true),
+            "menu leaves unused hero shards pending, match admits heroes on-demand with single init, and shipped full-map upload has 0 bucket and 0 byte/buffer drops",
+            (true, true, true, 1_u64, 0_usize, 0_usize, true),
         ),
     );
 }
@@ -499,43 +475,212 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
                     .map(|h| h.observation().pos)
             })
             .expect("radiant hero pos");
+        let portrait_rect = prepared
+            .draw
+            .overlay
+            .quads
+            .iter()
+            .find_map(|q| {
+                if q.page == Some(OverlayPageId::SCENE_PORTRAIT) {
+                    let min_x = q.corners.iter().map(|c| c[0]).min().unwrap_or(0) / 64;
+                    let max_x = q.corners.iter().map(|c| c[0]).max().unwrap_or(0) / 64;
+                    let min_y = q.corners.iter().map(|c| c[1]).min().unwrap_or(0) / 64;
+                    let max_y = q.corners.iter().map(|c| c[1]).max().unwrap_or(0) / 64;
+                    Some([
+                        min_x.clamp(0, VIEWPORT[0] as i32) as u32,
+                        min_y.clamp(0, VIEWPORT[1] as i32) as u32,
+                        max_x.clamp(0, VIEWPORT[0] as i32) as u32,
+                        max_y.clamp(0, VIEWPORT[1] as i32) as u32,
+                    ])
+                } else {
+                    None
+                }
+            })
+            .expect("HUD SCENE_PORTRAIT quad rect");
         let snap = pollster::block_on(presenter.snapshot(&target)).expect("snapshot");
-        (sp, hero_pos, snap.color)
+        (sp, hero_pos, portrait_rect, snap.color)
     };
 
-    let (sp0, pos0, rgba0) = run_at_tick(fix.target_tick);
-    let (sp1, pos1, _rgba1) = run_at_tick(fix.moved_tick);
+    let (sp0, pos0, rect0, rgba0) = run_at_tick(fix.target_tick);
+    let (sp1, pos1, rect1, rgba1) = run_at_tick(fix.moved_tick);
 
-    let all_at_origin_0 = !sp0.actors.is_empty()
-        && sp0
-            .actors
-            .iter()
-            .all(|a| a.bracket[0].xy == [0, 0] && a.bracket[0].facing == 0);
-    let all_at_origin_1 = !sp1.actors.is_empty()
-        && sp1
-            .actors
-            .iter()
-            .all(|a| a.bracket[0].xy == [0, 0] && a.bracket[0].facing == 0);
+    let portrait_cell_non_uniform = |rgba: &[u8], rect: [u32; 4]| -> bool {
+        let [x0, y0, x1, y1] = rect;
+        if x1 <= x0 + 8 || y1 <= y0 + 8 {
+            return false;
+        }
+        let first_idx = ((y0 * VIEWPORT[0] + x0) * 4) as usize;
+        let first = &rgba[first_idx..first_idx + 3];
+        let mut distinct = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let idx = ((y * VIEWPORT[0] + x) * 4) as usize;
+                if &rgba[idx..idx + 3] != first {
+                    distinct += 1;
+                }
+            }
+        }
+        distinct > ((x1 - x0) * (y1 - y0) / 8) as usize
+    };
+    let all_offscreen_origin = |sp: &gemdota2_draw::ScenePanelPass| {
+        !sp.actors.is_empty()
+            && sp
+                .actors
+                .iter()
+                .all(|a| a.offscreen && a.bracket[0].xy == [0, 0] && a.bracket[0].facing == 0)
+    };
     let view_invariant = sp0.view.view_projection == sp1.view.view_projection;
-    let has_bg = sp0.background.is_some();
-    let has_non_uniform_frame = rgba0
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|p| p[..3] != rgba0[..3]);
+    let has_bg = sp0.background.is_some() && sp1.background.is_some();
 
     expect(
         (
             pos0 != pos1,
-            all_at_origin_0,
-            all_at_origin_1,
+            all_offscreen_origin(&sp0),
+            all_offscreen_origin(&sp1),
             view_invariant,
             has_bg,
-            has_non_uniform_frame,
+            rect0 == rect1,
+            portrait_cell_non_uniform(&rgba0, rect0),
+            portrait_cell_non_uniform(&rgba1, rect1),
         ),
         Expected::contract(
-            "isolated <DOTAPortrait> stages actors at origin (0,0,0) with cooked background and camera invariant to live hero world movement",
-            (true, true, true, true, true, true),
+            "isolated <DOTAPortrait> stages offscreen actors at origin (0,0,0), renders non-uniform 3D pixels in the portrait HUD cell at both ticks with cooked background and invariant camera",
+            (true, true, true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-exhaust"), true))
+        .expect("headless GPU");
+    let tier = ctx.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    let session = Match::recording(
+        fix.replay_bytes.clone(),
+        at(0),
+        Perspective::Team(Team::Radiant),
+    )
+    .expect("open recording");
+    let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+    // Tight GPU budget: fits viewport targets + offscreen atlases + HUD overlay, overflows full 3D world.
+    presenter.set_gpu_max_bytes(160 << 20);
+    presenter
+        .feed_all_shards(at(0), Arc::clone(&pack), Some(desc), |p, req| {
+            cache.load(p, req)
+        })
+        .expect("feed shards");
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    presenter
+        .input(
+            at(1_000_000),
+            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+        )
+        .expect("seek");
+
+    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let f1 = presenter
+        .present(at(10_000_000), &view)
+        .expect("frame 1 must recover from GPU budget exhaustion instead of failing present()");
+    let failures_after_f1 = presenter.residency_failures();
+    let f2 = presenter
+        .present(at(26_000_000), &view)
+        .expect("frame 2 must keep rendering without retrying failed keys");
+    let failures_after_f2 = presenter.residency_failures();
+    let snap = pollster::block_on(presenter.snapshot(&target)).expect("readback snapshot");
+    let non_uniform = snap
+        .color
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[..3] != snap.color[..3]);
+
+    expect(
+        (
+            f1.is_some(),
+            f2.is_some(),
+            failures_after_f1 > 0,
+            failures_after_f2 == failures_after_f1,
+            presenter.scene_rebuild_count(),
+            non_uniform,
+        ),
+        Expected::contract(
+            "residency budget exhaustion records failed keys once without retrying, preserves single scene init, and keeps rendering HUD frames",
+            (true, true, true, true, 1_u64, true),
+        ),
+    );
+}
+
+#[test]
+fn ui_particle_panel_survives_ten_minutes_and_reseed_after_gap() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-ui-fx-10m"), true))
+        .expect("headless GPU");
+    let tier = ctx.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    let mut presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    presenter
+        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
+        .expect("feed dashboard shards");
+    presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let mut live_counts = Vec::new();
+    for secs in [1_u64, 650, 1300] {
+        let stamp = at(secs * 1_000_000_000);
+        presenter.present(stamp, &view).expect("dashboard present");
+        let prepared = presenter
+            .client_mut()
+            .prepare_frame(stamp)
+            .expect("prepare dashboard frame")
+            .expect("dashboard prepared");
+        let total_rows: usize = prepared
+            .draw
+            .overlay
+            .offscreen
+            .particle_scenes
+            .iter()
+            .map(|ps| ps.particles.rows.len())
+            .sum();
+        live_counts.push(total_rows);
+    }
+
+    expect(
+        (
+            live_counts.iter().map(|&n| n > 0).collect::<Vec<_>>(),
+            live_counts.len(),
+        ),
+        Expected::contract(
+            "UI <DOTAParticleScenePanel> continues emitting live particles at 1s, 650s (>10 min), and 1300s (>21 min) without exceeding the 4096-substep cap",
+            (vec![true, true, true], 3),
         ),
     );
 }

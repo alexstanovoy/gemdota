@@ -2,7 +2,7 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, View, cull,
+    BlurPass, Error, InstanceId, Material, PageId, ParticleRow, SpriteDraw, Surface, View, cull,
     device::RenderDevice,
     geometry::PageMeta,
     gpu::*,
@@ -165,13 +165,15 @@ pub(crate) struct ScenePanelContext<'a> {
     pub vertices: &'a Buffer,
     pub indices: &'a Buffer,
     pub surface: &'a SurfacePass,
+    pub offscreen_lighting: &'a BindGroup,
+    pub materials: &'a [Material],
     pub material_binds: &'a [BindGroup],
     pub page_views: &'a [TextureView],
     pub page_metas: &'a [PageMeta],
     pub buckets: &'a [GpuBucket],
     pub draws_table: &'a [GpuDraw],
     pub shadows: usize,
-    pub water: Option<usize>,
+    pub time_secs: f32,
 }
 
 pub(crate) struct ParticleSceneContext<'a> {
@@ -687,7 +689,8 @@ impl Offscreen {
             {
                 continue;
             }
-            let frame = cull::view_uniform(panel.view, [rw, rh], false)?;
+            let mut frame = cull::view_uniform(panel.view, [rw, rh], false)?;
+            frame.time[0] = ctx.time_secs;
             queue.write_buffer(&self.portrait_frames[idx], 0, bytemuck::bytes_of(&frame));
             uploaded += size_of::<GpuFrame>() as u64;
 
@@ -700,7 +703,9 @@ impl Offscreen {
             }
             let mut panel_vis = 0usize;
             for (i, bucket) in ctx.buckets.iter().enumerate().skip(ctx.shadows) {
-                if ctx.water == Some(i) || bucket.near_squared != 0 {
+                if ctx.materials[bucket.material as usize].surface == Surface::Water
+                    || bucket.near_squared != 0
+                {
                     continue;
                 }
                 for &slot_idx in &slot_indices {
@@ -840,7 +845,7 @@ impl Offscreen {
                 pass.set_vertex_buffer(0, ctx.vertices.slice(..));
                 pass.set_index_buffer(ctx.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
-                pass.set_bind_group(2, &ctx.surface.lighting, &[]);
+                pass.set_bind_group(2, ctx.offscreen_lighting, &[]);
                 let mut active_pipe = None;
                 let mut active_mat = None;
                 for &(bucket_idx, vis_off) in &self.draws_scratch[draw_range.clone()] {

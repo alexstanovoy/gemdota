@@ -52,24 +52,6 @@ impl WebClient {
     }
 }
 
-fn push_json_escaped(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 impl WebClient {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
@@ -143,11 +125,11 @@ impl WebClient {
         self.presenter.on_transport_closed(reason);
     }
 
-    /// Drain browser-actionable host commands (`connect` / `disconnect`) as a JSON array.
-    pub fn take_host_commands(&mut self) -> String {
+    /// Drain browser-actionable host commands as flat tagged strings:
+    /// `["connect", address, name, role_code, ...]` and `["disconnect", ...]`.
+    pub fn take_host_commands(&mut self) -> Vec<String> {
         let cmds = self.presenter.drain_host_commands();
-        let mut out = String::from("[");
-        let mut first = true;
+        let mut out = Vec::new();
         for cmd in cmds {
             match cmd {
                 HostCommand::Connect {
@@ -155,30 +137,19 @@ impl WebClient {
                     name,
                     role,
                 } => {
-                    if !first {
-                        out.push(',');
-                    }
-                    first = false;
                     let role_code = match role {
-                        Role::Player => '0',
-                        Role::Spectator => '1',
-                        Role::Bot => '2',
-                        Role::Referee => '3',
+                        Role::Player => "0",
+                        Role::Spectator => "1",
+                        Role::Bot => "2",
+                        Role::Referee => "3",
                     };
-                    out.push_str("{\"type\":\"connect\",\"address\":");
-                    push_json_escaped(&mut out, &address);
-                    out.push_str(",\"name\":");
-                    push_json_escaped(&mut out, &name);
-                    out.push_str(",\"role\":");
-                    out.push(role_code);
-                    out.push('}');
+                    out.push("connect".to_owned());
+                    out.push(address);
+                    out.push(name);
+                    out.push(role_code.to_owned());
                 }
                 HostCommand::Disconnect => {
-                    if !first {
-                        out.push(',');
-                    }
-                    first = false;
-                    out.push_str("{\"type\":\"disconnect\"}");
+                    out.push("disconnect".to_owned());
                 }
                 HostCommand::SetPresentMode(_)
                 | HostCommand::Quit
@@ -187,7 +158,6 @@ impl WebClient {
                 | HostCommand::OpenRecording { .. } => {}
             }
         }
-        out.push(']');
         out
     }
 
@@ -207,14 +177,12 @@ impl WebClient {
             3 => Role::Referee,
             _ => return Err(format!("unknown role code {role_code}")),
         };
-        if self.presenter.phase() != Phase::Connecting {
-            if self.presenter.phase() != Phase::Offline {
-                self.presenter.reset_network(at);
-            }
-            self.presenter
-                .input(at, Input::Connect { name, role })
-                .map_err(|e| format!("connect: {e}"))?;
+        if self.presenter.phase() != Phase::Offline {
+            self.presenter.reset_network(at);
         }
+        self.presenter
+            .input(at, Input::Connect { name, role })
+            .map_err(|e| format!("connect: {e}"))?;
         Ok(())
     }
 

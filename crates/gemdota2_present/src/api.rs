@@ -26,7 +26,7 @@ pub use gemdota2_engine::api::{
 pub use gemdota2_engine::api::Manual;
 
 pub use gemdota2_feed::{Match, MatchError, RecordingCompatibility, inspect_recording_preamble};
-pub use gemdota2_render::{Batching, Readiness};
+pub use gemdota2_render::Batching;
 pub use gemdota2_ui::{
     Pointer,
     menu::{LobbiesTab, MenuPage, ProfileTab, QueueCard},

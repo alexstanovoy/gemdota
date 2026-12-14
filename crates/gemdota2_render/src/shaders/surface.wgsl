@@ -426,7 +426,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}
     var fog_f=0.0;
-    if frame.shade.w>0. {
+    if frame.shade.w>0. && frame.veil.w>frame.fog.w {
         let d=distance(vec3f(frame.eye.xyz)/65536.,i.world);
         let t=saturate((d-frame.fog.w)/(frame.veil.w-frame.fog.w));
         fog_f=select(0.0,pow(max(t,1e-6),frame.specular_direction.w),t>0.0);

@@ -143,50 +143,18 @@ impl ParticlePipelines {
         if rows.is_empty() || draws.is_empty() {
             return Ok(None);
         }
-        if draws.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
-            return Err(Error::Limit("sprite draws"));
-        }
-        let count = draws.iter().try_fold(0_u32, |acc, g| {
-            if g.count == 0
-                || g.blend == Blend::Opaque
-                || g.page.get() as usize >= page_views.len()
-                || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
-            {
-                return Err(Error::Invalid("sprite group"));
-            }
-            acc.checked_add(g.count).ok_or(Error::Limit("sprite count"))
-        })?;
-        if count as usize != rows.len() {
-            return Err(Error::Invalid("sprite ranges"));
-        }
-        let converted: Vec<Particle> = rows
-            .iter()
-            .map(|r| Particle {
-                id: r.id,
-                parent: r.parent,
-                position: r.position,
-                radius: r.radius,
-                previous: r.previous,
-                trail_length: r.trail_length,
-                velocity: r.velocity,
-                age: r.age,
-                color: r.color,
-                alpha: r.alpha,
-                normal: r.normal,
-                alpha2: r.alpha2,
-                rotation: r.rotation,
-                roll_speed: r.roll_speed,
-                yaw: r.yaw,
-                pitch: r.pitch,
-                sequence: r.sequence,
-                second_sequence: r.second_sequence,
-                lifetime: r.lifetime,
-                specular: r.specular,
-            })
-            .collect();
-        validate(&converted)?;
+        let count = validate_sprite_groups(draws, page_views.len(), Some(rows.len()))?;
         let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
+        let limits = Limits::portable();
+        if count.div_ceil(64) > limits.max_workgroups_per_dim()
+            || input_bytes > limits.storage_cap()
+            || output_bytes > limits.storage_cap()
+        {
+            return Err(Error::Limit("GPU particle storage"));
+        }
+        let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
+        validate(&converted)?;
         let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("offscreen particle rows"),
             contents: bytemuck::cast_slice(&converted),
@@ -259,6 +227,57 @@ pub(crate) struct Particles {
     pub dirty: bool,
 }
 
+fn particle_from_row(r: &ParticleRow) -> Particle {
+    Particle {
+        id: r.id,
+        parent: r.parent,
+        position: r.position,
+        radius: r.radius,
+        previous: r.previous,
+        trail_length: r.trail_length,
+        velocity: r.velocity,
+        age: r.age,
+        color: r.color,
+        alpha: r.alpha,
+        normal: r.normal,
+        alpha2: r.alpha2,
+        rotation: r.rotation,
+        roll_speed: r.roll_speed,
+        yaw: r.yaw,
+        pitch: r.pitch,
+        sequence: r.sequence,
+        second_sequence: r.second_sequence,
+        lifetime: r.lifetime,
+        specular: r.specular,
+    }
+}
+
+fn validate_sprite_groups(
+    groups: &[SpriteDraw],
+    page_count: usize,
+    row_len: Option<usize>,
+) -> Result<u32, Error> {
+    if groups.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
+        return Err(Error::Limit("sprite draws"));
+    }
+    let count = groups.iter().try_fold(0_u32, |count, g| {
+        if g.count == 0
+            || g.blend == Blend::Opaque
+            || g.page.get() as usize >= page_count
+            || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
+        {
+            return Err(Error::Invalid("sprite group"));
+        }
+        count
+            .checked_add(g.count)
+            .ok_or(Error::Limit("sprite count"))
+    })?;
+    if row_len.is_some_and(|n| count as usize != n) || count == 0 {
+        return Err(Error::Invalid("sprite ranges"));
+    }
+    Ok(count)
+}
+
 fn validate(rows: &[Particle]) -> Result<(), Error> {
     let fits = |x: &f32| (-32768.0..32768.0).contains(x);
     for p in rows {
@@ -301,31 +320,7 @@ impl Renderer {
         rows: &[ParticleRow],
         groups: &[SpriteDraw],
     ) -> Result<(), Error> {
-        let converted: Vec<Particle> = rows
-            .iter()
-            .map(|r| Particle {
-                id: r.id,
-                parent: r.parent,
-                position: r.position,
-                radius: r.radius,
-                previous: r.previous,
-                trail_length: r.trail_length,
-                velocity: r.velocity,
-                age: r.age,
-                color: r.color,
-                alpha: r.alpha,
-                normal: r.normal,
-                alpha2: r.alpha2,
-                rotation: r.rotation,
-                roll_speed: r.roll_speed,
-                yaw: r.yaw,
-                pitch: r.pitch,
-                sequence: r.sequence,
-                second_sequence: r.second_sequence,
-                lifetime: r.lifetime,
-                specular: r.specular,
-            })
-            .collect();
+        let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
         self.set_particles(epoch, &converted, groups)
     }
 
@@ -340,30 +335,18 @@ impl Renderer {
             self.resident_bytes -= old;
             return Ok(());
         }
-        if groups.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
-            return Err(Error::Limit("sprite draws"));
-        }
-        let count = groups.iter().try_fold(0_u32, |count, g| {
-            if g.count == 0
-                || g.blend == Blend::Opaque
-                || g.page.get() as usize >= self.resident.page_views.len()
-                || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
-            {
-                return Err(Error::Invalid("sprite group"));
-            }
-            count
-                .checked_add(g.count)
-                .ok_or(Error::Limit("sprite count"))
-        })?;
-        if rows.is_some_and(|r| count as usize != r.len()) || count == 0 {
-            return Err(Error::Invalid("sprite ranges"));
-        }
+        let count = validate_sprite_groups(
+            groups,
+            self.resident.page_views.len(),
+            rows.map(<[Particle]>::len),
+        )?;
         let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
         let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
         let bytes = input_bytes + output_bytes + 16 * groups.len() as u64;
         let limits = Limits::portable();
         if count.div_ceil(64) > limits.max_workgroups_per_dim()
             || input_bytes > limits.storage_cap()
+            || output_bytes > limits.storage_cap()
             || self.resident_bytes - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("GPU particle storage"));

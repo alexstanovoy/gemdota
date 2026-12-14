@@ -197,15 +197,18 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
     }
 
     function processHostCommands(ms) {
-        const raw = client.take_host_commands();
-        if (!raw || raw === "[]") return;
-        const cmds = JSON.parse(raw);
-        for (const cmd of cmds) {
-            if (cmd.type === "connect") {
+        const cmds = client.take_host_commands();
+        if (!cmds || cmds.length === 0) return;
+        for (let i = 0; i < cmds.length; ) {
+            const kind = cmds[i++];
+            if (kind === "connect" && i + 2 < cmds.length) {
+                const address = cmds[i++];
+                const name = cmds[i++];
+                const role = Number(cmds[i++]) || 0;
                 detachSocket(true);
-                const url = normalizeWsUrl(cmd.address);
+                const url = normalizeWsUrl(address);
                 try {
-                    client.begin_connect(stamp(ms), cmd.name ?? "Player", cmd.role ?? 0);
+                    client.begin_connect(stamp(ms), name || "Player", role);
                     const ws = new WebSocket(url);
                     attachSocket(ws, url);
                     flush();
@@ -213,7 +216,7 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
                     detachSocket(true);
                     client.on_connect_error(stamp(ms), `connect to ${url} failed: ${err}`);
                 }
-            } else if (cmd.type === "disconnect") {
+            } else if (kind === "disconnect") {
                 flush();
                 detachSocket(true);
                 client.disconnect(stamp(ms));

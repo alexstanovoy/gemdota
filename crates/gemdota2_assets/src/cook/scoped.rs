@@ -411,7 +411,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             if !vpk_file.is_file() {
                 continue;
             }
-            if install.push_overlay(&rel_vpk).is_err() {
+            if install.push_fallback_overlay(&rel_vpk).is_err() {
                 continue;
             }
             overlaid_scene_vpks += 1;
@@ -1215,43 +1215,6 @@ fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {
     }
 }
 
-fn normalize_scene_map_name(raw: &str) -> Option<String> {
-    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    for prefix in ["maps/", "file://{resources}/maps/", "s2r://maps/"] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_owned();
-        }
-    }
-    for suffix in [".vpk", ".vmap", ".vwrld_c", ".vwrld"] {
-        if let Some(rest) = s.strip_suffix(suffix) {
-            s = rest.to_owned();
-        }
-    }
-    let s = s.trim_matches('/').to_owned();
-    if s.is_empty() || crate::descriptor::validate_path(&s).is_err() {
-        return None;
-    }
-    Some(s)
-}
-
-fn normalize_ui_particle_path(raw: &str) -> Option<String> {
-    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    for prefix in ["file://{resources}/", "s2r://"] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_owned();
-        }
-    }
-    let s = s.trim_start_matches('/').to_owned();
-    if !s.ends_with(".vpcf") && !s.ends_with(".vpcf_c") {
-        return None;
-    }
-    let trimmed = s.strip_suffix("_c").unwrap_or(&s).to_owned();
-    if crate::descriptor::validate_path(&trimmed).is_err() {
-        return None;
-    }
-    Some(trimmed)
-}
-
 fn discover_panorama_scene_refs(
     install: &Install,
     layouts: &[String],
@@ -1278,12 +1241,13 @@ fn discover_panorama_scene_refs(
             if kind == "DOTAScenePanel" || kind == "DOTAParticleScenePanel" {
                 for attr in &panel.attributes {
                     if attr.name.eq_ignore_ascii_case("map")
-                        && let Some(map) = normalize_scene_map_name(&attr.value)
+                        && let Some(map) = crate::descriptor::normalize_scene_map_name(&attr.value)
                     {
                         maps.insert(map);
                     } else if (attr.name.eq_ignore_ascii_case("particleName")
                         || attr.name.eq_ignore_ascii_case("particle"))
-                        && let Some(path) = normalize_ui_particle_path(&attr.value)
+                        && let Some(path) =
+                            crate::descriptor::normalize_ui_particle_path(&attr.value)
                     {
                         particles.insert(path);
                     }
@@ -1307,14 +1271,28 @@ fn parse_entity_vec3(entity: &Value, key: &str) -> Option<[f32; 3]> {
     (parts.next().is_none() && [x, y, z].iter().all(|v| v.is_finite())).then_some([x, y, z])
 }
 
-fn entity_start_active(entity: &Value) -> bool {
-    match entity.get("start_active") {
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Int(n)) => *n != 0,
-        Some(Value::UInt(n)) => *n != 0,
-        Some(Value::String(s)) => !matches!(s.trim(), "0" | "false" | "False" | "FALSE"),
-        _ => true,
-    }
+fn parse_entity_f32(entity: &Value, keys: &[&str]) -> Option<f32> {
+    keys.iter().find_map(|&k| {
+        entity
+            .get(k)
+            .and_then(Value::finite_f32)
+            .or_else(|| entity.text(k).and_then(|s| s.parse::<f32>().ok()))
+            .filter(|v| v.is_finite())
+    })
+}
+
+fn parse_entity_bool(entity: &Value, keys: &[&str]) -> Option<bool> {
+    keys.iter().find_map(|&k| match entity.get(k) {
+        Some(Value::Bool(b)) => Some(*b),
+        Some(Value::Int(n)) => Some(*n != 0),
+        Some(Value::UInt(n)) => Some(*n != 0),
+        Some(Value::String(s)) => match s.trim() {
+            "1" | "true" | "True" | "TRUE" => Some(true),
+            "0" | "false" | "False" | "FALSE" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 fn extract_scene_world_entities(
@@ -1340,48 +1318,56 @@ fn extract_scene_world_entities(
                 continue;
             };
             if classname == "point_camera" {
-                let origin = parse_entity_vec3(&entity, "origin").unwrap_or([0.0; 3]);
-                let angles = parse_entity_vec3(&entity, "angles").unwrap_or([0.0; 3]);
-                let fov = entity
-                    .get("FOV")
-                    .or_else(|| entity.get("fov"))
-                    .and_then(Value::finite_f32)
-                    .or_else(|| {
-                        entity
-                            .text("FOV")
-                            .or_else(|| entity.text("fov"))
-                            .and_then(|s| s.parse::<f32>().ok())
-                    })
-                    .filter(|f| f.is_finite() && (1.0..180.0).contains(f))
-                    .unwrap_or(45.0);
+                let Some(origin) = parse_entity_vec3(&entity, "origin") else {
+                    continue;
+                };
+                let angles = if entity.get("angles").is_some() {
+                    let Some(parsed) = parse_entity_vec3(&entity, "angles") else {
+                        continue;
+                    };
+                    parsed
+                } else {
+                    [0.0; 3]
+                };
+                // Source 2 `point_camera` entity FGD defaults when omitted: FOV=90, ZNear=4, ZFar=10000.
+                let fov = parse_entity_f32(&entity, &["FOV", "fov"])
+                    .filter(|f| (1.0..180.0).contains(f))
+                    .unwrap_or(90.0);
+                let near = parse_entity_f32(&entity, &["ZNear", "znear"])
+                    .filter(|&v| v > 0.0)
+                    .unwrap_or(4.0);
+                let far = parse_entity_f32(&entity, &["ZFar", "zfar"])
+                    .filter(|&v| v > near)
+                    .unwrap_or(near.max(10_000.0));
+                let use_screen_aspect =
+                    parse_entity_bool(&entity, &["UseScreenAspectRatio", "usescreenaspectratio"])
+                        .unwrap_or(true);
                 let name = entity.text("targetname").unwrap_or_default().to_owned();
-                if origin.iter().chain(&angles).all(|v| v.is_finite())
-                    && cameras.len() < 256
-                    && name.len() <= 128
-                {
+                if cameras.len() < 256 && name.len() <= 128 {
                     cameras.push(SceneCamera {
                         name,
                         origin,
                         angles,
                         fov,
+                        near,
+                        far,
+                        use_screen_aspect,
                     });
                 }
             } else if classname == "info_particle_system"
-                && entity_start_active(&entity)
+                && parse_entity_bool(&entity, &["start_active"]).unwrap_or(true)
                 && let Some(effect_raw) = entity.text("effect_name")
-                && let Some(effect_path) = normalize_ui_particle_path(effect_raw)
+                && let Some(effect_path) = crate::descriptor::normalize_ui_particle_path(effect_raw)
                 && install.contains_resource(&effect_path)
                 && particles.len() < 1024
+                && let Some(origin) = parse_entity_vec3(&entity, "origin")
                 && let Ok(set) = plan.particle(&effect_path, Class::Hero)
             {
-                let origin = parse_entity_vec3(&entity, "origin").unwrap_or([0.0; 3]);
-                if origin.iter().all(|v| v.is_finite()) {
-                    particles.push(SceneParticleEmitter {
-                        path: effect_path,
-                        set,
-                        origin,
-                    });
-                }
+                particles.push(SceneParticleEmitter {
+                    path: effect_path,
+                    set,
+                    origin,
+                });
             }
         }
     }
@@ -1427,8 +1413,8 @@ mod tests {
             .with_core(&core_dir)
             .expect("open core");
         install
-            .push_overlay("maps/scenes/home_button.vpk")
-            .expect("push home_button overlay");
+            .push_fallback_overlay("maps/scenes/home_button.vpk")
+            .expect("push home_button fallback overlay");
         let mut plan = Plan::new(Tier::Bc, 0);
         let (cameras, particles) = extract_scene_world_entities(
             &install,
@@ -1447,6 +1433,12 @@ mod tests {
             "hashed point_camera FOV must decode to 70.0, got {}",
             cam.fov
         );
+        assert!(
+            cam.near > 0.0 && cam.far > cam.near,
+            "cooked point_camera clip planes must be positive ordered: near={} far={}",
+            cam.near,
+            cam.far
+        );
         assert_eq!(
             particles.len(),
             1,
@@ -1457,6 +1449,15 @@ mod tests {
             particles[0].origin[0] > 100.0 && particles[0].origin[2] > 50.0,
             "emitter origin must decode from space-separated entity string, got {:?}",
             particles[0].origin
+        );
+        let cosmetics = Cosmetics::read(&install).expect("read cosmetics + portraits.txt");
+        let default_portrait = cosmetics
+            .default_portrait(&mut plan)
+            .expect("default portrait")
+            .expect("default portrait must exist");
+        assert!(
+            !default_portrait.activity.is_empty(),
+            "parse_ordered must extract DefaultActivity / PortraitAnimationActivity from portraits.txt"
         );
     }
 }

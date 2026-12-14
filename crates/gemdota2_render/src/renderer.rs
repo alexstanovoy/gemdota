@@ -6,7 +6,7 @@ use crate::{
     offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
     pipeline::{Bindings, SurfacePass},
-    resident::{Readiness, Resident, ViewState},
+    resident::{ResidencyBudget, Resident, ViewState},
     state::State,
     texture,
     timer::Timer,
@@ -126,32 +126,42 @@ impl Buffers {
         }
     }
 
-    fn grow_slots(&mut self, device: &Device, needed: u32) -> bool {
+    fn grow_slots(&mut self, device: &Device, needed: u32, limits: &Limits) -> Result<bool, Error> {
         if needed <= self.slots_cap {
-            return false;
+            return Ok(false);
         }
-        self.slots_cap = needed.next_power_of_two().max(16);
+        let max_cap =
+            (limits.storage_cap() / size_of::<GpuSlot>() as u64).min(u64::from(u32::MAX)) as u32;
+        if needed > max_cap {
+            return Err(Error::Limit("instance table"));
+        }
+        self.slots_cap = needed.next_power_of_two().max(16).min(max_cap).max(needed);
         self.slots = storage(
             device,
             "instances",
             u64::from(self.slots_cap) * size_of::<GpuSlot>() as u64,
             U::STORAGE | U::COPY_DST | readback(),
         );
-        true
+        Ok(true)
     }
 
-    fn grow_bones(&mut self, device: &Device, needed: u32) -> bool {
+    fn grow_bones(&mut self, device: &Device, needed: u32, limits: &Limits) -> Result<bool, Error> {
         if needed <= self.bones_cap {
-            return false;
+            return Ok(false);
         }
-        self.bones_cap = needed.next_power_of_two().max(16);
+        let max_cap =
+            (limits.storage_cap() / size_of::<GpuBone>() as u64).min(u64::from(u32::MAX)) as u32;
+        if needed > max_cap {
+            return Err(Error::Limit("bone table"));
+        }
+        self.bones_cap = needed.next_power_of_two().max(16).min(max_cap).max(needed);
         self.bones = storage(
             device,
             "palettes",
             u64::from(self.bones_cap) * size_of::<GpuBone>() as u64,
             U::STORAGE | U::COPY_DST | readback(),
         );
-        true
+        Ok(true)
     }
 
     fn sync_visible_and_draws(
@@ -160,10 +170,19 @@ impl Buffers {
         queue: &Queue,
         visible_needed: u32,
         draws: &[GpuDraw],
-    ) -> bool {
+        limits: &Limits,
+    ) -> Result<bool, Error> {
         let mut rebind = false;
         if visible_needed > self.visible_cap {
-            self.visible_cap = visible_needed.next_power_of_two().max(64);
+            let max_cap = (limits.storage_cap() / 8).min(u64::from(u32::MAX)) as u32;
+            if visible_needed > max_cap {
+                return Err(Error::Limit("visible instances"));
+            }
+            self.visible_cap = visible_needed
+                .next_power_of_two()
+                .max(64)
+                .min(max_cap)
+                .max(visible_needed);
             self.visible = storage(
                 device,
                 "visible",
@@ -173,7 +192,16 @@ impl Buffers {
             rebind = true;
         }
         if draws.len() > self.draws_cap {
-            self.draws_cap = draws.len().next_power_of_two().max(16);
+            let max_cap = (limits.storage_cap() as usize / size_of::<GpuDraw>()).max(1);
+            if draws.len() > max_cap {
+                return Err(Error::Limit("indirect draw table"));
+            }
+            self.draws_cap = draws
+                .len()
+                .next_power_of_two()
+                .max(16)
+                .min(max_cap)
+                .max(draws.len());
             self.draws = storage(
                 device,
                 "indirect",
@@ -185,7 +213,7 @@ impl Buffers {
         if !draws.is_empty() {
             queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(draws));
         }
-        rebind
+        Ok(rebind)
     }
 }
 
@@ -260,50 +288,7 @@ impl Renderer {
         scene: &Scene<'_>,
     ) -> Result<Self, Error> {
         let rd = Self::standalone_device(device, queue);
-        Self::create_with_device(
-            &rd,
-            config,
-            scene,
-            &[],
-            &[],
-            cfg!(feature = "deterministic-render"),
-        )
-    }
-
-    /// Construct a `Renderer` reusing compiled shaders, layouts, samplers, and pipelines
-    /// owned by `render_device`.
-    pub fn with_device(
-        render_device: &RenderDevice,
-        config: Config,
-        scene: &Scene<'_>,
-    ) -> Result<Self, Error> {
-        Self::create_with_device(
-            render_device,
-            config,
-            scene,
-            &[],
-            &[],
-            cfg!(feature = "deterministic-render"),
-        )
-    }
-
-    /// Construct a `Renderer` reusing `render_device` pipelines plus content-addressed
-    /// immutable GPU texture views keyed by `page_keys` and `overlay_keys`.
-    pub fn with_device_cached(
-        render_device: &RenderDevice,
-        config: Config,
-        scene: &Scene<'_>,
-        page_keys: &[Option<ResidencyKey>],
-        overlay_keys: &[Option<ResidencyKey>],
-    ) -> Result<Self, Error> {
-        Self::create_with_device(
-            render_device,
-            config,
-            scene,
-            page_keys,
-            overlay_keys,
-            cfg!(feature = "deterministic-render"),
-        )
+        Self::create_with_device(&rd, config, scene, cfg!(feature = "deterministic-render"))
     }
 
     /// Construct an empty persistent `Renderer` backed by `render_device` ready for
@@ -329,8 +314,6 @@ impl Renderer {
             render_device,
             config,
             &scene,
-            &[],
-            &[],
             cfg!(feature = "deterministic-render"),
         )
     }
@@ -344,15 +327,13 @@ impl Renderer {
         fixed: bool,
     ) -> Result<Self, Error> {
         let rd = Self::standalone_device(device, queue);
-        Self::create_with_device(&rd, config, scene, &[], &[], fixed)
+        Self::create_with_device(&rd, config, scene, fixed)
     }
 
     pub(crate) fn create_with_device(
         rd: &RenderDevice,
         config: Config,
         scene: &Scene<'_>,
-        page_keys: &[Option<ResidencyKey>],
-        overlay_keys: &[Option<ResidencyKey>],
         fixed: bool,
     ) -> Result<Self, Error> {
         let device = rd.device();
@@ -360,13 +341,12 @@ impl Renderer {
         let limits = validate_config(config, device, scene)?;
         let mut resident = Resident::new(device);
         for (i, page) in scene.pages.iter().enumerate() {
-            let cache_key = page_keys.get(i).copied().flatten();
-            let key = cache_key.unwrap_or_else(|| Resident::ordinal_key(1, i));
-            resident.admit_page(rd, key, cache_key, page, &limits)?;
+            let key = Resident::ordinal_key(1, i);
+            resident.admit_page(rd, key, None, page, &limits)?;
         }
         for (i, material) in scene.materials.iter().enumerate() {
             let key = Resident::ordinal_key(2, i);
-            resident.admit_material(rd, key, *material, &limits)?;
+            let _ = resident.admit_material(rd, key, *material, &limits)?;
         }
         let mut init_pools = Vec::with_capacity(scene.models.len());
         for (i, model) in scene.models.iter().enumerate() {
@@ -388,7 +368,6 @@ impl Renderer {
             return Err(Error::Limit("GPU payload"));
         }
         let _ = resident.flush_gpu(device, queue, &limits);
-        let _ = resident.ring.take_frame_bytes();
 
         let fog = texture::texture(
             device,
@@ -430,7 +409,7 @@ impl Renderer {
         let particle_pipelines = DeviceShared::clone(&rd.particle_pipelines);
         let mut paint = scene
             .overlay
-            .map(|overlay| Paint::new(rd, config, &buffers.frame, overlay, overlay_keys));
+            .map(|overlay| Paint::new(rd, config, &buffers.frame, overlay, &[]));
         let offscreen = if let Some(paint) = &mut paint {
             let (offscreen, views) = Offscreen::new(
                 rd,
@@ -593,8 +572,19 @@ impl Renderer {
         material: Material,
     ) -> Result<MaterialId, Error> {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
-        self.resident
-            .admit_material(&self.render_device, key, material, &limits)
+        let mat_bytes = size_of::<GpuMaterial>() as u64;
+        if !self.resident.materials.contains(key)
+            && self.resident_bytes.saturating_add(mat_bytes) > self.config.max_bytes
+        {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let (id, added) =
+            self.resident
+                .admit_material(&self.render_device, key, material, &limits)?;
+        if added {
+            self.resident_bytes = self.resident_bytes.saturating_add(mat_bytes);
+        }
+        Ok(id)
     }
 
     /// Incrementally admit a 3D model pool into `Resident` + `State`.
@@ -604,51 +594,90 @@ impl Renderer {
         key: ResidencyKey,
         model: &Model<'_>,
     ) -> Result<(ModelId, bool), Error> {
+        if let Some(existing) = self.resident.model_id(key) {
+            return Ok((existing, false));
+        }
+        let geom_bytes = model.parts.iter().fold(0_u64, |acc, p| {
+            let v = (p.vertices.len() as u64).saturating_mul(size_of::<GpuVertex>() as u64);
+            let i = (p.indices.len() as u64).saturating_mul(size_of::<u32>() as u64);
+            acc.saturating_add(v).saturating_add(i)
+        });
+        let table_bytes = u64::from(model.capacity)
+            .saturating_mul(size_of::<GpuSlot>() as u64)
+            .saturating_add(
+                u64::from(model.capacity)
+                    .saturating_mul(u64::from(model.bones))
+                    .saturating_mul(size_of::<GpuBone>() as u64),
+            );
+        let added_bytes = geom_bytes.saturating_add(table_bytes);
+        if self.resident_bytes.saturating_add(added_bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let (id, pool) = self.resident.admit_model(key, model, &limits)?;
         if let Some(pool) = pool {
             self.state.append_pool(pool);
+            self.resident_bytes = self.resident_bytes.saturating_add(added_bytes);
             Ok((id, true))
         } else {
             Ok((id, false))
         }
     }
 
+    pub(crate) fn has_page(&self, key: ResidencyKey) -> bool {
+        self.resident.page_id(key).is_some()
+    }
+
+    pub(crate) fn has_material(&self, key: ResidencyKey) -> bool {
+        self.resident.materials.contains(key)
+    }
+
+    pub(crate) fn has_model(&self, key: ResidencyKey) -> bool {
+        self.resident.model_id(key).is_some()
+    }
+
+    /// Remaining GPU residency capacity available for subsequent world/model/page admissions.
+    #[must_use]
+    pub fn available_budget(&self) -> ResidencyBudget {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        ResidencyBudget {
+            remaining_buckets: self.resident.remaining_buckets(),
+            remaining_vertex_bytes: self.resident.remaining_vertex_bytes(&limits),
+            remaining_index_bytes: self.resident.remaining_index_bytes(&limits),
+            remaining_payload_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
+        }
+    }
+
     /// Flush any appended `Resident` pages, materials, vertices, indices, pools, and canonical
-    /// `ResidentDrawKey`-sorted draw buckets to the GPU via the 16 MiB `StagingRing`,
-    /// returning the [`Readiness`] barrier status for `required` content keys.
-    pub fn prepare(&mut self, required: &[ResidencyKey]) -> Result<Readiness, Error> {
+    /// `ResidentDrawKey`-sorted draw buckets to the GPU.
+    pub fn prepare(&mut self) -> Result<(), Error> {
         let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
         let mut rebind_scene = self.resident.flush_gpu(&self.device, &self.queue, &limits);
-        let _ = self.resident.ring.take_frame_bytes();
 
         let mut rebind_cull = false;
-        let slots_grew = self
-            .buffers
-            .grow_slots(&self.device, self.resident.slots_count);
-        let bones_grew = self
-            .buffers
-            .grow_bones(&self.device, self.resident.bones_count);
+        let slots_grew =
+            self.buffers
+                .grow_slots(&self.device, self.resident.slots_count, &limits)?;
+        let bones_grew =
+            self.buffers
+                .grow_bones(&self.device, self.resident.bones_count, &limits)?;
         if slots_grew || bones_grew {
             rebind_scene = true;
             rebind_cull |= slots_grew;
             if slots_grew && !self.state.slots.is_empty() {
-                self.resident.ring.write_buffer(
-                    &self.queue,
+                self.queue.write_buffer(
                     &self.buffers.slots,
                     0,
                     bytemuck::cast_slice(&self.state.slots),
                 );
             }
             if bones_grew && !self.state.bones.is_empty() {
-                self.resident.ring.write_buffer(
-                    &self.queue,
+                self.queue.write_buffer(
                     &self.buffers.bones,
                     0,
                     bytemuck::cast_slice(&self.state.bones),
                 );
             }
-            let _ = self.resident.ring.take_frame_bytes();
         }
 
         if self.resident.draws_dirty {
@@ -683,7 +712,8 @@ impl Renderer {
                 &self.queue,
                 self.resident.visible_count,
                 &self.resident.draws,
-            );
+                &limits,
+            )?;
             rebind_cull = true;
             self.previous = None;
         }
@@ -716,27 +746,7 @@ impl Renderer {
             );
             self.previous = None;
         }
-        Ok(self.resident.prepare_check(required))
-    }
-
-    #[must_use]
-    pub fn has_residency_key(&self, key: ResidencyKey) -> bool {
-        self.resident.has_key(key)
-    }
-
-    #[must_use]
-    pub fn page_id_for_key(&self, key: ResidencyKey) -> Option<PageId> {
-        self.resident.page_id(key)
-    }
-
-    #[must_use]
-    pub fn model_id_for_key(&self, key: ResidencyKey) -> Option<ModelId> {
-        self.resident.model_id(key)
-    }
-
-    #[must_use]
-    pub fn staging_uploaded_bytes(&self) -> u64 {
-        self.resident.ring.total_uploaded_bytes()
+        Ok(())
     }
 
     #[must_use]
@@ -865,6 +875,27 @@ impl Renderer {
         Ok(id)
     }
 
+    /// Append a shared 1×1 transparent placeholder overlay page without charging extra GPU budget,
+    /// preserving `OverlayPageId` alignment when a real overlay texture exceeds `max_bytes`.
+    pub fn add_overlay_page_placeholder(&mut self) -> Result<OverlayPageId, Error> {
+        let dummy = [0u8; 4];
+        let page = Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: crate::PageFormat::Rgba8UnormSrgb,
+            data: &dummy,
+        };
+        let key = Some(ResidencyKey::from_bytes(b"render.overlay.placeholder"));
+        let paint = self
+            .state
+            .paint
+            .as_mut()
+            .ok_or(Error::Invalid("no overlay"))?;
+        Ok(paint.add_page(&self.render_device, &self.buffers.frame, key, &page))
+    }
+
     /// Publish a UI-only cut without collecting borrowed deltas. Mixed
     /// scene batches can instead extend their inputs with `cut.changes()`.
     pub fn apply_ui(
@@ -941,7 +972,7 @@ impl Renderer {
 
     #[must_use]
     pub fn world_page_count(&self) -> usize {
-        self.resident.page_count()
+        self.resident.page_views.len()
     }
 
     #[must_use]
@@ -1122,13 +1153,15 @@ impl Renderer {
                     vertices: &self.resident.vertex_buffer,
                     indices: &self.resident.index_buffer,
                     surface: &self.surface,
+                    offscreen_lighting: &self.render_device.offscreen_lighting,
+                    materials: &self.resident.materials.materials,
                     material_binds: &self.resident.materials.bind_groups,
                     page_views: &self.resident.page_views,
                     page_metas: &self.resident.page_metas,
                     buckets: &self.resident.buckets,
                     draws_table: &self.resident.draws,
                     shadows: self.resident.shadows,
-                    water: self.resident.water,
+                    time_secs: frame.time[0],
                 };
                 let (d, b) = offscreen.execute_scene_panels(
                     &self.queue,

@@ -1792,6 +1792,61 @@ pub fn compile_ability_particles(
     compile_ability_particles_cached(pack, assets, desc, None, compiled, textures_out)
 }
 
+/// Compile a single cooked `ParticleSet` into an immutable `SystemDefinition` and register
+/// every ready sprite texture it references. Returns `(definition, saw_pending)`.
+pub fn compile_particle_set(
+    pack: &Pack,
+    assets: &Assets,
+    path: &str,
+    set_link: Link<gemdota2_assets::ParticleSet>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> (Option<Arc<SystemDefinition>>, bool) {
+    let Some(set_key) = pack.key(set_link) else {
+        return (None, false);
+    };
+    let set = match assets.get(set_key) {
+        AssetState::Ready(set) => set,
+        AssetState::Pending => return (None, true),
+        AssetState::Missing(_) => return (None, false),
+    };
+    if set.textures.iter().any(|&tex_link| {
+        pack.key(tex_link)
+            .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
+    }) {
+        return (None, true);
+    }
+    let bridge_res = PackParticleResources {
+        pack,
+        assets,
+        table: RefCell::new(Vec::new()),
+        saw_pending: Cell::new(false),
+    };
+    let root_path = path.trim_end_matches("_c");
+    let program = bridge::compile(root_path, &bridge_res);
+    if bridge_res.saw_pending.get() {
+        return (None, true);
+    }
+    let Ok(program) = program else {
+        return (None, false);
+    };
+    for &tex_link in &set.textures {
+        if let Some(key) = pack.key(tex_link)
+            && matches!(assets.get(key), AssetState::Ready(_))
+        {
+            textures_out.insert(tex_link);
+        }
+    }
+    for tex_path in bridge_res.table.borrow().iter() {
+        if let Ok(link) = Link::<Texture>::texture(tex_path, Class::Hero, Role::Colour)
+            && let Some(key) = pack.key(link)
+            && matches!(assets.get(key), AssetState::Ready(_))
+        {
+            textures_out.insert(link);
+        }
+    }
+    (Some(program.definition), false)
+}
+
 /// Like `compile_ability_particles`, sharing compiled immutable `SystemDefinition`s
 /// and texture sets through `cache` when the full pack is resident.
 pub fn compile_ability_particles_cached(
@@ -1830,53 +1885,14 @@ pub fn compile_ability_particles_cached(
         if compiled.contains_key(&ab_id) {
             continue;
         }
-        let Some(set_key) = pack.key(binding.set) else {
-            continue;
-        };
-        let set = match assets.get(set_key) {
-            AssetState::Ready(set) => set,
-            AssetState::Pending => {
-                any_pending = true;
-                continue;
-            }
-            AssetState::Missing(_) => continue,
-        };
-        if set.textures.iter().any(|&tex_link| {
-            pack.key(tex_link)
-                .is_some_and(|key| matches!(assets.get(key), AssetState::Pending))
-        }) {
+        let (def, pending) =
+            compile_particle_set(pack, assets, &binding.path, binding.set, textures_out);
+        if pending {
             any_pending = true;
             continue;
         }
-        let bridge_res = PackParticleResources {
-            pack,
-            assets,
-            table: RefCell::new(Vec::new()),
-            saw_pending: Cell::new(false),
-        };
-        let root_path = binding.path.trim_end_matches("_c");
-        let program = bridge::compile(root_path, &bridge_res);
-        if bridge_res.saw_pending.get() {
-            any_pending = true;
-            continue;
-        }
-        if let Ok(program) = program {
-            for &tex_link in &set.textures {
-                if let Some(key) = pack.key(tex_link)
-                    && matches!(assets.get(key), AssetState::Ready(_))
-                {
-                    textures_out.insert(tex_link);
-                }
-            }
-            for path in bridge_res.table.borrow().iter() {
-                if let Ok(link) = Link::<Texture>::texture(path, Class::Hero, Role::Colour)
-                    && let Some(key) = pack.key(link)
-                    && matches!(assets.get(key), AssetState::Ready(_))
-                {
-                    textures_out.insert(link);
-                }
-            }
-            compiled.insert(ab_id, program.definition);
+        if let Some(def) = def {
+            compiled.insert(ab_id, def);
         }
     }
     if !any_pending

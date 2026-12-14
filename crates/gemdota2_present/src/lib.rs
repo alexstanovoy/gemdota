@@ -40,8 +40,8 @@ use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenParticleBatch,
     OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
-    PreparedWorld, Projection, Readiness, RenderDevice, Renderer, Scene, Transform as GpuTransform,
-    Upload, WorldInstance, from_wgpu_format, texture_page,
+    PreparedWorld, Projection, RenderDevice, Renderer, Scene, Transform as GpuTransform, Upload,
+    WorldInstance, WorldUploadStats, from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -59,10 +59,10 @@ const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey {
     slot: u32::MAX,
     generation: 0,
 };
-const OFFSCREEN_ACTOR_SLOT_BASE: u32 = 0x8000_0000;
-const OFFSCREEN_WORLD_SLOT_BASE: u32 = 0x9000_0000;
-const OFFSCREEN_SLOT_MASK: u32 = 0xF000_0000;
-const OFFSCREEN_PANEL_ID_MASK: u32 = 0x0FFF_FFFF;
+/// Default GPU payload budget per active `Renderer`.
+const DEFAULT_GPU_MAX_BYTES: u64 = 1024 << 20;
+/// Maximum host staging bytes per incremental `Upload` batch.
+const UPLOAD_STAGING_BYTES: usize = 768 << 20;
 /// Draw-bucket allocation reserved for static/instanced world geometry (leaves 2048 buckets
 /// inside `MAX_DRAWS = 4096` for actors, wearables, isolated portraits, and scene panels).
 const WORLD_BUCKET_BUDGET: usize = 2048;
@@ -75,16 +75,21 @@ const SCENE_WORLD_BUCKET_BUDGET: usize = 256;
 /// Portable vertex/index buffer budget per standalone `<DOTAScenePanel map="...">` background world.
 const SCENE_WORLD_MAX_BUFFER_BYTES: u64 = 16 << 20;
 
-const fn is_offscreen_instance_key(key: InstanceKey) -> bool {
-    let tag = key.slot & OFFSCREEN_SLOT_MASK;
-    tag == OFFSCREEN_ACTOR_SLOT_BASE || tag == OFFSCREEN_WORLD_SLOT_BASE
+/// Deterministic GPU actor pool capacity derived strictly from hero vs unit template class
+/// (reserving +2 slots so isolated offscreen portraits never contend with live match clones).
+const fn actor_pool_capacity(is_hero: bool) -> usize {
+    if is_hero {
+        HERO_MODEL_POOL_CAPACITY + 2
+    } else {
+        UNIT_MODEL_POOL_CAPACITY + 2
+    }
 }
 
-const fn scene_world_instance_key(panel_id: u32) -> InstanceKey {
-    InstanceKey {
-        slot: OFFSCREEN_WORLD_SLOT_BASE | (panel_id & OFFSCREEN_PANEL_ID_MASK),
-        generation: 1,
-    }
+const fn is_recoverable_residency_error(err: &gemdota2_render::Error) -> bool {
+    matches!(
+        err,
+        gemdota2_render::Error::Limit(_) | gemdota2_render::Error::Invalid(_)
+    )
 }
 
 #[derive(Debug)]
@@ -146,9 +151,12 @@ pub(crate) struct GpuScene {
     last_synced_revision: u64,
     last_synced_assets: usize,
     world_admitted: bool,
+    failed_world: bool,
+    last_world_stats: Option<WorldUploadStats>,
     world_model: Option<ModelId>,
     world_instances: Vec<WorldInstance>,
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
+    failed_actors: BTreeSet<(Link<Model>, u16)>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
     scene_worlds: BTreeMap<Link<World>, (Option<ModelId>, Vec<WorldInstance>)>,
     failed_scene_worlds: BTreeSet<Link<World>>,
@@ -166,18 +174,19 @@ pub(crate) struct GpuScene {
     initial_overlay_fallbacks: u64,
     #[cfg(feature = "snapshot")]
     initial_particle_failures: u64,
-    last_readiness: Option<Readiness>,
 }
 
 /// Thin GPU presenter wrapping pure-CPU `gemdota2_client::Client` and driving `Renderer`.
 pub struct Presenter {
     client: Client,
     gpu: Option<GpuTarget>,
+    gpu_max_bytes: u64,
     scene: Option<GpuScene>,
     scene_rebuilds: u64,
     scene_rebases: u64,
     overlay_upload_fallbacks: u64,
     particle_upload_failures: u64,
+    residency_failures: u64,
     particle_draws_dropped: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
@@ -197,11 +206,13 @@ impl Presenter {
         Self {
             client,
             gpu: None,
+            gpu_max_bytes: DEFAULT_GPU_MAX_BYTES,
             scene: None,
             scene_rebuilds: 0,
             scene_rebases: 0,
             overlay_upload_fallbacks: 0,
             particle_upload_failures: 0,
+            residency_failures: 0,
             particle_draws_dropped: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
@@ -754,23 +765,14 @@ impl Presenter {
         Ok(self.client.on_event(at, event)?)
     }
 
+    /// Configure the GPU residency byte ceiling applied to newly initialized `Renderer`s.
+    pub fn set_gpu_max_bytes(&mut self, max_bytes: u64) {
+        self.gpu_max_bytes = max_bytes;
+    }
+
     #[must_use]
     pub fn scene_rebuild_count(&self) -> u64 {
         self.scene_rebuilds
-    }
-
-    /// Number of mid-match GPU scene rebuilds performed after initial scene creation.
-    /// Incremental 3D residency guarantees this is permanently zero.
-    #[must_use]
-    pub const fn mid_match_rebuild_count(&self) -> u64 {
-        0
-    }
-
-    #[must_use]
-    pub fn staging_uploaded_bytes(&self) -> u64 {
-        self.scene
-            .as_ref()
-            .map_or(0, |s| s.renderer.staging_uploaded_bytes())
     }
 
     #[must_use]
@@ -781,8 +783,13 @@ impl Presenter {
     }
 
     #[must_use]
-    pub fn last_readiness(&self) -> Option<Readiness> {
-        self.scene.as_ref().and_then(|s| s.last_readiness)
+    pub fn residency_failures(&self) -> u64 {
+        self.residency_failures
+    }
+
+    #[must_use]
+    pub fn last_world_upload_stats(&self) -> Option<WorldUploadStats> {
+        self.scene.as_ref().and_then(|s| s.last_world_stats)
     }
 
     #[must_use]
@@ -898,101 +905,106 @@ impl Presenter {
         self.present_with_cut(at, cut, output)
     }
 
+    fn build_initial_scene(&mut self, cut: FrameHeader) -> Result<GpuScene, PresentError> {
+        let gpu = self
+            .gpu
+            .as_ref()
+            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
+        #[cfg(feature = "snapshot")]
+        let (cached_sig, prepared_world) = if let Some(pool) = &self.capture_pool {
+            let sig = capture::SceneSignature::from_client(gpu.format, gpu.batching, &self.client);
+            if let Some(mut cached) = pool.with_mut(|g| g.take_scene(&sig)).flatten() {
+                cached.renderer.reset_for_capture(
+                    Epoch::new(cut.epoch),
+                    cut.sequence,
+                    gpu.size,
+                    cached.base_overlay_pages,
+                )?;
+                cached
+                    .projection
+                    .rebase(Epoch::new(cut.epoch), cut.sequence);
+                cached.epoch = cut.epoch;
+                cached.size = gpu.size;
+                cached.uploaded_overlay_pages = cached.base_overlay_pages;
+                cached.last_synced_revision = self.client.scene_revision();
+                cached.last_synced_assets = self
+                    .client
+                    .session()
+                    .app()
+                    .assets()
+                    .map_or(0, |a| a.census().ready + a.census().missing);
+                self.overlay_upload_fallbacks = self
+                    .overlay_upload_fallbacks
+                    .saturating_add(cached.initial_overlay_fallbacks);
+                self.particle_upload_failures = self
+                    .particle_upload_failures
+                    .saturating_add(cached.initial_particle_failures);
+                return Ok(cached);
+            }
+            (Some(sig), get_or_build_prepared_world(pool, &self.client))
+        } else {
+            (None, None)
+        };
+        #[cfg(not(feature = "snapshot"))]
+        let prepared_world: Option<Arc<PreparedWorld>> = None;
+
+        let mut built = GpuScene::init(gpu, cut, self.gpu_max_bytes)?;
+        let mut init_overlay_fallbacks = 0u64;
+        let mut init_particle_failures = 0u64;
+        let mut counters = ResidencyCounters {
+            overlay_upload_fallbacks: &mut init_overlay_fallbacks,
+            particle_upload_failures: &mut init_particle_failures,
+            residency_failures: &mut self.residency_failures,
+        };
+        let _ = built.sync_residency(&self.client, prepared_world.as_deref(), &mut counters)?;
+        self.overlay_upload_fallbacks = self
+            .overlay_upload_fallbacks
+            .saturating_add(init_overlay_fallbacks);
+        self.particle_upload_failures = self
+            .particle_upload_failures
+            .saturating_add(init_particle_failures);
+        #[cfg(feature = "snapshot")]
+        if let Some(sig) = cached_sig {
+            built.signature = Some(sig);
+            built.base_overlay_pages = built.uploaded_overlay_pages;
+            built.initial_overlay_fallbacks = init_overlay_fallbacks;
+            built.initial_particle_failures = init_particle_failures;
+        }
+        Ok(built)
+    }
+
     pub(crate) fn present_with_cut(
         &mut self,
         at: Instant,
         cut: FrameHeader,
         output: &wgpu::TextureView,
     ) -> Result<Option<FrameStats>, PresentError> {
-        let gpu = self
+        let gpu_size = self
             .gpu
             .as_ref()
-            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
+            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?
+            .size;
+
+        // Release stale GPU arenas when switching packs or entering a match from menu scene worlds.
+        let current_pack_graph = self.client.session().app().pack().map(Pack::graph);
+        let current_phase = self.client.phase();
+        if let Some(scene) = &self.scene {
+            let pack_changed = matches!(
+                (scene.pack_graph, current_pack_graph),
+                (Some(prev), Some(curr)) if prev != curr
+            );
+            let entering_match_with_menu_worlds =
+                matches!(current_phase, Phase::Starting | Phase::Playing)
+                    && !scene.world_admitted
+                    && !scene.scene_worlds.is_empty();
+            if pack_changed || entering_match_with_menu_worlds {
+                self.scene = None;
+            }
+        }
 
         let mut reset_client_gpu_state = false;
         if self.scene.is_none() {
-            #[cfg(feature = "snapshot")]
-            let reused = if let Some(pool) = &self.capture_pool {
-                let sig =
-                    capture::SceneSignature::from_client(gpu.format, gpu.batching, &self.client);
-                let hit = pool.with_mut(|g| g.take_scene(&sig)).flatten();
-                if let Some(mut cached) = hit {
-                    cached.renderer.reset_for_capture(
-                        Epoch::new(cut.epoch),
-                        cut.sequence,
-                        gpu.size,
-                        cached.base_overlay_pages,
-                    )?;
-                    cached
-                        .projection
-                        .rebase(Epoch::new(cut.epoch), cut.sequence);
-                    cached.epoch = cut.epoch;
-                    cached.size = gpu.size;
-                    cached.uploaded_overlay_pages = cached.base_overlay_pages;
-                    cached.last_synced_revision = self.client.scene_revision();
-                    cached.last_synced_assets = self
-                        .client
-                        .session()
-                        .app()
-                        .assets()
-                        .map_or(0, |a| a.census().ready + a.census().missing);
-                    self.overlay_upload_fallbacks = self
-                        .overlay_upload_fallbacks
-                        .saturating_add(cached.initial_overlay_fallbacks);
-                    self.particle_upload_failures = self
-                        .particle_upload_failures
-                        .saturating_add(cached.initial_particle_failures);
-                    Some(cached)
-                } else {
-                    let prepared_world = get_or_build_prepared_world(pool, &self.client);
-                    let mut initial_fallbacks = 0u64;
-                    let mut initial_failures = 0u64;
-                    let mut built = GpuScene::init(gpu, cut)?;
-                    let _ = built.sync_residency(
-                        &self.client,
-                        prepared_world.as_deref(),
-                        &mut initial_fallbacks,
-                        &mut initial_failures,
-                    )?;
-                    built.signature = Some(sig);
-                    built.base_overlay_pages = built.uploaded_overlay_pages;
-                    built.initial_overlay_fallbacks = initial_fallbacks;
-                    built.initial_particle_failures = initial_failures;
-                    self.overlay_upload_fallbacks = self
-                        .overlay_upload_fallbacks
-                        .saturating_add(initial_fallbacks);
-                    self.particle_upload_failures = self
-                        .particle_upload_failures
-                        .saturating_add(initial_failures);
-                    Some(built)
-                }
-            } else {
-                None
-            };
-            #[cfg(feature = "snapshot")]
-            let built = if let Some(scene) = reused {
-                scene
-            } else {
-                let mut built = GpuScene::init(gpu, cut)?;
-                let _ = built.sync_residency(
-                    &self.client,
-                    None,
-                    &mut self.overlay_upload_fallbacks,
-                    &mut self.particle_upload_failures,
-                )?;
-                built
-            };
-            #[cfg(not(feature = "snapshot"))]
-            let built = {
-                let mut built = GpuScene::init(gpu, cut)?;
-                let _ = built.sync_residency(
-                    &self.client,
-                    None,
-                    &mut self.overlay_upload_fallbacks,
-                    &mut self.particle_upload_failures,
-                )?;
-                built
-            };
+            let built = self.build_initial_scene(cut)?;
             self.scene = Some(built);
             self.scene_rebuilds = self.scene_rebuilds.saturating_add(1);
             reset_client_gpu_state = true;
@@ -1004,24 +1016,25 @@ impl Presenter {
                 self.scene_rebases = self.scene_rebases.saturating_add(1);
                 self.client.invalidate_fog();
             }
-            if scene.size != gpu.size {
-                scene.renderer.resize(gpu.size)?;
-                scene.size = gpu.size;
+            if scene.size != gpu_size {
+                scene.renderer.resize(gpu_size)?;
+                scene.size = gpu_size;
             }
             #[cfg(feature = "snapshot")]
             let prepared_world = self
                 .capture_pool
                 .as_ref()
-                .filter(|_| !scene.world_admitted)
+                .filter(|_| !scene.world_admitted && !scene.failed_world)
                 .and_then(|pool| get_or_build_prepared_world(pool, &self.client));
             #[cfg(not(feature = "snapshot"))]
             let prepared_world: Option<Arc<PreparedWorld>> = None;
-            let outcome = scene.sync_residency(
-                &self.client,
-                prepared_world.as_deref(),
-                &mut self.overlay_upload_fallbacks,
-                &mut self.particle_upload_failures,
-            )?;
+            let mut counters = ResidencyCounters {
+                overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
+                particle_upload_failures: &mut self.particle_upload_failures,
+                residency_failures: &mut self.residency_failures,
+            };
+            let outcome =
+                scene.sync_residency(&self.client, prepared_world.as_deref(), &mut counters)?;
             if outcome.overlay_enabled {
                 reset_client_gpu_state = true;
             }
@@ -1042,6 +1055,7 @@ impl Presenter {
             &self.client,
             &prepared.draw.overlay.offscreen,
             &mut self.particle_upload_failures,
+            &mut self.residency_failures,
         )?;
         #[cfg(feature = "snapshot")]
         if offscreen_mutated_buckets {
@@ -1076,6 +1090,7 @@ impl Presenter {
                 key: WORLD_INSTANCE_KEY,
                 part: 0,
                 model: world_model,
+                offscreen: false,
                 bracket: [offset_pose, offset_pose],
                 instance: Instance {
                     from: transform,
@@ -1098,6 +1113,7 @@ impl Presenter {
                 key: WORLD_PROP_KEY,
                 part: idx as u32,
                 model: inst.model,
+                offscreen: false,
                 bracket: [pose, pose],
                 instance: Instance {
                     from: transform,
@@ -1113,9 +1129,14 @@ impl Presenter {
             let Some(&model) = scene.actor_models.get(&(actor.model, actor.skin)) else {
                 continue;
             };
-            let cap = scene.actor_pool_caps.get(&model).copied().unwrap_or(0);
+            let live_cap = scene
+                .actor_pool_caps
+                .get(&model)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(2);
             let count = used_per_model.entry(model).or_insert(0);
-            if *count >= cap {
+            if *count >= live_cap {
                 self.actors_capped = self.actors_capped.saturating_add(1);
                 continue;
             }
@@ -1124,6 +1145,7 @@ impl Presenter {
                 key: actor.draw_key.instance_key,
                 part: actor.draw_key.part,
                 model,
+                offscreen: actor.offscreen,
                 bracket: actor.bracket,
                 instance: actor.instance,
                 palette: &actor.palette,
@@ -1149,6 +1171,7 @@ impl Presenter {
                     key: actor.draw_key.instance_key,
                     part: actor.draw_key.part,
                     model,
+                    offscreen: true,
                     bracket: actor.bracket,
                     instance: actor.instance,
                     palette: &actor.palette,
@@ -1158,7 +1181,10 @@ impl Presenter {
                 if let Some(&existing) = staged_scene_worlds.get(&wlink) {
                     Some(existing)
                 } else if let Some((static_model, instances)) = scene.scene_worlds.get(&wlink) {
-                    let wkey = scene_world_instance_key(sp.panel_id);
+                    let wkey = InstanceKey {
+                        slot: sp.panel_id,
+                        generation: 2,
+                    };
                     staged_scene_worlds.insert(wlink, wkey);
                     let mut part = 0u32;
                     if let Some(model) = *static_model {
@@ -1170,6 +1196,7 @@ impl Presenter {
                             key: wkey,
                             part,
                             model,
+                            offscreen: true,
                             bracket: [identity_pose, identity_pose],
                             instance: Instance {
                                 from: GpuTransform::IDENTITY,
@@ -1190,6 +1217,7 @@ impl Presenter {
                             key: wkey,
                             part,
                             model: inst.model,
+                            offscreen: true,
                             bracket: [pose, pose],
                             instance: Instance {
                                 from: inst.transform,
@@ -1210,8 +1238,8 @@ impl Presenter {
             };
             panel_world_keys.push(world_key);
         }
-        bodies.sort_by_key(|body| (body.key, body.part));
-        bodies.dedup_by_key(|body| (body.key, body.part));
+        bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
+        bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
         if !scene.particle_pages.is_empty() {
             let mut rows = Vec::with_capacity(prepared.draw.particles.rows.len());
@@ -1235,9 +1263,17 @@ impl Presenter {
                 }
                 cursor = end;
             }
-            scene
-                .renderer
-                .set_particle_rows(Epoch::new(prepared.cut.epoch), &rows, &draws)?;
+            if let Err(err) =
+                scene
+                    .renderer
+                    .set_particle_rows(Epoch::new(prepared.cut.epoch), &rows, &draws)
+            {
+                if is_recoverable_residency_error(&err) {
+                    self.residency_failures = self.residency_failures.saturating_add(1);
+                } else {
+                    return Err(err.into());
+                }
+            }
         }
 
         let mut deltas = Vec::new();
@@ -1253,14 +1289,12 @@ impl Presenter {
             .into_iter()
             .chain(ui_pub.into_iter().flat_map(|p| p.changes()));
         let renderer = &mut scene.renderer;
-        let _sample = scene.projection.publish_with_visibility(
-            prepared.cut,
-            &bodies,
-            is_offscreen_instance_key,
-            extra,
-            &mut deltas,
-            |batch| renderer.apply(batch),
-        )?;
+        let _sample =
+            scene
+                .projection
+                .publish_with(prepared.cut, &bodies, extra, &mut deltas, |batch| {
+                    renderer.apply(batch)
+                })?;
 
         let mut offscreen_backgrounds = Vec::with_capacity(offscreen.scene_panels.len());
         let plan = OffscreenPlan {
@@ -1274,10 +1308,10 @@ impl Presenter {
                     // (map background / streaming / pool cap) so its atlas cell clears cleanly.
                     let mut instances = sp
                         .actor_key
-                        .map(|key| scene.projection.instance_ids_for_key(key))
+                        .map(|key| scene.projection.instance_ids_for_key(key, true))
                         .unwrap_or_default();
                     if let Some(wkey) = world_key {
-                        instances.extend(scene.projection.instance_ids_for_key(wkey));
+                        instances.extend(scene.projection.instance_ids_for_key(wkey, true));
                     }
                     let bg = sp.background.as_ref().and_then(|bg| {
                         scene
@@ -1381,23 +1415,27 @@ pub const fn present_mode_to_wgpu(mode: PresentModeSetting) -> wgpu::PresentMode
     }
 }
 
-fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16, capacity: u32) -> ResidencyKey {
-    let mut buf = [0u8; 54];
+fn actor_model_key(graph: [u8; 32], link: Link<Model>, skin: u16) -> ResidencyKey {
+    let mut buf = [0u8; 50];
     buf[..32].copy_from_slice(&graph);
     buf[32..48].copy_from_slice(&link.digest());
     buf[48..50].copy_from_slice(&skin.to_le_bytes());
-    buf[50..54].copy_from_slice(&capacity.to_le_bytes());
     ResidencyKey::from_tagged(b"actor.model.", &buf)
 }
 
-fn world_pool_key(graph: [u8; 32], world: Option<Link<World>>, pool_index: usize) -> ResidencyKey {
+fn world_pool_key(
+    tag: &[u8],
+    graph: [u8; 32],
+    world: Option<Link<World>>,
+    pool_index: usize,
+) -> ResidencyKey {
     let mut buf = [0u8; 56];
     buf[..32].copy_from_slice(&graph);
     if let Some(link) = world {
         buf[32..48].copy_from_slice(&link.digest());
     }
     buf[48..56].copy_from_slice(&(pool_index as u64).to_le_bytes());
-    ResidencyKey::from_tagged(b"world.pool.", &buf)
+    ResidencyKey::from_tagged(tag, &buf)
 }
 
 fn placeholder_overlay_page() -> OwnedPage {
@@ -1468,10 +1506,16 @@ fn get_or_build_prepared_world(
         water_flow,
         WORLD_BUCKET_BUDGET,
         WORLD_MAX_BUFFER_BYTES,
-        768 << 20,
+        UPLOAD_STAGING_BYTES,
     ));
     pool.with_mut(|guard| guard.put_prepared_world(key, Arc::clone(&prepared)));
     Some(prepared)
+}
+
+struct ResidencyCounters<'a> {
+    overlay_upload_fallbacks: &'a mut u64,
+    particle_upload_failures: &'a mut u64,
+    residency_failures: &'a mut u64,
 }
 
 struct SyncOutcome {
@@ -1483,14 +1527,14 @@ impl GpuScene {
     /// Allocate an empty persistent `Renderer` and `Projection` on `gpu.render_device`.
     /// All 3D worlds, actors, textures, and overlay surfaces admit incrementally afterwards
     /// without ever rebuilding pipelines or destroying GPU state mid-match.
-    fn init(gpu: &GpuTarget, cut: FrameHeader) -> Result<Self, PresentError> {
+    fn init(gpu: &GpuTarget, cut: FrameHeader, max_bytes: u64) -> Result<Self, PresentError> {
         let config = Config {
             size: gpu.size,
             format: gpu.format,
             shadow_size: 2048,
             batching: gpu.batching,
             timestamps: false,
-            max_bytes: 1024 << 20,
+            max_bytes,
         };
         let fog_size = [fog::FOG_GRID_SIZE; 2];
         let renderer = Renderer::empty(
@@ -1519,9 +1563,12 @@ impl GpuScene {
             last_synced_revision: u64::MAX,
             last_synced_assets: usize::MAX,
             world_admitted: false,
+            failed_world: false,
+            last_world_stats: None,
             world_model: None,
             world_instances: Vec::new(),
             actor_models: BTreeMap::new(),
+            failed_actors: BTreeSet::new(),
             actor_pool_caps: BTreeMap::new(),
             scene_worlds: BTreeMap::new(),
             failed_scene_worlds: BTreeSet::new(),
@@ -1539,7 +1586,6 @@ impl GpuScene {
             initial_overlay_fallbacks: 0,
             #[cfg(feature = "snapshot")]
             initial_particle_failures: 0,
-            last_readiness: None,
         })
     }
 
@@ -1549,11 +1595,11 @@ impl GpuScene {
         assets: &Assets,
         link: Link<Model>,
         skin: u16,
-        capacity: usize,
-        required: &mut Vec<ResidencyKey>,
+        is_hero: bool,
+        residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
         let map_key = (link, skin);
-        if self.actor_models.contains_key(&map_key) {
+        if self.actor_models.contains_key(&map_key) || self.failed_actors.contains(&map_key) {
             return Ok(false);
         }
         let Some(asset_key) = pack.key(link) else {
@@ -1568,7 +1614,15 @@ impl GpuScene {
         let Some(lod) = model.levels().next() else {
             return Ok(false);
         };
-        let mut upload = Upload::new(pack, assets, 768 << 20);
+        let avail = self.renderer.available_budget();
+        let staging_bytes = UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
+        if avail.remaining_buckets == 0 || staging_bytes == 0 {
+            self.failed_actors.insert(map_key);
+            *residency_failures = residency_failures.saturating_add(1);
+            return Ok(false);
+        }
+        let capacity = actor_pool_capacity(is_hero);
+        let mut upload = Upload::new(pack, assets, staging_bytes);
         if upload
             .model(
                 model,
@@ -1579,22 +1633,32 @@ impl GpuScene {
             )
             .is_err()
         {
+            self.failed_actors.insert(map_key);
+            *residency_failures = residency_failures.saturating_add(1);
             return Ok(false);
         }
-        let rkey = actor_model_key(pack.graph(), link, skin, capacity as u32);
-        let mapped = upload.admit_into(
+        let rkey = actor_model_key(pack.graph(), link, skin);
+        match upload.admit_into(
             &mut self.renderer,
             &mut self.projection,
             &gpu::limits(),
             &[rkey],
-        )?;
-        if let Some(&resident_id) = mapped.first() {
-            self.actor_models.insert(map_key, resident_id);
-            self.actor_pool_caps.insert(resident_id, capacity);
-            required.push(rkey);
-            return Ok(true);
+        ) {
+            Ok(mapped) => {
+                if let Some(&resident_id) = mapped.first() {
+                    self.actor_models.insert(map_key, resident_id);
+                    self.actor_pool_caps.insert(resident_id, capacity);
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            Err(err) if is_recoverable_residency_error(&err) => {
+                self.failed_actors.insert(map_key);
+                *residency_failures = residency_failures.saturating_add(1);
+                Ok(false)
+            }
+            Err(err) => Err(err.into()),
         }
-        Ok(false)
     }
 
     /// Incrementally admit newly-ready overlay surfaces, world geometry, actor rigs, and
@@ -1603,8 +1667,7 @@ impl GpuScene {
         &mut self,
         client: &Client,
         prepared_world: Option<&PreparedWorld>,
-        overlay_upload_fallbacks: &mut u64,
-        particle_upload_failures: &mut u64,
+        counters: &mut ResidencyCounters<'_>,
     ) -> Result<SyncOutcome, PresentError> {
         let mut outcome = SyncOutcome {
             overlay_enabled: false,
@@ -1643,11 +1706,22 @@ impl GpuScene {
                         keys.get(idx).copied(),
                         pack_opt,
                         assets_opt,
-                        overlay_upload_fallbacks,
+                        counters.overlay_upload_fallbacks,
                     );
-                    let added = self
+                    let added = match self
                         .renderer
-                        .add_overlay_page_cached(cache_key, &owned.as_page())?;
+                        .add_overlay_page_cached(cache_key, &owned.as_page())
+                    {
+                        Ok(id) => id,
+                        Err(err) if is_recoverable_residency_error(&err) => {
+                            *counters.overlay_upload_fallbacks =
+                                counters.overlay_upload_fallbacks.saturating_add(1);
+                            *counters.residency_failures =
+                                counters.residency_failures.saturating_add(1);
+                            self.renderer.add_overlay_page_placeholder()?
+                        }
+                        Err(err) => return Err(err.into()),
+                    };
                     debug_assert_eq!(added.get() as usize, self.uploaded_overlay_pages);
                     self.uploaded_overlay_pages += 1;
                 }
@@ -1666,35 +1740,20 @@ impl GpuScene {
         {
             return Ok(outcome);
         }
-
-        if self.pack_graph.is_some_and(|prev| prev != graph) {
-            self.world_admitted = false;
-            self.world_model = None;
-            self.world_instances.clear();
-            self.actor_models.clear();
-            self.actor_pool_caps.clear();
-            self.scene_worlds.clear();
-            self.failed_scene_worlds.clear();
-            self.portrait_bg_pages.clear();
-            self.failed_portrait_bgs.clear();
-            self.particle_pages.clear();
-            self.failed_particles.clear();
-        }
         self.pack_graph = Some(graph);
 
         let desc = app.descriptor();
-        let mut required: Vec<ResidencyKey> = Vec::new();
 
         // 3. Admit newly-ready actor & wearable models whose closures are resolved.
-        // Reserve +2 extra slots on hero/unit GPU pools so isolated offscreen portraits
-        // never contend with live match clones.
         for (_tpl, rig) in client.cast().ordered_rigs() {
-            let capacity = if rig.is_hero {
-                HERO_MODEL_POOL_CAPACITY + 2
-            } else {
-                UNIT_MODEL_POOL_CAPACITY + 2
-            };
-            if self.admit_actor_model(pack, assets, rig.model, rig.skin, capacity, &mut required)? {
+            if self.admit_actor_model(
+                pack,
+                assets,
+                rig.model,
+                rig.skin,
+                rig.is_hero,
+                counters.residency_failures,
+            )? {
                 outcome.mutated_3d = true;
             }
             if rig.is_hero && self.actor_models.contains_key(&(rig.model, rig.skin)) {
@@ -1704,8 +1763,8 @@ impl GpuScene {
                         assets,
                         w.model,
                         w.skin,
-                        capacity,
-                        &mut required,
+                        true,
+                        counters.residency_failures,
                     )? {
                         outcome.mutated_3d = true;
                     }
@@ -1713,12 +1772,15 @@ impl GpuScene {
             }
         }
 
-        // 4. Admit the main map world once its entire dependency closure + water flow are resolved.
-        if !self.world_admitted {
+        // 4. Admit the main map world once its dependency closure + water flow are resolved,
+        //    budgeted strictly against actual remaining `Resident` capacity.
+        if !self.world_admitted && !self.failed_world {
             let desc_world = desc.and_then(|d| d.map_world);
-            let world_key = desc_world
-                .and_then(|link| pack.key(link))
-                .or_else(|| pack.keys::<World>().next());
+            let world_key = if let Some(d) = desc {
+                d.map_world.and_then(|link| pack.key(link))
+            } else {
+                pack.keys::<World>().next()
+            };
             let flow_resolved = desc
                 .and_then(|d| d.water_flow)
                 .and_then(|link| pack.key(link))
@@ -1728,37 +1790,71 @@ impl GpuScene {
                 && flow_resolved
                 && assets.is_closure_resolved(pack, wkey)
             {
-                let mut upload = Upload::new(pack, assets, 768 << 20);
-                if let Some(flow) = gemdota2_client::hydrate::ready_water_flow(pack, assets, desc) {
-                    upload = upload.with_water_flow(flow);
-                }
-                let mut uploaded = if let Some(prepared) = prepared_world {
-                    upload.world_scene_prepared(
-                        prepared,
-                        world,
-                        WORLD_BUCKET_BUDGET,
-                        WORLD_MAX_BUFFER_BYTES,
-                    )?
+                let avail = self.renderer.available_budget();
+                let bucket_budget = WORLD_BUCKET_BUDGET.min(avail.remaining_buckets);
+                let buffer_budget = WORLD_MAX_BUFFER_BYTES
+                    .min(avail.remaining_vertex_bytes)
+                    .min(avail.remaining_index_bytes);
+                let staging_bytes =
+                    UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
+                if bucket_budget == 0 || buffer_budget == 0 || staging_bytes == 0 {
+                    self.failed_world = true;
+                    *counters.residency_failures = counters.residency_failures.saturating_add(1);
                 } else {
-                    upload.world_scene(world, WORLD_BUCKET_BUDGET, WORLD_MAX_BUFFER_BYTES)?
-                };
-                let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
-                    .map(|idx| world_pool_key(graph, desc_world, idx))
-                    .collect();
-                let model_map = upload.admit_into(
-                    &mut self.renderer,
-                    &mut self.projection,
-                    &gpu::limits(),
-                    &model_keys,
-                )?;
-                self.world_model = uploaded.static_model.map(|id| model_map[id.get() as usize]);
-                for inst in &mut uploaded.instances {
-                    inst.model = model_map[inst.model.get() as usize];
+                    let mut upload = Upload::new(pack, assets, staging_bytes);
+                    if let Some(flow) =
+                        gemdota2_client::hydrate::ready_water_flow(pack, assets, desc)
+                    {
+                        upload = upload.with_water_flow(flow);
+                    }
+                    let use_prepared = prepared_world.filter(|_| {
+                        bucket_budget == WORLD_BUCKET_BUDGET
+                            && buffer_budget == WORLD_MAX_BUFFER_BYTES
+                    });
+                    let staged = if let Some(prepared) = use_prepared {
+                        upload.world_scene_prepared(prepared, world, bucket_budget, buffer_budget)
+                    } else {
+                        upload.world_scene(world, bucket_budget, buffer_budget)
+                    };
+                    match staged {
+                        Ok(mut uploaded) => {
+                            let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
+                                .map(|idx| world_pool_key(b"world.pool.", graph, desc_world, idx))
+                                .collect();
+                            match upload.admit_into(
+                                &mut self.renderer,
+                                &mut self.projection,
+                                &gpu::limits(),
+                                &model_keys,
+                            ) {
+                                Ok(model_map) => {
+                                    self.world_model = uploaded
+                                        .static_model
+                                        .map(|id| model_map[id.get() as usize]);
+                                    for inst in &mut uploaded.instances {
+                                        inst.model = model_map[inst.model.get() as usize];
+                                    }
+                                    self.world_instances = uploaded.instances;
+                                    self.last_world_stats = Some(uploaded.stats);
+                                    self.world_admitted = true;
+                                    outcome.mutated_3d = true;
+                                }
+                                Err(err) if is_recoverable_residency_error(&err) => {
+                                    self.failed_world = true;
+                                    *counters.residency_failures =
+                                        counters.residency_failures.saturating_add(1);
+                                }
+                                Err(err) => return Err(err.into()),
+                            }
+                        }
+                        Err(err) if is_recoverable_residency_error(&err) => {
+                            self.failed_world = true;
+                            *counters.residency_failures =
+                                counters.residency_failures.saturating_add(1);
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
                 }
-                self.world_instances = uploaded.instances;
-                self.world_admitted = true;
-                required.extend(model_keys);
-                outcome.mutated_3d = true;
             }
         }
 
@@ -1769,15 +1865,14 @@ impl GpuScene {
                 assets,
                 graph,
                 link,
-                &mut required,
-                particle_upload_failures,
+                counters.particle_upload_failures,
+                counters.residency_failures,
             )? {
                 outcome.mutated_3d = true;
             }
         }
 
-        let readiness = self.renderer.prepare(&required)?;
-        self.last_readiness = Some(readiness);
+        self.renderer.prepare()?;
         self.last_synced_revision = revision;
         self.last_synced_assets = assets_resolved;
         Ok(outcome)
@@ -1789,8 +1884,8 @@ impl GpuScene {
         assets: &Assets,
         graph: [u8; 32],
         link: Link<Texture>,
-        required: &mut Vec<ResidencyKey>,
         particle_upload_failures: &mut u64,
+        residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
         if self.particle_pages.contains_key(&link) || self.failed_particles.contains(&link) {
             return Ok(false);
@@ -1810,12 +1905,19 @@ impl GpuScene {
             AssetState::Ready(_) => match texture_page(pack, assets, link) {
                 Ok(owned) => {
                     let rkey = pack_texture_cache_key(graph, link);
-                    let page = self
-                        .renderer
-                        .admit_page(rkey, Some(rkey), &owned.as_page())?;
-                    self.particle_pages.insert(link, page);
-                    required.push(rkey);
-                    Ok(true)
+                    match self.renderer.admit_page(rkey, Some(rkey), &owned.as_page()) {
+                        Ok(page) => {
+                            self.particle_pages.insert(link, page);
+                            Ok(true)
+                        }
+                        Err(err) if is_recoverable_residency_error(&err) => {
+                            self.failed_particles.insert(link);
+                            *particle_upload_failures = particle_upload_failures.saturating_add(1);
+                            *residency_failures = residency_failures.saturating_add(1);
+                            Ok(false)
+                        }
+                        Err(err) => Err(err.into()),
+                    }
                 }
                 Err(_) => {
                     self.failed_particles.insert(link);
@@ -1834,14 +1936,15 @@ impl GpuScene {
         client: &Client,
         offscreen: &OffscreenPasses,
         particle_upload_failures: &mut u64,
+        residency_failures: &mut u64,
     ) -> Result<bool, PresentError> {
         let app = client.session().app();
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return Ok(false);
         };
         let graph = pack.graph();
-        let mut required: Vec<ResidencyKey> = Vec::new();
         let mut mutated_buckets = false;
+        let mut admitted_any = false;
 
         for sp in &offscreen.scene_panels {
             for actor in &sp.actors {
@@ -1850,10 +1953,11 @@ impl GpuScene {
                     assets,
                     actor.model,
                     actor.skin,
-                    HERO_MODEL_POOL_CAPACITY + 2,
-                    &mut required,
+                    actor.is_hero,
+                    residency_failures,
                 )? {
                     mutated_buckets = true;
+                    admitted_any = true;
                 }
             }
             if let Some(wlink) = sp.world_link
@@ -1863,34 +1967,55 @@ impl GpuScene {
                 && let AssetState::Ready(world) = assets.get(wkey)
                 && assets.is_closure_resolved(pack, wkey)
             {
-                let mut upload = Upload::new(pack, assets, 768 << 20);
-                match upload.world_scene(
-                    world,
-                    SCENE_WORLD_BUCKET_BUDGET,
-                    SCENE_WORLD_MAX_BUFFER_BYTES,
-                ) {
-                    Ok(mut uploaded) => {
-                        let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
-                            .map(|idx| world_pool_key(graph, Some(wlink), idx))
-                            .collect();
-                        let model_map = upload.admit_into(
-                            &mut self.renderer,
-                            &mut self.projection,
-                            &gpu::limits(),
-                            &model_keys,
-                        )?;
-                        let static_model =
-                            uploaded.static_model.map(|id| model_map[id.get() as usize]);
-                        for inst in &mut uploaded.instances {
-                            inst.model = model_map[inst.model.get() as usize];
+                let avail = self.renderer.available_budget();
+                let bucket_budget = SCENE_WORLD_BUCKET_BUDGET.min(avail.remaining_buckets);
+                let buffer_budget = SCENE_WORLD_MAX_BUFFER_BYTES
+                    .min(avail.remaining_vertex_bytes)
+                    .min(avail.remaining_index_bytes);
+                let staging_bytes =
+                    UPLOAD_STAGING_BYTES.min(avail.remaining_payload_bytes as usize);
+                if bucket_budget == 0 || buffer_budget == 0 || staging_bytes == 0 {
+                    self.failed_scene_worlds.insert(wlink);
+                    *residency_failures = residency_failures.saturating_add(1);
+                } else {
+                    let mut upload = Upload::new(pack, assets, staging_bytes);
+                    match upload.world_scene(world, bucket_budget, buffer_budget) {
+                        Ok(mut uploaded) => {
+                            let model_keys: Vec<ResidencyKey> = (0..upload.pool_count())
+                                .map(|idx| {
+                                    world_pool_key(b"scene_world.pool.", graph, Some(wlink), idx)
+                                })
+                                .collect();
+                            match upload.admit_into(
+                                &mut self.renderer,
+                                &mut self.projection,
+                                &gpu::limits(),
+                                &model_keys,
+                            ) {
+                                Ok(model_map) => {
+                                    let static_model = uploaded
+                                        .static_model
+                                        .map(|id| model_map[id.get() as usize]);
+                                    for inst in &mut uploaded.instances {
+                                        inst.model = model_map[inst.model.get() as usize];
+                                    }
+                                    self.scene_worlds
+                                        .insert(wlink, (static_model, uploaded.instances));
+                                    mutated_buckets = true;
+                                    admitted_any = true;
+                                }
+                                Err(err) if is_recoverable_residency_error(&err) => {
+                                    self.failed_scene_worlds.insert(wlink);
+                                    *residency_failures = residency_failures.saturating_add(1);
+                                }
+                                Err(err) => return Err(err.into()),
+                            }
                         }
-                        self.scene_worlds
-                            .insert(wlink, (static_model, uploaded.instances));
-                        required.extend(model_keys);
-                        mutated_buckets = true;
-                    }
-                    Err(_) => {
-                        self.failed_scene_worlds.insert(wlink);
+                        Err(err) if is_recoverable_residency_error(&err) => {
+                            self.failed_scene_worlds.insert(wlink);
+                            *residency_failures = residency_failures.saturating_add(1);
+                        }
+                        Err(err) => return Err(err.into()),
                     }
                 }
             }
@@ -1907,11 +2032,17 @@ impl GpuScene {
                         AssetState::Ready(_) => match texture_page(pack, assets, bg.texture) {
                             Ok(owned) => {
                                 let rkey = pack_texture_cache_key(graph, bg.texture);
-                                let page =
-                                    self.renderer
-                                        .admit_page(rkey, Some(rkey), &owned.as_page())?;
-                                self.portrait_bg_pages.insert(bg.texture, page);
-                                required.push(rkey);
+                                match self.renderer.admit_page(rkey, Some(rkey), &owned.as_page()) {
+                                    Ok(page) => {
+                                        self.portrait_bg_pages.insert(bg.texture, page);
+                                        admitted_any = true;
+                                    }
+                                    Err(err) if is_recoverable_residency_error(&err) => {
+                                        self.failed_portrait_bgs.insert(bg.texture);
+                                        *residency_failures = residency_failures.saturating_add(1);
+                                    }
+                                    Err(err) => return Err(err.into()),
+                                }
                             }
                             Err(_) => {
                                 self.failed_portrait_bgs.insert(bg.texture);
@@ -1926,20 +2057,21 @@ impl GpuScene {
 
         for ps in &offscreen.particle_scenes {
             for draw in &ps.particles.draws {
-                let _ = self.admit_particle_texture(
+                if self.admit_particle_texture(
                     pack,
                     assets,
                     graph,
                     draw.texture,
-                    &mut required,
                     particle_upload_failures,
-                )?;
+                    residency_failures,
+                )? {
+                    admitted_any = true;
+                }
             }
         }
 
-        if !required.is_empty() {
-            let readiness = self.renderer.prepare(&required)?;
-            self.last_readiness = Some(readiness);
+        if admitted_any {
+            self.renderer.prepare()?;
         }
         Ok(mutated_buckets)
     }

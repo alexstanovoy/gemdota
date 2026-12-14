@@ -70,8 +70,9 @@ pub(crate) fn view_uniform(
     frusta[..6].copy_from_slice(&planes(view.view_projection));
     frusta[6..].copy_from_slice(&planes(view.light_projection));
     let e = view.environment.unwrap_or_default();
+    let fog_disabled = e.fog_start == 0.0 && e.fog_end == 0.0;
     if view.environment.is_some()
-        && (e.fog_end <= e.fog_start
+        && ((!fog_disabled && e.fog_end <= e.fog_start)
             || e.fog_exponent <= 0.0
             || e.shade
                 .iter()
