@@ -28,6 +28,11 @@ struct CaptureFixture {
 }
 
 static FIXTURE: OnceLock<CaptureFixture> = OnceLock::new();
+static NATIVE: OnceLock<NativeHarness> = OnceLock::new();
+
+fn native_harness() -> &'static NativeHarness {
+    NATIVE.get_or_init(|| NativeHarness::new().expect("native Vulkan harness"))
+}
 
 fn capture_out_dir() -> Option<PathBuf> {
     env::var_os("GEMDOTA_CAPTURE_OUT").map(PathBuf::from)
@@ -183,11 +188,11 @@ fn record_mid_solo_replay(path: &Path) {
 
 #[test]
 fn hero_mid_day_spectator() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let tc = cases::find_case("hero_mid_day_spectator").expect("registered case");
     let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-    let capture = assert_repeat_deterministic(&native, &spec)
+    let capture = assert_repeat_deterministic(native, &spec)
         .expect("hero_mid_day_spectator must be bitwise repeat-deterministic");
     let errs = tc.verify(&capture);
     expect(
@@ -252,13 +257,13 @@ fn record_four_quadrant_replay(path: &Path) {
 
 #[test]
 fn minimap_hero_icons_accurate_in_all_four_quadrants() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
 
     // 1. Registered FrameSpec capture case (`hud_minimap_hero_positions`, also verified Native vs Web).
     let tc = cases::find_case("hud_minimap_hero_positions").expect("registered minimap case");
     let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-    let cap = assert_repeat_deterministic(&native, &spec)
+    let cap = assert_repeat_deterministic(native, &spec)
         .expect("hud_minimap_hero_positions must be bitwise repeat-deterministic");
     expect(
         tc.verify(&cap),
@@ -295,9 +300,9 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
         batching: CaptureBatching::Indirect,
     };
 
-    let nw_se = assert_repeat_deterministic(&native, &make_spec("minimap_nw_se", 8))
+    let nw_se = assert_repeat_deterministic(native, &make_spec("minimap_nw_se", 8))
         .expect("NW/SE minimap capture repeat-deterministic");
-    let sw_ne = assert_repeat_deterministic(&native, &make_spec("minimap_sw_ne", 20))
+    let sw_ne = assert_repeat_deterministic(native, &make_spec("minimap_sw_ne", 20))
         .expect("SW/NE minimap capture repeat-deterministic");
     super::remove_if_exists(&replay_path);
 
@@ -333,13 +338,13 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
 
 #[test]
 fn map_mid_day_radiant_fow() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let rad_tc = cases::find_case("map_mid_day_radiant_fow").expect("registered case");
     let spec_tc = cases::find_case("hero_mid_day_spectator").expect("registered case");
 
     let rad_spec = rad_tc.build_spec(&fx.replay_path, &fx.pack_dir);
-    let rad_cap = assert_repeat_deterministic(&native, &rad_spec)
+    let rad_cap = assert_repeat_deterministic(native, &rad_spec)
         .expect("map_mid_day_radiant_fow must be bitwise repeat-deterministic");
     let spec_cap = native
         .capture(&spec_tc.build_spec(&fx.replay_path, &fx.pack_dir))
@@ -402,11 +407,11 @@ fn map_mid_day_radiant_fow() {
 
 #[test]
 fn map_mid_night_spectator() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let night_tc = cases::find_case("map_mid_night_spectator").expect("registered case");
     let night_spec = night_tc.build_spec(&fx.replay_path, &fx.pack_dir);
-    let night_cap = assert_repeat_deterministic(&native, &night_spec)
+    let night_cap = assert_repeat_deterministic(native, &night_spec)
         .expect("map_mid_night_spectator must be bitwise repeat-deterministic");
 
     let mut day_spec = night_spec.clone();
@@ -430,8 +435,8 @@ fn map_mid_night_spectator() {
 
 #[test]
 fn hud_hover_tooltips_and_camera_stability() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let baseline = native
         .capture(&base_tc.build_spec(&fx.replay_path, &fx.pack_dir))
@@ -445,7 +450,7 @@ fn hud_hover_tooltips_and_camera_stability() {
     ] {
         let tc = cases::find_case(id).expect("tooltip testcase registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-        let cap = assert_repeat_deterministic(&native, &spec)
+        let cap = assert_repeat_deterministic(native, &spec)
             .expect("HUD hover tooltip capture must be bitwise repeat-deterministic");
         let mut errs = tc.verify(&cap);
         errs.extend(cases::verify_camera_no_drift(&baseline, &cap));
@@ -464,10 +469,10 @@ fn hud_hover_tooltips_and_camera_stability() {
 
 #[test]
 fn native_vs_web_deterministic_parity() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
+    let native = native_harness();
     eprintln!("NATIVE_CAPTURE_ADAPTER: {:?}", native.adapter_info());
     let web = WebHarness::discover().expect("Chromium WebGPU harness");
-    let fx = fixture(&native);
+    let fx = fixture(native);
 
     let all = cases::all_cases();
     let specs: Vec<_> = all
@@ -540,8 +545,8 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     use gemdota2_present::{Presenter, capture::CaptureSpec};
     use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
 
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let replay_path = env::temp_dir().join(format!(
         "gemdota2_live_vs_rec_capture_{}.drp",
         std::process::id()
@@ -680,8 +685,8 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 fn hud_tooltip_fade_and_hover_delay() {
     use gemdota2_testkit::capture::PointerStep;
 
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
 
@@ -761,8 +766,8 @@ fn hud_tooltip_fade_and_hover_delay() {
 fn hud_tooltips_have_zero_unexpanded_percent_tokens() {
     use gemdota2_testkit::capture::PointerStep;
 
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let base_tc = cases::find_case("hero_mid_day_spectator").expect("baseline case");
     let base_spec = base_tc.build_spec(&fx.replay_path, &fx.pack_dir);
 
@@ -1114,12 +1119,12 @@ fn panorama_motion_colors_shadows_keyframes() {
 
 #[test]
 fn hud_offscreen_blur_and_scene_panel() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     let tc = cases::find_case("hud_offscreen_blur_and_scene_panel")
         .expect("registered offscreen blur/scene panel case");
     let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-    let capture = assert_repeat_deterministic(&native, &spec)
+    let capture = assert_repeat_deterministic(native, &spec)
         .expect("hud_offscreen_blur_and_scene_panel must be bitwise repeat-deterministic");
     let errs = tc.verify(&capture);
     expect(
@@ -1136,8 +1141,8 @@ fn hud_offscreen_blur_and_scene_panel() {
 
 #[test]
 fn wave_b2_hud_widgets_and_transport_bar_captures() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
 
     for id in [
         "hud_shop_combines_quickbuy_tooltip",
@@ -1148,7 +1153,7 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
     ] {
         let tc = cases::find_case(id).expect("Wave B2 testcase registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-        let cap = assert_repeat_deterministic(&native, &spec)
+        let cap = assert_repeat_deterministic(native, &spec)
             .expect("Wave B2 capture must be bitwise repeat-deterministic");
         let errs = tc.verify(&cap);
         expect(errs, Expected::contract(tc.description, Vec::new()));
@@ -1160,10 +1165,10 @@ fn wave_b2_hud_widgets_and_transport_bar_captures() {
     let rad_tc = cases::find_case("hud_scoreboard_radiant_fow").expect("radiant scoreboard case");
     let spec_tc = cases::find_case("hud_scoreboard_spectator").expect("spectator scoreboard case");
     let rad_cap =
-        assert_repeat_deterministic(&native, &rad_tc.build_spec(&fx.replay_path, &fx.pack_dir))
+        assert_repeat_deterministic(native, &rad_tc.build_spec(&fx.replay_path, &fx.pack_dir))
             .expect("radiant scoreboard repeat deterministic");
     let spec_cap =
-        assert_repeat_deterministic(&native, &spec_tc.build_spec(&fx.replay_path, &fx.pack_dir))
+        assert_repeat_deterministic(native, &spec_tc.build_spec(&fx.replay_path, &fx.pack_dir))
             .expect("spectator scoreboard repeat deterministic");
     let mut errs = rad_tc.verify(&rad_cap);
     errs.extend(spec_tc.verify(&spec_cap));
@@ -1195,7 +1200,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
     use heatel::panorama::{Attribute, Layout, Panel as XmlPanel, StyleInclude, parse_css};
     use std::collections::BTreeMap;
 
-    let native = NativeHarness::new().expect("native Vulkan harness");
+    let native = native_harness();
     let size = [640_u32, 360];
     let vp = Viewport::new(size[0] as i32, size[1] as i32).expect("viewport");
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -1552,8 +1557,8 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
 
 #[test]
 fn menu_dashboard_settings_and_hero_pick_captures() {
-    let native = NativeHarness::new().expect("native Vulkan harness");
-    let fx = fixture(&native);
+    let native = native_harness();
+    let fx = fixture(native);
     for id in [
         "menu_dashboard_home_play_replays",
         "menu_dashboard_popup_blur",
@@ -1562,7 +1567,7 @@ fn menu_dashboard_settings_and_hero_pick_captures() {
     ] {
         let tc = cases::find_case(id).expect("Wave B3 capture case registered");
         let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
-        let cap = assert_repeat_deterministic(&native, &spec)
+        let cap = assert_repeat_deterministic(native, &spec)
             .expect("Wave B3 menu/settings/pick capture must be bitwise repeat-deterministic");
         eprintln!(
             "B3_CAPTURE {id}: quads={} texts={} blur_regions={} scene_panels={} clamped={}",

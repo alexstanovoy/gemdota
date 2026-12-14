@@ -121,8 +121,19 @@ pub async fn request_headless_with_limits(
     required_limits: wgpu::Limits,
     require_compression: bool,
 ) -> Result<GpuContext, GpuError> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = request_adapter_inner(&instance, None).await?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let adapter = {
+        static HEADLESS_INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
+        let instance = HEADLESS_INSTANCE.get_or_init(|| {
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
+        });
+        request_adapter_inner(instance, None).await?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let adapter = {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        request_adapter_inner(&instance, None).await?
+    };
     open_device(adapter, label, required_limits, require_compression).await
 }
 
