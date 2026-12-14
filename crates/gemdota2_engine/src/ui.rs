@@ -4,8 +4,8 @@ mod controls;
 mod shop;
 mod tooltip;
 use crate::api::{
-    Action, Input, Instant, LobbyView, MatchSnapshot, Outcome, Perspective, Phase, Presented,
-    TickRate, WorldFrame,
+    Action, Control, Input, Instant, LobbyView, MatchSnapshot, Outcome, PauseRight, Perspective,
+    Phase, Presented, Speed, Tick, TickRate, WorldFrame,
 };
 use crate::input::Binding;
 use alloc::{collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
@@ -17,7 +17,7 @@ use dotaoss_proto::{
 use gemdota2_assets::AbilitySpecials;
 use gemdota2_ui::{
     ActionId, Error, Image, LayoutUnit, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio,
-    Ui, UiTime, Viewport, Work, hud,
+    Ui, UiText, UiTime, Viewport, Work, hud,
 };
 pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 
@@ -28,6 +28,16 @@ const TOP_FOCUS_BASE: u32 = 1 << 15;
 const TALENT_TOGGLE_KEY: u32 = (1 << 18) + 1;
 const TALENT_ATTR_KEY: u32 = (1 << 18) + 2;
 const TALENT_SLOT_BASE: u32 = (1 << 18) + 16;
+const TRANSPORT_PLAY_PAUSE_KEY: u32 = (1 << 19) + 1;
+const TRANSPORT_SKIP_BACK_60_KEY: u32 = (1 << 19) + 2;
+const TRANSPORT_SKIP_BACK_10_KEY: u32 = (1 << 19) + 3;
+const TRANSPORT_SKIP_FWD_10_KEY: u32 = (1 << 19) + 4;
+const TRANSPORT_SKIP_FWD_60_KEY: u32 = (1 << 19) + 5;
+const TRANSPORT_SCRUBBER_KEY: u32 = (1 << 19) + 6;
+const TRANSPORT_PERSP_RADIANT_KEY: u32 = (1 << 19) + 7;
+const TRANSPORT_PERSP_DIRE_KEY: u32 = (1 << 19) + 8;
+const TRANSPORT_PERSP_SPEC_KEY: u32 = (1 << 19) + 9;
+const TRANSPORT_SPEED_BASE: u32 = (1 << 19) + 16;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
 const MAX_MINIMAP_PINGS: usize = 8;
@@ -44,6 +54,16 @@ pub struct MinimapSprites {
     pub courier: Option<Image>,
     pub rune: Option<Image>,
     pub ping: Option<Image>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TransportState {
+    scrubbing: bool,
+    paused: bool,
+    tick: u32,
+    range: Option<(u32, u32)>,
+    rate_hz: u16,
+    revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +177,7 @@ pub struct MatchHud {
     map_bounds: Option<[i32; 4]>,
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
     pings: Vec<TimedPing>,
+    transport: TransportState,
     flipped: bool,
 }
 
@@ -213,8 +234,22 @@ impl MatchHud {
             map_bounds: None,
             minimap_frustum: None,
             pings: Vec::new(),
+            transport: TransportState {
+                revision: 1,
+                ..TransportState::default()
+            },
             flipped: false,
         }
+    }
+
+    #[must_use]
+    pub fn hud(&self) -> &hud::Hud {
+        &self.hud
+    }
+
+    #[must_use]
+    pub fn transport_visible(&self) -> bool {
+        self.hud.transport_visible()
     }
 
     /// Supply stock portrait, spell icon, and minimap images resolved from a mounted pack.
@@ -581,6 +616,7 @@ impl MatchHud {
             .sync(frame, inspected_seat, can_command, quotes, &self.item_icons)?;
         let shop_toggle = self.shop.toggle_action();
         let talents = self.build_talents(frame, player, can_command);
+        let transport = self.build_transport(snap, frame, player);
         let tip = self.resolve_tooltip(frame, player, unit);
         let shop = self.shop.view();
         let facts = hud::HudFacts {
@@ -623,6 +659,7 @@ impl MatchHud {
             buffs: &self.buffs,
             top,
             talents,
+            transport,
         };
         let work = self.hud.bind(now, &facts)?;
         self.shown = Some(DisplayedHud {
@@ -632,6 +669,102 @@ impl MatchHud {
                 .flatten(),
         });
         Ok(work)
+    }
+
+    fn build_transport(
+        &mut self,
+        snap: &MatchSnapshot<'_>,
+        frame: &WorldFrame<'_>,
+        player: Option<&PlayerView>,
+    ) -> hud::TransportView {
+        let auth = snap.authority;
+        let visible =
+            auth.pause == PauseRight::Local || auth.seek.is_some() || auth.perspectives.count() > 1;
+        let tick = frame.header().tick;
+        let range = auth.seek.map(|(lo, hi)| (lo.index(), hi.index().max(tick)));
+        self.transport.paused = snap.playback.is_some_and(|p| p.paused);
+        self.transport.tick = tick;
+        self.transport.range = range;
+        self.transport.rate_hz = frame.rate().hz();
+        if !visible {
+            self.transport.scrubbing = false;
+            return hud::TransportView::default();
+        }
+        let progress = range.map(|(lo, hi)| {
+            let span = hi.saturating_sub(lo);
+            if span == 0 {
+                Ratio::ZERO
+            } else {
+                Ratio::fraction(tick.saturating_sub(lo).min(span), span).unwrap_or(Ratio::ONE)
+            }
+        });
+        let perspective = match snap.viewpoint.perspective {
+            Perspective::Team(Team::Radiant) => hud::TransportPerspective::Radiant,
+            Perspective::Team(Team::Dire) => hud::TransportPerspective::Dire,
+            Perspective::Spectator | Perspective::Team(_) => hud::TransportPerspective::Spectator,
+        };
+        let allow_radiant = auth.perspectives.contains(Perspective::Team(Team::Radiant));
+        let allow_dire = auth.perspectives.contains(Perspective::Team(Team::Dire));
+        let allow_spectator = auth.perspectives.contains(Perspective::Spectator);
+        let focus_portrait = player.and_then(|p| self.hero_portraits.get(&p.hero).cloned());
+        let focus_name = player.and_then(|p| {
+            let seat_name = snap
+                .lobby
+                .seats
+                .iter()
+                .find(|s| s.slot == p.slot)
+                .map(|s| s.name.as_str())
+                .filter(|s| !s.is_empty());
+            if let Some(name) = seat_name {
+                return PlayerText::new(name).ok().map(UiText::Player);
+            }
+            let key = dotaoss_core::hero_def(p.hero)?.key;
+            self.hud.ui.token(key).ok().map(UiText::Token)
+        });
+        let rev = self.transport.revision;
+        let can_pause = auth.pause == PauseRight::Local;
+        let can_seek = range.is_some();
+        let can_rate = auth.rate;
+        let speed_quarters = snap
+            .playback
+            .map_or(Speed::Normal.quarters(), |p| p.speed.quarters());
+        let speed_steps = core::array::from_fn(|i| {
+            can_rate.then(|| ActionId::new(TRANSPORT_SPEED_BASE + i as u32, rev))
+        });
+        hud::TransportView {
+            visible: true,
+            can_pause,
+            can_seek,
+            can_rate,
+            paused: self.transport.paused,
+            speed_quarters,
+            progress,
+            perspective,
+            allow_radiant,
+            allow_dire,
+            allow_spectator,
+            focus_name,
+            focus_portrait,
+            play_pause: can_pause.then(|| ActionId::new(TRANSPORT_PLAY_PAUSE_KEY, rev)),
+            skip_back_60: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_BACK_60_KEY, rev)),
+            skip_back_10: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_BACK_10_KEY, rev)),
+            skip_fwd_10: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_FWD_10_KEY, rev)),
+            skip_fwd_60: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_FWD_60_KEY, rev)),
+            speed_steps,
+            persp_radiant: allow_radiant.then(|| ActionId::new(TRANSPORT_PERSP_RADIANT_KEY, rev)),
+            persp_dire: allow_dire.then(|| ActionId::new(TRANSPORT_PERSP_DIRE_KEY, rev)),
+            persp_spectator: allow_spectator.then(|| ActionId::new(TRANSPORT_PERSP_SPEC_KEY, rev)),
+            scrubber: can_seek.then(|| ActionId::new(TRANSPORT_SCRUBBER_KEY, rev)),
+        }
+    }
+
+    fn seek_from_ratio(&self, frac: Ratio) -> Option<Input> {
+        let (lo, hi) = self.transport.range?;
+        let span = u64::from(hi.saturating_sub(lo));
+        let delta = ((frac.raw().clamp(0, 65536) as u64 * span + 32768) >> 16) as u32;
+        Some(Input::Transport(Control::Seek(Tick::from_record(
+            lo.saturating_add(delta).min(hi),
+        ))))
     }
 
     fn resolve_tooltip(
@@ -1133,6 +1266,38 @@ impl MatchHud {
         shift: bool,
         alt: bool,
     ) -> Result<Option<HudPress>, Error> {
+        if matches!(event, PointerEvent::Lost) {
+            self.transport.scrubbing = false;
+        }
+        if let PointerEvent::Up(_) = event
+            && self.transport.scrubbing
+        {
+            self.transport.scrubbing = false;
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            return Ok(None);
+        }
+        if let PointerEvent::Move(pt) = event
+            && self.transport.scrubbing
+        {
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            if let Some(frac) = self.hud.scrubber_fraction(pt)
+                && let Some(cmd) = self.seek_from_ratio(frac)
+            {
+                return Ok(Some(HudPress::Command(cmd)));
+            }
+            return Ok(None);
+        }
+        if let PointerEvent::Down(pt) = event
+            && self.transport.range.is_some()
+            && let Some(frac) = self.hud.scrubber_hit_fraction(pt)
+        {
+            let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
+            self.transport.scrubbing = true;
+            if let Some(cmd) = self.seek_from_ratio(frac) {
+                return Ok(Some(HudPress::Command(cmd)));
+            }
+            return Ok(None);
+        }
         if let PointerEvent::Down(pt) | PointerEvent::Up(pt) = event
             && let Some(uv) = self.hud.minimap_uv(pt)
             && let Some(world) = self.minimap_uv_to_world(uv)
@@ -1153,6 +1318,64 @@ impl MatchHud {
         if let Some(action) = target.action {
             if !self.hud.ui.is_current(target) {
                 return Ok(None);
+            }
+            if action.key() == TRANSPORT_PLAY_PAUSE_KEY {
+                let ctrl = if self.transport.paused {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                };
+                return Ok(Some(HudPress::Command(Input::Transport(ctrl))));
+            }
+            if matches!(
+                action.key(),
+                TRANSPORT_SKIP_BACK_60_KEY
+                    | TRANSPORT_SKIP_BACK_10_KEY
+                    | TRANSPORT_SKIP_FWD_10_KEY
+                    | TRANSPORT_SKIP_FWD_60_KEY
+            ) {
+                if let Some((lo, hi)) = self.transport.range {
+                    let hz = u32::from(self.transport.rate_hz.max(1));
+                    let target_tick = match action.key() {
+                        TRANSPORT_SKIP_BACK_60_KEY => {
+                            self.transport.tick.saturating_sub(hz * 60).max(lo)
+                        }
+                        TRANSPORT_SKIP_BACK_10_KEY => {
+                            self.transport.tick.saturating_sub(hz * 10).max(lo)
+                        }
+                        TRANSPORT_SKIP_FWD_10_KEY => {
+                            self.transport.tick.saturating_add(hz * 10).min(hi)
+                        }
+                        _ => self.transport.tick.saturating_add(hz * 60).min(hi),
+                    };
+                    return Ok(Some(HudPress::Command(Input::Transport(Control::Seek(
+                        Tick::from_record(target_tick),
+                    )))));
+                }
+                return Ok(None);
+            }
+            if let Some(step) = action.key().checked_sub(TRANSPORT_SPEED_BASE)
+                && let Some(&quarters) = hud::TRANSPORT_SPEED_QUARTERS.get(step as usize)
+                && let Some(speed) = Speed::from_quarters(quarters)
+            {
+                return Ok(Some(HudPress::Command(Input::Transport(Control::Rate(
+                    speed,
+                )))));
+            }
+            if action.key() == TRANSPORT_PERSP_RADIANT_KEY {
+                return Ok(Some(HudPress::Command(Input::Perspective(
+                    Perspective::Team(Team::Radiant),
+                ))));
+            }
+            if action.key() == TRANSPORT_PERSP_DIRE_KEY {
+                return Ok(Some(HudPress::Command(Input::Perspective(
+                    Perspective::Team(Team::Dire),
+                ))));
+            }
+            if action.key() == TRANSPORT_PERSP_SPEC_KEY {
+                return Ok(Some(HudPress::Command(Input::Perspective(
+                    Perspective::Spectator,
+                ))));
             }
             if action.key() == TALENT_TOGGLE_KEY {
                 self.talent_open = !self.talent_open;

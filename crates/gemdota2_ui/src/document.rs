@@ -224,6 +224,29 @@ impl Ui {
                 self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
             }
         }
+        if matches!(xml.kind.as_str(), "Slider" | "SlottedSlider") {
+            for part_id in ["SliderTrack", "SliderTrackProgress", "SliderThumb"] {
+                if self.nodes[slot]
+                    .children
+                    .iter()
+                    .any(|&c| self.rows[c].name.as_deref() == Some(part_id))
+                {
+                    continue;
+                }
+                let piece = Xml {
+                    kind: "Panel".into(),
+                    id: Some(part_id.into()),
+                    attributes: vec![heatel::panorama::Attribute {
+                        name: "hittest".into(),
+                        value: "false".into(),
+                    }],
+                    ..Default::default()
+                };
+                let n = self.nodes[slot].children.len();
+                self.nodes[slot].children.push(self.rows.len());
+                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+            }
+        }
         self.nodes[slot].end = self.rows.len();
         Ok(())
     }

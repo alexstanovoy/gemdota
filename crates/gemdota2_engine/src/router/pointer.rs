@@ -99,11 +99,19 @@ impl InputRouter {
             Gesture::Down => {
                 self.captured.get_or_insert((input.source, hover));
                 match button {
+                    Some(crate::api::HudPress::Command(command)) => {
+                        self.cancel();
+                        KeyRoute::Issue(command)
+                    }
                     Some(crate::api::HudPress::FocusWorld(pos)) => KeyRoute::FocusWorld(pos),
                     Some(crate::api::HudPress::MinimapPing(pos)) => KeyRoute::MinimapPing(pos),
                     _ => KeyRoute::Ignored,
                 }
             }
+            Gesture::Move => match button {
+                Some(crate::api::HudPress::Command(command)) => KeyRoute::Issue(command),
+                _ => KeyRoute::Ignored,
+            },
             Gesture::Up => match self.captured.take() {
                 Some((_, Hover::Panel(_))) => {
                     button.map_or(KeyRoute::Ignored, |button| match button {

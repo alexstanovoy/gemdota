@@ -608,6 +608,49 @@ impl Ui {
                     self.changed.push(self.rows[j].id);
                 }
             }
+            if matches!(self.rows[i].kind.as_str(), "Slider" | "SlottedSlider")
+                && self.rows[i].classes.iter().any(|s| s == "HorizontalSlider")
+            {
+                let split = self.rows[i].value.unwrap_or_default().apply(room[0]);
+                match self.rows[j].name.as_deref() {
+                    Some("SliderTrackProgress") => {
+                        let h = self.nodes[j].cache.size[1].max(U::ZERO);
+                        let y = base.origin[1] + (room[1] - h).scaled(1, 2);
+                        let cache = &mut self.nodes[j].cache;
+                        if cache.size != [split, h] {
+                            cache.size = [split, h];
+                            cache.arranged = None;
+                        }
+                        self.arrange(
+                            j,
+                            Placement {
+                                origin: [base.origin[0], y],
+                                ..base
+                            },
+                            work,
+                        );
+                        continue;
+                    }
+                    Some("SliderThumb") => {
+                        let thumb_w = self.nodes[j].cache.size[0];
+                        let thumb_h = self.nodes[j].cache.size[1];
+                        let max_x = (room[0] - thumb_w).max(U::ZERO);
+                        let x =
+                            base.origin[0] + (split - thumb_w.scaled(1, 2)).clamp(U::ZERO, max_x);
+                        let y = base.origin[1] + (room[1] - thumb_h).scaled(1, 2);
+                        self.arrange(
+                            j,
+                            Placement {
+                                origin: [x, y],
+                                ..base
+                            },
+                            work,
+                        );
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             let cache = &self.nodes[j].cache;
             let origin = if l.fixed_position {
                 let bounds = self.viewport.bounds();

@@ -111,6 +111,8 @@ def check_non_rust(path, text):
         forbid(path, text, "G1 host time", r"\b(?:Date\.now|performance\.now|setInterval|setTimeout)\s*\(")
         if path.endswith(".js"):
             forbid(path, text, "G31 thin host JS key map", r"\bKEY_MAP\b|['\"]Key[A-Z]['\"]\s*:")
+        if path.startswith("crates/gemdota2_web/"):
+            no_host_transport_chrome_web(path, text)
 
 
 def clock_access(name, path, text):
@@ -188,6 +190,25 @@ def thin_hosts(name, path, text):
             text,
             "G31 thin host table",
             r'\bfn\s+(?:key_name|parse_perspective|format_replay_title)\b|\bKeyCode\s*::\s*KeyA\b|\bSPEED_STEPS\b|"(?:radiant|dire|spectator)"|\bSpeed\s*::',
+        )
+
+
+def no_host_transport_chrome_web(path, text):
+    forbid(
+        path,
+        text,
+        "G33 no host replay transport chrome",
+        r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|center_hero|playPause|seekBack|seekFwd|centerHero|updateControls|fmtClock)\b|data-side\b",
+    )
+
+
+def no_host_transport_chrome(name, path, text):
+    if name in ("native", "web") and "/src/" in path and path != "crates/gemdota2_web/src/capture.rs":
+        forbid(
+            path,
+            text,
+            "G33 no host replay transport chrome",
+            r"\b(?:transport_pause|transport_resume|transport_speed|transport_seek|set_perspective|transport_status|set_transport_speed|center_hero|update_title|set_title|TransportStatus|SessionMode)\b",
         )
 
 
@@ -327,6 +348,7 @@ def sources():
             no_device_limits(name, path, text)
             single_pack_residency(name, path, text)
             thin_hosts(name, path, text)
+            no_host_transport_chrome(name, path, text)
             single_gpu_bootstrap(name, path, text)
             world_ownership(name, path, text)
             single_host_clock(name, path, text)

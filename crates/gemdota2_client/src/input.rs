@@ -1,6 +1,6 @@
 //! Unified platform-neutral W3C input event vocabulary and transport status projection.
-use dotaoss_proto::{EntityId, SlotId, Team};
-use gemdota2_engine::api::{Authority, Gesture, Perspective, Speed};
+use dotaoss_proto::{EntityId, SlotId};
+use gemdota2_engine::api::{Authority, Gesture, Perspective};
 use gemdota2_ui::Pointer;
 
 /// Modifier keys held during a physical keyboard edge.
@@ -36,7 +36,7 @@ pub enum HostEvent<'a> {
     },
 }
 
-/// Snapshot of transportable playback state for native window titlebars and web UI controls.
+/// Snapshot of transportable playback state for headless inspection and Panorama binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransportStatus {
     pub tick: u32,
@@ -50,54 +50,6 @@ pub struct TransportStatus {
     pub focus_seat: Option<SlotId>,
     pub selected_unit: Option<EntityId>,
     pub finished: bool,
-}
-
-impl TransportStatus {
-    /// Formatted window title describing clock, speed, transport state, and viewpoint.
-    #[must_use]
-    pub fn title(&self) -> String {
-        let secs = self.game_micros / 1_000_000;
-        let sign = if secs < 0 { "-" } else { "" };
-        let abs = secs.unsigned_abs();
-        let speed = Speed::from_quarters(self.speed_quarters)
-            .unwrap_or(Speed::Normal)
-            .label();
-        let state = if self.finished {
-            "END"
-        } else if self.paused {
-            "PAUSED"
-        } else {
-            "PLAY"
-        };
-        let side = match self.perspective {
-            Perspective::Spectator => "Spectator",
-            Perspective::Team(Team::Radiant) => "Radiant",
-            Perspective::Team(Team::Dire) => "Dire",
-            Perspective::Team(_) => "Team",
-        };
-        format!(
-            "DotaOSS | {sign}{:02}:{:02} | {speed} {state} | {side}",
-            abs / 60,
-            abs % 60
-        )
-    }
-
-    /// Compact JSON representation for browser control overlays.
-    #[must_use]
-    pub fn to_json(&self) -> String {
-        let side = self.perspective.as_str();
-        format!(
-            "{{\"tick\":{},\"first_tick\":{},\"last_keyframe_tick\":{},\"rate_hz\":{},\"game_micros\":{},\"paused\":{},\"speed_quarters\":{},\"perspective\":\"{side}\",\"finished\":{}}}",
-            self.tick,
-            self.first_tick,
-            self.last_keyframe_tick,
-            self.rate_hz,
-            self.game_micros,
-            self.paused,
-            self.speed_quarters,
-            self.finished,
-        )
-    }
 }
 
 /// Resolve physical pan key slots (`0=left, 1=right, 2=up, 3=down`) from W3C `KeyboardEvent.code`

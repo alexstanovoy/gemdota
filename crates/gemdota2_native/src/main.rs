@@ -166,7 +166,6 @@ struct WindowHost {
     surface: Option<SurfaceState<'static>>,
     modifiers: ModifiersState,
     cursor: [u32; 2],
-    last_title: String,
 }
 
 impl WindowHost {
@@ -194,18 +193,6 @@ impl WindowHost {
             && let Err(err) = self.presenter.send_all(|msg| net.send(msg))
         {
             eprintln!("network send error: {err}");
-        }
-    }
-
-    fn update_title(&mut self, at: EngineInstant) {
-        let Some(window) = &self.window else { return };
-        let Some(status) = self.presenter.transport_status(at) else {
-            return;
-        };
-        let title = status.title();
-        if title != self.last_title {
-            window.set_title(&title);
-            self.last_title = title;
         }
     }
 }
@@ -374,7 +361,6 @@ impl ApplicationHandler for WindowHost {
                 {
                     eprintln!("audio recover error: {err}");
                 }
-                self.update_title(at);
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -479,7 +465,6 @@ fn main() -> io::Result<()> {
         surface: None,
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
-        last_title: String::new(),
     };
     event_loop
         .run_app(&mut host)

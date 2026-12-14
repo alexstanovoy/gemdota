@@ -410,6 +410,51 @@ class Gates(unittest.TestCase):
         gates.direct_layer_deps("draw", {"dependencies": {"blake3": {"workspace": True}}})
         gates.direct_layer_deps("client", {"dependencies": {"gemdota2_draw": {"workspace": True}}})
 
+    def test_g33_forbids_host_transport_chrome_and_titlebars(self):
+        gates.no_host_transport_chrome(
+            "native",
+            "crates/gemdota2_native/src/main.rs",
+            'Window::default_attributes().with_title("DotaOSS");',
+        )
+        gates.no_host_transport_chrome(
+            "web",
+            "crates/gemdota2_web/src/lib.rs",
+            "pub fn pointer_event(&mut self, micros: u64) {}",
+        )
+        gates.no_host_transport_chrome(
+            "web",
+            "crates/gemdota2_web/src/capture.rs",
+            "let _ = presenter.transport_status(at);",
+        )
+        gates.check_non_rust(
+            "crates/gemdota2_web/index.html",
+            '<canvas id="canvas"></canvas><button id="loadBtn">Load</button>',
+        )
+        for crate, path, bad in (
+            ("native", "crates/gemdota2_native/src/main.rs", "fn update_title(&mut self) {}"),
+            ("native", "crates/gemdota2_native/src/main.rs", "window.set_title(&title);"),
+            ("native", "crates/gemdota2_native/src/main.rs", "let s = self.presenter.transport_status(at);"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_pause(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_resume(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_speed(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_seek(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn set_perspective(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn transport_status(&mut self) {}"),
+            ("web", "crates/gemdota2_web/src/lib.rs", "pub fn center_hero(&mut self) {}"),
+        ):
+            with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
+                gates.no_host_transport_chrome(crate, path, bad)
+        for path, bad in (
+            ("crates/gemdota2_web/index.html", '<button id="playPause">Pause</button>'),
+            ("crates/gemdota2_web/index.html", '<button id="seekBack">-5s</button>'),
+            ("crates/gemdota2_web/index.html", '<button data-side="radiant">Radiant</button>'),
+            ("crates/gemdota2_web/index.html", "client.transport_seek(t, 10);"),
+            ("crates/gemdota2_web/client.js", "client.set_perspective(t, side);"),
+            ("crates/gemdota2_web/client.js", "function fmtClock(ms) { return ''; }"),
+        ):
+            with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G33"):
+                gates.check_non_rust(path, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

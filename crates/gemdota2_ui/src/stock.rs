@@ -158,7 +158,7 @@ impl Ui {
             self.rows[i].value = value;
             if matches!(
                 self.rows[i].kind.as_str(),
-                "ProgressBar" | "CircularProgressBar"
+                "ProgressBar" | "CircularProgressBar" | "Slider" | "SlottedSlider"
             ) {
                 self.invalidate(i, false);
             }

@@ -672,10 +672,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         .hydrate_pack(1_000_000)
         .expect("hydrate web pack");
     let web_pack_json = web_client.pack_status();
-    let web_replay_json = web_client
-        .transport_status(1_000_000)
-        .expect("status")
-        .unwrap();
+    let web_phase = web_client.phase();
     expect(
         (
             done,
@@ -684,7 +681,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
             web_pack_json.contains("\"terrain\":true"),
             web_pack_json.contains("\"hud\":true"),
             web_pack_json.contains("\"audio\":true"),
-            web_replay_json.contains("\"perspective\":\"spectator\""),
+            web_phase == "Playing",
         ),
         Expected::contract(
             "WebClient streams HTTP 206 pack shards and hydrates world, terrain, HUD, and audio",

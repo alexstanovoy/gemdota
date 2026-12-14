@@ -22,9 +22,10 @@ pub use shop::{
 mod status;
 mod talents;
 mod tooltip;
+mod transport;
 pub use crate::SpecialValue;
 use crate::{
-    Document, Error, PanelId, Stock, Ui, UiTime, Work,
+    Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work,
     stock::{element, root},
 };
 use slots::Slots;
@@ -32,6 +33,7 @@ pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{BuffSlot, HeroStats, Resource, Stats, TopBar, TopPlayer};
 pub use talents::{TalentChoice, TalentTier, TalentTreeView};
 pub use tooltip::{Details, Edge, TOOLTIP_HOVER_DELAY_MICROS, Tooltip, TooltipBody};
+pub use transport::{TRANSPORT_SPEED_QUARTERS, TransportPerspective, TransportView};
 
 macro_rules! id {
     ($name:ident) => {
@@ -71,6 +73,7 @@ pub struct HudFacts<'a> {
     pub buffs: &'a [BuffSlot],
     pub top: TopBar,
     pub talents: TalentTreeView,
+    pub transport: TransportView,
     pub gold: i32,
     pub flipped: bool,
 }
@@ -86,6 +89,7 @@ pub struct Hud {
     tooltips: tooltip::Tooltips,
     status: status::Status,
     talents: talents::Talents,
+    transport: transport::Transport,
     minimap: PanelId,
     minimap_frame: PanelId,
     coin: PanelId,
@@ -121,7 +125,7 @@ impl Hud {
         tree.children.retain(|child| {
             matches!(
                 child.id.as_deref(),
-                Some("HUDElements" | "GameEndContainer" | "Tooltips")
+                Some("HUDElements" | "GameEndContainer" | "Tooltips" | "spectator_options")
             )
         });
         let elements = element(tree, "HUDElements")?;
@@ -156,6 +160,7 @@ impl Hud {
         scoreboard::compose(&mut stock, &mut doc)?;
         chat::compose(&mut stock, &mut doc, chat_capacity)?;
         talents::compose(&mut stock, &mut doc)?;
+        transport::compose(&mut stock, &mut doc)?;
         tooltip::compose(&mut stock, &mut doc)?;
         let mut ui = stock.mount(doc)?;
         // This binding presents a single inspected unit. The native group
@@ -173,6 +178,7 @@ impl Hud {
         let coin = ui.named("GoldLabel")?;
         let status = status::Status::new(&mut ui)?;
         let talents = talents::Talents::new(&mut ui)?;
+        let transport = transport::Transport::new(&mut ui)?;
         Ok(Self {
             ui,
             slots,
@@ -184,6 +190,7 @@ impl Hud {
             chat,
             status,
             talents,
+            transport,
             minimap,
             minimap_frame,
             coin,
@@ -248,6 +255,21 @@ impl Hud {
     pub fn stat_branch_panel(&self) -> Option<PanelId> {
         self.talents.stat_branch_panel()
     }
+    pub fn transport_visible(&self) -> bool {
+        self.transport.visible()
+    }
+    pub fn transport_panel(&self) -> Option<PanelId> {
+        self.transport.panel()
+    }
+    pub fn scrubber_panel(&self) -> Option<PanelId> {
+        self.transport.scrubber_panel()
+    }
+    pub fn scrubber_fraction(&self, point: [LayoutUnit; 2]) -> Option<Ratio> {
+        self.transport.scrubber_fraction(&self.ui, point)
+    }
+    pub fn scrubber_hit_fraction(&self, point: [LayoutUnit; 2]) -> Option<Ratio> {
+        self.transport.scrubber_hit_fraction(&self.ui, point)
+    }
     pub fn shop_item_at_panel(&self, panel: PanelId) -> Option<ItemId> {
         self.shop.item_at_panel(&self.ui, panel)
     }
@@ -280,6 +302,9 @@ impl Hud {
         self.feed.bind(&mut self.ui, at, facts.kills)?;
         self.status.bind(&mut self.ui, facts)?;
         self.talents.bind(&mut self.ui, &facts.talents)?;
+        let root_panel = self.ui.root();
+        self.transport
+            .bind(&mut self.ui, root_panel, &facts.transport)?;
         if self.last_gold != Some(facts.gold) {
             self.ui.number(self.coin, "gold", facts.gold)?;
             self.last_gold = Some(facts.gold);

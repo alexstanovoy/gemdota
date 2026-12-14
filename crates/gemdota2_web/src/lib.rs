@@ -7,8 +7,8 @@ use gemdota2_assets::{
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Control, Gesture, HostEvent, HostTime, Input, Instant, Match, Modifiers,
-    PRODUCT_SAFE, Perspective, Pointer, Presenter, Role, Tick,
+    AllyClick, Clock, Gesture, HostEvent, HostTime, Input, Instant, Match, Modifiers, PRODUCT_SAFE,
+    Perspective, Pointer, Presenter, Role,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -202,49 +202,6 @@ impl WebClient {
             .map_err(|e| e.to_string())
     }
 
-    pub fn transport_pause(&mut self, micros: u64) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        self.presenter
-            .input(at, Input::Transport(Control::Pause))
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn transport_resume(&mut self, micros: u64) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        self.presenter
-            .input(at, Input::Transport(Control::Resume))
-            .map_err(|e| e.to_string())
-    }
-
-    /// `quarters`: 1 = 0.25x, 2 = 0.5x, 4 = 1x, 8 = 2x, 16 = 4x, 32 = 8x.
-    pub fn transport_speed(&mut self, micros: u64, quarters: u8) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        self.presenter
-            .set_transport_speed(at, quarters)
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn transport_seek(&mut self, micros: u64, tick: u32) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        self.presenter
-            .input(at, Input::Transport(Control::Seek(Tick::from_record(tick))))
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn set_perspective(&mut self, micros: u64, perspective: &str) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        let view: Perspective = perspective.parse().map_err(str::to_owned)?;
-        self.presenter
-            .input(at, Input::Perspective(view))
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn center_hero(&mut self, micros: u64) -> Result<(), String> {
-        let at = self.stamp(micros)?;
-        self.presenter.center_on_hero(at);
-        Ok(())
-    }
-
     /// Verify a cooked descriptor + HTTP range manifest and return `[offset, len, total]`
     /// for fetching the pack index via HTTP 206.
     pub fn begin_pack(
@@ -341,12 +298,6 @@ impl WebClient {
         let at = self.stamp(micros)?;
         self.presenter.hydrate_pack(at);
         Ok(())
-    }
-
-    /// Compact JSON snapshot of transportable playback state, or `None` when none applies.
-    pub fn transport_status(&mut self, micros: u64) -> Result<Option<String>, String> {
-        let at = self.stamp(micros)?;
-        Ok(self.presenter.transport_status(at).map(|s| s.to_json()))
     }
 
     /// Compact JSON snapshot of mounted pack hydration state.

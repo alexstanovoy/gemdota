@@ -3,18 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DotaOSS Standalone Replay Viewer</title>
+<title>DotaOSS</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #0e1116; color: #e6edf3; font: 13px/1.4 system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
-  header, footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; }
-  footer { border-bottom: 0; border-top: 1px solid #30363d; }
-  button, select, input[type="text"] { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; padding: 4px 8px; font: inherit; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; background: #161b22; border-bottom: 1px solid #30363d; }
+  button, input[type="text"] { background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 4px; padding: 4px 8px; font: inherit; }
   button:hover { background: #30363d; cursor: pointer; }
-  button.active { background: #1f6feb; border-color: #388bfd; }
   #stage { flex: 1; position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; background: #000; }
   canvas { width: 100%; height: 100%; display: block; }
-  #seek { flex: 1; min-width: 140px; }
   #status { margin-left: auto; color: #8b949e; font-variant-numeric: tabular-nums; }
   #pump { position: fixed; width: 1px; height: 1px; pointer-events: none; animation: frame-pump 16ms linear infinite; }
   @keyframes frame-pump { from { opacity: 0.99; } to { opacity: 1; } }
@@ -22,38 +19,16 @@
 </head>
 <body>
 <header>
-  <strong>DotaOSS Replay</strong>
-  <label>Replay <input id="replayFile" type="file" accept=".drp"></label>
+  <strong>DotaOSS</strong>
+  <label>File <input id="recordingFile" type="file" accept=".drp"></label>
   <label>Pack URL <input id="packUrl" type="text" size="24" placeholder="/pack"></label>
   <button id="loadBtn">Load</button>
-  <span id="status">Idle — choose a .drp replay or pass ?replay=...&amp;pack=...</span>
+  <span id="status">Idle — choose a .drp file or pass ?replay=...&amp;pack=...</span>
 </header>
 <div id="stage">
   <canvas id="canvas" width="1280" height="720"></canvas>
   <div id="pump" aria-hidden="true"></div>
 </div>
-<footer>
-  <button id="playPause">Pause</button>
-  <button id="seekBack">-5s</button>
-  <button id="seekFwd">+5s</button>
-  <input id="seek" type="range" min="0" max="100" value="0">
-  <label>Speed
-    <select id="speed">
-      <option value="1">0.25x</option>
-      <option value="2">0.5x</option>
-      <option value="4" selected>1x</option>
-      <option value="8">2x</option>
-      <option value="16">4x</option>
-      <option value="32">8x</option>
-    </select>
-  </label>
-  <span role="group" aria-label="Perspective">
-    <button data-side="radiant">Radiant</button>
-    <button data-side="dire">Dire</button>
-    <button data-side="spectator" class="active">Spectator</button>
-  </span>
-  <button id="centerHero">Center Hero</button>
-</footer>
 <script type="module">
 import init, { WebClient } from "./pkg/gemdota2_web.js";
 import { bindWebClient, loadWebPack, toMicros } from "./client.js";
@@ -61,15 +36,9 @@ import { bindWebClient, loadWebPack, toMicros } from "./client.js";
 const $ = id => document.getElementById(id);
 const canvas = $("canvas");
 const statusEl = $("status");
-const seekEl = $("seek");
-const speedEl = $("speed");
-const playPauseEl = $("playPause");
-const sideButtons = [...document.querySelectorAll("button[data-side]")];
 
 let client = null;
 let host = null;
-let lastStatus = null;
-let seeking = false;
 let ready = false;
 let lastMs = 0;
 
@@ -77,13 +46,6 @@ const stamp = ms => {
     if (ms > lastMs) lastMs = ms;
     return toMicros(lastMs);
 };
-
-function fmtClock(micros) {
-    const secs = Math.trunc(micros / 1_000_000);
-    const sign = secs < 0 ? "-" : "";
-    const abs = Math.abs(secs);
-    return `${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
-}
 
 function syncCanvasSize() {
     const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -96,23 +58,7 @@ function syncCanvasSize() {
     }
 }
 
-function updateControls(info) {
-    if (!info) return;
-    lastStatus = info;
-    playPauseEl.textContent = info.paused ? "Resume" : "Pause";
-    speedEl.value = String(info.speed_quarters);
-    for (const btn of sideButtons) {
-        btn.classList.toggle("active", btn.dataset.side === info.perspective);
-    }
-    seekEl.min = String(info.first_tick);
-    seekEl.max = String(Math.max(info.first_tick, info.last_keyframe_tick, info.tick));
-    if (!seeking) seekEl.value = String(info.tick);
-    const pack = JSON.parse(client.pack_status());
-    const state = info.finished ? "END" : info.paused ? "PAUSED" : "PLAY";
-    statusEl.textContent = `${fmtClock(info.game_micros)} | tick ${info.tick} | ${state} | ${info.perspective} | assets ${pack.ready}/${pack.ready + pack.pending + pack.missing} (actors ${pack.actors})`;
-}
-
-async function openReplayBytes(bytes, packBase, perspective, eventMs) {
+async function openRecordingBytes(bytes, packBase, perspective, eventMs) {
     if (host) {
         host.close();
         host = null;
@@ -122,7 +68,7 @@ async function openReplayBytes(bytes, packBase, perspective, eventMs) {
         client = null;
     }
     syncCanvasSize();
-    statusEl.textContent = "Opening replay...";
+    statusEl.textContent = "Opening recording...";
     client = WebClient.open_recording(bytes, stamp(eventMs), perspective);
     await client.attach_canvas(canvas);
     client.resize(canvas.width, canvas.height);
@@ -134,32 +80,32 @@ async function openReplayBytes(bytes, packBase, perspective, eventMs) {
         });
         client.hydrate_pack(host.stamp(lastMs));
         statusEl.textContent = `Pack ready: ${summary.loaded}/${summary.shards} shards`;
+    } else {
+        statusEl.textContent = client.phase();
     }
-    const raw = client.transport_status(host.stamp(lastMs));
-    if (raw) updateControls(JSON.parse(raw));
 }
 
 async function loadFromParams(eventMs) {
     const params = new URLSearchParams(window.location.search);
-    const replayUrl = params.get("replay");
+    const url = params.get("replay");
     const packUrl = params.get("pack") ?? "";
     const side = params.get("perspective") ?? "spectator";
     if (packUrl) $("packUrl").value = packUrl;
-    if (!replayUrl) return;
-    statusEl.textContent = `Fetching ${replayUrl}...`;
-    const resp = await fetch(replayUrl, { cache: "no-store" });
-    if (!resp.ok) throw new Error(`replay HTTP ${resp.status}`);
+    if (!url) return;
+    statusEl.textContent = `Fetching ${url}...`;
+    const resp = await fetch(url, { cache: "no-store" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const bytes = new Uint8Array(await resp.arrayBuffer());
-    await openReplayBytes(bytes, packUrl, side, eventMs);
+    await openRecordingBytes(bytes, packUrl, side, eventMs);
 }
 
 $("loadBtn").addEventListener("click", async event => {
     try {
-        const file = $("replayFile").files?.[0];
+        const file = $("recordingFile").files?.[0];
         const packUrl = $("packUrl").value.trim();
         if (file) {
             const bytes = new Uint8Array(await file.arrayBuffer());
-            await openReplayBytes(bytes, packUrl, "spectator", event.timeStamp);
+            await openRecordingBytes(bytes, packUrl, "spectator", event.timeStamp);
         } else {
             await loadFromParams(event.timeStamp);
         }
@@ -168,58 +114,12 @@ $("loadBtn").addEventListener("click", async event => {
     }
 });
 
-playPauseEl.addEventListener("click", event => {
-    if (!client || !host) return;
-    const t = host.stamp(event.timeStamp);
-    if (lastStatus?.paused) client.transport_resume(t);
-    else client.transport_pause(t);
-});
-
-speedEl.addEventListener("change", event => {
-    if (!client || !host) return;
-    client.transport_speed(host.stamp(event.timeStamp), Number(speedEl.value));
-});
-
-$("seekBack").addEventListener("click", event => {
-    if (!client || !host || !lastStatus) return;
-    const step = Math.max(1, lastStatus.rate_hz * 5);
-    const target = Math.max(lastStatus.first_tick, lastStatus.tick - step);
-    client.transport_seek(host.stamp(event.timeStamp), target);
-});
-
-$("seekFwd").addEventListener("click", event => {
-    if (!client || !host || !lastStatus) return;
-    const step = Math.max(1, lastStatus.rate_hz * 5);
-    client.transport_seek(host.stamp(event.timeStamp), lastStatus.tick + step);
-});
-
-seekEl.addEventListener("pointerdown", () => { seeking = true; });
-seekEl.addEventListener("change", event => {
-    seeking = false;
-    if (!client || !host) return;
-    client.transport_seek(host.stamp(event.timeStamp), Number(seekEl.value));
-});
-
-for (const btn of sideButtons) {
-    btn.addEventListener("click", event => {
-        if (!client || !host) return;
-        client.set_perspective(host.stamp(event.timeStamp), btn.dataset.side);
-    });
-}
-
-$("centerHero").addEventListener("click", event => {
-    if (!client || !host) return;
-    client.center_hero(host.stamp(event.timeStamp));
-});
-
 window.addEventListener("resize", syncCanvasSize);
 
 $("pump").addEventListener("animationiteration", event => {
     if (!ready || !client || !host) return;
     try {
         host.present(event.timeStamp);
-        const raw = client.transport_status(host.stamp(event.timeStamp));
-        if (raw) updateControls(JSON.parse(raw));
     } catch (err) {
         statusEl.textContent = `Render error: ${err}`;
     }
