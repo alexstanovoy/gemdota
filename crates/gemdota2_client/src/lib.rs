@@ -533,11 +533,14 @@ impl Client {
                         )
                         .is_ok()
                 {
-                    let _ = self.menu.sync_settings_values(
-                        &self.camera,
-                        &self.audio,
-                        self.router.keys(),
-                    );
+                    if self
+                        .menu
+                        .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+                        .is_err()
+                    {
+                        self.hydrated.errors.hud_layout =
+                            self.hydrated.errors.hud_layout.saturating_add(1);
+                    }
                     menu_mounted = true;
                 }
                 if self.hud.is_mounted() {
@@ -755,6 +758,10 @@ impl Client {
 
     pub fn set_dashboard_view(&mut self, view: DashboardView) {
         self.menu.set_dashboard_view(view);
+    }
+
+    pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
+        self.menu.set_dashboard_popup_blur(blurred)
     }
 
     #[must_use]
@@ -1237,6 +1244,23 @@ impl Client {
             &self.camera,
             &self.audio,
         )? {
+            return Ok(());
+        }
+        if self.phase() == Phase::Selecting
+            && let Some(sel) = self.menu.selection_mut()
+        {
+            if !down {
+                return Ok(());
+            }
+            match code {
+                "Escape" => sel.clear_search(),
+                "Backspace" => sel.backspace_search(),
+                _ => {
+                    if let Some(ch) = w3c_printable_char(code, modifiers) {
+                        sel.push_search_char(ch);
+                    }
+                }
+            }
             return Ok(());
         }
         let alt_now = if matches!(code, "AltLeft" | "AltRight") {

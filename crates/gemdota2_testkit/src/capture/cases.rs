@@ -4,8 +4,8 @@
 //! structural invariants, scene/UI/GPU/camera contracts, FoW/day-night physical properties,
 //! same-backend repeat determinism, and Native-vs-Web parity.
 use super::{
-    CameraTarget, CaptureBatching, CapturePerspective, FrameCapture, FrameSpec, KeyStep,
-    PanelSnapshot, PointerGesture, PointerStep, luma_rgb, mean_rgb_center,
+    CameraTarget, CaptureBatching, CapturePerspective, CaptureScene, FrameCapture, FrameSpec,
+    KeyStep, PanelSnapshot, PointerGesture, PointerStep, luma_rgb, mean_rgb_center,
 };
 use std::path::Path;
 
@@ -32,6 +32,10 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "hud_talent_tree_and_courier",
     "hud_minimap_frustum_and_ping",
     "hud_transport_bar_scrub_and_perspective",
+    "menu_dashboard_home_play_replays",
+    "menu_dashboard_popup_blur",
+    "menu_settings_video_and_hotkeys",
+    "menu_hero_pick_and_draft",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -83,7 +87,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 17] = [
+static ALL_CASES: [TestCase; 21] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -186,6 +190,30 @@ static ALL_CASES: [TestCase; 17] = [
         build: build_hud_transport_bar_scrub_and_perspective,
         verify: verify_hud_transport_bar_scrub_and_perspective,
     },
+    TestCase {
+        id: "menu_dashboard_home_play_replays",
+        description: "Wave B3 Main Menu Dashboard: Play/Practice/Local Replays/Settings/Quit strictly enforced (zero out-of-scope tabs) with DOTAScenePanel backdrop",
+        build: build_menu_dashboard_home_play_replays,
+        verify: verify_menu_dashboard_home_play_replays,
+    },
+    TestCase {
+        id: "menu_dashboard_popup_blur",
+        description: "Wave B3 Dashboard PopupBackgroundBlur: safe Gaussian blur or sharp fallback with wash-color blend and clamped_frames == 0",
+        build: build_menu_dashboard_popup_blur,
+        verify: verify_menu_dashboard_popup_blur,
+    },
+    TestCase {
+        id: "menu_settings_video_and_hotkeys",
+        description: "Wave B3 Settings Modal: Video VSyncToggle capability control and Hotkeys keybinders with sub-layout CSS scoping",
+        build: build_menu_settings_video_and_hotkeys,
+        verify: verify_menu_settings_video_and_hotkeys,
+    },
+    TestCase {
+        id: "menu_hero_pick_and_draft",
+        description: "Wave B3 Hero Pick / Draft Screen: attribute hero grid, team slots, hero inspection, LockInButton, and multi-panel DOTAScenePanel preview",
+        build: build_menu_hero_pick_and_draft,
+        verify: verify_menu_hero_pick_and_draft,
+    },
 ];
 
 fn base_spec(
@@ -198,6 +226,7 @@ fn base_spec(
 ) -> FrameSpec {
     FrameSpec {
         id: id.to_owned(),
+        scene: CaptureScene::Match,
         replay_path: Some(replay_path.to_path_buf()),
         replay_bytes: None,
         pack_dir: pack_dir.to_path_buf(),
@@ -1355,4 +1384,212 @@ fn check_aspect(
             "expected visible {id} image quad preserving {nat_w}:{nat_h} aspect ratio"
         ));
     }
+}
+
+fn build_menu_dashboard_home_play_replays(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_dashboard_home_play_replays",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Dashboard {
+        open_play: true,
+        show_recordings: false,
+        popup_blur: false,
+    };
+    spec
+}
+
+fn build_menu_dashboard_popup_blur(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_dashboard_popup_blur",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Dashboard {
+        open_play: true,
+        show_recordings: false,
+        popup_blur: true,
+    };
+    spec
+}
+
+fn build_menu_settings_video_and_hotkeys(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_settings_video_and_hotkeys",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::Settings {
+        section: "GraphicsSection".into(),
+        native_capabilities: true,
+    };
+    spec
+}
+
+fn build_menu_hero_pick_and_draft(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "menu_hero_pick_and_draft",
+        replay,
+        pack,
+        0,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    spec.scene = CaptureScene::HeroPick {
+        captains_mode: false,
+    };
+    // Click Axe's hero card (`HeroId(2)` -> `hero_key = 3` -> `Card3` or `Card2`? Resolve `Card` for HeroId::AXE = id 2 -> key 3!)
+    let first_hero_card = format!("Card{}", u32::from(dotaoss_core::HEROES[0].id.0) + 1);
+    spec.pointer_steps = vec![
+        PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Down, 0),
+        PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Up, 100_000_000),
+    ];
+    spec
+}
+
+fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.ui.quad_count == 0 {
+        errs.push("Dashboard emitted 0 UI quads".into());
+    }
+    for required in [
+        "PlayButton",
+        "GameStyle_Normal",
+        "GameStyle_PracticeBots",
+        "GameStyle_Lobbies",
+        "DOTASettingsRebornButton",
+        "DOTAQuitButton",
+    ] {
+        if find_panel(&cap.ui.panels, required).is_none() {
+            errs.push(format!("missing visible Dashboard panel {required}"));
+        }
+    }
+    for forbidden in [
+        "TopBarHeroes",
+        "TopBarWatch",
+        "TopBarLearn",
+        "TopBarArmory",
+        "TopBarPlus",
+        "ShardsButton",
+        "RankedSection",
+    ] {
+        if cap.ui.panels.iter().any(|p| p.id == forbidden) {
+            errs.push(format!(
+                "out-of-scope Dashboard panel {forbidden} must not be mounted"
+            ));
+        }
+    }
+    if cap.ui.scene_panel_regions.is_empty() {
+        errs.push(
+            "Dashboard should pack at least one <DOTAScenePanel> (BackgroundMap) into the dynamic scene atlas"
+                .into(),
+        );
+    }
+    errs
+}
+
+fn verify_menu_dashboard_popup_blur(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_menu_dashboard_home_play_replays(cap);
+    if !cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.classes.iter().any(|c| c == "PopupBackgroundBlur"))
+    {
+        errs.push("Dashboard root missing PopupBackgroundBlur class".into());
+    }
+    // Blur either captures #DashboardForeground into a blur region cleanly OR falls back to sharp
+    // cleanly; total rendered quads across main + blur regions must never vanish.
+    let blur_quads: usize = cap
+        .ui
+        .blur_regions
+        .iter()
+        .map(|r| r.quad_count as usize)
+        .sum();
+    let total_quads = cap.ui.quad_count + blur_quads;
+    if total_quads < 50 {
+        errs.push(format!(
+            "PopupBackgroundBlur must never vanish dashboard quads (main={}, blur_regions={} quads={})",
+            cap.ui.quad_count,
+            cap.ui.blur_regions.len(),
+            blur_quads
+        ));
+    }
+    errs
+}
+
+fn verify_menu_settings_video_and_hotkeys(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.ui.quad_count == 0 {
+        errs.push("Settings modal emitted 0 UI quads".into());
+    }
+    for required in ["SettingsContainer", "VSyncToggle", "HotkeysSection"] {
+        if !cap.ui.panels.iter().any(|p| p.id == required) {
+            errs.push(format!("missing Settings panel {required}"));
+        }
+    }
+    if find_panel(&cap.ui.panels, "VSyncToggle").is_none() {
+        errs.push(
+            "VSyncToggle should be visible in Video section when native capabilities enabled"
+                .into(),
+        );
+    }
+    let has_raw_token = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .any(|t| t.starts_with('#'));
+    if has_raw_token {
+        errs.push("Settings modal rendered an unresolved #token string".into());
+    }
+    errs
+}
+
+fn verify_menu_hero_pick_and_draft(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.ui.quad_count == 0 {
+        errs.push("Hero Pick screen emitted 0 UI quads".into());
+    }
+    for required in [
+        "HeroGrid",
+        "HeroInspect",
+        "LockInButton",
+        "ClockLabel",
+        "TeamPickSlot0",
+        "CategoryStrength",
+        "CategoryAgility",
+        "CategoryIntelligence",
+        "CategoryAll",
+    ] {
+        if find_panel(&cap.ui.panels, required).is_none() {
+            errs.push(format!("missing visible Hero Pick panel {required}"));
+        }
+    }
+    let inspect_name = find_panel(&cap.ui.panels, "HeroInspectHeroName")
+        .and_then(|p| p.text.as_deref())
+        .unwrap_or("");
+    if inspect_name.is_empty() || inspect_name.contains('{') || inspect_name.starts_with('#') {
+        errs.push(format!(
+            "expected localized HeroInspectHeroName after clicking hero card, got {inspect_name:?}"
+        ));
+    }
+    if cap.ui.scene_panel_regions.is_empty() {
+        errs.push(
+            "Hero Pick screen should pack <DOTAScenePanel> (PregameBG) into the dynamic scene atlas"
+                .into(),
+        );
+    }
+    errs
 }

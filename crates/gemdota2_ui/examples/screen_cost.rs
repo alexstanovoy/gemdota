@@ -36,6 +36,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let view = |seconds| PickView {
         availability: &available,
         inspected: Some(roster[0].id),
+        slots: &[],
+        captains: None,
+        search_query: "",
         locked: false,
         can_lock: true,
         remaining_seconds: seconds,

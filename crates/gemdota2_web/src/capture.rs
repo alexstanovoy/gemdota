@@ -188,9 +188,12 @@ impl WebCaptureRunner {
         let base = clock
             .now()
             .map_err(|e| JsValue::from_str(&format!("clock: {e:?}")))?;
-        let session =
+        let session = if spec.scene.is_match() {
             Match::recording(recording_bytes.to_vec(), base, spec.perspective.to_engine())
-                .map_err(|e| JsValue::from_str(&format!("open recording: {e}")))?;
+                .map_err(|e| JsValue::from_str(&format!("open recording: {e}")))?
+        } else {
+            Match::network()
+        };
         let mut presenter = Presenter::new(session, base, spec.viewport);
         let epoch = presenter
             .mount_pack(base, web_pack.shared(), Some((**desc).clone()))

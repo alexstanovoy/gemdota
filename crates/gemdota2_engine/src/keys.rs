@@ -284,21 +284,30 @@ impl Keys {
         let name = template.unwrap_or(&keymap.default_template);
         let preset = keymap.template(name).ok_or(KeyError::Template)?;
         let mut keys = BTreeMap::new();
+        let mut playback = BTreeMap::new();
         for entry in &preset.bindings {
             let Some(intent) = action(&entry.action) else {
                 continue;
             };
             let chord = entry.chord.parse::<Chord>()?;
-            if keys.insert(chord, intent).is_some_and(|old| old != intent) {
+            if let Hotkey::Playback(pb) = intent {
+                if playback.insert(chord, pb).is_some_and(|old| old != pb) {
+                    return Err(KeyError::Conflict);
+                }
+            } else if keys.insert(chord, intent).is_some_and(|old| old != intent) {
                 return Err(KeyError::Conflict);
             }
         }
+        for (&chord, &pb) in &playback {
+            keys.entry(chord).or_insert(Hotkey::Playback(pb));
+        }
         let default_bindings = keys.clone();
+        let default_playback = playback.clone();
         Ok(Self {
             bindings: keys,
-            playback: BTreeMap::new(),
+            playback,
             default_bindings,
-            default_playback: BTreeMap::new(),
+            default_playback,
         })
     }
 
@@ -361,9 +370,6 @@ impl Keys {
     #[must_use]
     pub fn chord_for_action(&self, name: &str) -> Option<Chord> {
         let target = action(name)?;
-        if let Some((&chord, _)) = self.bindings.iter().find(|&(_, &hk)| hk == target) {
-            return Some(chord);
-        }
         if let Hotkey::Playback(pb) = target {
             return self
                 .playback
@@ -371,20 +377,24 @@ impl Keys {
                 .find(|&(_, &entry)| entry == pb)
                 .map(|(&chord, _)| chord);
         }
-        None
+        self.bindings
+            .iter()
+            .find(|&(_, &hk)| hk == target)
+            .map(|(&chord, _)| chord)
     }
 
     /// Rebind a stock Panorama bind action to `chord`, replacing any prior chord for that action
     /// and clearing any conflicting owner of `chord`.
     pub fn rebind_action(&mut self, name: &str, chord: Chord) -> Result<Hotkey, KeyError> {
         let target = action(name).ok_or(KeyError::Syntax)?;
-        self.bindings.retain(|_, hk| *hk != target);
-        self.bindings.insert(chord, target);
         if let Hotkey::Playback(pb) = target {
             self.playback.retain(|_, entry| *entry != pb);
             self.playback.insert(chord, pb);
+            self.bindings.retain(|_, hk| *hk != target);
+            self.bindings.entry(chord).or_insert(target);
         } else {
-            self.playback.remove(&chord);
+            self.bindings.retain(|_, hk| *hk != target);
+            self.bindings.insert(chord, target);
         }
         Ok(target)
     }
@@ -394,12 +404,13 @@ impl Keys {
         let Some(target) = action(name) else {
             return false;
         };
-        let before = self.bindings.len();
+        let before_bindings = self.bindings.len();
+        let before_playback = self.playback.len();
         self.bindings.retain(|_, hk| *hk != target);
         if let Hotkey::Playback(pb) = target {
             self.playback.retain(|_, entry| *entry != pb);
         }
-        self.bindings.len() != before
+        self.bindings.len() != before_bindings || self.playback.len() != before_playback
     }
 
     /// Restore the cooked `DefaultKeymap` + default playback bindings loaded at startup.

@@ -87,10 +87,20 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
 }
 
 fn has_dual_pack(dir: &Path) -> bool {
+    let Ok((desc, _pack)) = Cache::new(dir).open_descriptor() else {
+        return false;
+    };
     dir.join("pack.desc").is_file()
         && dir.join("pack.manifest").is_file()
         && dir.join("pack.bin").is_file()
-        && Cache::new(dir).open_descriptor().is_ok()
+        && desc
+            .hud_layouts
+            .iter()
+            .any(|p| p.ends_with("dashboard.vxml_c"))
+        && desc
+            .hud_layouts
+            .iter()
+            .any(|p| p.ends_with("popup_settings_reborn.vxml_c"))
 }
 
 fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tier) {
@@ -321,6 +331,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
     record_four_quadrant_replay(&replay_path);
     let make_spec = |id: &str, tick: u32| FrameSpec {
         id: id.to_owned(),
+        scene: gemdota2_testkit::capture::CaptureScene::Match,
         replay_path: Some(replay_path.clone()),
         replay_bytes: None,
         pack_dir: fx.pack_dir.clone(),
@@ -653,6 +664,7 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
 
     let spec = CaptureSpec {
         id: "live_vs_recorded_unified_capture".to_owned(),
+        scene: gemdota2_testkit::capture::CaptureScene::Match,
         tick: target_tick,
         fraction_q16: 0,
         perspective: CapturePerspective::Spectator,
@@ -1585,4 +1597,40 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
             (true, true, true, true, true, true, true, true),
         ),
     );
+}
+
+#[test]
+fn menu_dashboard_settings_and_hero_pick_captures() {
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+    for id in [
+        "menu_dashboard_home_play_replays",
+        "menu_dashboard_popup_blur",
+        "menu_settings_video_and_hotkeys",
+        "menu_hero_pick_and_draft",
+    ] {
+        let tc = cases::find_case(id).expect("Wave B3 capture case registered");
+        let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
+        let cap = assert_repeat_deterministic(&native, &spec)
+            .expect("Wave B3 menu/settings/pick capture must be bitwise repeat-deterministic");
+        eprintln!(
+            "B3_CAPTURE {id}: quads={} texts={} blur_regions={} scene_panels={} clamped={}",
+            cap.ui.quad_count,
+            cap.ui.text_count,
+            cap.ui.blur_regions.len(),
+            cap.ui.scene_panel_regions.len(),
+            cap.ui.clamped_frames
+        );
+        let errs = tc.verify(&cap);
+        expect(
+            errs,
+            Expected::contract(
+                "Wave B3 Dashboard/Settings/HeroPick capture satisfies all structural invariants and clamped_frames == 0",
+                Vec::new(),
+            ),
+        );
+        if let Some(out) = capture_out_dir() {
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
+        }
+    }
 }

@@ -1,8 +1,13 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
-use crate::{HostEvent, Modifiers, PresentError, Presenter};
-use dotaoss_proto::{SlotId, Team, UnitView, Vec2, WorldView};
+use crate::{
+    DashboardView, HostEvent, LocalRecording, MenuCapabilities, Modifiers, PresentError, Presenter,
+};
+use dotaoss_proto::{
+    CaptainsModePhase, CaptainsModeState, LobbySlot, PickPhase, PlayerId, Role, SeatKey, ServerMsg,
+    SlotId, Team, TickMode, UnitView, Vec2, WorldView,
+};
 use gemdota2_engine::api::{
     AllyClick, CameraRig, Control, Duration, Gesture, Input, Instant, Perspective, Tick,
 };
@@ -225,10 +230,45 @@ impl CaptureBatching {
     }
 }
 
+/// Which application screen/phase `execute_capture` stages before running steps and snapshotting.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureScene {
+    #[default]
+    Match,
+    Dashboard {
+        #[serde(default)]
+        open_play: bool,
+        #[serde(default)]
+        show_recordings: bool,
+        #[serde(default)]
+        popup_blur: bool,
+    },
+    Settings {
+        #[serde(default)]
+        section: String,
+        #[serde(default)]
+        native_capabilities: bool,
+    },
+    HeroPick {
+        #[serde(default)]
+        captains_mode: bool,
+    },
+}
+
+impl CaptureScene {
+    #[must_use]
+    pub const fn is_match(&self) -> bool {
+        matches!(self, Self::Match)
+    }
+}
+
 /// Platform-independent runtime specification executed identically by Native and Web harnesses.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureSpec {
     pub id: String,
+    #[serde(default)]
+    pub scene: CaptureScene,
     pub tick: u32,
     #[serde(default)]
     pub fraction_q16: u16,
@@ -679,52 +719,190 @@ pub async fn execute_capture(
     presenter.hydrate_pack(base);
 
     let auth = presenter.match_snapshot(base).authority;
-    let mut at = if auth.seek.is_some() {
-        // When the caller passes an explicit non-zero timestamp `base` (e.g. matching a live
-        // capture instant), seek and pause directly at `base` so both Live and Recorded run at
-        // the exact same host `UiTime`. When starting at 0, advance to `BASE_NANOS` as before.
-        let mut t = if base.nanos() == 0 {
-            advance_ns(base, BASE_NANOS)?
-        } else {
-            base
-        };
-        presenter.input(
-            t,
-            Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
-        )?;
-        if spec.fraction_q16 > 0 {
-            let rate_hz = presenter
-                .match_snapshot(t)
-                .frame
-                .map(|f| f.rate().hz())
-                .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
-            let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
-            let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
-                .div_ceil(65536 * u128::from(rate_hz.max(1)))
-                .min(tick_span_ns.saturating_sub(1)) as u64;
-            t = advance_ns(t, advance)?;
+    let mut at = match &spec.scene {
+        CaptureScene::Match if auth.seek.is_some() => {
+            // When the caller passes an explicit non-zero timestamp `base` (e.g. matching a live
+            // capture instant), seek and pause directly at `base` so both Live and Recorded run at
+            // the exact same host `UiTime`. When starting at 0, advance to `BASE_NANOS` as before.
+            let mut t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.input(
+                t,
+                Input::Transport(Control::Seek(Tick::from_record(spec.tick))),
+            )?;
+            if spec.fraction_q16 > 0 {
+                let rate_hz = presenter
+                    .match_snapshot(t)
+                    .frame
+                    .map(|f| f.rate().hz())
+                    .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
+                let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
+                let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)
+                    .div_ceil(65536 * u128::from(rate_hz.max(1)))
+                    .min(tick_span_ns.saturating_sub(1)) as u64;
+                t = advance_ns(t, advance)?;
+            }
+            presenter.input(t, Input::Transport(Control::Pause))?;
+            if base.nanos() == 0 {
+                advance_ns(t, 1_000_000)?
+            } else {
+                t
+            }
         }
-        presenter.input(t, Input::Transport(Control::Pause))?;
-        if base.nanos() == 0 {
-            advance_ns(t, 1_000_000)?
-        } else {
+        CaptureScene::Match => base,
+        CaptureScene::Dashboard {
+            open_play,
+            show_recordings,
+            popup_blur,
+        } => {
+            let t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.set_menu_capabilities(MenuCapabilities::default());
+            presenter.hydrate_pack(t);
+            presenter.set_local_recordings(vec![
+                LocalRecording {
+                    label: "mid_solo_sample.drp".into(),
+                    path: "mid_solo_sample.drp".into(),
+                    players: 2,
+                    capacity: 10,
+                },
+                LocalRecording {
+                    label: "scrim_captains.drp".into(),
+                    path: "scrim_captains.drp".into(),
+                    players: 10,
+                    capacity: 10,
+                },
+            ]);
+            if *show_recordings {
+                presenter.set_dashboard_view(DashboardView::Recordings);
+            } else if *open_play {
+                presenter.set_dashboard_view(DashboardView::Play(gemdota2_ui::menu::Queue::Online));
+            } else {
+                presenter.set_dashboard_view(DashboardView::Home);
+            }
+            if *popup_blur {
+                presenter.set_dashboard_popup_blur(true)?;
+            }
             t
         }
-    } else {
-        base
+        CaptureScene::Settings {
+            section,
+            native_capabilities,
+        } => {
+            let t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            let caps = if *native_capabilities {
+                MenuCapabilities::default()
+            } else {
+                MenuCapabilities::web()
+            };
+            presenter.set_menu_capabilities(caps);
+            presenter.hydrate_pack(t);
+            presenter.open_settings(true);
+            if !section.is_empty() && !presenter.select_settings_section(section)? {
+                return Err(PresentError::Capture(format!(
+                    "missing settings section {section:?}"
+                )));
+            }
+            t
+        }
+        CaptureScene::HeroPick { captains_mode } => {
+            let t0 = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.input(
+                t0,
+                Input::Connect {
+                    name: "PlayerOne".into(),
+                    role: Role::Player,
+                },
+            )?;
+            let t1 = advance_ns(t0, STEP_GAP_NANOS)?;
+            presenter.on_server_msg(
+                t1,
+                ServerMsg::Welcome {
+                    player_id: PlayerId(1),
+                    slot: Some(SlotId(0)),
+                    tick_rate: 30,
+                    mode: TickMode::Realtime,
+                    rejoin: SeatKey([0u8; 32]),
+                },
+            )?;
+            let mut slots = Vec::with_capacity(10);
+            for i in 0..10_u8 {
+                let team = if i < 5 { Team::Radiant } else { Team::Dire };
+                let picked = if i == 1 {
+                    dotaoss_core::HEROES.get(1).map(|h| h.id)
+                } else {
+                    None
+                };
+                slots.push(LobbySlot {
+                    slot: SlotId(i),
+                    team,
+                    name: format!("Player{}", i + 1),
+                    role: Some(Role::Player),
+                    hero: picked,
+                    ready: picked.is_some(),
+                });
+            }
+            let pool: Vec<_> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
+            let pick = if *captains_mode {
+                PickPhase::CaptainsMode(CaptainsModeState {
+                    phase: CaptainsModePhase::Ban {
+                        index: 0,
+                        team: Team::Radiant,
+                    },
+                    first_pick: Team::Radiant,
+                    radiant_captain: Some(SlotId(0)),
+                    dire_captain: Some(SlotId(5)),
+                    bans: Vec::new(),
+                    radiant_picks: Vec::new(),
+                    dire_picks: Vec::new(),
+                    phase_left_ms: 30_000,
+                    radiant_reserve_ms: 130_000,
+                    dire_reserve_ms: 130_000,
+                })
+            } else {
+                PickPhase::Selecting { left_ms: 28_000 }
+            };
+            let t2 = advance_ns(t1, STEP_GAP_NANOS)?;
+            presenter.on_server_msg(
+                t2,
+                ServerMsg::LobbyState {
+                    slots,
+                    same_heroes: false,
+                    pick,
+                    heroes: pool,
+                },
+            )?;
+            t2
+        }
     };
 
-    match spec.camera {
-        CameraTarget::FocusSeat(seat) => {
-            presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
-            presenter.center_on_hero(at);
+    if spec.scene.is_match() {
+        match spec.camera {
+            CameraTarget::FocusSeat(seat) => {
+                presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
+                presenter.center_on_hero(at);
+            }
+            CameraTarget::FocusPoint([x, y]) => {
+                presenter.focus_point(at, Vec2::from_ints(x, y));
+            }
         }
-        CameraTarget::FocusPoint([x, y]) => {
-            presenter.focus_point(at, Vec2::from_ints(x, y));
+        if spec.zoom_steps != 0 {
+            presenter.on_wheel(at, spec.zoom_steps);
         }
-    }
-    if spec.zoom_steps != 0 {
-        presenter.on_wheel(at, spec.zoom_steps);
     }
 
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -744,6 +922,16 @@ pub async fn execute_capture(
     let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
+    if !spec.scene.is_match() {
+        let initial = presenter.present(at, &target_view)?;
+        if initial.is_none() {
+            return Err(PresentError::Capture(
+                "initial menu present returned None".into(),
+            ));
+        }
+        // Let Panorama menu CSS transitions (PlaySlideOut, PopupBackgroundBlur, LobbyBrowser) settle.
+        at = advance_ns(at, 1_000_000_000)?;
+    }
     if !spec.key_steps.is_empty() || !spec.pointer_steps.is_empty() {
         let initial = presenter.present(at, &target_view)?;
         if initial.is_none() {
@@ -800,8 +988,8 @@ pub async fn execute_capture(
                 let pixel = if let Some(px) = step.pixel {
                     px
                 } else {
-                    let ui = presenter.hud_ui().ok_or_else(|| {
-                        PresentError::Capture("HUD not mounted for panel pointer step".into())
+                    let ui = presenter.active_ui().ok_or_else(|| {
+                        PresentError::Capture("UI not mounted for panel pointer step".into())
                     })?;
                     resolve_panel_point(ui, &step.panel_path, step.offset_pct)?
                 };
@@ -857,16 +1045,26 @@ pub async fn execute_capture(
         .last_capture_meta()
         .cloned()
         .ok_or_else(|| PresentError::Capture("missing last capture metadata".into()))?;
-    let world_view = presenter
-        .world_view(at)
-        .ok_or_else(|| PresentError::Capture("missing world view for capture".into()))?;
+    let world = match presenter.world_view(at) {
+        Some(view) => snapshot_world(&view),
+        None if !spec.scene.is_match() => WorldSnapshot {
+            tick: 0,
+            viewer: None,
+            units: Vec::new(),
+        },
+        None => {
+            return Err(PresentError::Capture(
+                "missing world view for capture".into(),
+            ));
+        }
+    };
     let mut ui_snapshot = presenter
-        .hud_ui()
+        .active_ui()
         .map(|ui| {
             snapshot_ui(
                 ui,
-                presenter.hud_texture_links(),
-                presenter.hud_image_paths(),
+                presenter.active_texture_links(),
+                presenter.active_image_paths(),
             )
         })
         .unwrap_or_else(empty_ui_snapshot);
@@ -875,7 +1073,7 @@ pub async fn execute_capture(
     ui_snapshot.offscreen_scene_panel = last.offscreen_scene_panel;
     let mut blur_regions = last.blur_regions;
     let mut scene_panel_regions = last.scene_panel_regions;
-    if let Some(ui) = presenter.hud_ui() {
+    if let Some(ui) = presenter.active_ui() {
         let list = ui.draw_list();
         for (region, layer) in blur_regions.iter_mut().zip(list.blur_layers()) {
             if let Ok(panel) = ui.panel(layer.panel)
@@ -901,7 +1099,6 @@ pub async fn execute_capture(
     let gpu = snapshot_gpu(&snap, last.frame_stats);
     let rgba8 = normalize_rgba8(snap.color, format);
     let rgba_blake3 = blake3::hash(&rgba8).to_hex().to_string();
-    let world = snapshot_world(&world_view);
 
     Ok(FrameCapture {
         frame_digest_blake3: last.frame_digest_blake3,
@@ -1137,6 +1334,8 @@ fn snapshot_ui(
             name
         } else if panel.classes.iter().any(|c| c == "ScoreboardGold") {
             "ScoreboardGold"
+        } else if panel.classes.iter().any(|c| c == "PopupBackgroundBlur") {
+            panel.kind.as_str()
         } else {
             continue;
         };

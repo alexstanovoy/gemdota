@@ -568,6 +568,9 @@ fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
                 locked: false,
                 remaining_seconds: 17,
                 revision: 4,
+                search_query: "",
+                slots: &[],
+                captains: None,
             },
         )
         .unwrap();
@@ -609,6 +612,9 @@ fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
                 locked: false,
                 remaining_seconds: 16,
                 revision: 5,
+                search_query: "",
+                slots: &[],
+                captains: None,
             },
         )
         .unwrap();
@@ -799,6 +805,9 @@ fn installed_hero_grid_fits_the_full_authorized_roster_and_shapes_every_hero_in_
                 locked: false,
                 remaining_seconds: 24,
                 revision: 1,
+                search_query: "",
+                slots: &[],
+                captains: None,
             },
         )
         .unwrap();
@@ -970,6 +979,9 @@ fn pick_clock_updates_one_label_without_remeasuring_the_header() {
         locked: false,
         remaining_seconds: seconds,
         revision: 1,
+        search_query: "",
+        slots: &[],
+        captains: None,
     };
     screen.bind(UiTime::ZERO, frame(9)).unwrap();
     screen.ui.present(UiTime::from_micros(1_000_000)).unwrap();
@@ -1941,5 +1953,247 @@ fn settings_vsync_toggle_respects_host_capability_gating() {
     assert!(
         web.field_by_name("VSyncToggle").is_none(),
         "VSyncToggle must be hidden when host exposes no present-mode capability (Web)"
+    );
+}
+
+#[test]
+fn pick_supports_captains_mode_draft_team_slots_and_hero_search() {
+    use gemdota2_ui::{
+        PlayerText, Pointer, PointerEvent,
+        menu::{
+            Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroPick, PickAction,
+            PickSlot, PickView,
+        },
+    };
+    let roster = [
+        ("axe", Attribute::Strength),
+        ("pudge", Attribute::Strength),
+        ("faceless_void", Attribute::Agility),
+        ("phoenix", Attribute::Universal),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (key, attribute))| Hero {
+        id: gemdota2_ui::hud::HeroId::new(1 + i as u32).unwrap(),
+        attribute,
+        name: install()
+            .locale
+            .token(&format!("npc_dota_hero_{key}:n"))
+            .unwrap(),
+        portrait: None,
+    })
+    .collect::<Vec<_>>();
+    let mut screen = HeroPick::mount(mount(42), &roster).unwrap();
+    let facts = [Availability::Available; 4];
+    let at = UiTime::from_micros;
+
+    // 1. Live hero search filter: "pud" matches Pudge and hides Axe/Void/Phoenix.
+    screen
+        .bind(
+            at(0),
+            PickView {
+                availability: &facts,
+                inspected: None,
+                can_lock: false,
+                locked: false,
+                remaining_seconds: 30,
+                revision: 1,
+                search_query: "pud",
+                slots: &[],
+                captains: None,
+            },
+        )
+        .unwrap();
+    assert!(
+        screen
+            .ui
+            .panel(screen.card(roster[1].id).unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+    assert!(
+        !screen
+            .ui
+            .panel(screen.card(roster[0].id).unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
+
+    // 2. Captains Mode CaptainPick -> clicking BecomeCaptain activates PickAction::BecomeCaptain.
+    let mut slots = vec![PickSlot::default(); 10];
+    slots[0] = PickSlot {
+        player: Some(PlayerText::new("CaptainRad").unwrap()),
+        hero: None,
+        local: true,
+        captain: true,
+    };
+    screen
+        .bind(
+            at(10),
+            PickView {
+                availability: &facts,
+                inspected: None,
+                can_lock: false,
+                locked: false,
+                remaining_seconds: 25,
+                revision: 2,
+                search_query: "",
+                slots: &slots,
+                captains: Some(CaptainsDraftView {
+                    stage: DraftStage::CaptainsCaptainPick {
+                        team_needs_captain: true,
+                    },
+                    radiant_reserve_seconds: 130,
+                    dire_reserve_seconds: 130,
+                    local_team_picks: &[],
+                }),
+            },
+        )
+        .unwrap();
+    screen.ui.present(at(1_000_000)).unwrap();
+    let slot0 = screen
+        .ui
+        .resolve(screen.ui.root(), "TeamPickSlot0")
+        .unwrap();
+    assert!(screen.ui.panel(slot0).unwrap().geometry.visible);
+    assert!(
+        screen
+            .ui
+            .panel(slot0)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "IsLocalPlayerPawn")
+    );
+    assert!(
+        screen
+            .ui
+            .panel(slot0)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "IsCaptain")
+    );
+    let cap_btn = screen
+        .ui
+        .resolve(screen.ui.root(), "CaptainsModeBecomeCaptainButton")
+        .unwrap();
+    let cap_geom = screen.ui.panel(cap_btn).unwrap().geometry;
+    assert!(cap_geom.visible && cap_geom.hittable);
+    let cap_pt = cap_geom.bounds().origin.map(|x| x + U::px(8));
+    screen
+        .ui
+        .pointer(at(1_000_001), Pointer::Mouse, PointerEvent::Down(cap_pt))
+        .unwrap();
+    let cap_hit = screen
+        .ui
+        .pointer(at(1_000_002), Pointer::Mouse, PointerEvent::Up(cap_pt))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(screen.action(cap_hit), Some(PickAction::BecomeCaptain));
+
+    // 3. Captains Mode Ban -> inspecting Axe and clicking CaptainsModeBanButton emits CmBan(Axe).
+    screen
+        .bind(
+            at(1_000_010),
+            PickView {
+                availability: &facts,
+                inspected: Some(roster[0].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 20,
+                revision: 3,
+                search_query: "",
+                slots: &slots,
+                captains: Some(CaptainsDraftView {
+                    stage: DraftStage::CaptainsBan {
+                        local_is_captain: true,
+                        local_team_active: true,
+                    },
+                    radiant_reserve_seconds: 120,
+                    dire_reserve_seconds: 130,
+                    local_team_picks: &[],
+                }),
+            },
+        )
+        .unwrap();
+    screen.ui.present(at(2_000_000)).unwrap();
+    let ban_btn = screen
+        .ui
+        .resolve(screen.ui.root(), "CaptainsModeBanButton")
+        .unwrap();
+    let ban_geom = screen.ui.panel(ban_btn).unwrap().geometry;
+    assert!(ban_geom.visible && ban_geom.hittable);
+    let ban_pt = ban_geom.bounds().origin.map(|x| x + U::px(8));
+    screen
+        .ui
+        .pointer(at(2_000_001), Pointer::Mouse, PointerEvent::Down(ban_pt))
+        .unwrap();
+    let ban_hit = screen
+        .ui
+        .pointer(at(2_000_002), Pointer::Mouse, PointerEvent::Up(ban_pt))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(
+        screen.action(ban_hit),
+        Some(PickAction::CmBan(roster[0].id))
+    );
+
+    // 4. Captains Mode Pick -> inspecting Pudge and clicking CaptainsModeSelectButton emits CmPick(Pudge).
+    let facts_banned = [
+        Availability::Banned,
+        Availability::Available,
+        Availability::Available,
+        Availability::Available,
+    ];
+    screen
+        .bind(
+            at(2_000_010),
+            PickView {
+                availability: &facts_banned,
+                inspected: Some(roster[1].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 18,
+                revision: 4,
+                search_query: "",
+                slots: &slots,
+                captains: Some(CaptainsDraftView {
+                    stage: DraftStage::CaptainsPick {
+                        local_is_captain: true,
+                        local_team_active: true,
+                    },
+                    radiant_reserve_seconds: 115,
+                    dire_reserve_seconds: 130,
+                    local_team_picks: &[],
+                }),
+            },
+        )
+        .unwrap();
+    screen.ui.present(at(3_000_000)).unwrap();
+    let sel_btn = screen
+        .ui
+        .resolve(screen.ui.root(), "CaptainsModeSelectButton")
+        .unwrap();
+    let sel_geom = screen.ui.panel(sel_btn).unwrap().geometry;
+    assert!(sel_geom.visible && sel_geom.hittable);
+    let sel_pt = sel_geom.bounds().origin.map(|x| x + U::px(8));
+    screen
+        .ui
+        .pointer(at(3_000_001), Pointer::Mouse, PointerEvent::Down(sel_pt))
+        .unwrap();
+    let sel_hit = screen
+        .ui
+        .pointer(at(3_000_002), Pointer::Mouse, PointerEvent::Up(sel_pt))
+        .unwrap()
+        .activate
+        .unwrap();
+    assert_eq!(
+        screen.action(sel_hit),
+        Some(PickAction::CmPick(roster[1].id))
     );
 }

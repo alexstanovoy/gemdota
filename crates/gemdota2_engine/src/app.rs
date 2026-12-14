@@ -219,13 +219,43 @@ pub struct LobbyView<'a> {
 }
 
 impl LobbyView<'_> {
+    pub fn local_team(self) -> Option<Team> {
+        self.seats
+            .iter()
+            .find(|s| Some(s.slot) == self.slot)
+            .map(|s| s.team)
+    }
+
     pub fn available(self, hero: HeroId) -> bool {
-        self.heroes.contains(&hero)
-            && (self.same_heroes
-                || !self
-                    .seats
-                    .iter()
-                    .any(|s| Some(s.slot) != self.slot && s.hero == Some(hero)))
+        if !self.heroes.contains(&hero) {
+            return false;
+        }
+        if let PickPhase::CaptainsMode(cm) = self.pick {
+            return match cm.phase {
+                dotaoss_proto::CaptainsModePhase::HeroAssign => {
+                    let pool = match self.local_team() {
+                        Some(Team::Radiant) => cm.radiant_picks.as_slice(),
+                        Some(Team::Dire) => cm.dire_picks.as_slice(),
+                        _ => &[],
+                    };
+                    pool.contains(&hero)
+                        && !self
+                            .seats
+                            .iter()
+                            .any(|s| Some(s.slot) != self.slot && s.hero == Some(hero))
+                }
+                _ => {
+                    !cm.bans.contains(&hero)
+                        && !cm.radiant_picks.contains(&hero)
+                        && !cm.dire_picks.contains(&hero)
+                }
+            };
+        }
+        self.same_heroes
+            || !self
+                .seats
+                .iter()
+                .any(|s| Some(s.slot) != self.slot && s.hero == Some(hero))
     }
 
     pub fn locked(self) -> bool {

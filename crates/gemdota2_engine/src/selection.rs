@@ -1,10 +1,12 @@
-//! Lobby-authorized hero selection. Inspection is local until the stock lock
-//! button fires. Admission checks the current roster once more in ClientApp.
-use crate::api::{Input, Instant, LobbyView};
-use alloc::vec::Vec;
-use dotaoss_proto::{Attribute, HeroId, PickPhase};
+//! Lobby-authorized hero selection (All Pick and Captains Mode).
+//! Inspection and hero search are local until a stock Lock-In / Captain / Ban / Pick
+//! button fires. Final admission checks the current roster once more in ClientApp.
+use crate::api::{DraftAction, Input, Instant, LobbyView};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use dotaoss_proto::{Attribute, CaptainsModePhase, HeroId, PickPhase, Team};
 use gemdota2_ui::{
-    Error, Image, Locale, PanelId, Pointer, PointerEvent, Stock, Ui, UiTime, Work, hud, menu,
+    Error, Image, LocKey, Locale, PanelId, PlayerText, Pointer, PointerEvent, Stock, Ui, UiTime,
+    Work, hud, menu,
 };
 
 pub enum SelectionAction {
@@ -17,9 +19,15 @@ pub enum SelectionAction {
 pub struct SelectionScreen {
     screen: menu::HeroPick,
     roster: Vec<HeroId>,
+    hero_names: BTreeMap<HeroId, LocKey>,
+    hero_portraits: BTreeMap<HeroId, Image>,
     status: Vec<menu::Availability>,
+    slots: Vec<menu::PickSlot>,
+    local_cm_picks: Vec<(hud::HeroId, LocKey, bool)>,
     inspected: Option<HeroId>,
+    search_query: String,
     locked: bool,
+    last_stage: menu::DraftStage,
     dirty: bool,
     revision: u64,
 }
@@ -39,6 +47,8 @@ impl SelectionScreen {
             return Err(Error::Limit("hero pool"));
         }
         let mut cards = Vec::with_capacity(roster.len());
+        let mut hero_names = BTreeMap::new();
+        let mut hero_portraits = BTreeMap::new();
         for &hero in roster {
             let definition =
                 dotaoss_core::hero_def(hero).ok_or(Error::InvalidBinding("unknown hero"))?;
@@ -48,19 +58,31 @@ impl SelectionScreen {
                 Some(Attribute::Strength) => menu::Attribute::Strength,
                 None => menu::Attribute::Universal,
             };
+            let name = locale.token(definition.key)?;
+            let img = portrait(hero);
+            hero_names.insert(hero, name.clone());
+            if let Some(p) = img.clone() {
+                hero_portraits.insert(hero, p);
+            }
             cards.push(menu::Hero {
                 id: hero_key(hero),
                 attribute,
-                name: locale.token(definition.key)?,
-                portrait: portrait(hero),
+                name,
+                portrait: img,
             });
         }
         Ok(Self {
             screen: menu::HeroPick::mount(stock, &cards)?,
             roster: roster.to_vec(),
-            status: alloc::vec![menu::Availability::Unavailable;roster.len()],
+            hero_names,
+            hero_portraits,
+            status: alloc::vec![menu::Availability::Unavailable; roster.len()],
+            slots: alloc::vec![menu::PickSlot::default(); 10],
+            local_cm_picks: Vec::new(),
             inspected: None,
+            search_query: String::new(),
             locked: false,
+            last_stage: menu::DraftStage::AllPick,
             dirty: true,
             revision: 0,
         })
@@ -69,6 +91,7 @@ impl SelectionScreen {
     pub fn card(&self, id: HeroId) -> Option<PanelId> {
         self.screen.card(hero_key(id))
     }
+
     pub fn ui(&self) -> &Ui {
         &self.screen.ui
     }
@@ -77,18 +100,112 @@ impl SelectionScreen {
         self.screen.ui.resize(viewport);
     }
 
+    pub fn inspected(&self) -> Option<HeroId> {
+        self.inspected
+    }
+
+    pub fn set_inspected(&mut self, hero: Option<HeroId>) {
+        if self.inspected != hero {
+            self.inspected = hero;
+            self.dirty = true;
+        }
+    }
+
+    pub fn search_query(&self) -> &str {
+        &self.search_query
+    }
+
+    pub fn push_search_char(&mut self, ch: char) {
+        if self.search_query.len() < 32 && (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '-') {
+            self.search_query.push(ch);
+            self.dirty = true;
+        }
+    }
+
+    pub fn backspace_search(&mut self) {
+        if self.search_query.pop().is_some() {
+            self.dirty = true;
+        }
+    }
+
+    pub fn clear_search(&mut self) {
+        if !self.search_query.is_empty() {
+            self.search_query.clear();
+            self.dirty = true;
+        }
+    }
+
     pub fn bind(&mut self, at: Instant, lobby: LobbyView<'_>) -> Result<Work, Error> {
-        let (left, selecting) = match lobby.pick {
-            PickPhase::Selecting { left_ms } | PickPhase::Late { left_ms } => (*left_ms, true),
-            PickPhase::Tactical { left_ms } => (*left_ms, false),
-            _ => (0, false),
+        let local_team = lobby.local_team();
+        let (left, selecting, stage, captains_timers) = match lobby.pick {
+            PickPhase::Selecting { left_ms } | PickPhase::Late { left_ms } => {
+                (*left_ms, true, menu::DraftStage::AllPick, None)
+            }
+            PickPhase::Tactical { left_ms } => (*left_ms, false, menu::DraftStage::AllPick, None),
+            PickPhase::CaptainsMode(cm) => {
+                let team_captain = match local_team {
+                    Some(Team::Radiant) => cm.radiant_captain,
+                    Some(Team::Dire) => cm.dire_captain,
+                    _ => None,
+                };
+                let local_is_captain = lobby.slot.is_some() && team_captain == lobby.slot;
+                let stage = match cm.phase {
+                    CaptainsModePhase::Intro => menu::DraftStage::CaptainsIntro,
+                    CaptainsModePhase::CaptainPick => menu::DraftStage::CaptainsCaptainPick {
+                        team_needs_captain: local_team.is_some() && team_captain.is_none(),
+                    },
+                    CaptainsModePhase::Ban { team, .. } => menu::DraftStage::CaptainsBan {
+                        local_is_captain,
+                        local_team_active: local_team == Some(team),
+                    },
+                    CaptainsModePhase::Pick { team, .. } => menu::DraftStage::CaptainsPick {
+                        local_is_captain,
+                        local_team_active: local_team == Some(team),
+                    },
+                    CaptainsModePhase::HeroAssign => menu::DraftStage::CaptainsHeroAssign,
+                };
+                let active_select = matches!(
+                    cm.phase,
+                    CaptainsModePhase::Ban { .. }
+                        | CaptainsModePhase::Pick { .. }
+                        | CaptainsModePhase::HeroAssign
+                );
+                (
+                    cm.phase_left_ms,
+                    active_select,
+                    stage,
+                    Some((
+                        cm.radiant_reserve_ms.div_ceil(1000),
+                        cm.dire_reserve_ms.div_ceil(1000),
+                    )),
+                )
+            }
+            PickPhase::Waiting => (0, false, menu::DraftStage::AllPick, None),
         };
-        let locked = !selecting || lobby.locked();
-        self.dirty |= locked != self.locked;
+        let locked = match lobby.pick {
+            PickPhase::CaptainsMode(cm) => match cm.phase {
+                CaptainsModePhase::HeroAssign => lobby.locked(),
+                _ => false,
+            },
+            _ => !selecting || lobby.locked(),
+        };
+        self.dirty |= locked != self.locked || stage != self.last_stage;
         self.locked = locked;
+        self.last_stage = stage;
+
         for (&id, slot) in self.roster.iter().zip(&mut self.status) {
             let state = if !lobby.heroes.contains(&id) {
                 menu::Availability::Unavailable
+            } else if let PickPhase::CaptainsMode(cm) = lobby.pick {
+                if cm.bans.contains(&id) {
+                    menu::Availability::Banned
+                } else if lobby.available(id) {
+                    menu::Availability::Available
+                } else if cm.radiant_picks.contains(&id) || cm.dire_picks.contains(&id) {
+                    menu::Availability::Picked
+                } else {
+                    menu::Availability::Unavailable
+                }
             } else if lobby.available(id) {
                 menu::Availability::Available
             } else {
@@ -97,6 +214,71 @@ impl SelectionScreen {
             self.dirty |= state != *slot;
             *slot = state;
         }
+
+        // Rebuild 10 team header slots (0..5 Radiant, 5..10 Dire).
+        let mut next_slots = alloc::vec![menu::PickSlot::default(); 10];
+        let mut rad_idx = 0usize;
+        let mut dire_idx = 5usize;
+        for seat in lobby.seats {
+            let idx = match seat.team {
+                Team::Radiant if rad_idx < 5 => {
+                    let i = rad_idx;
+                    rad_idx += 1;
+                    i
+                }
+                Team::Dire if dire_idx < 10 => {
+                    let i = dire_idx;
+                    dire_idx += 1;
+                    i
+                }
+                _ => continue,
+            };
+            let is_captain = match lobby.pick {
+                PickPhase::CaptainsMode(cm) => {
+                    cm.radiant_captain == Some(seat.slot) || cm.dire_captain == Some(seat.slot)
+                }
+                _ => false,
+            };
+            let hero = seat.hero.and_then(|hid| {
+                let name = self.hero_names.get(&hid)?.clone();
+                let img = self.hero_portraits.get(&hid).cloned();
+                Some((name, img))
+            });
+            next_slots[idx] = menu::PickSlot {
+                player: if seat.role.is_some() && !seat.name.is_empty() {
+                    PlayerText::new(&seat.name).ok()
+                } else {
+                    None
+                },
+                hero,
+                local: lobby.slot == Some(seat.slot),
+                captain: is_captain,
+            };
+        }
+        if next_slots != self.slots {
+            self.slots = next_slots;
+            self.dirty = true;
+        }
+
+        // Rebuild local team drafted pool for Captains Mode HeroAssign.
+        let mut next_cm_picks = Vec::new();
+        if let PickPhase::CaptainsMode(cm) = lobby.pick {
+            let pool = match local_team {
+                Some(Team::Radiant) => cm.radiant_picks.as_slice(),
+                Some(Team::Dire) => cm.dire_picks.as_slice(),
+                _ => &[],
+            };
+            for &hid in pool {
+                if let Some(name) = self.hero_names.get(&hid) {
+                    next_cm_picks.push((hero_key(hid), name.clone(), lobby.available(hid)));
+                }
+            }
+        }
+        if next_cm_picks != self.local_cm_picks {
+            self.local_cm_picks = next_cm_picks;
+            self.dirty = true;
+        }
+
         if self.dirty {
             self.revision = self
                 .revision
@@ -104,15 +286,25 @@ impl SelectionScreen {
                 .ok_or(Error::Limit("pick revisions"))?;
             self.dirty = false;
         }
+        let captains = captains_timers.map(|(rad, dire)| menu::CaptainsDraftView {
+            stage,
+            radiant_reserve_seconds: rad,
+            dire_reserve_seconds: dire,
+            local_team_picks: &self.local_cm_picks,
+        });
+        let can_lock = !locked && selecting && self.inspected.is_some_and(|id| lobby.available(id));
         self.screen.bind(
             UiTime::from_micros(at.nanos() / 1000),
             menu::PickView {
                 availability: &self.status,
                 inspected: self.inspected.map(hero_key),
-                can_lock: !locked && self.inspected.is_some_and(|id| lobby.available(id)),
+                can_lock,
                 locked,
                 remaining_seconds: left.div_ceil(1000),
                 revision: self.revision,
+                search_query: &self.search_query,
+                slots: &self.slots,
+                captains,
             },
         )
     }
@@ -152,6 +344,26 @@ impl SelectionScreen {
                     return Ok(None);
                 }
                 SelectionAction::Submit(Input::LockIn(id))
+            }
+            menu::PickAction::BecomeCaptain => {
+                let Some(slot) = lobby.slot else {
+                    return Ok(None);
+                };
+                SelectionAction::Submit(Input::Draft(DraftAction::SetCaptain(slot)))
+            }
+            menu::PickAction::CmBan(key) => {
+                let id = resolve(key)?;
+                if !lobby.available(id) {
+                    return Ok(None);
+                }
+                SelectionAction::Submit(Input::Draft(DraftAction::CmBan(id)))
+            }
+            menu::PickAction::CmPick(key) => {
+                let id = resolve(key)?;
+                if !lobby.available(id) {
+                    return Ok(None);
+                }
+                SelectionAction::Submit(Input::Draft(DraftAction::CmPick(id)))
             }
             menu::PickAction::Dashboard => SelectionAction::Dashboard,
             menu::PickAction::Settings => SelectionAction::Settings,

@@ -148,6 +148,7 @@ fn run(cli: Cli) -> Result<(), CaptureError> {
             }
             vec![FrameSpec {
                 id: format!("custom_t{}", cli.tick),
+                scene: gemdota2_testkit::capture::CaptureScene::Match,
                 replay_path: Some(cli.replay),
                 replay_bytes: None,
                 pack_dir: cli.pack,

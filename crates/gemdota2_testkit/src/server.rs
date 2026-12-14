@@ -88,6 +88,33 @@ impl Server {
         })
     }
 
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn connect_wire(&self) -> RawWire {
+        let mut wire = TcpStream::connect_timeout(&self.address, IO_GUARD).expect("local server");
+        wire.set_read_timeout(Some(IO_GUARD)).unwrap();
+        wire.set_write_timeout(Some(IO_GUARD)).unwrap();
+        wire.set_nodelay(true).unwrap();
+        let client_preamble = encode_preamble(WIRE_PREAMBLE_MAGIC, dotaoss_core::BUILD_ID);
+        wire.write_all(&client_preamble)
+            .expect("send client wire preamble");
+        let mut server_preamble = [0_u8; PREAMBLE_LEN];
+        wire.read_exact(&mut server_preamble)
+            .expect("read server wire preamble");
+        check_preamble(
+            &server_preamble,
+            WIRE_PREAMBLE_MAGIC,
+            dotaoss_core::BUILD_ID,
+        )
+        .expect("server wire preamble must match client BUILD_ID");
+        RawWire {
+            wire,
+            frames: FrameReader::new(),
+        }
+    }
+
     pub fn demo_recording(replay: std::path::PathBuf) -> Self {
         Self::start(ServerOpts {
             map: dotaoss_core::DEMO_ID,
@@ -230,6 +257,43 @@ fn solo_options() -> ServerOpts {
         heroes: None,
         abandon_unjoined: false,
         empty_after: None,
+    }
+}
+
+pub fn all_hero_ids() -> Vec<dotaoss_proto::HeroId> {
+    dotaoss_core::HEROES.iter().map(|h| h.id).collect()
+}
+
+pub struct RawWire {
+    wire: TcpStream,
+    frames: FrameReader,
+}
+
+impl RawWire {
+    pub fn send(&mut self, msg: &dotaoss_proto::ClientMsg) -> io::Result<()> {
+        let bytes = encode_frame_to_vec(msg).map_err(|e| io::Error::other(e.to_string()))?;
+        self.wire.write_all(&bytes)
+    }
+
+    pub fn recv(&mut self) -> io::Result<Option<ServerMsg>> {
+        let mut buf = [0_u8; 16384];
+        for _ in 0..=dotaoss_proto::MAX_PAYLOAD_LEN + 4 {
+            if let Some(msg) = self
+                .frames
+                .next_message()
+                .map_err(|e| io::Error::other(e.to_string()))?
+            {
+                return Ok(Some(msg));
+            }
+            let n = self.wire.read(&mut buf)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            self.frames
+                .push(&buf[..n])
+                .map_err(|e| io::Error::other(e.to_string()))?;
+        }
+        Err(io::Error::other("oversized server message"))
     }
 }
 

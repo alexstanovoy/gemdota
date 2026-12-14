@@ -15,9 +15,10 @@ pub use compare::{
 };
 pub use gemdota2_present::capture::{
     AbilitySnapshot, BuffSnapshot, CameraSnapshot, CameraTarget, CaptureBatching, CaptureMeta,
-    CapturePerspective, CaptureSpec, EnvironmentSnapshot, FrameCapture, FrameStatsSnapshot,
-    GpuSnapshot, ImageMeta, ItemSnapshot, KeyStep, PanelSnapshot, PointerGesture, PointerStep,
-    TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot, WorldSnapshot,
+    CapturePerspective, CaptureScene, CaptureSpec, EnvironmentSnapshot, FrameCapture,
+    FrameStatsSnapshot, GpuSnapshot, ImageMeta, ItemSnapshot, KeyStep, PanelSnapshot,
+    PointerGesture, PointerStep, TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot,
+    WorldSnapshot,
 };
 pub use native::NativeHarness;
 pub use web::WebHarness;
@@ -61,6 +62,8 @@ pub enum CaptureError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameSpec {
     pub id: String,
+    #[serde(default)]
+    pub scene: CaptureScene,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_path: Option<PathBuf>,
     #[serde(skip)]
@@ -100,6 +103,7 @@ impl FrameSpec {
     pub fn to_capture_spec(&self) -> CaptureSpec {
         CaptureSpec {
             id: self.id.clone(),
+            scene: self.scene.clone(),
             tick: self.tick,
             fraction_q16: self.fraction_q16,
             perspective: self.perspective,

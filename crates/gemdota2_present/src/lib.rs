@@ -507,6 +507,10 @@ impl Presenter {
         self.client.set_dashboard_view(view);
     }
 
+    pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), PresentError> {
+        Ok(self.client.set_dashboard_popup_blur(blurred)?)
+    }
+
     pub fn open_settings(&mut self, open: bool) {
         self.client.open_settings(open);
     }

@@ -89,13 +89,17 @@ impl CaptureBackend for NativeHarness {
     }
 
     fn capture(&self, spec: &FrameSpec) -> Result<FrameCapture, CaptureError> {
-        let replay_bytes = spec.load_replay_bytes()?;
         let mut clock = Clock::new(Manual::default());
         let base = clock
             .now()
             .map_err(|e| CaptureError::Present(format!("clock: {e:?}")))?;
-        let session = Match::recording(replay_bytes, base, spec.perspective.to_engine())
-            .map_err(|e| CaptureError::Replay(e.to_string()))?;
+        let session = if spec.scene.is_match() {
+            let replay_bytes = spec.load_replay_bytes()?;
+            Match::recording(replay_bytes, base, spec.perspective.to_engine())
+                .map_err(|e| CaptureError::Replay(e.to_string()))?
+        } else {
+            Match::network()
+        };
         let mut presenter = Presenter::new(session, base, spec.viewport);
         mount_pack_any(presenter.client_mut(), base, &spec.pack_dir)?;
         let cap_spec = spec.to_capture_spec();

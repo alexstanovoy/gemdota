@@ -129,6 +129,7 @@ pub struct MenuStage {
     capabilities: MenuCapabilities,
     present_mode: PresentModeSetting,
     settings_open: bool,
+    popup_blur: bool,
     settings_needs_remount: bool,
     listening_key: Option<(PanelId, String)>,
     minimap_right: bool,
@@ -139,6 +140,7 @@ pub struct MenuStage {
     recording_perspective: Perspective,
     recordings: Vec<LocalRecording>,
     commands: VecDeque<HostCommand>,
+    rebind_errors: u64,
 }
 
 impl Default for MenuStage {
@@ -151,6 +153,7 @@ impl Default for MenuStage {
             capabilities: MenuCapabilities::default(),
             present_mode: PresentModeSetting::Fifo,
             settings_open: false,
+            popup_blur: false,
             settings_needs_remount: false,
             listening_key: None,
             minimap_right: false,
@@ -161,6 +164,7 @@ impl Default for MenuStage {
             recording_perspective: Perspective::Spectator,
             recordings: Vec::new(),
             commands: VecDeque::new(),
+            rebind_errors: 0,
         }
     }
 }
@@ -296,6 +300,16 @@ impl MenuStage {
         }
     }
 
+    pub fn set_dashboard_popup_blur(&mut self, blurred: bool) -> Result<(), ClientError> {
+        self.popup_blur = blurred;
+        if let Some((dash, _)) = &mut self.dashboard {
+            dash.set_popup_blur(self.popup_blur || self.settings_open)
+                .map_err(|e| ClientError::Ui(format!("dashboard blur: {e:?}")))?;
+            dash.ui.flush();
+        }
+        Ok(())
+    }
+
     pub fn open_settings(&mut self, open: bool) {
         let next = open && self.settings.is_some();
         if self.settings_open != next {
@@ -309,7 +323,7 @@ impl MenuStage {
                 }
             }
             if let Some((dash, _)) = &mut self.dashboard
-                && dash.set_popup_blur(next).is_ok()
+                && dash.set_popup_blur(self.popup_blur || next).is_ok()
             {
                 dash.ui.flush();
             }
@@ -340,6 +354,7 @@ impl MenuStage {
         self.selection = None;
         self.locale = None;
         self.settings_open = false;
+        self.popup_blur = false;
         self.settings_needs_remount = false;
         self.listening_key = None;
     }
@@ -353,7 +368,7 @@ impl MenuStage {
     ) -> Result<(), ClientError> {
         dash.set_can_quit(self.capabilities.can_quit)
             .map_err(|e| ClientError::Ui(format!("dashboard quit cap: {e:?}")))?;
-        dash.set_popup_blur(self.settings_open)
+        dash.set_popup_blur(self.popup_blur || self.settings_open)
             .map_err(|e| ClientError::Ui(format!("dashboard blur: {e:?}")))?;
         dash.ui.flush();
         let mut surface = UiSurface::new(&dash.ui, Vec::new(), regions).map_err(ClientError::Ui)?;
@@ -557,6 +572,10 @@ impl MenuStage {
         self.selection.as_ref().map(|(s, _)| s.ui())
     }
 
+    pub fn selection_mut(&mut self) -> Option<&mut SelectionScreen> {
+        self.selection.as_mut().map(|(s, _)| s)
+    }
+
     #[must_use]
     pub fn active_ui(&self, phase: Phase) -> Option<&Ui> {
         if self.settings_open() {
@@ -650,8 +669,10 @@ impl MenuStage {
             return Ok(true);
         }
         if let Some((_, name)) = self.listening_key.take() {
-            if let Some(chord) = Chord::from_w3c_code(code, alt, ctrl, shift) {
-                let _ = keys.rebind_action(&name, chord);
+            if let Some(chord) = Chord::from_w3c_code(code, alt, ctrl, shift)
+                && keys.rebind_action(&name, chord).is_err()
+            {
+                self.rebind_errors = self.rebind_errors.saturating_add(1);
             }
             if let Some((settings, _)) = &mut self.settings {
                 settings
