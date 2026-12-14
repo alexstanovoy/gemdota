@@ -259,44 +259,65 @@ pub fn cook_ability_specials(
         return Ok(AbilitySpecials::default());
     }
     let parsed = TooltipData::read(&[], &[], scripts)?;
-    let mut entries = Vec::new();
+    let fmt_levels = |nums: &[f64]| -> Vec<String> {
+        nums.iter()
+            .take(32)
+            .map(|&v| {
+                if v == 0.0 {
+                    "0".to_owned()
+                } else {
+                    v.to_string()
+                }
+            })
+            .collect()
+    };
+    let mut by_key: BTreeMap<String, Vec<SpecialValue>> = BTreeMap::new();
+    let push_unique = |list: &mut Vec<SpecialValue>, name: String, levels: Vec<String>| {
+        if !levels.is_empty() && !list.iter().any(|v| v.name.eq_ignore_ascii_case(&name)) {
+            list.push(SpecialValue { name, levels });
+        }
+    };
     for (key, def) in parsed.definitions() {
-        if let Some(allowed) = filter
-            && !allowed.contains(key)
-        {
-            continue;
-        }
-        let mut values = Vec::new();
+        let include_def = filter.is_none_or(|allowed| allowed.contains(key));
         for (var_name, raw) in &def.values {
-            if raw.levels.is_empty() {
-                continue;
+            if include_def && !raw.levels.is_empty() {
+                let list = by_key.entry(key.clone()).or_default();
+                push_unique(list, var_name.clone(), fmt_levels(&raw.levels));
             }
-            let levels: Vec<String> = raw
-                .levels
-                .iter()
-                .take(32)
-                .map(|&v| {
-                    if v == 0.0 {
-                        "0".to_owned()
-                    } else {
-                        v.to_string()
-                    }
-                })
-                .collect();
-            if !levels.is_empty() {
-                values.push(SpecialValue {
-                    name: var_name.clone(),
-                    levels,
-                });
+            for modifier in &raw.modifiers {
+                if let heatel_dota::tooltips::ModifierSource::Talent(talent_key) = &modifier.source
+                    && !modifier.values.is_empty()
+                    && filter.is_none_or(|allowed| allowed.contains(talent_key))
+                {
+                    let levels = fmt_levels(&modifier.values);
+                    let list = by_key.entry(talent_key.clone()).or_default();
+                    push_unique(list, format!("bonus_{var_name}"), levels.clone());
+                    push_unique(list, var_name.clone(), levels.clone());
+                    push_unique(list, "value".to_owned(), levels);
+                }
             }
-        }
-        if !values.is_empty() {
-            entries.push(AbilitySpecialEntry {
-                key: key.clone(),
-                values,
-            });
+            for (cond_key, cond_val) in &raw.conditional {
+                if cond_key.starts_with("special_bonus_")
+                    && !cond_val.levels.is_empty()
+                    && filter.is_none_or(|allowed| allowed.contains(cond_key))
+                {
+                    let levels = fmt_levels(&cond_val.levels);
+                    let list = by_key.entry(cond_key.clone()).or_default();
+                    push_unique(list, format!("bonus_{var_name}"), levels.clone());
+                    push_unique(list, var_name.clone(), levels.clone());
+                    push_unique(list, "value".to_owned(), levels);
+                }
+            }
         }
     }
+    let entries = by_key
+        .into_iter()
+        .filter(|(_, values)| !values.is_empty())
+        .map(|(key, mut values)| {
+            values.sort_by(|a, b| a.name.cmp(&b.name));
+            AbilitySpecialEntry { key, values }
+        })
+        .collect();
     let specials = AbilitySpecials { entries };
     specials.validate()?;
     Ok(specials)

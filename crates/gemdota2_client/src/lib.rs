@@ -726,6 +726,16 @@ impl Client {
     }
 
     #[must_use]
+    pub fn match_hud(&self) -> Option<&MatchHud> {
+        self.hud.match_hud()
+    }
+
+    #[must_use]
+    pub fn match_hud_mut(&mut self) -> Option<&mut MatchHud> {
+        self.hud.match_hud_mut()
+    }
+
+    #[must_use]
     pub fn hud_texture_links(&self) -> &[Link<Texture>] {
         self.hud
             .hud
@@ -955,6 +965,14 @@ impl Client {
         modifiers: Modifiers,
         down: bool,
     ) -> Result<(), ClientError> {
+        let alt_now = if matches!(code, "AltLeft" | "AltRight") {
+            down
+        } else {
+            modifiers.alt
+        };
+        if let Some(hud) = self.hud.match_hud_mut() {
+            hud.set_alt_held(alt_now);
+        }
         // Intercept text typing when interactive Chat or Shop Search is focused.
         if let Some(hud) = self.hud.match_hud_mut() {
             if hud.chat_active() {

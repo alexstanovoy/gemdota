@@ -1,7 +1,7 @@
 //! Deterministic, target-independent frame capture specification, execution,
 //! and structured scene/UI/GPU inspection shared by native Vulkan and WebGPU
 //! capture harnesses. Compiled strictly behind `feature = "snapshot"`.
-use crate::{PresentError, Presenter};
+use crate::{HostEvent, Modifiers, PresentError, Presenter};
 use dotaoss_proto::{SlotId, Team, UnitView, Vec2, WorldView};
 use gemdota2_engine::api::{
     AllyClick, CameraRig, Control, Duration, Gesture, Input, Instant, Perspective, Tick,
@@ -70,18 +70,65 @@ pub enum PointerGesture {
     Lost,
 }
 
+/// One ordered deterministic keyboard edge applied before capturing a frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyStep {
+    pub code: String,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub shift: bool,
+    pub down: bool,
+    /// Deterministic UI clock advance (nanoseconds) after applying this key edge.
+    #[serde(default)]
+    pub settle_ns: u64,
+}
+
+impl KeyStep {
+    #[must_use]
+    pub fn down(code: &str, settle_ns: u64) -> Self {
+        Self {
+            code: code.to_owned(),
+            alt: false,
+            ctrl: false,
+            shift: false,
+            down: true,
+            settle_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn up(code: &str, settle_ns: u64) -> Self {
+        Self {
+            code: code.to_owned(),
+            alt: false,
+            ctrl: false,
+            shift: false,
+            down: false,
+            settle_ns,
+        }
+    }
+}
+
 /// One ordered deterministic pointer action applied before capturing a frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerStep {
     /// Physical pixel `[x, y]`. When `None`, resolved from `panel_path` after HUD layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel: Option<[u32; 2]>,
-    /// Hierarchical Panorama panel IDs resolved from HUD root to physical panel center.
+    /// Hierarchical Panorama panel IDs resolved from HUD root to physical panel position.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panel_path: Vec<String>,
+    /// Normalized percentage `[0..=100, 0..=100]` inside the resolved panel bounds (`None` = center).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_pct: Option<[u8; 2]>,
     pub gesture: PointerGesture,
     #[serde(default)]
     pub shift: bool,
+    #[serde(default)]
+    pub alt: bool,
     /// Deterministic UI clock advance (nanoseconds) after applying this pointer step.
     #[serde(default)]
     pub settle_ns: u64,
@@ -93,8 +140,10 @@ impl PointerStep {
         Self {
             pixel: Some(pixel),
             panel_path: Vec::new(),
+            offset_pct: None,
             gesture: PointerGesture::Move,
             shift: false,
+            alt: false,
             settle_ns,
         }
     }
@@ -104,8 +153,10 @@ impl PointerStep {
         Self {
             pixel: Some(pixel),
             panel_path: Vec::new(),
+            offset_pct: None,
             gesture,
             shift: false,
+            alt: false,
             settle_ns,
         }
     }
@@ -115,8 +166,10 @@ impl PointerStep {
         Self {
             pixel: None,
             panel_path: path.iter().map(|s| (*s).to_owned()).collect(),
+            offset_pct: None,
             gesture: PointerGesture::Move,
             shift: false,
+            alt: false,
             settle_ns,
         }
     }
@@ -126,8 +179,28 @@ impl PointerStep {
         Self {
             pixel: None,
             panel_path: path.iter().map(|s| (*s).to_owned()).collect(),
+            offset_pct: None,
             gesture,
             shift: false,
+            alt: false,
+            settle_ns,
+        }
+    }
+
+    #[must_use]
+    pub fn panel_gesture_at(
+        path: &[&str],
+        offset_pct: [u8; 2],
+        gesture: PointerGesture,
+        settle_ns: u64,
+    ) -> Self {
+        Self {
+            pixel: None,
+            panel_path: path.iter().map(|s| (*s).to_owned()).collect(),
+            offset_pct: Some(offset_pct),
+            gesture,
+            shift: false,
+            alt: false,
             settle_ns,
         }
     }
@@ -164,6 +237,8 @@ pub struct CaptureSpec {
     pub camera: CameraTarget,
     #[serde(default)]
     pub zoom_steps: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_steps: Vec<KeyStep>,
     #[serde(default)]
     pub pointer_steps: Vec<PointerStep>,
     #[serde(default)]
@@ -433,6 +508,10 @@ pub struct PanelSnapshot {
     pub minimap_marker_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub minimap_markers_norm_q16: Vec<[i32; 2]>,
+    #[serde(default)]
+    pub minimap_has_frustum: bool,
+    #[serde(default)]
+    pub minimap_ping_count: usize,
     pub text: Option<String>,
     pub visible: bool,
 }
@@ -636,15 +715,55 @@ pub async fn execute_capture(
     let target_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
-    if !spec.pointer_steps.is_empty() {
+    if !spec.key_steps.is_empty() || !spec.pointer_steps.is_empty() {
         let initial = presenter.present(at, &target_view)?;
         if initial.is_none() {
             return Err(PresentError::Capture(
                 "initial layout present returned None".into(),
             ));
         }
+        for (idx, step) in spec.key_steps.iter().enumerate() {
+            at = advance_ns(at, STEP_GAP_NANOS)?;
+            presenter.on_event(
+                at,
+                HostEvent::Key {
+                    code: &step.code,
+                    modifiers: Modifiers {
+                        alt: step.alt,
+                        ctrl: step.ctrl,
+                        shift: step.shift,
+                    },
+                    down: step.down,
+                },
+            )?;
+            let has_more = idx + 1 < spec.key_steps.len() || !spec.pointer_steps.is_empty();
+            if step.settle_ns > 0 {
+                // Present once at the event timestamp so CSS transitions start at `at`.
+                presenter.present(at, &target_view)?;
+                at = advance_ns(at, step.settle_ns)?;
+                if has_more {
+                    presenter.present(at, &target_view)?;
+                }
+            } else if has_more {
+                presenter.present(at, &target_view)?;
+            }
+        }
         for (idx, step) in spec.pointer_steps.iter().enumerate() {
             at = advance_ns(at, STEP_GAP_NANOS)?;
+            if step.alt {
+                presenter.on_event(
+                    at,
+                    HostEvent::Key {
+                        code: "AltLeft",
+                        modifiers: Modifiers {
+                            alt: true,
+                            ctrl: false,
+                            shift: step.shift,
+                        },
+                        down: true,
+                    },
+                )?;
+            }
             if step.gesture == PointerGesture::Lost {
                 presenter.on_pointer_lost(at, Pointer::Mouse)?;
                 resolved_pointer_pixels.push(None);
@@ -655,7 +774,7 @@ pub async fn execute_capture(
                     let ui = presenter.hud_ui().ok_or_else(|| {
                         PresentError::Capture("HUD not mounted for panel pointer step".into())
                     })?;
-                    resolve_panel_center(ui, &step.panel_path)?
+                    resolve_panel_point(ui, &step.panel_path, step.offset_pct)?
                 };
                 let gesture = match step.gesture {
                     PointerGesture::Move => Gesture::Move,
@@ -667,11 +786,35 @@ pub async fn execute_capture(
                 presenter.on_pointer(at, Pointer::Mouse, gesture, pixel, step.shift)?;
                 resolved_pointer_pixels.push(Some(pixel));
             }
+            if step.alt {
+                presenter.on_event(
+                    at,
+                    HostEvent::Key {
+                        code: "AltLeft",
+                        modifiers: Modifiers {
+                            alt: false,
+                            ctrl: false,
+                            shift: step.shift,
+                        },
+                        down: false,
+                    },
+                )?;
+            }
+            let has_more = idx + 1 < spec.pointer_steps.len();
             if step.settle_ns > 0 {
+                // Present once at the event timestamp so state-driven transitions start at `at`.
+                presenter.present(at, &target_view)?;
                 at = advance_ns(at, step.settle_ns)?;
-                if idx + 1 < spec.pointer_steps.len() {
+                if has_more {
                     presenter.present(at, &target_view)?;
                 }
+            } else if has_more
+                && matches!(
+                    step.gesture,
+                    PointerGesture::Down | PointerGesture::Up | PointerGesture::Context
+                )
+            {
+                presenter.present(at, &target_view)?;
             }
         }
     }
@@ -750,7 +893,11 @@ pub async fn execute_capture(
     })
 }
 
-fn resolve_panel_center(ui: &Ui, path: &[String]) -> Result<[u32; 2], PresentError> {
+fn resolve_panel_point(
+    ui: &Ui,
+    path: &[String],
+    offset_pct: Option<[u8; 2]>,
+) -> Result<[u32; 2], PresentError> {
     if path.is_empty() {
         return Err(PresentError::Capture(
             "pointer step needs either pixel or non-empty panel_path".into(),
@@ -758,9 +905,22 @@ fn resolve_panel_center(ui: &Ui, path: &[String]) -> Result<[u32; 2], PresentErr
     }
     let mut cur = ui.root();
     for seg in path {
-        cur = ui.resolve(cur, seg).map_err(|e| {
-            PresentError::Capture(format!("resolve panel {path:?} at {seg:?}: {e}"))
-        })?;
+        if let Some(kind) = seg.strip_prefix("@first:") {
+            let desc = ui
+                .descendants(cur)
+                .map_err(|e| PresentError::Capture(format!("descendants of {path:?}: {e}")))?;
+            cur = desc
+                .iter()
+                .find(|p| p.geometry.visible && p.kind == kind)
+                .map(|p| p.id)
+                .ok_or_else(|| {
+                    PresentError::Capture(format!("no visible {kind:?} descendant in {path:?}"))
+                })?;
+        } else {
+            cur = ui.resolve(cur, seg).map_err(|e| {
+                PresentError::Capture(format!("resolve panel {path:?} at {seg:?}: {e}"))
+            })?;
+        }
     }
     let bounds = ui
         .panel(cur)
@@ -768,8 +928,13 @@ fn resolve_panel_center(ui: &Ui, path: &[String]) -> Result<[u32; 2], PresentErr
         .geometry
         .bounds();
     let phys = ui.viewport().physical(bounds);
-    let cx = (phys[0].raw() + phys[2].raw() / 2) / 64;
-    let cy = (phys[1].raw() + phys[3].raw() / 2) / 64;
+    let [px_pct, py_pct] = offset_pct.unwrap_or([50, 50]);
+    let cx = (i64::from(phys[0].raw())
+        + i64::from(phys[2].raw()) * i64::from(px_pct.min(100)) / 100)
+        / 64;
+    let cy = (i64::from(phys[1].raw())
+        + i64::from(phys[3].raw()) * i64::from(py_pct.min(100)) / 100)
+        / 64;
     Ok([cx.max(0) as u32, cy.max(0) as u32])
 }
 
@@ -927,7 +1092,11 @@ fn snapshot_ui(
         if !panel.geometry.visible {
             continue;
         }
-        let Some(name) = panel.name.as_deref() else {
+        let name = if let Some(name) = panel.name.as_deref() {
+            name
+        } else if panel.classes.iter().any(|c| c == "ScoreboardGold") {
+            "ScoreboardGold"
+        } else {
             continue;
         };
         let rect_q6 = vp.physical(panel.geometry.bounds()).map(|p| p.raw());
@@ -971,6 +1140,8 @@ fn snapshot_ui(
                         .collect()
                 })
                 .unwrap_or_default(),
+            minimap_has_frustum: panel.map.as_ref().is_some_and(|m| m.frustum.is_some()),
+            minimap_ping_count: panel.map.as_ref().map_or(0, |m| m.pings.len()),
             text: panel.text.clone(),
             visible: panel.geometry.visible,
         });

@@ -4,7 +4,7 @@
 //! No rendered image or hash is blessed as a golden baseline; every scenario checks
 //! structural invariants, repeat determinism, and cross-backend parity while optionally
 //! exporting review artifacts when `GEMDOTA_CAPTURE_OUT` is set.
-use dotaoss_proto::{AbilitySlot, Cheat, HeroId, Target, Vec2};
+use dotaoss_proto::{AbilitySlot, Audience, Cheat, HeroId, ItemId, Target, Team, UnitKind, Vec2};
 use gemdota2_assets::{
     Cache,
     cook::{cook_pack, inspect_replay, options_from_replay},
@@ -123,7 +123,7 @@ fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tie
 
 fn record_mid_solo_replay(path: &Path) {
     super::remove_if_exists(path);
-    let server = Server::solo_recording(path.to_path_buf());
+    let server = Server::solo_cheats_recording(path.to_path_buf());
     let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
     let r_stamp = radiant.frame().presented();
@@ -168,6 +168,52 @@ fn record_mid_solo_replay(path: &Path) {
         } else if step == 1080 {
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Cast(AbilitySlot(0), Target::None)));
+        } else if step == 1210 {
+            // Post-1200 keyframe Wave B2 event window (zero effect on ticks 60/300/1080):
+            // real chat + Level 10 Axe + items + genuine combat kill for Kill Feed & Scoreboard captures.
+            radiant.act(Input::Chat {
+                audience: Audience::All,
+                text: "gg mid".into(),
+            });
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 9 })));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Gold { amount: 2500 })));
+            if let Some(blink) = ItemId::from_key("item_blink") {
+                let rs = radiant.frame().presented();
+                radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item: blink })));
+            }
+            if let Some(rapier) = ItemId::from_key("item_rapier") {
+                for _ in 0..2 {
+                    let rs = radiant.frame().presented();
+                    radiant.act(Input::Play(rs, Action::Setup(Cheat::Item { item: rapier })));
+                }
+            }
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(mid, mid),
+                }),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport {
+                    at: Vec2::from_ints(mid - 70, mid - 70),
+                }),
+            ));
+        } else if step == 1212
+            && let Some(pudge_id) = radiant
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .find(|u| u.team == Team::Dire && u.kind == UnitKind::Hero)
+                .map(|u| u.id)
+        {
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Attack(Target::Unit(pudge_id))));
         }
         Client::step(&mut radiant, &mut dire);
     }
@@ -284,6 +330,7 @@ fn minimap_hero_icons_accurate_in_all_four_quadrants() {
         viewport: cases::DEFAULT_VIEWPORT,
         camera: CameraTarget::FocusPoint([cases::MID_CENTER, cases::MID_CENTER]),
         zoom_steps: 0,
+        key_steps: Vec::new(),
         pointer_steps: Vec::new(),
         batching: CaptureBatching::Indirect,
     };
@@ -612,9 +659,20 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
         viewport,
         camera: CameraTarget::FocusPoint([cases::MID_CENTER, cases::MID_CENTER]),
         zoom_steps: 0,
+        key_steps: Vec::new(),
         pointer_steps: Vec::new(),
         batching: CaptureBatching::Indirect,
     };
+
+    // Collapse the spectator drawer via the shared HUD state so playback-only controls
+    // (present strictly when Authority grants local pause/seek) don't mask Live-vs-Recorded
+    // bit-exact parity of the entire world + MatchHud pipeline at the exact tick boundary.
+    live_presenter.client_mut().hydrate_pack(base);
+    live_presenter
+        .client_mut()
+        .match_hud_mut()
+        .expect("live MatchHud mounted")
+        .set_transport_collapsed(true);
 
     let live_cap = native
         .capture_presenter(&mut live_presenter, live_capture_at, &spec)
@@ -629,6 +687,12 @@ fn live_and_recorded_execute_capture_produce_identical_frames() {
     let mut rec_presenter = Presenter::new(rec_session, base, viewport);
     mount_pack_any(rec_presenter.client_mut(), base, &fx.pack_dir)
         .expect("mount pack on recorded presenter");
+    rec_presenter.client_mut().hydrate_pack(base);
+    rec_presenter
+        .client_mut()
+        .match_hud_mut()
+        .expect("recorded MatchHud mounted")
+        .set_transport_collapsed(true);
     let rec_cap = native
         .capture_presenter(&mut rec_presenter, live_capture_at, &spec)
         .expect("execute_capture on recorded .drp Presenter");
@@ -1104,5 +1168,53 @@ fn hud_offscreen_blur_and_scene_panel() {
     );
     if let Some(out) = capture_out_dir() {
         save_capture_pair(&out.join("single"), tc.id, &capture).expect("save capture pair");
+    }
+}
+
+#[test]
+fn wave_b2_hud_widgets_and_transport_bar_captures() {
+    let native = NativeHarness::new().expect("native Vulkan harness");
+    let fx = fixture(&native);
+
+    for id in [
+        "hud_shop_combines_quickbuy_tooltip",
+        "hud_chat_and_kill_feed",
+        "hud_talent_tree_and_courier",
+        "hud_minimap_frustum_and_ping",
+        "hud_transport_bar_scrub_and_perspective",
+    ] {
+        let tc = cases::find_case(id).expect("Wave B2 testcase registered");
+        let spec = tc.build_spec(&fx.replay_path, &fx.pack_dir);
+        let cap = assert_repeat_deterministic(&native, &spec)
+            .expect("Wave B2 capture must be bitwise repeat-deterministic");
+        let errs = tc.verify(&cap);
+        expect(errs, Expected::contract(tc.description, Vec::new()));
+        if let Some(out) = capture_out_dir() {
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
+        }
+    }
+
+    let rad_tc = cases::find_case("hud_scoreboard_radiant_fow").expect("radiant scoreboard case");
+    let spec_tc = cases::find_case("hud_scoreboard_spectator").expect("spectator scoreboard case");
+    let rad_cap =
+        assert_repeat_deterministic(&native, &rad_tc.build_spec(&fx.replay_path, &fx.pack_dir))
+            .expect("radiant scoreboard repeat deterministic");
+    let spec_cap =
+        assert_repeat_deterministic(&native, &spec_tc.build_spec(&fx.replay_path, &fx.pack_dir))
+            .expect("spectator scoreboard repeat deterministic");
+    let mut errs = rad_tc.verify(&rad_cap);
+    errs.extend(spec_tc.verify(&spec_cap));
+    errs.extend(cases::verify_scoreboard_fow_privacy(&spec_cap, &rad_cap));
+    expect(
+        errs,
+        Expected::contract(
+            "Tab Scoreboard satisfies Radiant FoW privacy vs Spectator disclosure deterministically",
+            Vec::new(),
+        ),
+    );
+    if let Some(out) = capture_out_dir() {
+        save_capture_pair(&out.join("single"), rad_tc.id, &rad_cap).expect("save rad scoreboard");
+        save_capture_pair(&out.join("single"), spec_tc.id, &spec_cap)
+            .expect("save spec scoreboard");
     }
 }

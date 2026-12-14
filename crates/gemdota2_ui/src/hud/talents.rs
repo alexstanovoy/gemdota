@@ -64,7 +64,9 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         for &(option_id, left_n, right_n, _) in &TIER_IDS {
             if let Ok(opt) = element(column, option_id) {
                 for (num, side_class) in [(left_n, "LeftBranch"), (right_n, "RightBranch")] {
-                    if let Ok(container) = element(opt, &format!("Upgrade{num}Container")) {
+                    if let Ok(container) = element(opt, &format!("Upgrade{num}Container"))
+                        && container.children.is_empty()
+                    {
                         let mut btn = widget("Button", format!("Upgrade{num}"));
                         btn.classes
                             .extend(["BranchChoice", side_class].map(String::from));
@@ -77,7 +79,9 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
             }
         }
     }
-    if let Ok(drawer) = element(root(&mut doc.layout)?, "StatBranchDrawer") {
+    if let Ok(drawer) = element(root(&mut doc.layout)?, "StatBranchDrawer")
+        && !drawer.children.iter().any(|c| c.kind == "DOTAStatBranch")
+    {
         drawer
             .children
             .push(widget("DOTAStatBranch", "statbranchdialog".into()));
@@ -97,6 +101,7 @@ struct TierPanels {
 pub(super) struct Talents {
     stat_branch: Option<PanelId>,
     stat_branch_bg: Option<PanelId>,
+    attribute_pips: Option<PanelId>,
     drawer: Option<PanelId>,
     dialog: Option<PanelId>,
     level_bar: Option<PanelId>,
@@ -110,6 +115,8 @@ impl Talents {
     pub fn new(ui: &mut Ui) -> Result<Self, Error> {
         let stat_branch = ui.named("StatBranch").ok();
         let stat_branch_bg = stat_branch.and_then(|sb| ui.resolve(sb, "StatBranchBG").ok());
+        let attribute_pips =
+            stat_branch.and_then(|sb| ui.resolve(sb, "AttributePipsContainer").ok());
         let drawer = ui.named("StatBranchDrawer").ok();
         let dialog = ui.named("statbranchdialog").ok();
         let level_bar = stat_branch.and_then(|sb| ui.resolve(sb, "StatLevelProgressBar").ok());
@@ -151,6 +158,7 @@ impl Talents {
         Ok(Self {
             stat_branch,
             stat_branch_bg,
+            attribute_pips,
             drawer,
             dialog,
             level_bar,
@@ -181,6 +189,13 @@ impl Talents {
         }
         if let Some(bg) = self.stat_branch_bg {
             ui.bind_action(bg, view.toggle_action)?;
+        }
+        if let Some(pips) = self.attribute_pips {
+            set_optional_class(ui.toggle(
+                pips,
+                "HideAttributePips",
+                view.attribute_bonus_level == 0,
+            ))?;
         }
         if let Some(bar) = self.level_bar {
             ui.set_progress(bar, view.level_progress)?;

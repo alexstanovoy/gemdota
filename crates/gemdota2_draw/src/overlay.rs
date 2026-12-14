@@ -70,6 +70,10 @@ pub struct Publication {
     quads: Vec<Quad>,
     #[cfg_attr(feature = "fixture", serde(skip))]
     retained_quads: Vec<Quad>,
+    #[cfg_attr(feature = "fixture", serde(skip))]
+    published_length: u32,
+    #[cfg_attr(feature = "fixture", serde(skip))]
+    was_clamped: bool,
     clips: Vec<ClipRegion>,
     clips_changed: bool,
     gradients: Vec<Gradient>,
@@ -89,7 +93,8 @@ impl Publication {
 
     #[must_use]
     pub fn retained_quads(&self) -> &[Quad] {
-        &self.retained_quads
+        let len = (self.length as usize).min(self.retained_quads.len());
+        &self.retained_quads[..len]
     }
 
     #[must_use]
@@ -112,34 +117,49 @@ impl Publication {
         OverlayFrame {
             draw_list_digest,
             page_keys,
-            quads: self.retained_quads.clone(),
+            quads: self.retained_quads().to_vec(),
             clips: self.clips.clone(),
             gradients: self.gradients.clone(),
             offscreen: crate::OffscreenPasses::default(),
         }
     }
 
-    /// Deterministically clamp retained quads so the resulting overlay draw runs fit
-    /// within `max_runs`. Returns `true` if any tail quads were truncated.
+    /// Deterministically clamp published quads so the resulting overlay draw runs fit
+    /// within `max_runs`. Keeps `retained_quads` intact so incremental adapter updates
+    /// never lose tail quads or emit invalid `TruncateQuads` gaps when the clamp window shifts.
+    /// Returns `true` if any tail quads were truncated.
     pub fn clamp_to_max_runs(&mut self, max_runs: usize) -> bool {
-        let keep = quad_limit_for_max_runs(&self.retained_quads, max_runs);
-        if keep >= self.retained_quads.len() {
-            return false;
+        let full_len = self.retained_quads.len();
+        let keep = quad_limit_for_max_runs(&self.retained_quads, max_runs).min(full_len);
+        let clamped = keep < full_len;
+        let prev_published = self.published_length as usize;
+        if self.was_clamped && keep > prev_published {
+            // The GPU held only `prev_published` quads on the prior frame while the
+            // adapter emitted incremental deltas assuming `full_len` were resident.
+            // Republish `0..keep` contiguously so every range & `TruncateQuads(keep)` is valid.
+            self.quads.clear();
+            self.quads.extend_from_slice(&self.retained_quads[..keep]);
+            self.ranges.clear();
+            if keep > 0 {
+                self.ranges.push((QuadIndex::new(0), 0..keep));
+            }
+        } else if clamped {
+            self.ranges.retain_mut(|(first, span)| {
+                let start = first.get() as usize;
+                if start >= keep {
+                    return false;
+                }
+                let max_len = keep - start;
+                if span.len() > max_len {
+                    span.end = span.start + max_len;
+                }
+                span.start < span.end
+            });
         }
-        self.retained_quads.truncate(keep);
         self.length = keep as u32;
-        self.ranges.retain_mut(|(first, span)| {
-            let start = first.get() as usize;
-            if start >= keep {
-                return false;
-            }
-            let max_len = keep - start;
-            if span.len() > max_len {
-                span.end = span.start + max_len;
-            }
-            span.start < span.end
-        });
-        true
+        self.published_length = keep as u32;
+        self.was_clamped = clamped;
+        clamped
     }
 
     /// Populate this publication from pure `gemdota2_gpu_types::overlay` records.

@@ -161,9 +161,6 @@ impl Status {
             .descendants(center_block)?
             .iter()
             .find_map(|p| (p.kind == "DOTAInnateDisplay").then_some(p.id));
-        if let Ok(branch) = ui.resolve(center_block, "StatBranch") {
-            ui.toggle(branch, "HideAttributePips", true)?;
-        }
         let mut collect_buffs = |list_name: &str| -> Result<Vec<PanelId>, Error> {
             let Ok(list_id) = ui.named(list_name) else {
                 return Ok(Vec::new());

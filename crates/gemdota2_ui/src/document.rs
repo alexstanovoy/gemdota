@@ -65,6 +65,19 @@ impl Ui {
         ordinal: u32,
         depth: usize,
     ) -> Result<(), Error> {
+        let initial_scope = self.css.scopes[0];
+        self.mount_scoped(document, xml, parent, ordinal, depth, initial_scope)
+    }
+
+    fn mount_scoped(
+        &mut self,
+        document: &Document,
+        xml: &Xml,
+        parent: Option<PanelId>,
+        ordinal: u32,
+        depth: usize,
+        caller_scope: crate::cascade::Scope,
+    ) -> Result<(), Error> {
         let slot = self.rows.len();
         if depth > MAX_LAYOUT_DEPTH || slot >= MAX_PANELS {
             return Err(Error::Limit("layout depth or panel count"));
@@ -73,9 +86,14 @@ impl Ui {
             document: self.id,
             slot: slot as u32,
         };
-        let mut scope = parent.map_or(self.css.scopes[0], |p| self.rows[p.index()].scope);
+        let mut scope = caller_scope;
+        let mut template_scope = caller_scope;
         let template = if let Some(&k) = document.kinds.get(&xml.kind) {
-            scope.include(self.css.scopes[k + 1]);
+            let own = self.css.scopes[k + 1];
+            scope.include(own);
+            if !document.widgets[k].styles.is_empty() {
+                template_scope = own;
+            }
             document.widgets[k].root.as_ref()
         } else {
             None
@@ -164,9 +182,21 @@ impl Ui {
         if attr("text").is_some() {
             self.prepare_label(slot);
         }
-        for (n, child) in defaults.iter().chain(&xml.children).enumerate() {
+        for (n, child) in defaults.iter().enumerate() {
             self.nodes[slot].children.push(self.rows.len());
-            self.mount(document, child, Some(id), n as u32, depth + 1)?;
+            self.mount_scoped(
+                document,
+                child,
+                Some(id),
+                n as u32,
+                depth + 1,
+                template_scope,
+            )?;
+        }
+        for (offset, child) in xml.children.iter().enumerate() {
+            let n = defaults.len() + offset;
+            self.nodes[slot].children.push(self.rows.len());
+            self.mount_scoped(document, child, Some(id), n as u32, depth + 1, scope)?;
         }
         if xml.kind == "ProgressBar" {
             for suffix in ["Left", "Right"] {
@@ -193,7 +223,14 @@ impl Ui {
                 };
                 let n = self.nodes[slot].children.len();
                 self.nodes[slot].children.push(self.rows.len());
-                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+                self.mount_scoped(
+                    document,
+                    &piece,
+                    Some(id),
+                    n as u32,
+                    depth + 1,
+                    template_scope,
+                )?;
             }
         }
         if xml.kind == "CircularProgressBar" {
@@ -221,7 +258,14 @@ impl Ui {
                 };
                 let n = self.nodes[slot].children.len();
                 self.nodes[slot].children.push(self.rows.len());
-                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+                self.mount_scoped(
+                    document,
+                    &piece,
+                    Some(id),
+                    n as u32,
+                    depth + 1,
+                    template_scope,
+                )?;
             }
         }
         if matches!(xml.kind.as_str(), "Slider" | "SlottedSlider") {
@@ -244,7 +288,14 @@ impl Ui {
                 };
                 let n = self.nodes[slot].children.len();
                 self.nodes[slot].children.push(self.rows.len());
-                self.mount(document, &piece, Some(id), n as u32, depth + 1)?;
+                self.mount_scoped(
+                    document,
+                    &piece,
+                    Some(id),
+                    n as u32,
+                    depth + 1,
+                    template_scope,
+                )?;
             }
         }
         self.nodes[slot].end = self.rows.len();

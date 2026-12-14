@@ -25,6 +25,9 @@ pub enum TransportPerspective {
 pub struct TransportView {
     /// True iff `authority.pause == Local || authority.seek.is_some() || authority.perspectives.count() > 1`.
     pub visible: bool,
+    /// User-collapsed state controlled by `#SpectatorOptionsVisibilityButton`.
+    pub collapsed: bool,
+    pub toggle_collapsed: Option<ActionId>,
     pub can_pause: bool,
     pub can_seek: bool,
     pub can_rate: bool,
@@ -112,6 +115,8 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
 
 struct Panels {
     host: PanelId,
+    visibility_button: Option<PanelId>,
+    container: Option<PanelId>,
     status: PanelId,
     status_hero_icon: Option<PanelId>,
     camera_type: Option<DialogVar<UiText>>,
@@ -155,7 +160,6 @@ impl Transport {
 
         // Collapse non-transport stock clutter buttons so only wired controls render.
         for hidden_id in [
-            "SpectatorOptionsVisibilityButton",
             "SpectatorCloseButton",
             "CameraRow",
             "SpectatorCount",
@@ -187,6 +191,8 @@ impl Transport {
             ui.set_visible(id, false)?;
         }
 
+        let visibility_button = ui.resolve(host, "SpectatorOptionsVisibilityButton").ok();
+        let container = ui.resolve(host, "SpectatorOptionsContainer").ok();
         let status_hero_icon = ui.resolve(status, "SpectatorStatusHeroIcon").ok();
         let camera_type = ui.text_var(status, "camera_type").ok();
         let camera_name = ui.text_var(status, "camera_name").ok();
@@ -204,6 +210,8 @@ impl Transport {
         Ok(Self {
             panels: Some(Panels {
                 host,
+                visibility_button,
+                container,
                 status,
                 status_hero_icon,
                 camera_type,
@@ -249,7 +257,7 @@ impl Transport {
 
     /// Map a HUD layout point to a `[0..=1]` seek ratio only when the scrubber is visible and hit.
     pub fn scrubber_hit_fraction(&self, ui: &Ui, point: [LayoutUnit; 2]) -> Option<Ratio> {
-        if !self.visible() {
+        if !self.visible() || self.last.as_ref().is_some_and(|v| v.collapsed) {
             return None;
         }
         let scrubber = self.scrubber_panel()?;
@@ -294,6 +302,17 @@ impl Transport {
             view.visible && persp_count > 1,
         ))?;
         if !view.visible {
+            self.last = Some(view.clone());
+            return Ok(());
+        }
+        if let Some(btn) = p.visibility_button {
+            set_optional_class(ui.toggle(btn, "Hidden", view.collapsed))?;
+            ui.bind_action(btn, view.toggle_collapsed)?;
+        }
+        if let Some(container) = p.container {
+            ui.set_visible(container, !view.collapsed)?;
+        }
+        if view.collapsed {
             self.last = Some(view.clone());
             return Ok(());
         }

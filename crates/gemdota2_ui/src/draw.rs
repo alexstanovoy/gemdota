@@ -1201,7 +1201,7 @@ fn emit(
                         [b[0] - nx, b[1] - ny],
                         [a[0] - nx, a[1] - ny],
                     ];
-                    w.quad(
+                    w.emit_quad(
                         quad_corners,
                         Source::Solid,
                         [255, 255, 255, 220],
@@ -1588,12 +1588,16 @@ impl Writer<'_> {
         });
     }
 
-    fn emit_rect(&mut self, rect: Rect, source: Source, tint: Color, spec: QuadSpec) {
-        let points = corners(self.viewport, self.panel.geometry.transform, rect);
+    fn emit_quad(&mut self, points: Corners, source: Source, tint: Color, spec: QuadSpec) {
         self.stream
             .ops
             .push(Op::Quad(self.base.quad + self.stream.quads.len() as u32));
         self.quad(points, source, tint, spec);
+    }
+
+    fn emit_rect(&mut self, rect: Rect, source: Source, tint: Color, spec: QuadSpec) {
+        let points = corners(self.viewport, self.panel.geometry.transform, rect);
+        self.emit_quad(points, source, tint, spec);
     }
 
     fn rect(&mut self, rect: Rect, source: Source, tint: Color, radii: [i32; 4]) {

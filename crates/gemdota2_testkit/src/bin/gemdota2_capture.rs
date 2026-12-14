@@ -157,6 +157,7 @@ fn run(cli: Cli) -> Result<(), CaptureError> {
                 viewport: cli.viewport,
                 camera: cli.camera,
                 zoom_steps: cli.zoom_steps,
+                key_steps: Vec::new(),
                 pointer_steps,
                 batching: CaptureBatching::Indirect,
             }]

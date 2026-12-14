@@ -509,7 +509,26 @@ impl Ui {
                     }
                 }
                 Part::Variable(field) => {
-                    let val = self.value(i, field)?;
+                    let Some(val) = self.value(i, field) else {
+                        if let Some((levels, active_level)) =
+                            lookup_special(&self.rows, &self.nodes, i, &field.name)
+                        {
+                            let mut html = HtmlWriter {
+                                css: &mut self.css,
+                                rows: &self.rows,
+                                nodes: &self.nodes,
+                                locale: &self.locale,
+                                index: i,
+                                parent,
+                                stack: &mut stack,
+                                text: &mut text,
+                                runs: &mut runs,
+                            };
+                            html.emit_special(levels, active_level)?;
+                            continue;
+                        }
+                        return None;
+                    };
                     if label_html
                         && let UiText::Token(loc_key) = val
                         && let Some(raw) = self.locale.get(loc_key)

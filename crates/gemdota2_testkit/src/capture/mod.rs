@@ -16,7 +16,7 @@ pub use compare::{
 pub use gemdota2_present::capture::{
     AbilitySnapshot, BuffSnapshot, CameraSnapshot, CameraTarget, CaptureBatching, CaptureMeta,
     CapturePerspective, CaptureSpec, EnvironmentSnapshot, FrameCapture, FrameStatsSnapshot,
-    GpuSnapshot, ImageMeta, ItemSnapshot, PanelSnapshot, PointerGesture, PointerStep,
+    GpuSnapshot, ImageMeta, ItemSnapshot, KeyStep, PanelSnapshot, PointerGesture, PointerStep,
     TooltipSnapshot, UiSnapshot, UnitSnapshot, ViewSnapshot, WorldSnapshot,
 };
 pub use native::NativeHarness;
@@ -74,6 +74,8 @@ pub struct FrameSpec {
     pub camera: CameraTarget,
     #[serde(default)]
     pub zoom_steps: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_steps: Vec<KeyStep>,
     #[serde(default)]
     pub pointer_steps: Vec<PointerStep>,
     #[serde(default)]
@@ -104,6 +106,7 @@ impl FrameSpec {
             viewport: self.viewport,
             camera: self.camera,
             zoom_steps: self.zoom_steps,
+            key_steps: self.key_steps.clone(),
             pointer_steps: self.pointer_steps.clone(),
             batching: self.batching,
         }

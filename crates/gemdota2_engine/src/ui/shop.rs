@@ -438,10 +438,13 @@ impl Shop {
                     let def = dotaoss_core::item_def(id);
                     let cost = def.map_or(0, |d| d.cost.max(0) as u32);
                     let secret = def.is_some_and(|d| d.secret_shop);
+                    let parts = def
+                        .and_then(|d| d.recipes().next())
+                        .map_or(QuoteParts::EMPTY, |r| QuoteParts::from_slice(r.parts));
                     Quote {
                         gold: cost,
                         recipe_gold: cost,
-                        parts: QuoteParts::EMPTY,
+                        parts,
                         access: ShopAccess {
                             base: !secret,
                             secret,

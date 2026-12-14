@@ -884,6 +884,13 @@ fn all_main_shop_products_have_painted_hit_targets_in_the_stock_grid() {
             if item.tab != tab {
                 continue;
             }
+            let icon = ui
+                .panel(ui.resolve(panel.id, "ItemImage").unwrap())
+                .unwrap();
+            assert!(
+                icon.geometry.visible,
+                "DOTAShopItem Product{n} ItemImage must remain visible under sub-layout CSS scoping"
+            );
             let g = panel.geometry.bounds().intersect(panel.geometry.clip);
             let center = std::array::from_fn(|i| g.origin[i] + U::from_raw(g.size[i].raw() / 2));
             let hit = ui.hit_test(center);

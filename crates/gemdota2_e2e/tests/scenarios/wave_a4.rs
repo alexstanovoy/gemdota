@@ -216,6 +216,43 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     live_client.focus_point(spec_eval_at, focus);
     recorded_client.focus_point(spec_eval_at, focus);
 
+    // 1a. With the capability-driven Transport Bar open (default), Live Spectator
+    // (seek=None, pause=Denied) and Recorded Replay (seek=Some, pause=Local) share
+    // identical 3D world/actors/lighting/fog/particles while differing strictly in
+    // capability-gated playback controls.
+    let live_open = live_client
+        .prepare_frame(spec_eval_at)
+        .expect("live spectator open prepare_frame")
+        .expect("live spectator open frame");
+    let rec_open = recorded_client
+        .prepare_frame(spec_eval_at)
+        .expect("recorded spectator open prepare_frame")
+        .expect("recorded spectator open frame");
+    expect(
+        (
+            live_open.draw.view == rec_open.draw.view,
+            live_open.draw.actors == rec_open.draw.actors,
+            live_open.draw.fog_visibility == rec_open.draw.fog_visibility,
+            live_open.draw.particles == rec_open.draw.particles,
+            live_open.digest != rec_open.digest,
+        ),
+        Expected::contract(
+            "open Transport Bar shares identical 3D DrawFrame while capability-gating playback controls between Live Spectator and Replay",
+            (true, true, true, true, true),
+        ),
+    );
+
+    // 1b. Collapsing the spectator drawer via #SpectatorOptionsVisibilityButton leaves
+    // identical MatchHud + 3D DrawFrame + bit-exact FrameDigest across Live and Recording.
+    live_client
+        .match_hud_mut()
+        .expect("live hud")
+        .set_transport_collapsed(true);
+    recorded_client
+        .match_hud_mut()
+        .expect("recorded hud")
+        .set_transport_collapsed(true);
+
     let live_spec = live_client
         .prepare_frame(spec_eval_at)
         .expect("live spectator prepare_frame")
@@ -331,8 +368,18 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     rec_rad_client
         .input(rad_eval_at, Input::Transport(Control::Pause))
         .expect("pause recording at Radiant tick");
+    live_rad_client.hydrate_pack(rad_eval_at);
+    rec_rad_client.hydrate_pack(rad_eval_at);
     live_rad_client.focus_point(rad_eval_at, focus);
     rec_rad_client.focus_point(rad_eval_at, focus);
+    live_rad_client
+        .match_hud_mut()
+        .expect("live radiant hud")
+        .set_transport_collapsed(true);
+    rec_rad_client
+        .match_hud_mut()
+        .expect("recorded radiant hud")
+        .set_transport_collapsed(true);
 
     let live_rad = live_rad_client
         .prepare_frame(rad_eval_at)

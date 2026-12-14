@@ -22,7 +22,7 @@ pub const OVERLAY_DYNAMIC_SLOT_COUNT: u32 = 4;
 pub const OVERLAY_STATIC_PAGE_BASE: u32 = 1 + OVERLAY_DYNAMIC_SLOT_COUNT;
 
 /// Dedicated Panorama overlay draw-run budget, independent of 3D world and particle draws.
-pub const MAX_OVERLAY_DRAWS: usize = 249;
+pub const MAX_OVERLAY_DRAWS: usize = 1024;
 
 /// Dedicated particle sprite draw-call budget, independent of 3D world and overlay draws.
 pub const MAX_PARTICLE_DRAWS: usize = 128;

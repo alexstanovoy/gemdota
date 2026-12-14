@@ -131,20 +131,29 @@ impl Ui {
             return None;
         }
         let mut next = Some(hit);
+        let mut xml_fallback = None;
         while let Some(id) = next {
             let p = &self.rows[id.index()];
-            if p.geometry.hittable && (p.action.is_some() || p.attr("onactivate").is_some()) {
-                return Some(Target {
-                    panel: id,
-                    action: p.action,
-                });
+            if p.geometry.hittable {
+                if p.action.is_some() {
+                    return Some(Target {
+                        panel: id,
+                        action: p.action,
+                    });
+                }
+                if xml_fallback.is_none() && p.attr("onactivate").is_some() {
+                    xml_fallback = Some(Target {
+                        panel: id,
+                        action: None,
+                    });
+                }
             }
             next = p.parent;
         }
-        Some(Target {
+        Some(xml_fallback.unwrap_or(Target {
             panel: hit,
             action: None,
-        })
+        }))
     }
 
     pub fn pointer(

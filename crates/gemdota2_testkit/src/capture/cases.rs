@@ -4,8 +4,8 @@
 //! structural invariants, scene/UI/GPU/camera contracts, FoW/day-night physical properties,
 //! same-backend repeat determinism, and Native-vs-Web parity.
 use super::{
-    CameraTarget, CaptureBatching, CapturePerspective, FrameCapture, FrameSpec, PanelSnapshot,
-    PointerStep, luma_rgb, mean_rgb_center,
+    CameraTarget, CaptureBatching, CapturePerspective, FrameCapture, FrameSpec, KeyStep,
+    PanelSnapshot, PointerGesture, PointerStep, luma_rgb, mean_rgb_center,
 };
 use std::path::Path;
 
@@ -25,6 +25,13 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "hud_minimap_hero_positions",
     "hud_tooltip_mid_fade",
     "hud_offscreen_blur_and_scene_panel",
+    "hud_shop_combines_quickbuy_tooltip",
+    "hud_scoreboard_radiant_fow",
+    "hud_scoreboard_spectator",
+    "hud_chat_and_kill_feed",
+    "hud_talent_tree_and_courier",
+    "hud_minimap_frustum_and_ping",
+    "hud_transport_bar_scrub_and_perspective",
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -69,7 +76,7 @@ pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
         .collect()
 }
 
-static ALL_CASES: [TestCase; 10] = [
+static ALL_CASES: [TestCase; 17] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -126,9 +133,51 @@ static ALL_CASES: [TestCase; 10] = [
     },
     TestCase {
         id: "hud_offscreen_blur_and_scene_panel",
-        description: "Offscreen separable Gaussian backdrop blur and live 3D <DOTAScenePanel>/<DOTAPortrait> hero portrait with clip/mask & Native-vs-Web parity",
+        description: "Offscreen separable Gaussian layer blur and live 3D <DOTAScenePanel>/<DOTAPortrait> hero portrait with clip/mask & Native-vs-Web parity",
         build: build_hud_offscreen_blur_and_scene_panel,
         verify: verify_hud_offscreen_blur_and_scene_panel,
+    },
+    TestCase {
+        id: "hud_shop_combines_quickbuy_tooltip",
+        description: "Open Shop Upgrades tab, Shift-click upgrade into Recipe Component Tree + Quick-Buy, verify Sticky Slot and hover item tooltip with zero %var% tokens",
+        build: build_hud_shop_combines_quickbuy_tooltip,
+        verify: verify_hud_shop_combines_quickbuy_tooltip,
+    },
+    TestCase {
+        id: "hud_scoreboard_radiant_fow",
+        description: "Tab Scoreboard under Radiant FoW: shows Radiant stats/items while strictly withholding Dire enemy private info",
+        build: build_hud_scoreboard_radiant_fow,
+        verify: verify_hud_scoreboard_radiant_fow,
+    },
+    TestCase {
+        id: "hud_scoreboard_spectator",
+        description: "Tab Scoreboard under Spectator: discloses both Radiant and Dire players, levels, gold, and items",
+        build: build_hud_scoreboard_spectator,
+        verify: verify_hud_scoreboard_spectator,
+    },
+    TestCase {
+        id: "hud_chat_and_kill_feed",
+        description: "Live Chat + Kill Feed at tick 1260: SeatIdentity names in #HudChat and #combat_events ToastManager",
+        build: build_hud_chat_and_kill_feed,
+        verify: verify_hud_chat_and_kill_feed,
+    },
+    TestCase {
+        id: "hud_talent_tree_and_courier",
+        description: "Open StatBranchDrawer Talent Tree (level 10 Axe, zero %var% tokens) + mode-blind Courier bar",
+        build: build_hud_talent_tree_and_courier,
+        verify: verify_hud_talent_tree_and_courier,
+    },
+    TestCase {
+        id: "hud_minimap_frustum_and_ping",
+        description: "Full Minimap: cooked MapFrame bounds, buildings + hero icons, camera frustum trapezoid, and Alt-click UiTime ping",
+        build: build_hud_minimap_frustum_and_ping,
+        verify: verify_hud_minimap_frustum_and_ping,
+    },
+    TestCase {
+        id: "hud_transport_bar_scrub_and_perspective",
+        description: "Capability-driven Panorama Transport Bar: scrubber click seeks replay tick and FogRadiant switches perspective",
+        build: build_hud_transport_bar_scrub_and_perspective,
+        verify: verify_hud_transport_bar_scrub_and_perspective,
     },
 ];
 
@@ -151,6 +200,7 @@ fn base_spec(
         viewport: DEFAULT_VIEWPORT,
         camera,
         zoom_steps: 0,
+        key_steps: Vec::new(),
         pointer_steps: Vec::new(),
         batching: CaptureBatching::Indirect,
     }
@@ -253,6 +303,152 @@ fn build_hud_tooltip_mid_fade(replay: &Path, pack: &Path) -> FrameSpec {
 fn build_hud_offscreen_blur_and_scene_panel(replay: &Path, pack: &Path) -> FrameSpec {
     let mut spec = build_hero_mid_day_spectator(replay, pack);
     spec.id = "hud_offscreen_blur_and_scene_panel".to_owned();
+    spec
+}
+
+fn push_click(steps: &mut Vec<PointerStep>, path: &[&str], shift: bool, alt: bool, settle_ns: u64) {
+    let mut down = PointerStep::panel_gesture(path, PointerGesture::Down, 0);
+    down.shift = shift;
+    down.alt = alt;
+    let mut up = PointerStep::panel_gesture(path, PointerGesture::Up, settle_ns);
+    up.shift = shift;
+    up.alt = alt;
+    steps.push(down);
+    steps.push(up);
+}
+
+fn build_hud_shop_combines_quickbuy_tooltip(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_shop_combines_quickbuy_tooltip".to_owned();
+    push_click(
+        &mut spec.pointer_steps,
+        &["quickbuy", "ShopButton"],
+        false,
+        false,
+        250_000_000,
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["shop", "GridUpgradesTab"],
+        false,
+        false,
+        250_000_000,
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["shop", "GridUpgradesCategory", "@first:DOTAShopItem"],
+        true,
+        false,
+        50_000_000,
+    );
+    spec.pointer_steps.push(PointerStep::hover_panel(
+        &["shop", "ItemCombines", "CombineSelected"],
+        TOOLTIP_SETTLE_NS,
+    ));
+    spec
+}
+
+fn build_hud_scoreboard_radiant_fow(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_scoreboard_radiant_fow",
+        replay,
+        pack,
+        1260,
+        CapturePerspective::Radiant,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.key_steps.push(KeyStep::down("Tab", 250_000_000));
+    spec
+}
+
+fn build_hud_scoreboard_spectator(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_scoreboard_spectator",
+        replay,
+        pack,
+        1260,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.key_steps.push(KeyStep::down("Tab", 250_000_000));
+    spec
+}
+
+fn build_hud_chat_and_kill_feed(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_chat_and_kill_feed",
+        replay,
+        pack,
+        1260,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    // Let `.ToastVisible` entrance transition settle past opacity 0 -> 1.
+    spec.pointer_steps
+        .push(PointerStep::move_pixel([640, 200], 500_000_000));
+    spec
+}
+
+fn build_hud_talent_tree_and_courier(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_talent_tree_and_courier",
+        replay,
+        pack,
+        1260,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["StatBranch"],
+        false,
+        false,
+        250_000_000,
+    );
+    spec
+}
+
+fn build_hud_minimap_frustum_and_ping(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = base_spec(
+        "hud_minimap_frustum_and_ping",
+        replay,
+        pack,
+        1080,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusPoint([MID_CENTER, MID_CENTER]),
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["minimap"],
+        false,
+        true,
+        200_000_000,
+    );
+    spec
+}
+
+fn build_hud_transport_bar_scrub_and_perspective(replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = build_hero_mid_day_spectator(replay, pack);
+    spec.id = "hud_transport_bar_scrub_and_perspective".to_owned();
+    spec.pointer_steps.push(PointerStep::panel_gesture_at(
+        &["spectator_options", "TimeScrubSlider"],
+        [35, 50],
+        PointerGesture::Down,
+        0,
+    ));
+    spec.pointer_steps.push(PointerStep::panel_gesture_at(
+        &["spectator_options", "TimeScrubSlider"],
+        [35, 50],
+        PointerGesture::Up,
+        0,
+    ));
+    push_click(
+        &mut spec.pointer_steps,
+        &["spectator_options", "FogRadiant"],
+        false,
+        false,
+        0,
+    );
     spec
 }
 
@@ -577,6 +773,228 @@ fn verify_hud_offscreen_blur_and_scene_panel(cap: &FrameCapture) -> Vec<String> 
         errs.push(format!(
             "expected CircularXPProgressBlur in per-panel blur_regions, got {:?}",
             cap.ui.blur_regions
+        ));
+    }
+    errs
+}
+
+fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    for id in [
+        "shop",
+        "ItemCombines",
+        "CombineSelected",
+        "CombinePart0",
+        "QuickBuySlot0",
+        "StickySlot",
+    ] {
+        if find_panel(&cap.ui.panels, id).is_none() {
+            errs.push(format!("expected visible shop panel {id:?}"));
+        }
+    }
+    let visible_item_images = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| {
+            p.visible && p.id == "ItemImage" && p.has_image && p.image_quad_size_q6.is_some()
+        })
+        .count();
+    if visible_item_images < 20 {
+        errs.push(format!(
+            "expected visible shop/combines/quickbuy ItemImage quads (>=20), got {visible_item_images}"
+        ));
+    }
+    verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
+    if let Some(tip) = &cap.ui.active_tooltip {
+        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+    }
+    errs
+}
+
+fn verify_scoreboard_common(cap: &FrameCapture, errs: &mut Vec<String>) {
+    if find_panel(&cap.ui.panels, "scoreboard").is_none() {
+        errs.push("expected visible #scoreboard panel when Tab is held".into());
+    }
+    let has_radiant = cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("left")));
+    if !has_radiant {
+        errs.push("expected SeatIdentity name 'left' visible in Tab Scoreboard".into());
+    }
+}
+
+fn verify_hud_scoreboard_radiant_fow(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_scoreboard_common(cap, &mut errs);
+    if cap.meta.perspective != CapturePerspective::Radiant {
+        errs.push(format!(
+            "expected Radiant perspective, got {:?}",
+            cap.meta.perspective
+        ));
+    }
+    errs
+}
+
+fn verify_hud_scoreboard_spectator(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    verify_scoreboard_common(cap, &mut errs);
+    let has_dire = cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("right")));
+    if !has_dire {
+        errs.push("expected SeatIdentity name 'right' visible in Spectator Scoreboard".into());
+    }
+    errs
+}
+
+/// Cross-case invariant: Spectator Tab Scoreboard discloses enemy gold/items withheld in Radiant FoW.
+#[must_use]
+pub fn verify_scoreboard_fow_privacy(
+    spectator: &FrameCapture,
+    radiant: &FrameCapture,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    let count_gold_labels = |cap: &FrameCapture| {
+        cap.ui
+            .panels
+            .iter()
+            .filter(|p| {
+                p.visible
+                    && p.id == "ScoreboardGold"
+                    && p.text
+                        .as_deref()
+                        .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()))
+            })
+            .count()
+    };
+    let spec_gold = count_gold_labels(spectator);
+    let rad_gold = count_gold_labels(radiant);
+    if !(rad_gold >= 1 && spec_gold > rad_gold) {
+        errs.push(format!(
+            "expected Spectator scoreboard to disclose strictly more ScoreboardGold labels than Radiant FoW (spectator={spec_gold}, radiant={rad_gold})"
+        ));
+    }
+    if spectator.ui.draw_list_blake3 == radiant.ui.draw_list_blake3 {
+        errs.push(
+            "expected Radiant FoW and Spectator scoreboards to differ in UI draw list".into(),
+        );
+    }
+    errs
+}
+
+fn verify_hud_chat_and_kill_feed(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let has_chat_msg = cap
+        .ui
+        .panels
+        .iter()
+        .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("gg mid")));
+    if !has_chat_msg {
+        errs.push("expected visible chat message containing 'gg mid' in #HudChat".into());
+    }
+    if find_panel(&cap.ui.panels, "Kill0").is_none() {
+        errs.push("expected visible Kill0 combat event toast in #combat_events".into());
+    }
+    let has_killer = cap.ui.panels.iter().any(|p| {
+        p.visible && p.id == "Killer" && p.text.as_deref().is_some_and(|t| t.contains("left"))
+    });
+    let has_victim = cap.ui.panels.iter().any(|p| {
+        p.visible && p.id == "Victim" && p.text.as_deref().is_some_and(|t| t.contains("right"))
+    });
+    if !has_killer || !has_victim {
+        errs.push(format!(
+            "expected visible Kill Feed killer='left' ({has_killer}) and victim='right' ({has_victim})"
+        ));
+    }
+    errs
+}
+
+fn verify_hud_talent_tree_and_courier(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if let Some(drawer) = find_panel(&cap.ui.panels, "StatBranchDrawer") {
+        if !drawer.classes.iter().any(|c| c == "ShowStatBranch") {
+            errs.push("expected ShowStatBranch class on open StatBranchDrawer".into());
+        }
+    } else {
+        errs.push("expected visible StatBranchDrawer panel".into());
+    }
+    let mut talent_texts = Vec::new();
+    for idx in 1..=8 {
+        let id = format!("UpgradeName{idx}");
+        if let Some(lbl) = find_panel(&cap.ui.panels, &id)
+            && let Some(text) = &lbl.text
+            && !text.trim().is_empty()
+        {
+            talent_texts.push(text.clone());
+        }
+    }
+    if talent_texts.len() < 8 {
+        errs.push(format!(
+            "expected all 8 localized talent branch labels in StatBranchDrawer, got {}",
+            talent_texts.len()
+        ));
+    }
+    check_no_unexpanded_percent_tokens(&talent_texts, &mut errs);
+    if find_panel(&cap.ui.panels, "courier").is_none() {
+        errs.push("expected visible mode-blind #courier bar".into());
+    }
+    errs
+}
+
+fn verify_hud_minimap_frustum_and_ping(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = verify_minimap_hero_projection(cap);
+    if let Some(minimap) = find_panel(&cap.ui.panels, "minimap") {
+        if minimap.minimap_marker_count <= 2 {
+            errs.push(format!(
+                "expected minimap buildings + heroes (>2 markers), got {}",
+                minimap.minimap_marker_count
+            ));
+        }
+        if !minimap.minimap_has_frustum {
+            errs.push("expected camera frustum trapezoid projected onto minimap".into());
+        }
+        if minimap.minimap_ping_count == 0 {
+            errs.push("expected active Alt-click UiTime ping on minimap".into());
+        }
+    }
+    errs
+}
+
+fn verify_hud_transport_bar_scrub_and_perspective(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    for id in [
+        "spectator_options",
+        "PlaybackControls",
+        "TimeScrubSlider",
+        "PlayButton",
+        "SpeedStep0",
+        "SpeedStep2",
+        "SpeedStep4",
+        "FogRadiant",
+        "FogDire",
+        "FogBoth",
+    ] {
+        if find_panel(&cap.ui.panels, id).is_none() {
+            errs.push(format!(
+                "expected visible Panorama Transport Bar panel {id:?}"
+            ));
+        }
+    }
+    if cap.meta.tick >= 900 {
+        errs.push(format!(
+            "expected #TimeScrubSlider click at 35% to seek replay earlier than tick 900, got tick {}",
+            cap.meta.tick
+        ));
+    }
+    if cap.meta.perspective != CapturePerspective::Radiant {
+        errs.push(format!(
+            "expected #FogRadiant click to switch replay perspective to Radiant, got {:?}",
+            cap.meta.perspective
         ));
     }
     errs

@@ -37,6 +37,7 @@ const TRANSPORT_SCRUBBER_KEY: u32 = (1 << 19) + 6;
 const TRANSPORT_PERSP_RADIANT_KEY: u32 = (1 << 19) + 7;
 const TRANSPORT_PERSP_DIRE_KEY: u32 = (1 << 19) + 8;
 const TRANSPORT_PERSP_SPEC_KEY: u32 = (1 << 19) + 9;
+const TRANSPORT_COLLAPSE_KEY: u32 = (1 << 19) + 10;
 const TRANSPORT_SPEED_BASE: u32 = (1 << 19) + 16;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
@@ -58,6 +59,7 @@ pub struct MinimapSprites {
 
 #[derive(Clone, Copy, Default)]
 struct TransportState {
+    collapsed: bool,
     scrubbing: bool,
     paused: bool,
     tick: u32,
@@ -178,6 +180,7 @@ pub struct MatchHud {
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
     pings: Vec<TimedPing>,
     transport: TransportState,
+    alt_held: bool,
     flipped: bool,
 }
 
@@ -238,8 +241,13 @@ impl MatchHud {
                 revision: 1,
                 ..TransportState::default()
             },
+            alt_held: false,
             flipped: false,
         }
+    }
+
+    pub fn set_alt_held(&mut self, held: bool) {
+        self.alt_held = held;
     }
 
     #[must_use]
@@ -250,6 +258,15 @@ impl MatchHud {
     #[must_use]
     pub fn transport_visible(&self) -> bool {
         self.hud.transport_visible()
+    }
+
+    pub fn set_transport_collapsed(&mut self, collapsed: bool) {
+        self.transport.collapsed = collapsed;
+    }
+
+    #[must_use]
+    pub fn transport_collapsed(&self) -> bool {
+        self.transport.collapsed
     }
 
     /// Supply stock portrait, spell icon, and minimap images resolved from a mounted pack.
@@ -733,6 +750,8 @@ impl MatchHud {
         });
         hud::TransportView {
             visible: true,
+            collapsed: self.transport.collapsed || self.shop_open(),
+            toggle_collapsed: Some(ActionId::new(TRANSPORT_COLLAPSE_KEY, rev)),
             can_pause,
             can_seek,
             can_rate,
@@ -1304,7 +1323,7 @@ impl MatchHud {
         {
             let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
             if matches!(event, PointerEvent::Down(_)) {
-                if alt {
+                if alt || self.alt_held {
                     self.add_minimap_ping(at, world, [255, 224, 64, 255]);
                     return Ok(Some(HudPress::MinimapPing(world)));
                 }
@@ -1318,6 +1337,10 @@ impl MatchHud {
         if let Some(action) = target.action {
             if !self.hud.ui.is_current(target) {
                 return Ok(None);
+            }
+            if action.key() == TRANSPORT_COLLAPSE_KEY {
+                self.transport.collapsed = !self.transport.collapsed;
+                return Ok(Some(HudPress::HudStateChanged));
             }
             if action.key() == TRANSPORT_PLAY_PAUSE_KEY {
                 let ctrl = if self.transport.paused {
@@ -1645,7 +1668,7 @@ fn score_rows(
             };
             row.hero_name = Some(token.clone());
             row.local = local.is_some_and(|l| player.slot == l.slot);
-            row.enemy = local.is_some_and(|l| player.team != l.team);
+            row.enemy = viewer.is_some_and(|v| player.team != v);
             row.level = Some(u16::from(player.level));
             row.kills = player.kills;
             row.deaths = player.deaths;
