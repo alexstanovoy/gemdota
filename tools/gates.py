@@ -200,6 +200,10 @@ ALLOWED_WEB_EXPORTS = {
     "outgoing",
     "phase",
     "on_disconnect",
+    "take_host_commands",
+    "begin_connect",
+    "disconnect",
+    "on_connect_error",
     "select_keymap",
     "resize",
     "key_event",
@@ -207,6 +211,7 @@ ALLOWED_WEB_EXPORTS = {
     "wheel_event",
     "begin_pack",
     "mount_pack_index",
+    "desired_pack_shards",
     "push_pack_shard",
     "pack_shard_failed",
     "hydrate_pack",
@@ -369,6 +374,29 @@ def no_hud_draft_pruning(path, text):
         )
 
 
+def incremental_residency(name, path, text):
+    if name in ("present", "render") and "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G36 no full scene rebuild",
+            r"\bfn\s+rebuild(?:_gpu)?_scene\b",
+        )
+    if path == "crates/gemdota2_present/src/lib.rs":
+        count = len(re.findall(r"\bRenderDevice\s*::\s*new\b", text))
+        if count != 1:
+            raise SystemExit(
+                f"{path}: G36 expected single RenderDevice::new in presenter (found {count})"
+            )
+    if name in ("native", "web") and "/src/" in path:
+        forbid(
+            path,
+            text,
+            "G36 single RenderDevice owner",
+            r"\bRenderDevice\s*::\s*new\b",
+        )
+
+
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
     glam_features = glam.get("features", []) if isinstance(glam, dict) else []
@@ -459,6 +487,7 @@ def sources():
             map_frame_constants(path, text)
             dashboard_scope(path, text)
             no_hud_draft_pruning(path, text)
+            incremental_residency(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

@@ -7,8 +7,8 @@ use gemdota2_assets::{
     web::{Budget, Manifest, WebPack},
 };
 use gemdota2_present::api::{
-    AllyClick, Clock, Gesture, HostEvent, HostTime, Input, Instant, Match, MenuCapabilities,
-    Modifiers, PRODUCT_SAFE, Perspective, Pointer, Presenter, Role,
+    AllyClick, Clock, Gesture, HostCommand, HostEvent, HostTime, Input, Instant, Match,
+    MenuCapabilities, Modifiers, PRODUCT_SAFE, Perspective, Phase, Pointer, Presenter, Role,
 };
 #[cfg(target_arch = "wasm32")]
 use gemdota2_present::api::{
@@ -35,6 +35,7 @@ enum PackStage {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
 pub struct WebClient {
     clock: Clock<HostTime>,
+    last_micros: u64,
     presenter: Presenter,
     pack: Option<PackStage>,
     #[cfg(target_arch = "wasm32")]
@@ -43,10 +44,30 @@ pub struct WebClient {
 
 impl WebClient {
     fn stamp(&mut self, micros: u64) -> Result<Instant, String> {
-        let elapsed = Duration::from_micros(micros);
+        let clamped = micros.max(self.last_micros);
+        self.last_micros = clamped;
+        let elapsed = Duration::from_micros(clamped);
         *self.clock.port_mut() = HostTime::measured(elapsed);
         self.clock.now().map_err(|e| format!("clock: {e:?}"))
     }
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
@@ -70,6 +91,7 @@ impl WebClient {
         presenter.set_menu_capabilities(MenuCapabilities::web());
         Ok(WebClient {
             clock,
+            last_micros: micros,
             presenter,
             pack: None,
             #[cfg(target_arch = "wasm32")]
@@ -92,6 +114,7 @@ impl WebClient {
         presenter.set_menu_capabilities(MenuCapabilities::web());
         Ok(WebClient {
             clock,
+            last_micros: micros,
             presenter,
             pack: None,
             #[cfg(target_arch = "wasm32")]
@@ -120,6 +143,98 @@ impl WebClient {
         self.presenter.on_transport_closed(reason);
     }
 
+    /// Drain browser-actionable host commands (`connect` / `disconnect`) as a JSON array.
+    pub fn take_host_commands(&mut self) -> String {
+        let cmds = self.presenter.drain_host_commands();
+        let mut out = String::from("[");
+        let mut first = true;
+        for cmd in cmds {
+            match cmd {
+                HostCommand::Connect {
+                    address,
+                    name,
+                    role,
+                } => {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    let role_code = match role {
+                        Role::Player => '0',
+                        Role::Spectator => '1',
+                        Role::Bot => '2',
+                        Role::Referee => '3',
+                    };
+                    out.push_str("{\"type\":\"connect\",\"address\":");
+                    push_json_escaped(&mut out, &address);
+                    out.push_str(",\"name\":");
+                    push_json_escaped(&mut out, &name);
+                    out.push_str(",\"role\":");
+                    out.push(role_code);
+                    out.push('}');
+                }
+                HostCommand::Disconnect => {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    out.push_str("{\"type\":\"disconnect\"}");
+                }
+                HostCommand::SetPresentMode(_)
+                | HostCommand::Quit
+                | HostCommand::RefreshRecordings
+                | HostCommand::LaunchPractice
+                | HostCommand::OpenRecording { .. } => {}
+            }
+        }
+        out.push(']');
+        out
+    }
+
+    /// Transition the network state machine into `Connecting` for Direct Join
+    /// (`role_code`: 0 = player, 1 = observer, 2 = bot, 3 = referee).
+    pub fn begin_connect(
+        &mut self,
+        micros: u64,
+        name: String,
+        role_code: u8,
+    ) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        let role = match role_code {
+            0 => Role::Player,
+            1 => Role::Spectator,
+            2 => Role::Bot,
+            3 => Role::Referee,
+            _ => return Err(format!("unknown role code {role_code}")),
+        };
+        if self.presenter.phase() != Phase::Connecting {
+            if self.presenter.phase() != Phase::Offline {
+                self.presenter.reset_network(at);
+            }
+            self.presenter
+                .input(at, Input::Connect { name, role })
+                .map_err(|e| format!("connect: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Reset network session back to `Offline` after browser WebSocket teardown.
+    pub fn disconnect(&mut self, micros: u64) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        if self.presenter.phase() != Phase::Offline {
+            self.presenter.reset_network(at);
+        }
+        Ok(())
+    }
+
+    /// Surface a browser WebSocket dial/protocol failure in the menu UI and return to `Offline`.
+    pub fn on_connect_error(&mut self, micros: u64, reason: String) -> Result<(), String> {
+        let at = self.stamp(micros)?;
+        self.presenter.reset_network(at);
+        self.presenter.report_connection_error(reason);
+        Ok(())
+    }
+
     pub fn select_keymap(&mut self, template: &str) -> Result<(), String> {
         self.presenter
             .select_keymap(template)
@@ -146,8 +261,7 @@ impl WebClient {
         down: bool,
     ) -> Result<(), String> {
         let at = self.stamp(micros)?;
-        let res = self
-            .presenter
+        self.presenter
             .on_event(
                 at,
                 HostEvent::Key {
@@ -157,11 +271,7 @@ impl WebClient {
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string());
-        // Browser host manages its own WebSocket/page lifecycle; drain host commands so they
-        // never accumulate between frames.
-        let _ = self.presenter.drain_host_commands();
-        res
+            .map_err(|e| e.to_string())
     }
 
     /// `kind`: 0 = move, 1 = primary down, 2 = primary up, 3 = context click, 4 = pointer lost.
@@ -193,8 +303,7 @@ impl WebClient {
             3 => Gesture::Context(AllyClick::Follow),
             _ => return Err("unknown pointer gesture".into()),
         };
-        let res = self
-            .presenter
+        self.presenter
             .on_event(
                 at,
                 HostEvent::Pointer {
@@ -205,9 +314,7 @@ impl WebClient {
                 },
             )
             .map(|_| ())
-            .map_err(|e| e.to_string());
-        let _ = self.presenter.drain_host_commands();
-        res
+            .map_err(|e| e.to_string())
     }
 
     pub fn wheel_event(&mut self, micros: u64, steps: i32) -> Result<(), String> {
@@ -270,6 +377,25 @@ impl WebClient {
             ranges.push(range.byte_len() as u64);
         }
         self.pack = Some(PackStage::Mounted { web_pack, requests });
+        Ok(ranges)
+    }
+
+    /// Return flattened `[ordinal, offset, len, ...]` HTTP 206 ranges strictly for shards
+    /// currently needed by the active phase, UI, audio, map, and observed/inspected units.
+    pub fn desired_pack_shards(&self) -> Result<Vec<u64>, String> {
+        let Some(PackStage::Mounted { web_pack, .. }) = &self.pack else {
+            return Ok(Vec::new());
+        };
+        let reqs = self.presenter.desired_shard_requests();
+        let mut ranges = Vec::with_capacity(reqs.len() * 3);
+        for req in reqs {
+            let range = web_pack
+                .range(req)
+                .map_err(|e| format!("desired shard range: {e}"))?;
+            ranges.push(req.ordinal() as u64);
+            ranges.push(range.offset());
+            ranges.push(range.byte_len() as u64);
+        }
         Ok(ranges)
     }
 
@@ -366,7 +492,6 @@ impl WebClient {
 
     pub fn present(&mut self, micros: u64) -> Result<bool, String> {
         let at = self.stamp(micros)?;
-        let _ = self.presenter.drain_host_commands();
         let Some(surface) = &self.surface else {
             return Ok(false);
         };

@@ -231,7 +231,13 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
 
     let brush = q.flags.y >> 18u;
     if brush != 0u {
-        let b = eval_gradient(brush - 1u, i.local);
+        let bsize = q.brush_rect.zw - q.brush_rect.xy;
+        let brush_p = select(
+            i.local,
+            clamp((pixel_f - q.brush_rect.xy) / max(bsize, vec2f(1e-4)), vec2f(0.0), vec2f(1.0)),
+            bsize.x > 0.0 && bsize.y > 0.0,
+        );
+        let b = eval_gradient(brush - 1u, brush_p);
         color *= b;
     }
 

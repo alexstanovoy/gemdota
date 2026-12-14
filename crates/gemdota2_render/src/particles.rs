@@ -128,6 +128,122 @@ impl ParticlePipelines {
     pub(crate) fn compiles(&self) -> u64 {
         self.compiles
     }
+
+    /// Build a transient GPU particle batch bound to an offscreen `<DOTAParticleScenePanel>`
+    /// uniform buffer, reusing the shared compiled compute & sprite pipelines (`compiles == 3`).
+    pub(crate) fn prepare_offscreen(
+        &self,
+        device: &wgpu::Device,
+        frame: &wgpu::Buffer,
+        fog: &wgpu::TextureView,
+        page_views: &[wgpu::TextureView],
+        rows: &[ParticleRow],
+        draws: &[SpriteDraw],
+    ) -> Result<Option<(Particles, u64)>, Error> {
+        if rows.is_empty() || draws.is_empty() {
+            return Ok(None);
+        }
+        if draws.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
+            return Err(Error::Limit("sprite draws"));
+        }
+        let count = draws.iter().try_fold(0_u32, |acc, g| {
+            if g.count == 0
+                || g.blend == Blend::Opaque
+                || g.page.get() as usize >= page_views.len()
+                || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
+            {
+                return Err(Error::Invalid("sprite group"));
+            }
+            acc.checked_add(g.count).ok_or(Error::Limit("sprite count"))
+        })?;
+        if count as usize != rows.len() {
+            return Err(Error::Invalid("sprite ranges"));
+        }
+        let converted: Vec<Particle> = rows
+            .iter()
+            .map(|r| Particle {
+                id: r.id,
+                parent: r.parent,
+                position: r.position,
+                radius: r.radius,
+                previous: r.previous,
+                trail_length: r.trail_length,
+                velocity: r.velocity,
+                age: r.age,
+                color: r.color,
+                alpha: r.alpha,
+                normal: r.normal,
+                alpha2: r.alpha2,
+                rotation: r.rotation,
+                roll_speed: r.roll_speed,
+                yaw: r.yaw,
+                pitch: r.pitch,
+                sequence: r.sequence,
+                second_sequence: r.second_sequence,
+                lifetime: r.lifetime,
+                specular: r.specular,
+            })
+            .collect();
+        validate(&converted)?;
+        let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
+        let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
+        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("offscreen particle rows"),
+            contents: bytemuck::cast_slice(&converted),
+            usage: U::STORAGE | U::COPY_DST,
+        });
+        let sampled = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offscreen particle sprites"),
+            size: output_bytes,
+            mapped_at_creation: false,
+            usage: U::STORAGE,
+        });
+        let motion_bind = Motion0 {
+            frame,
+            rows: &input,
+            sampled: &sampled,
+        }
+        .bind(device, &self.motion_layout);
+        let draw_bind = Sprite0 {
+            frame,
+            rows: &input,
+            sampled: &sampled,
+            clamp_sampler: &self.clamp_sampler,
+            sight: fog,
+        }
+        .bind(device, &self.scene_layout);
+        let groups = draws
+            .iter()
+            .map(|&draw| {
+                let bind = Sprite1 {
+                    image: &page_views[draw.page.get() as usize],
+                    rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("offscreen sheet rect"),
+                        contents: bytemuck::bytes_of(&draw.uv),
+                        usage: U::UNIFORM,
+                    }),
+                }
+                .bind(device, &self.sheet_layout);
+                (draw, bind)
+            })
+            .collect();
+        let bytes = input_bytes + output_bytes + 16 * draws.len() as u64;
+        Ok(Some((
+            Particles {
+                motion_bind,
+                draw_bind,
+                groups,
+                input,
+                count,
+                bytes,
+                live: false,
+                dirty: true,
+                #[cfg(feature = "snapshot")]
+                sampled,
+            },
+            input_bytes + 16 * draws.len() as u64,
+        )))
+    }
 }
 
 pub(crate) struct Particles {
@@ -221,7 +337,7 @@ impl Renderer {
         let old = self.particles.as_ref().map_or(0, |p| p.bytes);
         if rows.is_none_or(<[Particle]>::is_empty) && groups.is_empty() {
             self.particles = None;
-            self.resident -= old;
+            self.resident_bytes -= old;
             return Ok(());
         }
         if groups.len() > gemdota2_draw::MAX_PARTICLE_DRAWS {
@@ -230,7 +346,7 @@ impl Renderer {
         let count = groups.iter().try_fold(0_u32, |count, g| {
             if g.count == 0
                 || g.blend == Blend::Opaque
-                || g.page.get() as usize >= self.pages.len()
+                || g.page.get() as usize >= self.resident.page_views.len()
                 || !g.uv.iter().all(|x| (0.0..=1.0).contains(x))
             {
                 return Err(Error::Invalid("sprite group"));
@@ -248,7 +364,7 @@ impl Renderer {
         let limits = Limits::portable();
         if count.div_ceil(64) > limits.max_workgroups_per_dim()
             || input_bytes > limits.storage_cap()
-            || self.resident - old + bytes > self.config.max_bytes
+            || self.resident_bytes - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("GPU particle storage"));
         }
@@ -262,7 +378,7 @@ impl Renderer {
                 .iter()
                 .map(|&draw| {
                     let bind = Sprite1 {
-                        image: &self.pages[draw.page.get() as usize],
+                        image: &self.resident.page_views[draw.page.get() as usize],
                         rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some("sheet rect"),
                             contents: bytemuck::bytes_of(&draw.uv),
@@ -292,7 +408,7 @@ impl Renderer {
             existing.bytes = bytes;
             existing.live = rows.is_none();
             existing.dirty = true;
-            self.resident = self.resident - old + bytes;
+            self.resident_bytes = self.resident_bytes - old + bytes;
             return Ok(());
         }
         let usage = U::STORAGE | U::COPY_DST | super::renderer::readback();
@@ -343,7 +459,7 @@ impl Renderer {
             #[cfg(feature = "snapshot")]
             sampled,
         });
-        self.resident = self.resident - old + bytes;
+        self.resident_bytes = self.resident_bytes - old + bytes;
         Ok(())
     }
 

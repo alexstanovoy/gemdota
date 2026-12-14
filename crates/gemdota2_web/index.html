@@ -78,6 +78,7 @@ async function openRecordingBytes(bytes, packBase, perspective, eventMs) {
         const summary = await loadWebPack(client, packBase, p => {
             statusEl.textContent = `Streaming pack shards ${p.loaded}/${p.total} (${p.failed} failed)...`;
         });
+        host.setPackLoader(summary);
         client.hydrate_pack(host.stamp(lastMs));
         statusEl.textContent = `Pack ready: ${summary.loaded}/${summary.shards} shards`;
     } else {

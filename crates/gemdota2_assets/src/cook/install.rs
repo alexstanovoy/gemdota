@@ -66,6 +66,12 @@ impl Install {
     /// Last mounted package takes priority. A map can reference its own resources
     /// as well as the base install, with the same precedence in every importer.
     pub fn overlay(mut self, archive: &str) -> Result<Self> {
+        self.push_overlay(archive)?;
+        Ok(self)
+    }
+
+    /// Mount an overlay VPK in place without consuming `self`.
+    pub fn push_overlay(&mut self, archive: &str) -> Result<()> {
         validate_path(archive)?;
         if self.overlays.len() >= 64 {
             return Err(Error::Limit("VPK mounts"));
@@ -73,7 +79,7 @@ impl Install {
         let package = Vpk::open(&self.source, archive)?;
         package.verify_directory_md5()?;
         self.overlays.push((None, package));
-        Ok(self)
+        Ok(())
     }
 
     /// Mount an overlay VPK from a sibling game directory (e.g. an addon map VPK).

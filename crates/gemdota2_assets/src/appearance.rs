@@ -134,7 +134,7 @@ pub struct Field {
 }
 wire!(Field { name, value });
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Portrait {
     pub position: [f32; 3],
     pub angles: [f32; 3],
@@ -143,6 +143,7 @@ pub struct Portrait {
     pub light: Light,
     pub background: Option<Background>,
     pub hide_particles: bool,
+    pub activity: String,
 }
 wire!(Portrait {
     position,
@@ -151,10 +152,11 @@ wire!(Portrait {
     far,
     light,
     background,
-    hide_particles
+    hide_particles,
+    activity
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Light {
     pub position: [f32; 3],
     pub angles: [f32; 3],
@@ -167,6 +169,7 @@ pub struct Light {
     pub ambient_scale: f32,
     pub shadow: [f32; 3],
     pub shadow_scale: f32,
+    pub specular: [f32; 3],
 }
 wire!(Light {
     position,
@@ -179,15 +182,66 @@ wire!(Light {
     ambient_direction,
     ambient_scale,
     shadow,
-    shadow_scale
+    shadow_scale,
+    specular
 });
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Background {
     pub material: Link<Material>,
     pub tints: [[f32; 3]; 4],
 }
 wire!(Background { material, tints });
+
+impl Portrait {
+    pub(crate) fn validate(&self) -> Result<Option<Id>> {
+        let light = &self.light;
+        if [
+            self.position,
+            self.angles,
+            light.position,
+            light.angles,
+            light.color,
+            light.ambient,
+            light.ambient_direction,
+            light.shadow,
+            light.specular,
+        ]
+        .as_flattened()
+        .iter()
+        .any(|v| !v.is_finite())
+            || [
+                self.fov,
+                self.far,
+                light.fov,
+                light.distance,
+                light.scale,
+                light.ambient_scale,
+                light.shadow_scale,
+            ]
+            .iter()
+            .any(|v| !v.is_finite())
+            || !(1.0..=179.0).contains(&self.fov)
+            || self.far <= 0.0
+            || self.activity.len() > 128
+            || self.activity.chars().any(char::is_control)
+        {
+            return Err(Error::Invalid("portrait framing"));
+        }
+        if let Some(background) = &self.background {
+            if background
+                .tints
+                .as_flattened()
+                .iter()
+                .any(|v| !v.is_finite())
+            {
+                return Err(Error::Invalid("portrait tint"));
+            }
+            return Ok(Some(background.material.id()));
+        }
+        Ok(None)
+    }
+}
 
 impl Appearance {
     pub(crate) fn validate(&self, _: Tier) -> Result<Vec<Id>> {
@@ -223,48 +277,10 @@ impl Appearance {
             refs.extend(change.particle.map(Link::id));
             refs.extend(change.model.map(Link::id));
         }
-        if let Some(p) = &self.portrait {
-            let light = &p.light;
-            if [
-                p.position,
-                p.angles,
-                light.position,
-                light.angles,
-                light.color,
-                light.ambient,
-                light.ambient_direction,
-                light.shadow,
-            ]
-            .as_flattened()
-            .iter()
-            .any(|v| !v.is_finite())
-                || [
-                    p.fov,
-                    p.far,
-                    light.fov,
-                    light.distance,
-                    light.scale,
-                    light.ambient_scale,
-                    light.shadow_scale,
-                ]
-                .iter()
-                .any(|v| !v.is_finite())
-                || !(1.0..=179.0).contains(&p.fov)
-                || p.far <= 0.0
-            {
-                return Err(Error::Invalid("portrait framing"));
-            }
-            if let Some(background) = &p.background {
-                if background
-                    .tints
-                    .as_flattened()
-                    .iter()
-                    .any(|v| !v.is_finite())
-                {
-                    return Err(Error::Invalid("portrait tint"));
-                }
-                refs.push(background.material.id());
-            }
+        if let Some(p) = &self.portrait
+            && let Some(bg_id) = p.validate()?
+        {
+            refs.push(bg_id);
         }
         Ok(refs)
     }

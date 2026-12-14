@@ -32,6 +32,8 @@ mod scenarios {
     mod pointer;
     mod queue;
     mod replay;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod residency;
     mod scene;
     mod shop;
     mod team;

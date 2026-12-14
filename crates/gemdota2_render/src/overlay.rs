@@ -71,6 +71,7 @@ pub(crate) struct Paint {
     pub len: u32,
     pub clips_len: u32,
     pub gradients_len: u32,
+    cpu_quads: Vec<Quad>,
     scratch: Vec<GpuQuad>,
     clip_scratch: Vec<GpuClip>,
     gradient_scratch: Vec<GpuGradient>,
@@ -384,6 +385,7 @@ impl Paint {
             len: 0,
             clips_len: 0,
             gradients_len: 0,
+            cpu_quads: Vec::with_capacity(overlay.capacity as usize),
             scratch: Vec::with_capacity(overlay.capacity as usize),
             clip_scratch: Vec::with_capacity(MAX_CLIPS),
             gradient_scratch: Vec::with_capacity(MAX_GRADIENTS),
@@ -473,6 +475,7 @@ impl Paint {
         self.len = 0;
         self.clips_len = 0;
         self.gradients_len = 0;
+        self.cpu_quads.clear();
         self.order.clear();
         self.pending.clear();
         self.runs.clear();
@@ -814,13 +817,14 @@ impl Paint {
         }
 
         let quads = &blur.quads[..blur.quads.len().min(MAX_BLUR_QUADS)];
+        let brush_rects = compute_glyph_brush_rects(quads);
         self.scratch.clear();
         self.blur_runs.clear();
         let mut current_group: Option<usize> = None;
         let mut current_mask: Option<usize> = None;
         let mut current_screen: Option<bool> = None;
         let mut first = 0u32;
-        for q in quads {
+        for (q_idx, q) in quads.iter().enumerate() {
             let page = if q.gradient.is_some() {
                 self.default
             } else {
@@ -868,7 +872,12 @@ impl Paint {
                 }
                 current_screen.get_or_insert(screen);
             }
-            self.scratch.push(encode_quad(&self.pages, self.default, q));
+            self.scratch.push(encode_quad(
+                &self.pages,
+                self.default,
+                q,
+                brush_rects[q_idx],
+            ));
         }
         if !self.scratch.is_empty() {
             self.blur_runs.push(Run {
@@ -939,21 +948,64 @@ impl Paint {
                 data.len() as u64
             }
             Delta::Quads { first, items } if !items.is_empty() => {
+                let start = first.get() as usize;
+                let end = start + items.len();
+                if end > self.cpu_quads.len() {
+                    self.cpu_quads.resize(end, items[0]);
+                }
+                self.cpu_quads[start..end].copy_from_slice(items);
+                self.len = self.len.max(end as u32);
+                let mut upload_start = start;
+                let mut upload_end = end;
+                if upload_start > 0
+                    && is_brush_glyph(&self.cpu_quads[upload_start])
+                    && same_glyph_brush_run(
+                        &self.cpu_quads[upload_start - 1],
+                        &self.cpu_quads[upload_start],
+                    )
+                {
+                    let anchor = &self.cpu_quads[upload_start];
+                    while upload_start > 0
+                        && same_glyph_brush_run(&self.cpu_quads[upload_start - 1], anchor)
+                    {
+                        upload_start -= 1;
+                    }
+                }
+                if upload_end < self.cpu_quads.len()
+                    && is_brush_glyph(&self.cpu_quads[upload_end - 1])
+                    && same_glyph_brush_run(
+                        &self.cpu_quads[upload_end - 1],
+                        &self.cpu_quads[upload_end],
+                    )
+                {
+                    let anchor = &self.cpu_quads[upload_end - 1];
+                    while upload_end < self.cpu_quads.len()
+                        && same_glyph_brush_run(anchor, &self.cpu_quads[upload_end])
+                    {
+                        upload_end += 1;
+                    }
+                }
+                let slice = &self.cpu_quads[upload_start..upload_end];
+                let brush_rects = compute_glyph_brush_rects(slice);
                 self.scratch.clear();
-                self.len = self.len.max(first.get() + items.len() as u32);
                 let (pages, default) = (&self.pages, self.default);
-                self.scratch
-                    .extend(items.iter().map(|q| encode_quad(pages, default, q)));
+                self.scratch.extend(
+                    slice
+                        .iter()
+                        .zip(&brush_rects)
+                        .map(|(q, &rect)| encode_quad(pages, default, q, rect)),
+                );
                 let data = bytemuck::cast_slice(&self.scratch);
                 queue.write_buffer(
                     &self.buffer,
-                    u64::from(first.get()) * size_of::<GpuQuad>() as u64,
+                    (upload_start * size_of::<GpuQuad>()) as u64,
                     data,
                 );
                 data.len() as u64
             }
             Delta::TruncateQuads(len) => {
                 self.len = len;
+                self.cpu_quads.truncate(len as usize);
                 0
             }
             _ => 0,
@@ -961,7 +1013,56 @@ impl Paint {
     }
 }
 
-fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad) -> GpuQuad {
+fn is_brush_glyph(q: &Quad) -> bool {
+    q.mask && q.page.is_none() && q.gradient.is_none() && q.opacity_brush != 0
+}
+
+fn same_glyph_brush_run(a: &Quad, b: &Quad) -> bool {
+    is_brush_glyph(a)
+        && is_brush_glyph(b)
+        && a.opacity_brush == b.opacity_brush
+        && a.clip == b.clip
+        && a.clip_node == b.clip_node
+}
+
+/// Compute union Q26.6 bounding rectangles across contiguous text glyph runs sharing one
+/// `opacity_brush` gradient so `color: gradient(...)` spans the whole label instead of per glyph.
+fn compute_glyph_brush_rects(quads: &[Quad]) -> Vec<[f32; 4]> {
+    let mut rects = vec![[0.0_f32; 4]; quads.len()];
+    let mut i = 0usize;
+    while i < quads.len() {
+        if !is_brush_glyph(&quads[i]) {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < quads.len() && same_glyph_brush_run(&quads[i], &quads[end]) {
+            end += 1;
+        }
+        let mut min_x = i32::MAX;
+        let mut min_y = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut max_y = i32::MIN;
+        for q in &quads[i..end] {
+            for [cx, cy] in q.corners {
+                min_x = min_x.min(cx);
+                min_y = min_y.min(cy);
+                max_x = max_x.max(cx);
+                max_y = max_y.max(cy);
+            }
+        }
+        let rect = if max_x > min_x && max_y > min_y {
+            [min_x as f32, min_y as f32, max_x as f32, max_y as f32]
+        } else {
+            [0.0; 4]
+        };
+        rects[i..end].fill(rect);
+        i = end;
+    }
+    rects
+}
+
+fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f32; 4]) -> GpuQuad {
     let id = if q.gradient.is_some() {
         default
     } else {
@@ -1036,6 +1137,7 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad) -> GpuQuad {
         radial_clip,
         mask_uv,
         shadow_mask: [q.shadow_blur as f32, mask_strength, 0.0, 0.0],
+        brush_rect,
         flags: [
             q.gradient.unwrap_or(q.layer),
             flags_y,

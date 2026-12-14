@@ -97,6 +97,7 @@ struct GpuQuad {
     radial_clip: vec4f,
     mask_uv: vec4f,
     shadow_mask: vec4f,
+    brush_rect: vec4f,
     flags: vec4u,
 }
 
@@ -194,4 +195,12 @@ struct GpuBlurParams {
     direction_radius: vec4f,
     uv_bounds: vec4f,
     exposure_flags: vec4f,
+}
+
+struct GpuPortraitBg {
+    tint_tl: vec4f,
+    tint_tr: vec4f,
+    tint_br: vec4f,
+    tint_bl: vec4f,
+    flags: vec4f,
 }

@@ -1,7 +1,7 @@
 include!("../../../tools/product_guard.rs");
 
 use dotaoss_client::{DEFAULT_IO_TIMEOUT, Link, Net, Redial, Transport};
-use gemdota2_assets::Cache;
+use gemdota2_assets::{Cache, Pack};
 use gemdota2_native::NativeDevice;
 use gemdota2_present::api::{
     AllyClick, Batching, Clock, Gesture, HostCommand, HostEvent, HostTime, Input,
@@ -281,6 +281,7 @@ struct WindowHost {
     modifiers: ModifiersState,
     cursor: [u32; 2],
     pack_dir: Option<String>,
+    pack_source: Option<(Cache, Arc<Pack>)>,
     recordings_dir: Option<PathBuf>,
     local_server: Option<String>,
 }
@@ -323,6 +324,18 @@ impl WindowHost {
             return;
         }
         self.flush_net();
+    }
+
+    fn pump_needed_shards(&mut self, at: EngineInstant) {
+        let Some((cache, pack)) = &self.pack_source else {
+            return;
+        };
+        if let Err(err) = self
+            .presenter
+            .feed_needed_shards(at, pack, |p, req| cache.load(p, req))
+        {
+            eprintln!("on-demand shard load error: {err}");
+        }
     }
 
     fn flush_net(&mut self) {
@@ -415,10 +428,11 @@ impl WindowHost {
             return;
         }
         self.net = None;
-        if let Some(dir) = self.pack_dir.clone()
-            && let Err(err) = mount_pack_dir(&mut self.presenter, &dir, at)
-        {
-            eprintln!("remount pack {dir} after opening recording: {err}");
+        if let Some(dir) = self.pack_dir.clone() {
+            match mount_pack_dir(&mut self.presenter, &dir, at) {
+                Ok(source) => self.pack_source = Some(source),
+                Err(err) => eprintln!("remount pack {dir} after opening recording: {err}"),
+            }
         }
     }
 
@@ -639,6 +653,7 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::RedrawRequested => {
                 self.sync_net();
                 self.process_host_commands(event_loop);
+                self.pump_needed_shards(at);
                 if let Some(surface) = &self.surface
                     && let Err(err) = surface.present_with(|view| {
                         self.presenter
@@ -662,22 +677,29 @@ impl ApplicationHandler for WindowHost {
     }
 }
 
-fn mount_pack_dir(presenter: &mut Presenter, dir: &str, at: EngineInstant) -> io::Result<()> {
+fn mount_pack_dir(
+    presenter: &mut Presenter,
+    dir: &str,
+    at: EngineInstant,
+) -> io::Result<(Cache, Arc<Pack>)> {
     let cache = Cache::new(dir);
     let (desc, pack) = cache
         .open_descriptor()
         .map_err(|e| io::Error::other(format!("open pack {dir}: {e}")))?;
+    let pack = Arc::new(pack);
     presenter
-        .feed_all_shards(at, Arc::new(pack), Some(desc), |pack, req| {
-            cache.load(pack, req)
-        })
+        .mount_pack(at, Arc::clone(&pack), Some(desc))
         .map_err(|e| io::Error::other(format!("mount pack {dir}: {e}")))?;
+    presenter
+        .feed_needed_shards(at, &pack, |p, req| cache.load(p, req))
+        .map_err(|e| io::Error::other(format!("load initial shards {dir}: {e}")))?;
     presenter.hydrate_pack(at);
     if let Some(census) = presenter.pack_census() {
         let stats = presenter.mount_stats();
         eprintln!(
-            "DotaOSS pack mounted: {} ready / {} missing assets (world={} terrain={} hud={} audio={} particles={})",
+            "DotaOSS pack mounted (on-demand): {} ready / {} pending / {} missing assets (world={} terrain={} hud={} audio={} particles={})",
             census.ready,
+            census.pending,
             census.missing,
             stats.has_world,
             stats.has_terrain_grid,
@@ -686,7 +708,7 @@ fn mount_pack_dir(presenter: &mut Presenter, dir: &str, at: EngineInstant) -> io
             stats.particle_defs,
         );
     }
-    Ok(())
+    Ok((cache, pack))
 }
 
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
@@ -695,7 +717,7 @@ fn main() -> io::Result<()> {
     let launch = parse_args()?;
     let mut clock = Clock::new(stamp(origin));
     let start = engine_now(origin, &mut clock);
-    let (presenter, net, pack_dir, recordings_dir, local_server) = match launch {
+    let (presenter, net, pack_dir, pack_source, recordings_dir, local_server) = match launch {
         Launch::Probe { address, name } => return run_probe(origin, &address, name),
         Launch::Live {
             address,
@@ -717,15 +739,23 @@ fn main() -> io::Result<()> {
                 )
                 .map_err(|e| io::Error::other(format!("connect failed: {e:?}")))?;
             let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
-            if let Some(dir) = &pack {
-                mount_pack_dir(&mut presenter, dir, start)?;
-            }
+            let pack_source = match &pack {
+                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
+                None => None,
+            };
             if let Some(template) = keymap {
                 presenter
                     .select_keymap(&template)
                     .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
-            (presenter, Some(net), pack, recordings_dir, local_server)
+            (
+                presenter,
+                Some(net),
+                pack,
+                pack_source,
+                recordings_dir,
+                local_server,
+            )
         }
         Launch::Recording {
             path,
@@ -743,15 +773,23 @@ fn main() -> io::Result<()> {
             if let Some(addr) = server {
                 presenter.set_connect_target(addr, "Player".to_owned());
             }
-            if let Some(dir) = &pack {
-                mount_pack_dir(&mut presenter, dir, start)?;
-            }
+            let pack_source = match &pack {
+                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
+                None => None,
+            };
             if let Some(template) = keymap {
                 presenter
                     .select_keymap(&template)
                     .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
-            (presenter, None, pack, recordings_dir, local_server)
+            (
+                presenter,
+                None,
+                pack,
+                pack_source,
+                recordings_dir,
+                local_server,
+            )
         }
         Launch::Menu {
             keymap,
@@ -764,15 +802,23 @@ fn main() -> io::Result<()> {
             if let Some(addr) = server {
                 presenter.set_connect_target(addr, "Player".to_owned());
             }
-            if let Some(dir) = &pack {
-                mount_pack_dir(&mut presenter, dir, start)?;
-            }
+            let pack_source = match &pack {
+                Some(dir) => Some(mount_pack_dir(&mut presenter, dir, start)?),
+                None => None,
+            };
             if let Some(template) = keymap {
                 presenter
                     .select_keymap(&template)
                     .map_err(|e| io::Error::other(format!("keymap selection failed: {e}")))?;
             }
-            (presenter, None, pack, recordings_dir, local_server)
+            (
+                presenter,
+                None,
+                pack,
+                pack_source,
+                recordings_dir,
+                local_server,
+            )
         }
     };
     let event_loop = EventLoop::new().map_err(|e| io::Error::other(e.to_string()))?;
@@ -787,6 +833,7 @@ fn main() -> io::Result<()> {
         modifiers: ModifiersState::empty(),
         cursor: [INITIAL_SIZE[0] / 2, INITIAL_SIZE[1] / 2],
         pack_dir,
+        pack_source,
         recordings_dir,
         local_server,
     };

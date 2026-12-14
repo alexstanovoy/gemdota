@@ -18,6 +18,13 @@ async function fetchRange(url, offset, len) {
     return { status: response.status, contentRange, bytes };
 }
 
+function normalizeWsUrl(address) {
+    const trimmed = String(address ?? "").trim();
+    if (/^wss?:\/\//i.test(trimmed)) return trimmed;
+    const scheme = globalThis.location?.protocol === "https:" ? "wss://" : "ws://";
+    return `${scheme}${trimmed}`;
+}
+
 export async function loadWebPack(client, baseUrl, onProgress = null, concurrency = 4) {
     const root = baseUrl.replace(/\/+$/, "");
     const [descResp, manifestResp] = await Promise.all([
@@ -34,38 +41,77 @@ export async function loadWebPack(client, baseUrl, onProgress = null, concurrenc
     const [indexOffset, indexLen, totalBytes] = client.begin_pack(descBytes, manifestBytes);
     const binUrl = `${root}/pack.bin`;
     const index = await fetchRange(binUrl, indexOffset, indexLen);
-    const flat = client.mount_pack_index(index.status, index.contentRange, index.bytes);
-    const shardCount = Math.floor(flat.length / 3);
-    let next = 0;
+    const allFlat = client.mount_pack_index(index.status, index.contentRange, index.bytes);
+    const shardCount = Math.floor(allFlat.length / 3);
+    const attempted = new Set();
     let loaded = 0;
     let failed = 0;
+    let scheduledTotal = 0;
+    let activePump = null;
 
-    async function worker() {
-        while (next < shardCount) {
-            const idx = next++;
-            const ordinal = Number(flat[idx * 3]);
-            const offset = flat[idx * 3 + 1];
-            const len = flat[idx * 3 + 2];
-            try {
-                const shard = await fetchRange(binUrl, offset, len);
-                if (shard.status === 206) {
-                    client.push_pack_shard(ordinal, shard.status, shard.contentRange, shard.bytes);
-                    loaded++;
-                } else {
-                    client.pack_shard_failed(ordinal, shard.status === 416);
-                    failed++;
-                }
-            } catch {
-                client.pack_shard_failed(ordinal, false);
-                failed++;
+    async function runPumpWaves() {
+        for (let pass = 0; pass < 4; pass++) {
+            const desired = client.desired_pack_shards();
+            const batch = [];
+            for (let i = 0; i + 2 < desired.length; i += 3) {
+                const ordinal = Number(desired[i]);
+                if (attempted.has(ordinal)) continue;
+                attempted.add(ordinal);
+                batch.push({ ordinal, offset: desired[i + 1], len: desired[i + 2] });
             }
-            if (onProgress) onProgress({ loaded, failed, total: shardCount });
+            if (batch.length === 0) break;
+            scheduledTotal += batch.length;
+            let next = 0;
+            async function worker() {
+                while (next < batch.length) {
+                    const item = batch[next++];
+                    try {
+                        const shard = await fetchRange(binUrl, item.offset, item.len);
+                        if (shard.status === 206) {
+                            client.push_pack_shard(
+                                item.ordinal,
+                                shard.status,
+                                shard.contentRange,
+                                shard.bytes,
+                            );
+                            loaded++;
+                        } else {
+                            client.pack_shard_failed(item.ordinal, shard.status === 416);
+                            failed++;
+                        }
+                    } catch {
+                        client.pack_shard_failed(item.ordinal, false);
+                        failed++;
+                    }
+                    if (onProgress) onProgress({ loaded, failed, total: scheduledTotal });
+                }
+            }
+            const lanes = Math.max(1, Math.min(concurrency, batch.length));
+            await Promise.all(Array.from({ length: lanes }, () => worker()));
+            client.hydrate_pack(0n);
         }
+        return { shards: shardCount, loaded, failed, totalBytes: Number(totalBytes) };
     }
 
-    const lanes = Math.max(1, Math.min(concurrency, shardCount));
-    await Promise.all(Array.from({ length: lanes }, () => worker()));
-    return { shards: shardCount, loaded, failed, totalBytes: Number(totalBytes) };
+    function pumpNeeded() {
+        if (activePump) return activePump;
+        const desired = client.desired_pack_shards();
+        let hasNew = false;
+        for (let i = 0; i + 2 < desired.length; i += 3) {
+            if (!attempted.has(Number(desired[i]))) {
+                hasNew = true;
+                break;
+            }
+        }
+        if (!hasNew) return null;
+        activePump = runPumpWaves().finally(() => {
+            activePump = null;
+        });
+        return activePump;
+    }
+
+    const summary = await runPumpWaves();
+    return { ...summary, pumpNeeded };
 }
 
 function canvasPixel(canvas, event) {
@@ -78,9 +124,12 @@ function canvasPixel(canvas, event) {
     ];
 }
 
-export function bindWebClient({ client, canvas, socket = null }) {
+export function bindWebClient({ client, canvas, socket = null, packLoader = null }) {
     const controller = new AbortController();
     const { signal } = controller;
+    let activeSocket = null;
+    let socketController = null;
+    let activePackLoader = packLoader;
     let lastMs = 0;
     const stamp = ms => {
         if (ms > lastMs) lastMs = ms;
@@ -88,35 +137,98 @@ export function bindWebClient({ client, canvas, socket = null }) {
     };
 
     function flush() {
-        if (!socket || socket.readyState !== WebSocket.OPEN) return;
+        if (!activeSocket || activeSocket.readyState !== WebSocket.OPEN) return;
         for (let frame = client.outgoing(); frame; frame = client.outgoing()) {
-            socket.send(frame);
+            activeSocket.send(frame);
+        }
+    }
+
+    function detachSocket(closeSocket = false) {
+        const prev = activeSocket;
+        const prevCtrl = socketController;
+        activeSocket = null;
+        socketController = null;
+        if (prevCtrl) prevCtrl.abort();
+        if (
+            closeSocket &&
+            prev &&
+            (prev.readyState === WebSocket.OPEN || prev.readyState === WebSocket.CONNECTING)
+        ) {
+            prev.close(1000, "client closed");
+        }
+    }
+
+    function attachSocket(sock, addressLabel = "") {
+        detachSocket(false);
+        activeSocket = sock;
+        socketController = new AbortController();
+        const sockSignal = socketController.signal;
+        let errored = false;
+        sock.binaryType = "arraybuffer";
+        sock.addEventListener("open", () => flush(), { signal: sockSignal });
+        sock.addEventListener("message", event => {
+            if (sock !== activeSocket) return;
+            if (event.data instanceof ArrayBuffer) {
+                try {
+                    client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
+                    processHostCommands(event.timeStamp);
+                    flush();
+                } catch (err) {
+                    console.error("server frame rejected:", err);
+                    detachSocket(true);
+                    client.on_connect_error(stamp(event.timeStamp), String(err));
+                }
+            }
+        }, { signal: sockSignal });
+        sock.addEventListener("error", () => {
+            if (sock === activeSocket) errored = true;
+        }, { signal: sockSignal });
+        sock.addEventListener("close", event => {
+            if (sock !== activeSocket) return;
+            activeSocket = null;
+            socketController = null;
+            const reason = event.reason
+                ? `Connection closed: ${event.reason}`
+                : errored
+                    ? `Connection failed${addressLabel ? ` (${addressLabel})` : ""}`
+                    : "Connection closed by server";
+            client.on_disconnect(reason);
+        }, { signal: sockSignal });
+    }
+
+    function processHostCommands(ms) {
+        const raw = client.take_host_commands();
+        if (!raw || raw === "[]") return;
+        const cmds = JSON.parse(raw);
+        for (const cmd of cmds) {
+            if (cmd.type === "connect") {
+                detachSocket(true);
+                const url = normalizeWsUrl(cmd.address);
+                try {
+                    client.begin_connect(stamp(ms), cmd.name ?? "Player", cmd.role ?? 0);
+                    const ws = new WebSocket(url);
+                    attachSocket(ws, url);
+                    flush();
+                } catch (err) {
+                    detachSocket(true);
+                    client.on_connect_error(stamp(ms), `connect to ${url} failed: ${err}`);
+                }
+            } else if (cmd.type === "disconnect") {
+                flush();
+                detachSocket(true);
+                client.disconnect(stamp(ms));
+            }
         }
     }
 
     if (socket) {
-        socket.binaryType = "arraybuffer";
-        socket.addEventListener("open", () => flush(), { signal });
-        socket.addEventListener("message", event => {
-            if (event.data instanceof ArrayBuffer) {
-                try {
-                    client.incoming(stamp(event.timeStamp), new Uint8Array(event.data));
-                    flush();
-                } catch (err) {
-                    console.error("server frame rejected:", err);
-                    socket.close();
-                }
-            }
-        }, { signal });
-        socket.addEventListener("close", event => {
-            const reason = event.reason ? `Connection closed: ${event.reason}` : "Connection closed by server";
-            client.on_disconnect(reason);
-        }, { signal });
+        attachSocket(socket);
     }
 
     canvas.addEventListener("pointermove", event => {
         const [x, y] = canvasPixel(canvas, event);
         client.pointer_event(stamp(event.timeStamp), 0, x, y, event.shiftKey);
+        processHostCommands(event.timeStamp);
     }, { signal });
 
     canvas.addEventListener("pointerdown", event => {
@@ -124,6 +236,7 @@ export function bindWebClient({ client, canvas, socket = null }) {
         const kind = event.button === 2 ? 3 : event.button === 0 ? 1 : -1;
         if (kind >= 0) {
             client.pointer_event(stamp(event.timeStamp), kind, x, y, event.shiftKey);
+            processHostCommands(event.timeStamp);
             flush();
         }
     }, { signal });
@@ -132,6 +245,7 @@ export function bindWebClient({ client, canvas, socket = null }) {
         if (event.button !== 0) return;
         const [x, y] = canvasPixel(canvas, event);
         client.pointer_event(stamp(event.timeStamp), 2, x, y, event.shiftKey);
+        processHostCommands(event.timeStamp);
         flush();
     }, { signal });
 
@@ -150,6 +264,7 @@ export function bindWebClient({ client, canvas, socket = null }) {
     const handleKey = down => event => {
         if (!event.code) return;
         client.key_event(stamp(event.timeStamp), event.code, event.altKey, event.ctrlKey, event.shiftKey, down);
+        processHostCommands(event.timeStamp);
         flush();
     };
     window.addEventListener("keydown", handleKey(true), { signal });
@@ -157,12 +272,18 @@ export function bindWebClient({ client, canvas, socket = null }) {
 
     return {
         stamp,
+        setPackLoader(loader) {
+            activePackLoader = loader;
+        },
         present(timeStampMs) {
+            processHostCommands(timeStampMs);
             flush();
+            if (activePackLoader) activePackLoader.pumpNeeded();
             return client.present(stamp(timeStampMs));
         },
         flush,
         close() {
+            detachSocket(true);
             controller.abort();
         },
     };

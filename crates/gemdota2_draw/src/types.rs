@@ -300,6 +300,9 @@ pub enum Delta<'a> {
     Palette(InstanceId, &'a [Bone]),
     Despawn(InstanceId),
     Style(InstanceId, Style),
+    /// Mark a live instance as offscreen-only (`true`: drawn only by ScenePanel offscreen passes,
+    /// skipped by main world & shadow culling) or normal (`false`).
+    Offscreen(InstanceId, bool),
     /// Overwrite or append a contiguous range in paint order. Holes are invalid.
     Quads {
         first: QuadIndex,

@@ -11,7 +11,15 @@ fn main() {
     let mut code = String::new();
     records(&mut code, &parse(&shared));
     for name in [
-        "Cull", "Surface", "Post", "Overlay", "Probe", "Motion", "Sprite", "Blur",
+        "Cull",
+        "Surface",
+        "Post",
+        "Overlay",
+        "Probe",
+        "Motion",
+        "Sprite",
+        "Blur",
+        "PortraitBg",
     ] {
         if name == "Probe" && !cfg!(feature = "snapshot") {
             continue;

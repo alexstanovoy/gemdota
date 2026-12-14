@@ -63,7 +63,10 @@ impl Renderer {
         let rows = self.particles.as_ref().map_or(0, |p| p.input.size());
         let staging = self.staging(size + particle_bytes + rows)?;
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        for (offset, texture) in [(0, output), (image_bytes, self.targets.depth.texture())] {
+        for (offset, texture) in [
+            (0, output),
+            (image_bytes, self.view_state.targets.depth.texture()),
+        ] {
             encoder.copy_texture_to_buffer(
                 texture.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
@@ -117,21 +120,21 @@ impl Renderer {
         {
             return Err(Error::Readback("bone table"));
         }
-        let mut reference = self.draws.clone();
+        let mut reference = self.resident.draws.clone();
         let mut expected = vec![[0; 2]; indices.len() / 8];
         cull::compact(
             frame,
             &self.state.slots,
-            &self.buckets,
+            &self.resident.buckets,
             &mut reference,
             &mut expected,
         );
         let gpu: Vec<GpuDraw> = words(draw_bytes);
         let indices: Vec<[u32; 2]> = words(indices);
         let mut draws = Vec::new();
-        for (i, bucket) in self.buckets.iter().enumerate() {
+        for (i, bucket) in self.resident.buckets.iter().enumerate() {
             let draw = if self.config.batching == Batching::Direct {
-                self.draws[i]
+                self.resident.draws[i]
             } else {
                 gpu[i]
             };
@@ -232,7 +235,7 @@ impl Renderer {
         let bytes = (u64::from(request[2]) + 1) * 16;
         let limits = crate::device::Limits::portable();
         let groups = request[2].div_ceil(64);
-        if bytes.max(self.buffers.vertices.size()) > limits.max_storage_binding()
+        if bytes.max(self.resident.vertex_buffer.size()) > limits.max_storage_binding()
             || groups > limits.max_workgroups_per_dim()
         {
             return Err(Error::Limit("vertex probe"));
@@ -249,7 +252,7 @@ impl Renderer {
             frame: &self.buffers.frame,
             slots: &self.buffers.slots,
             bones: &self.buffers.bones,
-            vertices: &self.buffers.vertices,
+            vertices: &self.resident.vertex_buffer,
             points: &points,
             request: &self
                 .device

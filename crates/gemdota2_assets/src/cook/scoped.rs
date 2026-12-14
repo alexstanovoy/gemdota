@@ -1,13 +1,15 @@
 //! Fast scoped pack cooking for `.drp` replays and general `(map, heroes)` packs.
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
+    fields::Fields,
     hud::{MapOverview, cook_ability_specials, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
     world::{read_map_overview, resolve_map_frame},
 };
 use crate::{
-    AbilitySpecials, Appearance, DefaultKeymap, Descriptor, Error, HeroArt, HudArt, IconArt, Kind,
-    Link, NamedPath, Pack, ParticleBinding, Result, ShopCatalog, Texture, Tier,
+    AbilitySpecials, Appearance, AppearanceBinding, DefaultKeymap, Descriptor, Error, HeroArt,
+    HudArt, IconArt, Kind, Link, NamedParticle, NamedPath, Pack, ParticleBinding, Result,
+    SceneCamera, SceneParticleEmitter, SceneWorldEntry, ShopCatalog, Texture, Tier,
     texture::{Class, Role},
 };
 use dotaoss_proto::{AbilityId, MapId, ReplayRecord, ServerMsg};
@@ -16,6 +18,7 @@ use heatel::{
     Budget, Resource,
     keyvalues::{parse_ordered, text},
     kv3::Value,
+    panorama::{Panel as PanoramaPanel, read_layout_in},
     sound::read_sound_events,
 };
 use std::{
@@ -318,6 +321,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     // 2. Participating heroes (assembled with default cosmetics).
     let selected_heroes = resolve_heroes(&catalog, &options.heroes)?;
     let mut cooked_appearances = BTreeSet::new();
+    let mut appearance_links: BTreeMap<String, Link<Appearance>> = BTreeMap::new();
     let mut hero_count = 0usize;
     let mut abilities = options.extra_abilities.clone();
     for hero_name in &selected_heroes {
@@ -328,7 +332,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
         let appearance = cosmetics.assemble(&install, template, &[], &mut plan)?;
-        plan.appearance(appearance)?;
+        let link = plan.appearance(appearance)?;
+        appearance_links.insert(template.name.clone(), link);
         hero_count += 1;
         if let Some(id) = dotaoss_core::hero_by_key(hero_name)
             && let Some(def) = dotaoss_core::hero_def(id)
@@ -362,10 +367,16 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             continue;
         }
         if let Ok(appearance) = cosmetics.assemble(&install, template, &[], &mut plan) {
-            plan.appearance(appearance)?;
+            let link = plan.appearance(appearance)?;
+            appearance_links.insert(template.name.clone(), link);
             unit_count += 1;
         }
     }
+    let default_portrait = cosmetics.default_portrait(&mut plan)?;
+    let appearances: Vec<AppearanceBinding> = appearance_links
+        .into_iter()
+        .map(|(name, appearance)| AppearanceBinding { name, appearance })
+        .collect();
 
     // 4. Stock Panorama HUD layouts, stylesheets, fonts, localization, HudArt, ShopCatalog,
     //    DefaultKeymap, and AbilitySpecials.
@@ -377,6 +388,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut shop_catalog = ShopCatalog::default();
     let mut default_keymap = DefaultKeymap::default();
     let mut ability_specials = AbilitySpecials::default();
+    let mut scene_worlds: Vec<SceneWorldEntry> = Vec::new();
+    let mut ui_particles: Vec<NamedParticle> = Vec::new();
 
     if install.contains("cfg/dotakeys.lst") {
         let key_bytes = install.read("cfg/dotakeys.lst")?;
@@ -386,6 +399,49 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     if options.include_hud {
         let closure = PanoramaClosure::walk(&install)?;
         closure.schedule(&mut plan)?;
+        let (discovered_maps, discovered_particles) =
+            discover_panorama_scene_refs(&install, &closure.layouts);
+        let mut overlaid_scene_vpks = 0usize;
+        for map_name in discovered_maps {
+            if overlaid_scene_vpks >= 32 {
+                break;
+            }
+            let rel_vpk = format!("maps/{map_name}.vpk");
+            let vpk_file = dota_dir.join(&rel_vpk);
+            if !vpk_file.is_file() {
+                continue;
+            }
+            if install.push_overlay(&rel_vpk).is_err() {
+                continue;
+            }
+            overlaid_scene_vpks += 1;
+            digest_files.push((rel_vpk, vpk_file));
+            let world_path = format!("maps/{map_name}/world.vwrld_c");
+            if !install.contains(&world_path) {
+                continue;
+            }
+            let Ok(world_link) = plan.world(&world_path) else {
+                continue;
+            };
+            let (cameras, particles) =
+                extract_scene_world_entities(&install, &world_path, &mut plan);
+            scene_worlds.push(SceneWorldEntry {
+                name: map_name,
+                world: world_link,
+                cameras,
+                particles,
+            });
+        }
+        for particle_path in discovered_particles {
+            if install.contains_resource(&particle_path)
+                && let Ok(set) = plan.particle(&particle_path, Class::Hero)
+            {
+                ui_particles.push(NamedParticle {
+                    path: particle_path,
+                    set,
+                });
+            }
+        }
         hud_layouts = closure.layouts;
         hud_layout_manifest = closure.manifest;
 
@@ -901,6 +957,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_scripts,
         hero_scripts,
         ability_particles,
+        appearances,
+        default_portrait,
+        scene_worlds,
+        ui_particles,
     };
 
     Ok(CookReport {
@@ -1153,6 +1213,158 @@ fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn normalize_scene_map_name(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["maps/", "file://{resources}/maps/", "s2r://maps/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    for suffix in [".vpk", ".vmap", ".vwrld_c", ".vwrld"] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            s = rest.to_owned();
+        }
+    }
+    let s = s.trim_matches('/').to_owned();
+    if s.is_empty() || crate::descriptor::validate_path(&s).is_err() {
+        return None;
+    }
+    Some(s)
+}
+
+fn normalize_ui_particle_path(raw: &str) -> Option<String> {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["file://{resources}/", "s2r://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    let s = s.trim_start_matches('/').to_owned();
+    if !s.ends_with(".vpcf") && !s.ends_with(".vpcf_c") {
+        return None;
+    }
+    let trimmed = s.strip_suffix("_c").unwrap_or(&s).to_owned();
+    if crate::descriptor::validate_path(&trimmed).is_err() {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn discover_panorama_scene_refs(
+    install: &Install,
+    layouts: &[String],
+) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut maps = BTreeSet::new();
+    let mut particles = BTreeSet::new();
+    for layout_path in layouts {
+        let Ok(bytes) = install.read(layout_path) else {
+            continue;
+        };
+        let mut budget = Budget::named("scene_refs");
+        let Ok(layout) = read_layout_in(&bytes, &mut budget) else {
+            continue;
+        };
+        let mut stack: Vec<&PanoramaPanel> = Vec::new();
+        if let Some(root) = &layout.root {
+            stack.push(root);
+        }
+        for snippet in &layout.snippets {
+            stack.push(&snippet.panel);
+        }
+        while let Some(panel) = stack.pop() {
+            let kind = panel.kind.as_str();
+            if kind == "DOTAScenePanel" || kind == "DOTAParticleScenePanel" {
+                for attr in &panel.attributes {
+                    if attr.name.eq_ignore_ascii_case("map")
+                        && let Some(map) = normalize_scene_map_name(&attr.value)
+                    {
+                        maps.insert(map);
+                    } else if (attr.name.eq_ignore_ascii_case("particleName")
+                        || attr.name.eq_ignore_ascii_case("particle"))
+                        && let Some(path) = normalize_ui_particle_path(&attr.value)
+                    {
+                        particles.insert(path);
+                    }
+                }
+            }
+            stack.extend(panel.children.iter());
+        }
+    }
+    (maps, particles)
+}
+
+fn extract_scene_world_entities(
+    install: &Install,
+    world_path: &str,
+    plan: &mut Plan,
+) -> (Vec<SceneCamera>, Vec<SceneParticleEmitter>) {
+    let mut cameras = Vec::new();
+    let mut particles = Vec::new();
+    let Ok(lumps) = install.entities(world_path) else {
+        return (cameras, particles);
+    };
+    for lump in lumps {
+        for entity in lump.entities {
+            let Some(classname) = entity.text("classname") else {
+                continue;
+            };
+            if classname == "point_camera" {
+                let origin = entity
+                    .get("origin")
+                    .and_then(Value::f32_array::<3>)
+                    .unwrap_or([0.0; 3]);
+                let angles = entity
+                    .get("angles")
+                    .and_then(Value::f32_array::<3>)
+                    .unwrap_or([0.0; 3]);
+                let fov = entity
+                    .get("FOV")
+                    .or_else(|| entity.get("fov"))
+                    .and_then(Value::finite_f32)
+                    .or_else(|| {
+                        entity
+                            .text("FOV")
+                            .or_else(|| entity.text("fov"))
+                            .and_then(|s| s.parse::<f32>().ok())
+                    })
+                    .filter(|f| f.is_finite() && (1.0..180.0).contains(f))
+                    .unwrap_or(45.0);
+                let name = entity.text("targetname").unwrap_or_default().to_owned();
+                if origin.iter().chain(&angles).all(|v| v.is_finite())
+                    && cameras.len() < 256
+                    && name.len() <= 128
+                {
+                    cameras.push(SceneCamera {
+                        name,
+                        origin,
+                        angles,
+                        fov,
+                    });
+                }
+            } else if classname == "info_particle_system"
+                && let Some(effect_raw) = entity.text("effect_name")
+                && let Some(effect_path) = normalize_ui_particle_path(effect_raw)
+                && install.contains_resource(&effect_path)
+                && particles.len() < 1024
+                && let Ok(set) = plan.particle(&effect_path, Class::Hero)
+            {
+                let origin = entity
+                    .get("origin")
+                    .and_then(Value::f32_array::<3>)
+                    .unwrap_or([0.0; 3]);
+                if origin.iter().all(|v| v.is_finite()) {
+                    particles.push(SceneParticleEmitter {
+                        path: effect_path,
+                        set,
+                        origin,
+                    });
+                }
+            }
+        }
+    }
+    (cameras, particles)
 }
 
 #[cfg(test)]

@@ -3,14 +3,14 @@
 use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey,
     gpu::{
-        Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1, Post0, Surface0,
-        Surface1, Surface2,
+        Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0,
+        Surface0, Surface1, Surface2,
     },
     offscreen, overlay,
     particles::ParticlePipelines,
     pipeline, texture,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type DeviceShared<T> = std::sync::Arc<T>;
@@ -165,6 +165,30 @@ impl Limits {
 }
 
 const MAX_CACHED_TEXTURES: usize = 8192;
+const MAX_CACHED_TEXTURE_BYTES: u64 = 512 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TextureCacheKey {
+    key: ResidencyKey,
+    domain: u8,
+    format: u8,
+    size: [u32; 2],
+    layers: u32,
+    mips: u32,
+}
+
+impl TextureCacheKey {
+    fn from_page(key: ResidencyKey, domain: u8, page: &Page<'_>) -> Self {
+        Self {
+            key,
+            domain,
+            format: page.format as u8,
+            size: page.size,
+            layers: page.layers,
+            mips: page.mips,
+        }
+    }
+}
 
 #[derive(Default)]
 struct DeviceCaches {
@@ -172,9 +196,32 @@ struct DeviceCaches {
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
     overlay: BTreeMap<u8, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     cull_pipeline: Option<wgpu::ComputePipeline>,
-    textures: BTreeMap<ResidencyKey, wgpu::TextureView>,
+    textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
+    texture_order: VecDeque<TextureCacheKey>,
+    texture_bytes: u64,
     #[cfg(feature = "snapshot")]
     zero_scratch: Vec<u8>,
+}
+
+impl DeviceCaches {
+    fn insert_texture(&mut self, key: TextureCacheKey, view: wgpu::TextureView, bytes: u64) {
+        if self.textures.contains_key(&key) {
+            return;
+        }
+        while (self.textures.len() >= MAX_CACHED_TEXTURES
+            || self.texture_bytes.saturating_add(bytes) > MAX_CACHED_TEXTURE_BYTES)
+            && let Some(evicted_key) = self.texture_order.pop_front()
+        {
+            if let Some((_, evicted_bytes)) = self.textures.remove(&evicted_key) {
+                self.texture_bytes = self.texture_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        if bytes <= MAX_CACHED_TEXTURE_BYTES {
+            self.textures.insert(key, (view, bytes));
+            self.texture_order.push_back(key);
+            self.texture_bytes = self.texture_bytes.saturating_add(bytes);
+        }
+    }
 }
 
 /// Device-scoped immutable shader, layout, sampler, pipeline, and content-addressed
@@ -204,6 +251,8 @@ pub struct RenderDevice {
     pub(crate) overlay_blur_screen_pipeline: wgpu::RenderPipeline,
     pub(crate) blur_layout: wgpu::BindGroupLayout,
     pub(crate) blur_pipeline: wgpu::RenderPipeline,
+    pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
+    pub(crate) portrait_bg_pipeline: wgpu::RenderPipeline,
     pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
     caches: SharedCaches,
 }
@@ -272,6 +321,18 @@ impl RenderDevice {
         let blur_layout = Blur0::layout(&device);
         let blur_pipeline = offscreen::create_blur_pipeline(&device, &blur_module, &blur_layout);
 
+        let portrait_bg_module = pipeline::shader(
+            &device,
+            "offscreen-portrait-bg",
+            include_str!(concat!(env!("OUT_DIR"), "/portraitbg.wgsl")),
+        );
+        let portrait_bg_layout = PortraitBg0::layout(&device);
+        let portrait_bg_pipeline = offscreen::create_portrait_bg_pipeline(
+            &device,
+            &portrait_bg_module,
+            &portrait_bg_layout,
+        );
+
         let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
 
         Self {
@@ -298,6 +359,8 @@ impl RenderDevice {
             overlay_blur_screen_pipeline,
             blur_layout,
             blur_pipeline,
+            portrait_bg_layout,
+            portrait_bg_pipeline,
             particle_pipelines,
             caches: SharedCaches::default(),
         }
@@ -315,7 +378,11 @@ impl RenderDevice {
 
     /// Release cached content-addressed texture views (e.g. between unrelated packs).
     pub fn clear_texture_cache(&self) {
-        self.caches.with_mut(|caches| caches.textures.clear());
+        self.caches.with_mut(|caches| {
+            caches.textures.clear();
+            caches.texture_order.clear();
+            caches.texture_bytes = 0;
+        });
     }
 
     pub(crate) fn surface_pipeline(
@@ -440,18 +507,18 @@ impl RenderDevice {
         page: &Page<'_>,
     ) -> wgpu::TextureView {
         if let Some(k) = key {
-            if let Some(view) = self
+            let cache_key = TextureCacheKey::from_page(k, 0, page);
+            if let Some((view, _)) = self
                 .caches
-                .with(|caches| caches.textures.get(&k).cloned())
+                .with(|caches| caches.textures.get(&cache_key).cloned())
                 .flatten()
             {
                 return view;
             }
             let view = texture::upload_page(page, &self.device, &self.queue);
+            let bytes = page.data.len() as u64;
             self.caches.with_mut(|caches| {
-                if caches.textures.len() < MAX_CACHED_TEXTURES {
-                    caches.textures.entry(k).or_insert_with(|| view.clone());
-                }
+                caches.insert_texture(cache_key, view.clone(), bytes);
             });
             view
         } else {
@@ -469,18 +536,18 @@ impl RenderDevice {
             return texture::upload_overlay_page(page, &self.device, &self.queue, true);
         }
         if let Some(k) = key {
-            if let Some(view) = self
+            let cache_key = TextureCacheKey::from_page(k, 1, page);
+            if let Some((view, _)) = self
                 .caches
-                .with(|caches| caches.textures.get(&k).cloned())
+                .with(|caches| caches.textures.get(&cache_key).cloned())
                 .flatten()
             {
                 return view;
             }
             let view = texture::upload_overlay_page(page, &self.device, &self.queue, false);
+            let bytes = page.data.len() as u64;
             self.caches.with_mut(|caches| {
-                if caches.textures.len() < MAX_CACHED_TEXTURES {
-                    caches.textures.entry(k).or_insert_with(|| view.clone());
-                }
+                caches.insert_texture(cache_key, view.clone(), bytes);
             });
             view
         } else {

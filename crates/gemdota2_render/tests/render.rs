@@ -323,7 +323,8 @@ fn retained_overlay_respects_half_open_clip_order_and_partial_replacement() {
     )
     .unwrap();
     let (changed, last) = capture(&mut renderer);
-    assert_eq!(changed.uploaded_bytes, 192);
+    // One replaced GpuQuad (208 bytes, including label-box `brush_rect`).
+    assert_eq!(changed.uploaded_bytes, 208);
     assert_eq!(last, red.repeat(32));
     apply(&mut renderer, 2, &[Delta::TruncateQuads(0)]).unwrap();
     assert_eq!(capture(&mut renderer).1, vec![0; 128]);

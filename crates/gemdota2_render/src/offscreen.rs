@@ -2,10 +2,12 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    BlurPass, Error, InstanceId, View, cull,
+    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, View, cull,
     device::RenderDevice,
+    geometry::PageMeta,
     gpu::*,
     overlay::Paint,
+    particles::ParticlePipelines,
     pipeline::{self, SurfacePass},
     state::State,
     texture::{self, DEPTH, HDR},
@@ -28,6 +30,21 @@ const BLUR_PARAM_BASE: usize = MAX_SCENE_PANELS + MAX_PARTICLE_SCENES;
 const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 4 * 2;
 
 pub type OffscreenBlur = BlurPass;
+
+/// Cooked `PortraitBackgroundTexture` page and 4-corner bilinear tint (`PortraitBackgroundColor1..4`).
+#[derive(Clone, Copy, Debug)]
+pub struct OffscreenPortraitBg {
+    pub page: PageId,
+    pub tints: [[f32; 3]; 4],
+    pub ycocg: bool,
+}
+
+/// CPU-staged particle rows and sprite draw spans bound to one `<DOTAParticleScenePanel>`.
+#[derive(Clone, Debug, Default)]
+pub struct OffscreenParticleBatch {
+    pub rows: Vec<ParticleRow>,
+    pub draws: Vec<SpriteDraw>,
+}
 
 #[derive(Clone, Debug)]
 pub struct OffscreenScenePanel {
@@ -63,6 +80,7 @@ pub(crate) fn fixed_bytes() -> u64 {
         + ((MAX_SCENE_PANELS + MAX_PARTICLE_SCENES) * size_of::<GpuFrame>()) as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
         + (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64
+        + (MAX_SCENE_PANELS * size_of::<GpuPortraitBg>()) as u64
 }
 
 pub(crate) fn total_bytes() -> u64 {
@@ -105,6 +123,10 @@ fn uniform_buffer(device: &Device, label: &str, size: u64) -> Buffer {
 
 pub(crate) struct Offscreen {
     blur_pipeline: RenderPipeline,
+    portrait_bg_pipeline: RenderPipeline,
+    portrait_bg_layout: wgpu::BindGroupLayout,
+    linear_sampler: wgpu::Sampler,
+    portrait_bg_uniforms: Vec<Buffer>,
     params_table: Buffer,
     blur_src_2d: TextureView,
     blur_tmp_2d: TextureView,
@@ -138,14 +160,71 @@ pub(crate) struct DynamicViews {
 }
 
 pub(crate) struct ScenePanelContext<'a> {
+    pub device: &'a Device,
     pub state: &'a State,
     pub vertices: &'a Buffer,
     pub indices: &'a Buffer,
     pub surface: &'a SurfacePass,
+    pub material_binds: &'a [BindGroup],
+    pub page_views: &'a [TextureView],
+    pub page_metas: &'a [PageMeta],
     pub buckets: &'a [GpuBucket],
     pub draws_table: &'a [GpuDraw],
     pub shadows: usize,
     pub water: Option<usize>,
+}
+
+pub(crate) struct ParticleSceneContext<'a> {
+    pub device: &'a Device,
+    pub queue: &'a Queue,
+    pub pipelines: &'a ParticlePipelines,
+    pub fog_view: &'a TextureView,
+    pub page_views: &'a [TextureView],
+}
+
+pub(crate) fn create_portrait_bg_pipeline(
+    device: &Device,
+    module: &wgpu::ShaderModule,
+    bg_layout: &wgpu::BindGroupLayout,
+) -> RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("offscreen-portrait-bg"),
+        layout: Some(&pipeline::layout(device, &[Some(bg_layout)])),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("bg_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("bg_fragment"),
+            compilation_options: Default::default(),
+            targets: &[
+                Some(wgpu::ColorTargetState {
+                    format: HDR,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: TextureFormat::Rgba8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(crate) fn create_blur_pipeline(
@@ -181,6 +260,30 @@ pub(crate) fn create_blur_pipeline(
 }
 
 impl Offscreen {
+    /// Rebind scene-panel `Surface0` groups after `Resident` grows `slots`, `bones`, or `parameters`.
+    pub fn rebind_scene(
+        &mut self,
+        device: &Device,
+        slots: &Buffer,
+        bones: &Buffer,
+        parameters: &Buffer,
+        surface: &SurfacePass,
+    ) {
+        self.portrait_scenes.clear();
+        for frame_buf in &self.portrait_frames {
+            self.portrait_scenes.push(
+                Surface0 {
+                    frame: frame_buf,
+                    slots,
+                    bones,
+                    materials: parameters,
+                    repeat_sampler: &surface.repeat_sampler,
+                }
+                .bind(device, &surface.scene_layout),
+            );
+        }
+    }
+
     pub fn new(
         rd: &RenderDevice,
         slots: &Buffer,
@@ -191,7 +294,12 @@ impl Offscreen {
         let device = rd.device();
         let blur_layout = &rd.blur_layout;
         let blur_pipeline = rd.blur_pipeline.clone();
+        let portrait_bg_pipeline = rd.portrait_bg_pipeline.clone();
+        let portrait_bg_layout = rd.portrait_bg_layout.clone();
         let linear_sampler = &rd.clamp_sampler;
+        let portrait_bg_uniforms: Vec<Buffer> = (0..MAX_SCENE_PANELS)
+            .map(|_| uniform_buffer(device, "portrait-bg", size_of::<GpuPortraitBg>() as u64))
+            .collect();
         let params_table = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen-blur-params"),
             size: (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64,
@@ -315,6 +423,10 @@ impl Offscreen {
 
         let offscreen = Self {
             blur_pipeline,
+            portrait_bg_pipeline,
+            portrait_bg_layout,
+            linear_sampler: linear_sampler.clone(),
+            portrait_bg_uniforms,
             params_table,
             blur_src_2d,
             blur_tmp_2d,
@@ -551,6 +663,7 @@ impl Offscreen {
         queue: &Queue,
         encoder: &mut CommandEncoder,
         panels: &[OffscreenScenePanel],
+        backgrounds: &[Option<OffscreenPortraitBg>],
         ctx: &ScenePanelContext<'_>,
     ) -> Result<(u32, u64), Error> {
         let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
@@ -651,6 +764,38 @@ impl Offscreen {
                 b: f64::from(panel.clear_color[2]),
                 a: f64::from(panel.clear_color[3]),
             };
+            let bg_bind = backgrounds
+                .get(panel_idx)
+                .copied()
+                .flatten()
+                .and_then(|bg| {
+                    let page_idx = bg.page.get() as usize;
+                    let view = ctx.page_views.get(page_idx)?;
+                    let meta = ctx.page_metas.get(page_idx)?;
+                    let uniform = GpuPortraitBg {
+                        tint_tl: [bg.tints[0][0], bg.tints[0][1], bg.tints[0][2], 1.0],
+                        tint_tr: [bg.tints[1][0], bg.tints[1][1], bg.tints[1][2], 1.0],
+                        tint_br: [bg.tints[2][0], bg.tints[2][1], bg.tints[2][2], 1.0],
+                        tint_bl: [bg.tints[3][0], bg.tints[3][1], bg.tints[3][2], 1.0],
+                        flags: [
+                            if bg.ycocg { 1.0 } else { 0.0 },
+                            meta.display[0] as f32 / meta.size[0].max(1) as f32,
+                            meta.display[1] as f32 / meta.size[1].max(1) as f32,
+                            0.0,
+                        ],
+                    };
+                    let bytes = bytemuck::bytes_of(&uniform);
+                    queue.write_buffer(&self.portrait_bg_uniforms[panel_idx], 0, bytes);
+                    uploaded += bytes.len() as u64;
+                    Some(
+                        PortraitBg0 {
+                            bg: &self.portrait_bg_uniforms[panel_idx],
+                            bg_tex: view,
+                            bg_sampler: &self.linear_sampler,
+                        }
+                        .bind(ctx.device, &self.portrait_bg_layout),
+                    )
+                });
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-scene-panel"),
@@ -686,6 +831,12 @@ impl Offscreen {
                 });
                 pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, rw, rh);
+                if let Some(bg_bind) = &bg_bind {
+                    pass.set_pipeline(&self.portrait_bg_pipeline);
+                    pass.set_bind_group(0, bg_bind, &[]);
+                    pass.draw(0..3, 0..1);
+                    calls += 1;
+                }
                 pass.set_vertex_buffer(0, ctx.vertices.slice(..));
                 pass.set_index_buffer(ctx.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
@@ -701,7 +852,7 @@ impl Offscreen {
                         active_pipe = Some(variant);
                     }
                     if active_mat != Some(bucket.material) {
-                        pass.set_bind_group(1, &ctx.surface.pages[bucket.material as usize], &[]);
+                        pass.set_bind_group(1, &ctx.material_binds[bucket.material as usize], &[]);
                         active_mat = Some(bucket.material);
                     }
                     pass.set_vertex_buffer(
@@ -733,10 +884,11 @@ impl Offscreen {
 
     pub fn execute_particle_scenes(
         &self,
-        queue: &Queue,
         encoder: &mut CommandEncoder,
         scenes: &[OffscreenParticleScene],
-    ) -> Result<(u32, u64), Error> {
+        batches: &[OffscreenParticleBatch],
+        ctx: &ParticleSceneContext<'_>,
+    ) -> Result<(u32, u64, u32), Error> {
         let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
         let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
         let mut scheduled: Vec<(usize, [u32; 4])> =
@@ -757,7 +909,8 @@ impl Offscreen {
                 continue;
             }
             let frame = cull::view_uniform(scene.view, [rw, rh], false)?;
-            queue.write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));
+            ctx.queue
+                .write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));
             uploaded += size_of::<GpuFrame>() as u64;
             blit_params.push(GpuBlurParams {
                 direction_radius: [0.0; 4],
@@ -774,11 +927,11 @@ impl Offscreen {
 
         if scheduled.is_empty() {
             Self::clear_target(encoder, "offscreen-particle-clear", &self.particle_out_2d);
-            return Ok((0, uploaded));
+            return Ok((0, uploaded, 0));
         }
 
         let blit_bytes = bytemuck::cast_slice(&blit_params);
-        queue.write_buffer(
+        ctx.queue.write_buffer(
             &self.params_table,
             (PARTICLE_BLIT_BASE * size_of::<GpuBlurParams>()) as u64,
             blit_bytes,
@@ -786,16 +939,41 @@ impl Offscreen {
         uploaded += blit_bytes.len() as u64;
 
         let mut calls = 0u32;
+        let mut dispatches = 0u32;
         for (slot_i, &(scene_idx, atlas_rect)) in scheduled.iter().enumerate() {
             let scene = &scenes[scene_idx];
+            let [_, _, rw, rh] = atlas_rect;
             let clear = wgpu::Color {
                 r: f64::from(scene.clear_color[0]),
                 g: f64::from(scene.clear_color[1]),
                 b: f64::from(scene.clear_color[2]),
                 a: f64::from(scene.clear_color[3]),
             };
+            let mut prepared_particles = if let Some(batch) = batches.get(scene_idx) {
+                match ctx.pipelines.prepare_offscreen(
+                    ctx.device,
+                    &self.particle_frames[scene_idx],
+                    ctx.fog_view,
+                    ctx.page_views,
+                    &batch.rows,
+                    &batch.draws,
+                )? {
+                    Some((particles, bytes)) => {
+                        uploaded += bytes;
+                        Some(particles)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            if let Some(particles) = &mut prepared_particles
+                && particles.dispatch(ctx.pipelines, encoder, true, None)
             {
-                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                dispatches += 1;
+            }
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-particle-scene"),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
@@ -827,6 +1005,11 @@ impl Offscreen {
                     }),
                     ..Default::default()
                 });
+                pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, rw, rh);
+                if let Some(particles) = &prepared_particles {
+                    calls += particles.draw(ctx.pipelines, &mut pass);
+                }
             }
             calls += self.blit_region_slot(
                 encoder,
@@ -840,7 +1023,7 @@ impl Offscreen {
                 },
             );
         }
-        Ok((calls, uploaded))
+        Ok((calls, uploaded, dispatches))
     }
 }
 

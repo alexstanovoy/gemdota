@@ -131,6 +131,10 @@ impl<'a> Surfaces<'a> {
         self
     }
 
+    pub(crate) fn water_flow(&self) -> Option<Link<Texture>> {
+        self.flow
+    }
+
     pub(crate) fn pack(&self) -> &'a assets::Pack {
         self.pack
     }
@@ -197,6 +201,29 @@ impl<'a> Surfaces<'a> {
                     buf[32..].copy_from_slice(&link.digest());
                     Some(crate::ResidencyKey::from_tagged(b"render.pack_tex.", &buf))
                 }
+            })
+            .collect()
+    }
+
+    /// Content-addressed GPU residency keys matching `Self::materials()` order 1:1.
+    #[must_use]
+    pub fn material_keys(&self) -> Vec<crate::ResidencyKey> {
+        let graph = self.pack.graph();
+        self.table
+            .iter()
+            .map(|(link, tint, _)| {
+                let mut buf = [0u8; 81];
+                buf[..32].copy_from_slice(&graph);
+                buf[32..48].copy_from_slice(&link.digest());
+                for (slot, bits) in tint.iter().enumerate() {
+                    let off = 48 + slot * 4;
+                    buf[off..off + 4].copy_from_slice(&bits.to_le_bytes());
+                }
+                if let Some(flow) = self.flow {
+                    buf[64] = 1;
+                    buf[65..81].copy_from_slice(&flow.digest());
+                }
+                crate::ResidencyKey::from_tagged(b"render.material.", &buf)
             })
             .collect()
     }

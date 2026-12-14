@@ -1,12 +1,12 @@
 use crate::{
-    Batch, Batching, Config, Error, FrameStats, OverlayPageId, ResidencyKey, Scene, Timing, View,
-    cull,
+    Batch, Batching, Config, Epoch, Error, FrameStats, Material, MaterialId, Model, ModelId,
+    Overlay, OverlayPageId, Page, PageId, ResidencyKey, Scene, Timing, View, cull,
     device::{DeviceShared, Limits, RenderDevice},
-    geometry::Geometry,
     gpu::*,
-    offscreen::{self, Offscreen, OffscreenPlan},
+    offscreen::{self, Offscreen, OffscreenParticleBatch, OffscreenPlan, OffscreenPortraitBg},
     overlay::{self, Paint},
-    pipeline::{Bindings, Composite, SurfacePass, Targets},
+    pipeline::{Bindings, SurfacePass},
+    resident::{Readiness, Resident, ViewState},
     state::State,
     texture,
     timer::Timer,
@@ -15,32 +15,29 @@ use wgpu::{
     Buffer, BufferUsages as U, Device, Queue, TextureUsages as Usage, TextureView, util::DeviceExt,
 };
 
-/// One device, pack and authorized viewer epoch. Recreate from a complete
-/// scene on an epoch change. The host owns surface acquisition and present.
+/// One device, resident 3D arena, and resize-only viewport state for an active viewer epoch.
+/// Assets admit incrementally into `Resident` without rebuilding pipelines or dropping GPU state.
 pub struct Renderer {
     render_device: RenderDevice,
     pub(crate) device: Device,
     pub(crate) queue: Queue,
     pub(crate) config: Config,
+    fixed: bool,
     pub(crate) state: State,
     pub(crate) buffers: Buffers,
-    pub(crate) targets: Targets,
+    pub(crate) resident: Resident,
+    pub(crate) view_state: ViewState,
     pub(crate) particle_pipelines: DeviceShared<crate::particles::ParticlePipelines>,
     pub(crate) particles: Option<crate::particles::Particles>,
-    pub(crate) pages: Vec<TextureView>,
     surface: SurfacePass,
-    composite: Composite,
     offscreen: Option<Offscreen>,
     offscreen_plan: OffscreenPlan,
+    offscreen_backgrounds: Vec<Option<OffscreenPortraitBg>>,
+    offscreen_particles: Vec<OffscreenParticleBatch>,
     visibility: Visibility,
-    pub(crate) buckets: Vec<GpuBucket>,
-    pub(crate) draws: Vec<GpuDraw>,
-    shadows: usize,
-    water: Option<usize>,
-    scrolling: bool,
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
-    pub(crate) resident: u64,
+    pub(crate) resident_bytes: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
     timer: Option<Timer>,
 }
@@ -48,12 +45,13 @@ pub struct Renderer {
 pub(crate) struct Buffers {
     pub frame: Buffer,
     pub slots: Buffer,
+    pub slots_cap: u32,
     pub bones: Buffer,
-    pub parameters: Buffer,
-    pub vertices: Buffer,
-    indices: Buffer,
+    pub bones_cap: u32,
     pub visible: Buffer,
+    pub visible_cap: u32,
     pub draws: Buffer,
+    pub draws_cap: usize,
 }
 
 fn storage(device: &Device, name: &str, bytes: u64, usage: U) -> Buffer {
@@ -87,19 +85,18 @@ pub(crate) fn readback() -> U {
 }
 
 impl Buffers {
-    fn new(device: &Device, g: &Geometry) -> Self {
+    fn new(device: &Device, slots: u32, bones: u32, visible: u32, draws: &[GpuDraw]) -> Self {
+        let slots_cap = slots.max(1);
+        let bones_cap = bones.max(1);
+        let visible_cap = visible.max(1);
+        let draws_cap = draws.len().max(1);
         let table = |name, count: u32, stride| {
             storage(
                 device,
                 name,
-                u64::from(count.max(1)) * stride,
+                u64::from(count) * stride,
                 U::STORAGE | U::COPY_DST | readback(),
             )
-        };
-        let vertex = if cfg!(feature = "snapshot") {
-            U::VERTEX | U::STORAGE
-        } else {
-            U::VERTEX
         };
         Self {
             frame: storage(
@@ -108,24 +105,87 @@ impl Buffers {
                 size_of::<GpuFrame>() as u64,
                 U::UNIFORM | U::COPY_DST,
             ),
-            slots: table("instances", g.slots, size_of::<GpuSlot>() as u64),
-            bones: table("palettes", g.bones, size_of::<GpuBone>() as u64),
-            parameters: upload(device, "parameters", &g.materials, U::STORAGE),
-            vertices: upload(device, "geometry", &g.vertices, vertex),
-            indices: upload(device, "triangles", &g.indices, U::INDEX),
+            slots: table("instances", slots_cap, size_of::<GpuSlot>() as u64),
+            slots_cap,
+            bones: table("palettes", bones_cap, size_of::<GpuBone>() as u64),
+            bones_cap,
             visible: storage(
                 device,
                 "visible",
-                u64::from(g.visible.max(1)) * 8,
+                u64::from(visible_cap) * 8,
                 U::STORAGE | U::VERTEX | U::COPY_DST | readback(),
             ),
+            visible_cap,
             draws: upload(
                 device,
                 "indirect",
-                &g.draws,
-                U::STORAGE | U::INDIRECT | readback(),
+                draws,
+                U::STORAGE | U::INDIRECT | U::COPY_DST | readback(),
             ),
+            draws_cap,
         }
+    }
+
+    fn grow_slots(&mut self, device: &Device, needed: u32) -> bool {
+        if needed <= self.slots_cap {
+            return false;
+        }
+        self.slots_cap = needed.next_power_of_two().max(16);
+        self.slots = storage(
+            device,
+            "instances",
+            u64::from(self.slots_cap) * size_of::<GpuSlot>() as u64,
+            U::STORAGE | U::COPY_DST | readback(),
+        );
+        true
+    }
+
+    fn grow_bones(&mut self, device: &Device, needed: u32) -> bool {
+        if needed <= self.bones_cap {
+            return false;
+        }
+        self.bones_cap = needed.next_power_of_two().max(16);
+        self.bones = storage(
+            device,
+            "palettes",
+            u64::from(self.bones_cap) * size_of::<GpuBone>() as u64,
+            U::STORAGE | U::COPY_DST | readback(),
+        );
+        true
+    }
+
+    fn sync_visible_and_draws(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        visible_needed: u32,
+        draws: &[GpuDraw],
+    ) -> bool {
+        let mut rebind = false;
+        if visible_needed > self.visible_cap {
+            self.visible_cap = visible_needed.next_power_of_two().max(64);
+            self.visible = storage(
+                device,
+                "visible",
+                u64::from(self.visible_cap) * 8,
+                U::STORAGE | U::VERTEX | U::COPY_DST | readback(),
+            );
+            rebind = true;
+        }
+        if draws.len() > self.draws_cap {
+            self.draws_cap = draws.len().next_power_of_two().max(16);
+            self.draws = storage(
+                device,
+                "indirect",
+                (self.draws_cap * size_of::<GpuDraw>()) as u64,
+                U::STORAGE | U::INDIRECT | U::COPY_DST | readback(),
+            );
+            rebind = true;
+        }
+        if !draws.is_empty() {
+            queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(draws));
+        }
+        rebind
     }
 }
 
@@ -135,15 +195,21 @@ enum Visibility {
 }
 
 impl Visibility {
-    fn new(rd: &RenderDevice, mode: Batching, buffers: &Buffers, g: &Geometry) -> Self {
+    fn new(
+        rd: &RenderDevice,
+        mode: Batching,
+        buffers: &Buffers,
+        buckets: &[GpuBucket],
+        visible_count: u32,
+    ) -> Self {
         if mode == Batching::Direct {
-            return Self::Direct(vec![[0; 2]; g.visible as usize]);
+            return Self::Direct(vec![[0; 2]; visible_count as usize]);
         }
         let device = rd.device();
         let bind = Cull0 {
             frame: &buffers.frame,
             slots: &buffers.slots,
-            buckets: &upload(device, "buckets", &g.buckets, U::STORAGE),
+            buckets: &upload(device, "buckets", buckets, U::STORAGE),
             draws: &buffers.draws,
             visible: &buffers.visible,
         }
@@ -153,25 +219,29 @@ impl Visibility {
     }
 }
 
-fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result<Limits, Error> {
-    let limits = Limits::portable();
-    if !texture::dimensions(config.size, &limits)
-        || !texture::dimensions([config.shadow_size; 2], &limits)
-        || !texture::dimensions(scene.fog_size, &limits)
+fn validate_base_config(config: Config, fog_size: [u32; 2], limits: &Limits) -> Result<(), Error> {
+    if !texture::dimensions(config.size, limits)
+        || !texture::dimensions([config.shadow_size; 2], limits)
+        || !texture::dimensions(fog_size, limits)
     {
         return Err(Error::Invalid("target, shadow or fog size"));
     }
     if !config.format.is_output_format() {
         return Err(Error::Invalid("output format"));
     }
+    limits.validate_pipelines(config.batching)
+}
+
+fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result<Limits, Error> {
+    let limits = Limits::portable();
+    validate_base_config(config, scene.fog_size, &limits)?;
     for (i, page) in scene.pages.iter().enumerate() {
-        texture::validate_page(page, crate::PageId::new(i as u32), device, &limits)?;
+        texture::validate_page(page, PageId::new(i as u32), device, &limits)?;
     }
     if let Some(overlay) = scene.overlay {
         overlay::validate_overlay(&overlay, device, &limits)?;
     }
-    limits.validate_pipelines(config.batching)?;
-    if payload(config, scene, &Geometry::default()) > config.max_bytes {
+    if payload_base(config, scene) > config.max_bytes {
         return Err(Error::Limit("GPU payload"));
     }
     // Bound the host staging buffers before assembling shared input slices.
@@ -179,13 +249,17 @@ fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result
 }
 
 impl Renderer {
+    fn standalone_device(device: &Device, queue: &Queue) -> RenderDevice {
+        RenderDevice::new(device.clone(), queue.clone())
+    }
+
     pub fn new(
         device: &Device,
         queue: &Queue,
         config: Config,
         scene: &Scene<'_>,
     ) -> Result<Self, Error> {
-        let rd = RenderDevice::new(device.clone(), queue.clone());
+        let rd = Self::standalone_device(device, queue);
         Self::create_with_device(
             &rd,
             config,
@@ -232,6 +306,35 @@ impl Renderer {
         )
     }
 
+    /// Construct an empty persistent `Renderer` backed by `render_device` ready for
+    /// incremental append-only admission (`admit_page`, `admit_material`, `admit_model`,
+    /// `ensure_overlay`, `prepare`).
+    pub fn empty(
+        render_device: &RenderDevice,
+        config: Config,
+        epoch: Epoch,
+        first_sequence: u64,
+        fog_size: [u32; 2],
+    ) -> Result<Self, Error> {
+        let scene = Scene {
+            epoch,
+            first_sequence,
+            pages: &[],
+            materials: &[],
+            models: &[],
+            fog_size,
+            overlay: None,
+        };
+        Self::create_with_device(
+            render_device,
+            config,
+            &scene,
+            &[],
+            &[],
+            cfg!(feature = "deterministic-render"),
+        )
+    }
+
     #[cfg(feature = "snapshot")]
     pub(crate) fn create(
         device: &Device,
@@ -240,7 +343,7 @@ impl Renderer {
         scene: &Scene<'_>,
         fixed: bool,
     ) -> Result<Self, Error> {
-        let rd = RenderDevice::new(device.clone(), queue.clone());
+        let rd = Self::standalone_device(device, queue);
         Self::create_with_device(&rd, config, scene, &[], &[], fixed)
     }
 
@@ -255,26 +358,38 @@ impl Renderer {
         let device = rd.device();
         let queue = rd.queue();
         let limits = validate_config(config, device, scene)?;
-        let mut g = Geometry::new(scene, &limits)?;
+        let mut resident = Resident::new(device);
+        for (i, page) in scene.pages.iter().enumerate() {
+            let cache_key = page_keys.get(i).copied().flatten();
+            let key = cache_key.unwrap_or_else(|| Resident::ordinal_key(1, i));
+            resident.admit_page(rd, key, cache_key, page, &limits)?;
+        }
+        for (i, material) in scene.materials.iter().enumerate() {
+            let key = Resident::ordinal_key(2, i);
+            resident.admit_material(rd, key, *material, &limits)?;
+        }
+        let mut init_pools = Vec::with_capacity(scene.models.len());
+        for (i, model) in scene.models.iter().enumerate() {
+            let key = Resident::ordinal_key(3, i);
+            let (_, pool) = resident.admit_model(key, model, &limits)?;
+            if let Some(pool) = pool {
+                init_pools.push(pool);
+            }
+        }
+        resident.rebuild_sorted_draws(&limits)?;
         if config.batching == Batching::Indirect
-            && (g.buckets.len() > limits.max_workgroups_per_dim() as usize
-                || size_of_val(g.buckets.as_slice()) as u64 > limits.max_storage_binding())
+            && (resident.buckets.len() > limits.max_workgroups_per_dim() as usize
+                || size_of_val(resident.buckets.as_slice()) as u64 > limits.max_storage_binding())
         {
             return Err(Error::Limit("indirect bucket table"));
         }
-        let resident = payload(config, scene, &g);
-        if resident > config.max_bytes {
+        let resident_bytes = payload_resident(config, scene, &resident);
+        if resident_bytes > config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
-        let pages: Vec<_> = scene
-            .pages
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let key = page_keys.get(i).copied().flatten();
-                rd.upload_cached_world_page(key, p)
-            })
-            .collect();
+        let _ = resident.flush_gpu(device, queue, &limits);
+        let _ = resident.ring.take_frame_bytes();
+
         let fog = texture::texture(
             device,
             "projected sight",
@@ -282,20 +397,36 @@ impl Renderer {
             wgpu::TextureFormat::R8Unorm,
             Usage::TEXTURE_BINDING | Usage::COPY_DST,
         );
-        let buffers = Buffers::new(device, &g);
-        let targets = Targets::new(device, config, g.water.is_some());
+        let buffers = Buffers::new(
+            device,
+            resident.slots_count,
+            resident.bones_count,
+            resident.visible_count,
+            &resident.draws,
+        );
+        let view_state = ViewState::new(rd, &buffers.frame, config, resident.water.is_some());
         let inputs = Bindings {
             frame: &buffers.frame,
             slots: &buffers.slots,
             bones: &buffers.bones,
-            parameters: &buffers.parameters,
-            pages: &pages,
+            parameters: &resident.materials.buffer,
             fog: &fog,
-            targets: &targets,
+            targets: &view_state.targets,
         };
-        let surface = SurfacePass::new(rd, inputs, scene.materials, &g.buckets, fixed);
-        let composite = Composite::new(rd, &buffers.frame, &targets, config);
-        let visibility = Visibility::new(rd, config.batching, &buffers, &g);
+        let surface = SurfacePass::new(
+            rd,
+            inputs,
+            &resident.materials.materials,
+            &resident.buckets,
+            fixed,
+        );
+        let visibility = Visibility::new(
+            rd,
+            config.batching,
+            &buffers,
+            &resident.buckets,
+            resident.visible_count,
+        );
         let particle_pipelines = DeviceShared::clone(&rd.particle_pipelines);
         let mut paint = scene
             .overlay
@@ -305,7 +436,7 @@ impl Renderer {
                 rd,
                 &buffers.slots,
                 &buffers.bones,
-                &buffers.parameters,
+                &resident.materials.buffer,
                 &surface,
             );
             paint.set_dynamic_page(device, &buffers.frame, OverlayPageId::BLUR, views.blur);
@@ -325,36 +456,36 @@ impl Renderer {
         } else {
             None
         };
-        let state = State::new(scene.epoch, scene.first_sequence, &mut g, fog, paint);
+        let state = State::new(
+            scene.epoch,
+            scene.first_sequence,
+            init_pools,
+            resident.slots_count,
+            resident.bones_count,
+            fog,
+            paint,
+        );
         Ok(Self {
             render_device: rd.clone(),
             device: device.clone(),
             queue: queue.clone(),
             config,
+            fixed,
             state,
             buffers,
-            targets,
+            resident,
+            view_state,
             particle_pipelines,
             particles: None,
-            pages,
             surface,
-            composite,
             offscreen,
             offscreen_plan: OffscreenPlan::default(),
+            offscreen_backgrounds: Vec::new(),
+            offscreen_particles: Vec::new(),
             visibility,
-            buckets: g.buckets,
-            draws: g.draws,
-            shadows: g.shadows,
-            water: g.water,
-            scrolling: scene
-                .materials
-                .iter()
-                .filter_map(|m| m.terrain)
-                .flatten()
-                .any(|l| l.scroll != [0.; 2]),
             previous: None,
             frame: 0,
-            resident,
+            resident_bytes,
             animation: None,
             timer: if config.timestamps {
                 Timer::new(device, queue)
@@ -364,6 +495,255 @@ impl Renderer {
         })
     }
 
+    /// Enable the Panorama overlay surface and dynamic offscreen targets in place without
+    /// rebuilding pipelines or 3D GPU residency.
+    pub fn ensure_overlay(&mut self, atlas: &Page<'_>, capacity: u32) -> Result<(), Error> {
+        if self.state.paint.is_some() {
+            return Ok(());
+        }
+        let dummy = [0u8; 4];
+        let placeholder = Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: crate::PageFormat::Rgba8UnormSrgb,
+            data: &dummy,
+        };
+        let mut pages = Vec::with_capacity(gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize);
+        pages.push(*atlas);
+        while pages.len() < gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize {
+            pages.push(placeholder);
+        }
+        let keys = vec![None; pages.len()];
+        let overlay = Overlay {
+            pages: &pages,
+            capacity,
+        };
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        overlay::validate_overlay(&overlay, &self.device, &limits)?;
+        let bytes = overlay::overlay_bytes(&overlay) + offscreen::total_bytes();
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let mut paint = Paint::new(
+            &self.render_device,
+            self.config,
+            &self.buffers.frame,
+            overlay,
+            &keys,
+        );
+        let (offscreen, views) = Offscreen::new(
+            &self.render_device,
+            &self.buffers.slots,
+            &self.buffers.bones,
+            &self.resident.materials.buffer,
+            &self.surface,
+        );
+        paint.set_dynamic_page(
+            &self.device,
+            &self.buffers.frame,
+            OverlayPageId::BLUR,
+            views.blur,
+        );
+        paint.set_dynamic_page(
+            &self.device,
+            &self.buffers.frame,
+            OverlayPageId::SCENE_PORTRAIT,
+            views.portrait,
+        );
+        paint.set_dynamic_page(
+            &self.device,
+            &self.buffers.frame,
+            OverlayPageId::SCENE_PARTICLE,
+            views.particle,
+        );
+        self.state.paint = Some(paint);
+        self.offscreen = Some(offscreen);
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Incrementally admit a 3D texture page by content-addressed `ResidencyKey`.
+    pub fn admit_page(
+        &mut self,
+        key: ResidencyKey,
+        cache_key: Option<ResidencyKey>,
+        page: &Page<'_>,
+    ) -> Result<PageId, Error> {
+        if let Some(existing) = self.resident.page_id(key) {
+            return Ok(existing);
+        }
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let bytes = page.data.len() as u64;
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
+            return Err(Error::Limit("GPU payload"));
+        }
+        let id = self
+            .resident
+            .admit_page(&self.render_device, key, cache_key, page, &limits)?;
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
+        Ok(id)
+    }
+
+    /// Incrementally admit a 3D material into the append-only `MaterialTable`.
+    pub fn admit_material(
+        &mut self,
+        key: ResidencyKey,
+        material: Material,
+    ) -> Result<MaterialId, Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        self.resident
+            .admit_material(&self.render_device, key, material, &limits)
+    }
+
+    /// Incrementally admit a 3D model pool into `Resident` + `State`.
+    /// Returns `(ModelId, true)` when newly admitted, or `(ModelId, false)` if already resident.
+    pub fn admit_model(
+        &mut self,
+        key: ResidencyKey,
+        model: &Model<'_>,
+    ) -> Result<(ModelId, bool), Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let (id, pool) = self.resident.admit_model(key, model, &limits)?;
+        if let Some(pool) = pool {
+            self.state.append_pool(pool);
+            Ok((id, true))
+        } else {
+            Ok((id, false))
+        }
+    }
+
+    /// Flush any appended `Resident` pages, materials, vertices, indices, pools, and canonical
+    /// `ResidentDrawKey`-sorted draw buckets to the GPU via the 16 MiB `StagingRing`,
+    /// returning the [`Readiness`] barrier status for `required` content keys.
+    pub fn prepare(&mut self, required: &[ResidencyKey]) -> Result<Readiness, Error> {
+        let limits = Limits::portable().with_max_bytes(self.config.max_bytes);
+        let mut rebind_scene = self.resident.flush_gpu(&self.device, &self.queue, &limits);
+        let _ = self.resident.ring.take_frame_bytes();
+
+        let mut rebind_cull = false;
+        let slots_grew = self
+            .buffers
+            .grow_slots(&self.device, self.resident.slots_count);
+        let bones_grew = self
+            .buffers
+            .grow_bones(&self.device, self.resident.bones_count);
+        if slots_grew || bones_grew {
+            rebind_scene = true;
+            rebind_cull |= slots_grew;
+            if slots_grew && !self.state.slots.is_empty() {
+                self.resident.ring.write_buffer(
+                    &self.queue,
+                    &self.buffers.slots,
+                    0,
+                    bytemuck::cast_slice(&self.state.slots),
+                );
+            }
+            if bones_grew && !self.state.bones.is_empty() {
+                self.resident.ring.write_buffer(
+                    &self.queue,
+                    &self.buffers.bones,
+                    0,
+                    bytemuck::cast_slice(&self.state.bones),
+                );
+            }
+            let _ = self.resident.ring.take_frame_bytes();
+        }
+
+        if self.resident.draws_dirty {
+            self.resident.rebuild_sorted_draws(&limits)?;
+            if self.config.batching == Batching::Indirect
+                && (self.resident.buckets.len() > limits.max_workgroups_per_dim() as usize
+                    || size_of_val(self.resident.buckets.as_slice()) as u64
+                        > limits.max_storage_binding())
+            {
+                return Err(Error::Limit("indirect bucket table"));
+            }
+            if self.resident.water.is_some() && !self.view_state.has_water {
+                let extra = viewport_bytes(self.config.size, true)
+                    .saturating_sub(viewport_bytes(self.config.size, false));
+                self.resident_bytes = self.resident_bytes.saturating_add(extra);
+                self.view_state
+                    .enable_water(&self.device, &self.buffers.frame, self.config);
+                self.surface.rebind_targets(
+                    &self.device,
+                    &self.state.fog,
+                    &self.view_state.targets,
+                );
+            }
+            self.surface.sync_draws(
+                &self.render_device,
+                &self.resident.materials.materials,
+                &self.resident.buckets,
+                self.fixed,
+            );
+            let _ = self.buffers.sync_visible_and_draws(
+                &self.device,
+                &self.queue,
+                self.resident.visible_count,
+                &self.resident.draws,
+            );
+            rebind_cull = true;
+            self.previous = None;
+        }
+
+        if rebind_scene {
+            self.surface.rebind_scene(
+                &self.device,
+                &self.buffers.frame,
+                &self.buffers.slots,
+                &self.buffers.bones,
+                &self.resident.materials.buffer,
+            );
+            if let Some(offscreen) = &mut self.offscreen {
+                offscreen.rebind_scene(
+                    &self.device,
+                    &self.buffers.slots,
+                    &self.buffers.bones,
+                    &self.resident.materials.buffer,
+                    &self.surface,
+                );
+            }
+        }
+        if rebind_cull {
+            self.visibility = Visibility::new(
+                &self.render_device,
+                self.config.batching,
+                &self.buffers,
+                &self.resident.buckets,
+                self.resident.visible_count,
+            );
+            self.previous = None;
+        }
+        Ok(self.resident.prepare_check(required))
+    }
+
+    #[must_use]
+    pub fn has_residency_key(&self, key: ResidencyKey) -> bool {
+        self.resident.has_key(key)
+    }
+
+    #[must_use]
+    pub fn page_id_for_key(&self, key: ResidencyKey) -> Option<PageId> {
+        self.resident.page_id(key)
+    }
+
+    #[must_use]
+    pub fn model_id_for_key(&self, key: ResidencyKey) -> Option<ModelId> {
+        self.resident.model_id(key)
+    }
+
+    #[must_use]
+    pub fn staging_uploaded_bytes(&self) -> u64 {
+        self.resident.ring.total_uploaded_bytes()
+    }
+
+    #[must_use]
+    pub fn resident_model_count(&self) -> usize {
+        self.resident.model_count()
+    }
+
     fn overlay_budget(&self) -> usize {
         crate::overlay::MAX_OVERLAY_DRAWS
     }
@@ -371,17 +751,29 @@ impl Renderer {
     /// Set the bounded offscreen Panorama pre-pass plan for subsequent `draw`/`draw_at` calls.
     pub fn set_offscreen(&mut self, plan: OffscreenPlan) {
         self.offscreen_plan = plan;
+        self.offscreen_backgrounds.clear();
+        self.offscreen_particles.clear();
+    }
+
+    pub fn set_offscreen_backgrounds(&mut self, backgrounds: Vec<Option<OffscreenPortraitBg>>) {
+        self.offscreen_backgrounds = backgrounds;
+    }
+
+    pub fn set_offscreen_particles(&mut self, batches: Vec<OffscreenParticleBatch>) {
+        self.offscreen_particles = batches;
     }
 
     /// Re-anchor epoch/sequence and clear instances, particles, animations, and fog in place
     /// without recompiling pipelines or rebuilding geometry, world textures, or overlay pages.
-    pub fn rebase(&mut self, epoch: crate::Epoch, first_sequence: u64) {
+    pub fn rebase(&mut self, epoch: Epoch, first_sequence: u64) {
         self.state.rebase(epoch, first_sequence, &self.queue);
         if let Some(particles) = self.particles.take() {
-            self.resident = self.resident.saturating_sub(particles.bytes);
+            self.resident_bytes = self.resident_bytes.saturating_sub(particles.bytes);
         }
         self.clear_animation();
         self.offscreen_plan = OffscreenPlan::default();
+        self.offscreen_backgrounds.clear();
+        self.offscreen_particles.clear();
         self.previous = None;
     }
 
@@ -392,7 +784,7 @@ impl Renderer {
     #[cfg(feature = "snapshot")]
     pub fn reset_for_capture(
         &mut self,
-        epoch: crate::Epoch,
+        epoch: Epoch,
         first_sequence: u64,
         size: [u32; 2],
         base_overlay_pages: usize,
@@ -401,15 +793,17 @@ impl Renderer {
             self.resize(size)?;
         }
         if let Some(particles) = self.particles.take() {
-            self.resident = self.resident.saturating_sub(particles.bytes);
+            self.resident_bytes = self.resident_bytes.saturating_sub(particles.bytes);
         }
         if let Some(animation) = self.animation.take() {
-            self.resident = self.resident.saturating_sub(animation.bytes);
+            self.resident_bytes = self.resident_bytes.saturating_sub(animation.bytes);
         }
         self.offscreen_plan = OffscreenPlan::default();
+        self.offscreen_backgrounds.clear();
+        self.offscreen_particles.clear();
         self.previous = None;
         self.frame = 0;
-        for draw in &mut self.draws {
+        for draw in &mut self.resident.draws {
             draw.instance_count = 0;
         }
         if let Visibility::Direct(indices) = &mut self.visibility {
@@ -427,7 +821,7 @@ impl Renderer {
             &self.buffers.frame,
             base_overlay_pages,
         );
-        self.resident = self.resident.saturating_sub(removed_overlay_bytes);
+        self.resident_bytes = self.resident_bytes.saturating_sub(removed_overlay_bytes);
         if let Some(offscreen) = &mut self.offscreen {
             offscreen.clear_for_capture(&mut encoder);
         }
@@ -436,10 +830,7 @@ impl Renderer {
     }
 
     /// Incrementally append one overlay texture page without rebuilding the GPU scene.
-    pub fn add_overlay_page(
-        &mut self,
-        page: &crate::Page<'_>,
-    ) -> Result<crate::OverlayPageId, Error> {
+    pub fn add_overlay_page(&mut self, page: &Page<'_>) -> Result<OverlayPageId, Error> {
         self.add_overlay_page_cached(None, page)
     }
 
@@ -448,20 +839,20 @@ impl Renderer {
     pub fn add_overlay_page_cached(
         &mut self,
         key: Option<ResidencyKey>,
-        page: &crate::Page<'_>,
-    ) -> Result<crate::OverlayPageId, Error> {
+        page: &Page<'_>,
+    ) -> Result<OverlayPageId, Error> {
         let next_id = {
             let paint = self
                 .state
                 .paint
                 .as_ref()
                 .ok_or(Error::Invalid("no overlay"))?;
-            crate::OverlayPageId::new(paint.page_count() as u32)
+            OverlayPageId::new(paint.page_count() as u32)
         };
         let limits = Limits::portable();
         texture::validate_overlay_page(page, next_id, &self.device, &limits)?;
         let bytes = page.data.len() as u64;
-        if self.resident.saturating_add(bytes) > self.config.max_bytes {
+        if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
         let paint = self
@@ -470,7 +861,7 @@ impl Renderer {
             .as_mut()
             .expect("validated overlay present");
         let id = paint.add_page(&self.render_device, &self.buffers.frame, key, page);
-        self.resident = self.resident.saturating_add(bytes);
+        self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(id)
     }
 
@@ -478,7 +869,7 @@ impl Renderer {
     /// scene batches can instead extend their inputs with `cut.changes()`.
     pub fn apply_ui(
         &mut self,
-        epoch: crate::Epoch,
+        epoch: Epoch,
         sequence: u64,
         cut: &crate::panorama::Publication,
     ) -> Result<(), Error> {
@@ -509,9 +900,8 @@ impl Renderer {
         Ok(())
     }
 
-    /// Recreate only viewport-dependent render targets and bind groups while
-    /// preserving all geometry, pages, pipelines, animations, particles, and the
-    /// retained overlay / mutable glyph atlas.
+    /// Recreate only viewport-dependent `ViewState` render targets and bind groups while
+    /// preserving `RenderDevice`, `Resident`, animations, particles, and the retained overlay.
     pub fn resize(&mut self, size: [u32; 2]) -> Result<(), Error> {
         if size == self.config.size {
             return Ok(());
@@ -520,22 +910,21 @@ impl Renderer {
         if !texture::dimensions(size, &limits) {
             return Err(Error::Invalid("target, shadow or fog size"));
         }
-        let has_water = self.water.is_some();
+        let has_water = self.resident.water.is_some();
         let old_bytes = viewport_bytes(self.config.size, has_water);
         let new_bytes = viewport_bytes(size, has_water);
-        let next_resident = self.resident - old_bytes + new_bytes;
+        let next_resident = self.resident_bytes - old_bytes + new_bytes;
         if next_resident > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
         self.config.size = size;
-        self.resident = next_resident;
-        self.targets.resize(&self.device, self.config, has_water);
+        self.resident_bytes = next_resident;
+        self.view_state
+            .resize(&self.device, &self.buffers.frame, self.config, has_water);
         if has_water {
             self.surface
-                .rebind_targets(&self.device, &self.state.fog, &self.targets);
+                .rebind_targets(&self.device, &self.state.fog, &self.view_state.targets);
         }
-        self.composite
-            .rebind_targets(&self.device, &self.buffers.frame, &self.targets);
         self.previous = None;
         Ok(())
     }
@@ -552,7 +941,7 @@ impl Renderer {
 
     #[must_use]
     pub fn world_page_count(&self) -> usize {
-        self.pages.len()
+        self.resident.page_count()
     }
 
     #[must_use]
@@ -562,7 +951,7 @@ impl Renderer {
 
     #[must_use]
     pub fn resident_bytes(&self) -> u64 {
-        self.resident
+        self.resident_bytes
     }
 
     #[must_use]
@@ -621,7 +1010,7 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
         let mut frame = cull::view_uniform(view, self.config.size, encode)?;
-        if self.water.is_some() || self.scrolling {
+        if self.resident.water.is_some() || self.resident.materials.scrolling {
             frame.time[0] = time.get() as f32 / 1_000_000.;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -659,14 +1048,14 @@ impl Renderer {
             uploaded_bytes += 16;
         }
         let mut compute = false;
-        if recull && !self.buckets.is_empty() {
+        if recull && !self.resident.buckets.is_empty() {
             match &mut self.visibility {
                 Visibility::Direct(indices) => {
                     cull::compact(
                         &frame,
                         &self.state.slots,
-                        &self.buckets,
-                        &mut self.draws,
+                        &self.resident.buckets,
+                        &mut self.resident.draws,
                         indices,
                     );
                     let bytes = bytemuck::cast_slice(indices);
@@ -680,7 +1069,7 @@ impl Renderer {
                     });
                     pass.set_pipeline(pipeline);
                     pass.set_bind_group(0, &*group, &[]);
-                    pass.dispatch_workgroups(self.buckets.len() as u32, 1, 1);
+                    pass.dispatch_workgroups(self.resident.buckets.len() as u32, 1, 1);
                     compute = true;
                 }
             }
@@ -693,13 +1082,19 @@ impl Renderer {
                 self.timer.as_ref().map(|t| t.compute(2)),
             )
         });
-        let shadows = self.geometry(&mut encoder, true, false, 0..self.shadows);
-        let split = self.water.unwrap_or(self.buckets.len());
-        let mut main = self.geometry(&mut encoder, false, false, self.shadows..split);
-        if let Some(water) = self.water {
+        let shadows = self.geometry(&mut encoder, true, false, 0..self.resident.shadows);
+        let split = self.resident.water.unwrap_or(self.resident.buckets.len());
+        let mut main = self.geometry(&mut encoder, false, false, self.resident.shadows..split);
+        if let Some(water) = self.resident.water {
             for (source, destination) in [
-                (&self.targets.hdr, &self.targets.background),
-                (&self.targets.depth, &self.targets.floor),
+                (
+                    &self.view_state.targets.hdr,
+                    &self.view_state.targets.background,
+                ),
+                (
+                    &self.view_state.targets.depth,
+                    &self.view_state.targets.floor,
+                ),
             ] {
                 encoder.copy_texture_to_texture(
                     source.texture().as_image_copy(),
@@ -707,41 +1102,62 @@ impl Renderer {
                     texture::extent(self.config.size, 1),
                 );
             }
-            main += self.geometry(&mut encoder, false, true, water..self.buckets.len());
+            main += self.geometry(
+                &mut encoder,
+                false,
+                true,
+                water..self.resident.buckets.len(),
+            );
         }
         let mut offscreen_draws = 0u32;
+        let mut offscreen_dispatches = 0u32;
         if let Some(offscreen) = &mut self.offscreen {
             // Run 3D scene-panel & UI particle passes BEFORE per-panel blur so blurred
             // portrait layers (e.g. `.UnitSilenced #portraitHUD`, `.UnitDead #portraitHUDOverlay`)
             // sample the current frame's portrait deterministically.
             if !self.offscreen_plan.scene_panels.is_empty() {
                 let ctx = offscreen::ScenePanelContext {
+                    device: &self.device,
                     state: &self.state,
-                    vertices: &self.buffers.vertices,
-                    indices: &self.buffers.indices,
+                    vertices: &self.resident.vertex_buffer,
+                    indices: &self.resident.index_buffer,
                     surface: &self.surface,
-                    buckets: &self.buckets,
-                    draws_table: &self.draws,
-                    shadows: self.shadows,
-                    water: self.water,
+                    material_binds: &self.resident.materials.bind_groups,
+                    page_views: &self.resident.page_views,
+                    page_metas: &self.resident.page_metas,
+                    buckets: &self.resident.buckets,
+                    draws_table: &self.resident.draws,
+                    shadows: self.resident.shadows,
+                    water: self.resident.water,
                 };
                 let (d, b) = offscreen.execute_scene_panels(
                     &self.queue,
                     &mut encoder,
                     &self.offscreen_plan.scene_panels,
+                    &self.offscreen_backgrounds,
                     &ctx,
                 )?;
                 offscreen_draws += d;
                 uploaded_bytes += b;
             }
             if !self.offscreen_plan.particle_scenes.is_empty() {
-                let (d, b) = offscreen.execute_particle_scenes(
-                    &self.queue,
+                let fog_view = self.state.fog.create_view(&Default::default());
+                let pctx = offscreen::ParticleSceneContext {
+                    device: &self.device,
+                    queue: &self.queue,
+                    pipelines: &self.particle_pipelines,
+                    fog_view: &fog_view,
+                    page_views: &self.resident.page_views,
+                };
+                let (d, b, disp) = offscreen.execute_particle_scenes(
                     &mut encoder,
                     &self.offscreen_plan.particle_scenes,
+                    &self.offscreen_particles,
+                    &pctx,
                 )?;
                 offscreen_draws += d;
                 uploaded_bytes += b;
+                offscreen_dispatches += disp;
             }
             if let (Some(blur), Some(paint)) = (&self.offscreen_plan.blur, &mut self.state.paint) {
                 let (d, b) = offscreen.execute_blur(&self.queue, &mut encoder, paint, blur);
@@ -754,7 +1170,7 @@ impl Renderer {
             timer.resolve(
                 &mut encoder,
                 self.frame,
-                [animated, compute, motion, self.water.is_some()],
+                [animated, compute, motion, self.resident.water.is_some()],
             )
         });
         self.queue.submit([encoder.finish()]);
@@ -765,7 +1181,10 @@ impl Renderer {
             frame: self.frame,
             uploaded_bytes,
             draws: shadows + main + offscreen_draws + final_draws,
-            compute_dispatches: u32::from(compute) + u32::from(animated) + u32::from(motion),
+            compute_dispatches: u32::from(compute)
+                + u32::from(animated)
+                + u32::from(motion)
+                + offscreen_dispatches,
         })
     }
 
@@ -777,8 +1196,8 @@ impl Renderer {
         range: std::ops::Range<usize>,
     ) -> u32 {
         let mut targets = [
-            Some(color_attachment(&self.targets.hdr)),
-            Some(color_attachment(&self.targets.selection)),
+            Some(color_attachment(&self.view_state.targets.hdr)),
+            Some(color_attachment(&self.view_state.targets.selection)),
         ];
         if resume {
             for target in targets.iter_mut().flatten() {
@@ -790,9 +1209,9 @@ impl Renderer {
             color_attachments: if shadow { &[] } else { &targets },
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: if shadow {
-                    &self.targets.shadow
+                    &self.view_state.targets.shadow
                 } else {
-                    &self.targets.depth
+                    &self.view_state.targets.depth
                 },
                 depth_ops: Some(wgpu::Operations {
                     load: if resume {
@@ -800,7 +1219,8 @@ impl Renderer {
                     } else {
                         wgpu::LoadOp::Clear(1.)
                     },
-                    store: if shadow || self.water.is_some() || cfg!(feature = "snapshot") {
+                    store: if shadow || self.resident.water.is_some() || cfg!(feature = "snapshot")
+                    {
                         wgpu::StoreOp::Store
                     } else {
                         wgpu::StoreOp::Discard
@@ -819,8 +1239,11 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_vertex_buffer(0, self.buffers.vertices.slice(..));
-        pass.set_index_buffer(self.buffers.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_vertex_buffer(0, self.resident.vertex_buffer.slice(..));
+        pass.set_index_buffer(
+            self.resident.index_buffer.slice(..),
+            wgpu::IndexFormat::Uint32,
+        );
         pass.set_bind_group(0, &self.surface.scene, &[]);
         if !shadow {
             pass.set_bind_group(2, &self.surface.lighting, &[]);
@@ -829,8 +1252,8 @@ impl Renderer {
         let mut pipeline = None;
         let mut material = None;
         for i in range {
-            let bucket = self.buckets[i];
-            let draw = self.draws[i];
+            let bucket = self.resident.buckets[i];
+            let draw = self.resident.draws[i];
             if self.config.batching == Batching::Direct && draw.instance_count == 0 {
                 continue;
             }
@@ -840,7 +1263,11 @@ impl Renderer {
                 pipeline = Some(variant);
             }
             if material != Some(bucket.material) {
-                pass.set_bind_group(1, &self.surface.pages[bucket.material as usize], &[]);
+                pass.set_bind_group(
+                    1,
+                    &self.resident.materials.bind_groups[bucket.material as usize],
+                    &[],
+                );
                 material = Some(bucket.material);
             }
             // Portable bucket base. A nonzero first_instance requires an
@@ -861,7 +1288,7 @@ impl Renderer {
             calls += 1;
         }
         if !shadow
-            && (resume || self.water.is_none())
+            && (resume || self.resident.water.is_none())
             && let Some(particles) = &self.particles
         {
             calls += particles.draw(&self.particle_pipelines, &mut pass);
@@ -876,8 +1303,8 @@ impl Renderer {
             timestamp_writes: self.timer.as_ref().map(|t| t.render(6)),
             ..Default::default()
         });
-        pass.set_pipeline(&self.composite.pipeline);
-        pass.set_bind_group(0, &self.composite.bind, &[]);
+        pass.set_pipeline(&self.view_state.composite.pipeline);
+        pass.set_bind_group(0, &self.view_state.composite.bind, &[]);
         pass.draw(0..3, 0..1);
         let Some(paint) = self.state.paint.as_ref().filter(|p| p.len != 0) else {
             return 1;
@@ -903,29 +1330,41 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
     area * 16 + if water { area * 12 } else { 12 }
 }
 
-fn payload(config: Config, scene: &Scene<'_>, g: &Geometry) -> u64 {
+fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {
+    let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
+    let fixed = viewport_bytes(config.size, false)
+        + area([config.shadow_size; 2]) * 4
+        + area(scene.fog_size)
+        + size_of::<GpuFrame>() as u64
+        + scene
+            .overlay
+            .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes());
+    scene.pages.iter().fold(fixed, |bytes, page| {
+        bytes.saturating_add(page.data.len() as u64)
+    })
+}
+
+fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
     let area = |[w, h]: [u32; 2]| u64::from(w) * u64::from(h);
     let table = |n: u32, stride: usize| u64::from(n.max(1)) * stride as u64;
-    let fixed = viewport_bytes(config.size, g.water.is_some())
+    viewport_bytes(config.size, r.water.is_some())
         + area([config.shadow_size; 2]) * 4
         + area(scene.fog_size)
         + size_of::<GpuFrame>() as u64
         + scene
             .overlay
             .map_or(0, |o| overlay::overlay_bytes(&o) + offscreen::total_bytes())
-        + table(g.slots, size_of::<GpuSlot>())
-        + table(g.bones, size_of::<GpuBone>())
-        + table(g.vertices.len() as u32, size_of::<GpuVertex>())
-        + table(g.indices.len() as u32, 4)
-        + table(g.materials.len() as u32, size_of::<GpuMaterial>())
-        + table(g.visible, 8)
-        + table(g.draws.len() as u32, size_of::<GpuDraw>())
+        + table(r.slots_count, size_of::<GpuSlot>())
+        + table(r.bones_count, size_of::<GpuBone>())
+        + table(r.vertices.len() as u32, size_of::<GpuVertex>())
+        + table(r.indices.len() as u32, 4)
+        + table(r.materials.len() as u32, size_of::<GpuMaterial>())
+        + table(r.visible_count, 8)
+        + table(r.draws.len() as u32, size_of::<GpuDraw>())
         + if config.batching == Batching::Direct {
             0
         } else {
-            table(g.buckets.len() as u32, size_of::<GpuBucket>())
-        };
-    scene.pages.iter().fold(fixed, |bytes, page| {
-        bytes.saturating_add(page.data.len() as u64)
-    })
+            table(r.buckets.len() as u32, size_of::<GpuBucket>())
+        }
+        + r.page_bytes
 }

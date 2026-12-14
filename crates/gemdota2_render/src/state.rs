@@ -1,8 +1,5 @@
 use crate::{
-    Bone, Delta, Epoch, Error, Instance, InstanceId,
-    cull::with_w,
-    geometry::{Geometry, Pool},
-    gpu::*,
+    Bone, Delta, Epoch, Error, Instance, InstanceId, cull::with_w, geometry::Pool, gpu::*,
     texture::Patch,
 };
 
@@ -35,26 +32,44 @@ impl State {
     pub fn new(
         epoch: Epoch,
         sequence: u64,
-        geometry: &mut Geometry,
+        pools: Vec<Pool>,
+        slots: u32,
+        bones: u32,
         fog: wgpu::Texture,
         paint: Option<crate::overlay::Paint>,
     ) -> Self {
-        let size = geometry.slots as usize;
+        let size = slots as usize;
         Self {
             epoch,
             sequence,
-            pools: std::mem::take(&mut geometry.pools),
+            pools,
             life: vec![Life::default(); size],
             pending: vec![None; size],
             touched: Vec::with_capacity(size),
             slots: vec![GpuSlot::default(); size],
-            bones: vec![GpuBone::default(); geometry.bones as usize],
+            bones: vec![GpuBone::default(); bones as usize],
             dirty_slots: vec![false; size],
             dirty_palettes: vec![false; size],
             dirty: false,
             fog,
             paint,
             queued_bytes: 0,
+        }
+    }
+
+    pub(crate) fn append_pool(&mut self, pool: Pool) {
+        self.pools.push(pool);
+        let new_slots = (pool.first + pool.count) as usize;
+        if new_slots > self.slots.len() {
+            self.life.resize(new_slots, Life::default());
+            self.pending.resize(new_slots, None);
+            self.slots.resize(new_slots, GpuSlot::default());
+            self.dirty_slots.resize(new_slots, false);
+            self.dirty_palettes.resize(new_slots, false);
+        }
+        let new_bones = (pool.palette + pool.bones * pool.count) as usize;
+        if new_bones > self.bones.len() {
+            self.bones.resize(new_bones, GpuBone::default());
         }
     }
 
@@ -278,7 +293,7 @@ impl State {
                 }
                 id
             }
-            Delta::Palette(id, _) | Delta::Despawn(id) => id,
+            Delta::Palette(id, _) | Delta::Despawn(id) | Delta::Offscreen(id, _) => id,
         };
         let pool = self
             .pools
@@ -339,6 +354,15 @@ impl State {
                 slot.response = [s.finish as u32 as f32, s.opacity, s.rim, s.exponent];
                 self.dirty_slots[index] = true;
                 self.dirty = true;
+            }
+            Delta::Offscreen(id, offscreen_only) => {
+                let index = (self.pools[id.model.get() as usize].first + id.slot) as usize;
+                let target = if offscreen_only { 2 } else { 1 };
+                if self.slots[index].live != target {
+                    self.slots[index].live = target;
+                    self.dirty_slots[index] = true;
+                    self.dirty = true;
+                }
             }
             Delta::Keyframe(id, instance) => self.set_slot(id, instance),
             Delta::Palette(id, palette) => self.set_palette(id, palette),
@@ -526,6 +550,7 @@ fn record_instance(instance: Instance, palette: u32, previous: GpuSlot) -> GpuSl
     {
         rotation_to = rotation_to.map(|x| -x);
     }
+    let live = if previous.live == 2 { 2 } else { 1 };
     GpuSlot {
         start_pos: with_w(instance.from.origin, i32::from(instance.radius)),
         end_pos: with_w(
@@ -536,7 +561,7 @@ fn record_instance(instance: Instance, palette: u32, previous: GpuSlot) -> GpuSl
         rotation_to,
         scale: [instance.from.scale, instance.to.scale],
         palette,
-        live: 1,
+        live,
         tint: instance.tint,
         ..previous
     }

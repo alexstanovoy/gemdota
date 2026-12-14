@@ -97,6 +97,29 @@ impl Projection {
         })
     }
 
+    /// Append a new resident model pool in place without disturbing live instances or generations.
+    pub fn append_pool(&mut self, capacity: u32, limits: &wgpu::Limits) -> Result<ModelId, Error> {
+        let caps = crate::device::Limits::from_wgpu(limits);
+        let start = self.live.len();
+        let end = start
+            .checked_add(capacity as usize)
+            .ok_or(Error::Limit("projection slots"))?;
+        crate::geometry::bounded::<crate::gpu::GpuSlot>(
+            end as u64,
+            caps.storage_cap(),
+            "projection slots",
+        )?;
+        self.live
+            .try_reserve(capacity as usize)
+            .map_err(|_| Error::Limit("projection slots"))?;
+        self.live.resize(end, None);
+        self.staged.resize(end, None);
+        self.generations.resize(end, None);
+        self.pools.push(start..end);
+        self.pool_free_cursor.push(start);
+        Ok(ModelId::new((self.pools.len() - 1) as u32))
+    }
+
     /// Re-anchor projection to a new viewer epoch and sequence without rebuilding GPU geometry.
     /// Clears all live instance tracking so the next `publish_with` spawns fresh instances.
     pub fn rebase(&mut self, epoch: Epoch, first_sequence: u64) {
@@ -145,6 +168,21 @@ impl Projection {
         &mut self,
         cut: FrameHeader,
         bodies: &[Body<'a>],
+        extra: impl IntoIterator<Item = Delta<'a>>,
+        out: &mut Vec<Delta<'a>>,
+        accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
+    ) -> Result<Sample, Error> {
+        self.publish_with_visibility(cut, bodies, |_| false, extra, out, accept)
+    }
+
+    /// Like [`Self::publish_with`], marking any body whose `InstanceKey` satisfies `is_offscreen`
+    /// as offscreen-only (`Delta::Offscreen(id, true)`) so it renders exclusively inside
+    /// `<DOTAPortrait>` / `<DOTAScenePanel>` passes and never appears in the main 3D world.
+    pub fn publish_with_visibility<'a>(
+        &mut self,
+        cut: FrameHeader,
+        bodies: &[Body<'a>],
+        is_offscreen: impl Fn(InstanceKey) -> bool,
         extra: impl IntoIterator<Item = Delta<'a>>,
         out: &mut Vec<Delta<'a>>,
         accept: impl FnOnce(Batch<'_>) -> Result<(), Error>,
@@ -217,7 +255,7 @@ impl Projection {
         self.staged_by_key.reserve(bodies.len());
         for (idx, body) in bodies.iter().enumerate() {
             let existing = self.retained_slots[idx];
-            let placed_slot = self.place(body, existing, out)?;
+            let placed_slot = self.place(body, existing, is_offscreen(body.key), out)?;
             self.staged_by_key.push((body.key(), placed_slot));
         }
         out.extend(extra);
@@ -248,6 +286,7 @@ impl Projection {
         &mut self,
         body: &Body<'a>,
         existing_slot: Option<usize>,
+        offscreen_only: bool,
         out: &mut Vec<Delta<'a>>,
     ) -> Result<usize, Error> {
         let model_idx = body.model.get() as usize;
@@ -289,6 +328,9 @@ impl Projection {
         };
         self.staged[cursor] = Some(Resident { id, instance });
         out.push(Delta::Spawn(id, instance, body.palette));
+        if offscreen_only {
+            out.push(Delta::Offscreen(id, true));
+        }
         Ok(cursor)
     }
 }

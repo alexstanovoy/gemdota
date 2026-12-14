@@ -5,7 +5,7 @@ use crate::{
     Blend, Bone, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
     ParticleRow, Quad, View,
 };
-use gemdota2_assets::{Asset, Link, Model, Texture};
+use gemdota2_assets::{Asset, Link, Model, Texture, World};
 use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
 
 const DIGEST_DOMAIN: &[u8] = b"gemdota2.draw_frame.v1";
@@ -131,8 +131,17 @@ pub struct BlurPass {
     pub regions: Vec<BlurRegion>,
 }
 
-/// Bounded offscreen 3D sub-viewport pre-pass for one `<DOTAScenePanel>` / `<DOTAPortrait>` packed into an atlas region.
+/// Cooked `PortraitBackgroundTexture` and 4-corner bilinear tints (`PortraitBackgroundColor1..4`).
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortraitBackground {
+    pub texture: Link<Texture>,
+    pub texture_key: ResidencyKey,
+    pub tints: [[f32; 3]; 4],
+    pub ycocg: bool,
+}
+
+/// Bounded offscreen 3D sub-viewport pre-pass for one `<DOTAScenePanel>` / `<DOTAPortrait>` packed into an atlas region.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScenePanelPass {
     pub panel_id: u32,
     pub target_page: OverlayPageId,
@@ -143,6 +152,13 @@ pub struct ScenePanelPass {
     pub scene_key: ResidencyKey,
     pub view: View,
     pub clear_color: [f32; 4],
+    /// Cooked `PortraitBackgroundTexture` tinted by `PortraitBackgroundColor1..4`, drawn behind 3D geometry.
+    pub background: Option<PortraitBackground>,
+    /// Isolated offscreen 3D actors staged at origin for this panel (never drawn into the main world).
+    pub actors: Vec<ActorDraw>,
+    /// Optional cooked standalone map world for `<DOTAScenePanel map=...>`.
+    pub world_link: Option<Link<World>>,
+    pub world_key: Option<ResidencyKey>,
 }
 
 /// Bounded offscreen UI particle pre-pass for one `<DOTAParticleScenePanel>` packed into an atlas region.
@@ -421,12 +437,19 @@ impl CanonicalHasher {
         Ok(())
     }
 
-    fn quad(&mut self, quad: &Quad) -> Result<(), DrawError> {
+    fn overlay_page_ref(&mut self, page: OverlayPageId, page_keys: &[ResidencyKey]) {
+        if let Some(&key) = page_keys.get(page.get() as usize) {
+            self.u8(2);
+            self.residency_key(key);
+        } else {
+            self.u8(1);
+            self.u32(page.get());
+        }
+    }
+
+    fn quad(&mut self, quad: &Quad, page_keys: &[ResidencyKey]) -> Result<(), DrawError> {
         match quad.page {
-            Some(p) => {
-                self.u8(1);
-                self.u32(p.get());
-            }
+            Some(p) => self.overlay_page_ref(p, page_keys),
             None => self.u8(0),
         }
         self.f32_slice("quad.filters", &quad.filters)?;
@@ -468,7 +491,7 @@ impl CanonicalHasher {
         match quad.opacity_mask {
             Some(m) => {
                 self.u8(1);
-                self.u32(m.page.get());
+                self.overlay_page_ref(m.page, page_keys);
                 self.u32(m.layer);
                 self.f32_slice("quad.opacity_mask.uv", &m.uv)?;
                 self.bool(m.ycocg);
@@ -577,7 +600,11 @@ impl CanonicalHasher {
         }
     }
 
-    fn offscreen_passes(&mut self, offscreen: &OffscreenPasses) -> Result<(), DrawError> {
+    fn offscreen_passes(
+        &mut self,
+        offscreen: &OffscreenPasses,
+        page_keys: &[ResidencyKey],
+    ) -> Result<(), DrawError> {
         match &offscreen.blur {
             Some(blur) => {
                 self.u8(1);
@@ -604,7 +631,7 @@ impl CanonicalHasher {
                 }
                 self.u64(blur.quads.len() as u64);
                 for quad in &blur.quads {
-                    self.quad(quad)?;
+                    self.quad(quad, page_keys)?;
                 }
             }
             None => self.u8(0),
@@ -634,6 +661,28 @@ impl CanonicalHasher {
             self.residency_key(panel.scene_key);
             self.view(&panel.view)?;
             self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
+            match &panel.background {
+                Some(bg) => {
+                    self.u8(1);
+                    self.residency_key(bg.texture_key);
+                    for tint in &bg.tints {
+                        self.f32_slice("offscreen.scene_panel.bg.tint", tint)?;
+                    }
+                    self.bool(bg.ycocg);
+                }
+                None => self.u8(0),
+            }
+            self.u64(panel.actors.len() as u64);
+            for actor in &panel.actors {
+                self.actor(actor)?;
+            }
+            match panel.world_key {
+                Some(key) => {
+                    self.u8(1);
+                    self.residency_key(key);
+                }
+                None => self.u8(0),
+            }
         }
         self.u64(offscreen.particle_scenes.len() as u64);
         for scene in &offscreen.particle_scenes {
@@ -652,8 +701,10 @@ impl CanonicalHasher {
 
     fn overlay_meta_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
         self.residency_key(frame.overlay.draw_list_digest);
-        self.u64(frame.overlay.page_keys.len() as u64);
-        for &key in &frame.overlay.page_keys {
+        let mut canonical_pages = frame.overlay.page_keys.clone();
+        canonical_pages.sort();
+        self.u64(canonical_pages.len() as u64);
+        for &key in &canonical_pages {
             self.residency_key(key);
         }
         self.u64(frame.overlay.clips.len() as u64);
@@ -664,14 +715,14 @@ impl CanonicalHasher {
         for grad in &frame.overlay.gradients {
             self.gradient(grad)?;
         }
-        self.offscreen_passes(&frame.overlay.offscreen)?;
+        self.offscreen_passes(&frame.overlay.offscreen, &frame.overlay.page_keys)?;
         Ok(())
     }
 
     fn overlay_quads_section(&mut self, frame: &DrawFrame) -> Result<(), DrawError> {
         self.u64(frame.overlay.quads.len() as u64);
         for quad in &frame.overlay.quads {
-            self.quad(quad)?;
+            self.quad(quad, &frame.overlay.page_keys)?;
         }
         Ok(())
     }
@@ -913,6 +964,10 @@ mod tests {
             scene_key: ResidencyKey::from_bytes(b"scene.a"),
             view: frame.view,
             clear_color: [0.1, 0.2, 0.3, 1.0],
+            background: None,
+            actors: Vec::new(),
+            world_link: None,
+            world_key: None,
         };
         let panel_b = ScenePanelPass {
             panel_id: 20,
@@ -923,6 +978,10 @@ mod tests {
             scene_key: ResidencyKey::from_bytes(b"scene.b"),
             view: frame.view,
             clear_color: [0.2, 0.1, 0.4, 1.0],
+            background: None,
+            actors: Vec::new(),
+            world_link: None,
+            world_key: None,
         };
         let particle_a = ParticleScenePass {
             panel_id: 30,

@@ -736,9 +736,10 @@ type PreparedWorldKey = ([u8; 32], usize, Option<Link<World>>, Option<Link<Textu
 
 type ActorRigKey = (Link<Model>, u16, bool, Vec<(Link<Model>, u16)>);
 
-/// Complete bijection over every input consumed by `rebuild_gpu_scene`.
+/// Complete bijection over every input consumed by initial incremental GPU scene admission.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SceneSignature {
+    phase_tag: u8,
     pack_graph: Option<[u8; 32]>,
     pack_ready_count: usize,
     format: PageFormat,
@@ -750,6 +751,20 @@ pub(crate) struct SceneSignature {
     water_flow: Option<Link<Texture>>,
     actor_rigs: Vec<ActorRigKey>,
     particle_textures: Vec<Link<Texture>>,
+}
+
+const fn phase_tag(phase: gemdota2_engine::api::Phase) -> u8 {
+    use gemdota2_engine::api::Phase;
+    match phase {
+        Phase::Offline => 0,
+        Phase::Connecting => 1,
+        Phase::Lobby => 2,
+        Phase::Selecting => 3,
+        Phase::Starting => 4,
+        Phase::Playing => 5,
+        Phase::Ended(_) => 6,
+        Phase::Disconnected => 7,
+    }
 }
 
 impl SceneSignature {
@@ -789,6 +804,7 @@ impl SceneSignature {
             .collect();
         let particle_textures = client.particle_texture_links().iter().copied().collect();
         Self {
+            phase_tag: phase_tag(client.phase()),
             pack_graph,
             pack_ready_count,
             format,

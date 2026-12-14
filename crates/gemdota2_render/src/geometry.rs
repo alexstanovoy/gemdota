@@ -1,17 +1,33 @@
-use crate::{
-    Blend, Error, Material, Model, Page, Scene, Surface, Vertex, cull::with_w, device::Limits,
-    gpu::*,
-};
+use crate::{Blend, Error, Material, Page, Surface, Vertex, cull::with_w, gpu::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage {
+pub(crate) enum Stage {
     Shadow,
     Opaque,
     Water,
     Transparent,
 }
 
-pub(crate) const MAX_DRAWS: usize = 250;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PageMeta {
+    pub size: [u32; 2],
+    pub display: [u32; 2],
+    pub layers: u32,
+    pub format: crate::PageFormat,
+}
+
+impl PageMeta {
+    pub(crate) fn from_page(page: &Page<'_>) -> Self {
+        Self {
+            size: page.size,
+            display: page.display,
+            layers: page.layers,
+            format: page.format,
+        }
+    }
+}
+
+pub(crate) const MAX_DRAWS: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Pool {
@@ -24,21 +40,6 @@ pub(crate) struct Pool {
     pub vertices: [u32; 2],
 }
 
-#[derive(Default)]
-pub(crate) struct Geometry {
-    pub pools: Vec<Pool>,
-    pub slots: u32,
-    pub bones: u32,
-    pub vertices: Vec<GpuVertex>,
-    pub indices: Vec<u32>,
-    pub materials: Vec<GpuMaterial>,
-    pub draws: Vec<GpuDraw>,
-    pub buckets: Vec<GpuBucket>,
-    pub visible: u32,
-    pub shadows: usize,
-    pub water: Option<usize>,
-}
-
 pub(crate) fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u32, Error> {
     if size > limit / size_of::<T>() as u64 || size > u64::from(u32::MAX) {
         return Err(Error::Limit(field));
@@ -46,168 +47,7 @@ pub(crate) fn bounded<T>(size: u64, limit: u64, field: &'static str) -> Result<u
     Ok(size as u32)
 }
 
-impl Geometry {
-    pub fn new(scene: &Scene<'_>, limits: &Limits) -> Result<Self, Error> {
-        let mut g = Self::default();
-        let storage = limits.storage_cap();
-        bounded::<GpuMaterial>(scene.materials.len() as u64, storage, "material table")?;
-        for material in scene.materials {
-            g.materials.push(pack_material(*material, scene.pages)?);
-        }
-        for model in scene.models {
-            g.add_model(model, scene.materials, limits, storage)?;
-        }
-        // Build a stable list per stage. A later opaque material must never
-        // overwrite earlier transparent geometry that didn't write depth.
-        let buckets = std::mem::take(&mut g.buckets);
-        let draws = std::mem::take(&mut g.draws);
-        for stage in [
-            Stage::Shadow,
-            Stage::Opaque,
-            Stage::Water,
-            Stage::Transparent,
-        ] {
-            for (&bucket, &draw) in buckets.iter().zip(&draws) {
-                let material = &scene.materials[bucket.material as usize];
-                let include = match stage {
-                    Stage::Shadow => material.casts_shadow,
-                    Stage::Opaque => {
-                        material.blend == Blend::Opaque && material.surface != Surface::Water
-                    }
-                    Stage::Water => material.surface == Surface::Water,
-                    Stage::Transparent => {
-                        material.blend != Blend::Opaque && material.surface != Surface::Water
-                    }
-                };
-                if include {
-                    if stage == Stage::Water && g.water.is_none() {
-                        g.water = Some(g.buckets.len());
-                    }
-                    let plane_base = if stage == Stage::Shadow {
-                        g.shadows += 1;
-                        6
-                    } else {
-                        0
-                    };
-                    g.buckets.push(GpuBucket {
-                        plane_base,
-                        ..bucket
-                    });
-                    g.draws.push(draw);
-                }
-            }
-        }
-        if g.buckets.len() > MAX_DRAWS {
-            return Err(Error::Limit("world and actor draws"));
-        }
-        for bucket in &mut g.buckets {
-            bucket.output = g.visible;
-            g.visible = bounded::<[u32; 2]>(
-                u64::from(g.visible) + u64::from(bucket.count),
-                storage,
-                "visible instances",
-            )?;
-        }
-        Ok(g)
-    }
-
-    fn add_model(
-        &mut self,
-        model: &Model<'_>,
-        materials: &[Material],
-        limits: &Limits,
-        storage: u64,
-    ) -> Result<(), Error> {
-        if model.capacity == 0 || model.parts.is_empty() || model.bones > 65536 {
-            return Err(Error::Invalid("model pool or joint count"));
-        }
-        let mut pool = Pool {
-            first: self.slots,
-            count: model.capacity,
-            palette: self.bones,
-            bones: model.bones,
-            extent: [0; 3],
-            #[cfg(feature = "snapshot")]
-            vertices: [self.vertices.len() as u32, 0],
-        };
-        self.slots = bounded::<GpuSlot>(
-            u64::from(self.slots) + u64::from(model.capacity),
-            storage,
-            "instance table",
-        )?;
-        self.bones = bounded::<GpuBone>(
-            u64::from(self.bones) + u64::from(model.bones) * u64::from(model.capacity),
-            storage,
-            "bone table",
-        )?;
-        for part in model.parts {
-            if part.material.get() as usize >= materials.len()
-                || part.near > 32768
-                || part.far.is_some_and(|far| far <= part.near || far > 32768)
-            {
-                return Err(Error::Invalid("part material or LOD interval"));
-            }
-            if part.indices.is_empty()
-                || !part.indices.len().is_multiple_of(3)
-                || part
-                    .indices
-                    .iter()
-                    .any(|&i| i as usize >= part.vertices.len())
-            {
-                return Err(Error::Invalid("triangle indices"));
-            }
-            bounded::<GpuVertex>(
-                self.vertices.len() as u64 + part.vertices.len() as u64,
-                limits.buffer_cap(),
-                "vertex buffer",
-            )?;
-            bounded::<u32>(
-                self.indices.len() as u64 + part.indices.len() as u64,
-                limits.buffer_cap(),
-                "index buffer",
-            )?;
-            let base = self.vertices.len() as u32;
-            let first_index = self.indices.len() as u32;
-            for vertex in part.vertices {
-                self.vertices.push(pack_vertex(*vertex, &mut pool)?);
-            }
-            self.indices
-                .extend(part.indices.iter().map(|index| index + base));
-            let bucket = GpuBucket {
-                first: pool.first,
-                count: pool.count,
-                material: part.material.get(),
-                near_squared: u32::from(part.near).pow(2),
-                far_squared: part.far.map_or(u32::MAX, |far| u32::from(far).pow(2)),
-                ..Default::default()
-            };
-            let index_count = part.indices.len() as u32;
-            if materials[part.material.get() as usize].blend == Blend::Opaque
-                && self.buckets.last() == Some(&bucket)
-            {
-                self.draws.last_mut().expect("paired draw").index_count += index_count;
-            } else {
-                if self.buckets.len() >= MAX_DRAWS {
-                    return Err(Error::Limit("draw buckets"));
-                }
-                self.buckets.push(bucket);
-                self.draws.push(GpuDraw {
-                    first_index,
-                    index_count,
-                    ..Default::default()
-                });
-            }
-        }
-        #[cfg(feature = "snapshot")]
-        {
-            pool.vertices[1] = self.vertices.len() as u32 - pool.vertices[0];
-        }
-        self.pools.push(pool);
-        Ok(())
-    }
-}
-
-fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, Error> {
+pub(crate) fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, Error> {
     let weight: u32 = vertex.weights.into_iter().map(u32::from).sum();
     if !matches!(weight, 0 | 32768)
         || vertex
@@ -249,7 +89,10 @@ fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, Error> {
     })
 }
 
-fn pack_material(material: Material, pages: &[Page<'_>]) -> Result<GpuMaterial, Error> {
+pub(crate) fn pack_material_meta(
+    material: Material,
+    pages: &[PageMeta],
+) -> Result<GpuMaterial, Error> {
     let images = [
         Some(material.color),
         material.normal.map(|n| n.0),

@@ -32,6 +32,7 @@ pub mod particles;
 mod pipeline;
 mod projection;
 mod renderer;
+mod resident;
 #[cfg(feature = "snapshot")]
 pub mod snapshot;
 mod state;
@@ -51,9 +52,16 @@ pub use gemdota2_draw::{
     Transform, Vertex, View, Water, overlay as panorama,
 };
 pub use material::texture_page;
-pub use offscreen::{OffscreenBlur, OffscreenParticleScene, OffscreenPlan, OffscreenScenePanel};
+pub use offscreen::{
+    OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
+    OffscreenPortraitBg, OffscreenScenePanel,
+};
 pub use projection::{Body, Projection};
 pub use renderer::Renderer;
+pub use resident::{
+    MaterialTable, Readiness, Resident, ResidentDrawKey, STAGING_RING_BYTES, StagingRing,
+    remap_material_pages,
+};
 pub use texture::{Tier, from_wgpu_format, to_wgpu_format};
 pub use timer::Timing;
 pub use upload::{PreparedWorld, Upload, UploadedWorld, WorldInstance, WorldUploadStats};

@@ -80,7 +80,7 @@ impl Renderer {
         let bytes = (data.len() + state.len() + 16) as u64;
         let old = self.animation.as_ref().map_or(0, |a| a.bytes);
         if data.len().max(state.len()) as u64 > limits.storage_cap()
-            || self.resident - old + bytes > self.config.max_bytes
+            || self.resident_bytes - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("animation pages"));
         }
@@ -123,7 +123,7 @@ impl Renderer {
         }
         .bind(&self.device, &layout);
         self.clear_animation();
-        self.resident += bytes;
+        self.resident_bytes += bytes;
         self.animation = Some(Animation {
             pipeline,
             bindings,
@@ -139,7 +139,7 @@ impl Renderer {
 
     pub(crate) fn clear_animation(&mut self) {
         if let Some(previous) = self.animation.take() {
-            self.resident -= previous.bytes;
+            self.resident_bytes -= previous.bytes;
             for id in previous.owners {
                 self.state.restore_palette(id);
             }

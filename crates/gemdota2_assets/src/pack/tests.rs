@@ -145,28 +145,32 @@ fn pack_v7_rejected_with_specific_error() {
         Err(err) => err,
     };
     assert!(matches!(pack_err, Error::Version(7)));
-    assert_eq!(pack_err.to_string(), "pack schema 7, expected 8");
+    assert_eq!(pack_err.to_string(), "pack schema 7, expected 9");
 
-    let mut desc_v1 = b"GD2DESC\0".to_vec();
-    1_u16.write(&mut desc_v1);
-    desc_v1.extend(blake3::hash(&desc_v1).as_bytes());
-    let desc_err = crate::Descriptor::decode(&desc_v1).unwrap_err();
-    assert!(matches!(desc_err, Error::DescriptorVersion(1)));
-    assert_eq!(desc_err.to_string(), "descriptor schema 1, expected 4");
+    let mut pack_v8 = MAGIC.to_vec();
+    8_u16.write(&mut pack_v8);
+    identity().write(&mut pack_v8);
+    Vec::<Entry>::new().write(&mut pack_v8);
+    Vec::<Shard>::new().write(&mut pack_v8);
+    pack_v8.extend(blake3::hash(&pack_v8).as_bytes());
+    let pack_err8 = match Pack::open(&pack_v8, identity()) {
+        Ok(_) => panic!("pack v8 must be rejected"),
+        Err(err) => err,
+    };
+    assert!(matches!(pack_err8, Error::Version(8)));
+    assert_eq!(pack_err8.to_string(), "pack schema 8, expected 9");
 
-    let mut desc_v2 = b"GD2DESC\0".to_vec();
-    2_u16.write(&mut desc_v2);
-    desc_v2.extend(blake3::hash(&desc_v2).as_bytes());
-    let desc_err2 = crate::Descriptor::decode(&desc_v2).unwrap_err();
-    assert!(matches!(desc_err2, Error::DescriptorVersion(2)));
-    assert_eq!(desc_err2.to_string(), "descriptor schema 2, expected 4");
-
-    let mut desc_v3 = b"GD2DESC\0".to_vec();
-    3_u16.write(&mut desc_v3);
-    desc_v3.extend(blake3::hash(&desc_v3).as_bytes());
-    let desc_err3 = crate::Descriptor::decode(&desc_v3).unwrap_err();
-    assert!(matches!(desc_err3, Error::DescriptorVersion(3)));
-    assert_eq!(desc_err3.to_string(), "descriptor schema 3, expected 4");
+    for old_ver in 1_u16..=4_u16 {
+        let mut desc_old = b"GD2DESC\0".to_vec();
+        old_ver.write(&mut desc_old);
+        desc_old.extend(blake3::hash(&desc_old).as_bytes());
+        let desc_err = crate::Descriptor::decode(&desc_old).unwrap_err();
+        assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
+        assert_eq!(
+            desc_err.to_string(),
+            format!("descriptor schema {old_ver}, expected 5")
+        );
+    }
 }
 
 #[test]
@@ -334,6 +338,10 @@ fn pack_v8_wire_schema_roundtrip() {
         ability_scripts: Vec::new(),
         hero_scripts: Vec::new(),
         ability_particles: Vec::new(),
+        appearances: Vec::new(),
+        default_portrait: None,
+        scene_worlds: Vec::new(),
+        ui_particles: Vec::new(),
     };
     let decoded_desc = Descriptor::decode(&desc.encode()).unwrap();
     assert_eq!(decoded_desc, desc);

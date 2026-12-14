@@ -27,7 +27,10 @@ pub use appearance::{Appearance, Selection};
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
-pub use descriptor::{DESCRIPTOR_VERSION, Descriptor, NamedPath, ParticleBinding};
+pub use descriptor::{
+    AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, NamedParticle, NamedPath, ParticleBinding,
+    SceneCamera, SceneParticleEmitter, SceneWorldEntry,
+};
 pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,

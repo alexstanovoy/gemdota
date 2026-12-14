@@ -98,7 +98,6 @@ pub(crate) struct SurfacePass {
     light_layout: BindGroupLayout,
     clamp_sampler: wgpu::Sampler,
     compare_sampler: wgpu::Sampler,
-    pub pages: Vec<BindGroup>,
     pub variants: Vec<RenderPipeline>,
     pub per_draw: Vec<usize>,
 }
@@ -108,7 +107,6 @@ pub(crate) struct Bindings<'a> {
     pub slots: &'a wgpu::Buffer,
     pub bones: &'a wgpu::Buffer,
     pub parameters: &'a wgpu::Buffer,
-    pub pages: &'a [TextureView],
     pub fog: &'a wgpu::Texture,
     pub targets: &'a Targets,
 }
@@ -123,7 +121,6 @@ impl SurfacePass {
     ) -> Self {
         let device = rd.device();
         let scene_layout = rd.surface_scene_layout.clone();
-        let page_layout = &rd.surface_page_layout;
         let light_layout = rd.surface_light_layout.clone();
         let repeat_sampler = rd.repeat_sampler.clone();
         let scene = Surface0 {
@@ -145,34 +142,72 @@ impl SurfacePass {
             compare: &compare_sampler,
         }
         .bind(device, &light_layout);
-        let pages = materials
-            .iter()
-            .map(|m| {
-                // An absent optional input is never sampled. Alias the bound colour
-                // view so the layout is common without allocating stand-in textures.
-                let view = |image: Option<crate::Image>| {
-                    &inputs.pages[image.unwrap_or(m.color).page.get() as usize]
-                };
-                // Terrain spends the hero family's unused lookup bindings on
-                // layer normals to stay below the core sampled texture limit.
-                let normal = |i: usize| m.terrain.and_then(|l| l[i].normal).map(|n| n.0);
-                Surface1 {
-                    colors: view(Some(m.color)),
-                    layer_one: view(m.terrain.map(|l| l[1].color)),
-                    layer_two: view(m.terrain.map(|l| l[2].color)),
-                    layer_three: view(m.terrain.map(|l| l[3].color)),
-                    normals: view(normal(0).or(m.normal.map(|n| n.0))),
-                    mask_one: view(m.masks[0]),
-                    mask_two: view(normal(1).or(m.masks[1])),
-                    fresnel_warp: view(normal(2).or(m.fresnel)),
-                    diffuse_warp: view(normal(3).or(m.diffuse_warp)),
-                }
-                .bind(device, page_layout)
-            })
-            .collect();
-        let mut variants = Vec::new();
+        let mut pass = Self {
+            scene,
+            scene_layout,
+            repeat_sampler,
+            lighting,
+            light_layout,
+            clamp_sampler,
+            compare_sampler,
+            variants: Vec::new(),
+            per_draw: Vec::new(),
+        };
+        pass.sync_draws(rd, materials, buckets, fixed);
+        pass
+    }
+
+    pub fn bind_material(
+        device: &Device,
+        page_layout: &BindGroupLayout,
+        pages: &[TextureView],
+        m: &Material,
+    ) -> BindGroup {
+        let view =
+            |image: Option<crate::Image>| &pages[image.unwrap_or(m.color).page.get() as usize];
+        let normal = |i: usize| m.terrain.and_then(|l| l[i].normal).map(|n| n.0);
+        Surface1 {
+            colors: view(Some(m.color)),
+            layer_one: view(m.terrain.map(|l| l[1].color)),
+            layer_two: view(m.terrain.map(|l| l[2].color)),
+            layer_three: view(m.terrain.map(|l| l[3].color)),
+            normals: view(normal(0).or(m.normal.map(|n| n.0))),
+            mask_one: view(m.masks[0]),
+            mask_two: view(normal(1).or(m.masks[1])),
+            fresnel_warp: view(normal(2).or(m.fresnel)),
+            diffuse_warp: view(normal(3).or(m.diffuse_warp)),
+        }
+        .bind(device, page_layout)
+    }
+
+    pub fn rebind_scene(
+        &mut self,
+        device: &Device,
+        frame: &wgpu::Buffer,
+        slots: &wgpu::Buffer,
+        bones: &wgpu::Buffer,
+        parameters: &wgpu::Buffer,
+    ) {
+        self.scene = Surface0 {
+            frame,
+            slots,
+            bones,
+            materials: parameters,
+            repeat_sampler: &self.repeat_sampler,
+        }
+        .bind(device, &self.scene_layout);
+    }
+
+    pub fn sync_draws(
+        &mut self,
+        rd: &RenderDevice,
+        materials: &[Material],
+        buckets: &[GpuBucket],
+        fixed: bool,
+    ) {
+        self.variants.clear();
         let mut keys = Vec::new();
-        let per_draw = buckets
+        self.per_draw = buckets
             .iter()
             .map(|bucket| {
                 let material = materials[bucket.material as usize];
@@ -181,23 +216,12 @@ impl SurfacePass {
                 if let Some(index) = keys.iter().position(|&other| key == other) {
                     return index;
                 }
-                variants.push(rd.surface_pipeline(material, shadow, fixed));
+                self.variants
+                    .push(rd.surface_pipeline(material, shadow, fixed));
                 keys.push(key);
                 keys.len() - 1
             })
             .collect();
-        Self {
-            scene,
-            scene_layout,
-            repeat_sampler,
-            lighting,
-            light_layout,
-            clamp_sampler,
-            compare_sampler,
-            pages,
-            variants,
-            per_draw,
-        }
     }
 
     pub fn rebind_targets(&mut self, device: &Device, fog: &wgpu::Texture, targets: &Targets) {

@@ -1,15 +1,16 @@
 //! Versioned, BLAKE3-verified pack descriptor and deterministic logical resource
 //! link derivation shared between the offline cooker and native/browser players.
 use crate::{
-    AbilitySpecials, Asset, DefaultKeymap, Error, HudArt, Identity, Link, MapFrame, Material,
-    Model, ParticleSet, Result, ShopCatalog, SourceMap, SourceModel, SourcePanorama,
+    AbilitySpecials, Appearance, Asset, DefaultKeymap, Error, HudArt, Identity, Link, MapFrame,
+    Material, Model, ParticleSet, Result, ShopCatalog, SourceMap, SourceModel, SourcePanorama,
     SourceParticle, SourceSnapshot, SourceSound, Texture, World,
+    appearance::Portrait,
     texture::{Class, Role},
     wire::{Reader, Wire, wire},
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 4;
+pub const DESCRIPTOR_VERSION: u16 = 5;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -154,10 +155,65 @@ pub struct ParticleBinding {
 }
 wire!(ParticleBinding { ability, path, set });
 
+/// Unit/hero template name to cooked `Appearance` link for O(1) on-demand shard residency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppearanceBinding {
+    pub name: String,
+    pub appearance: Link<Appearance>,
+}
+wire!(AppearanceBinding { name, appearance });
+
+/// Cooked `point_camera` entity from a `<DOTAScenePanel map=...>` world archive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneCamera {
+    pub name: String,
+    pub origin: [f32; 3],
+    pub angles: [f32; 3],
+    pub fov: f32,
+}
+wire!(SceneCamera {
+    name,
+    origin,
+    angles,
+    fov
+});
+
+/// Cooked `info_particle_system` emitter inside a `<DOTAScenePanel map=...>` world archive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneParticleEmitter {
+    pub path: String,
+    pub set: Link<ParticleSet>,
+    pub origin: [f32; 3],
+}
+wire!(SceneParticleEmitter { path, set, origin });
+
+/// Cooked standalone scene-panel world (`maps/<name>.vpk`) referenced by `<DOTAScenePanel map=...>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneWorldEntry {
+    pub name: String,
+    pub world: Link<World>,
+    pub cameras: Vec<SceneCamera>,
+    pub particles: Vec<SceneParticleEmitter>,
+}
+wire!(SceneWorldEntry {
+    name,
+    world,
+    cameras,
+    particles
+});
+
+/// Cooked UI particle system referenced by `<DOTAParticleScenePanel>` layouts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedParticle {
+    pub path: String,
+    pub set: Link<ParticleSet>,
+}
+wire!(NamedParticle { path, set });
+
 /// Verified pack entrypoint metadata binding a cooked `Pack` index graph and
 /// its root world, map spatial frame, HUD, shop, keymap, specials, fonts,
-/// locales, audio, and particle resources.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// locales, audio, appearances, portrait defaults, scene worlds, and particle resources.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Descriptor {
     pub identity: Identity,
     pub graph: [u8; 32],
@@ -180,6 +236,14 @@ pub struct Descriptor {
     pub ability_scripts: Vec<String>,
     pub hero_scripts: Vec<NamedPath>,
     pub ability_particles: Vec<ParticleBinding>,
+    /// Template-key (`npc_dota_*`) to cooked `Appearance` link index for on-demand shard fetching.
+    pub appearances: Vec<AppearanceBinding>,
+    /// Stock `"default"` framing cooked directly from `scripts/npc/portraits.txt`.
+    pub default_portrait: Option<Portrait>,
+    /// Standalone `<DOTAScenePanel map=...>` worlds, cameras, and map particle emitters.
+    pub scene_worlds: Vec<SceneWorldEntry>,
+    /// Standalone `<DOTAParticleScenePanel>` cooked `.vpcf` particle systems.
+    pub ui_particles: Vec<NamedParticle>,
 }
 wire!(Descriptor {
     identity,
@@ -201,6 +265,10 @@ wire!(Descriptor {
     ability_scripts,
     hero_scripts,
     ability_particles,
+    appearances,
+    default_portrait,
+    scene_worlds,
+    ui_particles,
 });
 
 impl Descriptor {
@@ -247,12 +315,46 @@ impl Descriptor {
             self.ability_scripts.len(),
             self.hero_scripts.len(),
             self.ability_particles.len(),
+            self.appearances.len(),
+            self.scene_worlds.len(),
+            self.ui_particles.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {
             return Err(Error::Limit("descriptor table"));
         }
         if let Some(frame) = &self.map_frame {
             frame.validate()?;
+        }
+        if let Some(portrait) = &self.default_portrait {
+            let _ = portrait.validate()?;
+        }
+        for sw in &self.scene_worlds {
+            validate_path(&sw.name)?;
+            if sw.cameras.len() > 256 || sw.particles.len() > 1024 {
+                return Err(Error::Limit("scene world entities"));
+            }
+            for cam in &sw.cameras {
+                if cam.name.len() > 128
+                    || cam.name.chars().any(char::is_control)
+                    || cam.origin.iter().chain(&cam.angles).any(|v| !v.is_finite())
+                    || !cam.fov.is_finite()
+                    || !(1.0..180.0).contains(&cam.fov)
+                {
+                    return Err(Error::Invalid("scene camera"));
+                }
+            }
+            for em in &sw.particles {
+                validate_path(&em.path)?;
+                if em.origin.iter().any(|v| !v.is_finite()) {
+                    return Err(Error::Invalid("scene particle emitter"));
+                }
+            }
+        }
+        for app in &self.appearances {
+            if app.name.is_empty() || app.name.len() > 256 || app.name.chars().any(char::is_control)
+            {
+                return Err(Error::Invalid("appearance binding"));
+            }
         }
         self.hud_art.validate()?;
         self.shop_catalog.validate()?;
@@ -270,6 +372,7 @@ impl Descriptor {
             .chain(&self.ability_scripts)
             .chain(self.hero_scripts.iter().map(|entry| &entry.path))
             .chain(self.ability_particles.iter().map(|entry| &entry.path))
+            .chain(self.ui_particles.iter().map(|entry| &entry.path))
         {
             validate_path(path)?;
         }

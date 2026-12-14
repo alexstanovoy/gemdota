@@ -1,13 +1,15 @@
 //! Exact projection and asset-driven regional lighting matching
 //! `gemdota2_engine::api::Camera` and cooked `gemdota2_assets::WorldLighting`
 //! to `gemdota2_draw::View`.
-use crate::cast::PortraitActor;
-use gemdota2_assets::world::{LightZone, WorldLighting, ZoneShade};
+use gemdota2_assets::{
+    SceneCamera,
+    appearance::{Light as PortraitLight, Portrait as CookedPortrait},
+    world::{LightZone, WorldLighting, ZoneShade},
+};
 use gemdota2_draw::{Environment, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
 use gemdota2_ui::draw::ScenePanelAttrs;
 use glam::{Mat4, Vec3, Vec4};
-use std::f32::consts::TAU;
 
 const Q16_INV: f32 = 1.0 / 65536.0;
 const Q30_INV: f32 = 1.0 / 1_073_741_824.0;
@@ -506,28 +508,24 @@ fn angle_vectors(angles_deg: [f32; 3]) -> (Vec3, Vec3, Vec3) {
     (forward, right, up)
 }
 
-fn interp_q16(a: i32, b: i32, alpha: u32) -> i32 {
-    let start = i64::from(a);
-    let delta = i64::from(b) - start;
-    (start + ((delta * i64::from(alpha)) >> 16)) as i32
-}
-
 fn clamp_q16(value: f32) -> i32 {
     let scaled = (f64::from(value) * 65536.0).round();
     scaled.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
+/// Source 2 `PortraitFOV` / `<DOTAScenePanel fov=...>` horizontal-FOV perspective matrix
+/// (`sx = 1 / tan(0.5 * hfov)`, `sy = sx * aspect`), right-handed WebGPU depth `[0..1]`.
 fn portrait_perspective(
     eye: Vec3,
     basis: [Vec3; 3],
-    fov_deg: f32,
+    hfov_deg: f32,
     aspect: f32,
     near: f32,
     far: f32,
 ) -> [[f32; 4]; 4] {
     let [right, up, forward] = basis;
-    let sy = 1.0 / libm::tanf(0.5 * fov_deg.clamp(5.0, 90.0).to_radians()).max(0.01);
-    let sx = sy / aspect.clamp(0.25, 4.0);
+    let sx = 1.0 / libm::tanf(0.5 * hfov_deg.clamp(5.0, 120.0).to_radians()).max(0.01);
+    let sy = sx * aspect.clamp(0.25, 4.0);
     let a = far / (far - near);
     let b = -far * near / (far - near);
     let view = Mat4::from_cols(
@@ -545,124 +543,90 @@ fn portrait_perspective(
     (proj * view).to_cols_array_2d()
 }
 
-/// Build the offscreen `<DOTAPortrait>` / `<DOTAScenePanel>` 3D view and linear clear color
-/// from the hero's live interpolated world transform, cooked `scripts/npc/portraits.txt` spec,
-/// and any per-panel XML camera overrides (`fov`, `squarePixels`).
+fn srgb_255_to_linear(c: f32, mult: f32) -> f32 {
+    let srgb = (c / 255.0).clamp(0.0, 1.0);
+    gemdota2_draw::overlay::srgb_to_linear(srgb) * mult.max(0.0)
+}
+
+fn portrait_lighting_fields(
+    light: &PortraitLight,
+    far: f32,
+) -> ([f32; 3], [f32; 3], [f32; 3], Environment) {
+    let (light_fwd, _, _) = angle_vectors(light.angles);
+    let light_direction = (-light_fwd).normalize_or(Vec3::Z).to_array();
+    let sun = light.color.map(|c| srgb_255_to_linear(c, light.scale));
+    let ambient = light
+        .ambient
+        .map(|c| srgb_255_to_linear(c, light.ambient_scale));
+    let shade = light
+        .shadow
+        .map(|c| srgb_255_to_linear(c, light.shadow_scale));
+    let specular = light.specular.map(|c| srgb_255_to_linear(c, 1.0));
+    let ambient_direction = Vec3::from_array(light.ambient_direction)
+        .normalize_or(Vec3::Z)
+        .to_array();
+    let env = Environment {
+        sky_tint: [1.0; 3],
+        ambient_direction,
+        shade,
+        ground: shade,
+        specular,
+        specular_direction: light_direction,
+        distance_fog: [0.0; 3],
+        fog_start: far,
+        fog_end: far + 1.0,
+        fog_exponent: 1.0,
+        veil_tint: [0.0; 3],
+    };
+    (light_direction, sun, ambient, env)
+}
+
+/// Build the isolated offscreen `<DOTAPortrait>` / `<DOTAScenePanel unit=...>` 3D view and clear
+/// color strictly from a cooked `scripts/npc/portraits.txt` entry (unit entry or `"default"`
+/// entry) in model-local origin space `(0, 0, 0)`, with horizontal `PortraitFOV` and full
+/// `Environment` (`PortraitShadowColor`/`Scale`, `PortraitAmbientDirection`, `PortraitSpecularColor`).
 #[must_use]
 pub fn portrait_view(
-    actor: &PortraitActor,
+    portrait: &CookedPortrait,
     attrs: &ScenePanelAttrs,
     sample: Sample,
     aspect: f32,
+    opaque_background: bool,
 ) -> (View, [f32; 4]) {
-    let alpha = sample.raw();
-    let ox = interp_q16(actor.bracket[0].xy[0], actor.bracket[1].xy[0], alpha) as f32 * Q16_INV;
-    let oy = interp_q16(actor.bracket[0].xy[1], actor.bracket[1].xy[1], alpha) as f32 * Q16_INV;
-    let oz = actor.z_q16 as f32 * Q16_INV;
-    let world_origin = Vec3::new(ox, oy, oz);
-
-    let a_face = i32::from(actor.bracket[0].facing);
-    let b_face = i32::from(actor.bracket[1].facing);
-    let delta = ((b_face - a_face + 32768) & 65535) - 32768;
-    let facing_brads = (a_face + ((delta * alpha as i32) >> 16)) & 65535;
-    let yaw_rad = facing_brads as f32 * (TAU / 65536.0);
-    let (sy_w, cy_w) = libm::sincosf(yaw_rad);
-    let rot_z = |v: Vec3| Vec3::new(v.x * cy_w - v.y * sy_w, v.x * sy_w + v.y * cy_w, v.z);
-
-    let scale = actor.scale.clamp(0.1, 8.0);
-    let (
-        local_eye,
-        local_fwd,
-        local_right,
-        local_up,
-        base_fov_deg,
-        far,
-        local_light,
-        sun,
-        ambient,
-        clear,
-    ) = if let Some(spec) = actor.spec {
-        let (fwd, right, up) = angle_vectors(spec.angles);
-        let (light_fwd, _, _) = angle_vectors(spec.light_angles);
-        let to_lin_255 = |c: f32, mult: f32| {
-            let srgb = (c / 255.0).clamp(0.0, 1.0);
-            (gemdota2_draw::overlay::srgb_to_linear(srgb) * mult.max(0.0)).clamp(0.0, 8.0)
-        };
-        let raw_sun = spec.light_color.map(|c| to_lin_255(c, spec.light_scale));
-        let sun = if raw_sun.iter().copied().fold(0.0_f32, f32::max) > 0.05 {
-            raw_sun
-        } else {
-            [1.8, 1.7, 1.6]
-        };
-        let raw_amb = spec
-            .ambient_color
-            .map(|c| to_lin_255(c, spec.ambient_scale));
-        let ambient = if raw_amb.iter().copied().fold(0.0_f32, f32::max) > 0.02 {
-            raw_amb
-        } else {
-            [0.35, 0.4, 0.45]
-        };
-        let clear = match spec.background_tint {
-            Some([r, g, b]) => [
-                (0.06 * r.clamp(0.1, 2.5)).clamp(0.02, 0.35),
-                (0.07 * g.clamp(0.1, 2.5)).clamp(0.02, 0.35),
-                (0.09 * b.clamp(0.1, 2.5)).clamp(0.02, 0.35),
-                1.0,
-            ],
-            None => [0.04, 0.05, 0.07, 1.0],
-        };
-        (
-            Vec3::from_array(spec.position) * scale,
-            fwd,
-            right,
-            up,
-            spec.fov.clamp(5.0, 90.0),
-            spec.far.clamp(256.0, 8192.0),
-            -light_fwd,
-            sun,
-            ambient,
-            clear,
-        )
-    } else {
-        let local_eye = Vec3::new(170.0, -70.0, 145.0) * scale;
-        let target = Vec3::new(0.0, 0.0, 120.0) * scale;
-        let fwd = (target - local_eye).normalize_or(Vec3::NEG_X);
-        let right = fwd.cross(Vec3::Z).normalize_or(Vec3::Y);
-        let up = right.cross(fwd).normalize_or(Vec3::Z);
-        (
-            local_eye,
-            fwd,
-            right,
-            up,
-            24.0,
-            2048.0,
-            Vec3::new(0.5, -0.4, 0.75).normalize_or(Vec3::Z),
-            [1.8, 1.7, 1.6],
-            [0.4, 0.45, 0.5],
-            [0.04, 0.05, 0.07, 1.0],
+    let q6_vec = |raw: [i32; 3]| {
+        Vec3::new(
+            raw[0] as f32 / 64.0,
+            raw[1] as f32 / 64.0,
+            raw[2] as f32 / 64.0,
         )
     };
-
-    let fov_deg = attrs
+    let eye = attrs
+        .camera_origin_q6
+        .map_or_else(|| Vec3::from_array(portrait.position), q6_vec);
+    let basis = if let Some(look_at_q6) = attrs.look_at_q6 {
+        look_at_basis(eye, q6_vec(look_at_q6))
+    } else {
+        let (fwd, right, up) = angle_vectors(portrait.angles);
+        [right, up, fwd]
+    };
+    let hfov_deg = attrs
         .fov_q6
-        .map_or(base_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
-    // `portrait_perspective` divides horizontal scale by `eff_aspect`, so pixel aspect ratio
-    // is `panel_aspect / eff_aspect`. Square pixels therefore require `eff_aspect == aspect`.
+        .map_or(portrait.fov, |q| q as f32 / 64.0)
+        .clamp(5.0, 120.0);
+    let far = portrait.far.clamp(64.0, 16384.0);
+    // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
+    // `squarePixels="true"` therefore uses `eff_aspect == aspect`.
     let eff_aspect = if attrs.square_pixels.unwrap_or(true) {
         aspect
     } else {
         1.0
     };
-
-    let eye = world_origin + rot_z(local_eye);
-    let forward = rot_z(local_fwd).normalize_or(Vec3::X);
-    let right = rot_z(local_right).normalize_or(Vec3::NEG_Y);
-    let up = rot_z(local_up).normalize_or(Vec3::Z);
-    let light_direction = rot_z(local_light).normalize_or(Vec3::Z).to_array();
-    let view_projection =
-        portrait_perspective(eye, [right, up, forward], fov_deg, eff_aspect, 4.0, far);
+    let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, 4.0, far);
+    let (light_direction, sun, ambient, environment) =
+        portrait_lighting_fields(&portrait.light, far);
+    let clear = [0.0, 0.0, 0.0, if opaque_background { 1.0 } else { 0.0 }];
     let view = View {
-        environment: None,
+        environment: Some(environment),
         sample,
         view_projection,
         light_projection: OFF_FRUSTUM_LIGHT_PROJECTION,
@@ -691,9 +655,8 @@ fn look_at_basis(eye: Vec3, target: Vec3) -> [Vec3; 3] {
 
 fn attrs_camera_view(
     attrs: &ScenePanelAttrs,
-    default_eye: Vec3,
-    default_look_at: Vec3,
-    default_fov_deg: f32,
+    scene_camera: Option<&SceneCamera>,
+    default_portrait: Option<&CookedPortrait>,
     default_square_pixels: bool,
     sample: Sample,
     aspect: f32,
@@ -705,74 +668,99 @@ fn attrs_camera_view(
             raw[2] as f32 / 64.0,
         )
     };
-    let eye = attrs.camera_origin_q6.map_or(default_eye, q6_vec);
-    let look_at = attrs.look_at_q6.map_or(default_look_at, q6_vec);
-    let fov_deg = attrs
+    let (base_eye, base_basis, base_fov, far) = if let Some(cam) = scene_camera {
+        let (fwd, right, up) = angle_vectors(cam.angles);
+        (
+            Vec3::from_array(cam.origin),
+            [right, up, fwd],
+            cam.fov,
+            8192.0_f32,
+        )
+    } else if let Some(p) = default_portrait {
+        let (fwd, right, up) = angle_vectors(p.angles);
+        (
+            Vec3::from_array(p.position),
+            [right, up, fwd],
+            p.fov,
+            p.far.clamp(64.0, 16384.0),
+        )
+    } else {
+        (Vec3::ZERO, [Vec3::X, Vec3::Z, Vec3::Y], 45.0, 4096.0)
+    };
+    let eye = attrs.camera_origin_q6.map_or(base_eye, q6_vec);
+    let basis = if let Some(look_at) = attrs.look_at_q6 {
+        look_at_basis(eye, q6_vec(look_at))
+    } else if attrs.camera_origin_q6.is_some()
+        && scene_camera.is_none()
+        && default_portrait.is_none()
+    {
+        look_at_basis(eye, Vec3::ZERO)
+    } else {
+        base_basis
+    };
+    let hfov_deg = attrs
         .fov_q6
-        .map_or(default_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
-    // Pixel aspect ratio equals `aspect / eff_aspect`; square pixels use `eff_aspect == aspect`.
+        .map_or(base_fov, |q| q as f32 / 64.0)
+        .clamp(5.0, 120.0);
+    // Horizontal-FOV projection has pixel aspect ratio `aspect / eff_aspect`;
+    // square pixels therefore use `eff_aspect == aspect`.
     let eff_aspect = if attrs.square_pixels.unwrap_or(default_square_pixels) {
         aspect
     } else {
         1.0
     };
-    let basis = look_at_basis(eye, look_at);
-    let view_projection = portrait_perspective(eye, basis, fov_deg, eff_aspect, 4.0, 4096.0);
+    let view_projection = portrait_perspective(eye, basis, hfov_deg, eff_aspect, 4.0, far);
+    let (light_direction, sun, ambient, environment) = match default_portrait {
+        Some(p) => {
+            let (ld, s, a, env) = portrait_lighting_fields(&p.light, far);
+            (ld, s, a, Some(env))
+        }
+        None => ([0.0, 0.0, 1.0], [0.0; 3], [0.0; 3], None),
+    };
     View {
-        environment: None,
+        environment,
         sample,
         view_projection,
         light_projection: OFF_FRUSTUM_LIGHT_PROJECTION,
         eye: [clamp_q16(eye.x), clamp_q16(eye.y), clamp_q16(eye.z)],
-        light_direction: Vec3::new(0.4, -0.4, 0.82).normalize_or(Vec3::Z).to_array(),
-        sun: [1.6, 1.55, 1.5],
-        ambient: [0.35, 0.4, 0.48],
-        fog_bounds: [-1024.0, -1024.0, 2048.0, 2048.0],
+        light_direction,
+        sun,
+        ambient,
+        fog_bounds: [0.0, 0.0, 1.0, 1.0],
         fog_light: 1.0,
         exposure: 1.0,
     }
 }
 
-/// Build an offscreen `<DOTAScenePanel>` camera and linear clear color from per-panel XML
-/// attributes (`map`, `unit`, `cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
+/// Build an offscreen `<DOTAScenePanel>` camera and linear clear color strictly from cooked
+/// `point_camera` entities, cooked `scripts/npc/portraits.txt` `"default"` lighting/framing,
+/// and per-panel XML overrides (`cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
 #[must_use]
 pub fn scene_panel_view(
     attrs: &ScenePanelAttrs,
+    scene_camera: Option<&SceneCamera>,
+    default_portrait: Option<&CookedPortrait>,
     sample: Sample,
     aspect: f32,
     opaque_background: bool,
 ) -> (View, [f32; 4]) {
-    let view = attrs_camera_view(
-        attrs,
-        Vec3::new(0.0, -240.0, 120.0),
-        Vec3::new(0.0, 0.0, 80.0),
-        35.0,
-        true,
-        sample,
-        aspect,
-    );
-    let clear = if opaque_background {
-        [0.03, 0.04, 0.06, 1.0]
-    } else {
-        [0.0, 0.0, 0.0, 0.0]
-    };
+    let view = attrs_camera_view(attrs, scene_camera, default_portrait, true, sample, aspect);
+    let clear = [0.0, 0.0, 0.0, if opaque_background { 1.0 } else { 0.0 }];
     (view, clear)
 }
 
-/// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring
-/// per-panel XML camera attributes (`cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
-/// Stock Panorama particle scene panels stretch across the panel unless `squarePixels="true"`.
+/// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring cooked
+/// scene cameras, `default_portrait`, and XML camera attributes (`cameraOrigin`, `lookAt`, `fov`,
+/// `squarePixels`). Stock Panorama particle scene panels stretch unless `squarePixels="true"`.
 #[must_use]
-pub fn particle_scene_view(attrs: &ScenePanelAttrs, sample: Sample, aspect: f32) -> View {
-    attrs_camera_view(
-        attrs,
-        Vec3::new(0.0, -240.0, 0.0),
-        Vec3::ZERO,
-        35.0,
-        false,
-        sample,
-        aspect,
-    )
+pub fn particle_scene_view(
+    attrs: &ScenePanelAttrs,
+    scene_camera: Option<&SceneCamera>,
+    default_portrait: Option<&CookedPortrait>,
+    sample: Sample,
+    aspect: f32,
+) -> View {
+    attrs_camera_view(attrs, scene_camera, default_portrait, false, sample, aspect)
 }
 
 #[cfg(test)]
@@ -984,7 +972,8 @@ mod tests {
     #[test]
     fn scene_and_particle_panel_views_honor_camera_attributes() {
         let default_attrs = ScenePanelAttrs::default();
-        let (base_view, base_clear) = scene_panel_view(&default_attrs, Sample::START, 1.5, true);
+        let (base_view, base_clear) =
+            scene_panel_view(&default_attrs, None, None, Sample::START, 1.5, true);
         let custom_attrs = ScenePanelAttrs {
             camera_origin_q6: Some([120 * 64, -80 * 64, 90 * 64]),
             look_at_q6: Some([0, 0, 40 * 64]),
@@ -993,19 +982,20 @@ mod tests {
             ..ScenePanelAttrs::default()
         };
         let (custom_view, custom_clear) =
-            scene_panel_view(&custom_attrs, Sample::START, 1.5, false);
+            scene_panel_view(&custom_attrs, None, None, Sample::START, 1.5, false);
         assert_ne!(base_view.view_projection, custom_view.view_projection);
         assert_ne!(base_view.eye, custom_view.eye);
-        assert_eq!(base_clear[3], 1.0);
-        assert_eq!(custom_clear[3], 0.0);
+        assert_eq!(base_clear, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(custom_clear, [0.0, 0.0, 0.0, 0.0]);
 
         let mut square_attrs = custom_attrs.clone();
         square_attrs.square_pixels = Some(true);
-        let (square_view, _) = scene_panel_view(&square_attrs, Sample::START, 1.5, false);
+        let (square_view, _) =
+            scene_panel_view(&square_attrs, None, None, Sample::START, 1.5, false);
         assert_ne!(square_view.view_projection, custom_view.view_projection);
 
-        let p_default = particle_scene_view(&default_attrs, Sample::START, 1.5);
-        let p_custom = particle_scene_view(&custom_attrs, Sample::START, 1.5);
+        let p_default = particle_scene_view(&default_attrs, None, None, Sample::START, 1.5);
+        let p_custom = particle_scene_view(&custom_attrs, None, None, Sample::START, 1.5);
         assert_ne!(p_default.view_projection, p_custom.view_projection);
         assert_ne!(p_default.eye, p_custom.eye);
     }
@@ -1038,21 +1028,34 @@ mod tests {
         };
 
         // ScenePanel defaults to square pixels (`squarePixels` omitted or `"true"`): dx == dy.
-        let (scene_default, _) = scene_panel_view(&attrs_base, Sample::START, aspect, false);
+        let (scene_default, _) =
+            scene_panel_view(&attrs_base, None, None, Sample::START, aspect, false);
         assert!(
             (step_ratio(&scene_default.view_projection) - 1.0).abs() < 1e-4,
             "default scene_panel_view must preserve 1:1 square pixels, got {}",
             step_ratio(&scene_default.view_projection)
         );
+        // Verify horizontal FOV exactness: at z = 240 with hfov = 40°, x = 240 * tan(20°) hits NDC x = +1.0.
+        let half_w_world = 240.0 * libm::tanf(20.0_f32.to_radians());
+        let edge_px = project_px(
+            &scene_default.view_projection,
+            Vec3::new(half_w_world, 0.0, 0.0),
+        );
+        assert!(
+            (edge_px[0] - panel_w).abs() < 1e-2,
+            "horizontal FOV must map half-width {half_w_world} to right edge {panel_w}, got {}",
+            edge_px[0]
+        );
         let mut attrs_true = attrs_base.clone();
         attrs_true.square_pixels = Some(true);
-        let (scene_sq, _) = scene_panel_view(&attrs_true, Sample::START, aspect, false);
+        let (scene_sq, _) = scene_panel_view(&attrs_true, None, None, Sample::START, aspect, false);
         assert!((step_ratio(&scene_sq.view_projection) - 1.0).abs() < 1e-4);
 
         // Explicit squarePixels="false" stretches by panel aspect (`16/9`).
         let mut attrs_false = attrs_base.clone();
         attrs_false.square_pixels = Some(false);
-        let (scene_stretch, _) = scene_panel_view(&attrs_false, Sample::START, aspect, false);
+        let (scene_stretch, _) =
+            scene_panel_view(&attrs_false, None, None, Sample::START, aspect, false);
         assert!(
             (step_ratio(&scene_stretch.view_projection) - aspect).abs() < 1e-4,
             "squarePixels=false must stretch by aspect {aspect}, got {}",
@@ -1060,9 +1063,9 @@ mod tests {
         );
 
         // ParticleScenePanel stretches when omitted and locks 1:1 when `squarePixels="true"`.
-        let part_default = particle_scene_view(&attrs_base, Sample::START, aspect);
+        let part_default = particle_scene_view(&attrs_base, None, None, Sample::START, aspect);
         assert!((step_ratio(&part_default.view_projection) - aspect).abs() < 1e-4);
-        let part_sq = particle_scene_view(&attrs_true, Sample::START, aspect);
+        let part_sq = particle_scene_view(&attrs_true, None, None, Sample::START, aspect);
         assert!((step_ratio(&part_sq.view_projection) - 1.0).abs() < 1e-4);
 
         // Keep eye used cleanly.

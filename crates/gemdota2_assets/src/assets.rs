@@ -212,4 +212,27 @@ impl Assets {
             }
         }
     }
+
+    /// True if any slot covered by `request` is still `Pending`.
+    #[must_use]
+    pub fn is_request_pending(&self, pack: &Pack, request: Request) -> bool {
+        if request.graph != self.graph || request.epoch != self.epoch {
+            return false;
+        }
+        pack.range(request).is_ok_and(|range| {
+            self.slots[range]
+                .iter()
+                .any(|slot| matches!(slot, Slot::Pending))
+        })
+    }
+
+    /// True if every shard in the transitive dependency closure of `key` is resolved
+    /// (`Ready` or `Missing`, with zero `Pending` shards remaining).
+    #[must_use]
+    pub fn is_closure_resolved<T: Asset>(&self, pack: &Pack, key: AssetKey<T>) -> bool {
+        pack.closure(key, self.epoch).is_ok_and(|reqs| {
+            reqs.into_iter()
+                .all(|req| !self.is_request_pending(pack, req))
+        })
+    }
 }

@@ -1,0 +1,725 @@
+//! Wave C1 deterministic GPU residency, isolated 3D portrait, and text gradient tests.
+//!
+//! Zero goldens: every test verifies structural invariants, bitwise multi-permutation /
+//! post-device-loss determinism, `mid_match_rebuild_count == 0`, and full-map bucket budgets.
+
+use dotaoss_proto::{AbilitySlot, HeroId, Team, Vec2};
+use gemdota2_assets::{
+    AssetState, Cache,
+    cook::{inspect_replay, options_from_replay},
+};
+use gemdota2_draw::{
+    Delta, Gradient, GradientStop, Overlay, PORTABLE_MAX_BUFFER_BYTES, Page, PageFormat, Quad,
+    QuadIndex, Sample,
+};
+use gemdota2_engine::api::{Action, Clock, Control, Input, Instant, Perspective, Phase, Tick};
+use gemdota2_feed::Match;
+use gemdota2_present::{Presenter, gpu};
+use gemdota2_render::{Batching, Config, Epoch, Renderer, Scene, Upload, View};
+use gemdota2_testkit::{Client, Expected, Manual, Server, expect};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const VIEWPORT: [u32; 2] = [640, 360];
+
+fn at(nanos: u64) -> Instant {
+    Clock::new(Manual { nanos }).now().expect("manual clock")
+}
+
+struct ResidencyFixture {
+    replay_bytes: Vec<u8>,
+    pack_dir: PathBuf,
+    target_tick: u32,
+    moved_tick: u32,
+}
+
+static FIXTURE: OnceLock<ResidencyFixture> = OnceLock::new();
+
+fn to_asset_tier(tier: gemdota2_render::Tier) -> gemdota2_assets::Tier {
+    match tier {
+        gemdota2_render::Tier::Bc => gemdota2_assets::Tier::Bc,
+        gemdota2_render::Tier::Astc => gemdota2_assets::Tier::Astc,
+        gemdota2_render::Tier::Etc2 => gemdota2_assets::Tier::Etc2,
+    }
+}
+
+fn residency_fixture(tier: gemdota2_render::Tier) -> &'static ResidencyFixture {
+    FIXTURE.get_or_init(|| {
+        let dir = env::temp_dir().join(format!("gemdota2_residency_fix_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("create residency fixture dir");
+        let replay_path = dir.join("residency.drp");
+        super::remove_if_exists(&replay_path);
+
+        let (target_tick, moved_tick) = {
+            let server = Server::demo_recording(replay_path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+            let stamp = radiant.frame().presented();
+            radiant.act(Input::Play(stamp, Action::Learn(AbilitySlot(0))));
+            for _ in 0..4 {
+                Client::step(&mut radiant, &mut dire);
+            }
+            let t0 = radiant.frame().header().tick;
+            // Move Radiant Axe across the map so live world position & facing change significantly.
+            let stamp = radiant.frame().presented();
+            radiant.act(Input::Play(
+                stamp,
+                Action::Move(Vec2::from_ints(9200, 9200)),
+            ));
+            for _ in 0..24 {
+                Client::step(&mut radiant, &mut dire);
+            }
+            let t1 = radiant.frame().header().tick;
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+            (t0, t1)
+        };
+
+        let replay_bytes = fs::read(&replay_path).expect("read residency replay");
+        let dota_dir = PathBuf::from(env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+        let summary = inspect_replay(&replay_path).expect("inspect residency replay");
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = to_asset_tier(tier);
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        let pack_dir = super::pack_cache::ensure_dual_pack(&options);
+        super::remove_if_exists(&replay_path);
+
+        ResidencyFixture {
+            replay_bytes,
+            pack_dir,
+            target_tick,
+            moved_tick,
+        }
+    })
+}
+
+fn create_readback_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("residency-target"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+fn lcg_shuffle(mut indices: Vec<usize>, mut state: u64) -> Vec<usize> {
+    let n = indices.len();
+    for i in (1..n).rev() {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let j = ((state >> 33) as usize) % (i + 1);
+        indices.swap(i, j);
+    }
+    indices
+}
+
+#[test]
+fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-perm"), true))
+        .expect("headless GPU");
+    let tier = ctx.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    let probe_epoch = gemdota2_assets::Epoch::new(1);
+    let shard_count = pack.requests(probe_epoch).count();
+    let forward: Vec<usize> = (0..shard_count).collect();
+    let reverse: Vec<usize> = (0..shard_count).rev().collect();
+    let shuffled: Vec<usize> = lcg_shuffle((0..shard_count).collect(), 0x5EED_C101_0001_u64);
+    let perms = [forward, reverse, shuffled];
+
+    let mut digests = Vec::with_capacity(3);
+    let mut colors = Vec::with_capacity(3);
+    let mut depths = Vec::with_capacity(3);
+    let mut mid_rebuilds = Vec::with_capacity(3);
+    let mut init_rebuilds = Vec::with_capacity(3);
+    let mut resident_models = Vec::with_capacity(3);
+    let mut staged_bytes = Vec::with_capacity(3);
+
+    for perm in &perms {
+        let session = Match::recording(
+            fix.replay_bytes.clone(),
+            at(0),
+            Perspective::Team(Team::Radiant),
+        )
+        .expect("open recording");
+        let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+        presenter
+            .attach_gpu(
+                ctx.device.clone(),
+                ctx.queue.clone(),
+                FORMAT,
+                VIEWPORT,
+                Batching::Indirect,
+            )
+            .expect("attach GPU");
+        let epoch = presenter
+            .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+            .expect("mount pack");
+        let reqs: Vec<_> = pack.requests(epoch).collect();
+        let target = create_readback_target(&ctx.device, VIEWPORT);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+        presenter
+            .input(
+                at(1_000_000),
+                Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+            )
+            .expect("seek target tick");
+
+        // Stream shards in 4 chunks, presenting between chunks to exercise incremental admission
+        // without rebuilding the GPU scene.
+        let chunk_size = (perm.len() / 4).max(1);
+        let stream_at = at(2_000_000);
+        for chunk in perm.chunks(chunk_size) {
+            for &ord in chunk {
+                let req = reqs[ord];
+                let completion = cache.load(&pack, req).expect("load shard");
+                presenter
+                    .on_pack_ready(stream_at, completion)
+                    .expect("publish shard");
+            }
+            presenter.hydrate_pack(stream_at);
+            presenter
+                .present(stream_at, &view)
+                .expect("incremental present");
+        }
+        presenter.hydrate_pack(stream_at);
+        presenter.center_on_hero(stream_at);
+        // Present at one shared canonical timestamp so animations & UI clock match identically.
+        let final_at = at(500_000_000);
+        presenter.center_on_hero(final_at);
+        let stats = presenter.present(final_at, &view).expect("final present");
+        expect(
+            stats.is_some(),
+            Expected::contract("final present renders a frame", true),
+        );
+        let snap = pollster::block_on(presenter.snapshot(&target)).expect("readback snapshot");
+        let digest = presenter.last_frame_digest().expect("frame digest");
+
+        digests.push(digest);
+        colors.push(snap.color);
+        depths.push(snap.depth);
+        mid_rebuilds.push(presenter.mid_match_rebuild_count());
+        init_rebuilds.push(presenter.scene_rebuild_count());
+        resident_models.push(presenter.resident_model_count());
+        staged_bytes.push(presenter.staging_uploaded_bytes());
+    }
+
+    expect(
+        (
+            mid_rebuilds.as_slice(),
+            init_rebuilds.as_slice(),
+            digests[0] == digests[1] && digests[1] == digests[2],
+            colors[0] == colors[1] && colors[1] == colors[2],
+            depths[0] == depths[1] && depths[1] == depths[2],
+            resident_models.iter().all(|&m| m > 0),
+            staged_bytes.iter().all(|&b| b > 0),
+        ),
+        Expected::contract(
+            "3 shard-arrival permutations yield zero mid-match rebuilds, single init, and bitwise-identical FrameDigest, RGBA8, and Depth32F",
+            (
+                &[0_u64, 0, 0][..],
+                &[1_u64, 1, 1][..],
+                true,
+                true,
+                true,
+                true,
+                true,
+            ),
+        ),
+    );
+}
+
+#[test]
+fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
+    let ctx1 = pollster::block_on(gpu::request_headless(Some("residency-dev1"), true))
+        .expect("headless GPU 1");
+    let tier = ctx1.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    let session = Match::recording(
+        fix.replay_bytes.clone(),
+        at(0),
+        Perspective::Team(Team::Radiant),
+    )
+    .expect("open recording");
+    let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+    presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    presenter
+        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
+        .expect("initial needed shards");
+    presenter
+        .input(
+            at(1_000_000),
+            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+        )
+        .expect("seek");
+    presenter
+        .attach_gpu(
+            ctx1.device.clone(),
+            ctx1.queue.clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU 1");
+
+    // Advance & pull any shards required once the match frame is active.
+    let frame_at = at(200_000_000);
+    let target1 = create_readback_target(&ctx1.device, VIEWPORT);
+    let view1 = target1.create_view(&wgpu::TextureViewDescriptor::default());
+    presenter.present(frame_at, &view1).expect("warmup present");
+    presenter
+        .feed_needed_shards(frame_at, &pack, |p, req| cache.load(p, req))
+        .expect("match needed shards");
+    presenter.center_on_hero(frame_at);
+    presenter
+        .present(frame_at, &view1)
+        .expect("present device 1");
+    let snap1 = pollster::block_on(presenter.snapshot(&target1)).expect("snapshot device 1");
+    let digest1 = presenter.last_frame_digest().expect("digest 1");
+
+    // Simulate GPU device loss by attaching a completely fresh wgpu::Device + wgpu::Queue.
+    let ctx2 = pollster::block_on(gpu::request_headless(Some("residency-dev2"), true))
+        .expect("headless GPU 2");
+    presenter
+        .attach_gpu(
+            ctx2.device.clone(),
+            ctx2.queue.clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("re-attach GPU 2 after device loss");
+    let target2 = create_readback_target(&ctx2.device, VIEWPORT);
+    let view2 = target2.create_view(&wgpu::TextureViewDescriptor::default());
+    presenter
+        .present(frame_at, &view2)
+        .expect("present device 2");
+    let snap2 = pollster::block_on(presenter.snapshot(&target2)).expect("snapshot device 2");
+    let digest2 = presenter.last_frame_digest().expect("digest 2");
+
+    expect(
+        (
+            digest1 == digest2,
+            snap1.color == snap2.color,
+            snap1.depth == snap2.depth,
+            presenter.mid_match_rebuild_count(),
+            presenter.resident_model_count() > 0,
+        ),
+        Expected::contract(
+            "post-device-loss re-admission on a fresh wgpu::Device produces bitwise-identical FrameDigest, RGBA8, and Depth32F",
+            (true, true, true, 0_u64, true),
+        ),
+    );
+}
+
+#[test]
+fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-demand"), true))
+        .expect("headless GPU");
+    let tier = ctx.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    // 1. Offline menu phase only pulls UI/audio/menu-background shards, leaving match hero shards Pending.
+    let mut menu_presenter = Presenter::new(Match::network(), at(0), VIEWPORT);
+    menu_presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc.clone()))
+        .expect("mount pack on menu");
+    let menu_loaded = menu_presenter
+        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
+        .expect("menu needed shards");
+    let menu_census = menu_presenter.pack_census().expect("menu census");
+
+    // 2. Match session loads full map + active heroes on demand, with zero bucket drops on maps/dota.vpk.
+    let session = Match::recording(
+        fix.replay_bytes.clone(),
+        at(0),
+        Perspective::Team(Team::Radiant),
+    )
+    .expect("open recording");
+    let mut match_presenter = Presenter::new(session, at(0), VIEWPORT);
+    match_presenter
+        .mount_pack(at(0), Arc::clone(&pack), Some(desc))
+        .expect("mount pack on match");
+    match_presenter
+        .feed_needed_shards(at(0), &pack, |p, req| cache.load(p, req))
+        .expect("initial match shards");
+    match_presenter
+        .attach_gpu(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            FORMAT,
+            VIEWPORT,
+            Batching::Indirect,
+        )
+        .expect("attach GPU");
+    match_presenter
+        .input(
+            at(1_000_000),
+            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+        )
+        .expect("seek");
+
+    let target = create_readback_target(&ctx.device, VIEWPORT);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    match_presenter
+        .present(at(2_000_000), &view)
+        .expect("first match present");
+    let match_extra = match_presenter
+        .feed_needed_shards(at(18_000_000), &pack, |p, req| cache.load(p, req))
+        .expect("on-demand hero shards");
+    match_presenter
+        .present(at(34_000_000), &view)
+        .expect("second match present");
+
+    // Verify full maps/dota.vpk uploads under the 2048 world bucket budget with zero dropped buckets.
+    let app = match_presenter.client().session().app();
+    let (p_ref, a_ref) = (
+        app.pack().expect("mounted pack"),
+        app.assets().expect("mounted assets"),
+    );
+    let wlink = app
+        .descriptor()
+        .and_then(|d| d.map_world)
+        .expect("descriptor map_world");
+    let wkey = p_ref.key(wlink).expect("world key");
+    let AssetState::Ready(world) = a_ref.get(wkey) else {
+        panic!("expected ready map world after on-demand match load");
+    };
+    let mut upload = Upload::new(p_ref, a_ref, 768 << 20);
+    let (_uploaded, world_stats) = upload
+        .world_with_stats(world, 2048, PORTABLE_MAX_BUFFER_BYTES)
+        .expect("upload full map world");
+
+    expect(
+        (
+            menu_loaded > 0,
+            menu_census.pending > 0,
+            match_extra > 0 || match_presenter.resident_model_count() > 0,
+            match_presenter.mid_match_rebuild_count(),
+            match_presenter.scene_rebuild_count(),
+            world_stats.dropped_bucket_budget,
+            world_stats.uploaded_buckets > 0,
+        ),
+        Expected::contract(
+            "menu leaves unused hero shards pending, match admits heroes on-demand with 0 mid-match rebuilds, and full map uploads with 0 dropped buckets",
+            (true, true, true, 0_u64, 1_u64, 0_usize, true),
+        ),
+    );
+}
+
+#[test]
+fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_movement() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-portrait"), true))
+        .expect("headless GPU");
+    let tier = ctx.tier.expect("compression tier");
+    let fix = residency_fixture(tier);
+    let cache = Cache::new(&fix.pack_dir);
+    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let pack = Arc::new(pack);
+
+    let run_at_tick = |tick: u32| {
+        let session = Match::recording(
+            fix.replay_bytes.clone(),
+            at(0),
+            Perspective::Team(Team::Radiant),
+        )
+        .expect("open recording");
+        let mut presenter = Presenter::new(session, at(0), VIEWPORT);
+        presenter
+            .feed_all_shards(at(0), Arc::clone(&pack), Some(desc.clone()), |p, req| {
+                cache.load(p, req)
+            })
+            .expect("feed shards");
+        presenter
+            .attach_gpu(
+                ctx.device.clone(),
+                ctx.queue.clone(),
+                FORMAT,
+                VIEWPORT,
+                Batching::Indirect,
+            )
+            .expect("attach GPU");
+        presenter
+            .input(
+                at(1_000_000),
+                Input::Transport(Control::Seek(Tick::from_record(tick))),
+            )
+            .expect("seek");
+        let t = at(10_000_000);
+        presenter.center_on_hero(t);
+        let target = create_readback_target(&ctx.device, VIEWPORT);
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        presenter.present(t, &view).expect("present");
+        let prepared = presenter
+            .client_mut()
+            .prepare_frame(t)
+            .expect("prepare frame")
+            .expect("prepared");
+        let sp = prepared
+            .draw
+            .overlay
+            .offscreen
+            .scene_panels
+            .first()
+            .cloned()
+            .expect("HUD portrait scene panel");
+        let hero_pos = presenter
+            .client()
+            .match_snapshot(t)
+            .frame
+            .and_then(|f| {
+                f.hero(dotaoss_proto::SlotId(0))
+                    .map(|h| h.observation().pos)
+            })
+            .expect("radiant hero pos");
+        let snap = pollster::block_on(presenter.snapshot(&target)).expect("snapshot");
+        (sp, hero_pos, snap.color)
+    };
+
+    let (sp0, pos0, rgba0) = run_at_tick(fix.target_tick);
+    let (sp1, pos1, _rgba1) = run_at_tick(fix.moved_tick);
+
+    let all_at_origin_0 = !sp0.actors.is_empty()
+        && sp0
+            .actors
+            .iter()
+            .all(|a| a.bracket[0].xy == [0, 0] && a.bracket[0].facing == 0);
+    let all_at_origin_1 = !sp1.actors.is_empty()
+        && sp1
+            .actors
+            .iter()
+            .all(|a| a.bracket[0].xy == [0, 0] && a.bracket[0].facing == 0);
+    let view_invariant = sp0.view.view_projection == sp1.view.view_projection;
+    let has_bg = sp0.background.is_some();
+    let has_non_uniform_frame = rgba0
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[..3] != rgba0[..3]);
+
+    expect(
+        (
+            pos0 != pos1,
+            all_at_origin_0,
+            all_at_origin_1,
+            view_invariant,
+            has_bg,
+            has_non_uniform_frame,
+        ),
+        Expected::contract(
+            "isolated <DOTAPortrait> stages actors at origin (0,0,0) with cooked background and camera invariant to live hero world movement",
+            (true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn text_gradient_spans_full_label_box_across_varying_glyph_heights() {
+    let ctx = pollster::block_on(gpu::request_headless(Some("residency-text-grad"), true))
+        .expect("headless GPU");
+    let size = [128_u32, 64_u32];
+    let config = Config {
+        size,
+        format: PageFormat::Rgba8UnormSrgb,
+        shadow_size: 256,
+        batching: Batching::Direct,
+        timestamps: false,
+        max_bytes: 64 << 20,
+    };
+    // 4x4 opaque glyph coverage atlas (red channel = 255).
+    let glyph_bytes = vec![255_u8; 4 * 4];
+    let dummy_page = vec![255_u8; 4];
+    let pages = [
+        Page {
+            size: [4, 4],
+            display: [4, 4],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &glyph_bytes,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_page,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(1),
+        first_sequence: 1,
+        pages: &[],
+        materials: &[],
+        models: &[],
+        fog_size: [4, 4],
+        overlay: Some(Overlay {
+            pages: &pages,
+            capacity: 16,
+        }),
+    };
+    let mut renderer = Renderer::new(&ctx.device, &ctx.queue, config, &scene).expect("renderer");
+
+    // Vertical red-to-blue gradient across the label box.
+    let grad = Gradient {
+        radial: false,
+        points: [0.0, 0.0, 0.0, 1.0],
+        radii: [0.0, 0.0],
+        stop_count: 2,
+        stops: [
+            GradientStop {
+                offset: 0.0,
+                srgb: [1.0, 0.0, 0.0, 1.0],
+            },
+            GradientStop {
+                offset: 1.0,
+                srgb: [0.0, 0.0, 1.0, 1.0],
+            },
+            GradientStop::default(),
+            GradientStop::default(),
+            GradientStop::default(),
+            GradientStop::default(),
+            GradientStop::default(),
+            GradientStop::default(),
+        ],
+    };
+    let q6 = |px: i32| px * 64;
+    let rect_corners = |x0: i32, y0: i32, x1: i32, y1: i32| {
+        [
+            [q6(x0), q6(y0)],
+            [q6(x1), q6(y0)],
+            [q6(x1), q6(y1)],
+            [q6(x0), q6(y1)],
+        ]
+    };
+    let clip = [0, 0, q6(size[0] as i32), q6(size[1] as i32)];
+    // Tall glyph [10..30, 8..48] and short glyph [34..54, 28..48] in one contiguous text run.
+    let tall = Quad {
+        corners: rect_corners(10, 8, 30, 48),
+        clip,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [1.0; 4],
+        mask: true,
+        opacity_brush: 1,
+        ..Quad::default()
+    };
+    let short = Quad {
+        corners: rect_corners(34, 28, 54, 48),
+        clip,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [1.0; 4],
+        mask: true,
+        opacity_brush: 1,
+        ..Quad::default()
+    };
+    let grads = [grad];
+    let quads = [tall, short];
+    let changes = [
+        Delta::Gradients(&grads),
+        Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &quads,
+        },
+    ];
+    renderer
+        .apply(gemdota2_draw::Batch {
+            epoch: Epoch::new(1),
+            sequence: 1,
+            changes: &changes,
+        })
+        .expect("apply overlay batch");
+
+    let target = create_readback_target(&ctx.device, size);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let dummy_view = View {
+        environment: None,
+        sample: Sample::from_q16(0),
+        view_projection: identity,
+        light_projection: identity,
+        eye: [0, 0, 0],
+        light_direction: [0.0, 0.0, 1.0],
+        sun: [1.0, 1.0, 1.0],
+        ambient: [0.2, 0.2, 0.2],
+        fog_bounds: [0.0, 0.0, 1.0, 1.0],
+        fog_light: 1.0,
+        exposure: 1.0,
+    };
+    renderer.draw(dummy_view, &view).expect("draw overlay");
+    let snap = pollster::block_on(renderer.snapshot(&target)).expect("snapshot overlay");
+
+    let sample_rgb = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * size[0] + x) * 4) as usize;
+        [snap.color[i], snap.color[i + 1], snap.color[i + 2]]
+    };
+    // Both pixels lie at y = 36 (inside the overlap [28..48] of the tall [8..48] and short [28..48] glyphs).
+    // With label-box evaluation, both evaluate at t = (36 - 8) / (48 - 8) = 0.70 (predominantly blue).
+    // Per-glyph evaluation would evaluate the short glyph at t = (36 - 28) / 20 = 0.40 (redder than blue!).
+    let tall_px = sample_rgb(20, 36);
+    let short_px = sample_rgb(44, 36);
+    let tall_top = sample_rgb(20, 12);
+
+    let delta_r = tall_px[0].abs_diff(short_px[0]);
+    let delta_b = tall_px[2].abs_diff(short_px[2]);
+    expect(
+        (
+            delta_r <= 2,
+            delta_b <= 2,
+            short_px[2] > short_px[0],
+            tall_top[0] > tall_top[2],
+        ),
+        Expected::contract(
+            "text color: gradient(...) evaluates across the shared label bounding box so tall and short glyphs match at equal Y",
+            (true, true, true, true),
+        ),
+    );
+}

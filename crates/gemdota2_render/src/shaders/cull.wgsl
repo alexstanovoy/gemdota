@@ -5,7 +5,7 @@
 @group(0) @binding(4) var<storage, read_write> draws: array<GpuDraw>;
 
 fn passes(slot: GpuSlot, bucket: GpuBucket) -> bool {
-    if slot.live == 0u { return false; }
+    if slot.live != 1u { return false; }
     let center = origin(slot, frame.fraction) >> vec3u(16u);
     let delta = min(vec3u(abs(center - (frame.eye.xyz >> vec3u(16u)))), vec3u(32768u));
     let distance = dot(delta, delta);

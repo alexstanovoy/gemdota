@@ -24,15 +24,22 @@ pub use menu::{
 };
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
+use gemdota2_anim::{Age, BoneMatrices, PoseInputs, PoseSampler, SequenceGraph};
 use gemdota2_assets::{
-    Census, Completion, Descriptor, Epoch as AssetEpoch, Link, Pack, Request, Texture,
+    Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
+    Link, Model, Pack, ParticleBinding, ParticleSet, Request, SceneCamera, SourceMap,
+    SourcePanorama, SourceSound, Texture, World,
+    appearance::Portrait as CookedPortrait,
+    texture::{Class, Packing, Role},
 };
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
 use gemdota2_draw::{
-    Bone, DrawError, DrawFrame, FrameDigest, GameMicros, OverlayFrame, OverlayPageId, OwnedPage,
-    ParticleFrame, ParticleScenePass, ResidencyKey, Sample, ScenePanelPass, overlay::Publication,
+    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, GameMicros, Instance,
+    MAX_PARTICLE_DRAWS, OverlayFrame, OverlayPageId, OwnedPage, ParticleDraw, ParticleFrame,
+    ParticleRow, ParticleScenePass, PortraitBackground, ResidencyKey, Sample, ScenePanelPass,
+    Transform as DrawTransform, overlay::Publication,
 };
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
@@ -41,6 +48,13 @@ use gemdota2_engine::api::{
     WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
+use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
+use gemdota2_particles::{
+    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, GameTime as FxTime,
+    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3,
+    bridge::SystemDefinition,
+    gpu::{Particle as FxParticle, State as FxGpuState},
+};
 use gemdota2_ui::{Pointer, Viewport};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -172,6 +186,10 @@ pub struct Client {
     hydration_cache: Option<Arc<hydrate::HydrationCache>>,
     hydrated: hydrate::Hydrated,
     overlay_pages: overlay_pages::OverlayPageRegistry,
+    requested_templates: BTreeSet<String>,
+    portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
+    ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
+    ui_particle_sims: BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     viewport: [u32; 2],
     cursor: [u32; 2],
     pan_keys: [bool; 4],
@@ -210,6 +228,10 @@ impl Client {
             hydration_cache: None,
             hydrated: hydrate::Hydrated::default(),
             overlay_pages: overlay_pages::OverlayPageRegistry::new(),
+            requested_templates: BTreeSet::new(),
+            portrait_graphs: BTreeMap::new(),
+            ui_particle_defs: BTreeMap::new(),
+            ui_particle_sims: BTreeMap::new(),
             viewport: clamped,
             cursor: [clamped[0] / 2, clamped[1] / 2],
             pan_keys: [false; 4],
@@ -262,6 +284,10 @@ impl Client {
             ..hydrate::Hydrated::default()
         };
         self.overlay_pages.reset();
+        self.requested_templates.clear();
+        self.portrait_graphs.clear();
+        self.ui_particle_defs.clear();
+        self.ui_particle_sims.clear();
         self.cast.reset();
         self.effects.reset_compiled();
         self.hud.clear();
@@ -336,6 +362,136 @@ impl Client {
             .app()
             .assets()
             .map(gemdota2_assets::Assets::census)
+    }
+
+    /// Deduplicated pending shard requests driven strictly by current phase, active UI,
+    /// active match world, and observed/inspected hero & unit templates. Unpicked heroes'
+    /// 3D shards remain untouched until requested.
+    #[must_use]
+    pub fn desired_shard_requests(&self) -> Vec<Request> {
+        let app = self.session.app();
+        let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
+            return Vec::new();
+        };
+        let epoch = assets.epoch();
+        let mut out: BTreeMap<usize, Request> = BTreeMap::new();
+        // Core UI layouts/styles/fonts/locales, audio, and terrain navigation grid.
+        for key in pack.keys::<SourcePanorama>() {
+            push_closure_requests(pack, assets, epoch, key, &mut out);
+        }
+        for key in pack.keys::<SourceSound>() {
+            push_closure_requests(pack, assets, epoch, key, &mut out);
+        }
+        for key in pack.keys::<SourceMap>() {
+            push_closure_requests(pack, assets, epoch, key, &mut out);
+        }
+        for &link in self
+            .hydrated
+            .hud_texture_links
+            .iter()
+            .chain(&self.hydrated.menu_texture_links)
+            .chain(self.hydrated.hud_image_links.values())
+        {
+            push_link_closure(pack, assets, epoch, link, &mut out);
+        }
+
+        let phase = app.phase();
+        let in_match = matches!(phase, Phase::Starting | Phase::Playing | Phase::Ended(_));
+        if let Some(desc) = app.descriptor() {
+            if let Some(minimap) = desc.hud_art.minimap {
+                push_link_closure(pack, assets, epoch, minimap, &mut out);
+            }
+            for tex in [
+                desc.hud_art.minimap_art.tower,
+                desc.hud_art.minimap_art.barracks,
+                desc.hud_art.minimap_art.ancient,
+                desc.hud_art.minimap_art.building,
+                desc.hud_art.minimap_art.ward_obs,
+                desc.hud_art.minimap_art.ward_sentry,
+                desc.hud_art.minimap_art.courier,
+                desc.hud_art.minimap_art.rune,
+                desc.hud_art.minimap_art.ping,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                push_link_closure(pack, assets, epoch, tex, &mut out);
+            }
+            for h in &desc.hud_art.heroes {
+                for tex in [h.portrait, h.selection_portrait, h.minimap_icon]
+                    .into_iter()
+                    .flatten()
+                {
+                    push_link_closure(pack, assets, epoch, tex, &mut out);
+                }
+            }
+            for icon in desc.hud_art.abilities.iter().chain(&desc.hud_art.items) {
+                push_link_closure(pack, assets, epoch, icon.texture, &mut out);
+            }
+            if let Some(bg) = desc
+                .default_portrait
+                .as_ref()
+                .and_then(|p| p.background.as_ref())
+            {
+                push_link_closure(pack, assets, epoch, bg.material, &mut out);
+            }
+            // Standalone menu/pick scene-panel worlds & UI particle systems.
+            for sw in &desc.scene_worlds {
+                push_link_closure(pack, assets, epoch, sw.world, &mut out);
+                for em in &sw.particles {
+                    push_link_closure(pack, assets, epoch, em.set, &mut out);
+                }
+            }
+            for p in &desc.ui_particles {
+                push_link_closure(pack, assets, epoch, p.set, &mut out);
+            }
+            if in_match {
+                if let Some(world) = desc.map_world {
+                    push_link_closure(pack, assets, epoch, world, &mut out);
+                }
+                if let Some(flow) = desc.water_flow {
+                    push_link_closure(pack, assets, epoch, flow, &mut out);
+                }
+                for ab in &desc.ability_particles {
+                    push_link_closure(pack, assets, epoch, ab.set, &mut out);
+                }
+            }
+            // On-demand Appearance closures strictly for observed/picked/inspected templates.
+            let mut needed_names: BTreeSet<&str> = self
+                .requested_templates
+                .iter()
+                .map(String::as_str)
+                .collect();
+            for seat in app.lobby().seats {
+                if let Some(hero) = seat.hero
+                    && let Some(def) = dotaoss_core::hero_def(hero)
+                {
+                    needed_names.insert(def.key);
+                }
+            }
+            for name in needed_names {
+                if let Ok(idx) = desc
+                    .appearances
+                    .binary_search_by(|b| b.name.as_str().cmp(name))
+                {
+                    push_link_closure(
+                        pack,
+                        assets,
+                        epoch,
+                        desc.appearances[idx].appearance,
+                        &mut out,
+                    );
+                }
+            }
+        } else {
+            for key in pack.keys::<World>() {
+                push_closure_requests(pack, assets, epoch, key, &mut out);
+            }
+            for key in pack.keys::<Appearance>() {
+                push_closure_requests(pack, assets, epoch, key, &mut out);
+            }
+        }
+        out.into_values().collect()
     }
 
     /// Diagnostic snapshot of mounted subsystems (world, terrain, actors, HUD, audio, particles).
@@ -759,11 +915,14 @@ impl Client {
             particles_changed = self.hydrated.particle_textures.len() != before_tex;
         }
 
-        // 4. Audio (Routing + Catalog + Media + Soundtrack) initialized from real authority/viewpoint.
+        // 4. Audio (Routing + Catalog + Media + Soundtrack) initialized as soon as sound shards
+        //    are resolved, without blocking on unrequested hero/world shards.
         let mut mounted_audio = None;
         if !self.hydrated.audio_hydrated
             && self.audio.soundtrack.is_none()
-            && assets.census().pending == 0
+            && !pack
+                .keys::<SourceSound>()
+                .any(|key| matches!(assets.get(key), AssetState::Pending))
             && let Some(desc) = desc
             && let Some(rate) = app.rate()
         {
@@ -774,7 +933,7 @@ impl Client {
             let game_tick = snap.frame.as_ref().map_or(0, WorldFrame::game_tick);
             let world_epoch = snap.frame.as_ref().map(|f| f.header().epoch);
             let (audio_view, seed, _) = audio::audio_identity(perspective, seat, match_id);
-            let audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
+            let mut audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
             let cache_ref = self.hydrated.shared_cache.as_deref();
             if let Some((routing, media, mut track)) = hydrate::build_audio_cached(
                 pack,
@@ -790,6 +949,22 @@ impl Client {
                 cache_ref,
                 &mut self.hydrated.errors,
             ) {
+                if self.audio.horizon.0 > 0 {
+                    audio_epoch = self.audio.next_epoch(world_epoch.unwrap_or(0));
+                    if track
+                        .reset(
+                            audio_epoch,
+                            audio_view,
+                            seed,
+                            self.audio.horizon,
+                            game_tick,
+                            gemdota2_audio::End::Reset,
+                        )
+                        .is_err()
+                    {
+                        self.audio.reproject_errors = self.audio.reproject_errors.saturating_add(1);
+                    }
+                }
                 if let Some(pb) = snap.playback {
                     let speed = (!pb.paused).then_some(pb.speed);
                     if track.speed(speed).is_err() {
@@ -802,19 +977,65 @@ impl Client {
                 self.hydrated.audio_hydrated = true;
             }
         }
-        // 5. Propagate newly resident pack image display dimensions to every mounted UI surface
-        //    whenever late pack shards advance residency_version.
+        // 5. Propagate newly resident pack textures and image display dimensions to every mounted
+        //    UI surface whenever late pack shards advance residency_version.
         let mut ui_sizes_updated = false;
         if self.hydrated.last_residency_version != version {
             let shared_ref = self.hydrated.panorama_shared.as_deref();
-            if !hud_mounted
-                && let Some((hud, surface)) = &mut self.hud.hud
-                && hydrate::register_ui_stock_image_sizes(pack, assets, hud.ui_mut(), shared_ref)
-                && surface.invalidate(hud.ui()).is_ok()
-            {
-                ui_sizes_updated = true;
+            if !hud_mounted && self.hud.is_mounted() {
+                let sizes_changed = self.hud.hud.as_mut().is_some_and(|(hud, _)| {
+                    hydrate::register_ui_stock_image_sizes(pack, assets, hud.ui_mut(), shared_ref)
+                });
+                let before_pages = self.overlay_pages.len();
+                let (texture_regions, regions) = hydrate::register_overlay_textures(
+                    &mut self.overlay_pages,
+                    pack,
+                    assets,
+                    &self.hydrated.hud_texture_links,
+                    &self.hydrated.hud_image_links,
+                );
+                let regions_grew = self.overlay_pages.len() != before_pages
+                    || self.hud.hud.as_ref().is_some_and(|(_, surf)| {
+                        surf.texture_regions != texture_regions
+                            || regions.keys().any(|k| !surf.regions.contains_key(k))
+                    });
+                if sizes_changed || regions_grew {
+                    match self.hud.set_regions(texture_regions, regions) {
+                        Ok(()) => ui_sizes_updated = true,
+                        Err(_) => {
+                            self.hydrated.errors.hud_layout =
+                                self.hydrated.errors.hud_layout.saturating_add(1);
+                        }
+                    }
+                }
             }
-            if let Ok(true) = self.menu.sync_stock_image_sizes(pack, assets, shared_ref) {
+            let menu_sizes_changed = matches!(
+                self.menu.sync_stock_image_sizes(pack, assets, shared_ref),
+                Ok(true)
+            );
+            if !menu_mounted
+                && (self.menu.has_dashboard()
+                    || self.menu.has_selection()
+                    || self.menu.has_settings())
+            {
+                let before_pages = self.overlay_pages.len();
+                let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
+                    &mut self.overlay_pages,
+                    pack,
+                    assets,
+                    &self.hydrated.menu_texture_links,
+                    &self.hydrated.hud_image_links,
+                );
+                if menu_sizes_changed || self.overlay_pages.len() != before_pages {
+                    match self.menu.set_regions(&menu_tex_regions, &regions) {
+                        Ok(()) => ui_sizes_updated = true,
+                        Err(_) => {
+                            self.hydrated.errors.hud_layout =
+                                self.hydrated.errors.hud_layout.saturating_add(1);
+                        }
+                    }
+                }
+            } else if menu_sizes_changed {
                 ui_sizes_updated = true;
             }
             if ui_sizes_updated {
@@ -1037,6 +1258,10 @@ impl Client {
             ..hydrate::Hydrated::default()
         };
         self.overlay_pages.reset();
+        self.requested_templates.clear();
+        self.portrait_graphs.clear();
+        self.ui_particle_defs.clear();
+        self.ui_particle_sims.clear();
         self.cast.reset();
         self.effects.reset_compiled();
         self.hud.clear();
@@ -2178,10 +2403,27 @@ impl Client {
                 return Ok(None);
             }
             let app = self.session.app();
-            if let Some(frame) = &snap.frame
-                && self.cast.sync_rigs(&mut self.hydrated, app, frame)
+            if let Some(frame) = &snap.frame {
+                for unit in frame.units() {
+                    let obs = unit.observation();
+                    if let Some(key) = obs.template.and_then(|t| t.key()) {
+                        self.requested_templates.insert(key.to_owned());
+                    }
+                    if let Some(hero) = obs.hero
+                        && let Some(def) = dotaoss_core::hero_def(hero)
+                    {
+                        self.requested_templates.insert(def.key.to_owned());
+                    }
+                }
+                if self.cast.sync_rigs(&mut self.hydrated, app, frame) {
+                    revision_bumped = true;
+                }
+            }
+            if snap.phase == Phase::Selecting
+                && let Some(hero) = self.menu.selection_mut().and_then(|s| s.inspected())
+                && let Some(def) = dotaoss_core::hero_def(hero)
             {
-                revision_bumped = true;
+                self.requested_templates.insert(def.key.to_owned());
             }
             if let (Some(pack), Some(assets)) = (app.pack(), app.assets()) {
                 let shared_ref = self.hydrated.panorama_shared.as_deref();
@@ -2274,6 +2516,7 @@ impl Client {
         self.hud.invalidate()?;
         self.menu.invalidate()?;
         self.modal_surface = None;
+        self.ui_particle_sims.clear();
         Ok(())
     }
 
@@ -2319,13 +2562,42 @@ impl Client {
                 .or(snap.authority.seat)
                 .or_else(|| frame.players().first().map(|p| p.slot))
         });
-        let portrait_actor = snap.frame.as_ref().and_then(|frame| {
-            self.cast
-                .portrait_target(frame, inspected_seat, &self.terrain)
+        let inspected_match_unit_name: Option<String> = snap.frame.as_ref().and_then(|frame| {
+            let unit = snap
+                .selected_unit
+                .and_then(|id| frame.units().find(|u| u.observation().id == id))
+                .or_else(|| inspected_seat.and_then(|seat| frame.hero(seat)))?;
+            let obs = unit.observation();
+            obs.template
+                .and_then(|t| t.key())
+                .or_else(|| obs.hero.and_then(dotaoss_core::hero_def).map(|d| d.key))
+                .map(str::to_owned)
         });
+        let inspected_pick_hero_name: Option<String> = if phase == Phase::Selecting {
+            self.menu
+                .selection_mut()
+                .and_then(|s| s.inspected())
+                .and_then(dotaoss_core::hero_def)
+                .map(|d| d.key.to_owned())
+        } else {
+            None
+        };
+        let has_portrait_target = {
+            let app = self.session.app();
+            match (
+                app.pack(),
+                app.assets(),
+                inspected_match_unit_name.as_deref(),
+            ) {
+                (Some(pack), Some(assets), Some(name)) => {
+                    resolve_appearance(pack, assets, app.descriptor(), name).is_some()
+                }
+                _ => false,
+            }
+        };
         let offscreen_avail = hud::OffscreenAvailability {
             blur: true,
-            scene_panel: portrait_actor.is_some() || phase != Phase::Playing,
+            scene_panel: has_portrait_target || phase != Phase::Playing,
             particle_scene: true,
         };
 
@@ -2524,6 +2796,19 @@ impl Client {
             ),
         };
         if ui_ready {
+            let app = self.session.app();
+            let (pack_opt, assets_opt, desc_opt) = (app.pack(), app.assets(), app.descriptor());
+            let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
+            let portrait_age_micros = if snap.frame.is_some() {
+                game_micros.unsigned_abs()
+            } else {
+                at.nanos() / 1_000
+            };
+            let ui_fx_micros = if snap.frame.is_some() {
+                game_micros.max(0)
+            } else {
+                (at.nanos() / 1_000).min(i64::MAX as u64) as i64
+            };
             overlay.offscreen.blur = detected_offscreen.blur;
             for panel in detected_offscreen.scene_panels {
                 let scene_key = scene_panel_residency_key(
@@ -2533,30 +2818,30 @@ impl Client {
                     &panel.kind,
                     &panel.attrs,
                 );
-                let is_live_portrait = panel.attrs.map.is_none()
-                    && (panel.kind == "DOTAPortrait"
-                        || panel.attrs.unit.is_some()
-                        || phase == Phase::Playing);
-                if is_live_portrait && let Some(actor) = portrait_actor {
-                    let (pview, clear_color) =
-                        view::portrait_view(&actor, &panel.attrs, sample, panel.aspect);
-                    overlay.offscreen.scene_panels.push(ScenePanelPass {
-                        panel_id: panel.panel_id,
-                        target_page: OverlayPageId::SCENE_PORTRAIT,
-                        atlas_rect: panel.atlas_rect,
-                        actor_key: Some(actor.actor_key),
-                        model_key: Some(actor.model_key),
-                        scene_key,
-                        view: pview,
-                        clear_color,
+                if let Some(unit_attr) = panel.attrs.unit.as_deref()
+                    && !unit_attr.is_empty()
+                {
+                    self.requested_templates.insert(unit_attr.to_owned());
+                }
+                if let Some(map_raw) = panel.attrs.map.as_deref() {
+                    let norm_map = normalize_scene_map_ref(map_raw);
+                    let matched_world = desc_opt.and_then(|d| {
+                        d.scene_worlds
+                            .iter()
+                            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_map))
                     });
-                } else {
-                    // Non-world `<DOTAScenePanel>` (`map=`/`unit=` menu & pregame backdrops) pack
-                    // their bounded offscreen atlas slot and camera view now; standalone preview
-                    // actors/maps outside live world entities arrive in Phase C1 `Resident`.
+                    let cam = matched_world.and_then(|sw| sw.cameras.first());
                     let opaque_bg = phase != Phase::Playing;
-                    let (sview, clear_color) =
-                        view::scene_panel_view(&panel.attrs, sample, panel.aspect, opaque_bg);
+                    let (sview, clear_color) = view::scene_panel_view(
+                        &panel.attrs,
+                        cam,
+                        default_portrait,
+                        sample,
+                        panel.aspect,
+                        opaque_bg,
+                    );
+                    let world_link = matched_world.map(|sw| sw.world);
+                    let world_key = world_link.map(ResidencyKey::from_link);
                     overlay.offscreen.scene_panels.push(ScenePanelPass {
                         panel_id: panel.panel_id,
                         target_page: OverlayPageId::SCENE_PORTRAIT,
@@ -2566,12 +2851,108 @@ impl Client {
                         scene_key,
                         view: sview,
                         clear_color,
+                        background: None,
+                        actors: Vec::new(),
+                        world_link,
+                        world_key,
+                    });
+                    continue;
+                }
+                let unit_target = panel
+                    .attrs
+                    .unit
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        if panel.kind == "DOTAPortrait" || phase == Phase::Playing {
+                            inspected_match_unit_name.as_deref()
+                        } else if phase == Phase::Selecting {
+                            inspected_pick_hero_name.as_deref()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(target_name) = unit_target
+                    && let (Some(pack), Some(assets)) = (pack_opt, assets_opt)
+                    && let Some(appearance) =
+                        resolve_appearance(pack, assets, desc_opt, target_name)
+                {
+                    let portrait = appearance.portrait.as_ref().or(default_portrait);
+                    let background =
+                        portrait.and_then(|p| resolve_portrait_background(pack, assets, p));
+                    let opaque_bg = background.is_some() || phase != Phase::Playing;
+                    let (pview, clear_color) = if let Some(p) = portrait {
+                        view::portrait_view(p, &panel.attrs, sample, panel.aspect, opaque_bg)
+                    } else {
+                        view::scene_panel_view(
+                            &panel.attrs,
+                            None,
+                            default_portrait,
+                            sample,
+                            panel.aspect,
+                            opaque_bg,
+                        )
+                    };
+                    let isolated_key = InstanceKey {
+                        slot: 0x8000_0000 | (panel.panel_id & 0x0FFF_FFFF),
+                        generation: 1,
+                    };
+                    let activity = portrait
+                        .map(|p| p.activity.as_str())
+                        .unwrap_or("ACT_DOTA_CAPTURE");
+                    let isolated_actors = stage_isolated_portrait_actors(
+                        &mut self.hydrated,
+                        pack,
+                        assets,
+                        PortraitRigRequest {
+                            appearance,
+                            instance_key: isolated_key,
+                            preferred_activity: activity,
+                            age_micros: portrait_age_micros,
+                        },
+                        &mut self.portrait_graphs,
+                    );
+                    overlay.offscreen.scene_panels.push(ScenePanelPass {
+                        panel_id: panel.panel_id,
+                        target_page: OverlayPageId::SCENE_PORTRAIT,
+                        atlas_rect: panel.atlas_rect,
+                        actor_key: Some(isolated_key),
+                        model_key: Some(ResidencyKey::from_link(appearance.base.model)),
+                        scene_key,
+                        view: pview,
+                        clear_color,
+                        background,
+                        actors: isolated_actors,
+                        world_link: None,
+                        world_key: None,
+                    });
+                } else {
+                    let opaque_bg = phase != Phase::Playing;
+                    let (sview, clear_color) = view::scene_panel_view(
+                        &panel.attrs,
+                        None,
+                        default_portrait,
+                        sample,
+                        panel.aspect,
+                        opaque_bg,
+                    );
+                    overlay.offscreen.scene_panels.push(ScenePanelPass {
+                        panel_id: panel.panel_id,
+                        target_page: OverlayPageId::SCENE_PORTRAIT,
+                        atlas_rect: panel.atlas_rect,
+                        actor_key: None,
+                        model_key: None,
+                        scene_key,
+                        view: sview,
+                        clear_color,
+                        background: None,
+                        actors: Vec::new(),
+                        world_link: None,
+                        world_key: None,
                     });
                 }
             }
             for ps in detected_offscreen.particle_scenes {
-                // `<DOTAParticleScenePanel>` offscreen pass and camera view are wired; standalone
-                // preview particle systems outside world entities arrive in Phase C1 `Resident`.
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.particle_scene.",
                     ps.doc_id,
@@ -2579,14 +2960,38 @@ impl Client {
                     ps.particle.as_deref().unwrap_or(""),
                     &ps.attrs,
                 );
+                let (cam, particles) = if let (Some(pack), Some(assets), Some(desc)) =
+                    (pack_opt, assets_opt, desc_opt)
+                {
+                    let mut fx_state = UiParticleEvalState {
+                        defs: &mut self.ui_particle_defs,
+                        sims: &mut self.ui_particle_sims,
+                        textures: &mut self.hydrated.particle_textures,
+                    };
+                    let query = UiParticleQuery {
+                        panel_id: ps.panel_id,
+                        particle_attr: ps.particle.as_deref(),
+                        map_attr: ps.attrs.map.as_deref(),
+                        now_micros: ui_fx_micros,
+                    };
+                    evaluate_ui_particle_scene(pack, assets, desc, query, &mut fx_state)
+                } else {
+                    (None, ParticleFrame::default())
+                };
                 overlay.offscreen.particle_scenes.push(ParticleScenePass {
                     panel_id: ps.panel_id,
                     target_page: OverlayPageId::SCENE_PARTICLE,
                     atlas_rect: ps.atlas_rect,
                     scene_key,
-                    view: view::particle_scene_view(&ps.attrs, sample, ps.aspect),
+                    view: view::particle_scene_view(
+                        &ps.attrs,
+                        cam,
+                        default_portrait,
+                        sample,
+                        ps.aspect,
+                    ),
                     clear_color: [0.0, 0.0, 0.0, 0.0],
-                    particles: ParticleFrame::default(),
+                    particles,
                 });
             }
         }
@@ -2842,6 +3247,546 @@ fn scene_panel_residency_key(
     };
     h.update(&[sq, u8::from(attrs.particle_only)]);
     ResidencyKey(*h.finalize().as_bytes())
+}
+
+fn push_closure_requests<T: gemdota2_assets::Asset>(
+    pack: &Pack,
+    assets: &Assets,
+    epoch: AssetEpoch,
+    key: AssetKey<T>,
+    out: &mut BTreeMap<usize, Request>,
+) {
+    if let Ok(reqs) = pack.closure(key, epoch) {
+        for req in reqs {
+            if assets.is_request_pending(pack, req) {
+                out.entry(req.ordinal()).or_insert(req);
+            }
+        }
+    }
+}
+
+fn push_link_closure<T: gemdota2_assets::Asset>(
+    pack: &Pack,
+    assets: &Assets,
+    epoch: AssetEpoch,
+    link: Link<T>,
+    out: &mut BTreeMap<usize, Request>,
+) {
+    if let Some(key) = pack.key(link) {
+        push_closure_requests(pack, assets, epoch, key, out);
+    }
+}
+
+fn normalize_scene_map_ref(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["maps/", "file://{resources}/maps/", "s2r://maps/"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    for suffix in [".vpk", ".vmap", ".vwrld_c", ".vwrld"] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            s = rest.to_owned();
+        }
+    }
+    s.trim_matches('/').to_owned()
+}
+
+fn normalize_ui_particle_ref(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/").to_ascii_lowercase();
+    for prefix in ["file://{resources}/", "s2r://"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+        }
+    }
+    let s = s.trim_start_matches('/').to_owned();
+    s.strip_suffix("_c").unwrap_or(&s).to_owned()
+}
+
+fn resolve_appearance<'a>(
+    pack: &'a Pack,
+    assets: &'a Assets,
+    desc: Option<&'a Descriptor>,
+    name: &str,
+) -> Option<&'a Appearance> {
+    if let Some(desc) = desc
+        && let Ok(idx) = desc
+            .appearances
+            .binary_search_by(|b| b.name.as_str().cmp(name))
+        && let Some(key) = pack.key(desc.appearances[idx].appearance)
+        && let AssetState::Ready(app) = assets.get(key)
+    {
+        return Some(app);
+    }
+    let target_id = gemdota2_assets::TemplateId::named(name);
+    for key in pack.keys::<Appearance>() {
+        if let AssetState::Ready(app) = assets.get(key)
+            && app.template == target_id
+        {
+            return Some(app);
+        }
+    }
+    None
+}
+
+fn resolve_portrait_background(
+    pack: &Pack,
+    assets: &Assets,
+    portrait: &CookedPortrait,
+) -> Option<PortraitBackground> {
+    let bg = portrait.background.as_ref()?;
+    let mat_key = pack.key(bg.material)?;
+    let AssetState::Ready(mat) = assets.get(mat_key) else {
+        return None;
+    };
+    let tex_link = mat
+        .parameters
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case("g_tColor"))
+        .or_else(|| {
+            mat.parameters
+                .iter()
+                .find(|p| matches!(p.value, gemdota2_assets::material::Value::Texture(_)))
+        })
+        .and_then(|p| match p.value {
+            gemdota2_assets::material::Value::Texture(link) => Some(link),
+            _ => None,
+        })?;
+    let tex_key = pack.key(tex_link)?;
+    let AssetState::Ready(tex) = assets.get(tex_key) else {
+        return None;
+    };
+    let ycocg = matches!(tex.packing(), Packing::YCoCg);
+    Some(PortraitBackground {
+        texture: tex_link,
+        texture_key: ResidencyKey::from_link(tex_link),
+        tints: bg.tints,
+        ycocg,
+    })
+}
+
+fn pick_portrait_activity(
+    graph: &SequenceGraph,
+    preferred: &str,
+) -> Option<gemdota2_anim::SequenceId> {
+    for name in [preferred, "ACT_DOTA_CAPTURE", "ACT_DOTA_IDLE"] {
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(act) = graph.activity(name)
+            && let Some(variants) = graph.variants(act)
+            && let Some(first) = variants
+                .iter()
+                .find(|v| v.required.is_empty())
+                .or_else(|| variants.first())
+        {
+            return Some(first.sequence);
+        }
+    }
+    None
+}
+
+struct PortraitRigRequest<'a> {
+    appearance: &'a Appearance,
+    instance_key: InstanceKey,
+    preferred_activity: &'a str,
+    age_micros: u64,
+}
+
+/// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
+/// playing `preferred_activity` (`ACT_DOTA_CAPTURE` / entry override / `ACT_DOTA_IDLE`),
+/// including all default bone-merged wearables.
+fn stage_isolated_portrait_actors(
+    hydrated: &mut hydrate::Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    req: PortraitRigRequest<'_>,
+    graph_cache: &mut BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
+) -> Vec<ActorDraw> {
+    let PortraitRigRequest {
+        appearance,
+        instance_key,
+        preferred_activity,
+        age_micros,
+    } = req;
+    let base_link = appearance.base.model;
+    let Some(model_key) = pack.key(base_link) else {
+        return Vec::new();
+    };
+    let AssetState::Ready(model) = assets.get(model_key) else {
+        return Vec::new();
+    };
+    let bone_count = model.bones.len();
+    let graph = if let Some(cached) = graph_cache.get(&base_link) {
+        cached.clone()
+    } else {
+        let resolved = model
+            .source
+            .and_then(|src| hydrate::sequence_graph(hydrated, pack, assets, src));
+        if resolved.is_some() || assets.is_closure_resolved(pack, model_key) {
+            graph_cache.insert(base_link, resolved.clone());
+        }
+        resolved
+    };
+
+    let mut base_palette = vec![Bone::IDENTITY; bone_count];
+    if let Some(graph) = &graph {
+        let mut sampler = PoseSampler::new(graph);
+        let inputs = PoseInputs::new(graph);
+        if let Some(seq) = pick_portrait_activity(graph, preferred_activity)
+            && let Some(duration) = graph.duration(seq, &inputs)
+            && let Some(age) = Age::from_micros(age_micros)
+        {
+            let cycle = age.cycle(duration, true);
+            if sampler
+                .layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs)
+                .is_ok()
+            {
+                let mut matrices = BoneMatrices::new(graph);
+                if matrices.solve(graph, sampler.local()).is_ok() {
+                    base_palette.clear();
+                    for m in matrices.palette() {
+                        base_palette.push(
+                            Bone::from_columns(m.to_cols_array_2d()).unwrap_or(Bone::IDENTITY),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let origin_pose = BracketTransform {
+        xy: [0, 0],
+        facing: 0,
+    };
+    let instance = Instance {
+        from: DrawTransform::IDENTITY,
+        to: DrawTransform::IDENTITY,
+        radius: 256,
+        tint: [1.0; 4],
+    };
+    let mut actors = Vec::new();
+    actors.push(ActorDraw {
+        draw_key: DrawKey {
+            pass: DrawPass::Opaque,
+            variant: appearance.base.skin,
+            material_key: ResidencyKey::ZERO,
+            mesh_key: ResidencyKey::from_link(base_link),
+            instance_key,
+            part: 0,
+        },
+        model: base_link,
+        skin: appearance.base.skin,
+        bracket: [origin_pose, origin_pose],
+        instance,
+        palette: base_palette.clone(),
+    });
+    let mut part_idx = 1_u32;
+    for equip in &appearance.equipment {
+        for part in equip.wearable.iter().chain(&equip.additional) {
+            let palette: Vec<Bone> = if part.bone_merge.is_empty() {
+                let bones = pack
+                    .key(part.model)
+                    .and_then(|k| match assets.get(k) {
+                        AssetState::Ready(m) => Some(m.bones.len()),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                vec![Bone::IDENTITY; bones]
+            } else {
+                part.bone_merge
+                    .iter()
+                    .map(|mapped| {
+                        mapped
+                            .and_then(|idx| base_palette.get(usize::from(idx)).copied())
+                            .unwrap_or(Bone::IDENTITY)
+                    })
+                    .collect()
+            };
+            actors.push(ActorDraw {
+                draw_key: DrawKey {
+                    pass: DrawPass::Opaque,
+                    variant: part.skin,
+                    material_key: ResidencyKey::ZERO,
+                    mesh_key: ResidencyKey::from_link(part.model),
+                    instance_key,
+                    part: part_idx,
+                },
+                model: part.model,
+                skin: part.skin,
+                bracket: [origin_pose, origin_pose],
+                instance,
+                palette,
+            });
+            part_idx += 1;
+        }
+    }
+    actors
+}
+
+struct UiParticleEvalState<'a> {
+    defs: &'a mut BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
+    sims: &'a mut BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
+    textures: &'a mut BTreeSet<Link<Texture>>,
+}
+
+fn compile_ui_particle_def(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    path: &str,
+    set: Link<ParticleSet>,
+    state: &mut UiParticleEvalState<'_>,
+) -> Option<Arc<SystemDefinition>> {
+    if let Some(cached) = state.defs.get(&set) {
+        return cached.clone();
+    }
+    let Some(set_key) = pack.key(set) else {
+        state.defs.insert(set, None);
+        return None;
+    };
+    if matches!(assets.get(set_key), AssetState::Pending) {
+        return None;
+    }
+    let anchor_ab = dotaoss_core::HEROES
+        .iter()
+        .flat_map(|h| h.abilities.iter().copied())
+        .find_map(|id| dotaoss_core::ability_def(id).map(|def| (id, def.key)))?;
+    let probe_desc = Descriptor {
+        identity: desc.identity,
+        graph: desc.graph,
+        map_world: None,
+        water_flow: None,
+        map_frame: None,
+        hud_layouts: Vec::new(),
+        hud_layout_manifest: Vec::new(),
+        fonts: Vec::new(),
+        locales: Vec::new(),
+        hud_art: gemdota2_assets::HudArt::default(),
+        shop_catalog: gemdota2_assets::ShopCatalog::default(),
+        default_keymap: gemdota2_assets::DefaultKeymap::default(),
+        ability_specials: gemdota2_assets::AbilitySpecials::default(),
+        sound_manifests: Vec::new(),
+        sound_mixers: None,
+        sound_vmix: None,
+        ability_scripts: Vec::new(),
+        hero_scripts: Vec::new(),
+        ability_particles: vec![ParticleBinding {
+            ability: anchor_ab.1.to_owned(),
+            path: path.to_owned(),
+            set,
+        }],
+        appearances: Vec::new(),
+        default_portrait: None,
+        scene_worlds: Vec::new(),
+        ui_particles: Vec::new(),
+    };
+    let mut compiled_one = BTreeMap::new();
+    let saw_pending = hydrate::compile_ability_particles(
+        pack,
+        assets,
+        &probe_desc,
+        &mut compiled_one,
+        state.textures,
+    );
+    if saw_pending {
+        return None;
+    }
+    let def = compiled_one.remove(&anchor_ab.0);
+    state.defs.insert(set, def.clone());
+    def
+}
+
+struct UiParticleQuery<'a> {
+    panel_id: u32,
+    particle_attr: Option<&'a str>,
+    map_attr: Option<&'a str>,
+    now_micros: i64,
+}
+
+fn evaluate_ui_particle_scene<'a>(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &'a Descriptor,
+    query: UiParticleQuery<'_>,
+    state: &mut UiParticleEvalState<'_>,
+) -> (Option<&'a SceneCamera>, ParticleFrame) {
+    let mut emitters: Vec<(&str, Link<ParticleSet>, [f32; 3])> = Vec::new();
+    let mut cam: Option<&'a SceneCamera> = None;
+    if let Some(raw) = query.particle_attr {
+        let norm_p = normalize_ui_particle_ref(raw);
+        if let Some(found) = desc
+            .ui_particles
+            .iter()
+            .find(|p| p.path.eq_ignore_ascii_case(&norm_p))
+        {
+            emitters.push((&found.path, found.set, [0.0; 3]));
+        } else {
+            let norm_m = normalize_scene_map_ref(raw);
+            if let Some(sw) = desc
+                .scene_worlds
+                .iter()
+                .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
+            {
+                cam = sw.cameras.first();
+                for em in &sw.particles {
+                    emitters.push((&em.path, em.set, em.origin));
+                }
+            }
+        }
+    }
+    if emitters.is_empty()
+        && let Some(raw_map) = query.map_attr
+    {
+        let norm_m = normalize_scene_map_ref(raw_map);
+        if let Some(sw) = desc
+            .scene_worlds
+            .iter()
+            .find(|sw| sw.name.eq_ignore_ascii_case(&norm_m))
+        {
+            cam = sw.cameras.first();
+            for em in &sw.particles {
+                emitters.push((&em.path, em.set, em.origin));
+            }
+        }
+    }
+    if emitters.is_empty() {
+        return (cam, ParticleFrame::default());
+    }
+
+    let target_time = FxTime::from_micros(query.now_micros.max(100_000));
+    let mut rows = Vec::new();
+    let mut draws = Vec::new();
+    let mut gpu_state = FxGpuState::default();
+    let mut birth_index: Vec<(u64, usize)> = Vec::new();
+
+    for (idx, (path, set, origin)) in emitters.into_iter().enumerate() {
+        let Some(def) = compile_ui_particle_def(pack, assets, desc, path, set, state) else {
+            continue;
+        };
+        let key = (query.panel_id, set, idx as u32);
+        let (sim, points) = state.sims.entry(key).or_insert_with(|| {
+            let mut pts = ControlPoints::default();
+            pts.set_transform(
+                CpIndex::ORIGIN,
+                FxVec3::new(origin[0], origin[1], origin[2]),
+                FxQuat::IDENTITY,
+            );
+            let fx_id = FxEffectId::new(((u64::from(query.panel_id) + 1) << 32) | (idx as u64 + 1))
+                .expect("non-zero ui effect id");
+            let start = FxStart {
+                at: FxTime::from_micros(0),
+                id: fx_id,
+                variation: 0,
+                held: true,
+            };
+            let sim = CpuParticleSim::new(Arc::clone(&def), start, &pts);
+            (sim, pts)
+        });
+        if sim.advance(target_time, points).is_err() || sim.metrics().live == 0 {
+            continue;
+        }
+        sim.root().render(|batch| {
+            if draws.len() >= MAX_PARTICLE_DRAWS {
+                return;
+            }
+            let Some((tex_path, blend)) = hydrate::sprite_renderer_info(batch.renderer) else {
+                return;
+            };
+            let Ok(link) = Link::<Texture>::texture(tex_path, Class::Hero, Role::Colour) else {
+                return;
+            };
+            if !state.textures.contains(&link) {
+                return;
+            }
+            let uv = ui_texture_sheet_uv(pack, assets, link);
+            gpu_state.capture(batch.system);
+            let captured =
+                &gpu_state.particles[..batch.particles.len().min(gpu_state.particles.len())];
+            birth_index.clear();
+            birth_index.extend(
+                captured
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (u64::from(p.id[0]) | (u64::from(p.id[1]) << 32), i)),
+            );
+            birth_index.sort_unstable_by_key(|&(birth, _)| birth);
+            let start_len = rows.len();
+            for sample in batch.samples() {
+                let Ok(pos) = birth_index.binary_search_by_key(&sample.birth, |&(b, _)| b) else {
+                    continue;
+                };
+                let mut row = captured[birth_index[pos].1];
+                row.position = sample.position.to_array();
+                row.radius = sample.radius.clamp(0.0, 16384.0);
+                row.color = sample
+                    .color
+                    .to_array()
+                    .map(|x| x * sample.paint.map_or(1.0, |p| p.overbright));
+                row.alpha = sample.alpha;
+                row.alpha2 = 1.0;
+                row.rotation = sample.roll;
+                if row
+                    .position
+                    .iter()
+                    .chain(&row.previous)
+                    .all(|x| (-32768.0..32768.0).contains(x))
+                {
+                    rows.push(to_ui_particle_row(row));
+                }
+            }
+            let added = (rows.len() - start_len) as u32;
+            if added > 0 {
+                draws.push(ParticleDraw {
+                    texture: link,
+                    texture_key: ResidencyKey::from_link(link),
+                    count: added,
+                    blend,
+                    uv,
+                });
+            }
+        });
+    }
+    (cam, ParticleFrame { rows, draws })
+}
+
+fn ui_texture_sheet_uv(pack: &Pack, assets: &Assets, link: Link<Texture>) -> [f32; 4] {
+    pack.key(link)
+        .and_then(|key| match assets.get(key) {
+            AssetState::Ready(tex) => tex
+                .sequences()
+                .first()
+                .and_then(|s| s.frames.first())
+                .and_then(|f| f.images.first())
+                .map(|i| i.cropped),
+            _ => None,
+        })
+        .unwrap_or([0.0, 0.0, 1.0, 1.0])
+}
+
+fn to_ui_particle_row(p: FxParticle) -> ParticleRow {
+    ParticleRow {
+        id: p.id,
+        parent: p.parent,
+        position: p.position,
+        radius: p.radius,
+        previous: p.previous,
+        trail_length: p.trail_length,
+        velocity: p.velocity,
+        age: p.age,
+        color: p.color,
+        alpha: p.alpha,
+        normal: p.normal,
+        alpha2: p.alpha2,
+        rotation: p.rotation,
+        roll_speed: p.roll_speed,
+        yaw: p.yaw,
+        pitch: p.pitch,
+        sequence: p.sequence,
+        second_sequence: p.second_sequence,
+        lifetime: p.lifetime,
+        specular: p.specular,
+    }
 }
 
 fn observe_tick(

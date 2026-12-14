@@ -120,7 +120,7 @@ pub(crate) fn origin(slot: &GpuSlot, fraction: u32) -> [i32; 3] {
 }
 
 fn visible(frame: &GpuFrame, slot: &GpuSlot, bucket: &GpuBucket) -> bool {
-    if slot.live == 0 {
+    if slot.live != 1 {
         return false;
     }
     let center = origin(slot, frame.fraction).map(|x| x >> 16);
