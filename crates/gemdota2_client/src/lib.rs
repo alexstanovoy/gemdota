@@ -1586,7 +1586,10 @@ impl Client {
             self.settings_requested = self.menu.settings_open();
             return Ok(());
         }
-        if self.menu.on_dashboard_key(self.phase(), code, modifiers, down) {
+        if self
+            .menu
+            .on_dashboard_key(self.phase(), code, modifiers, down)
+        {
             return Ok(());
         }
         if self.phase() == Phase::Selecting

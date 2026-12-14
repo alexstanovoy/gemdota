@@ -340,7 +340,10 @@ fn complex_clip_limit_falls_back_to_rect_clip_instead_of_blanking() {
     assert_eq!(cut.clips().len(), 256);
     assert_eq!(cut.complex_clips, 256);
     assert_eq!(cut.complex_clip_fallbacks(), 24);
-    assert_eq!(cut.length, 560, "all 280 cards + 280 fills must still render");
+    assert_eq!(
+        cut.length, 560,
+        "all 280 cards + 280 fills must still render"
+    );
     let quads: Vec<_> = cut.ranges().flat_map(|r| r.items.iter().copied()).collect();
     assert_eq!(quads.len(), 560);
     // The 257th card's fill quad fell back to rectangular clip (clip_node == 0) with intact scissor.

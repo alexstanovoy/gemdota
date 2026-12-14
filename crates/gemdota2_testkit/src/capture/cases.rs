@@ -1945,7 +1945,11 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
         "DOTASettingsButton",
         "DOTAQuitButton",
         "TopBarDefaultBackground",
-        "ProfileDock",
+        "FriendlistBottom",
+        "Header",
+        "AvatarImage",
+        "ProfileName",
+        "UserRichPresence",
         "QueuePage",
         "solo_mid_unranked",
         "all_pick_unranked",
@@ -1962,6 +1966,22 @@ fn verify_menu_dashboard_home_play_replays(cap: &FrameCapture) -> Vec<String> {
     ] {
         if find_panel(&cap.ui.panels, required).is_none() {
             errs.push(format!("missing visible Dashboard panel {required}"));
+        }
+    }
+    if let Some(dock) = find_panel(&cap.ui.panels, "FriendlistBottom") {
+        let by_slot = panel_slot_map(&cap.ui.panels);
+        let has_avatar_img = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.kind == "Image"
+                && p.id == "AvatarImage"
+                && p.has_image
+                && is_descendant_of(p, dock.slot, &by_slot)
+        });
+        if !has_avatar_img {
+            errs.push(
+                "stock #FriendlistBottom profile dock should display a stock DOTAAvatarImage texture"
+                    .into(),
+            );
         }
     }
     // Stock TopBar tabs must keep stock 164px widths (scaled by viewport height / 1080) and
@@ -2280,7 +2300,9 @@ fn verify_menu_settings_over_hud(cap: &FrameCapture) -> Vec<String> {
     }
     for required in ["SettingsContainer", "SettingsBody", "HotkeysSection"] {
         if find_panel(&cap.ui.panels, required).is_none() {
-            errs.push(format!("missing visible Settings panel {required} in ModalOverHud"));
+            errs.push(format!(
+                "missing visible Settings panel {required} in ModalOverHud"
+            ));
         }
     }
     let has_raw_token = cap

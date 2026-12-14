@@ -301,7 +301,10 @@ pub struct Dashboard {
     quit_button: PanelId,
     top_status_bar: Option<PanelId>,
     top_status_msg: Option<PanelId>,
+    social_controls: PanelId,
     profile_dock: PanelId,
+    profile_dock_name: PanelId,
+    profile_dock_status: PanelId,
     active_match_dock: PanelId,
     return_btn: PanelId,
     disconnect_btn: PanelId,
@@ -361,31 +364,28 @@ fn text_panel(kind: &str, id: Option<&str>, classes: &[&str], text: Option<&str>
     }
 }
 
-fn build_profile_dock() -> Xml {
-    let mut dock = Xml {
-        kind: "Button".into(),
-        id: Some("ProfileDock".into()),
-        classes: Vec::new(),
-        attributes: Vec::new(),
-        children: vec![
-            Xml {
-                kind: "Panel".into(),
-                id: Some("DockAvatar".into()),
-                ..Xml::default()
-            },
-            Xml {
-                kind: "Panel".into(),
-                id: Some("DockIdentity".into()),
-                children: vec![
-                    text_panel("Label", Some("DockProfileName"), &[], None),
-                    text_panel("Label", Some("DockProfileStatus"), &[], None),
-                ],
-                ..Xml::default()
-            },
-        ],
-    };
-    dock.classes.push("ProfileDockButton".into());
-    dock
+fn build_stock_profile_header(stock: &mut Stock<'_>) -> Result<(Vec<StyleInclude>, Xml), Error> {
+    let mut profile_layout = stock.layout("DOTAProfileBattleStatsPage")?;
+    let styles: Vec<StyleInclude> = std::mem::take(&mut profile_layout.styles)
+        .into_iter()
+        .filter(|s| {
+            s.path.contains("dashboard_page_profile.vcss")
+                || s.path.contains("dashboard_page_profile_battle_stats.vcss")
+        })
+        .collect();
+    let profile_root = root(&mut profile_layout)?;
+    let mut header = element(profile_root, "Header")?.clone();
+    if !header.classes.iter().any(|c| c == "CompactProfile") {
+        header.classes.push("CompactProfile".into());
+    }
+    // Keep only the stock `.HeaderNameContainer` identity block inside the compact dock
+    // (dropping BattleReport time-range tabs, MMRContainer, and Valve online badges).
+    header.children.truncate(1);
+    remove(
+        &mut header,
+        &["RankBadge", "BattleCupVictoryIcon", "ProfileNickname"],
+    );
+    Ok((styles, header))
 }
 
 fn build_active_match_dock() -> Xml {
@@ -651,11 +651,9 @@ fn build_shell(
         .children
         .push(default_bg.root.take().ok_or(Error::NoRoot)?);
     layout.styles.extend(default_bg.styles);
-    layout.styles.push(StyleInclude {
-        path: "s2r://panorama/styles/gemdota/dock.css".into(),
-    });
 
-    // Build all 5 custom original-gemdota Panorama pages directly inside `#DashboardPages`.
+    // Build all 5 custom original-gemdota Panorama pages directly inside `#DashboardPages`
+    // and extract stock `DOTAProfileBattleStatsPage` `#Header` for `#FriendlistBottom`.
     let (queue_styles, queue_root) = build_queue_page()?;
     let mut heroes_layout = parse_layout_xml(HEROES_XML)?;
     let heroes_root = heroes_layout.root.take().ok_or(Error::NoRoot)?;
@@ -663,8 +661,10 @@ fn build_shell(
     let lobbies_root = lobbies_layout.root.take().ok_or(Error::NoRoot)?;
     let (profile_styles, profile_root) = build_profile_page()?;
     let (ladder_styles, ladder_root) = build_ladder_page()?;
+    let (stock_profile_styles, stock_profile_header) = build_stock_profile_header(stock)?;
 
     for styles in [
+        stock_profile_styles,
         queue_styles,
         heroes_layout.styles,
         lobbies_layout.styles,
@@ -673,11 +673,14 @@ fn build_shell(
     ] {
         layout.styles.extend(styles);
     }
+    layout.styles.push(StyleInclude {
+        path: "s2r://panorama/styles/gemdota/dock.css".into(),
+    });
 
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
-    // Strictly NO Valve side Play drawer: keep only DashboardPages + TopBar and attach
-    // our custom compact bottom-left Profile dock + conditional bottom-right Active Match dock.
-    keep(foreground, &["DashboardPages", "TopBar"]);
+    // Keep stock DashboardPages + stock SocialControls (#FriendlistBottom) + stock TopBar;
+    // strictly drop Valve's PlaySlideOut side drawer, Friends list, Party, Guilds, and Coaching.
+    keep(foreground, &["DashboardPages", "SocialControls", "TopBar"]);
     let pages_host = element(foreground, "DashboardPages")?;
     pages_host.children.clear();
     pages_host.children.push(queue_root);
@@ -686,7 +689,12 @@ fn build_shell(
     pages_host.children.push(profile_root);
     pages_host.children.push(ladder_root);
 
-    foreground.children.push(build_profile_dock());
+    let social = element(foreground, "SocialControls")?;
+    keep(social, &["FriendlistBottom"]);
+    let friendlist_bottom = element(social, "FriendlistBottom")?;
+    friendlist_bottom.children.clear();
+    friendlist_bottom.children.push(stock_profile_header);
+
     foreground.children.push(build_active_match_dock());
 
     let top = element(foreground, "TopBar")?;
@@ -760,6 +768,20 @@ fn build_shell(
     }
 
     let mut doc = Document::from(layout);
+
+    // Register stock DOTAAvatarImage (`avatar_image.vxml_c`) with Dota's stock empty-slot avatar.
+    if let Ok(mut avatar_layout) = stock.layout("DOTAAvatarImage") {
+        if let Ok(avatar_root) = root(&mut avatar_layout)
+            && let Ok(img) = element(avatar_root, "AvatarImage")
+            && img.attr("src").is_none()
+        {
+            img.attributes.push(attr(
+                "src",
+                "s2r://panorama/images/custom_game/empty_slot_avatar_png.vtex",
+            ));
+        }
+        doc.register(avatar_layout)?;
+    }
 
     // Register stock Lobby Browser & Lobby Room templates for Lobbies -> Service Lobbies.
     let mut browser = stock.layout("DOTALobbyBrowser")?;
@@ -838,7 +860,10 @@ impl Dashboard {
             ui.set_visible(bar, false)?;
         }
 
-        let profile_dock = ui.named("ProfileDock")?;
+        let social_controls = ui.named("SocialControls")?;
+        let profile_dock = ui.named("FriendlistBottom")?;
+        let profile_dock_name = ui.resolve(profile_dock, "ProfileName")?;
+        let profile_dock_status = ui.resolve(profile_dock, "UserRichPresence")?;
         let active_match_dock = ui.named("ActiveMatchDock")?;
         let return_btn = ui.named("ReturnToGameButton")?;
         let disconnect_btn = ui.named("DisconnectButton")?;
@@ -1077,7 +1102,10 @@ impl Dashboard {
             quit_button,
             top_status_bar,
             top_status_msg,
+            social_controls,
             profile_dock,
+            profile_dock_name,
+            profile_dock_status,
             active_match_dock,
             return_btn,
             disconnect_btn,
@@ -1250,22 +1278,26 @@ impl Dashboard {
             }
         }
 
-        // 2. Bottom-left Profile dock (hidden while on Profile page) & bottom-right Active Match dock.
+        // 2. Bottom-left stock Profile dock (`#FriendlistBottom` + `#Header.CompactProfile`,
+        //    hidden while on Profile page) & bottom-right Active Match dock.
+        self.ui
+            .toggle(root_id, "OnHomePage", state.page == MenuPage::Home)?;
+        self.ui
+            .set_visible(self.social_controls, state.page != MenuPage::Profile)?;
         self.ui
             .set_visible(self.profile_dock, state.page != MenuPage::Profile)?;
-        if let Ok(dock_name) = self.ui.named("DockProfileName") {
+        self.ui.native_text(
+            self.profile_dock_name,
+            Some(UiText::Player(state.player_name.clone())),
+        )?;
+        let summary = if state.recordings.is_empty() {
+            "Profile & Replays".to_owned()
+        } else {
+            format!("{} local replays", state.recordings.len())
+        };
+        if let Ok(pt) = PlayerText::new(&summary) {
             self.ui
-                .native_text(dock_name, Some(UiText::Player(state.player_name.clone())))?;
-        }
-        if let Ok(dock_status) = self.ui.named("DockProfileStatus") {
-            let summary = if state.recordings.is_empty() {
-                "Profile & Replays".to_owned()
-            } else {
-                format!("{} local replays", state.recordings.len())
-            };
-            if let Ok(pt) = PlayerText::new(&summary) {
-                self.ui.native_text(dock_status, Some(UiText::Player(pt)))?;
-            }
+                .native_text(self.profile_dock_status, Some(UiText::Player(pt)))?;
         }
         let dock_visible = state.active_match != ActiveMatchDock::Idle;
         self.ui.set_visible(self.active_match_dock, dock_visible)?;
@@ -1488,7 +1520,7 @@ impl Dashboard {
                 self.ui.set_selected(p, sel)?;
             }
         }
-        if let Ok(p) = self.ui.named("ProfileName") {
+        if let Ok(p) = self.ui.resolve(self.pages[3], "ProfileName") {
             self.ui
                 .native_text(p, Some(UiText::Player(state.player_name.clone())))?;
         }

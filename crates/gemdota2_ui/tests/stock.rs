@@ -432,7 +432,9 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
         "DOTASettingsButton",
         "DOTAQuitButton",
         "TopBarDefaultBackground",
-        "ProfileDock",
+        "FriendlistBottom",
+        "Header",
+        "UserRichPresence",
     ] {
         let p = panel(id);
         assert!(
@@ -750,11 +752,17 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     screen.bind(at(1_100_000), &s_lobbies, 4).unwrap();
     screen.ui.present(at(2_000_000)).unwrap();
     let row = screen.ui.resolve(screen.ui.root(), "LobbySlot0").unwrap();
-    let name = screen
-        .ui
-        .panel(screen.ui.resolve(row, "LobbyPlayerName").unwrap())
-        .unwrap();
-    assert_eq!(name.text.as_deref(), Some("Alex"));
+    let name_id = screen.ui.resolve(row, "LobbyPlayerName").unwrap();
+    let name = screen.ui.panel(name_id).unwrap();
+    let name_text = name.text.as_deref().or_else(|| {
+        screen
+            .ui
+            .descendants(name_id)
+            .ok()?
+            .iter()
+            .find_map(|p| p.text.as_deref())
+    });
+    assert_eq!(name_text, Some("Alex"));
     assert!(name.geometry.visible);
 
     // Profile page: compatible local recording shows WATCH REPLAY; incompatible shows different build label.
@@ -782,11 +790,16 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     assert!(
         !screen
             .ui
-            .panel(screen.ui.resolve(screen.ui.root(), "ProfileDock").unwrap())
+            .panel(
+                screen
+                    .ui
+                    .resolve(screen.ui.root(), "FriendlistBottom")
+                    .unwrap()
+            )
             .unwrap()
             .geometry
             .visible,
-        "bottom-left ProfileDock hides while on Profile page"
+        "bottom-left stock #FriendlistBottom profile dock hides while on Profile page"
     );
     assert!(
         screen

@@ -322,7 +322,11 @@ impl Ui {
                 .find(|&c| self.rows[c].kind == "Label");
             let needs_label = match xml.kind.as_str() {
                 "ToggleButton" | "DOTASettingsCheckbox" | "RadioButton" => text_attr.is_some(),
-                "TextButton" | "TabButton" | "DOTAHotkey" => true,
+                "TextButton"
+                | "TabButton"
+                | "DOTAHotkey"
+                | "DOTAUserName"
+                | "DOTAUserRichPresence" => true,
                 _ => false,
             };
             if needs_label {

@@ -297,8 +297,7 @@ impl Panorama {
                 }
                 Op::Quad(i) if i == next => {
                     if active_dirty {
-                        active_clip =
-                            resolve_active_clip(&mut self.clip_stack, 0, clips_src, cut);
+                        active_clip = resolve_active_clip(&mut self.clip_stack, 0, clips_src, cut);
                         active_dirty = false;
                     }
                     self.quad_clips[i as usize] = active_clip;
