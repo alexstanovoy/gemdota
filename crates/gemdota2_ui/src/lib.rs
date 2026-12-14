@@ -429,6 +429,13 @@ impl Ui {
         Ok(())
     }
 
+    pub(crate) fn set_inline_style(&mut self, id: PanelId, css: &str) -> Result<(), Error> {
+        let i = self.check(id)?;
+        self.nodes[i].inline = self.css.inline(Some(css))?;
+        self.mark_style(i);
+        Ok(())
+    }
+
     /// Sample existing transitions at the supplied instant, then apply data
     /// changes stamped at that instant. Route input against this same table.
     pub fn present(&mut self, at: UiTime) -> Result<Work, Error> {

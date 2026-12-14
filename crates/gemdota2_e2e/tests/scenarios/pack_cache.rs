@@ -170,7 +170,7 @@ fn evict_oldest_entries(root: &Path, max_entries: usize, protect_key: &str) {
             continue;
         };
         super::remove_dir_if_exists(&path);
-        let _ = fs::remove_file(lock_file_path(root, &key));
+        super::remove_if_exists(&lock_file_path(root, &key));
         remaining -= 1;
     }
 }

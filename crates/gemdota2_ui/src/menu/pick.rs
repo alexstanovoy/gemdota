@@ -14,12 +14,36 @@ pub enum Attribute {
     Universal,
 }
 
+/// Level-1 hero stats displayed inside stock `DOTAHeroInspect` (`hero_inspect.vxml_c`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeroInspectStats {
+    pub base_str: i32,
+    pub str_per_level_tenths: i32,
+    pub base_agi: i32,
+    pub agi_per_level_tenths: i32,
+    pub base_int: i32,
+    pub int_per_level_tenths: i32,
+    pub max_health: i32,
+    pub health_regen_tenths: i32,
+    pub max_mana: i32,
+    pub mana_regen_tenths: i32,
+    pub damage: i32,
+    pub armor_tenths: i32,
+    pub movement_speed: i32,
+    pub attack_rate_hundredths: i32,
+    pub base_attack_speed: i32,
+    pub attack_range: i32,
+    pub melee: bool,
+    pub complexity: u8,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hero {
     pub id: HeroId,
     pub attribute: Attribute,
     pub name: LocKey,
     pub portrait: Option<Image>,
+    pub stats: Option<HeroInspectStats>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,9 +113,19 @@ pub enum PickAction {
     Dashboard,
 }
 
+struct HeroCard {
+    id: HeroId,
+    attribute: Attribute,
+    name: LocKey,
+    display_lower: String,
+    portrait: Option<Image>,
+    stats: Option<HeroInspectStats>,
+    panel: PanelId,
+}
+
 pub struct HeroPick {
     pub ui: Ui,
-    cards: Vec<(HeroId, LocKey, String, Option<Image>, PanelId)>,
+    cards: Vec<HeroCard>,
     controls: Controls<PickAction>,
     button: PanelId,
     cm_captain_button: PanelId,
@@ -314,13 +348,15 @@ impl HeroPick {
             ui.bind_image(ui.resolve(card, "HeroImage")?, hero.portrait.clone())?;
             controls.bind(&mut ui, card, PickAction::Inspect(hero.id), 0)?;
             let display_lower = ui.locale.get(&hero.name).unwrap_or_default().to_lowercase();
-            cards.push((
-                hero.id,
-                hero.name.clone(),
+            cards.push(HeroCard {
+                id: hero.id,
+                attribute: hero.attribute,
+                name: hero.name.clone(),
                 display_lower,
-                hero.portrait.clone(),
-                card,
-            ));
+                portrait: hero.portrait.clone(),
+                stats: hero.stats,
+                panel: card,
+            });
         }
         for (name, action) in [
             ("SettingsRebornButton", PickAction::Settings),
@@ -357,7 +393,7 @@ impl HeroPick {
     }
 
     pub fn card(&self, hero: HeroId) -> Option<PanelId> {
-        self.cards.iter().find(|c| c.0 == hero).map(|c| c.4)
+        self.cards.iter().find(|c| c.id == hero).map(|c| c.panel)
     }
 
     pub fn bind(&mut self, at: UiTime, state: PickView<'_>) -> Result<Work, Error> {
@@ -367,23 +403,24 @@ impl HeroPick {
         if state.availability.len() != self.cards.len() {
             return Err(Error::InvalidBinding("incomplete hero availability"));
         }
-        let selected = self.cards.iter().find(|c| Some(c.0) == state.inspected);
+        let selected = self.cards.iter().find(|c| Some(c.id) == state.inspected);
         if selected.is_none() && (state.inspected.is_some() || state.can_lock) {
             return Err(Error::InvalidBinding("invalid inspected hero"));
         }
         let ui = &mut self.ui;
         if self.revision != Some(state.revision) {
             let query = state.search_query.trim().to_lowercase();
-            for ((id, _, display_lower, _, panel), &fact) in
-                self.cards.iter().zip(state.availability)
-            {
-                let matches_search = query.is_empty() || display_lower.contains(&query);
-                ui.set_visible(*panel, matches_search)?;
-                ui.toggle(*panel, "Banned", fact == Availability::Banned)?;
-                ui.toggle(*panel, "AlreadyPicked", fact == Availability::Picked)?;
-                ui.toggle(*panel, "Unavailable", fact == Availability::Unavailable)?;
-                ui.set_selected(*panel, Some(*id) == state.inspected)?;
-                ui.set_enabled(*panel, matches_search && fact == Availability::Available)?;
+            for (card, &fact) in self.cards.iter().zip(state.availability) {
+                let matches_search = query.is_empty() || card.display_lower.contains(&query);
+                ui.set_visible(card.panel, matches_search)?;
+                ui.toggle(card.panel, "Banned", fact == Availability::Banned)?;
+                ui.toggle(card.panel, "AlreadyPicked", fact == Availability::Picked)?;
+                ui.toggle(card.panel, "Unavailable", fact == Availability::Unavailable)?;
+                ui.set_selected(card.panel, Some(card.id) == state.inspected)?;
+                ui.set_enabled(
+                    card.panel,
+                    matches_search && fact == Availability::Available,
+                )?;
             }
             if let Some(qs) = self.quick_search {
                 let text = (!state.search_query.is_empty())
@@ -432,7 +469,7 @@ impl HeroPick {
                 self.cards
                     .iter()
                     .zip(state.availability)
-                    .any(|(c, &f)| c.0 == id && f == Availability::Banned)
+                    .any(|(c, &f)| c.id == id && f == Availability::Banned)
             });
 
             for (name, active) in [
@@ -459,11 +496,9 @@ impl HeroPick {
             ] {
                 ui.toggle(ui.root(), name, active)?;
             }
-            ui.toggle(
-                ui.named("HeroInspect")?,
-                "NoHeroesSelected",
-                selected.is_none(),
-            )?;
+            let inspect = ui.named("HeroInspect")?;
+            ui.toggle(inspect, "NoHeroesSelected", selected.is_none())?;
+            bind_inspect_classes(ui, inspect, selected)?;
 
             // All Pick / HeroAssign Lock-In button.
             ui.set_enabled(self.button, !is_cm && state.can_lock && !state.locked)?;
@@ -475,29 +510,36 @@ impl HeroPick {
             ui.set_enabled(self.cm_ban_button, can_cm_ban)?;
             ui.set_enabled(self.cm_select_button, can_cm_select)?;
 
-            if let Some((id, name, _, portrait, _)) = selected {
-                ui.string(ui.root(), "inspect_hero_id", UiText::Token(name.clone()))?;
+            if let Some(card) = selected {
+                ui.string(
+                    ui.root(),
+                    "inspect_hero_id",
+                    UiText::Token(card.name.clone()),
+                )?;
+                if let Some(stats) = card.stats {
+                    bind_inspect_stats(ui, inspect, stats)?;
+                }
                 if let Ok(hero_movie) = ui.named("HeroMovie") {
-                    ui.bind_image(hero_movie, portrait.clone())?;
+                    ui.bind_image(hero_movie, card.portrait.clone())?;
                 }
                 if let Ok(icon) = ui.named("CaptainsModeSelectButtonHeroIcon") {
-                    ui.bind_image(icon, portrait.clone())?;
+                    ui.bind_image(icon, card.portrait.clone())?;
                 }
                 if let Ok(icon) = ui.named("CaptainsModeBanButtonHeroIcon") {
-                    ui.bind_image(icon, portrait.clone())?;
+                    ui.bind_image(icon, card.portrait.clone())?;
                 }
                 self.controls
-                    .bind(ui, self.button, PickAction::LockIn(*id), state.revision)?;
+                    .bind(ui, self.button, PickAction::LockIn(card.id), state.revision)?;
                 self.controls.bind(
                     ui,
                     self.cm_ban_button,
-                    PickAction::CmBan(*id),
+                    PickAction::CmBan(card.id),
                     state.revision,
                 )?;
                 self.controls.bind(
                     ui,
                     self.cm_select_button,
-                    PickAction::CmPick(*id),
+                    PickAction::CmPick(card.id),
                     state.revision,
                 )?;
             } else {
@@ -571,5 +613,107 @@ impl HeroPick {
         }
         ui.native_text(self.clock, Some(UiText::Unsigned(state.remaining_seconds)))?;
         ui.present(at)
+    }
+}
+
+fn bind_inspect_classes(
+    ui: &mut Ui,
+    inspect: PanelId,
+    selected: Option<&HeroCard>,
+) -> Result<(), Error> {
+    let attr = selected.map(|c| c.attribute);
+    let complexity = selected.and_then(|c| c.stats).map_or(0, |s| s.complexity);
+    for (class, active) in [
+        ("InspectHeroStrength", attr == Some(Attribute::Strength)),
+        ("InspectHeroAgility", attr == Some(Attribute::Agility)),
+        (
+            "InspectHeroIntelligence",
+            attr == Some(Attribute::Intelligence),
+        ),
+        ("InspectHeroAll", attr == Some(Attribute::Universal)),
+        ("InspectHeroComplexity1", complexity == 1),
+        ("InspectHeroComplexity2", complexity == 2),
+        ("InspectHeroComplexity3", complexity == 3),
+    ] {
+        for target in [ui.root(), inspect] {
+            set_optional_class(ui.toggle(target, class, active))?;
+        }
+    }
+    Ok(())
+}
+
+fn bind_inspect_stats(ui: &mut Ui, inspect: PanelId, stats: HeroInspectStats) -> Result<(), Error> {
+    let str_base = stats.base_str.to_string();
+    let str_gain = format_tenths(stats.str_per_level_tenths);
+    let agi_base = stats.base_agi.to_string();
+    let agi_gain = format_tenths(stats.agi_per_level_tenths);
+    let int_base = stats.base_int.to_string();
+    let int_gain = format_tenths(stats.int_per_level_tenths);
+    let armor = format_tenths(stats.armor_tenths);
+    let attack_rate = format_hundredths_trimmed(stats.attack_rate_hundredths);
+    let health_regen = format_tenths(stats.health_regen_tenths);
+    let mana_regen = format_tenths(stats.mana_regen_tenths);
+    let attack_type = if stats.melee { "Melee" } else { "Ranged" };
+
+    for (key, value) in [
+        ("base_str", str_base.as_str()),
+        ("str_per_level", str_gain.as_str()),
+        ("base_agi", agi_base.as_str()),
+        ("agi_per_level", agi_gain.as_str()),
+        ("base_int", int_base.as_str()),
+        ("int_per_level", int_gain.as_str()),
+        ("armor", armor.as_str()),
+        ("attack_rate", attack_rate.as_str()),
+        ("inspected_hero_attack_type", attack_type),
+        ("health_regen", health_regen.as_str()),
+        ("mana_regen", mana_regen.as_str()),
+    ] {
+        let text = UiText::Player(PlayerText::new(value)?);
+        set_optional_var(ui.string(inspect, key, text))?;
+    }
+    for (key, value) in [
+        ("max_health", stats.max_health),
+        ("max_mana", stats.max_mana),
+        ("damage", stats.damage),
+        ("movement_speed", stats.movement_speed),
+        ("base_attack_speed", stats.base_attack_speed),
+        ("attack_range", stats.attack_range),
+    ] {
+        set_optional_var(ui.number(inspect, key, value))?;
+    }
+    Ok(())
+}
+
+fn format_tenths(tenths: i32) -> String {
+    let sign = if tenths < 0 { "-" } else { "" };
+    let abs = tenths.unsigned_abs();
+    format!("{sign}{}.{}", abs / 10, abs % 10)
+}
+
+fn format_hundredths_trimmed(hundredths: i32) -> String {
+    let sign = if hundredths < 0 { "-" } else { "" };
+    let abs = hundredths.unsigned_abs();
+    let whole = abs / 100;
+    let frac = abs % 100;
+    if frac == 0 {
+        format!("{sign}{whole}")
+    } else if frac.is_multiple_of(10) {
+        format!("{sign}{whole}.{}", frac / 10)
+    } else {
+        format!("{sign}{whole}.{frac:02}")
+    }
+}
+
+fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
+        Err(err) => Err(err),
     }
 }

@@ -249,18 +249,16 @@ impl Controls {
 /// match tick rate, day/night schedule, Aegis carriers, and observed `BossFell` events.
 pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
     let map = dotaoss_core::map_of(frame.map_id());
-    let objectives = frame.objectives();
     let hz = u32::from(frame.rate().hz()).max(1);
     let now = frame.raw_game_tick();
     let pregame = frame.pregame_ticks();
     let falls = frame.boss_falls();
     let spectator = frame.perspective() == Perspective::Spectator;
 
-    let roshan = if objectives.has(ObjectiveKind::Roshan)
-        && let Some(lair) = map
-            .lairs
-            .iter()
-            .find(|l| l.objective == ObjectiveKind::Roshan)
+    let roshan = if let Some(lair) = map
+        .lairs
+        .iter()
+        .find(|l| l.objective == ObjectiveKind::Roshan)
     {
         let aegis_held = frame.shop_view().units.iter().any(|u| {
             u.items
@@ -316,14 +314,10 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         None
     };
 
-    let tormentor = if objectives.has(ObjectiveKind::Tormentor)
-        && let Some([day_chasm, night_chasm]) = map.tormentor_chasms
-    {
-        let night = dotaoss_core::time_of_day(
-            frame.day_tick(),
-            dotaoss_core::rules::Schedule::of(pregame),
-        )
-        .night;
+    let tormentor = if let Some([day_chasm, night_chasm]) = map.tormentor_chasms {
+        let night =
+            dotaoss_core::time_of_day(frame.day_tick(), dotaoss_core::rules::Schedule::of(pregame))
+                .night;
         let (chasm, other) = if night {
             (night_chasm, day_chasm)
         } else {
@@ -334,10 +328,10 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         } else {
             hud::TormentorSide::Bottom
         });
-        let spawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz))
-            / 1000) as u32;
-        let respawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_RESPAWN.millis()) * u64::from(hz))
-            / 1000) as u32;
+        let spawn_ticks =
+            ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz)) / 1000) as u32;
+        let respawn_ticks =
+            ((u64::from(dotaoss_core::TORMENTOR_RESPAWN.millis()) * u64::from(hz)) / 1000) as u32;
         let horn = now.saturating_sub(pregame);
         let (status, progress) = match falls.tormentor {
             Some(fell) if now < fell.saturating_add(respawn_ticks) => (

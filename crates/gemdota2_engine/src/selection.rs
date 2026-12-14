@@ -3,7 +3,7 @@
 //! button fires. Final admission checks the current roster once more in ClientApp.
 use crate::api::{DraftAction, Input, Instant, LobbyView};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use dotaoss_proto::{Attribute, CaptainsModePhase, HeroId, PickPhase, Team};
+use dotaoss_proto::{Attribute, CaptainsModePhase, Fixed, HeroId, PickPhase, Team, TickRate};
 use gemdota2_ui::{
     Error, Image, LocKey, Locale, PanelId, PlayerText, Pointer, PointerEvent, Stock, Ui, UiTime,
     Work, hud, menu,
@@ -69,6 +69,7 @@ impl SelectionScreen {
                 attribute,
                 name,
                 portrait: img,
+                stats: compute_inspect_stats(hero, definition),
             });
         }
         Ok(Self {
@@ -370,6 +371,70 @@ impl SelectionScreen {
         };
         Ok(Some(response))
     }
+}
+
+fn round_div_i64(num: i64, den: i64) -> i64 {
+    let half = den / 2;
+    if num >= 0 {
+        (num + half) / den
+    } else {
+        (num - half) / den
+    }
+}
+
+fn fixed_to_millis(value: Fixed) -> i64 {
+    let scaled = i64::from(value.raw) * 1000;
+    let half = 1_i64 << (Fixed::FRAC_BITS - 1);
+    if scaled >= 0 {
+        (scaled + half) >> Fixed::FRAC_BITS
+    } else {
+        (scaled - half) >> Fixed::FRAC_BITS
+    }
+}
+
+fn compute_inspect_stats(
+    hero: HeroId,
+    definition: &dotaoss_core::HeroDef,
+) -> Option<menu::HeroInspectStats> {
+    let data = dotaoss_core::hero_data(hero)?;
+    let attrs = dotaoss_core::attributes_at_level(definition.unit, 1);
+    let rate = TickRate::DOTA;
+    let attr_regen = dotaoss_core::attribute_regen_at(attrs, rate);
+    let per_sec = i64::from(rate.per_second());
+    let hp_attr_millis = fixed_to_millis(Fixed {
+        raw: (i64::from(attr_regen.hp.raw) * per_sec)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    });
+    let mana_attr_millis = fixed_to_millis(Fixed {
+        raw: (i64::from(attr_regen.mana.raw) * per_sec)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    });
+    let armor_millis =
+        i64::from(data.armor.0) + fixed_to_millis(dotaoss_core::agility_armor(attrs));
+    Some(menu::HeroInspectStats {
+        base_str: round_div_i64(i64::from(data.strength.0), 1000) as i32,
+        str_per_level_tenths: round_div_i64(i64::from(data.strength_gain.0), 100) as i32,
+        base_agi: round_div_i64(i64::from(data.agility.0), 1000) as i32,
+        agi_per_level_tenths: round_div_i64(i64::from(data.agility_gain.0), 100) as i32,
+        base_int: round_div_i64(i64::from(data.intelligence.0), 1000) as i32,
+        int_per_level_tenths: round_div_i64(i64::from(data.intelligence_gain.0), 100) as i32,
+        max_health: data.health + dotaoss_core::strength_health(attrs.strength),
+        health_regen_tenths: round_div_i64(i64::from(data.health_regen.0) + hp_attr_millis, 100)
+            as i32,
+        max_mana: data.mana + dotaoss_core::intelligence_mana(attrs.intelligence),
+        mana_regen_tenths: round_div_i64(i64::from(data.mana_regen.0) + mana_attr_millis, 100)
+            as i32,
+        damage: (data.damage_min + data.damage_max) / 2
+            + dotaoss_core::primary_damage(attrs, data.primary),
+        armor_tenths: round_div_i64(armor_millis, 100) as i32,
+        movement_speed: data.move_speed,
+        attack_rate_hundredths: round_div_i64(i64::from(data.attack_rate.0), 10) as i32,
+        base_attack_speed: data.base_attack_speed
+            + dotaoss_core::agility_attack_speed(attrs).to_int(),
+        attack_range: data.attack_range,
+        melee: data.melee,
+        complexity: 0,
+    })
 }
 
 impl LobbyView<'_> {

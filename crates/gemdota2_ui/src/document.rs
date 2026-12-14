@@ -295,7 +295,11 @@ impl Ui {
         let text_attr = attr("text").map(str::to_owned);
         let html_attr = attr("html").map(str::to_owned);
         if is_dropdown {
-            let initial_text = xml.children.is_empty().then_some(text_attr.as_deref()).flatten();
+            let initial_text = xml
+                .children
+                .is_empty()
+                .then_some(text_attr.as_deref())
+                .flatten();
             let caption_xml = synth_label_xml(initial_text, html_attr.as_deref(), None);
             let caption_slot = self.mount_child(ctx, slot, id, &caption_xml, depth + 1, scope)?;
             self.nodes[slot].synth_label = Some(caption_slot);
@@ -332,9 +336,8 @@ impl Ui {
             }
             if xml.kind == "DOTAHotkey" {
                 let has_initial_text = text_attr.as_deref().is_some_and(|s| !s.is_empty())
-                    || existing_label.is_some_and(|c| {
-                        self.rows[c].attr("text").is_some_and(|s| !s.is_empty())
-                    });
+                    || existing_label
+                        .is_some_and(|c| self.rows[c].attr("text").is_some_and(|s| !s.is_empty()));
                 if !has_initial_text && !self.rows[slot].classes.iter().any(|c| c == "Hidden") {
                     self.rows[slot].classes.push("Hidden".into());
                 }
@@ -342,7 +345,9 @@ impl Ui {
         }
 
         if is_text_entry_kind(&xml.kind)
-            && let Some(ph) = attr("placeholder").filter(|s| !s.is_empty()).map(str::to_owned)
+            && let Some(ph) = attr("placeholder")
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
         {
             let existing_ph = self.nodes[slot]
                 .children
@@ -632,7 +637,10 @@ impl Ui {
         let menu_slot = self.dropdowns[dd_idx].menu.index();
         self.nodes[menu_slot].visible = open;
         let classes = &mut self.rows[menu_slot].classes;
-        match (classes.iter().position(|c| c == "DropDownMenuVisible"), open) {
+        match (
+            classes.iter().position(|c| c == "DropDownMenuVisible"),
+            open,
+        ) {
             (None, true) => classes.push("DropDownMenuVisible".into()),
             (Some(at), false) => {
                 classes.remove(at);
@@ -710,9 +718,9 @@ impl Ui {
             self.nodes[caption_slot].binding.token = Some(tok);
             self.prepare_label(caption_slot);
         } else if let Some(raw) = text_attr {
-            self.rows[caption_slot]
-                .attributes
-                .retain(|a| !a.name.eq_ignore_ascii_case("text") && !a.name.eq_ignore_ascii_case("html"));
+            self.rows[caption_slot].attributes.retain(|a| {
+                !a.name.eq_ignore_ascii_case("text") && !a.name.eq_ignore_ascii_case("html")
+            });
             self.rows[caption_slot].attributes.push(Attribute {
                 name: "text".into(),
                 value: raw,
@@ -738,10 +746,7 @@ impl Ui {
             return;
         };
         let show = !self.rows[slot].state.focused
-            && self.rows[slot]
-                .text
-                .as_deref()
-                .is_none_or(str::is_empty);
+            && self.rows[slot].text.as_deref().is_none_or(str::is_empty);
         if self.nodes[ph_slot].visible != show {
             self.nodes[ph_slot].visible = show;
             self.mark_style(ph_slot);
@@ -847,7 +852,10 @@ mod tests {
         let title = ui.resolve(vol, "Title").unwrap();
         let slider = ui.resolve(vol, "Slider").unwrap();
         assert_eq!(ui.panel(vol).unwrap().text, None);
-        assert_eq!(ui.panel(title).unwrap().text.as_deref(), Some("Master Volume"));
+        assert_eq!(
+            ui.panel(title).unwrap().text.as_deref(),
+            Some("Master Volume")
+        );
         assert_eq!(ui.panel(slider).unwrap().geometry.rect.size[0], U::px(420));
         assert_eq!(ui.panel(slider).unwrap().geometry.rect.size[1], U::px(30));
     }
@@ -998,10 +1006,18 @@ mod tests {
 
         // Click the DropDown button to open its popup menu.
         let btn_center = [U::px(100), U::px(46)];
-        ui.pointer(UiTime::from_micros(10), Pointer::Mouse, PointerEvent::Down(btn_center))
-            .unwrap();
-        ui.pointer(UiTime::from_micros(20), Pointer::Mouse, PointerEvent::Up(btn_center))
-            .unwrap();
+        ui.pointer(
+            UiTime::from_micros(10),
+            Pointer::Mouse,
+            PointerEvent::Down(btn_center),
+        )
+        .unwrap();
+        ui.pointer(
+            UiTime::from_micros(20),
+            Pointer::Mouse,
+            PointerEvent::Up(btn_center),
+        )
+        .unwrap();
         assert!(ui.is_dropdown_open(dd).unwrap());
         assert!(
             ui.panel(menu)
@@ -1020,10 +1036,18 @@ mod tests {
             rad_rect.origin[0] + rad_rect.size[0].scaled(1, 2),
             rad_rect.origin[1] + rad_rect.size[1].scaled(1, 2),
         ];
-        ui.pointer(UiTime::from_micros(30), Pointer::Mouse, PointerEvent::Down(rad_pt))
-            .unwrap();
+        ui.pointer(
+            UiTime::from_micros(30),
+            Pointer::Mouse,
+            PointerEvent::Down(rad_pt),
+        )
+        .unwrap();
         let res = ui
-            .pointer(UiTime::from_micros(40), Pointer::Mouse, PointerEvent::Up(rad_pt))
+            .pointer(
+                UiTime::from_micros(40),
+                Pointer::Mouse,
+                PointerEvent::Up(rad_pt),
+            )
             .unwrap();
         assert_eq!(res.activate.map(|t| t.panel), Some(radiant));
         assert!(!ui.is_dropdown_open(dd).unwrap());
@@ -1031,14 +1055,26 @@ mod tests {
         assert_eq!(caption_text(&ui).as_deref(), Some("Fog: Radiant"));
 
         // Re-open, then click outside to dismiss.
-        ui.pointer(UiTime::from_micros(50), Pointer::Mouse, PointerEvent::Down(btn_center))
-            .unwrap();
-        ui.pointer(UiTime::from_micros(60), Pointer::Mouse, PointerEvent::Up(btn_center))
-            .unwrap();
+        ui.pointer(
+            UiTime::from_micros(50),
+            Pointer::Mouse,
+            PointerEvent::Down(btn_center),
+        )
+        .unwrap();
+        ui.pointer(
+            UiTime::from_micros(60),
+            Pointer::Mouse,
+            PointerEvent::Up(btn_center),
+        )
+        .unwrap();
         assert!(ui.is_dropdown_open(dd).unwrap());
         let outside = [U::px(500), U::px(300)];
-        ui.pointer(UiTime::from_micros(70), Pointer::Mouse, PointerEvent::Down(outside))
-            .unwrap();
+        ui.pointer(
+            UiTime::from_micros(70),
+            Pointer::Mouse,
+            PointerEvent::Down(outside),
+        )
+        .unwrap();
         assert!(!ui.is_dropdown_open(dd).unwrap());
     }
 
@@ -1138,8 +1174,11 @@ mod tests {
         );
 
         ui.set_focus(None).unwrap();
-        ui.native_text(search, Some(UiText::Player(PlayerText::new("blink").unwrap())))
-            .unwrap();
+        ui.native_text(
+            search,
+            Some(UiText::Player(PlayerText::new("blink").unwrap())),
+        )
+        .unwrap();
         ui.flush();
         assert_eq!(
             ui.panel(ph).unwrap().style.layout.visibility,

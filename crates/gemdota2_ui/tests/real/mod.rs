@@ -141,6 +141,7 @@ impl Install {
                     attribute,
                     name,
                     portrait: None,
+                    stats: None,
                 });
             }
         }

@@ -1945,7 +1945,8 @@ impl Writer<'_> {
                     continue;
                 }
                 let color = run.map_or(p.style.text.color, |r| r.style.color);
-                let text_gradient = run.map_or(p.style.text.color_gradient, |r| r.style.color_gradient);
+                let text_gradient =
+                    run.map_or(p.style.text.color_gradient, |r| r.style.color_gradient);
                 let glyph_tint = if text_gradient.is_some() {
                     [255, 255, 255, 255]
                 } else {

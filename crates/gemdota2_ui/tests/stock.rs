@@ -556,6 +556,7 @@ fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
             .token(&format!("npc_dota_hero_{key}:n"))
             .unwrap(),
         portrait: None,
+        stats: None,
     })
     .collect::<Vec<_>>();
     let mut screen = HeroPick::mount(mount(7), &roster).unwrap();
@@ -1999,6 +2000,7 @@ fn pick_supports_captains_mode_draft_team_slots_and_hero_search() {
             .token(&format!("npc_dota_hero_{key}:n"))
             .unwrap(),
         portrait: None,
+        stats: None,
     })
     .collect::<Vec<_>>();
     let mut screen = HeroPick::mount(mount(42), &roster).unwrap();
@@ -2264,8 +2266,14 @@ fn stock_transport_dropdowns_open_select_and_never_overflow_buttons() {
     let speed_less = hud.ui.resolve(host, "SpeedLess").unwrap();
     let sm_parent = hud.ui.panel(speed_more).unwrap().parent.unwrap();
     let sl_parent = hud.ui.panel(speed_less).unwrap().parent.unwrap();
-    assert_eq!(hud.ui.panel(sm_parent).unwrap().action, Some(ActionId::new(3, 1)));
-    assert_eq!(hud.ui.panel(sl_parent).unwrap().action, Some(ActionId::new(2, 1)));
+    assert_eq!(
+        hud.ui.panel(sm_parent).unwrap().action,
+        Some(ActionId::new(3, 1))
+    );
+    assert_eq!(
+        hud.ui.panel(sl_parent).unwrap().action,
+        Some(ActionId::new(2, 1))
+    );
     let fog_dd = hud.ui.resolve(host, "FogDropDown").unwrap();
     let speed_dd = hud.ui.resolve(host, "SpeedDropdown").unwrap();
     assert_eq!(hud.ui.panel(fog_dd).unwrap().kind, "DropDown");
@@ -2299,7 +2307,8 @@ fn stock_transport_dropdowns_open_select_and_never_overflow_buttons() {
                 let p_rect = parent.geometry.rect;
                 let l_rect = desc.geometry.rect;
                 assert!(
-                    l_rect.origin[1] + l_rect.size[1] <= p_rect.origin[1] + p_rect.size[1] + U::px(2),
+                    l_rect.origin[1] + l_rect.size[1]
+                        <= p_rect.origin[1] + p_rect.size[1] + U::px(2),
                     "label {:?} ({:?}) overflowed parent {:?} ({:?})",
                     desc.text,
                     l_rect,
@@ -2406,7 +2415,10 @@ fn stock_stat_branch_hotkey_collapses_when_unbound_and_displays_bound_key() {
         hud.ui.panel(hk).unwrap().style.layout.visibility,
         Visibility::Collapse
     );
-    assert_eq!(hud.ui.panel(hk).unwrap().geometry.rect.size, [U::ZERO, U::ZERO]);
+    assert_eq!(
+        hud.ui.panel(hk).unwrap().geometry.rect.size,
+        [U::ZERO, U::ZERO]
+    );
 
     // Controlled hero with bound LearnStats = "U" -> visible badge showing "U".
     hud.bind(
@@ -2662,5 +2674,334 @@ fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
             .classes
             .iter()
             .any(|c| c == "TormentorRespawning")
+    );
+}
+
+#[test]
+fn stock_shop_large_category_blocks_and_centered_combines_with_connectors() {
+    use gemdota2_ui::{
+        Image, TextureId,
+        hud::{CombineNode, CombineTree, ItemId, ShopTab, ShopView},
+    };
+    let (catalog, offers) = install().shop();
+    let mut hud = Hud::with_shop(mount(55), 6, &catalog).unwrap();
+    let icon = |id| Image::loaded(TextureId::new(id).unwrap(), [88, 64]);
+    let node = |id, owned, can_purchase| CombineNode {
+        item: ItemId::new(id).unwrap(),
+        icon: icon(id),
+        cost: 200,
+        owned,
+        can_purchase,
+        secret_shop: false,
+        at_other_shop: false,
+        action: None,
+    };
+    let combines = CombineTree {
+        selected: Some(node(10, false, true)),
+        builds_into: vec![node(20, false, false)],
+        parts: vec![
+            node(1, true, false),
+            node(2, false, true),
+            node(3, false, false),
+            node(4, false, false),
+        ],
+        recipe_gold: 460,
+    };
+    let facts = HudFacts {
+        shop: ShopView {
+            open: true,
+            tab: ShopTab::Upgrades,
+            offers: &offers,
+            combines: Some(&combines),
+            ..ShopView::default()
+        },
+        ..HudFacts::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(500_000)).unwrap();
+
+    let ui = &hud.ui;
+    let shop = ui.resolve(ui.root(), "shop").unwrap();
+    assert!(
+        ui.panel(shop)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "ShopLarge"),
+        "DOTAHUDShop must default to .ShopLarge category-block mode"
+    );
+
+    let upgrades = ui.resolve(shop, "GridUpgradeItems").unwrap();
+    let desc = ui.descendants(upgrades).unwrap();
+    let headers: Vec<_> = desc
+        .iter()
+        .filter(|p| {
+            p.geometry.visible
+                && p.name.as_deref() == Some("ShopItemsHeader")
+                && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .collect();
+    assert!(
+        headers.len() >= 6,
+        "expected >= 6 visible Upgrades #ShopItemsHeader labels, got {}",
+        headers.len()
+    );
+    let rows: Vec<_> = desc
+        .iter()
+        .filter(|p| p.geometry.visible && p.classes.iter().any(|c| c == "ShopItemRowContainer"))
+        .collect();
+    assert!(rows.len() >= 6, "expected >= 6 Upgrades category blocks");
+    for (idx, row) in rows.iter().enumerate() {
+        let expected_w = if idx % 2 == 0 { U::px(199) } else { U::px(194) };
+        assert_eq!(
+            row.geometry.rect.size[0], expected_w,
+            "category block {idx} width mismatch"
+        );
+        let xs: std::collections::BTreeSet<_> = ui
+            .descendants(row.id)
+            .unwrap()
+            .iter()
+            .filter(|p| p.geometry.visible && p.kind == "DOTAShopItem")
+            .map(|p| p.geometry.rect.origin[0].raw())
+            .collect();
+        assert!(
+            xs.len() >= 2,
+            "expected multi-column wrapping inside category block {idx}, got X positions {xs:?}"
+        );
+    }
+
+    // Verify DOTAShopItemCombines centers all 3 tiers and emits visible .Connector quads.
+    let ic = ui.resolve(shop, "ItemCombines").unwrap();
+    let ic_rect = ui.panel(ic).unwrap().geometry.rect;
+    let ic_mid = ic_rect.origin[0].raw() + ic_rect.size[0].raw() / 2;
+
+    let sel_rect = ui
+        .panel(ui.resolve(ic, "CombineSelected").unwrap())
+        .unwrap()
+        .geometry
+        .rect;
+    let sel_mid = sel_rect.origin[0].raw() + sel_rect.size[0].raw() / 2;
+    assert!(
+        (sel_mid - ic_mid).abs() <= U::px(1).raw(),
+        "CombineSelected midpoint {sel_mid} not centered on ItemCombines {ic_mid}"
+    );
+    let up_rect = ui
+        .panel(ui.resolve(ic, "CombineInto0").unwrap())
+        .unwrap()
+        .geometry
+        .rect;
+    let up_mid = up_rect.origin[0].raw() + up_rect.size[0].raw() / 2;
+    assert!(
+        (up_mid - ic_mid).abs() <= U::px(1).raw(),
+        "CombineInto0 midpoint {up_mid} not centered on ItemCombines {ic_mid}"
+    );
+    let part_rects: Vec<_> = (0..4)
+        .map(|i| {
+            ui.panel(ui.resolve(ic, &format!("CombinePart{i}")).unwrap())
+                .unwrap()
+                .geometry
+                .rect
+        })
+        .collect();
+    for pair in part_rects.windows(2) {
+        assert!(
+            pair[0].origin[0] + pair[0].size[0] < pair[1].origin[0],
+            "combine part siblings must not overlap: {:?} vs {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    let parts_mid = (part_rects[0].origin[0].raw()
+        + (part_rects[3].origin[0] + part_rects[3].size[0]).raw())
+        / 2;
+    assert!(
+        (parts_mid - ic_mid).abs() <= U::px(1).raw(),
+        "CombineParts midpoint {parts_mid} not centered on ItemCombines {ic_mid}"
+    );
+    let conn_box = ui.resolve(ic, "ConnectorsContainer").unwrap();
+    let conn_ids: std::collections::BTreeSet<_> = ui
+        .descendants(conn_box)
+        .unwrap()
+        .iter()
+        .filter(|p| p.geometry.visible && p.classes.iter().any(|c| c == "Connector"))
+        .map(|p| p.id)
+        .collect();
+    assert!(
+        conn_ids.len() >= 6,
+        "expected visible top + bottom .Connector segments, got {}",
+        conn_ids.len()
+    );
+    let dl = ui.draw_list();
+    let conn_quads = dl
+        .quads()
+        .iter()
+        .filter(|q| conn_ids.contains(&q.panel))
+        .count();
+    assert!(
+        conn_quads >= 6,
+        "expected rendered .Connector quads in #ConnectorsContainer, got {conn_quads}"
+    );
+}
+
+#[test]
+fn stock_scoreboard_empty_rows_hide_report_talent_aghs_and_avatar() {
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{ScoreRow, Scoreboard},
+    };
+    let mut hud = Hud::mount(mount(56), 4).unwrap();
+    let mut roster = Scoreboard::default();
+    roster.radiant[0] = Some(ScoreRow {
+        name: PlayerText::new("RadiantOne").unwrap(),
+        hero_name: Some(install().locale.token("npc_dota_hero_axe").unwrap()),
+        local: true,
+        level: Some(6),
+        gold: Some(1500),
+        ..Default::default()
+    });
+    roster.dire[0] = Some(ScoreRow {
+        name: PlayerText::new("DireOne").unwrap(),
+        hero_name: Some(install().locale.token("npc_dota_hero_pudge").unwrap()),
+        enemy: true,
+        level: Some(5),
+        ..Default::default()
+    });
+    let facts = HudFacts {
+        scoreboard: Some(&roster),
+        hero: Some(axe()),
+        ..Default::default()
+    };
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    let ui = &hud.ui;
+    let board = ui.resolve(ui.root(), "scoreboard").unwrap();
+    for side in ["Radiant", "Dire"] {
+        for n in 1..5 {
+            let row = ui.resolve(board, &format!("{side}Score{n}")).unwrap();
+            assert!(
+                ui.panel(row)
+                    .unwrap()
+                    .classes
+                    .iter()
+                    .any(|c| c == "EmptyPlayerRow")
+            );
+            for hidden_id in [
+                "OverwatchReportButton",
+                "PlayerMuteButton",
+                "TalentTree",
+                "AghsStatusContainer",
+                "AvatarImage",
+                "ScoreboardUltIndicator",
+            ] {
+                if let Ok(child) = ui.resolve(row, hidden_id) {
+                    assert!(
+                        !ui.panel(child).unwrap().geometry.visible,
+                        "empty row {side}Score{n} must hide {hidden_id}"
+                    );
+                }
+            }
+        }
+    }
+    let visible_reports = ui
+        .descendants(board)
+        .unwrap()
+        .iter()
+        .filter(|p| p.geometry.visible && p.name.as_deref() == Some("OverwatchReportButton"))
+        .count();
+    assert_eq!(
+        visible_reports, 0,
+        "no visible OverwatchReportButton expected"
+    );
+}
+
+#[test]
+fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
+    use gemdota2_ui::menu::{Attribute, Availability, Hero, HeroInspectStats, HeroPick, PickView};
+    let roster = vec![Hero {
+        id: gemdota2_ui::hud::HeroId::new(1).unwrap(),
+        attribute: Attribute::Strength,
+        name: install().locale.token("npc_dota_hero_axe:n").unwrap(),
+        portrait: None,
+        stats: Some(HeroInspectStats {
+            base_str: 25,
+            str_per_level_tenths: 28,
+            base_agi: 20,
+            agi_per_level_tenths: 17,
+            base_int: 18,
+            int_per_level_tenths: 16,
+            max_health: 670,
+            health_regen_tenths: 50,
+            max_mana: 291,
+            mana_regen_tenths: 9,
+            damage: 57,
+            armor_tenths: 23,
+            movement_speed: 315,
+            attack_rate_hundredths: 170,
+            base_attack_speed: 120,
+            attack_range: 150,
+            melee: true,
+            complexity: 1,
+        }),
+    }];
+    let mut screen = HeroPick::mount(mount(57), &roster).unwrap();
+    let avail = [Availability::Available];
+    let at = UiTime::from_micros;
+    let view = PickView {
+        availability: &avail,
+        inspected: Some(roster[0].id),
+        can_lock: true,
+        locked: false,
+        remaining_seconds: 25,
+        revision: 1,
+        search_query: "",
+        slots: &[],
+        captains: None,
+    };
+    screen.bind(at(0), view).unwrap();
+    // Advance past #PickDescription's 280ms opacity transition.
+    screen.ui.present(at(350_000)).unwrap();
+
+    let ui = &screen.ui;
+    let inspect = ui.resolve(ui.root(), "HeroInspect").unwrap();
+    let stats = ui.resolve(inspect, "HeroStats").unwrap();
+    let inspect_rect = ui.panel(inspect).unwrap().geometry.rect;
+    let stats_rect = ui.panel(stats).unwrap().geometry.rect;
+    assert!(
+        stats_rect.origin[0] + stats_rect.size[0] <= inspect_rect.origin[0] + inspect_rect.size[0],
+        "#HeroStats ({stats_rect:?}) overflows #HeroInspect ({inspect_rect:?})"
+    );
+    assert!(
+        ui.panel(inspect)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "InspectHeroStrength")
+    );
+    assert!(
+        ui.panel(inspect)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "InspectHeroComplexity1")
+    );
+    let pick_desc = ui.resolve(inspect, "PickDescription").unwrap();
+    assert_eq!(
+        ui.panel(pick_desc).unwrap().geometry.opacity,
+        Ratio::ZERO,
+        "#PickDescription must settle to opacity 0 after 350ms"
+    );
+    let health_row = ui.resolve(inspect, "HealthRow").unwrap();
+    let health_texts: Vec<_> = ui
+        .descendants(health_row)
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.text.as_deref())
+        .collect();
+    assert!(
+        health_texts.iter().any(|t| t.contains("670")),
+        "expected max_health 670 inside #HealthRow, got {health_texts:?}"
+    );
+    assert!(
+        health_texts.iter().any(|t| t.contains("5.0")),
+        "expected health_regen 5.0 inside #HealthRow, got {health_texts:?}"
     );
 }

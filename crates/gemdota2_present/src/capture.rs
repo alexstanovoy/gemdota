@@ -576,6 +576,12 @@ pub struct PanelSnapshot {
     pub minimap_ping_count: usize,
     pub text: Option<String>,
     pub visible: bool,
+    #[serde(default)]
+    pub opacity_q16: i32,
+    #[serde(default)]
+    pub clip_radii_q6: [i32; 4],
+    #[serde(default)]
+    pub quad_count: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1342,8 +1348,10 @@ fn snapshot_ui(
 
     let mut image_quad_sizes: BTreeMap<u32, [i32; 2]> = BTreeMap::new();
     let mut gradient_panels: BTreeSet<u32> = BTreeSet::new();
+    let mut panel_quad_counts: BTreeMap<u32, u32> = BTreeMap::new();
     for q in list.quads() {
         let slot = q.panel.slot();
+        *panel_quad_counts.entry(slot).or_insert(0) += 1;
         if matches!(q.source, DrawSource::Image(_)) {
             let w = (q.corners[1][0] - q.corners[0][0]).abs();
             let h = (q.corners[2][1] - q.corners[1][1]).abs();
@@ -1353,6 +1361,34 @@ fn snapshot_ui(
             gradient_panels.insert(slot);
         }
     }
+    let mut panel_clip_radii: BTreeMap<u32, [i32; 4]> = BTreeMap::new();
+    for clip in list.clips() {
+        panel_clip_radii
+            .entry(clip.panel.slot())
+            .or_insert(clip.radii);
+    }
+
+    fn snapshot_label(panel: &gemdota2_ui::Panel) -> Option<&str> {
+        if let Some(name) = panel.name.as_deref() {
+            Some(name)
+        } else if panel.classes.iter().any(|c| c == "ScoreboardGold") {
+            Some("ScoreboardGold")
+        } else if panel.classes.iter().any(|c| c == "PopupBackgroundBlur") {
+            Some(panel.kind.as_str())
+        } else if panel.classes.iter().any(|c| {
+            matches!(
+                c.as_str(),
+                "InnateIcon" | "Connector" | "ShopItemRowContainer"
+            )
+        }) || panel.kind == "DOTAHotkey"
+            || (panel.kind == "Label"
+                && panel.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        {
+            Some("")
+        } else {
+            None
+        }
+    }
 
     let vp = ui.viewport();
     let mut panels = Vec::new();
@@ -1360,13 +1396,7 @@ fn snapshot_ui(
         if !panel.geometry.visible {
             continue;
         }
-        let name = if let Some(name) = panel.name.as_deref() {
-            name
-        } else if panel.classes.iter().any(|c| c == "ScoreboardGold") {
-            "ScoreboardGold"
-        } else if panel.classes.iter().any(|c| c == "PopupBackgroundBlur") {
-            panel.kind.as_str()
-        } else {
+        let Some(name) = snapshot_label(panel) else {
             continue;
         };
         let rect_q6 = vp.physical(panel.geometry.bounds()).map(|p| p.raw());
@@ -1392,9 +1422,7 @@ fn snapshot_ui(
         let mut ancestor = panel.parent;
         while let Some(pid) = ancestor {
             if let Ok(ap) = ui.panel(pid) {
-                if ap.geometry.visible
-                    && (ap.name.is_some() || ap.classes.iter().any(|c| c == "ScoreboardGold"))
-                {
+                if ap.geometry.visible && snapshot_label(ap).is_some() {
                     parent_slot = Some(ap.id.slot());
                     break;
                 }
@@ -1430,6 +1458,9 @@ fn snapshot_ui(
             minimap_ping_count: panel.map.as_ref().map_or(0, |m| m.pings.len()),
             text: panel.text.clone(),
             visible: panel.geometry.visible,
+            opacity_q16: panel.geometry.opacity.raw(),
+            clip_radii_q6: panel_clip_radii.get(&slot).copied().unwrap_or([0; 4]),
+            quad_count: panel_quad_counts.get(&slot).copied().unwrap_or(0),
         });
     }
 

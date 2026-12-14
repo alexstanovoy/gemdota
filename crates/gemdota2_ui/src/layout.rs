@@ -757,7 +757,8 @@ impl Ui {
                         child_margin.before[axis] + l.offset[axis].resolve(room[axis])
                     };
                     if flow.wraps() {
-                        let [x, y] = line.push(advance, self.nodes[j].cache.extent(b), Some(room[a]));
+                        let [x, y] =
+                            line.push(advance, self.nodes[j].cache.extent(b), Some(room[a]));
                         offset[a] = x + delta(a);
                         offset[b] = y + delta(b);
                     } else if flow.reverse() {
@@ -918,9 +919,7 @@ fn tooltip_origin(view: Rect, anchor: Rect, size: Pair, side: crate::hud::Edge) 
 }
 
 fn dropdown_menu_origin(view: Rect, anchor: Rect, size: Pair) -> Pair {
-    let x = anchor
-        .origin[0]
-        .clamp(view.origin[0], (view.end(0) - size[0]).max(view.origin[0]));
+    let x = anchor.origin[0].clamp(view.origin[0], (view.end(0) - size[0]).max(view.origin[0]));
     let below = anchor.end(1);
     let y = if below + size[1] <= view.end(1) || anchor.origin[1] < size[1] {
         below
@@ -947,9 +946,10 @@ mod tests {
             root: Some(root),
             ..Layout::default()
         };
-        let mut ui =
-            Ui::from_styles(DocumentId::new(1).unwrap(), vp, layout, |_| Ok(sheet.clone()))
-                .unwrap();
+        let mut ui = Ui::from_styles(DocumentId::new(1).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
         ui.flush();
         ui
     }
@@ -972,7 +972,10 @@ mod tests {
         "#;
         let ui = mount_css(
             css,
-            box_panel("Root", vec![box_panel("Nav", vec![]), box_panel("Body", vec![])]),
+            box_panel(
+                "Root",
+                vec![box_panel("Nav", vec![]), box_panel("Body", vec![])],
+            ),
         );
         let nav = ui.panel(ui.resolve(ui.root(), "Nav").unwrap()).unwrap();
         let body = ui.panel(ui.resolve(ui.root(), "Body").unwrap()).unwrap();

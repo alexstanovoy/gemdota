@@ -1274,8 +1274,8 @@ mod tests {
         assert_eq!(b3.roshan.unwrap().status, RoshanStatus::Alive);
 
         // Post-15:00: Tormentor is Alive; after falling, Respawning until TORMENTOR_RESPAWN elapses.
-        let spawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz))
-            / 1000) as u32;
+        let spawn_ticks =
+            ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz)) / 1000) as u32;
         let t_post = (pregame + spawn_ticks + 100).max(after_late + 10);
         let b4 = push(&mut world, t_post, &[]);
         assert_eq!(b4.tormentor.unwrap().status, TormentorStatus::Alive);

@@ -7,8 +7,8 @@ use crate::{ActionId, Error, PanelId, Target, Ui};
 pub use dashboard::{Dashboard, Lobby, LobbyRow, MenuAction, Page, Queue, Seat};
 use heatel::panorama::Panel as Xml;
 pub use pick::{
-    Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroPick, PickAction, PickSlot,
-    PickView,
+    Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroInspectStats, HeroPick,
+    PickAction, PickSlot, PickView,
 };
 pub use settings::{Amount, Field, FieldKind, SettingAction, SettingValue, Settings};
 

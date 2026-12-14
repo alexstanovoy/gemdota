@@ -131,9 +131,31 @@ impl Scores {
     }
 
     fn line(ui: &mut Ui, row: PanelId, line: Option<&ScoreRow>) -> Result<(), Error> {
-        ui.toggle(row, "EmptyPlayerRow", line.is_none())?;
-        ui.toggle(row, "LocalPlayer", line.is_some_and(|v| v.local))?;
+        let empty = line.is_none();
+        let local = line.is_some_and(|v| v.local);
+        ui.toggle(row, "EmptyPlayerRow", empty)?;
+        ui.toggle(row, "LocalPlayer", local)?;
         ui.toggle(row, "EnemyTeam", line.is_some_and(|v| v.enemy))?;
+        // Empty rows hide stock slot chrome (.HideElement + visibility collapse).
+        for id in [
+            "AvatarImage",
+            "AghsStatusContainer",
+            "TalentTree",
+            "ScoreboardUltIndicator",
+        ] {
+            if let Ok(child) = ui.resolve(row, id) {
+                set_optional_class(ui.toggle(child, "HideElement", empty))?;
+                ui.set_visible(child, !empty)?;
+            }
+        }
+        // Overwatch report and player mute buttons are hidden when reporting/muting
+        // is unsupported (including empty rows and local player rows).
+        for id in ["OverwatchReportButton", "PlayerMuteButton"] {
+            if let Ok(child) = ui.resolve(row, id) {
+                set_optional_class(ui.toggle(child, "HideElement", true))?;
+                ui.set_visible(child, false)?;
+            }
+        }
         ui.bind_image(
             ui.resolve(row, "AvatarImage")?,
             line.and_then(|v| v.avatar.clone()),
@@ -157,11 +179,7 @@ impl Scores {
         ui.set_visible(buyback, line.is_some_and(|v| v.buyback == Some(true)))?;
         if let Ok(hero_img) = ui.resolve(row, "HeroImage") {
             let dead = line.is_some_and(|v| v.respawn_seconds.is_some());
-            if let Err(err) = ui.toggle(hero_img, "HeroDead", dead)
-                && !matches!(err, Error::UnknownClass(_))
-            {
-                return Err(err);
-            }
+            set_optional_class(ui.toggle(hero_img, "HeroDead", dead))?;
         }
         for (key, value) in [
             ("level", line.and_then(|v| v.level)),
@@ -173,5 +191,12 @@ impl Scores {
             ui.optional(row, key, value.map(|v| UiText::Number(i32::from(v))))?;
         }
         Ok(())
+    }
+}
+
+fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
+        Err(err) => Err(err),
     }
 }

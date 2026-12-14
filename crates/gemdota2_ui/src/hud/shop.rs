@@ -12,6 +12,11 @@ pub const MAX_COMBINE_UPGRADES: usize = 6;
 /// Fixed slot capacity matching stock `DOTAQuickBuy` (`QuickBuySlot0..7`).
 pub const MAX_QUICKBUY_SLOTS: usize = 8;
 
+const COMBINE_CANVAS_W: i32 = 384;
+const COMBINE_CANVAS_H: i32 = 86;
+const COMBINE_CENTER_X: i32 = COMBINE_CANVAS_W / 2;
+const CONNECTOR_THICKNESS: i32 = 3;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShopTab {
     #[default]
@@ -138,6 +143,7 @@ pub(super) fn compose(
         .clone();
     let shop = root(&mut sheet)?;
     shop.classes.push("ShowMainShop".into());
+    shop.classes.push("ShopLarge".into());
     // The DotaOSS shop has neither the guide flyout nor the buttons beside search.
     shop.children.retain(|c| c.id.as_deref() == Some("Main"));
     element(shop, "SearchAndButtonsContainer")?
@@ -166,6 +172,8 @@ pub(super) fn compose(
     let results = element(root(&mut search)?, "SearchResultsContents")?;
     let mut seen = BTreeSet::new();
     let mut previous = None;
+    let mut basic_cols = 0usize;
+    let mut upgrade_cols = 0usize;
     for (index, p) in products.iter().enumerate() {
         if !seen.insert(p.id) {
             return Err(Error::InvalidBinding("duplicate catalog item"));
@@ -177,8 +185,23 @@ pub(super) fn compose(
         let rows = &mut element(shop, section)?.children;
         if previous != Some((&p.category, p.tab)) {
             previous = Some((&p.category, p.tab));
+            let col_in_tab = match p.tab {
+                ShopTab::Basics => {
+                    let c = basic_cols;
+                    basic_cols += 1;
+                    c
+                }
+                ShopTab::Upgrades => {
+                    let c = upgrade_cols;
+                    upgrade_cols += 1;
+                    c
+                }
+            };
             let mut row = column.clone();
             row.id = Some(format!("ShopColumn{index}"));
+            if col_in_tab.is_multiple_of(2) {
+                row.classes.push("LeftRow".into());
+            }
             rows.push(row);
         }
         let cell = widget("DOTAShopItem", format!("Product{index}"));
@@ -191,31 +214,87 @@ pub(super) fn compose(
     doc.register(sheet)?;
     doc.register(search)?;
     if let Ok(mut combines) = stock.layout("DOTAShopItemCombines") {
-        let items_box = element(root(&mut combines)?, "ItemsContainer")?;
-        let mut up_row = widget("Panel", "CombineUpgradesRow".into());
-        up_row.classes.push("LeftRightFlow".into());
-        for i in 0..MAX_COMBINE_UPGRADES {
-            up_row
+        let canvas_style = format!(
+            "width: {COMBINE_CANVAS_W}px; height: {COMBINE_CANVAS_H}px; horizontal-align: center; vertical-align: center;"
+        );
+        let no_hit = || heatel::panorama::Attribute {
+            name: "hittest".into(),
+            value: "false".into(),
+        };
+        let make_connector = |id: String, vertical: bool| {
+            let mut panel = widget("Panel", id);
+            panel.classes.push("Connector".into());
+            if vertical {
+                panel.classes.push("VerticalConnector".into());
+            }
+            panel.attributes.push(no_hit());
+            panel
+        };
+        {
+            let connectors_box = element(root(&mut combines)?, "ConnectorsContainer")?;
+            let mut inner = widget("Panel", "CombineConnectorsInner".into());
+            inner.attributes.push(heatel::panorama::Attribute {
+                name: "style".into(),
+                value: canvas_style.clone(),
+            });
+            inner.attributes.push(no_hit());
+            inner
                 .children
-                .push(widget("DOTAShopItem", format!("CombineInto{i}")));
-        }
-        let mut sel_row = widget("Panel", "CombineSelectedRow".into());
-        sel_row.classes.push("LeftRightFlow".into());
-        sel_row
-            .children
-            .push(widget("DOTAShopItem", "CombineSelected".into()));
-        sel_row
-            .children
-            .push(widget("Label", "CombineRecipeCost".into()));
-        let mut parts_row = widget("Panel", "CombinePartsRow".into());
-        parts_row.classes.push("LeftRightFlow".into());
-        for i in 0..MAX_COMBINE_PARTS {
-            parts_row
+                .push(make_connector("CombineUpStem".into(), true));
+            inner
                 .children
-                .push(widget("DOTAShopItem", format!("CombinePart{i}")));
+                .push(make_connector("CombineUpBar".into(), false));
+            for i in 0..MAX_COMBINE_UPGRADES {
+                inner
+                    .children
+                    .push(make_connector(format!("CombineUpDrop{i}"), true));
+            }
+            inner
+                .children
+                .push(make_connector("CombinePartStem".into(), true));
+            inner
+                .children
+                .push(make_connector("CombinePartBar".into(), false));
+            for i in 0..MAX_COMBINE_PARTS {
+                inner
+                    .children
+                    .push(make_connector(format!("CombinePartDrop{i}"), true));
+            }
+            connectors_box.children.push(inner);
         }
-        items_box.classes.push("TopBottomFlow".into());
-        items_box.children.extend([up_row, sel_row, parts_row]);
+        {
+            let items_box = element(root(&mut combines)?, "ItemsContainer")?;
+            let mut inner = widget("Panel", "CombineItemsInner".into());
+            inner.attributes.push(heatel::panorama::Attribute {
+                name: "style".into(),
+                value: canvas_style,
+            });
+            inner.attributes.push(no_hit());
+            let mut up_row = widget("Panel", "CombineUpgradesRow".into());
+            up_row.attributes.push(no_hit());
+            for i in 0..MAX_COMBINE_UPGRADES {
+                up_row
+                    .children
+                    .push(widget("DOTAShopItem", format!("CombineInto{i}")));
+            }
+            let mut sel_row = widget("Panel", "CombineSelectedRow".into());
+            sel_row.attributes.push(no_hit());
+            sel_row
+                .children
+                .push(widget("DOTAShopItem", "CombineSelected".into()));
+            let mut cost = widget("Label", "CombineRecipeCost".into());
+            cost.attributes.push(no_hit());
+            sel_row.children.push(cost);
+            let mut parts_row = widget("Panel", "CombinePartsRow".into());
+            parts_row.attributes.push(no_hit());
+            for i in 0..MAX_COMBINE_PARTS {
+                parts_row
+                    .children
+                    .push(widget("DOTAShopItem", format!("CombinePart{i}")));
+            }
+            inner.children.extend([up_row, sel_row, parts_row]);
+            items_box.children.push(inner);
+        }
         doc.register(combines)?;
     }
     doc.register(stock.layout("DOTAShopItem")?)
@@ -230,14 +309,23 @@ struct Listing {
     last: Option<Offer>,
 }
 
+struct CombineConnectors {
+    stem: PanelId,
+    bar: PanelId,
+    drops: Vec<PanelId>,
+}
+
 struct CombinePanels {
     host: PanelId,
+    selected_row: PanelId,
     selected: PanelId,
     cost_label: PanelId,
     parts_row: PanelId,
     parts: Vec<PanelId>,
     upgrades_row: PanelId,
     upgrades: Vec<PanelId>,
+    up_connectors: CombineConnectors,
+    part_connectors: CombineConnectors,
 }
 
 struct QuickBuyPanels {
@@ -318,6 +406,7 @@ impl Shop {
             });
         }
         let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
+            let selected_row = ui.resolve(c, "CombineSelectedRow").ok()?;
             let selected = ui.resolve(c, "CombineSelected").ok()?;
             let cost_label = ui.resolve(c, "CombineRecipeCost").ok()?;
             let parts_row = ui.resolve(c, "CombinePartsRow").ok()?;
@@ -328,14 +417,31 @@ impl Shop {
             let upgrades = (0..MAX_COMBINE_UPGRADES)
                 .filter_map(|i| ui.resolve(c, &format!("CombineInto{i}")).ok())
                 .collect();
+            let up_connectors = CombineConnectors {
+                stem: ui.resolve(c, "CombineUpStem").ok()?,
+                bar: ui.resolve(c, "CombineUpBar").ok()?,
+                drops: (0..MAX_COMBINE_UPGRADES)
+                    .filter_map(|i| ui.resolve(c, &format!("CombineUpDrop{i}")).ok())
+                    .collect(),
+            };
+            let part_connectors = CombineConnectors {
+                stem: ui.resolve(c, "CombinePartStem").ok()?,
+                bar: ui.resolve(c, "CombinePartBar").ok()?,
+                drops: (0..MAX_COMBINE_PARTS)
+                    .filter_map(|i| ui.resolve(c, &format!("CombinePartDrop{i}")).ok())
+                    .collect(),
+            };
             Some(CombinePanels {
                 host: c,
+                selected_row,
                 selected,
                 cost_label,
                 parts_row,
                 parts,
                 upgrades_row,
                 upgrades,
+                up_connectors,
+                part_connectors,
             })
         });
         let quickbuy = ui.named("quickbuy").ok().and_then(|qb| {
@@ -477,27 +583,116 @@ impl Shop {
             return Ok(());
         };
         ui.set_visible(panels.host, true)?;
+
+        let up_count = tree.builds_into.len().min(panels.upgrades.len());
+        let part_count = tree.parts.len().min(panels.parts.len());
+        let has_up = up_count > 0;
+        let has_parts = part_count > 0;
+
+        // Pick symmetric tier metrics fitting inside COMBINE_CANVAS_H (86px) while preserving
+        // stock 72.7% DOTAShopItem aspect ratio and leaving crisp gaps for .Connector lines.
+        let (item_w, item_h, pitch, up_y, sel_y, part_y) = match (has_up, has_parts) {
+            (true, true) => (32, 23, 44, 0, 32, 63),
+            (true, false) => (40, 29, 52, 6, 51, 0),
+            (false, true) => (40, 29, 52, 0, 6, 51),
+            (false, false) => (40, 29, 52, 0, 28, 0),
+        };
+
+        ui.set_inline_style(
+            panels.selected_row,
+            &format!("width: 100%; height: {item_h}px; margin-top: {sel_y}px;"),
+        )?;
         if let Some(sel) = &tree.selected {
             bind_combine_node(ui, panels.selected, Some(sel))?;
+            ui.set_inline_style(
+                panels.selected,
+                &format!(
+                    "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
+                    COMBINE_CENTER_X - item_w / 2
+                ),
+            )?;
             self.combine_items.push((panels.selected, sel.item));
-            ui.native_text(panels.cost_label, Some(UiText::Unsigned(tree.recipe_gold)))?;
-        }
-        ui.set_visible(panels.parts_row, !tree.parts.is_empty())?;
-        for (idx, &slot_panel) in panels.parts.iter().enumerate() {
-            let node = tree.parts.get(idx);
-            bind_combine_node(ui, slot_panel, node)?;
-            if let Some(n) = node {
-                self.combine_items.push((slot_panel, n.item));
+            let show_cost = tree.recipe_gold > 0;
+            ui.set_visible(panels.cost_label, show_cost)?;
+            ui.native_text(
+                panels.cost_label,
+                show_cost.then_some(UiText::Unsigned(tree.recipe_gold)),
+            )?;
+            if show_cost {
+                ui.set_inline_style(
+                    panels.cost_label,
+                    &format!(
+                        "margin-left: {}px; vertical-align: center; font-size: 14px; color: #f6d56b;",
+                        COMBINE_CENTER_X + item_w / 2 + 8
+                    ),
+                )?;
             }
         }
-        ui.set_visible(panels.upgrades_row, !tree.builds_into.is_empty())?;
+
+        ui.set_visible(panels.upgrades_row, has_up)?;
+        if has_up {
+            ui.set_inline_style(
+                panels.upgrades_row,
+                &format!("width: 100%; height: {item_h}px; margin-top: {up_y}px;"),
+            )?;
+        }
         for (idx, &slot_panel) in panels.upgrades.iter().enumerate() {
             let node = tree.builds_into.get(idx);
             bind_combine_node(ui, slot_panel, node)?;
             if let Some(n) = node {
+                let cx = combine_slot_center_x(up_count, idx, pitch);
+                ui.set_inline_style(
+                    slot_panel,
+                    &format!(
+                        "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
+                        cx - item_w / 2
+                    ),
+                )?;
                 self.combine_items.push((slot_panel, n.item));
             }
         }
+        bind_combine_connectors(
+            ui,
+            &panels.up_connectors,
+            &tree.builds_into[..up_count],
+            pitch,
+            up_y + item_h,
+            sel_y,
+            true,
+        )?;
+
+        ui.set_visible(panels.parts_row, has_parts)?;
+        if has_parts {
+            ui.set_inline_style(
+                panels.parts_row,
+                &format!("width: 100%; height: {item_h}px; margin-top: {part_y}px;"),
+            )?;
+        }
+        for (idx, &slot_panel) in panels.parts.iter().enumerate() {
+            let node = tree.parts.get(idx);
+            bind_combine_node(ui, slot_panel, node)?;
+            if let Some(n) = node {
+                let cx = combine_slot_center_x(part_count, idx, pitch);
+                ui.set_inline_style(
+                    slot_panel,
+                    &format!(
+                        "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
+                        cx - item_w / 2
+                    ),
+                )?;
+                self.combine_items.push((slot_panel, n.item));
+            }
+        }
+        bind_combine_connectors(
+            ui,
+            &panels.part_connectors,
+            &tree.parts[..part_count],
+            pitch,
+            sel_y + item_h,
+            part_y,
+            false,
+        )?;
+
         self.last_combines = Some(owned_tree);
         Ok(())
     }
@@ -675,6 +870,129 @@ fn bind_combine_node(ui: &mut Ui, panel: PanelId, node: Option<&CombineNode>) ->
         )?;
     } else {
         ui.bind_action(panel, None)?;
+    }
+    Ok(())
+}
+
+fn combine_slot_center_x(count: usize, index: usize, pitch: i32) -> i32 {
+    let span = (count.saturating_sub(1) as i32) * pitch;
+    COMBINE_CENTER_X - span / 2 + (index as i32) * pitch
+}
+
+fn bind_connector_segment(
+    ui: &mut Ui,
+    panel: PanelId,
+    rect: Option<(i32, i32, i32, i32)>,
+    gold: bool,
+) -> Result<(), Error> {
+    ui.set_visible(panel, rect.is_some())?;
+    set_optional_class(ui.toggle(panel, "Visible", rect.is_some()))?;
+    set_optional_class(ui.toggle(panel, "GoldtoGold", gold))?;
+    set_optional_class(ui.toggle(panel, "NothingtoNothing", !gold))?;
+    if let Some((x, y, w, h)) = rect {
+        ui.set_inline_style(
+            panel,
+            &format!("margin-left: {x}px; margin-top: {y}px; width: {w}px; height: {h}px;"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Lay out orthogonal stock `.Connector` segments linking the centered selected item to either
+/// the upgrades tier above (`above == true`) or the component parts tier below (`above == false`).
+fn bind_combine_connectors(
+    ui: &mut Ui,
+    connectors: &CombineConnectors,
+    nodes: &[CombineNode],
+    pitch: i32,
+    y_top: i32,
+    y_bottom: i32,
+    above: bool,
+) -> Result<(), Error> {
+    let count = nodes.len().min(connectors.drops.len());
+    let half_t = CONNECTOR_THICKNESS / 2;
+    if count == 0 || y_bottom <= y_top {
+        bind_connector_segment(ui, connectors.stem, None, false)?;
+        bind_connector_segment(ui, connectors.bar, None, false)?;
+        for &drop in &connectors.drops {
+            bind_connector_segment(ui, drop, None, false)?;
+        }
+        return Ok(());
+    }
+    let any_gold = nodes[..count].iter().any(|n| n.owned || n.can_purchase);
+    if count == 1 {
+        let gold = nodes[0].owned || nodes[0].can_purchase;
+        bind_connector_segment(
+            ui,
+            connectors.stem,
+            Some((
+                COMBINE_CENTER_X - half_t,
+                y_top,
+                CONNECTOR_THICKNESS,
+                y_bottom - y_top,
+            )),
+            gold,
+        )?;
+        bind_connector_segment(ui, connectors.bar, None, false)?;
+        for &drop in &connectors.drops {
+            bind_connector_segment(ui, drop, None, false)?;
+        }
+        return Ok(());
+    }
+    let y_mid = (y_top + y_bottom - CONNECTOR_THICKNESS) / 2;
+    let first_cx = combine_slot_center_x(count, 0, pitch);
+    let last_cx = combine_slot_center_x(count, count - 1, pitch);
+    let (stem_y, stem_h) = if above {
+        (y_mid, (y_bottom - y_mid).max(CONNECTOR_THICKNESS))
+    } else {
+        (
+            y_top,
+            (y_mid + CONNECTOR_THICKNESS - y_top).max(CONNECTOR_THICKNESS),
+        )
+    };
+    bind_connector_segment(
+        ui,
+        connectors.stem,
+        Some((
+            COMBINE_CENTER_X - half_t,
+            stem_y,
+            CONNECTOR_THICKNESS,
+            stem_h,
+        )),
+        any_gold,
+    )?;
+    bind_connector_segment(
+        ui,
+        connectors.bar,
+        Some((
+            first_cx - half_t,
+            y_mid,
+            (last_cx - first_cx + CONNECTOR_THICKNESS).max(CONNECTOR_THICKNESS),
+            CONNECTOR_THICKNESS,
+        )),
+        any_gold,
+    )?;
+    for (idx, &drop) in connectors.drops.iter().enumerate() {
+        if idx < count {
+            let cx = combine_slot_center_x(count, idx, pitch);
+            let gold = nodes[idx].owned || nodes[idx].can_purchase;
+            let (drop_y, drop_h) = if above {
+                (
+                    y_top,
+                    (y_mid + CONNECTOR_THICKNESS - y_top).max(CONNECTOR_THICKNESS),
+                )
+            } else {
+                (y_mid, (y_bottom - y_mid).max(CONNECTOR_THICKNESS))
+            };
+            bind_connector_segment(
+                ui,
+                drop,
+                Some((cx - half_t, drop_y, CONNECTOR_THICKNESS, drop_h)),
+                gold,
+            )?;
+        } else {
+            bind_connector_segment(ui, drop, None, false)?;
+        }
     }
     Ok(())
 }

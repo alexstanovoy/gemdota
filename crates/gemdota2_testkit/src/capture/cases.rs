@@ -852,6 +852,109 @@ fn verify_hud_shop_combines_quickbuy_tooltip(cap: &FrameCapture) -> Vec<String> 
             "expected visible shop/combines/quickbuy ItemImage quads (>=20), got {visible_item_images}"
         ));
     }
+
+    // Upgrades tab (.ShopLarge): >= 6 visible #ShopItemsHeader labels and category blocks >= 190 design px.
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if let Some(upgrades) = find_panel(&cap.ui.panels, "GridUpgradeItems") {
+        let headers = cap
+            .ui
+            .panels
+            .iter()
+            .filter(|p| {
+                p.visible
+                    && p.id == "ShopItemsHeader"
+                    && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    && is_descendant_of(p, upgrades.slot, &by_slot)
+            })
+            .count();
+        if headers < 6 {
+            errs.push(format!(
+                "expected >= 6 visible #ShopItemsHeader labels in #GridUpgradeItems, got {headers}"
+            ));
+        }
+        let blocks: Vec<_> = cap
+            .ui
+            .panels
+            .iter()
+            .filter(|p| {
+                p.visible
+                    && p.classes.iter().any(|c| c == "ShopItemRowContainer")
+                    && is_descendant_of(p, upgrades.slot, &by_slot)
+            })
+            .collect();
+        if blocks.len() < 6 {
+            errs.push(format!(
+                "expected >= 6 visible .ShopItemRowContainer blocks in #GridUpgradeItems, got {}",
+                blocks.len()
+            ));
+        }
+        let vh = i64::from(cap.meta.viewport[1].max(1));
+        for (idx, block) in blocks.iter().enumerate() {
+            let design_w = i64::from(block.rect_q6[2]) * 1080 / (64 * vh);
+            if design_w < 190 {
+                errs.push(format!(
+                    "expected Upgrades category block {idx} design width >= 190px, got {design_w}px"
+                ));
+            }
+        }
+    } else {
+        errs.push("expected visible #GridUpgradeItems in shop capture".into());
+    }
+
+    // #ItemCombines: CombineSelected centered within +-4 design px, CombinePart0..3 all have images,
+    // and visible .Connector quads inside #ConnectorsContainer.
+    if let (Some(ic), Some(sel)) = (
+        find_panel(&cap.ui.panels, "ItemCombines"),
+        find_panel(&cap.ui.panels, "CombineSelected"),
+    ) {
+        let ic_cx = i64::from(ic.rect_q6[0]) + i64::from(ic.rect_q6[2]) / 2;
+        let sel_cx = i64::from(sel.rect_q6[0]) + i64::from(sel.rect_q6[2]) / 2;
+        let vh = i64::from(cap.meta.viewport[1].max(1));
+        if (sel_cx - ic_cx).abs() * 1080 > 4 * 64 * vh {
+            errs.push(format!(
+                "CombineSelected center X ({sel_cx}) drifted > 4 design px from #ItemCombines center X ({ic_cx})"
+            ));
+        }
+    }
+    for idx in 0..4 {
+        let part_id = format!("CombinePart{idx}");
+        if let Some(part) = find_panel(&cap.ui.panels, &part_id) {
+            let has_part_img = cap.ui.panels.iter().any(|p| {
+                p.visible
+                    && p.id == "ItemImage"
+                    && p.has_image
+                    && is_descendant_of(p, part.slot, &by_slot)
+            });
+            if !has_part_img {
+                errs.push(format!(
+                    "expected {part_id} child #ItemImage to have has_image == true (including recipe art)"
+                ));
+            }
+        } else {
+            errs.push(format!("expected visible {part_id} in #ItemCombines"));
+        }
+    }
+    if let Some(conn_box) = find_panel(&cap.ui.panels, "ConnectorsContainer") {
+        let conn_quads: u32 = cap
+            .ui
+            .panels
+            .iter()
+            .filter(|p| {
+                p.visible
+                    && p.classes.iter().any(|c| c == "Connector")
+                    && is_descendant_of(p, conn_box.slot, &by_slot)
+            })
+            .map(|p| p.quad_count)
+            .sum();
+        if conn_quads == 0 {
+            errs.push("expected visible .Connector quads in #ConnectorsContainer".into());
+        }
+    } else {
+        errs.push("expected visible #ConnectorsContainer in #ItemCombines".into());
+    }
+
+    verify_innate_and_hotkeys(cap, &by_slot, &mut errs);
+    verify_circular_inventory_slots(cap, &mut errs);
     verify_tooltip_common(cap, "DOTATooltipAbility", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
@@ -870,6 +973,45 @@ fn verify_scoreboard_common(cap: &FrameCapture, errs: &mut Vec<String>) {
         .any(|p| p.visible && p.text.as_deref().is_some_and(|t| t.contains("left")));
     if !has_radiant {
         errs.push("expected SeatIdentity name 'left' visible in Tab Scoreboard".into());
+    }
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    let empty_rows: Vec<_> = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible && p.classes.iter().any(|c| c == "EmptyPlayerRow"))
+        .collect();
+    for row in &empty_rows {
+        for p in &cap.ui.panels {
+            if p.visible
+                && matches!(
+                    p.id.as_str(),
+                    "OverwatchReportButton"
+                        | "PlayerMuteButton"
+                        | "TalentTree"
+                        | "AghsStatusContainer"
+                        | "AvatarImage"
+                        | "ScoreboardUltIndicator"
+                )
+                && is_descendant_of(p, row.slot, &by_slot)
+            {
+                errs.push(format!(
+                    "empty scoreboard row {} must not display visible {}",
+                    row.id, p.id
+                ));
+            }
+        }
+    }
+    let visible_reports = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible && p.id == "OverwatchReportButton")
+        .count();
+    if visible_reports > 0 {
+        errs.push(format!(
+            "expected 0 visible #OverwatchReportButton panels, got {visible_reports}"
+        ));
     }
 }
 
@@ -1034,6 +1176,7 @@ fn verify_hud_chat_and_kill_feed(cap: &FrameCapture) -> Vec<String> {
 
 fn verify_hud_talent_tree_and_courier(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
+    let by_slot = panel_slot_map(&cap.ui.panels);
     if let Some(drawer) = find_panel(&cap.ui.panels, "StatBranchDrawer") {
         if !drawer.classes.iter().any(|c| c == "ShowStatBranch") {
             errs.push("expected ShowStatBranch class on open StatBranchDrawer".into());
@@ -1058,9 +1201,22 @@ fn verify_hud_talent_tree_and_courier(cap: &FrameCapture) -> Vec<String> {
         ));
     }
     check_no_unexpanded_percent_tokens(&talent_texts, &mut errs);
-    if find_panel(&cap.ui.panels, "courier").is_none() {
+    if let Some(courier) = find_panel(&cap.ui.panels, "courier") {
+        if courier.classes.iter().any(|c| c == "NoCourier") {
+            errs.push("expected #courier in Spectator mode NOT to have .NoCourier".into());
+        }
+    } else {
         errs.push("expected visible mode-blind #courier bar".into());
     }
+    if find_panel(&cap.ui.panels, "CourierBurstButton").is_none() {
+        errs.push("expected visible #CourierBurstButton for level 10+ spectator courier".into());
+    }
+    if find_panel(&cap.ui.panels, "OverflowIndicator").is_some() {
+        errs.push("expected #OverflowIndicator collapsed when quickbuy has <= 8 items".into());
+    }
+    verify_innate_and_hotkeys(cap, &by_slot, &mut errs);
+    verify_circular_inventory_slots(cap, &mut errs);
+    verify_boss_timers(cap, &mut errs);
     errs
 }
 
@@ -1080,6 +1236,7 @@ fn verify_hud_minimap_frustum_and_ping(cap: &FrameCapture) -> Vec<String> {
             errs.push("expected active Alt-click UiTime ping on minimap".into());
         }
     }
+    verify_boss_timers(cap, &mut errs);
     errs
 }
 
@@ -1099,6 +1256,42 @@ fn verify_hud_transport_bar_scrub_and_perspective(cap: &FrameCapture) -> Vec<Str
             errs.push(format!(
                 "expected visible Panorama Transport Bar panel {id:?}"
             ));
+        }
+    }
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if let Some(opts) = find_panel(&cap.ui.panels, "spectator_options") {
+        for p in &cap.ui.panels {
+            if !p.visible
+                || p.kind != "Label"
+                || !p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                || !is_descendant_of(p, opts.slot, &by_slot)
+            {
+                continue;
+            }
+            let mut cursor = p.parent_slot.and_then(|s| by_slot.get(&s).copied());
+            while let Some(anc) = cursor {
+                if anc.slot == opts.slot {
+                    break;
+                }
+                if matches!(
+                    anc.kind.as_str(),
+                    "Button" | "TextButton" | "DropDown" | "ToggleButton"
+                ) {
+                    let tol = 128; // 2 physical px rounding tolerance
+                    let clipped_l = p.rect_q6[0].max(p.clip_q6[0]);
+                    let clipped_r = (p.rect_q6[0] + p.rect_q6[2]).min(p.clip_q6[0] + p.clip_q6[2]);
+                    if clipped_l < anc.rect_q6[0] - tol
+                        || clipped_r > anc.rect_q6[0] + anc.rect_q6[2] + tol
+                    {
+                        errs.push(format!(
+                            "#spectator_options label {:?} ({:?}) overflows parent {} ({:?})",
+                            p.text, p.rect_q6, anc.id, anc.rect_q6
+                        ));
+                    }
+                    break;
+                }
+                cursor = anc.parent_slot.and_then(|s| by_slot.get(&s).copied());
+            }
         }
     }
     if cap.meta.tick >= 900 {
@@ -1372,6 +1565,168 @@ fn find_panel<'a>(panels: &'a [PanelSnapshot], id: &str) -> Option<&'a PanelSnap
     panels.iter().find(|p| p.id == id && p.visible)
 }
 
+fn panel_slot_map(panels: &[PanelSnapshot]) -> std::collections::BTreeMap<u32, &PanelSnapshot> {
+    panels.iter().map(|p| (p.slot, p)).collect()
+}
+
+fn is_descendant_of(
+    panel: &PanelSnapshot,
+    ancestor_slot: u32,
+    by_slot: &std::collections::BTreeMap<u32, &PanelSnapshot>,
+) -> bool {
+    let mut cursor = panel.parent_slot;
+    for _ in 0..64 {
+        let Some(slot) = cursor else {
+            return false;
+        };
+        if slot == ancestor_slot {
+            return true;
+        }
+        cursor = by_slot.get(&slot).and_then(|p| p.parent_slot);
+    }
+    false
+}
+
+fn verify_innate_and_hotkeys(
+    cap: &FrameCapture,
+    by_slot: &std::collections::BTreeMap<u32, &PanelSnapshot>,
+    errs: &mut Vec<String>,
+) {
+    if let Some(innate) = find_panel(&cap.ui.panels, "InnateIcon") {
+        let contents = cap.ui.panels.iter().find(|p| {
+            p.visible
+                && p.id == "ContentsContainer"
+                && (is_descendant_of(p, innate.slot, by_slot)
+                    || p.parent_slot == innate.parent_slot)
+        });
+        let icon = cap.ui.panels.iter().find(|p| {
+            p.visible
+                && p.slot != innate.slot
+                && p.classes.iter().any(|c| c == "InnateIcon")
+                && is_descendant_of(p, innate.slot, by_slot)
+        });
+        match icon {
+            Some(ic) => {
+                if !ic.image_quad_size_q6.is_some_and(|[w, h]| w > 0 && h > 0) {
+                    errs.push(format!(
+                        "expected non-zero textured quad on child .InnateIcon, got {:?}",
+                        ic.image_quad_size_q6
+                    ));
+                }
+                if let Some(box_p) = contents {
+                    let tol = 128;
+                    if ic.rect_q6[0] < box_p.rect_q6[0] - tol
+                        || ic.rect_q6[0] + ic.rect_q6[2] > box_p.rect_q6[0] + box_p.rect_q6[2] + tol
+                        || ic.rect_q6[1] < box_p.rect_q6[1] - tol
+                        || ic.rect_q6[1] + ic.rect_q6[3] > box_p.rect_q6[1] + box_p.rect_q6[3] + tol
+                    {
+                        errs.push(format!(
+                            "child .InnateIcon ({:?}) outside #ContentsContainer ({:?})",
+                            ic.rect_q6, box_p.rect_q6
+                        ));
+                    }
+                }
+            }
+            None => errs.push("missing visible child .InnateIcon inside #InnateIcon".into()),
+        }
+    } else {
+        errs.push("missing visible #InnateIcon panel".into());
+    }
+
+    if let Some(hk) = find_panel(&cap.ui.panels, "StatBranchHotkey")
+        && hk.rect_q6[2] > 0
+        && hk.rect_q6[3] > 0
+    {
+        errs.push(format!(
+            "expected #StatBranchHotkey collapsed when unbound/spectating, got rect {:?}",
+            hk.rect_q6
+        ));
+    }
+    for hk in &cap.ui.panels {
+        if hk.visible && hk.kind == "DOTAHotkey" && hk.rect_q6[2] > 0 && hk.rect_q6[3] > 0 {
+            let has_text = cap.ui.panels.iter().any(|p| {
+                p.visible
+                    && p.kind == "Label"
+                    && p.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    && is_descendant_of(p, hk.slot, by_slot)
+            });
+            if !has_text {
+                errs.push(format!(
+                    "visible DOTAHotkey {:?} has no non-empty label text",
+                    hk.id
+                ));
+            }
+        }
+    }
+}
+
+fn verify_circular_inventory_slots(cap: &FrameCapture, errs: &mut Vec<String>) {
+    for slot_id in ["inventory_tpscroll_slot", "inventory_neutral_slot"] {
+        let Some(slot) = find_panel(&cap.ui.panels, slot_id) else {
+            errs.push(format!("expected visible circular slot {slot_id:?}"));
+            continue;
+        };
+        let half_w = slot.rect_q6[2] / 2;
+        if half_w <= 0
+            || slot
+                .clip_radii_q6
+                .iter()
+                .any(|&r| r <= 0 || (r - half_w).abs() > 64)
+        {
+            errs.push(format!(
+                "expected rounded clip radii == width/2 ({half_w}) on {slot_id}, got {:?}",
+                slot.clip_radii_q6
+            ));
+        }
+    }
+}
+
+fn verify_boss_timers(cap: &FrameCapture, errs: &mut Vec<String>) {
+    let vh = i64::from(cap.meta.viewport[1].max(1));
+    let expected_px_q6 = 70 * 64 * vh / 1080;
+    let tol = 192; // 3 physical px tolerance
+    let roshan = find_panel(&cap.ui.panels, "RoshanTimer");
+    let tormentor = find_panel(&cap.ui.panels, "TormentorTimer");
+    for (name, panel) in [("RoshanTimer", roshan), ("TormentorTimer", tormentor)] {
+        let Some(p) = panel else {
+            errs.push(format!("expected visible #{name} on Dota map"));
+            continue;
+        };
+        if (i64::from(p.rect_q6[2]) - expected_px_q6).abs() > tol
+            || (i64::from(p.rect_q6[3]) - expected_px_q6).abs() > tol
+        {
+            errs.push(format!(
+                "expected #{name} size ~70x70 design px ({expected_px_q6} q6), got {:?}",
+                p.rect_q6
+            ));
+        }
+        if let Some(mm) = find_panel(&cap.ui.panels, "minimap_block")
+            && p.rect_q6[0] < mm.rect_q6[0] + mm.rect_q6[2] - 128
+        {
+            errs.push(format!(
+                "expected #{name} ({:?}) right of #minimap_block ({:?})",
+                p.rect_q6, mm.rect_q6
+            ));
+        }
+        if let Some(radar) = find_panel(&cap.ui.panels, "RadarButton")
+            && p.rect_q6[1] + p.rect_q6[3] > radar.rect_q6[1] + 192
+        {
+            errs.push(format!(
+                "expected #{name} ({:?}) above #GlyphScanContainer/#RadarButton ({:?})",
+                p.rect_q6, radar.rect_q6
+            ));
+        }
+    }
+    if let (Some(r), Some(t)) = (roshan, tormentor)
+        && r.rect_q6[1] + r.rect_q6[3] > t.rect_q6[1] + 128
+    {
+        errs.push(format!(
+            "expected #RoshanTimer ({:?}) above #TormentorTimer ({:?})",
+            r.rect_q6, t.rect_q6
+        ));
+    }
+}
+
 fn check_aspect(
     panels: &[PanelSnapshot],
     id: &str,
@@ -1461,7 +1816,7 @@ fn build_menu_hero_pick_and_draft(replay: &Path, pack: &Path) -> FrameSpec {
     let first_hero_card = format!("Card{}", u32::from(dotaoss_core::HEROES[0].id.0) + 1);
     spec.pointer_steps = vec![
         PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Down, 0),
-        PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Up, 100_000_000),
+        PointerStep::panel_gesture(&[&first_hero_card], PointerGesture::Up, 350_000_000),
     ];
     spec
 }
@@ -1599,6 +1954,43 @@ fn verify_menu_hero_pick_and_draft(cap: &FrameCapture) -> Vec<String> {
             "Hero Pick screen should pack <DOTAScenePanel> (PregameBG) into the dynamic scene atlas"
                 .into(),
         );
+    }
+    let by_slot = panel_slot_map(&cap.ui.panels);
+    if let (Some(inspect), Some(stats)) = (
+        find_panel(&cap.ui.panels, "HeroInspect"),
+        find_panel(&cap.ui.panels, "HeroStats"),
+    ) {
+        if stats.rect_q6[0] + stats.rect_q6[2] > inspect.rect_q6[0] + inspect.rect_q6[2] + 64 {
+            errs.push(format!(
+                "#HeroStats ({:?}) overflows #HeroInspect ({:?})",
+                stats.rect_q6, inspect.rect_q6
+            ));
+        }
+    } else {
+        errs.push("expected visible #HeroInspect and #HeroStats after hero selection".into());
+    }
+    if let Some(pick_desc) = find_panel(&cap.ui.panels, "PickDescription")
+        && pick_desc.opacity_q16 != 0
+    {
+        errs.push(format!(
+            "expected #PickDescription settled to opacity 0 after 350ms, got {}",
+            pick_desc.opacity_q16
+        ));
+    }
+    if let Some(health_row) = find_panel(&cap.ui.panels, "HealthRow") {
+        let has_hp_digits = cap.ui.panels.iter().any(|p| {
+            p.visible
+                && p.kind == "Label"
+                && p.text
+                    .as_deref()
+                    .is_some_and(|t| t.chars().any(|c| c.is_ascii_digit()))
+                && is_descendant_of(p, health_row.slot, &by_slot)
+        });
+        if !has_hp_digits {
+            errs.push("expected non-empty HP numbers inside #HealthRow".into());
+        }
+    } else {
+        errs.push("expected visible #HealthRow inside #HeroInspect".into());
     }
     errs
 }
