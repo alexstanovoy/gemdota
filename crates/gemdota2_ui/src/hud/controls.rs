@@ -1,7 +1,9 @@
+use super::HUD_CSS_INCLUDE;
 use crate::{
     ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TeamAbility {
@@ -131,10 +133,15 @@ pub struct HudControls {
     pub shop: Option<ActionId>,
 }
 
-pub(super) fn compose(_stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
+pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     element(root(&mut doc.layout)?, "GameEndContainer")?
         .children
         .push(widget("DOTAGameEnd", "GameEnd".into()));
+    let mut courier = stock.layout("DOTACourier")?;
+    courier.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(courier)?;
     Ok(())
 }
 

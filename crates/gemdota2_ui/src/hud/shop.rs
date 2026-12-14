@@ -110,6 +110,15 @@ pub struct QuickBuySlot {
     pub action: Option<ActionId>,
 }
 
+/// Buyback surplus/deficit/cooldown summary displayed in `DOTAQuickBuy` (`#BuybackHeader`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuickBuyBuyback {
+    pub surplus: i32,
+    pub cooldown_seconds: u16,
+    pub can_buyback: bool,
+    pub unit_dead: bool,
+}
+
 /// Quick-Buy queue & Sticky Slot presentation facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuickBuyView<'a> {
@@ -117,6 +126,7 @@ pub struct QuickBuyView<'a> {
     pub sticky: Option<QuickBuySlot>,
     pub clear_action: Option<ActionId>,
     pub in_shop_range: bool,
+    pub buyback: Option<QuickBuyBuyback>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -304,6 +314,11 @@ pub(super) fn compose(
         }
         doc.register(combines)?;
     }
+    let mut quickbuy = stock.layout("DOTAQuickBuy")?;
+    quickbuy.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(quickbuy)?;
     Ok(())
 }
 
@@ -345,6 +360,7 @@ struct QuickBuyKey {
     sticky: Option<QuickBuySlot>,
     clear_action: Option<ActionId>,
     in_shop_range: bool,
+    buyback: Option<QuickBuyBuyback>,
 }
 
 pub(super) struct Shop {
@@ -716,6 +732,7 @@ impl Shop {
             sticky: qb.sticky.clone(),
             clear_action: qb.clear_action,
             in_shop_range: qb.in_shop_range,
+            buyback: qb.buyback,
         };
         if self.last_quickbuy.as_ref() == Some(&key) {
             return Ok(());
@@ -724,6 +741,28 @@ impl Shop {
         let empty = qb.slots.is_empty();
         ui.toggle(panels.host, "ShowHint", empty)?;
         ui.toggle(panels.host, "ShopInRange", qb.in_shop_range)?;
+        let has_cost = qb.buyback.is_some();
+        let on_cooldown = qb.buyback.is_some_and(|b| b.cooldown_seconds > 0);
+        let disabled = qb
+            .buyback
+            .is_none_or(|b| !b.can_buyback || b.cooldown_seconds > 0);
+        let unit_dead = qb.buyback.is_some_and(|b| b.unit_dead);
+        ui.toggle(panels.host, "HasBuybackCost", has_cost)?;
+        ui.toggle(panels.host, "HasBuybackCooldown", on_cooldown)?;
+        ui.toggle(panels.host, "BuybackDisabled", disabled)?;
+        ui.toggle(panels.host, "UnitDead", unit_dead)?;
+        ui.optional(
+            panels.host,
+            "buyback_gold_surplus",
+            qb.buyback.map(|b| UiText::Number(b.surplus)),
+        )?;
+        ui.optional(
+            panels.host,
+            "buyback_cooldown",
+            qb.buyback
+                .filter(|b| b.cooldown_seconds > 0)
+                .map(|b| UiText::Clock(i32::from(b.cooldown_seconds))),
+        )?;
         ui.set_visible(panels.row0, !empty)?;
         ui.set_visible(panels.row1, qb.slots.len() > 4)?;
         if let Some(overflow_panel) = panels.overflow {

@@ -1,8 +1,9 @@
-use super::HeroId;
+use super::{HUD_CSS_INCLUDE, HeroId};
 use crate::{
     ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resource {
@@ -101,15 +102,22 @@ pub struct TopBar {
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut top = stock.layout("DOTATopBar")?;
-    for team in ["Radiant", "Dire"] {
+    for (team_index, team) in ["Radiant", "Dire"].into_iter().enumerate() {
         let parent = element(root(&mut top)?, &format!("TopBar{team}PlayersContainer"))?;
         for slot in 0..5 {
-            parent
-                .children
-                .push(widget("DOTATopBarPlayer", format!("{team}Player{slot}")));
+            let mut player = widget("DOTATopBarPlayer", format!("{team}Player{slot}"));
+            player
+                .classes
+                .push(format!("PlayerColor{}", team_index * 5 + slot));
+            parent.children.push(player);
         }
     }
     doc.register(top)?;
+    let mut top_player = stock.layout("DOTATopBarPlayer")?;
+    top_player.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(top_player)?;
     let mut buff_list = stock.layout("DOTABuffList")?;
     let buffs_root = root(&mut buff_list)?;
     if buffs_root.children.is_empty() {
@@ -503,8 +511,12 @@ impl Status {
                 "respawn_seconds",
                 i32::from(player.respawn_seconds.unwrap_or(0)),
             )?;
-            ui.set_progress(ui.resolve(id, "HealthBar")?, player.health)?;
-            ui.set_progress(ui.resolve(id, "ManaBar")?, player.mana)?;
+            let health_bar = ui.resolve(id, "HealthBar")?;
+            ui.set_progress(health_bar, player.health)?;
+            ui.set_visible(health_bar, player.hero.is_some() && player.health.is_some())?;
+            let mana_bar = ui.resolve(id, "ManaBar")?;
+            ui.set_progress(mana_bar, player.mana)?;
+            ui.set_visible(mana_bar, player.hero.is_some() && player.mana.is_some())?;
             if let Ok(ult_panel) = ui.resolve(id, "TopBarUltIndicator") {
                 let show_ult = !player.enemy && player.ult != UltStatus::Unlearned;
                 ui.toggle(ult_panel, "UltLearned", show_ult)?;

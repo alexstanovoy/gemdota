@@ -4353,3 +4353,205 @@ fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotke
         "expected courier deliver tooltip to expand F3 hotkey, got {expanded:?}"
     );
 }
+
+#[test]
+fn topbar_player_colors_empty_bars_right_aligned_courier_and_buyback_header() {
+    use gemdota2_ui::hud::{Courier, QuickBuyBuyback, QuickBuyView, ShopView};
+
+    let mut hud = Hud::mount(mount(99), 6).unwrap();
+    let slots = vec![AbilitySlot::default(); 4];
+    let mut top = TopBar {
+        game_seconds: Some(-30),
+        alt_pressed: true,
+        ..TopBar::default()
+    };
+    top.radiant[0].hero = Some(HeroId::new(2).unwrap());
+    top.radiant[0].health = Some(Ratio::ONE);
+    top.radiant[0].mana = Some(Ratio::ONE);
+    top.dire[0].hero = Some(HeroId::new(14).unwrap());
+    top.dire[0].respawn_seconds = Some(12);
+    for slot in &mut top.dire {
+        slot.enemy = true;
+    }
+    let mut facts = HudFacts {
+        abilities: &slots,
+        hero: Some(axe()),
+        gold: 3355,
+        top,
+        shop: ShopView {
+            quickbuy: QuickBuyView {
+                buyback: Some(QuickBuyBuyback {
+                    surplus: 2890,
+                    cooldown_seconds: 0,
+                    can_buyback: true,
+                    unit_dead: false,
+                }),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..HudFacts::default()
+    };
+    facts.controls.courier = Some(Courier {
+        select_hotkey: Some("F2".into()),
+        deliver_hotkey: Some("F3".into()),
+        burst: Some(Default::default()),
+        shield: Some(Default::default()),
+        ..Default::default()
+    });
+    hud.bind(UiTime::ZERO, &facts).unwrap();
+    hud.ui.present(UiTime::from_micros(2_000_000)).unwrap();
+
+    // 1) All 10 TopBar slots resolve Dota 7029's exact HeroSlot0Color..HeroSlot9Color on #PlayerColor.
+    let expected_colors: [[u8; 4]; 10] = [
+        [0x33, 0x75, 0xFF, 0xFF],
+        [0x66, 0xFF, 0xBF, 0xFF],
+        [0xBF, 0x00, 0xBF, 0xFF],
+        [0xF3, 0xF0, 0x0B, 0xFF],
+        [0xFF, 0x6B, 0x00, 0xFF],
+        [0xFE, 0x86, 0xC2, 0xFF],
+        [0xA1, 0xB4, 0x47, 0xFF],
+        [0x65, 0xD9, 0xF7, 0xFF],
+        [0x00, 0x83, 0x21, 0xFF],
+        [0xA4, 0x69, 0x00, 0xFF],
+    ];
+    for (idx, expected) in expected_colors.into_iter().enumerate() {
+        let name = if idx < 5 {
+            format!("RadiantPlayer{idx}")
+        } else {
+            format!("DirePlayer{}", idx - 5)
+        };
+        let slot = hud.ui.resolve(hud.ui.root(), &name).unwrap();
+        let strip = hud.ui.resolve(slot, "PlayerColor").unwrap();
+        let p = hud.ui.panel(strip).unwrap();
+        assert!(p.geometry.visible, "expected {name} #PlayerColor visible");
+        assert_eq!(
+            p.style.background,
+            Some(expected),
+            "{name} #PlayerColor must match HeroSlot{idx}Color"
+        );
+    }
+
+    // 2) Empty TopBar slots never paint black HealthBar/ManaBar under Alt or Spectator mode.
+    for empty_slot in [
+        "RadiantPlayer1",
+        "RadiantPlayer2",
+        "RadiantPlayer3",
+        "RadiantPlayer4",
+        "DirePlayer1",
+        "DirePlayer2",
+        "DirePlayer3",
+        "DirePlayer4",
+    ] {
+        let slot = hud.ui.resolve(hud.ui.root(), empty_slot).unwrap();
+        for bar in ["HealthBar", "ManaBar"] {
+            let b = hud.ui.resolve(slot, bar).unwrap();
+            assert!(
+                !hud.ui.panel(b).unwrap().geometry.visible,
+                "empty {empty_slot} #{bar} must be hidden even when Alt is held"
+            );
+        }
+    }
+    let rad0 = hud.ui.resolve(hud.ui.root(), "RadiantPlayer0").unwrap();
+    for bar in ["HealthBar", "ManaBar"] {
+        let b = hud.ui.resolve(rad0, bar).unwrap();
+        assert!(
+            hud.ui.panel(b).unwrap().geometry.visible,
+            "occupied RadiantPlayer0 #{bar} must remain visible when Alt is held"
+        );
+    }
+
+    // 3) Courier controls right-aligned inside #courier with all 4 buttons (Select, Burst, Shield, Deliver).
+    let courier = hud.ui.resolve(hud.ui.root(), "courier").unwrap();
+    let courier_rect = hud.ui.panel(courier).unwrap().geometry.rect;
+    let controls = hud.ui.resolve(courier, "CourierControls").unwrap();
+    let controls_rect = hud.ui.panel(controls).unwrap().geometry.rect;
+    let deliver = hud.ui.resolve(courier, "DeliverItemsButton").unwrap();
+    let deliver_rect = hud.ui.panel(deliver).unwrap().geometry.rect;
+    for btn_id in [
+        "SelectCourierButton",
+        "CourierBurstButton",
+        "CourierShieldButton",
+        "DeliverItemsButton",
+    ] {
+        let btn = hud.ui.resolve(courier, btn_id).unwrap();
+        assert!(
+            hud.ui.panel(btn).unwrap().geometry.visible,
+            "expected #{btn_id} visible at level 20+"
+        );
+    }
+    let right_edge = |r: Rect| r.origin[0] + r.size[0];
+    let right_gap = (right_edge(courier_rect) - right_edge(controls_rect)).raw() / 64;
+    assert!(
+        (0..=8).contains(&right_gap),
+        "expected #CourierControls right-aligned inside #courier (gap 0..=8px), got {right_gap}px"
+    );
+    let deliver_right_gap = (right_edge(courier_rect) - right_edge(deliver_rect)).raw() / 64;
+    assert!(
+        (0..=8).contains(&deliver_right_gap),
+        "expected #DeliverItemsButton anchored to right edge (gap 0..=8px), got {deliver_right_gap}px"
+    );
+
+    // Also verify Lv1 (2 buttons: Select + Deliver) stays right-aligned at the exact same right edge.
+    facts.controls.courier = Some(Courier {
+        select_hotkey: Some("F2".into()),
+        deliver_hotkey: Some("F3".into()),
+        ..Default::default()
+    });
+    hud.bind(UiTime::from_micros(2_100_000), &facts).unwrap();
+    let deliver_lv1 = hud.ui.panel(deliver).unwrap().geometry.rect;
+    assert_eq!(
+        right_edge(deliver_lv1),
+        right_edge(deliver_rect),
+        "#DeliverItemsButton must stay right-anchored regardless of unlocked Burst/Shield buttons"
+    );
+
+    // 4) Alt-held #BuybackHeader renders complete surplus (+2890), deficit (-120), cooldown (3:42), and hides on None.
+    let bb = hud.ui.resolve(hud.ui.root(), "BuybackHeader").unwrap();
+    let surplus_lbl = hud.ui.resolve(bb, "BuybackGoldSurplus").unwrap();
+    let plus_lbl = hud.ui.resolve(bb, "Plus").unwrap();
+    let no_plus_lbl = hud.ui.resolve(bb, "NoPlus").unwrap();
+    let cd_lbl = hud.ui.resolve(bb, "BuybackCooldown").unwrap();
+    assert!(hud.ui.panel(bb).unwrap().geometry.visible);
+    assert!(hud.ui.panel(plus_lbl).unwrap().geometry.visible);
+    assert!(!hud.ui.panel(no_plus_lbl).unwrap().geometry.visible);
+    assert_eq!(
+        hud.ui.panel(surplus_lbl).unwrap().text.as_deref(),
+        Some("2890)")
+    );
+
+    facts.shop.quickbuy.buyback = Some(QuickBuyBuyback {
+        surplus: -120,
+        cooldown_seconds: 0,
+        can_buyback: false,
+        unit_dead: false,
+    });
+    hud.bind(UiTime::from_micros(2_200_000), &facts).unwrap();
+    assert!(!hud.ui.panel(plus_lbl).unwrap().geometry.visible);
+    assert!(hud.ui.panel(no_plus_lbl).unwrap().geometry.visible);
+    assert_eq!(
+        hud.ui.panel(surplus_lbl).unwrap().text.as_deref(),
+        Some("-120)")
+    );
+
+    facts.shop.quickbuy.buyback = Some(QuickBuyBuyback {
+        surplus: 500,
+        cooldown_seconds: 222,
+        can_buyback: false,
+        unit_dead: false,
+    });
+    hud.bind(UiTime::from_micros(2_300_000), &facts).unwrap();
+    assert!(!hud.ui.panel(surplus_lbl).unwrap().geometry.visible);
+    assert!(hud.ui.panel(cd_lbl).unwrap().geometry.visible);
+    assert_eq!(
+        hud.ui.panel(cd_lbl).unwrap().text.as_deref(),
+        Some("(3:42)")
+    );
+
+    facts.shop.quickbuy.buyback = None;
+    hud.bind(UiTime::from_micros(2_400_000), &facts).unwrap();
+    assert!(
+        !hud.ui.panel(bb).unwrap().geometry.visible,
+        "#BuybackHeader must collapse when buyback info is withheld"
+    );
+}

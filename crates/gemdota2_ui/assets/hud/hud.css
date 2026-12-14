@@ -39,3 +39,64 @@ DOTAHUDShop #GridMainShopContents {
 DOTAHud #spectator_options.ExpandBroadcastControls #FogDropDown {
     visibility: visible;
 }
+
+DOTATopBarPlayer.PlayerColor0 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor0 #PlayerColor {
+    background-color: HeroSlot0Color;
+}
+
+DOTATopBarPlayer.PlayerColor1 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor1 #PlayerColor {
+    background-color: HeroSlot1Color;
+}
+
+DOTATopBarPlayer.PlayerColor2 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor2 #PlayerColor {
+    background-color: HeroSlot2Color;
+}
+
+DOTATopBarPlayer.PlayerColor3 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor3 #PlayerColor {
+    background-color: HeroSlot3Color;
+}
+
+DOTATopBarPlayer.PlayerColor4 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor4 #PlayerColor {
+    background-color: HeroSlot4Color;
+}
+
+DOTATopBarPlayer.PlayerColor5 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor5 #PlayerColor {
+    background-color: HeroSlot5Color;
+}
+
+DOTATopBarPlayer.PlayerColor6 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor6 #PlayerColor {
+    background-color: HeroSlot6Color;
+}
+
+DOTATopBarPlayer.PlayerColor7 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor7 #PlayerColor {
+    background-color: HeroSlot7Color;
+}
+
+DOTATopBarPlayer.PlayerColor8 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor8 #PlayerColor {
+    background-color: HeroSlot8Color;
+}
+
+DOTATopBarPlayer.PlayerColor9 #PlayerColor,
+DOTAScoreboardPlayer.PlayerColor9 #PlayerColor {
+    background-color: HeroSlot9Color;
+}
+
+DOTACourier #CourierControls {
+    width: fit-children;
+    horizontal-align: right;
+    margin-left: 0px;
+    margin-right: 4px;
+}
+
+DOTAQuickBuy:not(.HasBuybackCost) #BuybackHeader {
+    visibility: collapse;
+}

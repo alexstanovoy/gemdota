@@ -687,6 +687,7 @@ impl Shop {
                 .quick_buy
                 .map(|_| ActionId::new(SHOP_CLEAR_QB_KEY, self.revision)),
             in_shop_range: self.in_shop_range,
+            buyback: None,
         };
         if !self.open {
             return hud::ShopView {

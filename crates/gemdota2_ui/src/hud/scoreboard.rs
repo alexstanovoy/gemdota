@@ -1,8 +1,9 @@
-use super::TopBar;
+use super::{HUD_CSS_INCLUDE, TopBar};
 use crate::{
     Document, Error, Image, LocKey, PanelId, PlayerText, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
+use heatel::panorama::StyleInclude;
 
 /// Only the fields authorized for the displayed viewer. Optional values
 /// disappear from both the panel table and the text runs on revocation.
@@ -44,14 +45,21 @@ impl Scoreboard {
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut sheet = stock.layout("DOTAScoreboard")?;
     let bg = element(root(&mut sheet)?, "Background")?;
-    for side in ["Radiant", "Dire"] {
+    for (team_index, side) in ["Radiant", "Dire"].into_iter().enumerate() {
         let team = element(bg, &format!("{side}TeamContainer"))?;
         for n in 0..5 {
-            team.children
-                .push(widget("DOTAScoreboardPlayer", format!("{side}Score{n}")));
+            let mut row = widget("DOTAScoreboardPlayer", format!("{side}Score{n}"));
+            row.classes
+                .push(format!("PlayerColor{}", team_index * 5 + n));
+            team.children.push(row);
         }
     }
-    doc.register(sheet)
+    doc.register(sheet)?;
+    let mut score_player = stock.layout("DOTAScoreboardPlayer")?;
+    score_player.styles.push(StyleInclude {
+        path: HUD_CSS_INCLUDE.into(),
+    });
+    doc.register(score_player)
 }
 
 pub(super) struct Scores {

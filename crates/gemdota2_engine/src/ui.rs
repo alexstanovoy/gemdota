@@ -756,7 +756,27 @@ impl MatchHud {
         let talents = self.build_talents(frame, player, can_command);
         let transport = self.build_transport(snap, frame, player);
         let tip = self.resolve_tooltip(frame, player, unit);
-        let shop = self.shop.view();
+        let mut shop = self.shop.view();
+        shop.quickbuy.buyback = player.and_then(|p| {
+            let terms = p.buyback?;
+            let gold = p.gold?;
+            let tick = frame.header().tick;
+            let hz = u32::from(frame.rate().hz()).max(1);
+            let cooldown_seconds = terms
+                .ready_at
+                .saturating_sub(tick)
+                .div_ceil(hz)
+                .min(u32::from(u16::MAX)) as u16;
+            let can_buyback =
+                dotaoss_core::buyback_refusal(true, gold, terms.cost, tick, terms.ready_at, false)
+                    .is_ok();
+            Some(hud::QuickBuyBuyback {
+                surplus: gold.saturating_sub(terms.cost),
+                cooldown_seconds,
+                can_buyback,
+                unit_dead: p.respawn_left > 0,
+            })
+        });
         let facts = hud::HudFacts {
             tooltip: tip.as_ref(),
             shop,
@@ -1870,6 +1890,14 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         night: frame.night(),
         ..Default::default()
     };
+    let radiant_enemy = viewer.is_some_and(|vt| vt != Team::Radiant);
+    let dire_enemy = viewer.is_some_and(|vt| vt != Team::Dire);
+    for slot in &mut top.radiant {
+        slot.enemy = radiant_enemy;
+    }
+    for slot in &mut top.dire {
+        slot.enemy = dire_enemy;
+    }
     let mut radiant = top.radiant.iter_mut();
     let mut dire = top.dire.iter_mut();
     for player in frame.players() {

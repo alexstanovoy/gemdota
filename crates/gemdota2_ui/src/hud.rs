@@ -17,7 +17,7 @@ mod slots;
 pub use feed::{Kill, Participant, Side};
 pub use shop::{
     CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
-    Product, QuickBuySlot, QuickBuyView, ShopTab, ShopView,
+    Product, QuickBuyBuyback, QuickBuySlot, QuickBuyView, ShopTab, ShopView,
 };
 mod status;
 mod talents;

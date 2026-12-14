@@ -1514,11 +1514,48 @@ fn verify_hud_talent_tree_and_courier(cap: &FrameCapture) -> Vec<String> {
         if courier.classes.iter().any(|c| c == "NoCourier") {
             errs.push("expected #courier in Spectator mode NOT to have .NoCourier".into());
         }
+        if let Some(deliver) = find_panel(&cap.ui.panels, "DeliverItemsButton") {
+            let courier_right = i64::from(courier.rect_q6[0]) + i64::from(courier.rect_q6[2]);
+            let deliver_right = i64::from(deliver.rect_q6[0]) + i64::from(deliver.rect_q6[2]);
+            let right_gap_px = (courier_right - deliver_right) / 64;
+            if !(0..=10).contains(&right_gap_px) {
+                errs.push(format!(
+                    "expected #DeliverItemsButton right-aligned inside #courier (gap 0..=10px), got {right_gap_px}px"
+                ));
+            }
+        } else {
+            errs.push("expected visible #DeliverItemsButton inside #courier".into());
+        }
     } else {
         errs.push("expected visible mode-blind #courier bar".into());
     }
     if find_panel(&cap.ui.panels, "CourierBurstButton").is_none() {
         errs.push("expected visible #CourierBurstButton for level 10+ spectator courier".into());
+    }
+    for empty_slot in [
+        "RadiantPlayer1",
+        "RadiantPlayer2",
+        "RadiantPlayer3",
+        "RadiantPlayer4",
+        "DirePlayer1",
+        "DirePlayer2",
+        "DirePlayer3",
+        "DirePlayer4",
+    ] {
+        if let Some(slot) = find_panel(&cap.ui.panels, empty_slot) {
+            for bar in ["HealthBar", "ManaBar"] {
+                if cap
+                    .ui
+                    .panels
+                    .iter()
+                    .any(|p| p.visible && p.id == bar && is_descendant_of(p, slot.slot, &by_slot))
+                {
+                    errs.push(format!(
+                        "empty TopBar {empty_slot} must NOT render visible #{bar} in Spectator mode"
+                    ));
+                }
+            }
+        }
     }
     if find_panel(&cap.ui.panels, "OverflowIndicator").is_some() {
         errs.push("expected #OverflowIndicator collapsed when quickbuy has <= 8 items".into());
@@ -2846,11 +2883,12 @@ fn rich_hud_replay() -> &'static (Vec<u8>, u32) {
             let server = crate::Server::solo_cheats_recording(path.clone());
             let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
 
-            // Give Radiant Axe Lv10, learn Berserker's Call + Culling Blade (ally Ult Ready!),
+            // Give Radiant Axe Lv20 (unlocks both Courier Burst @ Lv10 and Courier Shield @ Lv20),
+            // learn Berserker's Call + Culling Blade (ally Ult Ready!),
             // grant gold + Tango/Magic Wand + 4 Rapiers for fast deterministic combat kill,
             // and give Dire Pudge buyback gold.
             let rs = radiant.frame().presented();
-            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 9 })));
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 19 })));
             let rs = radiant.frame().presented();
             radiant.act(Input::Play(rs, Action::Setup(Cheat::Gold { amount: 2500 })));
             let ds = dire.frame().presented();
@@ -3065,6 +3103,59 @@ fn verify_hud_topbar_live_player_ult_diamond(cap: &FrameCapture) -> Vec<String> 
             }
         }
     }
+    // Verify all 10 TopBar player-color strips (#PlayerColor) exist with PlayerColor0..9 classes.
+    for idx in 0..10 {
+        let slot_id = if idx < 5 {
+            format!("RadiantPlayer{idx}")
+        } else {
+            format!("DirePlayer{}", idx - 5)
+        };
+        let color_cls = format!("PlayerColor{idx}");
+        if let Some(slot) = find_panel(&cap.ui.panels, &slot_id) {
+            if !slot.classes.iter().any(|c| c == &color_cls) {
+                errs.push(format!("expected .{color_cls} on TopBar #{slot_id}"));
+            }
+            let has_strip = cap.ui.panels.iter().any(|p| {
+                p.visible
+                    && p.id == "PlayerColor"
+                    && is_descendant_of(p, slot.slot, &by_slot)
+                    && p.rect_q6[2] > 20 * 64
+                    && p.rect_q6[3] >= 2 * 64
+            });
+            if !has_strip {
+                errs.push(format!(
+                    "expected visible #PlayerColor strip inside #{slot_id}"
+                ));
+            }
+        } else {
+            errs.push(format!("missing TopBar slot #{slot_id}"));
+        }
+    }
+    // Verify all 4 Lv20+ courier buttons (Select, Burst, Shield, Deliver) are visible & right-aligned.
+    if let Some(courier) = find_panel(&cap.ui.panels, "courier") {
+        for btn_id in [
+            "SelectCourierButton",
+            "CourierBurstButton",
+            "CourierShieldButton",
+            "DeliverItemsButton",
+        ] {
+            if find_panel(&cap.ui.panels, btn_id).is_none() {
+                errs.push(format!("expected visible #{btn_id} in Lv20+ courier bar"));
+            }
+        }
+        if let Some(deliver) = find_panel(&cap.ui.panels, "DeliverItemsButton") {
+            let courier_right = i64::from(courier.rect_q6[0]) + i64::from(courier.rect_q6[2]);
+            let deliver_right = i64::from(deliver.rect_q6[0]) + i64::from(deliver.rect_q6[2]);
+            let right_gap_px = (courier_right - deliver_right) / 64;
+            if !(0..=10).contains(&right_gap_px) {
+                errs.push(format!(
+                    "expected #DeliverItemsButton right-aligned inside #courier (gap 0..=10px), got {right_gap_px}px"
+                ));
+            }
+        }
+    } else {
+        errs.push("missing visible #courier in live player TopBar capture".into());
+    }
     errs
 }
 
@@ -3116,6 +3207,41 @@ fn verify_hud_topbar_alt_held_bars(cap: &FrameCapture) -> Vec<String> {
                 ));
             }
         }
+    }
+    for empty_slot in [
+        "RadiantPlayer1",
+        "RadiantPlayer2",
+        "RadiantPlayer3",
+        "RadiantPlayer4",
+        "DirePlayer1",
+        "DirePlayer2",
+        "DirePlayer3",
+        "DirePlayer4",
+    ] {
+        if let Some(slot) = find_panel(&cap.ui.panels, empty_slot) {
+            for bar in ["HealthBar", "ManaBar"] {
+                if cap
+                    .ui
+                    .panels
+                    .iter()
+                    .any(|p| p.visible && p.id == bar && is_descendant_of(p, slot.slot, &by_slot))
+                {
+                    errs.push(format!(
+                        "empty TopBar {empty_slot} must NOT render visible #{bar} while Alt is held"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(surplus) = find_panel(&cap.ui.panels, "BuybackGoldSurplus") {
+        let text = surplus.text.as_deref().unwrap_or("");
+        if !text.ends_with(')') || !text.chars().any(|c| c.is_ascii_digit()) {
+            errs.push(format!(
+                "expected Alt-held #BuybackGoldSurplus to show full digits + ')', got {text:?}"
+            ));
+        }
+    } else {
+        errs.push("expected visible Alt-held #BuybackGoldSurplus label".into());
     }
     errs
 }
