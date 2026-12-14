@@ -1139,9 +1139,10 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
     };
     let mut pages = [mask; 9];
     pages[8] = image;
+    let capacity = (gemdota2_draw::MAX_OVERLAY_DRAWS + 8) as u32;
     let overlay = Overlay {
         pages: &pages,
-        capacity: 250,
+        capacity,
     };
     let scene = Scene {
         epoch: Epoch::new(10),
@@ -1153,8 +1154,10 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
         overlay: Some(overlay),
     };
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // Slots 1..OVERLAY_STATIC_PAGE_BASE are reserved for dynamic offscreen targets (blur/scene).
+    let static_mask_page = OverlayPageId::new(gemdota2_draw::OVERLAY_STATIC_PAGE_BASE);
     let red = Quad {
-        page: Some(OverlayPageId::new(1)),
+        page: Some(static_mask_page),
         corners: [[0, 0], [256, 0], [256, 128], [0, 128]],
         clip: [0, 0, 256, 128],
         uv: [0., 0., 1., 1.],
@@ -1192,7 +1195,9 @@ fn painter_order_across_glyph_and_image_pages_is_atomic_at_the_draw_limit() {
             .color,
         pixels
     );
-    let excess: [Quad; 250] = std::array::from_fn(|i| if i % 2 == 0 { right } else { red });
+    let excess: Vec<Quad> = (0..gemdota2_draw::MAX_OVERLAY_DRAWS + 4)
+        .map(|i| if i % 2 == 0 { right } else { red })
+        .collect();
     assert_eq!(
         apply(&mut renderer, 1, &[quads(&excess)]),
         Err(Error::Limit("overlay draws"))
@@ -1327,6 +1332,10 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
         format: PageFormat::Rgba8UnormSrgb,
         data: &[0, 0, 0, 255, 255, 255, 255, 255],
     };
+    // Slots 1..OVERLAY_STATIC_PAGE_BASE are reserved for dynamic offscreen targets (blur/scene).
+    let mask_page = OverlayPageId::new(gemdota2_draw::OVERLAY_STATIC_PAGE_BASE);
+    let mut overlay_pages = vec![atlas; gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize];
+    overlay_pages.push(mask_tex);
     let scene = Scene {
         epoch: Epoch::new(10),
         first_sequence: 0,
@@ -1335,7 +1344,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
         models: &[],
         fog_size: [1; 2],
         overlay: Some(Overlay {
-            pages: &[atlas, mask_tex],
+            pages: &overlay_pages,
             capacity: 4,
         }),
     };
@@ -1408,7 +1417,7 @@ fn overlay_gradients_hollow_border_radial_clip_and_luminance_mask_render_accurat
             sweep: std::f32::consts::FRAC_PI_2,
         }),
         opacity_mask: Some(OpacityMask {
-            page: OverlayPageId::new(1),
+            page: mask_page,
             layer: 0,
             ycocg: false,
             uv: [0., 0., 1., 1.],
