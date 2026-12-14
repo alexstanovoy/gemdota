@@ -5,8 +5,8 @@ use dotaoss_proto::{
 };
 use gemdota2_engine::api::{
     AppError, Authority, ClientApp, Instant, LobbyView, Outcome, PauseRight, Perspective,
-    Perspectives, Quote, RoutedOrder, SessionPort, Start, Tick, TickContext, TickRate, Timeline,
-    Update,
+    Perspectives, PurchaseAvailability, Quote, QuoteParts, RoutedOrder, SessionPort, ShopAccess,
+    Start, Tick, TickContext, TickRate, Timeline, Update,
 };
 use std::sync::Arc;
 
@@ -273,10 +273,16 @@ impl SessionPort for SyntheticSession {
             return None;
         }
         Some(|_| Quote {
-            cost: 100,
+            gold: 100,
+            recipe_gold: 100,
+            parts: QuoteParts::EMPTY,
+            access: ShopAccess {
+                base: true,
+                secret: true,
+            },
+            availability: PurchaseAvailability::Available,
             stock: None,
             owned: false,
-            available: true,
         })
     }
 

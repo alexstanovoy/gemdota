@@ -749,7 +749,7 @@ impl World {
         let quote = session
             .quotes(latest, seat)
             .ok_or(InputError::ChangedBinding)?;
-        if purchase.seat != seat || quote(purchase.item).cost != purchase.cost {
+        if purchase.seat != seat || quote(purchase.item).display_cost() != purchase.cost {
             return Err(InputError::ChangedBinding);
         }
         Ok(RoutedOrder {

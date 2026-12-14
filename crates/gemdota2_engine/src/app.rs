@@ -332,8 +332,12 @@ impl<S: SessionPort> ClientApp<S> {
         &'a self,
         snap: &'a MatchSnapshot<'a>,
     ) -> Option<impl Fn(dotaoss_proto::ItemId) -> crate::api::Quote + 'a> {
-        let seat = snap.authority.seat?;
         let frame = snap.frame.as_ref()?;
+        let seat = snap
+            .viewpoint
+            .focus
+            .or(snap.authority.seat)
+            .or_else(|| frame.players().first().map(|p| p.slot))?;
         self.session.quotes(frame.shop_view(), seat)
     }
 

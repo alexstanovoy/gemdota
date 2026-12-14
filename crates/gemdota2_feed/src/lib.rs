@@ -6,7 +6,8 @@ mod replay;
 pub mod synthetic;
 
 use dotaoss_client::{
-    Ingested, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, order_legality::Verdict,
+    Ingested, IssueError, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, SubmitError,
+    order_legality::Verdict,
 };
 use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, RejectReason, Role,
@@ -14,10 +15,11 @@ use dotaoss_proto::{
 };
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
-    Outcome, PauseRight, Perspective, Perspectives, RoutedOrder, SessionPort, Start, Tick,
-    TickContext, TickRate, Timeline, TimingError, Update, WorldError,
+    Outcome, PauseRight, Perspective, Perspectives, PurchaseAvailability, Quote, QuoteParts,
+    RoutedOrder, SessionPort, Start, Tick, TickContext, TickRate, Timeline, TimingError, Update,
+    WorldError,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -27,6 +29,18 @@ pub enum Fault {
     Timing(TimingError),
     Session(SessionError),
     Illegal(RejectReason),
+    Issue(IssueError),
+}
+
+impl Fault {
+    fn from_issue(err: IssueError) -> Self {
+        match err {
+            IssueError::Refused(reason) => Self::Illegal(reason),
+            IssueError::NotSeated => Self::NotSeated,
+            IssueError::NoBaseline => Self::IncompleteTick,
+            other => Self::Issue(other),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -80,7 +94,6 @@ pub struct Session {
     kind: SessionKind,
     initial_perspective: Perspective,
     lobby: Lobby,
-    identities: BTreeMap<SlotId, SeatIdentity>,
     seat: Option<Seat>,
     pending: Option<Box<Pending>>,
 }
@@ -103,7 +116,6 @@ impl Session {
             kind: SessionKind::Network,
             initial_perspective: Perspective::Spectator,
             lobby: Lobby::default(),
-            identities: BTreeMap::new(),
             seat: None,
             pending: None,
         }
@@ -119,13 +131,17 @@ impl Session {
             kind,
             initial_perspective: perspective,
             lobby: Lobby::default(),
-            identities: BTreeMap::new(),
             seat: Some(Seat::watching(SessionOptions::default())),
             pending: None,
         }
     }
 
-    fn apply_seat_identity(&mut self, identity: SeatIdentity) {
+    #[must_use]
+    pub fn seat_identity(&self, seat: SlotId) -> Option<&SeatIdentity> {
+        self.seat.as_ref()?.seat_identity(seat)
+    }
+
+    fn sync_lobby_slot_identity(&mut self, identity: &SeatIdentity) {
         let role = Some(if identity.bot {
             Role::Bot
         } else {
@@ -140,11 +156,11 @@ impl Session {
             row.name.clone_from(&identity.name);
             row.role = role;
         }
-        self.identities.insert(identity.slot, identity);
     }
 
-    fn sync_roster_from_match_start(&mut self, info: &dotaoss_proto::MatchInfo) {
-        for pick in &info.picks {
+    fn sync_roster_from_picks(&mut self, picks: &[dotaoss_proto::Pick]) {
+        for pick in picks {
+            let identity = self.seat.as_ref().and_then(|s| s.seat_identity(pick.slot));
             if let Some(row) = self
                 .lobby
                 .slots
@@ -153,9 +169,7 @@ impl Session {
             {
                 row.hero = Some(pick.hero);
                 row.ready = true;
-                if row.name.is_empty()
-                    && let Some(identity) = self.identities.get(&pick.slot)
-                {
+                if let Some(identity) = identity {
                     row.name.clone_from(&identity.name);
                     row.role = Some(if identity.bot {
                         Role::Bot
@@ -164,7 +178,7 @@ impl Session {
                     });
                 }
             } else {
-                let (name, role) = if let Some(identity) = self.identities.get(&pick.slot) {
+                let (name, role) = if let Some(identity) = identity {
                     (
                         identity.name.clone(),
                         Some(if identity.bot {
@@ -337,14 +351,12 @@ impl SessionPort for Session {
         let Some(message) = self.stage(message)? else {
             return Ok(Update::Other);
         };
-        if let ServerMsg::MatchStart { info } = &message {
-            self.sync_roster_from_match_start(info);
-        }
         let start = if let ServerMsg::MatchStart { info } = &message {
             Some((
                 TickRate::announced(info).map_err(Fault::Timing)?,
                 info.rules.pregame_ticks,
                 info.match_id,
+                info.picks.clone(),
             ))
         } else {
             None
@@ -366,7 +378,7 @@ impl SessionPort for Session {
                     Update::Lobby
                 }
                 ServerMsg::SeatIdentity(identity) => {
-                    self.apply_seat_identity(identity);
+                    self.sync_lobby_slot_identity(&identity);
                     Update::Other
                 }
                 ServerMsg::OrderReceived { seq, tick, .. } if has_session => Update::Receipt {
@@ -379,7 +391,8 @@ impl SessionPort for Session {
                 _ => Update::Other,
             },
             Ingested::Started { slot, team } => {
-                let (rate, pregame, match_id) = start.ok_or(Fault::ExpectedWelcome)?;
+                let (rate, pregame, match_id, picks) = start.ok_or(Fault::ExpectedWelcome)?;
+                self.sync_roster_from_picks(&picks);
                 let perspective = match slot {
                     Some(_) => Perspective::Team(team),
                     None => self.initial_perspective,
@@ -426,45 +439,44 @@ impl SessionPort for Session {
         &'a self,
         view: &'a dotaoss_proto::WorldView,
         seat: SlotId,
-    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> gemdota2_engine::api::Quote + 'a> {
-        use dotaoss_client::shop;
+    ) -> Option<impl Fn(dotaoss_proto::ItemId) -> Quote + 'a> {
+        use dotaoss_client::shop::{Buyer, PurchaseAvailability as ClientAvailability};
         let session = self.seat.as_ref()?.session()?;
-        let statics = session.statics();
         let player = view.player(seat)?;
-        if Some(player.team) != view.viewer || self.lobby.slot != Some(seat) {
+        if view.viewer.is_some_and(|viewer| viewer != player.team) {
             return None;
         }
-        let held = shop::held_items(view, player);
-        let primary = shop::primary_of(player);
-        let free = statics.metadata().rules.free_purchases;
-        let latest_matches = session.current().is_some_and(|cur| cur.tick == view.tick);
-        Some(move |id| {
-            let cost = if latest_matches && let Some(quoted) = shop::quote(session, id) {
-                let gold = if free {
-                    quoted
-                        .parts
-                        .iter()
-                        .copied()
-                        .filter_map(shop::whole_price)
-                        .sum::<i32>()
-                } else {
-                    quoted.gold
-                };
-                gold.max(0) as u32
-            } else {
-                shop::price_for(id, &held, primary).max(0) as u32
-            };
-            gemdota2_engine::api::Quote {
-                cost,
-                stock: view
-                    .stock
-                    .iter()
-                    .find(|s| s.team == player.team && s.item == id)
-                    .map(|s| u16::from(s.left)),
-                owned: held.contains(&id),
-                available: shop::purchase_availability(view, player, statics, id)
-                    == shop::PurchaseAvailability::Available,
-            }
+        let buyer = Buyer::for_view(view, seat, session.statics())?;
+        let access = buyer.access();
+        Some(move |id| match buyer.quote(id) {
+            Some(quoted) => Quote {
+                gold: quoted.gold,
+                recipe_gold: quoted.recipe_gold,
+                parts: QuoteParts::from_slice(quoted.parts.as_slice()),
+                access: quoted.access,
+                availability: match quoted.availability {
+                    ClientAvailability::Available => PurchaseAvailability::Available,
+                    ClientAvailability::NoBuyer => PurchaseAvailability::NoBuyer,
+                    ClientAvailability::NotOffered => PurchaseAvailability::NotOffered,
+                    ClientAvailability::InsufficientGold => PurchaseAvailability::InsufficientGold,
+                    ClientAvailability::OutOfStock => PurchaseAvailability::OutOfStock,
+                    ClientAvailability::NoPlacement => PurchaseAvailability::NoPlacement,
+                    ClientAvailability::NoShop => PurchaseAvailability::NoShop,
+                    ClientAvailability::NothingToBuy => PurchaseAvailability::NothingToBuy,
+                    ClientAvailability::Restricted => PurchaseAvailability::Restricted,
+                },
+                stock: quoted.stock,
+                owned: quoted.owned,
+            },
+            None => Quote {
+                gold: 0,
+                recipe_gold: 0,
+                parts: QuoteParts::EMPTY,
+                access,
+                availability: PurchaseAvailability::NotOffered,
+                stock: None,
+                owned: false,
+            },
         })
     }
 
@@ -474,22 +486,7 @@ impl SessionPort for Session {
             .as_mut()
             .and_then(Seat::session_mut)
             .ok_or(Fault::NotSeated)?;
-        let context = session.order_context().ok_or(Fault::IncompleteTick)?;
-        if let Verdict::Illegal(reason) = context.check(order.unit(), order.order(), order.queued())
-        {
-            return Err(Fault::Illegal(reason));
-        }
-        if matches!(order.order(), dotaoss_proto::Order::Scan { .. }) {
-            let side = session
-                .current()
-                .and_then(|v| v.viewer)
-                .and_then(|team| session.scan(team));
-            if let Verdict::Illegal(reason) =
-                dotaoss_client::order_legality::scan_legality(side.as_ref())
-            {
-                return Err(Fault::Illegal(reason));
-            }
-        }
+        let mut ready = session.seated().map_err(Fault::from_issue)?;
         let mut request = match order.unit() {
             Some(unit) => IssuedOrder::courier(unit, order.order()),
             None => IssuedOrder::hero(order.order()),
@@ -497,10 +494,21 @@ impl SessionPort for Session {
         if order.queued() {
             request = request.queued();
         }
-        let mut sent = session.issue(request).map_err(Fault::Session)?;
-        // Preserve the actual observed tick on the wire until ReadySeat::issue accepts it directly.
-        sent.seen = order.seen();
-        Ok(sent)
+        let mut sent = None;
+        ready
+            .issue(
+                request,
+                dotaoss_proto::Tick::new(order.seen()),
+                |outgoing| {
+                    sent = Some(*outgoing);
+                    Ok::<(), std::convert::Infallible>(())
+                },
+            )
+            .map_err(|err| match err {
+                SubmitError::Issue(issue) => Fault::from_issue(issue),
+                SubmitError::Enqueue(never) => match never {},
+            })?;
+        sent.ok_or(Fault::IncompleteTick)
     }
 
     fn pause(&self) -> Option<dotaoss_proto::PauseView> {

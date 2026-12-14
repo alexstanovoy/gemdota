@@ -18,7 +18,7 @@ use gemdota2_ui::{
     ActionId, Error, Image, LocKey, PanelId, PlayerText, Pointer, PointerEvent, Ratio, Ui, UiTime,
     Viewport, Work, hud,
 };
-pub use shop::{Purchase, Quote};
+pub use shop::{Purchase, PurchaseAvailability, Quote, QuoteParts};
 
 // Ability buttons use 0..N, topbar focus portraits use TOP_FOCUS_BASE + slot,
 // shop products use 1<<16 + item, and native controls use u32::MAX - idx.

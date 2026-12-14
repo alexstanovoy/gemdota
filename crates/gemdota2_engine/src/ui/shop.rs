@@ -10,12 +10,99 @@ use gemdota2_ui::{ActionId, Error, Image, PlayerText, Stock, hud};
 // Ability slots use u8 keys. The small native controls use descending keys.
 const FIRST_PRODUCT: u32 = 1 << 16;
 
+/// Whether a buyer can receive and pay for an item on the current snapshot.
+#[must_use]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PurchaseAvailability {
+    Available,
+    NoBuyer,
+    #[default]
+    NotOffered,
+    InsufficientGold,
+    OutOfStock,
+    NoPlacement,
+    NoShop,
+    NothingToBuy,
+    Restricted,
+}
+
+impl PurchaseAvailability {
+    #[must_use]
+    pub const fn is_available(self) -> bool {
+        matches!(self, Self::Available)
+    }
+}
+
+/// Remaining leaf purchase components stored inline without heap allocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuoteParts {
+    items: [ItemId; dotaoss_core::MAX_PURCHASE_TREE],
+    len: u8,
+}
+
+impl QuoteParts {
+    pub const EMPTY: Self = {
+        const { assert!(dotaoss_core::MAX_PURCHASE_TREE <= u8::MAX as usize) };
+        Self {
+            items: [ItemId(0); dotaoss_core::MAX_PURCHASE_TREE],
+            len: 0,
+        }
+    };
+
+    #[must_use]
+    pub fn from_slice(slice: &[ItemId]) -> Self {
+        let mut items = [ItemId(0); dotaoss_core::MAX_PURCHASE_TREE];
+        let len = slice.len().min(items.len());
+        items[..len].copy_from_slice(&slice[..len]);
+        Self {
+            items,
+            len: len as u8,
+        }
+    }
+
+    #[must_use]
+    pub fn as_slice(&self) -> &[ItemId] {
+        &self.items[..usize::from(self.len)]
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+impl Default for QuoteParts {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Quote {
-    pub cost: u32,
-    pub stock: Option<u16>,
+    /// Gold charged on purchase (`0` when `free_purchases` is active).
+    pub gold: u32,
+    /// Remaining component price before `free_purchases` (displayed shop cost).
+    pub recipe_gold: u32,
+    /// Leaf components that buying the item still purchases, inline with zero heap allocations.
+    pub parts: QuoteParts,
+    pub access: dotaoss_core::ShopAccess,
+    pub availability: PurchaseAvailability,
+    pub stock: Option<u8>,
     pub owned: bool,
-    pub available: bool,
+}
+
+impl Quote {
+    /// Displayed shop cost (uses `recipe_gold` so free-purchase modes still show
+    /// remaining component cost and invalidate stale clicks when a component is owned).
+    #[must_use]
+    pub const fn display_cost(&self) -> u32 {
+        self.recipe_gold
+    }
+
+    #[must_use]
+    pub const fn available(&self) -> bool {
+        self.availability.is_available()
+    }
 }
 
 #[derive(Debug)]
@@ -152,10 +239,10 @@ impl Shop {
                 let item = handle(id);
                 let mut offer = hud::Offer {
                     item,
-                    cost: terms.cost,
-                    stock: terms.stock,
+                    cost: terms.display_cost(),
+                    stock: terms.stock.map(u16::from),
                     owned: terms.owned,
-                    can_purchase: terms.available,
+                    can_purchase: terms.available(),
                     action: ActionId::new(FIRST_PRODUCT + u32::from(id.0), self.revision),
                 };
                 if let Some(old) = self.offers.get_mut(index) {

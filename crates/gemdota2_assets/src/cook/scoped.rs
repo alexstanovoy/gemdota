@@ -186,7 +186,6 @@ pub fn inspect_replay(path: &Path) -> Result<ReplaySummary> {
     player
         .require_current_wire()
         .map_err(|_| Error::Invalid("replay wire version"))?;
-    player.paused = false;
 
     let mut map = None;
     let mut heroes = BTreeSet::new();

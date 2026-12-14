@@ -40,12 +40,16 @@ pub mod api {
     pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};
     pub use super::selection::{SelectionAction, SelectionScreen};
     pub use super::sound::{Marker, Soundtrack};
-    pub use super::ui::{AbilityPress, ChatLine, HudPress, MatchHud, Purchase, Quote};
+    pub use super::ui::{
+        AbilityPress, ChatLine, HudPress, MatchHud, Purchase, PurchaseAvailability, Quote,
+        QuoteParts,
+    };
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
         Perspective, ScanState, SceneBatch, SceneReader, TickContext, UnitSample, Windup, World,
         WorldError, WorldFrame, ability_key,
     };
+    pub use dotaoss_core::ShopAccess;
     pub const PRODUCT_SAFE: bool =
         !cfg!(any(feature = "deterministic-render", feature = "snapshot"));
     #[cfg(feature = "snapshot")]

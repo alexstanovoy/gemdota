@@ -37,7 +37,7 @@ impl StreamState {
         offset: Option<u64>,
         perspective: Perspective,
     ) -> Result<Self, MatchError> {
-        let mut player = match offset {
+        let player = match offset {
             Some(off) if off > 0 => ReplayPlayer::from_keyframe(Cursor::new(bytes.clone()), off)
                 .map_err(|e| MatchError::Io(e.to_string()))?,
             _ => {
@@ -47,7 +47,6 @@ impl StreamState {
                 p
             }
         };
-        player.paused = false;
         let projector = match perspective {
             Perspective::Team(team) => Some(TeamProjector::new(team)),
             Perspective::Spectator => None,
