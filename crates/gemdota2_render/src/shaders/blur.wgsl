@@ -20,7 +20,8 @@ struct BlurVert {
     let p = params_table[i.slot];
     let mode = u32(p.exposure_flags.y + 0.5);
     if mode == 0u {
-        let sample = textureSampleLevel(source_tex, linear_sampler, i.uv, 0.0);
+        let sample_uv = mix(p.uv_bounds.xy, p.uv_bounds.zw, i.uv);
+        let sample = textureSampleLevel(source_tex, linear_sampler, sample_uv, 0.0);
         let linear = max(sample.rgb * p.exposure_flags.x, vec3f(0.0));
         let alpha = select(sample.a, 1.0, p.exposure_flags.z > 0.5);
         return vec4f(linear, alpha);

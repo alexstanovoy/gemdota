@@ -131,22 +131,27 @@ pub struct BlurPass {
     pub regions: Vec<BlurRegion>,
 }
 
-/// Bounded offscreen 3D sub-viewport pre-pass for `<DOTAScenePanel>` / `<DOTAPortrait>`.
+/// Bounded offscreen 3D sub-viewport pre-pass for one `<DOTAScenePanel>` / `<DOTAPortrait>` packed into an atlas region.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScenePanelPass {
+    pub panel_id: u32,
     pub target_page: OverlayPageId,
-    pub size: [u32; 2],
-    pub actor_key: InstanceKey,
-    pub model_key: ResidencyKey,
+    /// Packed `[x, y, width, height]` region inside `SCENE_PANEL_ATLAS_SIZE`.
+    pub atlas_rect: [u32; 4],
+    pub actor_key: Option<InstanceKey>,
+    pub model_key: Option<ResidencyKey>,
+    pub scene_key: ResidencyKey,
     pub view: View,
     pub clear_color: [f32; 4],
 }
 
-/// Bounded offscreen UI particle pre-pass for `<DOTAParticleScenePanel>`.
+/// Bounded offscreen UI particle pre-pass for one `<DOTAParticleScenePanel>` packed into an atlas region.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleScenePass {
+    pub panel_id: u32,
     pub target_page: OverlayPageId,
-    pub size: [u32; 2],
+    /// Packed `[x, y, width, height]` region inside `SCENE_PANEL_ATLAS_SIZE`.
+    pub atlas_rect: [u32; 4],
     pub scene_key: ResidencyKey,
     pub view: View,
     pub clear_color: [f32; 4],
@@ -157,8 +162,8 @@ pub struct ParticleScenePass {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct OffscreenPasses {
     pub blur: Option<BlurPass>,
-    pub scene_panel: Option<ScenePanelPass>,
-    pub particle_scene: Option<ParticleScenePass>,
+    pub scene_panels: Vec<ScenePanelPass>,
+    pub particle_scenes: Vec<ParticleScenePass>,
 }
 
 /// Complete retained Panorama overlay frame emitted by the UI stage.
@@ -604,32 +609,43 @@ impl CanonicalHasher {
             }
             None => self.u8(0),
         }
-        match &offscreen.scene_panel {
-            Some(panel) => {
-                self.u8(1);
-                self.u32(panel.target_page.get());
-                self.u32(panel.size[0]);
-                self.u32(panel.size[1]);
-                self.u32(panel.actor_key.slot);
-                self.u32(panel.actor_key.generation);
-                self.residency_key(panel.model_key);
-                self.view(&panel.view)?;
-                self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
+        self.u64(offscreen.scene_panels.len() as u64);
+        for panel in &offscreen.scene_panels {
+            self.u32(panel.panel_id);
+            self.u32(panel.target_page.get());
+            for v in panel.atlas_rect {
+                self.u32(v);
             }
-            None => self.u8(0),
+            match panel.actor_key {
+                Some(key) => {
+                    self.u8(1);
+                    self.u32(key.slot);
+                    self.u32(key.generation);
+                }
+                None => self.u8(0),
+            }
+            match panel.model_key {
+                Some(key) => {
+                    self.u8(1);
+                    self.residency_key(key);
+                }
+                None => self.u8(0),
+            }
+            self.residency_key(panel.scene_key);
+            self.view(&panel.view)?;
+            self.f32_slice("offscreen.scene_panel.clear_color", &panel.clear_color)?;
         }
-        match &offscreen.particle_scene {
-            Some(scene) => {
-                self.u8(1);
-                self.u32(scene.target_page.get());
-                self.u32(scene.size[0]);
-                self.u32(scene.size[1]);
-                self.residency_key(scene.scene_key);
-                self.view(&scene.view)?;
-                self.f32_slice("offscreen.particle_scene.clear_color", &scene.clear_color)?;
-                self.particle_frame(&scene.particles)?;
+        self.u64(offscreen.particle_scenes.len() as u64);
+        for scene in &offscreen.particle_scenes {
+            self.u32(scene.panel_id);
+            self.u32(scene.target_page.get());
+            for v in scene.atlas_rect {
+                self.u32(v);
             }
-            None => self.u8(0),
+            self.residency_key(scene.scene_key);
+            self.view(&scene.view)?;
+            self.f32_slice("offscreen.particle_scene.clear_color", &scene.clear_color)?;
+            self.particle_frame(&scene.particles)?;
         }
         Ok(())
     }
@@ -878,5 +894,71 @@ mod tests {
             inf_view.digest(),
             Err(DrawError::NonFinite("view.fog_light"))
         );
+    }
+
+    #[test]
+    fn frame_digest_hashes_multi_panel_scene_and_particle_passes_deterministically() {
+        let mut frame = sample_frame();
+        let base_digest = frame.digest().expect("base digest");
+
+        let panel_a = ScenePanelPass {
+            panel_id: 10,
+            target_page: OverlayPageId::SCENE_PORTRAIT,
+            atlas_rect: [0, 0, 256, 256],
+            actor_key: Some(InstanceKey {
+                slot: 1,
+                generation: 1,
+            }),
+            model_key: Some(ResidencyKey::from_bytes(b"model.a")),
+            scene_key: ResidencyKey::from_bytes(b"scene.a"),
+            view: frame.view,
+            clear_color: [0.1, 0.2, 0.3, 1.0],
+        };
+        let panel_b = ScenePanelPass {
+            panel_id: 20,
+            target_page: OverlayPageId::SCENE_PORTRAIT,
+            atlas_rect: [258, 0, 320, 240],
+            actor_key: None,
+            model_key: None,
+            scene_key: ResidencyKey::from_bytes(b"scene.b"),
+            view: frame.view,
+            clear_color: [0.2, 0.1, 0.4, 1.0],
+        };
+        let particle_a = ParticleScenePass {
+            panel_id: 30,
+            target_page: OverlayPageId::SCENE_PARTICLE,
+            atlas_rect: [0, 0, 192, 192],
+            scene_key: ResidencyKey::from_bytes(b"particle.a"),
+            view: frame.view,
+            clear_color: [0.0, 0.0, 0.0, 0.0],
+            particles: ParticleFrame::default(),
+        };
+
+        frame.overlay.offscreen.scene_panels.push(panel_a);
+        let d_one = frame.digest().expect("one scene panel");
+        assert_ne!(d_one, base_digest);
+
+        frame.overlay.offscreen.scene_panels.push(panel_b);
+        frame.overlay.offscreen.particle_scenes.push(particle_a);
+        let d_multi = frame.digest().expect("multi panel digest");
+        assert_ne!(d_multi, d_one);
+        assert_eq!(d_multi, frame.digest().expect("repeat multi panel digest"));
+
+        // Perturbing panel_id, atlas_rect, scene_key, or clear_color must change the digest.
+        let mut rect_changed = frame.clone();
+        rect_changed.overlay.offscreen.scene_panels[1].atlas_rect[0] = 260;
+        assert_ne!(rect_changed.digest().unwrap(), d_multi);
+
+        let mut id_changed = frame.clone();
+        id_changed.overlay.offscreen.scene_panels[1].panel_id = 21;
+        assert_ne!(id_changed.digest().unwrap(), d_multi);
+
+        let mut clear_changed = frame.clone();
+        clear_changed.overlay.offscreen.scene_panels[0].clear_color[0] = 0.5;
+        assert_ne!(clear_changed.digest().unwrap(), d_multi);
+
+        let mut particle_rect_changed = frame.clone();
+        particle_rect_changed.overlay.offscreen.particle_scenes[0].atlas_rect[2] = 200;
+        assert_ne!(particle_rect_changed.digest().unwrap(), d_multi);
     }
 }

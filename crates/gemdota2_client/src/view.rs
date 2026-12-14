@@ -5,6 +5,7 @@ use crate::cast::PortraitActor;
 use gemdota2_assets::world::{LightZone, WorldLighting, ZoneShade};
 use gemdota2_draw::{Environment, Sample, View};
 use gemdota2_engine::api::{Camera, WorldFrame, WorldPoint};
+use gemdota2_ui::draw::ScenePanelAttrs;
 use glam::{Mat4, Vec3, Vec4};
 use std::f32::consts::TAU;
 
@@ -401,9 +402,15 @@ fn portrait_perspective(
 }
 
 /// Build the offscreen `<DOTAPortrait>` / `<DOTAScenePanel>` 3D view and linear clear color
-/// from the hero's live interpolated world transform and cooked `scripts/npc/portraits.txt` spec.
+/// from the hero's live interpolated world transform, cooked `scripts/npc/portraits.txt` spec,
+/// and any per-panel XML camera overrides (`fov`, `squarePixels`).
 #[must_use]
-pub fn portrait_view(actor: &PortraitActor, sample: Sample, aspect: f32) -> (View, [f32; 4]) {
+pub fn portrait_view(
+    actor: &PortraitActor,
+    attrs: &ScenePanelAttrs,
+    sample: Sample,
+    aspect: f32,
+) -> (View, [f32; 4]) {
     let alpha = sample.raw();
     let ox = interp_q16(actor.bracket[0].xy[0], actor.bracket[1].xy[0], alpha) as f32 * Q16_INV;
     let oy = interp_q16(actor.bracket[0].xy[1], actor.bracket[1].xy[1], alpha) as f32 * Q16_INV;
@@ -424,7 +431,7 @@ pub fn portrait_view(actor: &PortraitActor, sample: Sample, aspect: f32) -> (Vie
         local_fwd,
         local_right,
         local_up,
-        fov_deg,
+        base_fov_deg,
         far,
         local_light,
         sun,
@@ -492,13 +499,18 @@ pub fn portrait_view(actor: &PortraitActor, sample: Sample, aspect: f32) -> (Vie
         )
     };
 
+    let fov_deg = attrs
+        .fov_q6
+        .map_or(base_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
+    let eff_aspect = if attrs.square_pixels { 1.0 } else { aspect };
+
     let eye = world_origin + rot_z(local_eye);
     let forward = rot_z(local_fwd).normalize_or(Vec3::X);
     let right = rot_z(local_right).normalize_or(Vec3::NEG_Y);
     let up = rot_z(local_up).normalize_or(Vec3::Z);
     let light_direction = rot_z(local_light).normalize_or(Vec3::Z).to_array();
     let view_projection =
-        portrait_perspective(eye, [right, up, forward], fov_deg, aspect, 4.0, far);
+        portrait_perspective(eye, [right, up, forward], fov_deg, eff_aspect, 4.0, far);
     let view = View {
         environment: None,
         sample,
@@ -515,25 +527,93 @@ pub fn portrait_view(actor: &PortraitActor, sample: Sample, aspect: f32) -> (Vie
     (view, clear)
 }
 
-/// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera.
-#[must_use]
-pub fn particle_scene_view(sample: Sample, aspect: f32) -> View {
-    let eye = Vec3::new(0.0, -240.0, 0.0);
-    let view_projection =
-        portrait_perspective(eye, [Vec3::X, Vec3::Z, Vec3::Y], 35.0, aspect, 4.0, 2048.0);
+fn look_at_basis(eye: Vec3, target: Vec3) -> [Vec3; 3] {
+    let forward = (target - eye).normalize_or(Vec3::Y);
+    let world_up = if forward.z.abs() > 0.98 {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    let right = forward.cross(world_up).normalize_or(Vec3::X);
+    let up = right.cross(forward).normalize_or(Vec3::Z);
+    [right, up, forward]
+}
+
+fn attrs_camera_view(
+    attrs: &ScenePanelAttrs,
+    default_eye: Vec3,
+    default_look_at: Vec3,
+    default_fov_deg: f32,
+    sample: Sample,
+    aspect: f32,
+) -> View {
+    let q6_vec = |raw: [i32; 3]| {
+        Vec3::new(
+            raw[0] as f32 / 64.0,
+            raw[1] as f32 / 64.0,
+            raw[2] as f32 / 64.0,
+        )
+    };
+    let eye = attrs.camera_origin_q6.map_or(default_eye, q6_vec);
+    let look_at = attrs.look_at_q6.map_or(default_look_at, q6_vec);
+    let fov_deg = attrs
+        .fov_q6
+        .map_or(default_fov_deg, |q| (q as f32 / 64.0).clamp(5.0, 90.0));
+    let eff_aspect = if attrs.square_pixels { 1.0 } else { aspect };
+    let basis = look_at_basis(eye, look_at);
+    let view_projection = portrait_perspective(eye, basis, fov_deg, eff_aspect, 4.0, 4096.0);
     View {
         environment: None,
         sample,
         view_projection,
         light_projection: OFF_FRUSTUM_LIGHT_PROJECTION,
         eye: [clamp_q16(eye.x), clamp_q16(eye.y), clamp_q16(eye.z)],
-        light_direction: Vec3::Z.to_array(),
-        sun: [1.0; 3],
-        ambient: [1.0; 3],
+        light_direction: Vec3::new(0.4, -0.4, 0.82).normalize_or(Vec3::Z).to_array(),
+        sun: [1.6, 1.55, 1.5],
+        ambient: [0.35, 0.4, 0.48],
         fog_bounds: [-1024.0, -1024.0, 2048.0, 2048.0],
         fog_light: 1.0,
         exposure: 1.0,
     }
+}
+
+/// Build an offscreen `<DOTAScenePanel>` camera and linear clear color from per-panel XML
+/// attributes (`map`, `unit`, `cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
+#[must_use]
+pub fn scene_panel_view(
+    attrs: &ScenePanelAttrs,
+    sample: Sample,
+    aspect: f32,
+    opaque_background: bool,
+) -> (View, [f32; 4]) {
+    let view = attrs_camera_view(
+        attrs,
+        Vec3::new(0.0, -240.0, 120.0),
+        Vec3::new(0.0, 0.0, 80.0),
+        35.0,
+        sample,
+        aspect,
+    );
+    let clear = if opaque_background {
+        [0.03, 0.04, 0.06, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    };
+    (view, clear)
+}
+
+/// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring
+/// per-panel XML camera attributes (`cameraOrigin`, `lookAt`, `fov`, `squarePixels`).
+#[must_use]
+pub fn particle_scene_view(attrs: &ScenePanelAttrs, sample: Sample, aspect: f32) -> View {
+    attrs_camera_view(
+        attrs,
+        Vec3::new(0.0, -240.0, 0.0),
+        Vec3::ZERO,
+        35.0,
+        sample,
+        aspect,
+    )
 }
 
 #[cfg(test)]
@@ -740,5 +820,34 @@ mod tests {
             [-9472.0, -9472.0, 18944.0, 18944.0],
         );
         assert!(view.environment.is_some());
+    }
+
+    #[test]
+    fn scene_and_particle_panel_views_honor_camera_attributes() {
+        let default_attrs = ScenePanelAttrs::default();
+        let (base_view, base_clear) = scene_panel_view(&default_attrs, Sample::START, 1.5, true);
+        let custom_attrs = ScenePanelAttrs {
+            camera_origin_q6: Some([120 * 64, -80 * 64, 90 * 64]),
+            look_at_q6: Some([0, 0, 40 * 64]),
+            fov_q6: Some(45 * 64),
+            square_pixels: false,
+            ..ScenePanelAttrs::default()
+        };
+        let (custom_view, custom_clear) =
+            scene_panel_view(&custom_attrs, Sample::START, 1.5, false);
+        assert_ne!(base_view.view_projection, custom_view.view_projection);
+        assert_ne!(base_view.eye, custom_view.eye);
+        assert_eq!(base_clear[3], 1.0);
+        assert_eq!(custom_clear[3], 0.0);
+
+        let mut square_attrs = custom_attrs.clone();
+        square_attrs.square_pixels = true;
+        let (square_view, _) = scene_panel_view(&square_attrs, Sample::START, 1.5, false);
+        assert_ne!(square_view.view_projection, custom_view.view_projection);
+
+        let p_default = particle_scene_view(&default_attrs, Sample::START, 1.5);
+        let p_custom = particle_scene_view(&custom_attrs, Sample::START, 1.5);
+        assert_ne!(p_default.view_projection, p_custom.view_projection);
+        assert_ne!(p_default.eye, p_custom.eye);
     }
 }

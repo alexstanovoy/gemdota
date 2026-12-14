@@ -1562,20 +1562,15 @@ impl Client {
         });
         let offscreen_avail = hud::OffscreenAvailability {
             blur: true,
-            scene_panel: portrait_actor.is_some(),
+            scene_panel: portrait_actor.is_some() || phase != Phase::Playing,
             particle_scene: true,
         };
 
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = if phase == Phase::Selecting {
-            let menu_avail = hud::OffscreenAvailability {
-                blur: true,
-                scene_panel: false,
-                particle_scene: false,
-            };
             match self
                 .menu
-                .bind_and_refresh(at, snap.lobby, page_keys, menu_avail)?
+                .bind_and_refresh(at, snap.lobby, page_keys, offscreen_avail)?
             {
                 Some((frame, detected)) => (true, frame, detected),
                 None => (
@@ -1610,29 +1605,59 @@ impl Client {
         };
         if ui_ready {
             overlay.offscreen.blur = detected_offscreen.blur;
-            if let (Some(actor), Some(aspect)) =
-                (portrait_actor, detected_offscreen.scene_panel_aspect)
-            {
-                let (pview, clear_color) = view::portrait_view(&actor, sample, aspect);
-                overlay.offscreen.scene_panel = Some(ScenePanelPass {
-                    target_page: OverlayPageId::SCENE_PORTRAIT,
-                    size: [256, 256],
-                    actor_key: actor.actor_key,
-                    model_key: actor.model_key,
-                    view: pview,
-                    clear_color,
-                });
-            }
-            if let Some((particle_name, aspect)) = detected_offscreen.particle_scene {
-                let scene_key = ResidencyKey::from_tagged(
-                    b"offscreen.particle_scene.",
-                    particle_name.as_deref().unwrap_or("").as_bytes(),
+            for panel in detected_offscreen.scene_panels {
+                let scene_key = scene_panel_residency_key(
+                    b"offscreen.scene_panel.",
+                    panel.panel_id,
+                    &panel.kind,
+                    &panel.attrs,
                 );
-                overlay.offscreen.particle_scene = Some(ParticleScenePass {
+                let is_live_portrait = panel.attrs.map.is_none()
+                    && (panel.kind == "DOTAPortrait"
+                        || panel.attrs.unit.is_some()
+                        || phase == Phase::Playing);
+                if is_live_portrait && let Some(actor) = portrait_actor {
+                    let (pview, clear_color) =
+                        view::portrait_view(&actor, &panel.attrs, sample, panel.aspect);
+                    overlay.offscreen.scene_panels.push(ScenePanelPass {
+                        panel_id: panel.panel_id,
+                        target_page: OverlayPageId::SCENE_PORTRAIT,
+                        atlas_rect: panel.atlas_rect,
+                        actor_key: Some(actor.actor_key),
+                        model_key: Some(actor.model_key),
+                        scene_key,
+                        view: pview,
+                        clear_color,
+                    });
+                } else {
+                    let opaque_bg = phase != Phase::Playing;
+                    let (sview, clear_color) =
+                        view::scene_panel_view(&panel.attrs, sample, panel.aspect, opaque_bg);
+                    overlay.offscreen.scene_panels.push(ScenePanelPass {
+                        panel_id: panel.panel_id,
+                        target_page: OverlayPageId::SCENE_PORTRAIT,
+                        atlas_rect: panel.atlas_rect,
+                        actor_key: None,
+                        model_key: None,
+                        scene_key,
+                        view: sview,
+                        clear_color,
+                    });
+                }
+            }
+            for ps in detected_offscreen.particle_scenes {
+                let scene_key = scene_panel_residency_key(
+                    b"offscreen.particle_scene.",
+                    ps.panel_id,
+                    ps.particle.as_deref().unwrap_or(""),
+                    &ps.attrs,
+                );
+                overlay.offscreen.particle_scenes.push(ParticleScenePass {
+                    panel_id: ps.panel_id,
                     target_page: OverlayPageId::SCENE_PARTICLE,
-                    size: [256, 256],
+                    atlas_rect: ps.atlas_rect,
                     scene_key,
-                    view: view::particle_scene_view(sample, aspect),
+                    view: view::particle_scene_view(&ps.attrs, sample, ps.aspect),
                     clear_color: [0.0, 0.0, 0.0, 0.0],
                     particles: ParticleFrame::default(),
                 });
@@ -1832,6 +1857,57 @@ fn w3c_printable_char(code: &str, modifiers: Modifiers) -> Option<char> {
         ("Quote", true) => '"',
         _ => return None,
     })
+}
+
+fn scene_panel_residency_key(
+    tag: &[u8],
+    panel_id: u32,
+    primary: &str,
+    attrs: &gemdota2_ui::draw::ScenePanelAttrs,
+) -> ResidencyKey {
+    let mut h = blake3::Hasher::new();
+    h.update(tag);
+    h.update(&panel_id.to_le_bytes());
+    h.update(&(primary.len() as u64).to_le_bytes());
+    h.update(primary.as_bytes());
+    if let Some(u) = &attrs.unit {
+        h.update(&[1]);
+        h.update(&(u.len() as u64).to_le_bytes());
+        h.update(u.as_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(m) = &attrs.map {
+        h.update(&[1]);
+        h.update(&(m.len() as u64).to_le_bytes());
+        h.update(m.as_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(o) = attrs.camera_origin_q6 {
+        h.update(&[1]);
+        for c in o {
+            h.update(&c.to_le_bytes());
+        }
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(l) = attrs.look_at_q6 {
+        h.update(&[1]);
+        for c in l {
+            h.update(&c.to_le_bytes());
+        }
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(f) = attrs.fov_q6 {
+        h.update(&[1]);
+        h.update(&f.to_le_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    h.update(&[u8::from(attrs.square_pixels), u8::from(attrs.particle_only)]);
+    ResidencyKey(*h.finalize().as_bytes())
 }
 
 fn observe_tick(

@@ -1240,9 +1240,9 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
 
     let render_ui_rgba = |css: &str,
                           root_children: Vec<XmlPanel>,
-                          target_id: &str,
-                          with_scene_panel: bool|
-     -> (Vec<u8>, [usize; 4]) {
+                          target_ids: &[&str],
+                          scene_colors: &[[f32; 4]]|
+     -> (Vec<u8>, Vec<[usize; 4]>, Vec<[u32; 4]>) {
         let layout = Layout {
             styles: vec![StyleInclude {
                 path: "ab.css".into(),
@@ -1261,25 +1261,35 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
         })
         .expect("mount ui");
         ui.flush();
-        let panel = ui.resolve(ui.root(), target_id).expect("target panel");
-        let phys = vp.physical(ui.panel(panel).unwrap().geometry.bounds());
-        let rect_px = [
-            (phys[0].raw() / 64).max(0) as usize,
-            (phys[1].raw() / 64).max(0) as usize,
-            ((phys[0].raw() + phys[2].raw()) / 64).max(0) as usize,
-            ((phys[1].raw() + phys[3].raw()) / 64).max(0) as usize,
-        ];
+        let rects_px: Vec<[usize; 4]> = target_ids
+            .iter()
+            .map(|id| {
+                let panel = ui.resolve(ui.root(), id).expect("target panel");
+                let phys = vp.physical(ui.panel(panel).unwrap().geometry.bounds());
+                [
+                    (phys[0].raw() / 64).max(0) as usize,
+                    (phys[1].raw() / 64).max(0) as usize,
+                    ((phys[0].raw() + phys[2].raw()) / 64).max(0) as usize,
+                    ((phys[1].raw() + phys[3].raw()) / 64).max(0) as usize,
+                ]
+            })
+            .collect();
         let mut surface = UiSurface::new(&ui, Vec::new(), BTreeMap::new()).expect("surface");
         let detected = surface
             .refresh_with_offscreen(
                 &ui,
                 OffscreenAvailability {
                     blur: true,
-                    scene_panel: with_scene_panel,
+                    scene_panel: !scene_colors.is_empty(),
                     particle_scene: false,
                 },
             )
             .expect("refresh surface");
+        let atlas_rects: Vec<[u32; 4]> = detected
+            .scene_panels
+            .iter()
+            .map(|sp| sp.atlas_rect)
+            .collect();
 
         let glyph_side = gemdota2_client::hud::GLYPH_ATLAS_SIDE;
         let glyph_bytes = vec![0u8; (glyph_side * glyph_side) as usize];
@@ -1371,14 +1381,24 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
             fog_light: 1.0,
             exposure: 1.0,
         };
-        let plan = OffscreenPlan {
-            blur: detected.blur,
-            scene_panel: with_scene_panel.then_some(OffscreenScenePanel {
+        let scene_panels = detected
+            .scene_panels
+            .iter()
+            .enumerate()
+            .map(|(i, sp)| OffscreenScenePanel {
+                atlas_rect: sp.atlas_rect,
                 view,
                 instances: Vec::new(),
-                clear_color: [0.15, 0.55, 0.95, 1.0],
-            }),
-            particle_scene: None,
+                clear_color: scene_colors
+                    .get(i)
+                    .copied()
+                    .unwrap_or([0.15, 0.55, 0.95, 1.0]),
+            })
+            .collect();
+        let plan = OffscreenPlan {
+            blur: detected.blur,
+            scene_panels,
+            particle_scenes: Vec::new(),
         };
         let target = native.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("blur-ab-target"),
@@ -1402,7 +1422,7 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
         let rgba = pollster::block_on(renderer.snapshot(&target))
             .expect("snapshot")
             .color;
-        (rgba, rect_px)
+        (rgba, rects_px, atlas_rects)
     };
 
     // 1. A/B Blur halo check: bright white box WITHOUT vs WITH blur: gaussian(12px).
@@ -1413,19 +1433,20 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
             ..XmlPanel::default()
         }]
     };
-    let (rgba_off, box_rect) = render_ui_rgba(
+    let (rgba_off, box_rects, _) = render_ui_rgba(
         "#Root { width: 1920px; height: 1080px; }
          #Box { x: 600px; y: 300px; width: 300px; height: 300px; background-color: #ffffffff; }",
         box_child(),
-        "Box",
-        false,
+        &["Box"],
+        &[],
     );
-    let (rgba_on, _box_rect_on) = render_ui_rgba(
+    let box_rect = box_rects[0];
+    let (rgba_on, _, _) = render_ui_rgba(
         "#Root { width: 1920px; height: 1080px; }
          #Box { x: 600px; y: 300px; width: 300px; height: 300px; background-color: #ffffffff; blur: gaussian(12px); }",
         box_child(),
-        "Box",
-        false,
+        &["Box"],
+        &[],
     );
 
     let ring_non_black = |rgba: &[u8]| -> (usize, f64) {
@@ -1454,9 +1475,9 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
 
     // 2. Portrait-before-blur single-isolated-frame check:
     // A fresh Renderer on Frame 1 blurs a container wrapping a <DOTAScenePanel> whose scene_panel
-    // pass clears to bright blue [0.15, 0.55, 0.95, 1.0]. Because execute_scene_panel runs BEFORE
+    // pass clears to bright blue [0.15, 0.55, 0.95, 1.0]. Because execute_scene_panels runs BEFORE
     // execute_blur, the single isolated frame MUST produce visible blue-dominant pixels inside the panel!
-    let (rgba_portrait, p_rect) = render_ui_rgba(
+    let (rgba_portrait, p_rects, _) = render_ui_rgba(
         "#Root { width: 1920px; height: 1080px; }
          #PortraitWrap { x: 450px; y: 240px; width: 360px; height: 360px; blur: gaussian(6px); }
          #portraitHUD { width: 360px; height: 360px; }",
@@ -1474,9 +1495,10 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
             }],
             ..XmlPanel::default()
         }],
-        "PortraitWrap",
-        true,
+        &["PortraitWrap"],
+        &[[0.15, 0.55, 0.95, 1.0]],
     );
+    let p_rect = p_rects[0];
     let mut blue_dominant_px = 0usize;
     for y in (p_rect[1] + 20)..(p_rect[3] - 20) {
         for x in (p_rect[0] + 20)..(p_rect[2] - 20) {
@@ -1492,6 +1514,61 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
         }
     }
 
+    // 3. Multi-panel <DOTAScenePanel> dynamic atlas check (Opus B1 P1 #3):
+    // Two distinct <DOTAScenePanel> panels in one frame (one unit preview + one map backdrop)
+    // must pack into disjoint atlas rects and composite distinct colors simultaneously!
+    let (rgba_multi, multi_rects, multi_atlas) = render_ui_rgba(
+        "#Root { width: 1920px; height: 1080px; }
+         #SceneA { x: 180px; y: 240px; width: 360px; height: 360px; }
+         #SceneB { x: 960px; y: 240px; width: 480px; height: 360px; }",
+        vec![
+            XmlPanel {
+                kind: "DOTAScenePanel".into(),
+                id: Some("SceneA".into()),
+                attributes: vec![Attribute {
+                    name: "unit".into(),
+                    value: "hero_preview".into(),
+                }],
+                ..XmlPanel::default()
+            },
+            XmlPanel {
+                kind: "DOTAScenePanel".into(),
+                id: Some("SceneB".into()),
+                attributes: vec![Attribute {
+                    name: "map".into(),
+                    value: "backgrounds/pregame_phase".into(),
+                }],
+                ..XmlPanel::default()
+            },
+        ],
+        &["SceneA", "SceneB"],
+        &[[0.9, 0.15, 0.15, 1.0], [0.15, 0.55, 0.95, 1.0]],
+    );
+    let rects_disjoint = multi_atlas.len() == 2 && {
+        let a = multi_atlas[0];
+        let b = multi_atlas[1];
+        a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+    };
+    let count_dominant = |rgba: &[u8], rect: [usize; 4], want_red: bool| -> usize {
+        let mut n = 0usize;
+        for y in (rect[1] + 20)..(rect[3] - 20) {
+            for x in (rect[0] + 20)..(rect[2] - 20) {
+                let idx = (y * size[0] as usize + x) * 4;
+                let (r, g, b) = (rgba[idx], rgba[idx + 1], rgba[idx + 2]);
+                if want_red {
+                    if r > 140 && r > b + 60 && r > g + 60 {
+                        n += 1;
+                    }
+                } else if b > 140 && b > r + 60 && g > r {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let red_panel_px = count_dominant(&rgba_multi, multi_rects[0], true);
+    let blue_panel_px = count_dominant(&rgba_multi, multi_rects[1], false);
+
     expect(
         (
             off_halo_px == 0,
@@ -1499,10 +1576,13 @@ fn offscreen_blur_ab_halo_outside_rect_and_portrait_before_blur() {
             on_halo_px > 200,
             on_halo_luma > 10.0,
             blue_dominant_px > 1000,
+            rects_disjoint,
+            red_panel_px > 1000,
+            blue_panel_px > 1000,
         ),
         Expected::contract(
-            "A/B blur emits zero pixels outside panel rect when off, bright Gaussian halo outside rect when on, and executes scene_panel before blur on frame 1 in isolation",
-            (true, true, true, true, true),
+            "A/B blur emits zero pixels outside panel rect when off, bright Gaussian halo outside rect when on, executes scene_panels before blur on frame 1, and packs/renders two distinct DOTAScenePanels into disjoint atlas regions in one frame",
+            (true, true, true, true, true, true, true, true),
         ),
     );
 }

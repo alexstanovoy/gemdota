@@ -21,15 +21,36 @@ const MAX_REPEAT_TILES: usize = 64;
 pub const MAX_BLUR_LAYERS: usize = MAX_BLUR_REGIONS;
 const MAX_BLUR_PAD_PX: i32 = 96;
 
+/// Parsed camera and target attributes from `<DOTAScenePanel>`, `<DOTAPortrait>`,
+/// or `<DOTAParticleScenePanel>` XML/runtime attributes (fixed-point Q26.6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScenePanelAttrs {
+    pub unit: Option<Arc<str>>,
+    pub map: Option<Arc<str>>,
+    pub camera_origin_q6: Option<[i32; 3]>,
+    pub look_at_q6: Option<[i32; 3]>,
+    pub fov_q6: Option<i32>,
+    pub square_pixels: bool,
+    pub particle_only: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OffscreenSource {
     /// Per-panel layer Gaussian blur (`blur: gaussian(σx[, σy[, passes]])`).
     /// `layer` indexes `DrawList::blur_layers()`.
     LayerBlur { layer: u16 },
     /// `<DOTAScenePanel>` / `<DOTAPortrait>` offscreen 3D sub-viewport target.
-    ScenePanel { kind: Arc<str> },
+    ScenePanel {
+        panel: PanelId,
+        kind: Arc<str>,
+        attrs: ScenePanelAttrs,
+    },
     /// `<DOTAParticleScenePanel>` offscreen UI particle target.
-    ParticleScene { particle: Option<Arc<str>> },
+    ParticleScene {
+        panel: PanelId,
+        particle: Option<Arc<str>>,
+        attrs: ScenePanelAttrs,
+    },
 }
 
 /// Self-contained draw sub-stream for one blurred panel and its descendants.
@@ -520,6 +541,85 @@ fn count_unique_gradients(stream: &Stream) -> usize {
 }
 
 /// Panorama `wash-color` uses alpha as blend strength toward RGB tint, preserving panel alpha.
+fn attr_any<'a>(panel: &'a Panel, names: &[&str]) -> Option<&'a str> {
+    for &name in names {
+        if let Some(val) = panel.attr(name) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+fn attr_bool(panel: &Panel, names: &[&str]) -> bool {
+    attr_any(panel, names).is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
+/// Deterministic pure-integer decimal parser returning Q26.6 fixed-point units.
+fn parse_fixed_q6(raw: &str) -> Option<i32> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let (int_str, frac_str) = match rest.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (rest, ""),
+    };
+    if int_str.is_empty() && frac_str.is_empty() {
+        return None;
+    }
+    let int_part: i64 = if int_str.is_empty() {
+        0
+    } else {
+        int_str.parse().ok()?
+    };
+    let mut frac_num: i64 = 0;
+    let mut frac_den: i64 = 1;
+    for b in frac_str.bytes().take(6) {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        frac_num = frac_num * 10 + i64::from(b - b'0');
+        frac_den *= 10;
+    }
+    let scaled_frac = (frac_num * 64 + frac_den / 2) / frac_den;
+    let mag = int_part.checked_mul(64)?.checked_add(scaled_frac)?;
+    let signed = if neg { -mag } else { mag };
+    Some(signed.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
+}
+
+fn parse_vec3_q6(raw: &str) -> Option<[i32; 3]> {
+    let mut parts = raw
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty());
+    let x = parse_fixed_q6(parts.next()?)?;
+    let y = parse_fixed_q6(parts.next()?)?;
+    let z = parse_fixed_q6(parts.next()?)?;
+    Some([x, y, z])
+}
+
+fn parse_scene_panel_attrs(panel: &Panel, particle_only: bool) -> ScenePanelAttrs {
+    ScenePanelAttrs {
+        unit: attr_any(panel, &["unit", "hero"]).map(Arc::from),
+        map: attr_any(panel, &["map"]).map(Arc::from),
+        camera_origin_q6: attr_any(panel, &["cameraOrigin", "cameraorigin", "camera"])
+            .and_then(parse_vec3_q6),
+        look_at_q6: attr_any(panel, &["lookAt", "lookat", "lookAtPos"]).and_then(parse_vec3_q6),
+        fov_q6: attr_any(panel, &["fov", "FOV"]).and_then(parse_fixed_q6),
+        square_pixels: attr_bool(panel, &["squarePixels", "squarepixels"]),
+        particle_only,
+    }
+}
+
 fn wash_tint(wash: Option<Color>) -> Color {
     match wash {
         Some([r, g, b, a]) => {
@@ -1154,42 +1254,33 @@ fn emit(
         }
 
         // 4b. Offscreen 3D <DOTAPortrait>/<DOTAScenePanel> and <DOTAParticleScenePanel> targets.
+        let particle_only = attr_bool(panel, &["particleonly", "particleOnly"]);
         let is_particle_scene = panel.kind == "DOTAParticleScenePanel"
-            || (panel.kind == "DOTAScenePanel" && panel.attr("particleonly") == Some("true"));
-        let is_portrait_scene = panel.kind == "DOTAPortrait"
-            || (panel.kind == "DOTAScenePanel"
-                && !is_particle_scene
-                && (panel.attr("unit").is_some() || panel.attr("map").is_none()));
-        if is_portrait_scene && g.content_box.size[0] > U::ZERO && g.content_box.size[1] > U::ZERO {
-            w.emit_rect(
-                g.content_box,
-                Source::Offscreen(OffscreenSource::ScenePanel {
-                    kind: panel.kind.as_str().into(),
-                }),
-                tint,
-                QuadSpec {
-                    uv_q16: PaintRegion::FULL_UV,
-                    radii,
-                    border: [0; 4],
-                    shadow_blur: 0,
-                    shadow_mode: ShadowMode::None,
-                    silhouette: false,
-                    gradient: None,
-                    mask_rect: g.content_box,
-                },
-            );
-        } else if is_particle_scene
+            || (panel.kind == "DOTAScenePanel" && particle_only);
+        let is_scene_panel =
+            panel.kind == "DOTAPortrait" || (panel.kind == "DOTAScenePanel" && !is_particle_scene);
+        if (is_scene_panel || is_particle_scene)
             && g.content_box.size[0] > U::ZERO
             && g.content_box.size[1] > U::ZERO
         {
-            let particle = panel
-                .attr("particleName")
-                .or_else(|| panel.attr("particle"))
-                .or_else(|| panel.attr("map"))
-                .map(Arc::from);
+            let attrs = parse_scene_panel_attrs(panel, particle_only);
+            let source = if is_scene_panel {
+                Source::Offscreen(OffscreenSource::ScenePanel {
+                    panel: panel.id,
+                    kind: panel.kind.as_str().into(),
+                    attrs,
+                })
+            } else {
+                let particle = attr_any(panel, &["particleName", "particle", "map"]).map(Arc::from);
+                Source::Offscreen(OffscreenSource::ParticleScene {
+                    panel: panel.id,
+                    particle,
+                    attrs,
+                })
+            };
             w.emit_rect(
                 g.content_box,
-                Source::Offscreen(OffscreenSource::ParticleScene { particle }),
+                source,
                 tint,
                 QuadSpec {
                     uv_q16: PaintRegion::FULL_UV,
@@ -2067,5 +2158,118 @@ mod tests {
             sharp_solids, 4,
             "excess blurred panels past MAX_BLUR_REGIONS must render sharp instead of vanishing"
         );
+    }
+
+    #[test]
+    fn scene_panel_and_particle_scene_parse_per_panel_attributes_including_map() {
+        use heatel::panorama::Attribute;
+
+        let css = r#"
+            #Root { width: 1920px; height: 1080px; }
+            #BgScene { width: 1920px; height: 1080px; }
+            #HeroPreview { x: 100px; y: 100px; width: 320px; height: 320px; }
+            #Sparkles { x: 500px; y: 100px; width: 200px; height: 200px; }
+        "#;
+        let sheet = parse_css(css).unwrap();
+        let vp = Viewport::new(1920, 1080).unwrap();
+        let attr = |n: &str, v: &str| Attribute {
+            name: n.into(),
+            value: v.into(),
+        };
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: "s.css".into(),
+            }],
+            root: Some(XmlPanel {
+                kind: "Panel".into(),
+                id: Some("Root".into()),
+                children: vec![
+                    XmlPanel {
+                        kind: "DOTAScenePanel".into(),
+                        id: Some("BgScene".into()),
+                        attributes: vec![
+                            attr("map", "backgrounds/pregame_phase"),
+                            attr("cameraOrigin", "10 -240 120.5"),
+                            attr("lookAt", "0 0 80"),
+                            attr("fov", "42.5"),
+                        ],
+                        ..XmlPanel::default()
+                    },
+                    XmlPanel {
+                        kind: "DOTAScenePanel".into(),
+                        id: Some("HeroPreview".into()),
+                        attributes: vec![
+                            attr("unit", "hero_preview"),
+                            attr("squarePixels", "true"),
+                        ],
+                        ..XmlPanel::default()
+                    },
+                    XmlPanel {
+                        kind: "DOTAParticleScenePanel".into(),
+                        id: Some("Sparkles".into()),
+                        attributes: vec![
+                            attr("particleName", "particles/ui/glow.vpcf"),
+                            attr("cameraOrigin", "0 -180 40"),
+                            attr("lookAt", "0 0 10"),
+                            attr("fov", "30"),
+                            attr("squarePixels", "true"),
+                        ],
+                        ..XmlPanel::default()
+                    },
+                ],
+                ..XmlPanel::default()
+            }),
+            ..Layout::default()
+        };
+        let mut ui = Ui::from_styles(DocumentId::new(11).unwrap(), vp, layout, |_| {
+            Ok(sheet.clone())
+        })
+        .unwrap();
+        ui.flush();
+        let list = ui.draw_list();
+        let bg_id = ui.resolve(ui.root(), "BgScene").unwrap();
+        let hero_id = ui.resolve(ui.root(), "HeroPreview").unwrap();
+        let spark_id = ui.resolve(ui.root(), "Sparkles").unwrap();
+
+        let scenes: Vec<_> = list
+            .quads()
+            .iter()
+            .filter_map(|q| match &q.source {
+                Source::Offscreen(OffscreenSource::ScenePanel { panel, attrs, .. }) => {
+                    Some((*panel, attrs))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(scenes.len(), 2);
+        assert_eq!(scenes[0].0, bg_id);
+        assert_eq!(
+            scenes[0].1.map.as_deref(),
+            Some("backgrounds/pregame_phase")
+        );
+        assert_eq!(scenes[0].1.camera_origin_q6, Some([640, -15360, 7712]));
+        assert_eq!(scenes[0].1.look_at_q6, Some([0, 0, 5120]));
+        assert_eq!(scenes[0].1.fov_q6, Some(2720));
+        assert_eq!(scenes[1].0, hero_id);
+        assert_eq!(scenes[1].1.unit.as_deref(), Some("hero_preview"));
+        assert!(scenes[1].1.square_pixels);
+
+        let particles: Vec<_> = list
+            .quads()
+            .iter()
+            .filter_map(|q| match &q.source {
+                Source::Offscreen(OffscreenSource::ParticleScene {
+                    panel,
+                    particle,
+                    attrs,
+                }) => Some((*panel, particle.as_deref(), attrs)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(particles.len(), 1);
+        assert_eq!(particles[0].0, spark_id);
+        assert_eq!(particles[0].1, Some("particles/ui/glow.vpcf"));
+        assert_eq!(particles[0].2.fov_q6, Some(1920));
+        assert!(particles[0].2.square_pixels);
     }
 }

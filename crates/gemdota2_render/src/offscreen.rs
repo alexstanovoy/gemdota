@@ -9,21 +9,28 @@ use crate::{
     state::State,
     texture::{self, DEPTH, HDR},
 };
-use gemdota2_draw::{BLUR_ATLAS_SIZE, MAX_BLUR_REGIONS};
+use gemdota2_draw::{
+    BLUR_ATLAS_SIZE, MAX_BLUR_REGIONS, MAX_PARTICLE_SCENES, MAX_SCENE_PANELS,
+    SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_MAX_CELL_SIDE,
+};
 use wgpu::{
     BindGroup, Buffer, BufferUsages as U, CommandEncoder, Device, Queue, RenderPipeline,
     TextureFormat, TextureUsages as Usage, TextureView,
 };
 
-pub(crate) const OFFSCREEN_SCENE_SIZE: [u32; 2] = [256, 256];
-const MAX_PORTRAIT_VISIBLE: usize = 256;
-// Slot 0 = portrait blit, slot 1 = particle blit, slots 2.. = per-region H+V blur passes.
-const MAX_BLUR_PARAM_SLOTS: usize = 2 + MAX_BLUR_REGIONS * 4 * 2;
+const SCENE_CELL_SCRATCH_SIZE: [u32; 2] = [SCENE_PANEL_MAX_CELL_SIDE, SCENE_PANEL_MAX_CELL_SIDE];
+const MAX_PORTRAIT_VISIBLE_PER_PANEL: usize = 256;
+const MAX_PORTRAIT_VISIBLE: usize = MAX_SCENE_PANELS * MAX_PORTRAIT_VISIBLE_PER_PANEL;
+const SCENE_BLIT_BASE: usize = 0;
+const PARTICLE_BLIT_BASE: usize = MAX_SCENE_PANELS;
+const BLUR_PARAM_BASE: usize = MAX_SCENE_PANELS + MAX_PARTICLE_SCENES;
+const MAX_BLUR_PARAM_SLOTS: usize = BLUR_PARAM_BASE + MAX_BLUR_REGIONS * 4 * 2;
 
 pub type OffscreenBlur = BlurPass;
 
 #[derive(Clone, Debug)]
 pub struct OffscreenScenePanel {
+    pub atlas_rect: [u32; 4],
     pub view: View,
     pub instances: Vec<InstanceId>,
     pub clear_color: [f32; 4],
@@ -31,6 +38,7 @@ pub struct OffscreenScenePanel {
 
 #[derive(Clone, Debug)]
 pub struct OffscreenParticleScene {
+    pub atlas_rect: [u32; 4],
     pub view: View,
     pub clear_color: [f32; 4],
 }
@@ -38,16 +46,20 @@ pub struct OffscreenParticleScene {
 #[derive(Clone, Debug, Default)]
 pub struct OffscreenPlan {
     pub blur: Option<OffscreenBlur>,
-    pub scene_panel: Option<OffscreenScenePanel>,
-    pub particle_scene: Option<OffscreenParticleScene>,
+    pub scene_panels: Vec<OffscreenScenePanel>,
+    pub particle_scenes: Vec<OffscreenParticleScene>,
 }
 
 pub(crate) fn fixed_bytes() -> u64 {
-    let scene_area = u64::from(OFFSCREEN_SCENE_SIZE[0]) * u64::from(OFFSCREEN_SCENE_SIZE[1]);
+    let scratch_area =
+        u64::from(SCENE_CELL_SCRATCH_SIZE[0]) * u64::from(SCENE_CELL_SCRATCH_SIZE[1]);
+    let scene_atlas_area =
+        u64::from(SCENE_PANEL_ATLAS_SIZE[0]) * u64::from(SCENE_PANEL_ATLAS_SIZE[1]);
     let blur_area = u64::from(BLUR_ATLAS_SIZE[0]) * u64::from(BLUR_ATLAS_SIZE[1]);
     blur_area * 4 * 3
-        + scene_area * 20 * 2
-        + 2 * size_of::<GpuFrame>() as u64
+        + scratch_area * 16 * 2
+        + scene_atlas_area * 4 * 2
+        + ((MAX_SCENE_PANELS + MAX_PARTICLE_SCENES) * size_of::<GpuFrame>()) as u64
         + (MAX_PORTRAIT_VISIBLE * 8) as u64
         + (MAX_BLUR_PARAM_SLOTS * size_of::<GpuBlurParams>()) as u64
 }
@@ -99,15 +111,15 @@ pub(crate) struct Offscreen {
     blur_h_src_bind: BindGroup,
     blur_h_out_bind: BindGroup,
     blur_v_bind: BindGroup,
-    portrait_frame: Buffer,
-    portrait_scene: BindGroup,
+    portrait_frames: Vec<Buffer>,
+    portrait_scenes: Vec<BindGroup>,
     portrait_visible: Buffer,
     portrait_hdr: TextureView,
     portrait_selection: TextureView,
     portrait_depth: TextureView,
     portrait_out_2d: TextureView,
     portrait_blit_bind: BindGroup,
-    particle_frame: Buffer,
+    particle_frames: Vec<Buffer>,
     particle_hdr: TextureView,
     particle_selection: TextureView,
     particle_depth: TextureView,
@@ -207,28 +219,39 @@ impl Offscreen {
         .bind(device, &blur_layout);
 
         let sampled = Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING;
-        let portrait_frame = uniform_buffer(device, "portrait-view", size_of::<GpuFrame>() as u64);
-        let portrait_scene = Surface0 {
-            frame: &portrait_frame,
-            slots,
-            bones,
-            materials: parameters,
-            repeat_sampler: &surface.repeat_sampler,
+        let mut portrait_frames = Vec::with_capacity(MAX_SCENE_PANELS);
+        let mut portrait_scenes = Vec::with_capacity(MAX_SCENE_PANELS);
+        for _ in 0..MAX_SCENE_PANELS {
+            let frame_buf = uniform_buffer(device, "portrait-view", size_of::<GpuFrame>() as u64);
+            let scene_bind = Surface0 {
+                frame: &frame_buf,
+                slots,
+                bones,
+                materials: parameters,
+                repeat_sampler: &surface.repeat_sampler,
+            }
+            .bind(device, &surface.scene_layout);
+            portrait_frames.push(frame_buf);
+            portrait_scenes.push(scene_bind);
         }
-        .bind(device, &surface.scene_layout);
         let portrait_visible = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("portrait-visible"),
             size: (MAX_PORTRAIT_VISIBLE * 8) as u64,
             usage: U::VERTEX | U::COPY_DST,
             mapped_at_creation: false,
         });
-        let portrait_hdr =
-            texture::texture(device, "portrait-hdr", OFFSCREEN_SCENE_SIZE, HDR, sampled)
-                .create_view(&Default::default());
+        let portrait_hdr = texture::texture(
+            device,
+            "portrait-hdr",
+            SCENE_CELL_SCRATCH_SIZE,
+            HDR,
+            sampled,
+        )
+        .create_view(&Default::default());
         let portrait_selection = texture::texture(
             device,
             "portrait-selection",
-            OFFSCREEN_SCENE_SIZE,
+            SCENE_CELL_SCRATCH_SIZE,
             TextureFormat::Rgba8Unorm,
             Usage::RENDER_ATTACHMENT,
         )
@@ -236,13 +259,13 @@ impl Offscreen {
         let portrait_depth = texture::texture(
             device,
             "portrait-depth",
-            OFFSCREEN_SCENE_SIZE,
+            SCENE_CELL_SCRATCH_SIZE,
             DEPTH,
             Usage::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
         let (portrait_out_2d, portrait_out_array) =
-            create_overlay_target(device, "offscreen-portrait-out", OFFSCREEN_SCENE_SIZE);
+            create_overlay_target(device, "offscreen-portrait-out", SCENE_PANEL_ATLAS_SIZE);
         let portrait_blit_bind = Blur0 {
             params_table: &params_table,
             source_tex: &portrait_hdr,
@@ -250,12 +273,13 @@ impl Offscreen {
         }
         .bind(device, &blur_layout);
 
-        let particle_frame =
-            uniform_buffer(device, "ui-particle-view", size_of::<GpuFrame>() as u64);
+        let particle_frames: Vec<Buffer> = (0..MAX_PARTICLE_SCENES)
+            .map(|_| uniform_buffer(device, "ui-particle-view", size_of::<GpuFrame>() as u64))
+            .collect();
         let particle_hdr = texture::texture(
             device,
             "ui-particle-hdr",
-            OFFSCREEN_SCENE_SIZE,
+            SCENE_CELL_SCRATCH_SIZE,
             HDR,
             sampled,
         )
@@ -263,7 +287,7 @@ impl Offscreen {
         let particle_selection = texture::texture(
             device,
             "ui-particle-selection",
-            OFFSCREEN_SCENE_SIZE,
+            SCENE_CELL_SCRATCH_SIZE,
             TextureFormat::Rgba8Unorm,
             Usage::RENDER_ATTACHMENT,
         )
@@ -271,13 +295,13 @@ impl Offscreen {
         let particle_depth = texture::texture(
             device,
             "ui-particle-depth",
-            OFFSCREEN_SCENE_SIZE,
+            SCENE_CELL_SCRATCH_SIZE,
             DEPTH,
             Usage::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
         let (particle_out_2d, particle_out_array) =
-            create_overlay_target(device, "offscreen-particle-out", OFFSCREEN_SCENE_SIZE);
+            create_overlay_target(device, "offscreen-particle-out", SCENE_PANEL_ATLAS_SIZE);
         let particle_blit_bind = Blur0 {
             params_table: &params_table,
             source_tex: &particle_hdr,
@@ -294,21 +318,21 @@ impl Offscreen {
             blur_h_src_bind,
             blur_h_out_bind,
             blur_v_bind,
-            portrait_frame,
-            portrait_scene,
+            portrait_frames,
+            portrait_scenes,
             portrait_visible,
             portrait_hdr,
             portrait_selection,
             portrait_depth,
             portrait_out_2d,
             portrait_blit_bind,
-            particle_frame,
+            particle_frames,
             particle_hdr,
             particle_selection,
             particle_depth,
             particle_out_2d,
             particle_blit_bind,
-            visible_scratch: Vec::with_capacity(64),
+            visible_scratch: Vec::with_capacity(MAX_PORTRAIT_VISIBLE_PER_PANEL),
             draws_scratch: Vec::with_capacity(64),
             params_scratch: Vec::with_capacity(MAX_BLUR_PARAM_SLOTS),
         };
@@ -320,14 +344,21 @@ impl Offscreen {
         (offscreen, views)
     }
 
-    fn run_fullscreen_slot(
+    fn blit_region_slot(
         &self,
         encoder: &mut CommandEncoder,
         label: &'static str,
         target: &TextureView,
         bind: &BindGroup,
         slot: u32,
+        atlas_rect: [u32; 4],
+        clear_first: bool,
     ) -> u32 {
+        let load = if clear_first {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        } else {
+            wgpu::LoadOp::Load
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -335,12 +366,15 @@ impl Offscreen {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
             ..Default::default()
         });
+        let [rx, ry, rw, rh] = atlas_rect;
+        pass.set_viewport(rx as f32, ry as f32, rw as f32, rh as f32, 0.0, 1.0);
+        pass.set_scissor_rect(rx, ry, rw, rh);
         pass.set_pipeline(&self.blur_pipeline);
         pass.set_bind_group(0, bind, &[]);
         let v0 = slot * 3;
@@ -348,11 +382,11 @@ impl Offscreen {
         1
     }
 
-    fn clear_blur_output(&self, encoder: &mut CommandEncoder) {
+    fn clear_target(encoder: &mut CommandEncoder, label: &'static str, target: &TextureView) {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("offscreen-blur-clear"),
+            label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.blur_out_2d,
+                view: target,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -372,7 +406,7 @@ impl Offscreen {
         blur: &OffscreenBlur,
     ) -> (u32, u64) {
         if blur.regions.is_empty() || blur.quads.is_empty() {
-            self.clear_blur_output(encoder);
+            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur_out_2d);
             return (0, 0);
         }
         let (mut draws, mut uploaded) =
@@ -405,7 +439,7 @@ impl Offscreen {
                     ((rx + rw) as f32 - 0.5) * inv_w,
                     ((ry + rh) as f32 - 0.5) * inv_h,
                 ];
-                let slot_h = 2 + self.params_scratch.len() as u32;
+                let slot_h = BLUR_PARAM_BASE as u32 + self.params_scratch.len() as u32;
                 if slot_h as usize + 1 >= MAX_BLUR_PARAM_SLOTS {
                     break;
                 }
@@ -414,7 +448,7 @@ impl Offscreen {
                     uv_bounds,
                     exposure_flags: [1.0, 1.0, 0.0, 0.0],
                 });
-                let slot_v = 2 + self.params_scratch.len() as u32;
+                let slot_v = BLUR_PARAM_BASE as u32 + self.params_scratch.len() as u32;
                 let final_pass = pass_idx + 1 == total_passes;
                 self.params_scratch.push(GpuBlurParams {
                     direction_radius: [0.0, inv_h, region.sigma_texels[1].clamp(0.0, 16.0), 0.0],
@@ -426,13 +460,13 @@ impl Offscreen {
             }
         }
         if self.params_scratch.is_empty() {
-            self.clear_blur_output(encoder);
+            Self::clear_target(encoder, "offscreen-blur-clear", &self.blur_out_2d);
             return (draws, uploaded);
         }
         let params_bytes = bytemuck::cast_slice(&self.params_scratch);
         queue.write_buffer(
             &self.params_table,
-            (2 * size_of::<GpuBlurParams>()) as u64,
+            (BLUR_PARAM_BASE * size_of::<GpuBlurParams>()) as u64,
             params_bytes,
         );
         uploaded += params_bytes.len() as u64;
@@ -502,198 +536,296 @@ impl Offscreen {
         (draws, uploaded)
     }
 
-    pub fn execute_scene_panel(
+    pub fn execute_scene_panels(
         &mut self,
         queue: &Queue,
         encoder: &mut CommandEncoder,
-        panel: &OffscreenScenePanel,
+        panels: &[OffscreenScenePanel],
         ctx: &ScenePanelContext<'_>,
     ) -> Result<(u32, u64), Error> {
-        let frame = cull::view_uniform(panel.view, OFFSCREEN_SCENE_SIZE, false)?;
-        queue.write_buffer(&self.portrait_frame, 0, bytemuck::bytes_of(&frame));
-        let mut uploaded = size_of::<GpuFrame>() as u64;
-
+        let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
+        let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
         self.visible_scratch.clear();
         self.draws_scratch.clear();
-        let mut slot_indices = Vec::with_capacity(panel.instances.len());
-        for &id in &panel.instances {
-            if let Some(slot_idx) = ctx.state.slot_index(id) {
-                slot_indices.push(slot_idx);
-            }
-        }
-        for (i, bucket) in ctx.buckets.iter().enumerate().skip(ctx.shadows) {
-            if ctx.water == Some(i) || bucket.near_squared != 0 {
+        let mut scheduled: Vec<(usize, [u32; 4], std::ops::Range<usize>)> =
+            Vec::with_capacity(panels.len().min(MAX_SCENE_PANELS));
+        let mut blit_params: Vec<GpuBlurParams> =
+            Vec::with_capacity(panels.len().min(MAX_SCENE_PANELS));
+        let mut uploaded = 0u64;
+
+        for (idx, panel) in panels.iter().take(MAX_SCENE_PANELS).enumerate() {
+            let [rx, ry, rw, rh] = panel.atlas_rect;
+            if rw == 0
+                || rh == 0
+                || rw > scratch_w
+                || rh > scratch_h
+                || rx.saturating_add(rw) > atlas_w
+                || ry.saturating_add(rh) > atlas_h
+            {
                 continue;
             }
-            for &slot_idx in &slot_indices {
-                if slot_idx >= bucket.first && slot_idx < bucket.first + bucket.count {
-                    if self.visible_scratch.len() >= MAX_PORTRAIT_VISIBLE {
-                        break;
-                    }
-                    let offset = self.visible_scratch.len() as u32;
-                    self.visible_scratch.push([slot_idx, bucket.material]);
-                    self.draws_scratch.push((i, offset));
+            let frame = cull::view_uniform(panel.view, [rw, rh], false)?;
+            queue.write_buffer(&self.portrait_frames[idx], 0, bytemuck::bytes_of(&frame));
+            uploaded += size_of::<GpuFrame>() as u64;
+
+            let draw_start = self.draws_scratch.len();
+            let mut slot_indices = Vec::with_capacity(panel.instances.len());
+            for &id in &panel.instances {
+                if let Some(slot_idx) = ctx.state.slot_index(id) {
+                    slot_indices.push(slot_idx);
                 }
             }
+            let mut panel_vis = 0usize;
+            for (i, bucket) in ctx.buckets.iter().enumerate().skip(ctx.shadows) {
+                if ctx.water == Some(i) || bucket.near_squared != 0 {
+                    continue;
+                }
+                for &slot_idx in &slot_indices {
+                    if slot_idx >= bucket.first && slot_idx < bucket.first + bucket.count {
+                        if panel_vis >= MAX_PORTRAIT_VISIBLE_PER_PANEL
+                            || self.visible_scratch.len() >= MAX_PORTRAIT_VISIBLE
+                        {
+                            break;
+                        }
+                        let offset = self.visible_scratch.len() as u32;
+                        self.visible_scratch.push([slot_idx, bucket.material]);
+                        self.draws_scratch.push((i, offset));
+                        panel_vis += 1;
+                    }
+                }
+            }
+            let draw_end = self.draws_scratch.len();
+            let opaque_flag = if panel.clear_color[3] >= 0.99 {
+                1.0
+            } else {
+                0.0
+            };
+            blit_params.push(GpuBlurParams {
+                direction_radius: [0.0; 4],
+                uv_bounds: [
+                    0.0,
+                    0.0,
+                    rw as f32 / scratch_w as f32,
+                    rh as f32 / scratch_h as f32,
+                ],
+                exposure_flags: [panel.view.exposure.max(0.0), 0.0, opaque_flag, 0.0],
+            });
+            scheduled.push((idx, panel.atlas_rect, draw_start..draw_end));
         }
+
+        if scheduled.is_empty() {
+            Self::clear_target(encoder, "offscreen-portrait-clear", &self.portrait_out_2d);
+            return Ok((0, uploaded));
+        }
+
         if !self.visible_scratch.is_empty() {
             let bytes = bytemuck::cast_slice(&self.visible_scratch);
             queue.write_buffer(&self.portrait_visible, 0, bytes);
             uploaded += bytes.len() as u64;
         }
-
-        let clear = wgpu::Color {
-            r: f64::from(panel.clear_color[0]),
-            g: f64::from(panel.clear_color[1]),
-            b: f64::from(panel.clear_color[2]),
-            a: f64::from(panel.clear_color[3]),
-        };
-        let mut calls = 0u32;
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("offscreen-scene-panel"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.portrait_hdr,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.portrait_selection,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Discard,
-                        },
-                    }),
-                ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.portrait_depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_vertex_buffer(0, ctx.vertices.slice(..));
-            pass.set_index_buffer(ctx.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.set_bind_group(0, &self.portrait_scene, &[]);
-            pass.set_bind_group(2, &ctx.surface.lighting, &[]);
-            let mut active_pipe = None;
-            let mut active_mat = None;
-            for &(bucket_idx, vis_off) in &self.draws_scratch {
-                let bucket = ctx.buckets[bucket_idx];
-                let draw = ctx.draws_table[bucket_idx];
-                let variant = ctx.surface.per_draw[bucket_idx];
-                if active_pipe != Some(variant) {
-                    pass.set_pipeline(&ctx.surface.variants[variant]);
-                    active_pipe = Some(variant);
-                }
-                if active_mat != Some(bucket.material) {
-                    pass.set_bind_group(1, &ctx.surface.pages[bucket.material as usize], &[]);
-                    active_mat = Some(bucket.material);
-                }
-                pass.set_vertex_buffer(1, self.portrait_visible.slice(u64::from(vis_off) * 8..));
-                pass.draw_indexed(
-                    draw.first_index..draw.first_index + draw.index_count,
-                    0,
-                    0..1,
-                );
-                calls += 1;
-            }
-        }
-        let blit = GpuBlurParams {
-            direction_radius: [0.0; 4],
-            uv_bounds: [0.0, 0.0, 1.0, 1.0],
-            exposure_flags: [panel.view.exposure.max(0.0), 0.0, 1.0, 0.0],
-        };
-        queue.write_buffer(&self.params_table, 0, bytemuck::bytes_of(&blit));
-        uploaded += size_of::<GpuBlurParams>() as u64;
-        calls += self.run_fullscreen_slot(
-            encoder,
-            "offscreen-portrait-blit",
-            &self.portrait_out_2d,
-            &self.portrait_blit_bind,
-            0,
+        let blit_bytes = bytemuck::cast_slice(&blit_params);
+        queue.write_buffer(
+            &self.params_table,
+            (SCENE_BLIT_BASE * size_of::<GpuBlurParams>()) as u64,
+            blit_bytes,
         );
+        uploaded += blit_bytes.len() as u64;
+
+        let mut calls = 0u32;
+        for (slot_i, &(panel_idx, atlas_rect, ref draw_range)) in scheduled.iter().enumerate() {
+            let panel = &panels[panel_idx];
+            let [_, _, rw, rh] = atlas_rect;
+            let clear = wgpu::Color {
+                r: f64::from(panel.clear_color[0]),
+                g: f64::from(panel.clear_color[1]),
+                b: f64::from(panel.clear_color[2]),
+                a: f64::from(panel.clear_color[3]),
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("offscreen-scene-panel"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.portrait_hdr,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(clear),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.portrait_selection,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.portrait_depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, rw, rh);
+                pass.set_vertex_buffer(0, ctx.vertices.slice(..));
+                pass.set_index_buffer(ctx.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
+                pass.set_bind_group(2, &ctx.surface.lighting, &[]);
+                let mut active_pipe = None;
+                let mut active_mat = None;
+                for &(bucket_idx, vis_off) in &self.draws_scratch[draw_range.clone()] {
+                    let bucket = ctx.buckets[bucket_idx];
+                    let draw = ctx.draws_table[bucket_idx];
+                    let variant = ctx.surface.per_draw[bucket_idx];
+                    if active_pipe != Some(variant) {
+                        pass.set_pipeline(&ctx.surface.variants[variant]);
+                        active_pipe = Some(variant);
+                    }
+                    if active_mat != Some(bucket.material) {
+                        pass.set_bind_group(1, &ctx.surface.pages[bucket.material as usize], &[]);
+                        active_mat = Some(bucket.material);
+                    }
+                    pass.set_vertex_buffer(
+                        1,
+                        self.portrait_visible.slice(u64::from(vis_off) * 8..),
+                    );
+                    pass.draw_indexed(
+                        draw.first_index..draw.first_index + draw.index_count,
+                        0,
+                        0..1,
+                    );
+                    calls += 1;
+                }
+            }
+            calls += self.blit_region_slot(
+                encoder,
+                "offscreen-portrait-blit",
+                &self.portrait_out_2d,
+                &self.portrait_blit_bind,
+                (SCENE_BLIT_BASE + slot_i) as u32,
+                atlas_rect,
+                slot_i == 0,
+            );
+        }
         Ok((calls, uploaded))
     }
 
-    pub fn execute_particle_scene(
+    pub fn execute_particle_scenes(
         &self,
         queue: &Queue,
         encoder: &mut CommandEncoder,
-        scene: &OffscreenParticleScene,
+        scenes: &[OffscreenParticleScene],
     ) -> Result<(u32, u64), Error> {
-        let frame = cull::view_uniform(scene.view, OFFSCREEN_SCENE_SIZE, false)?;
-        queue.write_buffer(&self.particle_frame, 0, bytemuck::bytes_of(&frame));
-        let clear = wgpu::Color {
-            r: f64::from(scene.clear_color[0]),
-            g: f64::from(scene.clear_color[1]),
-            b: f64::from(scene.clear_color[2]),
-            a: f64::from(scene.clear_color[3]),
-        };
-        {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("offscreen-particle-scene"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.particle_hdr,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &self.particle_selection,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Discard,
-                        },
-                    }),
+        let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
+        let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
+        let mut scheduled: Vec<(usize, [u32; 4])> =
+            Vec::with_capacity(scenes.len().min(MAX_PARTICLE_SCENES));
+        let mut blit_params: Vec<GpuBlurParams> =
+            Vec::with_capacity(scenes.len().min(MAX_PARTICLE_SCENES));
+        let mut uploaded = 0u64;
+
+        for (idx, scene) in scenes.iter().take(MAX_PARTICLE_SCENES).enumerate() {
+            let [rx, ry, rw, rh] = scene.atlas_rect;
+            if rw == 0
+                || rh == 0
+                || rw > scratch_w
+                || rh > scratch_h
+                || rx.saturating_add(rw) > atlas_w
+                || ry.saturating_add(rh) > atlas_h
+            {
+                continue;
+            }
+            let frame = cull::view_uniform(scene.view, [rw, rh], false)?;
+            queue.write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));
+            uploaded += size_of::<GpuFrame>() as u64;
+            blit_params.push(GpuBlurParams {
+                direction_radius: [0.0; 4],
+                uv_bounds: [
+                    0.0,
+                    0.0,
+                    rw as f32 / scratch_w as f32,
+                    rh as f32 / scratch_h as f32,
                 ],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.particle_depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
+                exposure_flags: [scene.view.exposure.max(0.0), 0.0, 0.0, 0.0],
             });
+            scheduled.push((idx, scene.atlas_rect));
         }
-        let blit = GpuBlurParams {
-            direction_radius: [0.0; 4],
-            uv_bounds: [0.0, 0.0, 1.0, 1.0],
-            exposure_flags: [scene.view.exposure.max(0.0), 0.0, 0.0, 0.0],
-        };
+
+        if scheduled.is_empty() {
+            Self::clear_target(encoder, "offscreen-particle-clear", &self.particle_out_2d);
+            return Ok((0, uploaded));
+        }
+
+        let blit_bytes = bytemuck::cast_slice(&blit_params);
         queue.write_buffer(
             &self.params_table,
-            size_of::<GpuBlurParams>() as u64,
-            bytemuck::bytes_of(&blit),
+            (PARTICLE_BLIT_BASE * size_of::<GpuBlurParams>()) as u64,
+            blit_bytes,
         );
-        let calls = self.run_fullscreen_slot(
-            encoder,
-            "offscreen-particle-blit",
-            &self.particle_out_2d,
-            &self.particle_blit_bind,
-            1,
-        );
-        Ok((
-            calls,
-            size_of::<GpuFrame>() as u64 + size_of::<GpuBlurParams>() as u64,
-        ))
+        uploaded += blit_bytes.len() as u64;
+
+        let mut calls = 0u32;
+        for (slot_i, &(scene_idx, atlas_rect)) in scheduled.iter().enumerate() {
+            let scene = &scenes[scene_idx];
+            let clear = wgpu::Color {
+                r: f64::from(scene.clear_color[0]),
+                g: f64::from(scene.clear_color[1]),
+                b: f64::from(scene.clear_color[2]),
+                a: f64::from(scene.clear_color[3]),
+            };
+            {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("offscreen-particle-scene"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.particle_hdr,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(clear),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.particle_selection,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.particle_depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            calls += self.blit_region_slot(
+                encoder,
+                "offscreen-particle-blit",
+                &self.particle_out_2d,
+                &self.particle_blit_bind,
+                (PARTICLE_BLIT_BASE + slot_i) as u32,
+                atlas_rect,
+                slot_i == 0,
+            );
+        }
+        Ok((calls, uploaded))
     }
 }

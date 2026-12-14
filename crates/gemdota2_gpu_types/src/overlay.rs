@@ -25,6 +25,61 @@ pub const MAX_BLUR_CLIPS: usize = 64;
 /// Maximum analytical CSS gradients across all active per-panel blur layers in one frame.
 pub const MAX_BLUR_GRADIENTS: usize = 128;
 
+/// Fixed bounded offscreen atlas size for multi-panel `<DOTAScenePanel>` and `<DOTAParticleScenePanel>` targets.
+pub const SCENE_PANEL_ATLAS_SIZE: [u32; 2] = [1024, 1024];
+
+/// Maximum side length (in texels) allocated to any single scene-panel region in the scene atlas.
+pub const SCENE_PANEL_MAX_CELL_SIDE: u32 = 512;
+
+/// Gutter in texels separating packed scene-panel regions inside the scene atlas.
+pub const SCENE_PANEL_GUTTER: u32 = 2;
+
+/// Maximum distinct `<DOTAScenePanel>` / `<DOTAPortrait>` sub-viewports packed in one frame.
+pub const MAX_SCENE_PANELS: usize = 8;
+
+/// Maximum distinct `<DOTAParticleScenePanel>` sub-viewports packed in one frame.
+pub const MAX_PARTICLE_SCENES: usize = 8;
+
+/// Compute the bounded `[cell_w, cell_h]` texel dimensions for one scene panel's physical size
+/// `size_q6` (`[width_q6, height_q6]`) inside `SCENE_PANEL_ATLAS_SIZE` using exact integer math.
+#[must_use]
+pub const fn scene_panel_atlas_cell(size_q6: [i32; 2]) -> [u32; 2] {
+    let mut w_px = (size_q6[0] as i64 + 63) / 64;
+    if w_px < 1 {
+        w_px = 1;
+    } else if w_px > 4096 {
+        w_px = 4096;
+    }
+    let mut h_px = (size_q6[1] as i64 + 63) / 64;
+    if h_px < 1 {
+        h_px = 1;
+    } else if h_px > 4096 {
+        h_px = 4096;
+    }
+    let w_px = w_px as u32;
+    let h_px = h_px as u32;
+    let max_dim = if w_px > h_px { w_px } else { h_px };
+    if max_dim > SCENE_PANEL_MAX_CELL_SIDE {
+        let max_u64 = max_dim as u64;
+        let cap_u64 = SCENE_PANEL_MAX_CELL_SIDE as u64;
+        let mut cw = ((w_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        if cw < 1 {
+            cw = 1;
+        } else if cw > cap_u64 {
+            cw = cap_u64;
+        }
+        let mut ch = ((h_px as u64) * cap_u64 + max_u64 - 1) / max_u64;
+        if ch < 1 {
+            ch = 1;
+        } else if ch > cap_u64 {
+            ch = cap_u64;
+        }
+        [cw as u32, ch as u32]
+    } else {
+        [w_px, h_px]
+    }
+}
+
 /// Compute the pixel dimensions `[cell_w, cell_h]` and source pixel extent `[w_px, h_px]`
 /// for one blurred layer's `bounds_q6` in the blur atlas using exact integer arithmetic.
 #[must_use]

@@ -789,26 +789,36 @@ impl Presenter {
         let offscreen = &prepared.draw.overlay.offscreen;
         let plan = OffscreenPlan {
             blur: offscreen.blur.clone(),
-            scene_panel: offscreen.scene_panel.as_ref().map(|sp| {
-                // Always run the portrait pass even when the hero has zero instances yet
-                // (streaming/pool cap) so the target clears cleanly instead of showing a stale hero.
-                let instances = scene.projection.instance_ids_for_key(sp.actor_key);
-                OffscreenScenePanel {
-                    view: sp.view,
-                    instances,
-                    clear_color: sp.clear_color,
-                }
-            }),
-            particle_scene: offscreen
-                .particle_scene
-                .as_ref()
+            scene_panels: offscreen
+                .scene_panels
+                .iter()
+                .map(|sp| {
+                    // Always run each scene panel even when it has zero instances yet
+                    // (map background / streaming / pool cap) so its atlas cell clears cleanly.
+                    let instances = sp
+                        .actor_key
+                        .map(|key| scene.projection.instance_ids_for_key(key))
+                        .unwrap_or_default();
+                    OffscreenScenePanel {
+                        atlas_rect: sp.atlas_rect,
+                        view: sp.view,
+                        instances,
+                        clear_color: sp.clear_color,
+                    }
+                })
+                .collect(),
+            particle_scenes: offscreen
+                .particle_scenes
+                .iter()
                 .map(|ps| OffscreenParticleScene {
+                    atlas_rect: ps.atlas_rect,
                     view: ps.view,
                     clear_color: ps.clear_color,
-                }),
+                })
+                .collect(),
         };
         #[cfg(feature = "snapshot")]
-        let offscreen_flags = (plan.blur.is_some(), plan.scene_panel.is_some());
+        let offscreen_flags = (plan.blur.is_some(), !plan.scene_panels.is_empty());
         scene.renderer.set_offscreen(plan);
 
         let stats =

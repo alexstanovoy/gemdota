@@ -3,16 +3,18 @@ use crate::{ClientError, hydrate::panorama_image_path};
 use gemdota2_assets::{Link, Texture};
 use gemdota2_draw::{
     BLUR_ATLAS_SIZE, BLUR_GUTTER, BLUR_MAX_CELL_SIDE, BlurPass, BlurRegion, MAX_BLUR_CLIPS,
-    MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS, OverlayFrame,
-    OverlayPageId, ResidencyKey, blur_atlas_cell,
+    MAX_BLUR_GRADIENTS, MAX_BLUR_QUADS, MAX_BLUR_REGIONS, MAX_OVERLAY_DRAWS, MAX_PARTICLE_SCENES,
+    MAX_SCENE_PANELS, OverlayFrame, OverlayPageId, ResidencyKey, SCENE_PANEL_ATLAS_SIZE,
+    SCENE_PANEL_GUTTER, blur_atlas_cell,
     overlay::{Publication, convert_clip, convert_gradient, convert_quad},
+    scene_panel_atlas_cell,
 };
 use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama};
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 use gemdota2_ui::{
     ImageSource, Ui, Viewport,
-    draw::{DrawList, OffscreenSource, Op, Source},
+    draw::{DrawList, OffscreenSource, Op, ScenePanelAttrs, Source},
 };
 use std::collections::BTreeMap;
 
@@ -27,12 +29,32 @@ pub struct OffscreenAvailability {
     pub particle_scene: bool,
 }
 
+/// One `<DOTAScenePanel>` / `<DOTAPortrait>` packed into the dynamic scene-panel atlas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedScenePanel {
+    pub panel_id: u32,
+    pub kind: String,
+    pub attrs: ScenePanelAttrs,
+    pub atlas_rect: [u32; 4],
+    pub aspect: f32,
+}
+
+/// One `<DOTAParticleScenePanel>` packed into the dynamic particle-scene atlas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedParticleScene {
+    pub panel_id: u32,
+    pub particle: Option<String>,
+    pub attrs: ScenePanelAttrs,
+    pub atlas_rect: [u32; 4],
+    pub aspect: f32,
+}
+
 /// Active offscreen Panorama effects discovered while refreshing a UI `DrawList`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DetectedOffscreen {
     pub blur: Option<BlurPass>,
-    pub scene_panel_aspect: Option<f32>,
-    pub particle_scene: Option<(Option<String>, f32)>,
+    pub scene_panels: Vec<DetectedScenePanel>,
+    pub particle_scenes: Vec<DetectedParticleScene>,
 }
 
 /// Retained Panorama document -> `gemdota2_draw::overlay::Publication` converter
@@ -49,6 +71,8 @@ pub struct UiSurface {
     pub clamped_frames: u64,
     prev_offscreen_active: [bool; 3],
     prev_blur_uvs: Vec<Option<[u32; 4]>>,
+    prev_scene_uvs: Vec<(u32, [u32; 4])>,
+    prev_particle_uvs: Vec<(u32, [u32; 4])>,
 }
 
 impl UiSurface {
@@ -71,6 +95,8 @@ impl UiSurface {
             clamped_frames: 0,
             prev_offscreen_active: [false; 3],
             prev_blur_uvs: Vec::new(),
+            prev_scene_uvs: Vec::new(),
+            prev_particle_uvs: Vec::new(),
         })
     }
 
@@ -92,9 +118,10 @@ impl UiSurface {
         } else {
             Vec::new()
         };
-        let (scene_panel_aspect, particle_scene) = scan_scene_panels(&self.list);
-        let scene_active = scene_panel_aspect.is_some() && available.scene_panel;
-        let particle_active = particle_scene.is_some() && available.particle_scene;
+        let (scene_panels, scene_regions, particle_scenes, particle_regions) =
+            pack_scene_and_particle_panels(&self.list, available);
+        let scene_active = !scene_panels.is_empty();
+        let particle_active = !particle_scenes.is_empty();
 
         let paths = &self.paths;
         let texture_regions = &self.texture_regions;
@@ -114,15 +141,12 @@ impl UiSurface {
                     .get(path.as_ref())
                     .or_else(|| regions.get(&panorama_image_path(path)))
                     .copied(),
-                Source::Offscreen(OffscreenSource::ScenePanel { .. }) => scene_active.then_some(
-                    PaintRegion::full(OverlayPageId::SCENE_PORTRAIT.get(), 0, false),
-                ),
-                Source::Offscreen(OffscreenSource::ParticleScene { .. }) => particle_active
-                    .then_some(PaintRegion::full(
-                        OverlayPageId::SCENE_PARTICLE.get(),
-                        0,
-                        false,
-                    )),
+                Source::Offscreen(OffscreenSource::ScenePanel { panel, .. }) => {
+                    scene_regions.get(&panel.slot()).copied()
+                }
+                Source::Offscreen(OffscreenSource::ParticleScene { panel, .. }) => {
+                    particle_regions.get(&panel.slot()).copied()
+                }
                 _ => None,
             }
         };
@@ -141,11 +165,24 @@ impl UiSurface {
             .iter()
             .map(|slot| slot.map(|r| r.uv_q16))
             .collect();
+        let scene_uvs: Vec<(u32, [u32; 4])> = scene_regions
+            .iter()
+            .map(|(&id, r)| (id, r.uv_q16))
+            .collect();
+        let particle_uvs: Vec<(u32, [u32; 4])> = particle_regions
+            .iter()
+            .map(|(&id, r)| (id, r.uv_q16))
+            .collect();
         let active = [blur.is_some(), scene_active, particle_active];
-        let force_full = active != self.prev_offscreen_active || blur_uvs != self.prev_blur_uvs;
+        let force_full = active != self.prev_offscreen_active
+            || blur_uvs != self.prev_blur_uvs
+            || scene_uvs != self.prev_scene_uvs
+            || particle_uvs != self.prev_particle_uvs;
         if force_full {
             self.prev_offscreen_active = active;
             self.prev_blur_uvs = blur_uvs;
+            self.prev_scene_uvs = scene_uvs;
+            self.prev_particle_uvs = particle_uvs;
         }
 
         // Phase 2: resolve main quads, mapping LayerBlur ONLY for layers actually scheduled in BlurPass.
@@ -172,8 +209,8 @@ impl UiSurface {
         }
         Ok(DetectedOffscreen {
             blur,
-            scene_panel_aspect,
-            particle_scene,
+            scene_panels,
+            particle_scenes,
         })
     }
 
@@ -325,14 +362,80 @@ impl HudStage {
     }
 }
 
-fn quad_aspect(corners: [[i32; 2]; 4]) -> f32 {
+fn quad_size_q6(corners: [[i32; 2]; 4]) -> [i32; 2] {
     let dx = (corners[1][0] - corners[0][0]) as f32;
     let dy = (corners[1][1] - corners[0][1]) as f32;
     let ex = (corners[3][0] - corners[0][0]) as f32;
     let ey = (corners[3][1] - corners[0][1]) as f32;
-    let w = libm::hypotf(dx, dy).max(1.0);
-    let h = libm::hypotf(ex, ey).max(1.0);
-    (w / h).clamp(0.25, 4.0)
+    let w = libm::roundf(libm::hypotf(dx, dy)).max(64.0) as i32;
+    let h = libm::roundf(libm::hypotf(ex, ey)).max(64.0) as i32;
+    [w, h]
+}
+
+fn quad_aspect(corners: [[i32; 2]; 4]) -> f32 {
+    let [w, h] = quad_size_q6(corners);
+    (w as f32 / h.max(1) as f32).clamp(0.25, 4.0)
+}
+
+fn uv_q16(px: u32, dim: u32) -> u32 {
+    ((u64::from(px) * 65536 + u64::from(dim) / 2) / u64::from(dim.max(1))).min(65536) as u32
+}
+
+struct ShelfPacker {
+    atlas: [u32; 2],
+    gutter: u32,
+    cursor_x: u32,
+    cursor_y: u32,
+    row_h: u32,
+}
+
+impl ShelfPacker {
+    const fn new(atlas: [u32; 2], gutter: u32) -> Self {
+        Self {
+            atlas,
+            gutter,
+            cursor_x: 0,
+            cursor_y: 0,
+            row_h: 0,
+        }
+    }
+
+    fn alloc(&mut self, cell: [u32; 2]) -> Option<[u32; 4]> {
+        let [w, h] = cell;
+        if w == 0 || h == 0 || w > self.atlas[0] || h > self.atlas[1] {
+            return None;
+        }
+        if self.cursor_x + w > self.atlas[0] {
+            self.cursor_x = 0;
+            self.cursor_y = self
+                .cursor_y
+                .saturating_add(self.row_h)
+                .saturating_add(self.gutter);
+            self.row_h = 0;
+        }
+        if self.cursor_y + h > self.atlas[1] {
+            return None;
+        }
+        let rect = [self.cursor_x, self.cursor_y, w, h];
+        self.cursor_x = self.cursor_x.saturating_add(w).saturating_add(self.gutter);
+        self.row_h = self.row_h.max(h);
+        Some(rect)
+    }
+
+    fn paint_region(&self, page: OverlayPageId, rect: [u32; 4]) -> PaintRegion {
+        let [ax, ay, aw, ah] = rect;
+        PaintRegion {
+            page: page.get(),
+            layer: 0,
+            ycocg: false,
+            uv_q16: [
+                uv_q16(ax, self.atlas[0]),
+                uv_q16(ay, self.atlas[1]),
+                uv_q16(ax + aw, self.atlas[0]),
+                uv_q16(ay + ah, self.atlas[1]),
+            ],
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -493,32 +596,82 @@ fn build_blur_pass(
     (pass, resolved)
 }
 
-fn scan_scene_panels(list: &DrawList) -> (Option<f32>, Option<(Option<String>, f32)>) {
-    let mut scene_panel_aspect = None;
-    let mut particle_scene = None;
+fn pack_scene_and_particle_panels(
+    list: &DrawList,
+    available: OffscreenAvailability,
+) -> (
+    Vec<DetectedScenePanel>,
+    BTreeMap<u32, PaintRegion>,
+    Vec<DetectedParticleScene>,
+    BTreeMap<u32, PaintRegion>,
+) {
+    let mut scene_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
+    let mut particle_packer = ShelfPacker::new(SCENE_PANEL_ATLAS_SIZE, SCENE_PANEL_GUTTER);
+    let mut scene_panels = Vec::new();
+    let mut scene_regions = BTreeMap::new();
+    let mut particle_scenes = Vec::new();
+    let mut particle_regions = BTreeMap::new();
+
     for q in list
         .quads()
         .iter()
         .chain(list.blur_layers().iter().flat_map(|l| l.quads.iter()))
     {
         match &q.source {
-            Source::Offscreen(OffscreenSource::ScenePanel { .. })
-                if scene_panel_aspect.is_none() =>
+            Source::Offscreen(OffscreenSource::ScenePanel { panel, kind, attrs })
+                if available.scene_panel =>
             {
-                scene_panel_aspect = Some(quad_aspect(q.corners));
+                let id = panel.slot();
+                if scene_regions.contains_key(&id) || scene_panels.len() >= MAX_SCENE_PANELS {
+                    continue;
+                }
+                let cell = scene_panel_atlas_cell(quad_size_q6(q.corners));
+                if let Some(rect) = scene_packer.alloc(cell) {
+                    let region = scene_packer.paint_region(OverlayPageId::SCENE_PORTRAIT, rect);
+                    scene_regions.insert(id, region);
+                    scene_panels.push(DetectedScenePanel {
+                        panel_id: id,
+                        kind: kind.to_string(),
+                        attrs: attrs.clone(),
+                        atlas_rect: rect,
+                        aspect: quad_aspect(q.corners),
+                    });
+                }
             }
-            Source::Offscreen(OffscreenSource::ParticleScene { particle })
-                if particle_scene.is_none() =>
-            {
-                particle_scene = Some((
-                    particle.as_deref().map(str::to_owned),
-                    quad_aspect(q.corners),
-                ));
+            Source::Offscreen(OffscreenSource::ParticleScene {
+                panel,
+                particle,
+                attrs,
+            }) if available.particle_scene => {
+                let id = panel.slot();
+                if particle_regions.contains_key(&id)
+                    || particle_scenes.len() >= MAX_PARTICLE_SCENES
+                {
+                    continue;
+                }
+                let cell = scene_panel_atlas_cell(quad_size_q6(q.corners));
+                if let Some(rect) = particle_packer.alloc(cell) {
+                    let region = particle_packer.paint_region(OverlayPageId::SCENE_PARTICLE, rect);
+                    particle_regions.insert(id, region);
+                    particle_scenes.push(DetectedParticleScene {
+                        panel_id: id,
+                        particle: particle.as_deref().map(str::to_owned),
+                        attrs: attrs.clone(),
+                        atlas_rect: rect,
+                        aspect: quad_aspect(q.corners),
+                    });
+                }
             }
             _ => {}
         }
     }
-    (scene_panel_aspect, particle_scene)
+
+    (
+        scene_panels,
+        scene_regions,
+        particle_scenes,
+        particle_regions,
+    )
 }
 
 pub fn bind_hud_snapshot(
@@ -530,6 +683,46 @@ pub fn bind_hud_snapshot(
     hud.bind(snap, quotes)
         .map(|_| ())
         .map_err(|e| ClientError::Ui(format!("hud bind: {e:?}")))
+}
+
+fn hash_scene_panel_attrs(h: &mut blake3::Hasher, attrs: &ScenePanelAttrs) {
+    if let Some(u) = &attrs.unit {
+        h.update(&[1]);
+        h.update(&(u.len() as u64).to_le_bytes());
+        h.update(u.as_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(m) = &attrs.map {
+        h.update(&[1]);
+        h.update(&(m.len() as u64).to_le_bytes());
+        h.update(m.as_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(o) = attrs.camera_origin_q6 {
+        h.update(&[1]);
+        for c in o {
+            h.update(&c.to_le_bytes());
+        }
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(l) = attrs.look_at_q6 {
+        h.update(&[1]);
+        for c in l {
+            h.update(&c.to_le_bytes());
+        }
+    } else {
+        h.update(&[0]);
+    }
+    if let Some(f) = attrs.fov_q6 {
+        h.update(&[1]);
+        h.update(&f.to_le_bytes());
+    } else {
+        h.update(&[0]);
+    }
+    h.update(&[u8::from(attrs.square_pixels), u8::from(attrs.particle_only)]);
 }
 
 fn hash_gradient(hasher: &mut blake3::Hasher, grad: &OverlayGradient) {
@@ -631,13 +824,20 @@ pub fn hash_draw_list(
                 h.update(&[7]);
                 h.update(&layer.to_le_bytes());
             }
-            Source::Offscreen(OffscreenSource::ScenePanel { kind }) => {
+            Source::Offscreen(OffscreenSource::ScenePanel { panel, kind, attrs }) => {
                 h.update(&[8]);
+                h.update(&panel.slot().to_le_bytes());
                 h.update(&(kind.len() as u64).to_le_bytes());
                 h.update(kind.as_bytes());
+                hash_scene_panel_attrs(&mut h, attrs);
             }
-            Source::Offscreen(OffscreenSource::ParticleScene { particle }) => {
+            Source::Offscreen(OffscreenSource::ParticleScene {
+                panel,
+                particle,
+                attrs,
+            }) => {
                 h.update(&[9]);
+                h.update(&panel.slot().to_le_bytes());
                 if let Some(p) = particle {
                     h.update(&[1]);
                     h.update(&(p.len() as u64).to_le_bytes());
@@ -645,6 +845,7 @@ pub fn hash_draw_list(
                 } else {
                     h.update(&[0]);
                 }
+                hash_scene_panel_attrs(&mut h, attrs);
             }
         };
         for pt in q.corners {
