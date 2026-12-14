@@ -199,6 +199,7 @@ ALLOWED_WEB_EXPORTS = {
     "incoming",
     "outgoing",
     "phase",
+    "on_disconnect",
     "select_keymap",
     "resize",
     "key_event",
@@ -339,7 +340,10 @@ def map_frame_constants(path, text):
 
 
 def dashboard_scope(path, text):
-    if path == "crates/gemdota2_ui/src/menu/dashboard.rs":
+    if (
+        path in ("crates/gemdota2_ui/src/menu/dashboard.rs", "crates/gemdota2_client/src/menu.rs")
+        or path.startswith("crates/gemdota2_ui/assets/menu/")
+    ):
         # `#TopBarBackground` toggles stock `.TopBarWatch` only as a CSS class to light up
         # physical slot 3 (where relabeled `#TopBarLearn` / LADDER sits); the `#TopBarWatch`
         # nav tab itself remains forbidden and unmounted.
@@ -403,6 +407,8 @@ def sources():
             raise SystemExit(f"local content cannot be shipped: {filename}")
         if filename.endswith((".wgsl", ".js", ".html")):
             check_non_rust(filename, (ROOT / filename).read_text())
+        if filename.startswith("crates/gemdota2_ui/assets/menu/"):
+            dashboard_scope(filename, (ROOT / filename).read_text())
 
     actual = collections.Counter()
     for manifest in sorted(CRATES.glob("*/Cargo.toml")):

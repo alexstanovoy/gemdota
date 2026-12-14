@@ -612,6 +612,23 @@ impl Match {
         }
     }
 
+    /// Reset this match transport to a fresh offline network session while preserving
+    /// any mounted pack resources inside `ClientApp`.
+    pub fn reset_network(&mut self) {
+        self.app.reset_session(Session::network());
+        self.link = Link::Network {
+            preamble_sent: false,
+            preamble_verified: false,
+        };
+    }
+
+    /// Mark an active network session as disconnected after transport EOF/close.
+    pub fn mark_disconnected(&mut self) {
+        if matches!(self.link, Link::Network { .. }) {
+            self.app.mark_disconnected();
+        }
+    }
+
     pub fn recording(
         bytes: Vec<u8>,
         at: Instant,

@@ -502,8 +502,8 @@ struct ChildGuard {
 
 impl ChildGuard {
     fn spawn(chromium: &Path, profile_dir: &Path, url: &str) -> Result<Self, CaptureError> {
-        let child = Command::new(chromium)
-            .arg("--headless=new")
+        let mut cmd = Command::new(chromium);
+        cmd.arg("--headless=new")
             .arg("--no-sandbox")
             .arg("--disable-gpu-sandbox")
             .arg("--enable-unsafe-webgpu")
@@ -515,10 +515,35 @@ impl ChildGuard {
             .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        let child = cmd
             .spawn()
             .map_err(|e| CaptureError::Web(format!("spawn {}: {e}", chromium.display())))?;
         Ok(Self { child: Some(child) })
+    }
+
+    fn kill_tree(child: &mut Child) {
+        #[cfg(unix)]
+        {
+            let pgid = child.id();
+            if pgid > 0 {
+                drop(
+                    Command::new("kill")
+                        .args(["-KILL", &format!("-{pgid}")])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status(),
+                );
+            }
+        }
+        drop(child.kill());
+        drop(child.wait());
     }
 
     fn try_exited(&mut self) -> Option<std::process::ExitStatus> {
@@ -530,8 +555,7 @@ impl ChildGuard {
             return String::new();
         };
         // Child may already have exited cleanly before teardown.
-        drop(child.kill());
-        drop(child.wait());
+        Self::kill_tree(&mut child);
         let mut stderr = String::new();
         if let Some(mut pipe) = child.stderr.take() {
             let mut buf = Vec::new();
@@ -553,8 +577,7 @@ impl ChildGuard {
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            drop(child.kill());
-            drop(child.wait());
+            Self::kill_tree(&mut child);
         }
     }
 }

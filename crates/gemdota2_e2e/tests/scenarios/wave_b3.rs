@@ -94,10 +94,10 @@ fn mount_stock_menu_and_hud(
             BTreeMap::new(),
         )
         .expect("attach MatchHud");
-    // Mount Dashboard/Settings/Selection directly onto the client's MenuStage via prepare/menu helpers:
-    // Use public Selection mount + direct menu helper exposed via stock tests.
-    // Note: mount_dashboard/mount_settings on Client's MenuStage are exercised directly below!
-    let _ = (dash, settings);
+    let _ = settings;
+    client
+        .mount_dashboard(dash, BTreeMap::new())
+        .expect("attach Dashboard");
     client
         .mount_selection(selection, BTreeMap::new())
         .expect("attach SelectionScreen");
@@ -1249,6 +1249,212 @@ fn captains_mode_draft_transitions_through_selection_screen() {
         Expected::contract(
             "HeroAssign permits only local team's drafted pool (PUDGE) and denies enemy/undrafted heroes",
             (true, false, false),
+        ),
+    );
+}
+
+#[test]
+fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live_lobby() {
+    use dotaoss_proto::{ClientMsg, PlayerId, SeatKey, ServerMsg, TickMode};
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().unwrap();
+    let mut client = PresentationClient::new(Match::network(), t0, [1280, 720]);
+    mount_stock_menu_and_hud(&mut client, MenuCapabilities::default(), 950);
+    client.set_connect_target("127.0.0.1:7777".into(), "Alice".into());
+
+    let refresh_frame = |c: &mut PresentationClient, clk: &mut Clock<Manual>| {
+        clk.port_mut().nanos += 16_000_000;
+        let _ = c
+            .build_draw_frame(clk.now().unwrap(), false)
+            .expect("build draw frame");
+    };
+    let drain_hellos = |c: &mut PresentationClient| -> Vec<String> {
+        let mut names = Vec::new();
+        let _ = c.send_all(|msg| -> Result<(), std::convert::Infallible> {
+            if let ClientMsg::Hello { name, .. } = msg {
+                names.push(name.clone());
+            }
+            Ok(())
+        });
+        names
+    };
+
+    // 1. Find -> Cancel -> Find must emit Disconnect, reset to Offline, and emit a second Hello!
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "QueueAction0");
+    let cmds1 = client.drain_host_commands();
+    let hellos1 = drain_hellos(&mut client);
+    let phase_after_find1 = client.phase();
+
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "QueueAction0");
+    let cmds_cancel = client.drain_host_commands();
+    let phase_after_cancel = client.phase();
+
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "QueueAction0");
+    let cmds2 = client.drain_host_commands();
+    let hellos2 = drain_hellos(&mut client);
+    let phase_after_find2 = client.phase();
+
+    expect(
+        (
+            cmds1,
+            hellos1,
+            phase_after_find1,
+            cmds_cancel,
+            phase_after_cancel,
+            cmds2,
+            hellos2,
+            phase_after_find2,
+        ),
+        Expected::contract(
+            "Find -> Cancel -> Find resets session cleanly and sends a second Hello",
+            (
+                vec![HostCommand::Connect {
+                    address: "127.0.0.1:7777".into(),
+                    name: "Alice".into(),
+                    role: Role::Player,
+                }],
+                vec!["Alice".into()],
+                Phase::Connecting,
+                vec![HostCommand::Disconnect],
+                Phase::Offline,
+                vec![HostCommand::Connect {
+                    address: "127.0.0.1:7777".into(),
+                    name: "Alice".into(),
+                    role: Role::Player,
+                }],
+                vec!["Alice".into()],
+                Phase::Connecting,
+            ),
+        ),
+    );
+
+    // 2. Receiving Welcome + LobbyState updates Dashboard live to Lobby with seat names without manual bump.
+    clock.port_mut().nanos += 5_000_000;
+    client
+        .on_server_msg(
+            clock.now().unwrap(),
+            ServerMsg::Welcome {
+                player_id: PlayerId(1),
+                slot: Some(SlotId(0)),
+                tick_rate: 30,
+                mode: TickMode::Realtime,
+                rejoin: SeatKey([1u8; 32]),
+            },
+        )
+        .expect("welcome");
+    clock.port_mut().nanos += 5_000_000;
+    client
+        .on_server_msg(
+            clock.now().unwrap(),
+            ServerMsg::LobbyState {
+                slots: vec![
+                    LobbySlot {
+                        slot: SlotId(0),
+                        team: Team::Radiant,
+                        name: "Alice".into(),
+                        role: Some(Role::Player),
+                        hero: None,
+                        ready: false,
+                    },
+                    LobbySlot {
+                        slot: SlotId(5),
+                        team: Team::Dire,
+                        name: "Bob".into(),
+                        role: Some(Role::Player),
+                        hero: None,
+                        ready: false,
+                    },
+                ],
+                same_heroes: false,
+                pick: PickPhase::Waiting,
+                heroes: vec![HeroId::AXE, HeroId::PUDGE],
+            },
+        )
+        .expect("lobby state");
+    refresh_frame(&mut client, &mut clock);
+    clock.port_mut().nanos += 500_000_000;
+    refresh_frame(&mut client, &mut clock);
+    let lobby_has_bob = client
+        .active_ui()
+        .expect("dashboard UI")
+        .panels()
+        .iter()
+        .any(|p| p.geometry.visible && p.text.as_deref() == Some("Bob"));
+
+    // 3. Server close -> Phase::Disconnected shows ReconnectButton; clicking Reconnect emits fresh Hello!
+    client.on_transport_closed(Some("Connection closed by server".into()));
+    refresh_frame(&mut client, &mut clock);
+    let reconnect_visible = client
+        .active_ui()
+        .expect("dashboard UI")
+        .panel(
+            client
+                .active_ui()
+                .unwrap()
+                .resolve(client.active_ui().unwrap().root(), "ReconnectButton")
+                .unwrap(),
+        )
+        .unwrap()
+        .geometry
+        .visible;
+    click_panel(&mut client, &mut clock, "ReconnectButton");
+    let cmds_reconnect = client.drain_host_commands();
+    let hellos_reconnect = drain_hellos(&mut client);
+    let phase_after_reconnect = client.phase();
+
+    // 4. Typing into focused #ServerAddress updates Direct Join connect target.
+    click_panel(&mut client, &mut clock, "TopBarCollection");
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "AddressTab");
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "ServerAddress");
+    for _ in 0..4 {
+        clock.port_mut().nanos += 1_000_000;
+        client
+            .on_key(clock.now().unwrap(), "Backspace", Modifiers::default(), true)
+            .expect("backspace");
+    }
+    for code in ["Digit8", "Digit0", "Digit8", "Digit0"] {
+        clock.port_mut().nanos += 1_000_000;
+        client
+            .on_key(clock.now().unwrap(), code, Modifiers::default(), true)
+            .expect("type digit");
+    }
+    refresh_frame(&mut client, &mut clock);
+    click_panel(&mut client, &mut clock, "JoinLobby");
+    let cmds_direct = client.drain_host_commands();
+
+    expect(
+        (
+            lobby_has_bob,
+            reconnect_visible,
+            cmds_reconnect,
+            hellos_reconnect,
+            phase_after_reconnect,
+            cmds_direct,
+        ),
+        Expected::contract(
+            "Dashboard updates live on LobbyState, shows ReconnectButton after server close, sends fresh Hello on Reconnect, and accepts typing in #ServerAddress",
+            (
+                true,
+                true,
+                vec![HostCommand::Connect {
+                    address: "127.0.0.1:7777".into(),
+                    name: "Alice".into(),
+                    role: Role::Player,
+                }],
+                vec!["Alice".into()],
+                Phase::Connecting,
+                vec![HostCommand::Connect {
+                    address: "127.0.0.1:8080".into(),
+                    name: "Alice".into(),
+                    role: Role::Player,
+                }],
+            ),
         ),
     );
 }

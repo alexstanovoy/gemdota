@@ -116,6 +116,10 @@ impl WebClient {
         format!("{:?}", self.presenter.phase())
     }
 
+    pub fn on_disconnect(&mut self, reason: Option<String>) {
+        self.presenter.on_transport_closed(reason);
+    }
+
     pub fn select_keymap(&mut self, template: &str) -> Result<(), String> {
         self.presenter
             .select_keymap(template)

@@ -1448,6 +1448,14 @@ impl Dashboard {
             };
             self.ui.native_text(status, text.map(UiText::Player))?;
         }
+        if let Ok(p) = self.ui.named("ServerAddress") {
+            let addr = if state.connect_address.as_str().is_empty() {
+                None
+            } else {
+                Some(UiText::Player(state.connect_address.clone()))
+            };
+            self.ui.native_text(p, addr)?;
+        }
         self.ui
             .set_visible(self.service_room_host, state.room.is_some())?;
         self.ui

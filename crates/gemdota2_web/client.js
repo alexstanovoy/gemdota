@@ -108,6 +108,10 @@ export function bindWebClient({ client, canvas, socket = null }) {
                 }
             }
         }, { signal });
+        socket.addEventListener("close", event => {
+            const reason = event.reason ? `Connection closed: ${event.reason}` : "Connection closed by server";
+            client.on_disconnect(reason);
+        }, { signal });
     }
 
     canvas.addEventListener("pointermove", event => {

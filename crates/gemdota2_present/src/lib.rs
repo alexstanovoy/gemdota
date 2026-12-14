@@ -562,6 +562,14 @@ impl Presenter {
         self.client.report_connection_error(reason);
     }
 
+    pub fn reset_network(&mut self, at: Instant) {
+        self.client.reset_network(at);
+    }
+
+    pub fn on_transport_closed(&mut self, reason: Option<String>) {
+        self.client.on_transport_closed(reason);
+    }
+
     pub fn open_recording(
         &mut self,
         at: Instant,

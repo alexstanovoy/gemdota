@@ -104,6 +104,7 @@ fn sweep_stale_staging_dirs(root: &Path, held_key: Option<&str>) {
         let Some(rest) = name
             .strip_prefix(".tmp-")
             .or_else(|| name.strip_prefix(".corrupt-"))
+            .or_else(|| name.strip_prefix(".evict-"))
         else {
             continue;
         };
@@ -169,9 +170,28 @@ fn evict_oldest_entries(root: &Path, max_entries: usize, protect_key: &str) {
         let Some(_flock) = try_lock_key_file(root, &key) else {
             continue;
         };
-        super::remove_dir_if_exists(&path);
-        super::remove_if_exists(&lock_file_path(root, &key));
+        // Rename out of the live namespace while holding the lock before recursive removal,
+        // and never unlink `{key}.lock` so concurrent flock waiters keep mutual exclusion.
+        let trash = root.join(format!(
+            ".evict-{key}-{}-{}",
+            std::process::id(),
+            STAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        if fs::rename(&path, &trash).is_ok() {
+            super::remove_dir_if_exists(&trash);
+        } else {
+            super::remove_dir_if_exists(&path);
+        }
         remaining -= 1;
+    }
+}
+
+fn touch_ready_marker(entry_dir: &Path, key_hex: &str) {
+    let ready = entry_dir.join(".ready");
+    if let Ok(mut file) = OpenOptions::new().write(true).truncate(true).open(&ready)
+        && let Err(err) = file.write_all(format!("{key_hex}\n").as_bytes())
+    {
+        eprintln!("touch pack cache .ready {}: {err}", ready.display());
     }
 }
 
@@ -249,6 +269,7 @@ fn ensure_entry_in(
 ) -> PathBuf {
     let entry_dir = root.join(key_hex);
     if is_valid(&entry_dir) {
+        touch_ready_marker(&entry_dir, key_hex);
         return entry_dir;
     }
 
@@ -258,6 +279,7 @@ fn ensure_entry_in(
     let _flock = lock_key_exclusive(root, key_hex);
 
     if is_valid(&entry_dir) {
+        touch_ready_marker(&entry_dir, key_hex);
         return entry_dir;
     }
 

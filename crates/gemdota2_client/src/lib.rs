@@ -982,6 +982,29 @@ impl Client {
         self.menu.report_connection_error(reason);
     }
 
+    /// Reset the active network session back to a fresh `Phase::Offline` state while
+    /// preserving mounted pack assets and hydrated menu UI.
+    pub fn reset_network(&mut self, at: Instant) {
+        self.session.reset_network();
+        self.router.cancel();
+        self.menu.clear_searching();
+        self.modal_surface = None;
+        self.last_active_surface = ActiveSurface::None;
+        self.last_epoch = None;
+        self.initial_camera_framed = false;
+        self.last_at = at;
+        self.audio.clear();
+        self.fog.invalidate();
+    }
+
+    /// Record an unexpected host transport close (EOF/drop) so the UI enters `Phase::Disconnected`
+    /// and displays the Reconnect / Abandon dock.
+    pub fn on_transport_closed(&mut self, reason: Option<String>) {
+        self.session.mark_disconnected();
+        self.router.cancel();
+        self.menu.on_transport_closed(reason);
+    }
+
     #[must_use]
     pub fn menu_status_message(&self) -> Option<&str> {
         self.menu.status_message()
@@ -1008,6 +1031,7 @@ impl Client {
             }
         };
         self.session = session;
+        self.router.cancel();
         self.hydrated = hydrate::Hydrated {
             shared_cache: self.hydration_cache.clone(),
             ..hydrate::Hydrated::default()
@@ -1316,6 +1340,17 @@ impl Client {
             .map_or(&[], |(_, s)| s.paths.as_slice())
     }
 
+    pub fn mount_dashboard(
+        &mut self,
+        dash: gemdota2_ui::menu::Dashboard,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        self.menu
+            .mount_dashboard(dash, Vec::new(), Vec::new(), regions)?;
+        self.bump_scene_revision();
+        Ok(())
+    }
+
     pub fn mount_selection(
         &mut self,
         screen: SelectionScreen,
@@ -1549,6 +1584,9 @@ impl Client {
             &self.audio,
         )? {
             self.settings_requested = self.menu.settings_open();
+            return Ok(());
+        }
+        if self.menu.on_dashboard_key(self.phase(), code, modifiers, down) {
             return Ok(());
         }
         if self.phase() == Phase::Selecting
@@ -1848,14 +1886,26 @@ impl Client {
                 self.settings_requested = false;
                 self.menu.open_settings(false);
             }
-            let submitted =
+            let outcome =
                 self.menu
                     .on_dashboard_pointer(at, phase, source, gesture, self.cursor)?;
             if self.menu.settings_open() {
                 self.settings_requested = true;
             }
-            if let Some(input) = submitted {
-                self.input(at, input)?;
+            match outcome {
+                menu::DashboardOutcome::None => {}
+                menu::DashboardOutcome::ResetOffline => {
+                    self.reset_network(at);
+                }
+                menu::DashboardOutcome::ResetAndConnect { name, role } => {
+                    if self.phase() != Phase::Offline {
+                        self.reset_network(at);
+                    }
+                    self.input(at, Input::Connect { name, role })?;
+                }
+                menu::DashboardOutcome::LeaveAndDisconnect => {
+                    self.input(at, Input::Leave)?;
+                }
             }
             return Ok(None);
         }
@@ -2647,7 +2697,7 @@ impl Client {
     }
 }
 
-fn w3c_printable_char(code: &str, modifiers: Modifiers) -> Option<char> {
+pub(crate) fn w3c_printable_char(code: &str, modifiers: Modifiers) -> Option<char> {
     if modifiers.ctrl || modifiers.alt {
         return None;
     }

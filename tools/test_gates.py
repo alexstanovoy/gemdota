@@ -506,8 +506,13 @@ class Gates(unittest.TestCase):
         ):
             # Other files are unaffected by G34.
             gates.dashboard_scope("crates/gemdota2_ui/src/menu/pick.rs", bad)
-            with self.subTest(bad=bad), self.assertRaisesRegex(SystemExit, "G34"):
-                gates.dashboard_scope("crates/gemdota2_ui/src/menu/dashboard.rs", bad)
+            for scoped in (
+                "crates/gemdota2_ui/src/menu/dashboard.rs",
+                "crates/gemdota2_client/src/menu.rs",
+                "crates/gemdota2_ui/assets/menu/queue.xml",
+            ):
+                with self.subTest(scoped=scoped, bad=bad), self.assertRaisesRegex(SystemExit, "G34"):
+                    gates.dashboard_scope(scoped, bad)
 
 
 if __name__ == "__main__":

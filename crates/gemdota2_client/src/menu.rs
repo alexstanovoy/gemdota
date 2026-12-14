@@ -130,13 +130,24 @@ pub enum HostCommand {
         name: String,
         role: Role,
     },
+    Disconnect,
     LaunchPractice,
+    RefreshRecordings,
     OpenRecording {
         path: String,
         perspective: Perspective,
     },
     SetPresentMode(PresentModeSetting),
     Quit,
+}
+
+/// Session-lifecycle outcome requested by a Dashboard pointer activation.
+#[derive(Debug)]
+pub enum DashboardOutcome {
+    None,
+    ResetOffline,
+    ResetAndConnect { name: String, role: Role },
+    LeaveAndDisconnect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,7 +524,24 @@ impl MenuStage {
         self.popup_blur = false;
         self.settings_needs_remount = false;
         self.listening_key = None;
+        self.searching = None;
+        self.commands.clear();
         self.hero_count = 0;
+    }
+
+    pub fn on_transport_closed(&mut self, reason: Option<String>) {
+        self.searching = None;
+        if let Some(msg) = reason {
+            self.status_message = Some(msg);
+            self.status_is_error = true;
+        }
+        self.bump_dashboard_revision();
+    }
+
+    pub fn clear_searching(&mut self) {
+        if self.searching.take().is_some() {
+            self.bump_dashboard_revision();
+        }
     }
 
     pub fn mount_dashboard(
@@ -977,7 +1005,9 @@ impl MenuStage {
             selected_hero: self.selected_hero,
             hero_search: &self.hero_search,
         };
-        dash.bind(ui_time, &state, self.dashboard_revision)
+        let effective_revision =
+            dashboard_effective_revision(self.dashboard_revision, phase, searching, lobby);
+        dash.bind(ui_time, &state, effective_revision)
             .map_err(|e| ClientError::Ui(format!("dashboard bind: {e:?}")))?;
         Ok(Some((&dash.ui, surface)))
     }
@@ -1246,6 +1276,65 @@ impl MenuStage {
         Ok(())
     }
 
+    /// Handle keyboard input on focused Dashboard text entries (`#ServerAddress`, `#HeroSearch`).
+    pub fn on_dashboard_key(
+        &mut self,
+        phase: Phase,
+        code: &str,
+        modifiers: crate::Modifiers,
+        down: bool,
+    ) -> bool {
+        if !matches!(
+            phase,
+            Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected
+        ) {
+            return false;
+        }
+        let Some((dash, _)) = &mut self.dashboard else {
+            return false;
+        };
+        let Some(focused) = dash.ui.focused() else {
+            return false;
+        };
+        let focused_name = dash
+            .ui
+            .panel(focused)
+            .ok()
+            .and_then(|p| p.name.as_deref())
+            .unwrap_or("");
+        let target: Option<(&mut String, usize)> = match focused_name {
+            "ServerAddress" => Some((&mut self.connect_address, 128)),
+            "HeroSearch" => Some((&mut self.hero_search, 64)),
+            _ => None,
+        };
+        let Some((buf, limit)) = target else {
+            return false;
+        };
+        if !down {
+            return true;
+        }
+        match code {
+            "Escape" | "Enter" | "NumpadEnter" => {
+                let _ = dash.ui.set_focus(None);
+                dash.ui.flush();
+                self.bump_dashboard_revision();
+            }
+            "Backspace" => {
+                buf.pop();
+                self.bump_dashboard_revision();
+            }
+            _ => {
+                if let Some(ch) = crate::w3c_printable_char(code, modifiers)
+                    && buf.chars().count() < limit
+                {
+                    buf.push(ch);
+                    self.bump_dashboard_revision();
+                }
+            }
+        }
+        true
+    }
+
     /// Handle pointer input on the 5-page custom Panorama Dashboard.
     pub fn on_dashboard_pointer(
         &mut self,
@@ -1254,9 +1343,9 @@ impl MenuStage {
         source: Pointer,
         gesture: Gesture,
         cursor: [u32; 2],
-    ) -> Result<Option<Input>, ClientError> {
+    ) -> Result<DashboardOutcome, ClientError> {
         let Some((dash, _)) = &mut self.dashboard else {
-            return Ok(None);
+            return Ok(DashboardOutcome::None);
         };
         let pt = dash.ui.viewport().point(cursor[0] as i32, cursor[1] as i32);
         let event = match gesture {
@@ -1269,7 +1358,7 @@ impl MenuStage {
             .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)
             .map_err(|e| ClientError::Ui(format!("dashboard pointer: {e:?}")))?;
         let Some(action) = result.activate.and_then(|t| dash.action(t)) else {
-            return Ok(None);
+            return Ok(DashboardOutcome::None);
         };
         match action {
             MenuAction::OpenPage(MenuPage::Home) => self.set_dashboard_view(DashboardView::Home),
@@ -1299,24 +1388,23 @@ impl MenuStage {
                     self.status_message = None;
                     self.status_is_error = false;
                     self.bump_dashboard_revision();
-                } else {
-                    self.searching = Some((card, at));
-                    self.options_popover = None;
-                    self.status_message = None;
-                    self.status_is_error = false;
-                    self.bump_dashboard_revision();
-                    self.push_command(HostCommand::Connect {
-                        address: self.connect_address.clone(),
-                        name: self.player_name.clone(),
-                        role: Role::Player,
-                    });
-                    if phase == Phase::Offline {
-                        return Ok(Some(Input::Connect {
-                            name: self.player_name.clone(),
-                            role: Role::Player,
-                        }));
-                    }
+                    self.push_command(HostCommand::Disconnect);
+                    return Ok(DashboardOutcome::ResetOffline);
                 }
+                self.searching = Some((card, at));
+                self.options_popover = None;
+                self.status_message = None;
+                self.status_is_error = false;
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::Connect {
+                    address: self.connect_address.clone(),
+                    name: self.player_name.clone(),
+                    role: Role::Player,
+                });
+                return Ok(DashboardOutcome::ResetAndConnect {
+                    name: self.player_name.clone(),
+                    role: Role::Player,
+                });
             }
             MenuAction::ToggleQueueOptions(card) => {
                 self.options_popover = if self.options_popover == Some(card) {
@@ -1371,12 +1459,10 @@ impl MenuStage {
                         name: self.player_name.clone(),
                         role: Role::Player,
                     });
-                    if phase == Phase::Offline {
-                        return Ok(Some(Input::Connect {
-                            name: self.player_name.clone(),
-                            role: Role::Player,
-                        }));
-                    }
+                    return Ok(DashboardOutcome::ResetAndConnect {
+                        name: self.player_name.clone(),
+                        role: Role::Player,
+                    });
                 } else {
                     self.set_notice(
                         "Local server unavailable: start dotaoss_server and pass --local-server ADDR",
@@ -1400,12 +1486,10 @@ impl MenuStage {
                     name: self.player_name.clone(),
                     role: Role::Player,
                 });
-                if phase == Phase::Offline {
-                    return Ok(Some(Input::Connect {
-                        name: self.player_name.clone(),
-                        role: Role::Player,
-                    }));
-                }
+                return Ok(DashboardOutcome::ResetAndConnect {
+                    name: self.player_name.clone(),
+                    role: Role::Player,
+                });
             }
             MenuAction::CreateLobby => {
                 if phase == Phase::Lobby {
@@ -1419,8 +1503,12 @@ impl MenuStage {
                     );
                 }
             }
-            MenuAction::RefreshLobbies | MenuAction::RefreshRecordings => {
+            MenuAction::RefreshLobbies => {
                 self.bump_dashboard_revision();
+            }
+            MenuAction::RefreshRecordings => {
+                self.bump_dashboard_revision();
+                self.push_command(HostCommand::RefreshRecordings);
             }
             MenuAction::ProfileTab(tab) => {
                 self.set_dashboard_view(DashboardView::Profile(tab));
@@ -1467,14 +1555,25 @@ impl MenuStage {
             }
             MenuAction::Leave | MenuAction::DisconnectMatch | MenuAction::AbandonMatch => {
                 self.searching = None;
+                self.status_message = None;
+                self.status_is_error = false;
                 self.set_dashboard_view(DashboardView::Home);
-                if phase == Phase::Lobby || phase == Phase::Playing {
-                    return Ok(Some(Input::Leave));
+                self.push_command(HostCommand::Disconnect);
+                if matches!(phase, Phase::Lobby | Phase::Playing) {
+                    return Ok(DashboardOutcome::LeaveAndDisconnect);
                 }
+                return Ok(DashboardOutcome::ResetOffline);
             }
             MenuAction::ReconnectMatch => {
+                self.status_message = None;
+                self.status_is_error = false;
+                self.bump_dashboard_revision();
                 self.push_command(HostCommand::Connect {
                     address: self.connect_address.clone(),
+                    name: self.player_name.clone(),
+                    role: Role::Player,
+                });
+                return Ok(DashboardOutcome::ResetAndConnect {
                     name: self.player_name.clone(),
                     role: Role::Player,
                 });
@@ -1485,7 +1584,7 @@ impl MenuStage {
             | MenuAction::Start
             | MenuAction::ReturnToGame => {}
         }
-        Ok(None)
+        Ok(DashboardOutcome::None)
     }
 
     pub fn pointer_selection(
@@ -1575,4 +1674,70 @@ impl MenuStage {
             Phase::Starting | Phase::Playing | Phase::Ended(_) => Ok(None),
         }
     }
+}
+
+fn dashboard_effective_revision(
+    base: u64,
+    phase: Phase,
+    searching: Option<(QueueCard, i32)>,
+    lobby: LobbyView<'_>,
+) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    mix(&base.to_le_bytes());
+    let phase_tag: u8 = match phase {
+        Phase::Offline => 1,
+        Phase::Connecting => 2,
+        Phase::Lobby => 3,
+        Phase::Selecting => 4,
+        Phase::Starting => 5,
+        Phase::Playing => 6,
+        Phase::Ended(_) => 7,
+        Phase::Disconnected => 8,
+    };
+    mix(&[phase_tag]);
+    if let Some((card, secs)) = searching {
+        mix(&[1, card.index() as u8]);
+        mix(&secs.to_le_bytes());
+    } else {
+        mix(&[0]);
+    }
+    mix(&[u8::from(lobby.same_heroes)]);
+    mix(&[lobby.slot.map_or(u8::MAX, |s| s.0)]);
+    mix(&(lobby.seats.len() as u32).to_le_bytes());
+    for seat in lobby.seats {
+        mix(&[
+            seat.slot.0,
+            match seat.team {
+                dotaoss_proto::Team::Radiant => 1,
+                dotaoss_proto::Team::Dire => 2,
+                _ => 0,
+            },
+            match seat.role {
+                Some(Role::Player) => 1,
+                Some(Role::Bot) => 2,
+                Some(Role::Spectator) => 3,
+                Some(Role::Referee) => 4,
+                None => 0,
+            },
+            u8::from(seat.ready),
+        ]);
+        mix(&seat.hero.map_or(u16::MAX, |h| h.0).to_le_bytes());
+        mix(&(seat.name.len() as u32).to_le_bytes());
+        mix(seat.name.as_bytes());
+    }
+    let pick_tag: u8 = match lobby.pick {
+        dotaoss_proto::PickPhase::Waiting => 0,
+        dotaoss_proto::PickPhase::Selecting { .. } => 1,
+        dotaoss_proto::PickPhase::CaptainsMode(_) => 2,
+        dotaoss_proto::PickPhase::Tactical { .. } => 3,
+        dotaoss_proto::PickPhase::Late { .. } => 4,
+    };
+    mix(&[pick_tag]);
+    hash.max(1)
 }

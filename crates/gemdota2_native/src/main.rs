@@ -59,17 +59,19 @@ enum Launch {
         keymap: Option<String>,
         pack: Option<String>,
         recordings_dir: Option<PathBuf>,
+        server: Option<String>,
         local_server: Option<String>,
     },
     Menu {
         keymap: Option<String>,
         pack: Option<String>,
         recordings_dir: Option<PathBuf>,
+        server: Option<String>,
         local_server: Option<String>,
     },
 }
 
-const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] [--replays-dir DIR] [--local-server ADDR] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator] | --pack DIR [--keymap TEMPLATE] [--replays-dir DIR] [--local-server ADDR]";
+const USAGE: &str = "usage: gemdota2_native [--probe] ADDRESS NAME [--pack DIR] [--keymap TEMPLATE] [--replays-dir DIR] [--server ADDR] [--local-server ADDR] | --replay FILE [--pack DIR] [--keymap TEMPLATE] [--perspective radiant|dire|spectator] | --pack DIR [--keymap TEMPLATE] [--replays-dir DIR] [--server ADDR] [--local-server ADDR]";
 
 fn parse_args() -> io::Result<Launch> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,6 +80,7 @@ fn parse_args() -> io::Result<Launch> {
     let mut recording: Option<String> = None;
     let mut pack: Option<String> = None;
     let mut recordings_dir: Option<PathBuf> = None;
+    let mut server: Option<String> = None;
     let mut local_server: Option<String> = None;
     let mut perspective = Perspective::Spectator;
     let mut keymap: Option<String> = None;
@@ -94,6 +97,10 @@ fn parse_args() -> io::Result<Launch> {
             }
             "--replays-dir" if i + 1 < args.len() => {
                 recordings_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--server" if i + 1 < args.len() => {
+                server = Some(args[i + 1].clone());
                 i += 2;
             }
             "--local-server" if i + 1 < args.len() => {
@@ -129,6 +136,7 @@ fn parse_args() -> io::Result<Launch> {
             keymap,
             pack,
             recordings_dir,
+            server,
             local_server,
         });
     }
@@ -137,6 +145,7 @@ fn parse_args() -> io::Result<Launch> {
             keymap,
             pack,
             recordings_dir,
+            server,
             local_server,
         });
     }
@@ -146,7 +155,11 @@ fn parse_args() -> io::Result<Launch> {
     let address = positional.remove(0);
     let name = positional.remove(0);
     if probe {
-        if keymap.is_some() || pack.is_some() || recordings_dir.is_some() || local_server.is_some()
+        if keymap.is_some()
+            || pack.is_some()
+            || recordings_dir.is_some()
+            || server.is_some()
+            || local_server.is_some()
         {
             return Err(io::Error::other(USAGE));
         }
@@ -170,7 +183,7 @@ fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
             return Vec::new();
         }
     };
-    let mut paths: Vec<PathBuf> = entries
+    let mut paths: Vec<(std::time::SystemTime, PathBuf)> = entries
         .filter_map(|e| e.ok().map(|entry| entry.path()))
         .filter(|p| {
             p.is_file()
@@ -178,19 +191,25 @@ fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
                     .and_then(|ext| ext.to_str())
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("drp"))
         })
+        .map(|p| {
+            let mtime = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (mtime, p)
+        })
         .collect();
-    paths.sort();
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     paths.truncate(MAX_SCANNED_RECORDINGS);
     let mut out = Vec::with_capacity(paths.len());
-    for path in paths {
+    for (_, path) in paths {
         let label = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("recording.drp")
             .to_owned();
         let mut head = [0_u8; 40];
-        let compat = match File::open(&path).and_then(|mut f| f.read(&mut head)) {
-            Ok(read) => inspect_recording_preamble(&head[..read]),
+        let compat = match File::open(&path).and_then(|mut f| f.read_exact(&mut head)) {
+            Ok(()) => inspect_recording_preamble(&head),
             Err(_) => RecordingCompatibility::InvalidHeader,
         };
         let (compatible, status_note) = match compat {
@@ -272,8 +291,13 @@ impl WindowHost {
     }
 
     fn sync_net(&mut self) {
-        let messages = match &mut self.net {
-            Some(net) => net.poll(),
+        let (messages, closed, mismatch) = match &mut self.net {
+            Some(net) => {
+                let messages = net.poll();
+                let closed = net.is_closed();
+                let mismatch = closed.then(|| net.build_mismatch()).flatten();
+                (messages, closed, mismatch)
+            }
             None => return,
         };
         let mut disconnect = false;
@@ -289,6 +313,15 @@ impl WindowHost {
             self.net = None;
             return;
         }
+        if closed {
+            self.net = None;
+            let reason = mismatch.map_or_else(
+                || Some("Connection closed by server".to_owned()),
+                |err| Some(format!("Server build mismatch: {err}")),
+            );
+            self.presenter.on_transport_closed(reason);
+            return;
+        }
         self.flush_net();
     }
 
@@ -301,24 +334,52 @@ impl WindowHost {
     }
 
     fn connect_to_server(&mut self, address: &str, name: String, role: Role) {
+        self.net = None;
+        let at = self.now();
         match Net::connect_with(address, Redial::OFF) {
             Ok(net) => {
                 self.net = Some(net);
-                let at = self.now();
-                if self.presenter.phase() == gemdota2_present::api::Phase::Offline
-                    && let Err(err) = self.presenter.input(at, Input::Connect { name, role })
-                {
-                    eprintln!("connect error: {err}");
-                    self.presenter
-                        .report_connection_error(format!("connect to {address} failed: {err}"));
+                if self.presenter.phase() != gemdota2_present::api::Phase::Connecting {
+                    if self.presenter.phase() != gemdota2_present::api::Phase::Offline {
+                        self.presenter.reset_network(at);
+                    }
+                    if let Err(err) = self.presenter.input(at, Input::Connect { name, role }) {
+                        eprintln!("connect error: {err}");
+                        self.net = None;
+                        self.presenter.reset_network(at);
+                        self.presenter
+                            .report_connection_error(format!("connect to {address} failed: {err}"));
+                        return;
+                    }
                 }
                 self.flush_net();
             }
             Err(err) => {
                 eprintln!("connect to {address} failed: {err}");
+                self.presenter.reset_network(at);
                 self.presenter
                     .report_connection_error(format!("connect to {address} failed: {err}"));
             }
+        }
+    }
+
+    fn disconnect_from_server(&mut self) {
+        self.flush_net();
+        self.net = None;
+        let at = self.now();
+        if self.presenter.phase() != gemdota2_present::api::Phase::Offline {
+            self.presenter.reset_network(at);
+        }
+    }
+
+    fn refresh_recordings(&mut self) {
+        let scan_dir = self.recordings_dir.clone().or_else(|| {
+            let fallback = PathBuf::from("replays");
+            fallback.is_dir().then_some(fallback)
+        });
+        if let Some(dir) = scan_dir {
+            self.presenter
+                .set_local_recordings(scan_recordings_dir(&dir));
         }
     }
 
@@ -386,6 +447,8 @@ impl WindowHost {
                     name,
                     role,
                 } => self.connect_to_server(&address, name, role),
+                HostCommand::Disconnect => self.disconnect_from_server(),
+                HostCommand::RefreshRecordings => self.refresh_recordings(),
                 HostCommand::LaunchPractice => {
                     if let Some(addr) = self.local_server.clone() {
                         self.connect_to_server(&addr, "Player".to_owned(), Role::Player);
@@ -670,12 +733,16 @@ fn main() -> io::Result<()> {
             keymap,
             pack,
             recordings_dir,
+            server,
             local_server,
         } => {
             let bytes = std::fs::read(&path)?;
             let session = Match::recording(bytes, start, perspective)
                 .map_err(|e| io::Error::other(e.to_string()))?;
             let mut presenter = Presenter::new(session, start, INITIAL_SIZE);
+            if let Some(addr) = server {
+                presenter.set_connect_target(addr, "Player".to_owned());
+            }
             if let Some(dir) = &pack {
                 mount_pack_dir(&mut presenter, dir, start)?;
             }
@@ -690,9 +757,13 @@ fn main() -> io::Result<()> {
             keymap,
             pack,
             recordings_dir,
+            server,
             local_server,
         } => {
             let mut presenter = Presenter::new(Match::network(), start, INITIAL_SIZE);
+            if let Some(addr) = server {
+                presenter.set_connect_target(addr, "Player".to_owned());
+            }
             if let Some(dir) = &pack {
                 mount_pack_dir(&mut presenter, dir, start)?;
             }

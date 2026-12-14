@@ -406,6 +406,44 @@ impl<S: SessionPort> ClientApp<S> {
         }
     }
 
+    /// Reset per-session network/lobby/match state back to `Phase::Offline` while
+    /// preserving mounted pack `Resources`.
+    pub fn reset_session(&mut self, session: S) {
+        self.session = session;
+        self.queue = Queue::default();
+        self.outbox.clear();
+        self.reposition = None;
+        self.phase = Phase::Offline;
+        self.viewpoint = Viewpoint {
+            perspective: Perspective::Spectator,
+            focus: None,
+        };
+        self.chat.clear();
+        self.kills.clear();
+        self.known_heroes.clear();
+        self.multikills.clear();
+        self.reposition_target = None;
+        self.world = None;
+        self.selected = None;
+        self.rejection = None;
+        self.receipt = None;
+        self.last_consumed_raw = None;
+        self.bumped_at = None;
+    }
+
+    /// Transition an active network session to `Phase::Disconnected` when the host
+    /// transport closes unexpectedly.
+    pub fn mark_disconnected(&mut self) {
+        if matches!(self.phase, Phase::Offline | Phase::Ended(_)) {
+            return;
+        }
+        self.phase = Phase::Disconnected;
+        self.world = None;
+        self.selected = None;
+        self.outbox.clear();
+        self.reposition = None;
+    }
+
     pub fn quotes<'a>(
         &'a self,
         frame: &'a WorldFrame<'_>,

@@ -861,7 +861,7 @@ impl MatchHud {
             speed_quarters,
             progress,
             perspective,
-            player_perspective: false,
+            player_perspective: snap.viewpoint.focus.is_some(),
             allow_radiant,
             allow_dire,
             allow_spectator,
