@@ -146,6 +146,10 @@ impl ChatLine {
         };
         Ok(Self { at, heard, message })
     }
+
+    pub fn message(&self) -> Option<&hud::Message> {
+        self.message.as_ref()
+    }
 }
 
 pub struct MatchHud {

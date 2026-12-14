@@ -95,8 +95,11 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTAHeroGridNew",
     "DOTAHudPreGame",
     "DOTAHeroInspect",
+    "DOTASimpleHeroDescription",
     "DOTAHudHeroPickingPlayer",
     "DOTAHeroPickingCaptainsModePicksBans",
+    "DOTAHeroPickingMinimap",
+    "DOTAHeroPickingTeamComposition",
 ];
 
 const EXTRA_LAYOUT_PATHS: &[&str] = &[
@@ -567,12 +570,12 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         hud_art.minimap_art = schedule_minimap_art(&install, &mut plan)?;
 
         // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
-        // indexed directly into `HudArt` (zero runtime path synthesis).
+        // indexed directly into `HudArt` (zero runtime path synthesis). Cook all roster hero
+        // portraits so Hero Pick and the Heroes grid always display the complete stock roster.
         let mut hero_art_map: BTreeMap<u16, HeroArt> = BTreeMap::new();
-        for hero_name in &selected_heroes {
-            let Some(hero_id) = dotaoss_core::hero_by_key(hero_name) else {
-                continue;
-            };
+        for hero_def in &dotaoss_core::HEROES {
+            let hero_name = hero_def.key;
+            let hero_id = hero_def.id;
             let mut schedule_opt = |path: String| -> Result<Option<Link<Texture>>> {
                 if install.contains(&path) {
                     Ok(Some(plan.texture(&path, Class::Interface, Role::Colour)?))
@@ -600,6 +603,9 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             }
         }
         hud_art.heroes = hero_art_map.into_values().collect();
+        if install.contains("scripts/npc/npc_heroes.txt") {
+            schedule_kv_tree(&install, &mut plan, "scripts/npc/npc_heroes.txt")?;
+        }
 
         let ability_ids: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
             .iter()

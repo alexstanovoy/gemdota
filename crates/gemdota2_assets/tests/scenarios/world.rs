@@ -276,7 +276,7 @@ fn pack_v8_cooked_fields_roundtrip() {
         assets.get(pack.key(minimap_link).expect("minimap key")),
         AssetState::Ready(_)
     ));
-    assert_eq!(desc.hud_art.heroes.len(), 2);
+    assert!(desc.hud_art.heroes.len() >= 2);
     for h in &desc.hud_art.heroes {
         for link in [h.portrait, h.selection_portrait, h.minimap_icon]
             .into_iter()

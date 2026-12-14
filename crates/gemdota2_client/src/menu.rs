@@ -10,8 +10,8 @@ use gemdota2_assets::{Link, Texture};
 use gemdota2_audio::AudioGains;
 use gemdota2_draw::{OverlayFrame, ResidencyKey, overlay::Publication};
 use gemdota2_engine::api::{
-    CameraRig, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective, Phase,
-    SelectionAction, SelectionScreen, action_hotkey,
+    CameraRig, ChatLine, Chord, Gesture, Input, Instant, Keys, LobbyView, PaintRegion, Perspective,
+    Phase, SelectionAction, SelectionScreen, action_hotkey,
 };
 use gemdota2_ui::{
     Locale, PanelId, PlayerText, Pointer, PointerEvent, Ui, UiTime, Viewport,
@@ -1227,6 +1227,15 @@ impl MenuStage {
             .present(UiTime::from_micros(at.nanos() / 1000))
             .map_err(|e| ClientError::Ui(format!("settings present: {e:?}")))?;
         Ok(Some(&settings.ui))
+    }
+
+    pub fn sync_selection_chat(&mut self, chat: &VecDeque<ChatLine>) -> Result<(), ClientError> {
+        let Some((screen, _)) = &mut self.selection else {
+            return Ok(());
+        };
+        screen
+            .bind_chat(chat)
+            .map_err(|e| ClientError::Ui(format!("selection chat bind: {e:?}")))
     }
 
     pub fn bind_selection_for_frame(

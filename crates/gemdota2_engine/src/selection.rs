@@ -1,13 +1,32 @@
 //! Lobby-authorized hero selection (All Pick and Captains Mode).
 //! Inspection and hero search are local until a stock Lock-In / Captain / Ban / Pick
 //! button fires. Final admission checks the current roster once more in ClientApp.
-use crate::api::{DraftAction, Input, Instant, LobbyView};
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use dotaoss_proto::{Attribute, CaptainsModePhase, Fixed, HeroId, PickPhase, Team, TickRate};
+use crate::{
+    api::{DraftAction, Input, Instant, LobbyView},
+    ui::ChatLine,
+};
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    vec::Vec,
+};
+use dotaoss_proto::{
+    Attribute, Audience, CaptainsModePhase, Fixed, HeroId, PickPhase, Team, TickRate,
+};
 use gemdota2_ui::{
     Error, Image, LocKey, Locale, PanelId, PlayerText, Pointer, PointerEvent, Stock, Ui, UiTime,
     Work, hud, menu,
 };
+
+/// Stock hero metadata parsed from `scripts/npc/heroes/{key}.txt` + English locale.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroMeta {
+    pub complexity: u8,
+    pub roles: [u8; menu::HeroRole::COUNT],
+    pub description: Option<LocKey>,
+    pub abilities: Vec<Image>,
+    pub similar: [Option<Image>; 3],
+}
 
 pub enum SelectionAction {
     Inspect(HeroId),
@@ -26,6 +45,8 @@ pub struct SelectionScreen {
     local_cm_picks: Vec<(hud::HeroId, LocKey, bool)>,
     inspected: Option<HeroId>,
     search_query: String,
+    chat_draft: String,
+    chat_messages: Vec<hud::Message>,
     locked: bool,
     last_stage: menu::DraftStage,
     dirty: bool,
@@ -41,7 +62,17 @@ impl SelectionScreen {
         stock: Stock<'_>,
         locale: &Locale,
         roster: &[HeroId],
+        portrait: impl FnMut(HeroId) -> Option<Image>,
+    ) -> Result<Self, Error> {
+        Self::mount_with_meta(stock, locale, roster, portrait, |_| HeroMeta::default())
+    }
+
+    pub fn mount_with_meta(
+        stock: Stock<'_>,
+        locale: &Locale,
+        roster: &[HeroId],
         mut portrait: impl FnMut(HeroId) -> Option<Image>,
+        mut meta: impl FnMut(HeroId) -> HeroMeta,
     ) -> Result<Self, Error> {
         if roster.len() > dotaoss_core::HERO_COUNT {
             return Err(Error::Limit("hero pool"));
@@ -49,6 +80,9 @@ impl SelectionScreen {
         let mut cards = Vec::with_capacity(roster.len());
         let mut hero_names = BTreeMap::new();
         let mut hero_portraits = BTreeMap::new();
+        let mut descriptions = Vec::new();
+        let mut abilities = Vec::new();
+        let mut similars = Vec::new();
         for &hero in roster {
             let definition =
                 dotaoss_core::hero_def(hero).ok_or(Error::InvalidBinding("unknown hero"))?;
@@ -60,20 +94,45 @@ impl SelectionScreen {
             };
             let name = locale.token(definition.key)?;
             let img = portrait(hero);
+            let hero_meta = meta(hero);
             hero_names.insert(hero, name.clone());
             if let Some(p) = img.clone() {
                 hero_portraits.insert(hero, p);
+            }
+            if let Some(desc) = hero_meta.description {
+                descriptions.push((hero_key(hero), desc));
+            }
+            if !hero_meta.abilities.is_empty() {
+                abilities.push((hero_key(hero), hero_meta.abilities));
+            }
+            if hero_meta.similar.iter().any(Option::is_some) {
+                similars.push((hero_key(hero), hero_meta.similar));
             }
             cards.push(menu::Hero {
                 id: hero_key(hero),
                 attribute,
                 name,
                 portrait: img,
-                stats: compute_inspect_stats(hero, definition),
+                stats: compute_inspect_stats(
+                    hero,
+                    definition,
+                    hero_meta.complexity,
+                    hero_meta.roles,
+                ),
             });
         }
+        let mut screen = menu::HeroPick::mount(stock, &cards)?;
+        for (key, desc) in descriptions {
+            screen.set_hero_description(key, desc);
+        }
+        for (key, icons) in abilities {
+            screen.set_hero_abilities(key, icons);
+        }
+        for (key, icons) in similars {
+            screen.set_similar_hero_icons(key, icons);
+        }
         Ok(Self {
-            screen: menu::HeroPick::mount(stock, &cards)?,
+            screen,
             roster: roster.to_vec(),
             hero_names,
             hero_portraits,
@@ -82,6 +141,8 @@ impl SelectionScreen {
             local_cm_picks: Vec::new(),
             inspected: None,
             search_query: String::new(),
+            chat_draft: String::new(),
+            chat_messages: Vec::new(),
             locked: false,
             last_stage: menu::DraftStage::AllPick,
             dirty: true,
@@ -138,6 +199,50 @@ impl SelectionScreen {
             self.search_query.clear();
             self.dirty = true;
         }
+    }
+
+    pub fn chat_focused(&self) -> bool {
+        self.screen.chat_focused()
+    }
+
+    pub fn focus_chat(&mut self, focused: bool) {
+        self.screen.focus_chat(focused);
+    }
+
+    pub fn push_chat_char(&mut self, ch: char) {
+        if self.chat_draft.len() < 160 && !ch.is_control() {
+            self.chat_draft.push(ch);
+        }
+    }
+
+    pub fn backspace_chat(&mut self) {
+        self.chat_draft.pop();
+    }
+
+    pub fn clear_chat_draft(&mut self) {
+        self.chat_draft.clear();
+    }
+
+    pub fn submit_chat(&mut self) -> Option<Input> {
+        let text = self.chat_draft.trim();
+        let cmd = (!text.is_empty()).then(|| Input::Chat {
+            audience: Audience::Team,
+            text: String::from(text),
+        });
+        self.chat_draft.clear();
+        self.screen.focus_chat(false);
+        cmd
+    }
+
+    pub fn bind_chat(&mut self, chat: &VecDeque<ChatLine>) -> Result<(), Error> {
+        self.chat_messages.clear();
+        for line in chat {
+            if let Some(msg) = line.message() {
+                self.chat_messages.push(msg.clone());
+            }
+        }
+        let draft = (!self.chat_draft.is_empty()).then_some(self.chat_draft.as_str());
+        self.screen.bind_chat(&self.chat_messages, draft)
     }
 
     pub fn bind(&mut self, at: Instant, lobby: LobbyView<'_>) -> Result<Work, Error> {
@@ -350,6 +455,25 @@ impl SelectionScreen {
                 }
                 SelectionAction::Submit(Input::LockIn(id))
             }
+            menu::PickAction::Random => {
+                if lobby.locked() {
+                    return Ok(None);
+                }
+                let Some(key) = self.screen.random_available() else {
+                    return Ok(None);
+                };
+                let id = resolve(key)?;
+                if !lobby.available(id) {
+                    return Ok(None);
+                }
+                SelectionAction::Submit(Input::LockIn(id))
+            }
+            menu::PickAction::ToggleFilter(filter) => {
+                self.screen.toggle_filter(filter);
+                self.dirty = true;
+                self.bind(at, lobby)?;
+                return Ok(None);
+            }
             menu::PickAction::BecomeCaptain => {
                 let Some(slot) = lobby.slot else {
                     return Ok(None);
@@ -399,6 +523,8 @@ fn fixed_to_millis(value: Fixed) -> i64 {
 fn compute_inspect_stats(
     hero: HeroId,
     definition: &dotaoss_core::HeroDef,
+    complexity: u8,
+    roles: [u8; menu::HeroRole::COUNT],
 ) -> Option<menu::HeroInspectStats> {
     let data = dotaoss_core::hero_data(hero)?;
     let attrs = dotaoss_core::attributes_at_level(definition.unit, 1);
@@ -437,7 +563,8 @@ fn compute_inspect_stats(
             + dotaoss_core::agility_attack_speed(attrs).to_int(),
         attack_range: data.attack_range,
         melee: data.melee,
-        complexity: 0,
+        complexity,
+        roles,
     })
 }
 

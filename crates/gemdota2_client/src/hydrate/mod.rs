@@ -19,7 +19,8 @@ use gemdota2_audio::{
 };
 use gemdota2_draw::Blend;
 use gemdota2_engine::api::{
-    Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen, Soundtrack, TickRate,
+    HeroMeta, Instant, MatchHud, MinimapSprites, PaintRegion, PickMesh, SelectionScreen,
+    Soundtrack, TickRate,
 };
 use gemdota2_particles::bridge::{self, AssetId, AssetKind, Decoded, Resources, SystemDefinition};
 use gemdota2_ui::{
@@ -27,7 +28,7 @@ use gemdota2_ui::{
     Viewport,
     draw::{DrawList, Source as DrawSource},
     hud::Hud,
-    menu::{Dashboard, Settings},
+    menu::{Dashboard, HeroRole, Settings},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1077,6 +1078,7 @@ pub fn build_selection_with_shared(
     };
 
     let mut selection_portraits: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    let mut hero_minimap_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
     for entry in &desc.hud_art.heroes {
         let id = HeroId(entry.hero_id);
         let link = entry.selection_portrait.or(entry.portrait);
@@ -1085,9 +1087,91 @@ pub fn build_selection_with_shared(
         {
             selection_portraits.insert(id, img);
         }
+        if let Some(link) = entry.minimap_icon
+            && let Some(img) = register_texture(link).ok()?
+        {
+            hero_minimap_icons.insert(id, img);
+        }
+    }
+    let mut ability_icons: BTreeMap<AbilityId, UiImage> = BTreeMap::new();
+    for entry in &desc.hud_art.abilities {
+        if let Some(img) = register_texture(entry.texture).ok()? {
+            ability_icons.insert(AbilityId(entry.id), img);
+        }
     }
 
     let saw_pending = Cell::new(false);
+    let mut hero_meta: BTreeMap<HeroId, HeroMeta> = BTreeMap::new();
+    let mut dota_id_to_hero: BTreeMap<u16, HeroId> = BTreeMap::new();
+    let mut raw_similars: Vec<(HeroId, String)> = Vec::new();
+    for def in &dotaoss_core::HEROES {
+        let mut meta = HeroMeta {
+            description: shared.locale.token(&format!("{}_npedesc1", def.key)).ok(),
+            abilities: def
+                .abilities
+                .iter()
+                .filter_map(|ab| ability_icons.get(ab).cloned())
+                .take(6)
+                .collect(),
+            ..HeroMeta::default()
+        };
+        let script_path = format!("scripts/npc/heroes/{}.txt", def.key);
+        if let Ok(bytes) = read_sound_entry_checked(pack, assets, &script_path, &saw_pending)
+            && let Ok(raw) = heatel::keyvalues::text(&bytes)
+            && let Ok(tree) = heatel::keyvalues::parse_ordered(raw)
+            && let Some(block) = tree.get("DOTAHeroes").and_then(|v| v.get(def.key))
+        {
+            let mut role_str: Option<&str> = None;
+            let mut levels_str: Option<&str> = None;
+            for (k, v) in block.children() {
+                let Some(val) = v.as_str() else {
+                    continue;
+                };
+                if k.eq_ignore_ascii_case("HeroID") {
+                    if let Ok(dota_id) = val.trim().parse::<u16>() {
+                        dota_id_to_hero.insert(dota_id, def.id);
+                    }
+                } else if k.eq_ignore_ascii_case("Complexity") {
+                    meta.complexity = val.trim().parse::<u8>().unwrap_or(0);
+                } else if k.eq_ignore_ascii_case("Role") {
+                    role_str = Some(val);
+                } else if k.eq_ignore_ascii_case("Rolelevels") {
+                    levels_str = Some(val);
+                } else if k.eq_ignore_ascii_case("SimilarHeroes") {
+                    raw_similars.push((def.id, val.to_owned()));
+                }
+            }
+            if let Some(names) = role_str {
+                let mut level_iter = levels_str.into_iter().flat_map(|s| s.split(','));
+                for name in names.split(',') {
+                    let level = level_iter
+                        .next()
+                        .and_then(|s| s.trim().parse::<u8>().ok())
+                        .unwrap_or(1);
+                    if let Some(role) = HeroRole::from_kv_name(name) {
+                        meta.roles[role as usize] = level;
+                    }
+                }
+            }
+        }
+        hero_meta.insert(def.id, meta);
+    }
+    for (hero_id, raw) in raw_similars {
+        if let Some(meta) = hero_meta.get_mut(&hero_id) {
+            let mut iter = raw.split(',');
+            for slot in &mut meta.similar {
+                *slot = iter
+                    .next()
+                    .and_then(|s| s.trim().parse::<u16>().ok())
+                    .and_then(|dota_id| dota_id_to_hero.get(&dota_id).copied())
+                    .and_then(|hid| hero_minimap_icons.get(&hid).cloned());
+            }
+        }
+    }
+    if saw_pending.get() {
+        return None;
+    }
+
     let stock = Stock::new(
         DocumentId::new(4).expect("nonzero doc id"),
         vp,
@@ -1098,9 +1182,13 @@ pub fn build_selection_with_shared(
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
     let roster: Vec<HeroId> = dotaoss_core::HEROES.iter().map(|h| h.id).collect();
-    let mut selection = match SelectionScreen::mount(stock, &shared.locale, &roster, |id| {
-        selection_portraits.get(&id).cloned()
-    }) {
+    let mut selection = match SelectionScreen::mount_with_meta(
+        stock,
+        &shared.locale,
+        &roster,
+        |id| selection_portraits.get(&id).cloned(),
+        |id| hero_meta.remove(&id).unwrap_or_default(),
+    ) {
         Ok(sel) => sel,
         Err(_) => {
             if saw_pending.get() {

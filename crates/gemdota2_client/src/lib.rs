@@ -1602,12 +1602,37 @@ impl Client {
             if !down {
                 return Ok(());
             }
-            match code {
-                "Escape" => sel.clear_search(),
-                "Backspace" => sel.backspace_search(),
-                _ => {
-                    if let Some(ch) = w3c_printable_char(code, modifiers) {
-                        sel.push_search_char(ch);
+            if sel.chat_focused() {
+                let submitted = match code {
+                    "Escape" => {
+                        sel.clear_chat_draft();
+                        sel.focus_chat(false);
+                        None
+                    }
+                    "Enter" | "NumpadEnter" => sel.submit_chat(),
+                    "Backspace" => {
+                        sel.backspace_chat();
+                        None
+                    }
+                    _ => {
+                        if let Some(ch) = w3c_printable_char(code, modifiers) {
+                            sel.push_chat_char(ch);
+                        }
+                        None
+                    }
+                };
+                if let Some(cmd) = submitted {
+                    self.input(at, cmd)?;
+                }
+            } else {
+                match code {
+                    "Enter" | "NumpadEnter" => sel.focus_chat(true),
+                    "Escape" => sel.clear_search(),
+                    "Backspace" => sel.backspace_search(),
+                    _ => {
+                        if let Some(ch) = w3c_printable_char(code, modifiers) {
+                            sel.push_search_char(ch);
+                        }
                     }
                 }
             }
@@ -2345,6 +2370,9 @@ impl Client {
             self.last_active_surface = target_surface;
         }
 
+        if phase == Phase::Selecting {
+            self.menu.sync_selection_chat(snap.chat)?;
+        }
         let page_keys = self.overlay_pages.keys();
         let (ui_ready, mut overlay, detected_offscreen) = match target_surface {
             ActiveSurface::Settings | ActiveSurface::Selection | ActiveSurface::Dashboard => {

@@ -6,8 +6,8 @@ use crate::{
     PageFormat, PresentError, Presenter,
 };
 use dotaoss_proto::{
-    CaptainsModePhase, CaptainsModeState, LobbySlot, PickPhase, PlayerId, Role, SeatKey, ServerMsg,
-    SlotId, Team, TickMode, UnitView, Vec2, WorldView,
+    Audience, Body, CaptainsModePhase, CaptainsModeState, Heard, Line, LobbySlot, PickPhase,
+    PlayerId, Role, SeatKey, ServerMsg, SlotId, Speaker, Team, TickMode, UnitView, Vec2, WorldView,
 };
 use gemdota2_assets::{Link, Model, Texture, World};
 use gemdota2_client::hydrate::HydrationCache;
@@ -1322,10 +1322,12 @@ fn prepare_capture_scene_cpu(
             let mut slots = Vec::with_capacity(10);
             for i in 0..10_u8 {
                 let team = if i < 5 { Team::Radiant } else { Team::Dire };
-                let picked = if i == 1 {
-                    dotaoss_core::HEROES.get(1).map(|h| h.id)
-                } else {
-                    None
+                let picked = match i {
+                    1 => dotaoss_core::HEROES.get(1).map(|h| h.id),
+                    2 => dotaoss_core::HEROES.get(4).map(|h| h.id),
+                    5 => dotaoss_core::HEROES.get(2).map(|h| h.id),
+                    6 => dotaoss_core::HEROES.get(5).map(|h| h.id),
+                    _ => None,
                 };
                 slots.push(LobbySlot {
                     slot: SlotId(i),
@@ -1366,8 +1368,32 @@ fn prepare_capture_scene_cpu(
                     heroes: pool,
                 },
             )?;
-            presenter.hydrate_pack(t2);
-            t2
+            let t3 = advance_ns(t2, STEP_GAP_NANOS)?;
+            presenter.on_server_msg(
+                t3,
+                ServerMsg::Heard(Heard {
+                    tick: None,
+                    from: Speaker::Seat(SlotId(1)),
+                    line: Line {
+                        to: Audience::Team,
+                        body: Body::Text("Heading offlane, any support?".into()),
+                    },
+                }),
+            )?;
+            let t4 = advance_ns(t3, STEP_GAP_NANOS)?;
+            presenter.on_server_msg(
+                t4,
+                ServerMsg::Heard(Heard {
+                    tick: None,
+                    from: Speaker::Seat(SlotId(2)),
+                    line: Line {
+                        to: Audience::Team,
+                        body: Body::Text("Got you covered, picking now.".into()),
+                    },
+                }),
+            )?;
+            presenter.hydrate_pack(t4);
+            t4
         }
     };
 

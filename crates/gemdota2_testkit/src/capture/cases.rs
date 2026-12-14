@@ -35,6 +35,8 @@ pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
     "menu_dashboard_home_play_replays",
     "menu_dashboard_popup_blur",
     "menu_settings_video_and_hotkeys",
+    "menu_settings_options",
+    "menu_settings_audio",
     "menu_settings_over_hud",
     "menu_hero_pick_and_draft",
 ];
@@ -2410,10 +2412,26 @@ fn verify_menu_hero_pick_and_draft(cap: &FrameCapture) -> Vec<String> {
     }
     for required in [
         "HeroGrid",
+        "Footer",
+        "Filters",
+        "CarryButton",
+        "SupportButton",
+        "MeleeButton",
+        "RangedButton",
+        "Complexity1Button",
+        "HeroSelectionText",
+        "GameModeLabel",
+        "PickModePickPhase",
+        "HeroPickMinimap",
+        "Chat",
+        "ChatInput",
+        "RandomButton",
         "HeroInspect",
         "LockInButton",
         "ClockLabel",
         "TeamPickSlot0",
+        "TeamPickSlot1",
+        "TeamPickSlot5",
         "CategoryStrength",
         "CategoryAgility",
         "CategoryIntelligence",
@@ -2422,6 +2440,47 @@ fn verify_menu_hero_pick_and_draft(cap: &FrameCapture) -> Vec<String> {
         if find_panel(&cap.ui.panels, required).is_none() {
             errs.push(format!("missing visible Hero Pick panel {required}"));
         }
+    }
+    let hero_portraits_rendered = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible && p.id == "HeroImage" && p.has_image)
+        .count();
+    if hero_portraits_rendered < 100 {
+        errs.push(format!(
+            "expected >= 100 visible hero portraits across full Hero Pick grid, got {hero_portraits_rendered}"
+        ));
+    }
+    if let Some(banner) = find_panel(&cap.ui.panels, "HeroSelectionText") {
+        let text = banner.text.as_deref().unwrap_or("");
+        if text.is_empty() || text.starts_with('#') || text.contains('{') || banner.opacity_q16 <= 0
+        {
+            errs.push(format!(
+                "expected visible localized #HeroSelectionText banner, got text={text:?} opacity={}",
+                banner.opacity_q16
+            ));
+        }
+    }
+    let has_pregame_chat = cap.ui.panels.iter().any(|p| {
+        p.visible
+            && p.id == "ChatLine0"
+            && p.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Player2") && t.contains("offlane"))
+    });
+    if !has_pregame_chat {
+        errs.push("expected visible pre-game team chat line in DOTAChat#Chat".into());
+    }
+    let has_unresolved = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .any(|t| t.starts_with('#') || t.contains("{s:") || t.contains("{d:"));
+    if has_unresolved {
+        errs.push("Hero Pick rendered an unresolved #token or {s:/{d: placeholder".into());
     }
     let inspect_name = find_panel(&cap.ui.panels, "HeroInspectHeroName")
         .and_then(|p| p.text.as_deref())

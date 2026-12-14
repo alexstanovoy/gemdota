@@ -919,7 +919,12 @@ fn pick_grid_inspects_authorized_heroes_and_prevents_banned_locks() {
         .unwrap();
     screen.ui.present(at(1_000_000)).unwrap();
     let ui = &screen.ui;
-    assert!(ui.resolve(ui.root(), "Footer").is_err());
+    assert!(
+        ui.panel(ui.resolve(ui.root(), "Footer").unwrap())
+            .unwrap()
+            .geometry
+            .visible
+    );
     let card = ui.panel(screen.card(roster[1].id).unwrap()).unwrap();
     assert!(card.classes.iter().any(|s| s == "Banned"));
     assert!(!card.geometry.hittable);
@@ -3550,7 +3555,19 @@ fn stock_scoreboard_empty_rows_hide_report_talent_aghs_and_avatar() {
 
 #[test]
 fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
-    use gemdota2_ui::menu::{Attribute, Availability, Hero, HeroInspectStats, HeroPick, PickView};
+    use gemdota2_ui::{
+        PlayerText,
+        hud::{Channel, Message},
+        menu::{
+            Attribute, Availability, Hero, HeroFilter, HeroInspectStats, HeroPick, HeroRole,
+            PickView,
+        },
+    };
+    let mut axe_roles = [0u8; HeroRole::COUNT];
+    axe_roles[HeroRole::Initiator as usize] = 3;
+    axe_roles[HeroRole::Durable as usize] = 3;
+    axe_roles[HeroRole::Disabler as usize] = 2;
+    axe_roles[HeroRole::Carry as usize] = 1;
     let roster = vec![Hero {
         id: gemdota2_ui::hud::HeroId::new(1).unwrap(),
         attribute: Attribute::Strength,
@@ -3575,6 +3592,7 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
             attack_range: 150,
             melee: true,
             complexity: 1,
+            roles: axe_roles,
         }),
     }];
     let mut screen = HeroPick::mount(mount(57), &roster).unwrap();
@@ -3592,6 +3610,17 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
         captains: None,
     };
     screen.bind(at(0), view).unwrap();
+    screen
+        .bind_chat(
+            &[Message {
+                channel: Channel::Allies,
+                sender: PlayerText::new("Player2").unwrap(),
+                body: PlayerText::new("gl hf").unwrap(),
+                expired: false,
+            }],
+            Some("picking offlane"),
+        )
+        .unwrap();
     // Advance past #PickDescription's 280ms opacity transition.
     screen.ui.present(at(350_000)).unwrap();
 
@@ -3618,6 +3647,44 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
             .iter()
             .any(|c| c == "InspectHeroComplexity1")
     );
+    // Full stock DOTAHudPreGame + DOTAHeroGridNew widgets are mounted (zero pruning).
+    assert!(ui.resolve(ui.root(), "HeroPickTeamComposition").is_ok());
+    for required in [
+        "Footer",
+        "Filters",
+        "CarryButton",
+        "MeleeButton",
+        "Complexity1Button",
+        "HeroPickMinimap",
+        "Chat",
+        "ChatInput",
+        "RandomButton",
+        "HeroSelectionText",
+        "GameModeLabel",
+        "PickModePickPhase",
+    ] {
+        let id = ui
+            .resolve(ui.root(), required)
+            .unwrap_or_else(|e| panic!("missing full stock Hero Pick panel {required}: {e:?}"));
+        assert!(
+            ui.panel(id).unwrap().geometry.visible,
+            "expected stock Hero Pick panel {required} visible"
+        );
+    }
+    let chat_line0 = ui
+        .resolve(ui.resolve(ui.root(), "Chat").unwrap(), "ChatLine0")
+        .unwrap();
+    assert!(ui.panel(chat_line0).unwrap().geometry.visible);
+    assert!(
+        ui.panel(chat_line0)
+            .unwrap()
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("Player2") && t.contains("gl hf")),
+        "expected bound pre-game chat message, got {:?}",
+        ui.panel(chat_line0).unwrap().text
+    );
+
     let pick_desc = ui.resolve(inspect, "PickDescription").unwrap();
     assert_eq!(
         ui.panel(pick_desc).unwrap().geometry.opacity,
@@ -3638,5 +3705,35 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
     assert!(
         health_texts.iter().any(|t| t.contains("5.0")),
         "expected health_regen 5.0 inside #HealthRow, got {health_texts:?}"
+    );
+
+    // Clicking Ranged filter dims melee Axe via stock .Filtered class.
+    screen.toggle_filter(HeroFilter::Ranged);
+    screen
+        .bind(
+            at(360_000),
+            PickView {
+                availability: &avail,
+                inspected: Some(roster[0].id),
+                can_lock: true,
+                locked: false,
+                remaining_seconds: 24,
+                revision: 2,
+                search_query: "",
+                slots: &[],
+                captains: None,
+            },
+        )
+        .unwrap();
+    let card = screen.card(roster[0].id).unwrap();
+    assert!(
+        screen
+            .ui
+            .panel(card)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "Filtered"),
+        "Ranged filter must apply stock .Filtered class to melee hero"
     );
 }
