@@ -118,7 +118,6 @@ fn modulation(x:f32,mask:f32,softness:f32)->f32{
 
 fn albedo(i: Interpolants, m: GpuMaterial, ts: ptr<function,vec3f>) -> vec4f {
     let layer = m.layers.x;
-    let uv = fract(i.uv) * m.uv_main.xy;
     let du = dpdx(i.uv) * m.uv_main.xy;
     let dv = dpdy(i.uv) * m.uv_main.xy;
     let packed = m.lookups.z != 0u;
@@ -137,8 +136,27 @@ fn albedo(i: Interpolants, m: GpuMaterial, ts: ptr<function,vec3f>) -> vec4f {
         return vec4f(a.color.rgb*x+b.color.rgb*y+c.color.rgb*z+d.color.rgb*w,1);
     }
     if m.flags.x==4u { return vec4f(1.0); }
+    var sample_uv = i.uv;
+    var scroll_alpha = 1.0;
+    if (m.flags.x == 0u || m.flags.x == 2u) && m.hero.z != 0.0 {
+        var scroll_speed = 1.0;
+        if m.lookups.x != 0xffffffffu {
+            let s = textureSampleGrad(
+                fresnel_warp,
+                repeat_sampler,
+                fract(i.uv) * m.uv_warps.xy,
+                m.lookups.x,
+                dx * m.uv_warps.xy,
+                dy * m.uv_warps.xy,
+            );
+            scroll_speed = s.g;
+            scroll_alpha = s.a;
+        }
+        sample_uv = i.uv + m.hero.xy * scroll_speed * frame.time.x;
+    }
+    let uv = fract(sample_uv) * m.uv_main.xy;
     let first = decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer, du, dv), packed);
-    if m.flags.x != 3u { return first; }
+    if m.flags.x != 3u { return vec4f(first.rgb, first.a * scroll_alpha); }
     return first * i.blend.x
          + decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer + 1u, du, dv), packed) * i.blend.y
          + decode_color(textureSampleGrad(colors, repeat_sampler, uv, layer + 2u, du, dv), packed) * i.blend.z
@@ -400,7 +418,10 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let is_opaque = m.lookups.w == 1u;
     let is_additive = m.lookups.w == 2u;
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
-    let alpha = select(base.a, 1.0, is_opaque);
+    var alpha = select(base.a, 1.0, is_opaque);
+    if (m.flags.x == 0u || m.flags.x == 2u) && !is_opaque && m.hero.w > 0.0 {
+        alpha *= pow(max(abs(dot(s.normal, eye)), 1e-6), m.hero.w);
+    }
     let owner=slots[i.owner];
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}

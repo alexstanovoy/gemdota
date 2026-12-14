@@ -194,7 +194,14 @@ impl TextureCacheKey {
 struct DeviceCaches {
     surface: BTreeMap<(bool, u8, bool, bool), wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
-    overlay: BTreeMap<u8, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    overlay: BTreeMap<
+        u8,
+        (
+            wgpu::RenderPipeline,
+            wgpu::RenderPipeline,
+            wgpu::RenderPipeline,
+        ),
+    >,
     cull_pipeline: Option<wgpu::ComputePipeline>,
     textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
     texture_order: VecDeque<TextureCacheKey>,
@@ -249,10 +256,12 @@ pub struct RenderDevice {
     pub(crate) overlay_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) overlay_blur_pipeline: wgpu::RenderPipeline,
     pub(crate) overlay_blur_screen_pipeline: wgpu::RenderPipeline,
+    pub(crate) overlay_blur_premul_pipeline: wgpu::RenderPipeline,
     pub(crate) blur_layout: wgpu::BindGroupLayout,
     pub(crate) blur_pipeline: wgpu::RenderPipeline,
     pub(crate) portrait_bg_layout: wgpu::BindGroupLayout,
     pub(crate) portrait_bg_pipeline: wgpu::RenderPipeline,
+    pub(crate) unfogged_sight: wgpu::TextureView,
     pub(crate) particle_pipelines: DeviceShared<ParticlePipelines>,
     caches: SharedCaches,
 }
@@ -306,7 +315,7 @@ impl RenderDevice {
             &device,
             &[Some(&overlay_group0_layout), Some(&overlay_group1_layout)],
         );
-        let (overlay_blur_pipeline, overlay_blur_screen_pipeline) =
+        let (overlay_blur_pipeline, overlay_blur_screen_pipeline, overlay_blur_premul_pipeline) =
             overlay::create_overlay_blur_pipelines(
                 &device,
                 &overlay_module,
@@ -333,6 +342,24 @@ impl RenderDevice {
             &portrait_bg_layout,
         );
 
+        let unfogged_tex = texture::texture(
+            &device,
+            "ui-unfogged-sight",
+            [1, 1],
+            wgpu::TextureFormat::R8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        queue.write_texture(
+            unfogged_tex.as_image_copy(),
+            &[255u8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            texture::extent([1, 1], 1),
+        );
+        let unfogged_sight = unfogged_tex.create_view(&Default::default());
         let particle_pipelines = DeviceShared::new(ParticlePipelines::new(&device));
 
         Self {
@@ -357,10 +384,12 @@ impl RenderDevice {
             overlay_pipeline_layout,
             overlay_blur_pipeline,
             overlay_blur_screen_pipeline,
+            overlay_blur_premul_pipeline,
             blur_layout,
             blur_pipeline,
             portrait_bg_layout,
             portrait_bg_pipeline,
+            unfogged_sight,
             particle_pipelines,
             caches: SharedCaches::default(),
         }
@@ -448,14 +477,18 @@ impl RenderDevice {
     pub(crate) fn overlay_pipelines(
         &self,
         format: PageFormat,
-    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    ) -> (
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+    ) {
         let key = format as u8;
-        if let Some(pair) = self
+        if let Some(triple) = self
             .caches
             .with(|caches| caches.overlay.get(&key).cloned())
             .flatten()
         {
-            return pair;
+            return triple;
         }
         let compiled = overlay::create_overlay_pipelines(
             &self.device,
@@ -467,7 +500,7 @@ impl RenderDevice {
             caches
                 .overlay
                 .entry(key)
-                .or_insert_with(|| (compiled.0.clone(), compiled.1.clone()));
+                .or_insert_with(|| (compiled.0.clone(), compiled.1.clone(), compiled.2.clone()));
         });
         compiled
     }

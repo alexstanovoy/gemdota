@@ -24,17 +24,34 @@ struct Sheet {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum PaintBlend {
+    Normal,
+    Screen,
+    Premul,
+}
+
+fn quad_paint_blend(blend: OverlayBlend, page: OverlayPageId, is_gradient: bool) -> PaintBlend {
+    if !matches!(blend, OverlayBlend::Normal) {
+        PaintBlend::Screen
+    } else if !is_gradient && page == OverlayPageId::SCENE_PARTICLE {
+        PaintBlend::Premul
+    } else {
+        PaintBlend::Normal
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct SlotOrder {
     page: OverlayPageId,
     mask_page: Option<OverlayPageId>,
-    screen: bool,
+    blend: PaintBlend,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Run {
     group: usize,
     mask_page: usize,
-    screen: bool,
+    blend: PaintBlend,
     start: u32,
     end: u32,
 }
@@ -42,8 +59,10 @@ struct Run {
 pub(crate) struct Paint {
     pipeline: wgpu::RenderPipeline,
     screen_pipeline: wgpu::RenderPipeline,
+    premul_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     blur_screen_pipeline: wgpu::RenderPipeline,
+    blur_premul_pipeline: wgpu::RenderPipeline,
     group0_layout: wgpu::BindGroupLayout,
     group1_layout: wgpu::BindGroupLayout,
     atlas_sampler: wgpu::Sampler,
@@ -156,7 +175,11 @@ pub(crate) fn create_overlay_pipelines(
     module: &wgpu::ShaderModule,
     pipe_layout: &wgpu::PipelineLayout,
     format: PageFormat,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+) {
     let surface_format = texture::to_wgpu_format(format);
     let pipeline = create_overlay_pipeline(
         device,
@@ -182,14 +205,26 @@ pub(crate) fn create_overlay_pipelines(
         surface_format,
         screen_blend,
     );
-    (pipeline, screen_pipeline)
+    let premul_pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay-premul",
+        surface_format,
+        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+    );
+    (pipeline, screen_pipeline, premul_pipeline)
 }
 
 pub(crate) fn create_overlay_blur_pipelines(
     device: &Device,
     module: &wgpu::ShaderModule,
     pipe_layout: &wgpu::PipelineLayout,
-) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+) -> (
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+    wgpu::RenderPipeline,
+) {
     let screen_blend = wgpu::BlendState {
         color: wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -228,7 +263,15 @@ pub(crate) fn create_overlay_blur_pipelines(
         wgpu::TextureFormat::Rgba8UnormSrgb,
         screen_blend,
     );
-    (blur_pipeline, blur_screen_pipeline)
+    let blur_premul_pipeline = create_overlay_pipeline(
+        device,
+        module,
+        pipe_layout,
+        "overlay-blur-src-premul",
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+    );
+    (blur_pipeline, blur_screen_pipeline, blur_premul_pipeline)
 }
 
 impl Paint {
@@ -349,15 +392,18 @@ impl Paint {
                 layers: page.layers,
             })
             .collect();
-        let (pipeline, screen_pipeline) = rd.overlay_pipelines(config.format);
+        let (pipeline, screen_pipeline, premul_pipeline) = rd.overlay_pipelines(config.format);
         let blur_pipeline = rd.overlay_blur_pipeline.clone();
         let blur_screen_pipeline = rd.overlay_blur_screen_pipeline.clone();
+        let blur_premul_pipeline = rd.overlay_blur_premul_pipeline.clone();
         let atlas_tex = views[OverlayPageId::ATLAS.get() as usize].texture().clone();
         Self {
             pipeline,
             screen_pipeline,
+            premul_pipeline,
             blur_pipeline,
             blur_screen_pipeline,
+            blur_premul_pipeline,
             group0_layout: group0,
             group1_layout: group1,
             atlas_sampler,
@@ -673,7 +719,7 @@ impl Paint {
         let default_slot = SlotOrder {
             page: self.default,
             mask_page: None,
-            screen: false,
+            blend: PaintBlend::Normal,
         };
         for delta in changes {
             match delta {
@@ -685,14 +731,15 @@ impl Paint {
                         .iter_mut()
                         .zip(items)
                     {
+                        let page = if q.gradient.is_some() {
+                            self.default
+                        } else {
+                            q.page.unwrap_or(self.default)
+                        };
                         *slot = SlotOrder {
-                            page: if q.gradient.is_some() {
-                                self.default
-                            } else {
-                                q.page.unwrap_or(self.default)
-                            },
+                            page,
                             mask_page: q.opacity_mask.map(|m| m.page),
-                            screen: !matches!(q.blend, OverlayBlend::Normal),
+                            blend: quad_paint_blend(q.blend, page, q.gradient.is_some()),
                         };
                     }
                 }
@@ -706,7 +753,7 @@ impl Paint {
         self.next_runs.clear();
         let mut current_group: Option<usize> = None;
         let mut current_mask: Option<usize> = None;
-        let mut current_screen: Option<bool> = None;
+        let mut current_blend: Option<PaintBlend> = None;
         let mut first = 0u32;
         for (i, slot) in self.pending.iter().enumerate() {
             let group = if slot.page == self.default {
@@ -718,7 +765,7 @@ impl Paint {
             let group_conflict =
                 group.is_some() && current_group.is_some() && group != current_group;
             let mask_conflict = mask.is_some() && current_mask.is_some() && mask != current_mask;
-            let blend_conflict = current_screen.is_some_and(|s| s != slot.screen);
+            let blend_conflict = current_blend.is_some_and(|b| b != slot.blend);
             if group_conflict || mask_conflict || blend_conflict {
                 if self.next_runs.len() >= available {
                     return Err(Error::Limit("overlay draws"));
@@ -726,14 +773,14 @@ impl Paint {
                 self.next_runs.push(Run {
                     group: current_group.unwrap_or(0),
                     mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                    screen: current_screen.unwrap_or(false),
+                    blend: current_blend.unwrap_or(PaintBlend::Normal),
                     start: first,
                     end: i as u32,
                 });
                 first = i as u32;
                 current_group = group;
                 current_mask = mask;
-                current_screen = Some(slot.screen);
+                current_blend = Some(slot.blend);
             } else {
                 if group.is_some() {
                     current_group = group;
@@ -741,7 +788,7 @@ impl Paint {
                 if mask.is_some() {
                     current_mask = mask;
                 }
-                current_screen.get_or_insert(slot.screen);
+                current_blend.get_or_insert(slot.blend);
             }
         }
         if !self.pending.is_empty() {
@@ -751,7 +798,7 @@ impl Paint {
             self.next_runs.push(Run {
                 group: current_group.unwrap_or(0),
                 mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                screen: current_screen.unwrap_or(false),
+                blend: current_blend.unwrap_or(PaintBlend::Normal),
                 start: first,
                 end: self.pending.len() as u32,
             });
@@ -762,15 +809,15 @@ impl Paint {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
-        let mut active_screen: Option<bool> = None;
+        let mut active_blend: Option<PaintBlend> = None;
         for run in &self.runs {
-            if active_screen != Some(run.screen) {
-                pass.set_pipeline(if run.screen {
-                    &self.screen_pipeline
-                } else {
-                    &self.pipeline
+            if active_blend != Some(run.blend) {
+                pass.set_pipeline(match run.blend {
+                    PaintBlend::Normal => &self.pipeline,
+                    PaintBlend::Screen => &self.screen_pipeline,
+                    PaintBlend::Premul => &self.premul_pipeline,
                 });
-                active_screen = Some(run.screen);
+                active_blend = Some(run.blend);
             }
             pass.set_bind_group(0, &self.groups[run.group], &[]);
             pass.set_bind_group(1, &self.mask_groups[run.mask_page], &[]);
@@ -822,7 +869,7 @@ impl Paint {
         self.blur_runs.clear();
         let mut current_group: Option<usize> = None;
         let mut current_mask: Option<usize> = None;
-        let mut current_screen: Option<bool> = None;
+        let mut current_blend: Option<PaintBlend> = None;
         let mut first = 0u32;
         for (q_idx, q) in quads.iter().enumerate() {
             let page = if q.gradient.is_some() {
@@ -839,7 +886,7 @@ impl Paint {
                 .opacity_mask
                 .filter(|m| (m.page.get() as usize) < self.pages.len())
                 .map(|m| m.page.get() as usize);
-            let screen = !matches!(q.blend, OverlayBlend::Normal);
+            let blend = quad_paint_blend(q.blend, page, q.gradient.is_some());
             let group = if page == self.default {
                 None
             } else {
@@ -850,19 +897,19 @@ impl Paint {
                 group.is_some() && current_group.is_some() && group != current_group;
             let mask_conflict =
                 mask_page.is_some() && current_mask.is_some() && mask_page != current_mask;
-            let blend_conflict = current_screen.is_some_and(|s| s != screen);
+            let blend_conflict = current_blend.is_some_and(|b| b != blend);
             if idx > first && (group_conflict || mask_conflict || blend_conflict) {
                 self.blur_runs.push(Run {
                     group: current_group.unwrap_or(0),
                     mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                    screen: current_screen.unwrap_or(false),
+                    blend: current_blend.unwrap_or(PaintBlend::Normal),
                     start: first,
                     end: idx,
                 });
                 first = idx;
                 current_group = group;
                 current_mask = mask_page;
-                current_screen = Some(screen);
+                current_blend = Some(blend);
             } else {
                 if group.is_some() {
                     current_group = group;
@@ -870,7 +917,7 @@ impl Paint {
                 if mask_page.is_some() {
                     current_mask = mask_page;
                 }
-                current_screen.get_or_insert(screen);
+                current_blend.get_or_insert(blend);
             }
             self.scratch.push(encode_quad(
                 &self.pages,
@@ -883,7 +930,7 @@ impl Paint {
             self.blur_runs.push(Run {
                 group: current_group.unwrap_or(0),
                 mask_page: current_mask.unwrap_or(self.default.get() as usize),
-                screen: current_screen.unwrap_or(false),
+                blend: current_blend.unwrap_or(PaintBlend::Normal),
                 start: first,
                 end: self.scratch.len() as u32,
             });
@@ -905,15 +952,15 @@ impl Paint {
             })],
             ..Default::default()
         });
-        let mut active_screen: Option<bool> = None;
+        let mut active_blend: Option<PaintBlend> = None;
         for run in &self.blur_runs {
-            if active_screen != Some(run.screen) {
-                pass.set_pipeline(if run.screen {
-                    &self.blur_screen_pipeline
-                } else {
-                    &self.blur_pipeline
+            if active_blend != Some(run.blend) {
+                pass.set_pipeline(match run.blend {
+                    PaintBlend::Normal => &self.blur_pipeline,
+                    PaintBlend::Screen => &self.blur_screen_pipeline,
+                    PaintBlend::Premul => &self.blur_premul_pipeline,
                 });
-                active_screen = Some(run.screen);
+                active_blend = Some(run.blend);
             }
             pass.set_bind_group(0, &self.blur_groups[run.group], &[]);
             pass.set_bind_group(1, &self.mask_groups[run.mask_page], &[]);
@@ -1114,16 +1161,20 @@ fn encode_quad(pages: &[Sheet], default: OverlayPageId, q: &Quad, brush_rect: [f
     } else {
         [0.5, 0.5, 0.0, 100.0]
     };
+    let premul_bit = u32::from(matches!(
+        quad_paint_blend(q.blend, id, q.gradient.is_some()),
+        PaintBlend::Premul
+    ));
     let (mask_uv, mask_flags, mask_strength) = if let Some(m) = q
         .opacity_mask
         .filter(|m| (m.page.get() as usize) < pages.len())
     {
         let msheet = &pages[m.page.get() as usize];
         let muv = std::array::from_fn(|i| m.uv[i] * msheet.scale[i % 2]);
-        let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17);
+        let z = (m.layer & 65535) | (1 << 16) | (u32::from(m.ycocg) << 17) | (premul_bit << 18);
         (muv, z, m.strength)
     } else {
-        ([0.0; 4], 0u32, 0.0)
+        ([0.0; 4], premul_bit << 18, 0.0)
     };
     GpuQuad {
         filters: crate::cull::with_w(q.filters, q.hue),

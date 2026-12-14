@@ -174,7 +174,7 @@ impl SurfacePass {
             normals: view(normal(0).or(m.normal.map(|n| n.0))),
             mask_one: view(m.masks[0]),
             mask_two: view(normal(1).or(m.masks[1])),
-            fresnel_warp: view(normal(2).or(m.fresnel)),
+            fresnel_warp: view(normal(2).or(m.fresnel).or(m.scroll_mask)),
             diffuse_warp: view(normal(3).or(m.diffuse_warp)),
         }
         .bind(device, page_layout)
@@ -276,7 +276,12 @@ pub(crate) fn color(format: wgpu::TextureFormat, blend: Blend) -> wgpu::ColorTar
                 dst_factor: wgpu::BlendFactor::One,
                 operation: wgpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::OVER,
+            // Additive light adds radiance without darkening transparent offscreen coverage.
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
         }),
     };
     wgpu::ColorTargetState {

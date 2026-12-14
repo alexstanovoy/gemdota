@@ -98,7 +98,7 @@ pub(crate) fn pack_material_meta(
         material.normal.map(|n| n.0),
         material.masks[0],
         material.masks[1],
-        material.fresnel,
+        material.fresnel.or(material.scroll_mask),
         material.diffuse_warp,
     ];
     let mut scales = [[1.; 2]; 6];
@@ -235,12 +235,16 @@ pub(crate) fn pack_material_meta(
             return Err(Error::Invalid("water parameters"));
         }
     }
-    let hero = [
-        material.specular_scale,
-        material.rim_floor,
-        f32::from(material.warp_rows),
-        f32::from(material.warp_after_shadow),
-    ];
+    let hero = if material.surface == Surface::Hero {
+        [
+            material.specular_scale,
+            material.rim_floor,
+            f32::from(material.warp_rows),
+            f32::from(material.warp_after_shadow),
+        ]
+    } else {
+        material.scroll_uv
+    };
     if terrain_scroll
         .iter()
         .flatten()
@@ -270,7 +274,7 @@ pub(crate) fn pack_material_meta(
         uv_masks: pair(2),
         uv_warps: pair(4),
         lookups: [
-            material.fresnel.map_or(u32::MAX, |i| i.layer),
+            images[4].map_or(u32::MAX, |i| i.layer),
             material.diffuse_warp.map_or(u32::MAX, |i| i.layer),
             u32::from(material.ycocg),
             match material.blend {

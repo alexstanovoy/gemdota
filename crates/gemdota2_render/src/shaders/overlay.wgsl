@@ -219,6 +219,8 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     } else {
         base_color = decode_color(texel, mode == 2u);
     }
+    let premul_src = ((q.flags.z >> 18u) & 1u) != 0u;
+    var alpha_scale = q.tint.a * coverage;
     var color = select(base_color * q.tint, vec4f(q.tint.rgb, base_color.a * q.tint.a), silhouette);
     color.a *= coverage;
 
@@ -226,7 +228,9 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let mask_ycocg = ((q.flags.z >> 17u) & 1u) != 0u;
         let m = decode_color(mask_texel, mask_ycocg);
         let mask_val = m.a * max(m.r, max(m.g, m.b));
-        color.a *= mix(1.0, mask_val, q.shadow_mask.y);
+        let mask_factor = mix(1.0, mask_val, q.shadow_mask.y);
+        color.a *= mask_factor;
+        alpha_scale *= mask_factor;
     }
 
     let brush = q.flags.y >> 18u;
@@ -239,6 +243,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         );
         let b = eval_gradient(brush - 1u, brush_p);
         color *= b;
+        alpha_scale *= b.a;
     }
 
     var rgb = color.rgb;
@@ -252,6 +257,20 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
         let s = sin(q.filters.w);
         let k = vec3f(0.57735027);
         rgb = saturate(rgb * c + cross(k, rgb) * s + k * dot(k, rgb) * (1.0 - c));
+    }
+    if premul_src {
+        let premul_rgb = rgb * alpha_scale;
+        let a = color.a;
+        if frame.encode_srgb == 0u {
+            return vec4f(premul_rgb, a);
+        }
+        let base_part = select(
+            vec3f(0.0),
+            display(min(premul_rgb / max(a, 1e-4), vec3f(1.0)), 1u) * a,
+            a > 1e-4,
+        );
+        let add_part = display(max(premul_rgb - vec3f(a), vec3f(0.0)), 1u);
+        return vec4f(min(base_part + add_part, vec3f(1.0)), a);
     }
     let out_rgb = display(rgb, frame.encode_srgb);
     let screen_blend = ((q.flags.y >> 7u) & 1u) != 0u;

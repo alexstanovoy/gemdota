@@ -2920,3 +2920,332 @@ fn global_lit_additive_and_forward_translucent_honor_allow_lighting_and_opacity_
         assert!((compiled.tint[3] - *expected_opacity).abs() < 1e-6);
     }
 }
+
+#[test]
+fn transparent_particle_scene_clears_transparent_and_composites_additive_and_alpha_cleanly() {
+    use gemdota2_draw::{ParticleRow, SCENE_PANEL_ATLAS_SIZE, SpriteDraw};
+    use gemdota2_render::{OffscreenParticleBatch, OffscreenParticleScene};
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    // Page 0: additive test sprite — black RGB with high alpha (0.5) on left half,
+    // bright orange-white with alpha 1.0 on right half. A broken additive alpha blend
+    // (`alpha = OVER`) turns the black-RGB half into a dark translucent rectangle.
+    let add_tex_bytes = [0u8, 0, 0, 128, 255, 180, 40, 255];
+    let add_page = Page {
+        size: [2, 1],
+        display: [2, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &add_tex_bytes,
+    };
+    let glyph = Page {
+        size: [1; 2],
+        display: [1; 2],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::R8Unorm,
+        data: &[255],
+    };
+    let overlay_pages = vec![glyph; gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[add_page, white()],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let full_corners = [[0, 0], [16 * 64, 0], [16 * 64, 16 * 64], [0, 16 * 64]];
+    let full_clip = [0, 0, 16 * 64, 16 * 64];
+    let bg_quad = Quad {
+        page: None,
+        mask: true,
+        corners: full_corners,
+        clip: full_clip,
+        tint: [0.20, 0.40, 0.60, 1.0],
+        ..Quad::default()
+    };
+    let particle_quad = Quad {
+        page: Some(OverlayPageId::SCENE_PARTICLE),
+        corners: full_corners,
+        clip: full_clip,
+        uv: [
+            0.0,
+            0.0,
+            16.0 / SCENE_PANEL_ATLAS_SIZE[0] as f32,
+            16.0 / SCENE_PANEL_ATLAS_SIZE[1] as f32,
+        ],
+        tint: [1.0; 4],
+        ..Quad::default()
+    };
+
+    // Baseline: solid UI background only (also set world fog to 0 to verify UI particle isolation).
+    apply(
+        &mut renderer,
+        0,
+        &[
+            fog(&[0]),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[bg_quad],
+            },
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let baseline = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let bg_px = [baseline[0], baseline[1], baseline[2], baseline[3]];
+    assert!(bg_px[2] > bg_px[1] && bg_px[1] > bg_px[0] && bg_px[0] > 80);
+
+    // Case A: Transparent particle panel cleared to (0,0,0,0) with zero sprites must not darken UI.
+    let mut plan = OffscreenPlan::default();
+    plan.particle_scenes.push(OffscreenParticleScene {
+        atlas_rect: [0, 0, 16, 16],
+        view: camera(),
+        clear_color: [0.0, 0.0, 0.0, 0.0],
+    });
+    renderer.set_offscreen(plan.clone());
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch::default()]);
+    apply(
+        &mut renderer,
+        1,
+        &[Delta::Quads {
+            first: QuadIndex::new(1),
+            items: &[particle_quad],
+        }],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let empty_overlay = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    assert_eq!(
+        empty_overlay, baseline,
+        "empty transparent <DOTAParticleScenePanel> must leave underlying UI pixels bit-exact"
+    );
+
+    // Case B: Additive sprite with black-RGB/0.5-alpha left half and bright-orange right half.
+    // Left half must never create a dark box; right half must brighten UI even under world FoW=0.
+    let add_row = ParticleRow {
+        id: [1, 1],
+        parent: [0, 0],
+        position: [0.0, 0.0, 0.0],
+        radius: 1.0,
+        previous: [0.0, 0.0, 0.0],
+        trail_length: 0.0,
+        velocity: [0.0; 3],
+        age: 0.0,
+        color: [1.0, 1.0, 1.0],
+        alpha: 1.0,
+        normal: [0.0, 0.0, 1.0],
+        alpha2: 1.0,
+        rotation: 0.0,
+        roll_speed: 0.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        sequence: 0,
+        second_sequence: 0,
+        lifetime: 1.0,
+        specular: 0.0,
+    };
+    renderer.set_offscreen(plan.clone());
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
+        rows: vec![add_row],
+        draws: vec![SpriteDraw {
+            page: PageId::new(0),
+            count: 1,
+            blend: Blend::Additive,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }],
+    }]);
+    renderer.draw(camera(), &target).unwrap();
+    let add_snap = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let left_px = &add_snap[4 * (8 * 16 + 2)..][..4];
+    let right_px = &add_snap[4 * (8 * 16 + 13)..][..4];
+    assert_eq!(
+        left_px, &bg_px,
+        "additive sprite black-RGB/non-zero-alpha region must not darken UI background"
+    );
+    assert!(
+        right_px[0] > bg_px[0] + 80 && right_px[1] > bg_px[1] + 40 && right_px[2] >= bg_px[2],
+        "additive glow center must brighten UI without darkening any channel: right={right_px:?} bg={bg_px:?}"
+    );
+
+    // Case C: Alpha-blended red sprite (alpha=0.5) composites cleanly without double-premultiplication.
+    let mut alpha_row = add_row;
+    alpha_row.color = [1.0, 0.0, 0.0];
+    alpha_row.alpha = 0.5;
+    renderer.set_offscreen(plan);
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
+        rows: vec![alpha_row],
+        draws: vec![SpriteDraw {
+            page: PageId::new(1),
+            count: 1,
+            blend: Blend::Alpha,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }],
+    }]);
+    renderer.draw(camera(), &target).unwrap();
+    let alpha_snap = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    let mid_px = &alpha_snap[4 * (8 * 16 + 8)..][..4];
+    assert!(
+        mid_px[0] > bg_px[0] + 40 && mid_px[2] < bg_px[2] - 40,
+        "50% red alpha sprite should lift red and attenuate blue cleanly: mid={mid_px:?} bg={bg_px:?}"
+    );
+}
+
+#[test]
+fn global_lit_scroll_uv_applies_scroll_speed_alpha_mask_and_angle_power() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    // Page 0: opaque white color (simulating BC1 g_tColor with alpha=255 everywhere).
+    // Page 1: 4x1 linear g_tScrollSpeed map — left half (G=128, A=0), right half (G=128, A=64).
+    let scroll_bytes = [0u8, 128, 0, 0, 0, 128, 0, 0, 0, 128, 0, 64, 0, 128, 0, 64];
+    let scroll_page = Page {
+        size: [4, 1],
+        display: [4, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &scroll_bytes,
+    };
+
+    let scrolling_additive = Material {
+        surface: Surface::Unlit,
+        blend: Blend::Additive,
+        scroll_mask: Some(Image {
+            page: PageId::new(1),
+            layer: 0,
+        }),
+        scroll_uv: [0.0, -1.0, 1.0, 0.0],
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let scrolling_opaque = Material {
+        surface: Surface::Unlit,
+        blend: Blend::Opaque,
+        scroll_mask: Some(Image {
+            page: PageId::new(1),
+            layer: 0,
+        }),
+        scroll_uv: [0.0, -1.0, 2.0, 0.0],
+        ..Material::unlit(Image {
+            page: PageId::new(0),
+            layer: 0,
+        })
+    };
+    let mut verts = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    verts[0].uv = [0.0, 0.0];
+    verts[1].uv = [1.0, 0.0];
+    verts[2].uv = [1.0, 1.0];
+    verts[3].uv = [0.0, 1.0];
+    let parts_add = [Part {
+        vertices: &verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let parts_opaque = [Part {
+        vertices: &verts,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(1),
+        near: 0,
+        far: None,
+    }];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_add,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_opaque,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white(), scroll_page],
+        materials: &[scrolling_additive, scrolling_opaque],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let add_id = InstanceId {
+        model: ModelId::new(0),
+        slot: 0,
+        generation: 1,
+    };
+    let opaque_id = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 1,
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(add_id, instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let add_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    // Texel 0 center is at u=0.25 (x=4), texel 1 center is at u=0.75 (x=12) on the 2x1 repeat map.
+    let left_edge = add_px[4 * (8 * 16 + 4)];
+    let right_soft = add_px[4 * (8 * 16 + 12)];
+    assert_eq!(
+        left_edge, 0,
+        "F_SCROLL_UV translucent surface must fade to 0 where g_tScrollSpeed.a == 0"
+    );
+    assert!(
+        right_soft > 80 && right_soft < 180,
+        "F_SCROLL_UV additive surface with g_tScrollSpeed.a=64/255 should render softly (~130 sRGB), got {right_soft}"
+    );
+
+    // Opaque scrolling surface (like liquid_pour_00) must ignore g_tScrollSpeed.a == 0.
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(add_id),
+            Delta::Spawn(opaque_id, instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(camera(), &target).unwrap();
+    let op_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    assert!(
+        op_px[4 * (8 * 16 + 4)] > 200,
+        "opaque F_SCROLL_UV surface must remain opaque even when g_tScrollSpeed.a == 0"
+    );
+}

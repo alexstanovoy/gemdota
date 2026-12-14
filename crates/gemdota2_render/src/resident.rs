@@ -195,6 +195,8 @@ impl MaterialTable {
             .iter()
             .flatten()
             .any(|l| l.scroll != [0.0; 2])
+            || material.scroll_uv[0] != 0.0
+            || material.scroll_uv[1] != 0.0
         {
             self.scrolling = true;
         }
@@ -770,6 +772,7 @@ pub fn remap_material_pages(mut material: Material, page_map: &[PageId]) -> Mate
     material.color = map_img(material.color);
     material.normal = material.normal.map(|(img, pack)| (map_img(img), pack));
     material.masks = material.masks.map(|m| m.map(map_img));
+    material.scroll_mask = material.scroll_mask.map(map_img);
     material.fresnel = material.fresnel.map(map_img);
     material.diffuse_warp = material.diffuse_warp.map(map_img);
     if let Some(ref mut layers) = material.terrain {

@@ -1141,12 +1141,11 @@ impl Renderer {
                 uploaded_bytes += b;
             }
             if !self.offscreen_plan.particle_scenes.is_empty() {
-                let fog_view = self.state.fog.create_view(&Default::default());
                 let pctx = offscreen::ParticleSceneContext {
                     device: &self.device,
                     queue: &self.queue,
                     pipelines: &self.particle_pipelines,
-                    fog_view: &fog_view,
+                    fog_view: &self.render_device.unfogged_sight,
                     page_views: &self.resident.page_views,
                 };
                 let (d, b, disp) = offscreen.execute_particle_scenes(

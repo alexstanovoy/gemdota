@@ -415,6 +415,26 @@ impl<'a> Surfaces<'a> {
                     m.specular = [p.scalar("g_flSpecularIntensity", 1.); 3];
                     m.exponent = p.scalar("g_flSpecularExponent", 32.);
                 }
+                let scroll_mode = source
+                    .parameters
+                    .iter()
+                    .rev()
+                    .find_map(|param| match param.value {
+                        Value::Int(n) if param.name == "F_SCROLL_UV" => Some(n),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                if scroll_mode != 0 {
+                    m.scroll_mask = texture("g_tScrollSpeed")?.map(|v| v.0);
+                    let dir = p.rgb("g_vScrollUvDirection", [0.; 3]);
+                    let speed = p.scalar("g_flScrollUvSpeed", 0.0);
+                    m.scroll_uv[0] = dir[0] * speed;
+                    m.scroll_uv[1] = dir[1] * speed;
+                    m.scroll_uv[2] = scroll_mode as f32;
+                }
+                if p.enabled("F_ALPHA_ANGLE_POWER") {
+                    m.scroll_uv[3] = p.scalar("g_flAlphaAnglePower", 1.0).max(0.0);
+                }
             }
             Surface::MultiBlend => {
                 let layer = |i: usize, color, packing| Layer {

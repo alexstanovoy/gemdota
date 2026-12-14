@@ -22,9 +22,16 @@ struct BlurVert {
     if mode == 0u {
         let sample_uv = mix(p.uv_bounds.xy, p.uv_bounds.zw, i.uv);
         let sample = textureSampleLevel(source_tex, linear_sampler, sample_uv, 0.0);
-        let linear = dota_filmic(max(sample.rgb * p.exposure_flags.x, vec3f(0.0)));
-        let alpha = select(sample.a, 1.0, p.exposure_flags.z > 0.5);
-        return vec4f(linear, alpha);
+        let scaled = max(sample.rgb * p.exposure_flags.x, vec3f(0.0));
+        if p.exposure_flags.z > 0.5 {
+            return vec4f(dota_filmic(scaled), 1.0);
+        }
+        // Transparent offscreen target: `scaled` holds premultiplied linear HDR radiance
+        // (alpha particles premultiplied by `a`, pure additive particles with `a == 0`).
+        let a = saturate(sample.a);
+        let mapped_alpha = select(vec3f(0.0), dota_filmic(scaled / max(a, 1e-4)) * a, a > 1e-4);
+        let mapped_add = dota_filmic(scaled);
+        return vec4f(max(mapped_alpha, mapped_add), a);
     }
     let dir = p.direction_radius.xy;
     let sigma = p.direction_radius.z;

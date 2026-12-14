@@ -751,7 +751,8 @@ pub fn scene_panel_view(
 
 /// Build the bounded offscreen `<DOTAParticleScenePanel>` sub-viewport camera honoring cooked
 /// scene cameras, `default_portrait`, and XML camera attributes (`cameraOrigin`, `lookAt`, `fov`,
-/// `squarePixels`). Stock Panorama particle scene panels stretch unless `squarePixels="true"`.
+/// `squarePixels`). Stock standalone `<DOTAParticleScenePanel>` stretches unless `squarePixels="true"`,
+/// whereas cooked Source 2 `point_camera` entities default to screen aspect ratio (`UseScreenAspectRatio`).
 #[must_use]
 pub fn particle_scene_view(
     attrs: &ScenePanelAttrs,
@@ -760,7 +761,15 @@ pub fn particle_scene_view(
     sample: Sample,
     aspect: f32,
 ) -> View {
-    attrs_camera_view(attrs, scene_camera, default_portrait, false, sample, aspect)
+    let default_square_pixels = scene_camera.is_some();
+    attrs_camera_view(
+        attrs,
+        scene_camera,
+        default_portrait,
+        default_square_pixels,
+        sample,
+        aspect,
+    )
 }
 
 #[cfg(test)]

@@ -1295,6 +1295,28 @@ fn discover_panorama_scene_refs(
     (maps, particles)
 }
 
+fn parse_entity_vec3(entity: &Value, key: &str) -> Option<[f32; 3]> {
+    if let Some(arr) = entity.get(key).and_then(Value::f32_array::<3>) {
+        return arr.iter().all(|v| v.is_finite()).then_some(arr);
+    }
+    let text = entity.text(key)?;
+    let mut parts = text.split_ascii_whitespace();
+    let x = parts.next()?.parse::<f32>().ok()?;
+    let y = parts.next()?.parse::<f32>().ok()?;
+    let z = parts.next()?.parse::<f32>().ok()?;
+    (parts.next().is_none() && [x, y, z].iter().all(|v| v.is_finite())).then_some([x, y, z])
+}
+
+fn entity_start_active(entity: &Value) -> bool {
+    match entity.get("start_active") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Int(n)) => *n != 0,
+        Some(Value::UInt(n)) => *n != 0,
+        Some(Value::String(s)) => !matches!(s.trim(), "0" | "false" | "False" | "FALSE"),
+        _ => true,
+    }
+}
+
 fn extract_scene_world_entities(
     install: &Install,
     world_path: &str,
@@ -1302,7 +1324,14 @@ fn extract_scene_world_entities(
 ) -> (Vec<SceneCamera>, Vec<SceneParticleEmitter>) {
     let mut cameras = Vec::new();
     let mut particles = Vec::new();
-    let Ok(lumps) = install.entities(world_path) else {
+    let keys = heatel::world::EntityKeyTable::with_defaults(&[
+        "FOV",
+        "ZNear",
+        "ZFar",
+        "UseScreenAspectRatio",
+        "start_active",
+    ]);
+    let Ok(lumps) = install.entities_with_keys(world_path, &keys) else {
         return (cameras, particles);
     };
     for lump in lumps {
@@ -1311,14 +1340,8 @@ fn extract_scene_world_entities(
                 continue;
             };
             if classname == "point_camera" {
-                let origin = entity
-                    .get("origin")
-                    .and_then(Value::f32_array::<3>)
-                    .unwrap_or([0.0; 3]);
-                let angles = entity
-                    .get("angles")
-                    .and_then(Value::f32_array::<3>)
-                    .unwrap_or([0.0; 3]);
+                let origin = parse_entity_vec3(&entity, "origin").unwrap_or([0.0; 3]);
+                let angles = parse_entity_vec3(&entity, "angles").unwrap_or([0.0; 3]);
                 let fov = entity
                     .get("FOV")
                     .or_else(|| entity.get("fov"))
@@ -1344,16 +1367,14 @@ fn extract_scene_world_entities(
                     });
                 }
             } else if classname == "info_particle_system"
+                && entity_start_active(&entity)
                 && let Some(effect_raw) = entity.text("effect_name")
                 && let Some(effect_path) = normalize_ui_particle_path(effect_raw)
                 && install.contains_resource(&effect_path)
                 && particles.len() < 1024
                 && let Ok(set) = plan.particle(&effect_path, Class::Hero)
             {
-                let origin = entity
-                    .get("origin")
-                    .and_then(Value::f32_array::<3>)
-                    .unwrap_or([0.0; 3]);
+                let origin = parse_entity_vec3(&entity, "origin").unwrap_or([0.0; 3]);
                 if origin.iter().all(|v| v.is_finite()) {
                     particles.push(SceneParticleEmitter {
                         path: effect_path,
@@ -1395,5 +1416,47 @@ mod tests {
                 "expected cooked layout ending in {expected}"
             );
         }
+    }
+
+    #[test]
+    fn scene_world_entities_decode_string_transforms_fov_and_start_active() {
+        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let core_dir = dir.parent().expect("dota parent").join("core");
+        let mut install = Install::open(&dir)
+            .expect("open install")
+            .with_core(&core_dir)
+            .expect("open core");
+        install
+            .push_overlay("maps/scenes/home_button.vpk")
+            .expect("push home_button overlay");
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let (cameras, particles) = extract_scene_world_entities(
+            &install,
+            "maps/scenes/home_button/world.vwrld_c",
+            &mut plan,
+        );
+        assert_eq!(cameras.len(), 1, "expected shot_camera in home_button.vpk");
+        let cam = &cameras[0];
+        assert!(
+            cam.origin[0].abs() > 100.0 && cam.origin[1].abs() > 50.0,
+            "camera origin must decode from space-separated entity string, got {:?}",
+            cam.origin
+        );
+        assert!(
+            (cam.fov - 70.0).abs() < 1e-3,
+            "hashed point_camera FOV must decode to 70.0, got {}",
+            cam.fov
+        );
+        assert_eq!(
+            particles.len(),
+            1,
+            "only start_active=true emitters should be admitted, got {:?}",
+            particles.iter().map(|p| &p.path).collect::<Vec<_>>()
+        );
+        assert!(
+            particles[0].origin[0] > 100.0 && particles[0].origin[2] > 50.0,
+            "emitter origin must decode from space-separated entity string, got {:?}",
+            particles[0].origin
+        );
     }
 }
