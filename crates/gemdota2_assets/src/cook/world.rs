@@ -331,6 +331,34 @@ fn to_light_direction(angles: Option<heatel::world::LightAngles>, fallback: [f64
     }
 }
 
+/// Convert Source 2 `[pitch, yaw, roll]` ambient fill angles into the unit
+/// forward direction dotted directly against surface normals (`+dot(amb_dir, N)`).
+/// When a zone omits `ambient_direction_*`, falls back toward the sun direction.
+fn to_ambient_direction(
+    angles: Option<heatel::world::LightAngles>,
+    fallback_sun: [f64; 2],
+) -> [f32; 3] {
+    let Some(angles) = angles else {
+        return to_light_direction(None, fallback_sun);
+    };
+    let [pitch_deg, yaw_deg, _] = angles.0;
+    if !pitch_deg.is_finite() || !yaw_deg.is_finite() {
+        return [0.0, 0.0, 1.0];
+    }
+    let (sp, cp) = libm::sincos(libm::fma(pitch_deg, DEG_TO_RAD, 0.0));
+    let (sy, cy) = libm::sincos(libm::fma(yaw_deg, DEG_TO_RAD, 0.0));
+    let dir = [
+        libm::fma(cp, cy, 0.0) as f32,
+        libm::fma(cp, sy, 0.0) as f32,
+        negate_f64(sp) as f32,
+    ];
+    if dir.iter().all(|v| v.is_finite()) && dir.iter().any(|&v| v != 0.0) {
+        dir
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
 fn convert_lighting(env: &DotaEnvironment, exposure: f32) -> Option<WorldLighting> {
     let profile = env.lighting.as_ref()?;
     if profile.zones.is_empty() {
@@ -352,13 +380,13 @@ fn convert_lighting(env: &DotaEnvironment, exposure: f32) -> Option<WorldLightin
                 day: convert_shade(
                     zone.day,
                     to_light_direction(sun_angles[0], profile.sun_dir),
-                    to_light_direction(ambient_angles[0], profile.sun_dir),
+                    to_ambient_direction(ambient_angles[0], profile.sun_dir),
                     to_light_direction(specular_angles[0], profile.spec_dir),
                 ),
                 night: convert_shade(
                     zone.night,
                     to_light_direction(sun_angles[1], profile.sun_dir),
-                    to_light_direction(ambient_angles[1], profile.sun_dir),
+                    to_ambient_direction(ambient_angles[1], profile.sun_dir),
                     to_light_direction(specular_angles[1], profile.spec_dir),
                 ),
             }
@@ -405,4 +433,27 @@ fn triple([x, y, z]: [f64; 3]) -> Result<[i64; 3]> {
         wide(y as f32, 16)?,
         wide(z as f32, 16)?,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ambient_direction_uses_unnegated_source2_forward_angles() {
+        let angles = Some(heatel::world::LightAngles([0.0, 23.0, 0.0]));
+        let amb = to_ambient_direction(angles, [64.0, 180.0]);
+        let (sy, cy) = libm::sincos(23.0_f64 * DEG_TO_RAD);
+        assert!((amb[0] - cy as f32).abs() < 1e-6, "x={}", amb[0]);
+        assert!((amb[1] - sy as f32).abs() < 1e-6, "y={}", amb[1]);
+        assert_eq!(amb[2], 0.0);
+
+        let sun_from_same = to_light_direction(angles, [64.0, 180.0]);
+        assert!((amb[0] + sun_from_same[0]).abs() < 1e-6);
+        assert!((amb[1] + sun_from_same[1]).abs() < 1e-6);
+
+        let fallback = to_ambient_direction(None, [64.0, 180.0]);
+        assert_eq!(fallback, to_light_direction(None, [64.0, 180.0]));
+        assert!(fallback[2] > 0.8);
+    }
 }

@@ -195,7 +195,8 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec3f, front: bool, eye: vec3
     let tangent=i.tangent.xyz - n * dot(n, i.tangent.xyz);
     if any(ts.xy!=vec2f(0.0)) && dot(tangent,tangent)>0.0 {
         let t=normalize(tangent);
-        n=normalize(mat3x3f(t,cross(n,t)*i.tangent.w,n)*ts);
+        let b=cross(n,t)*i.tangent.w;
+        n=normalize(t*ts.x-b*ts.y+n*ts.z);
     }
     var a = vec4f(0.0);
     var b = vec4f(1.0);
@@ -338,9 +339,9 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         var spec_dir=frame.light.xyz;
         var spec_light=direct;
         if frame.shade.w>0. {
-            let hemisphere=mix(frame.shade.rgb,frame.ground.rgb,s.normal.z*0.5+0.5);
+            let hemisphere=mix(frame.ground.rgb,frame.shade.rgb,s.normal.z*0.5+0.5);
             let sky=frame.ambient_fog.rgb*saturate(dot(s.normal,frame.ambient_direction.xyz));
-            indirect=(hemisphere+sky)*(1.-reach);
+            indirect=sky+hemisphere*(1.-reach);
             spec_dir=frame.specular_direction.xyz;
             spec_light=frame.specular.rgb*shadow_factor;
         }
@@ -351,16 +352,26 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         color = s.color * (indirect*m.factors.y+direct) + spec_light*spec*s.specular + s.rim + s.emission;
     }
     if base.a < m.secondary_cutoff.w { discard; }
+    let is_opaque = m.lookups.w == 1u;
+    let is_additive = m.lookups.w == 2u;
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
-    let alpha = select(base.a, 1.0, m.lookups.w != 0u);
+    let alpha = select(base.a, 1.0, is_opaque);
     let owner=slots[i.owner];
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}
-    var lit=mix(pixel.rgb*frame.ambient_fog.w+frame.veil.rgb,pixel.rgb,visibility);
+    var fog_f=0.0;
     if frame.shade.w>0. {
         let d=distance(vec3f(frame.eye.xyz)/65536.,i.world);
         let t=saturate((d-frame.fog.w)/(frame.veil.w-frame.fog.w));
-        lit=mix(lit,frame.fog.rgb,pow(t,frame.specular_direction.w));
+        fog_f=select(0.0,pow(max(t,1e-6),frame.specular_direction.w),t>0.0);
+    }
+    if is_additive {
+        let lit=pixel.rgb*visibility*(1.0-fog_f);
+        return Pixel(vec4f(lit,pixel.a),owner.outline);
+    }
+    var lit=mix(pixel.rgb*frame.ambient_fog.w+frame.veil.rgb,pixel.rgb,visibility);
+    if frame.shade.w>0. {
+        lit=mix(lit,frame.fog.rgb,fog_f);
     }
     return Pixel(vec4f(lit,pixel.a),owner.outline);
 }

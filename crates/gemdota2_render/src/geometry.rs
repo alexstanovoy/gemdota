@@ -430,7 +430,11 @@ fn pack_material(material: Material, pages: &[Page<'_>]) -> Result<GpuMaterial, 
             material.fresnel.map_or(u32::MAX, |i| i.layer),
             material.diffuse_warp.map_or(u32::MAX, |i| i.layer),
             u32::from(material.ycocg),
-            u32::from(material.blend == Blend::Opaque),
+            match material.blend {
+                Blend::Alpha => 0,
+                Blend::Opaque => 1,
+                Blend::Additive => 2,
+            },
         ],
         layers: std::array::from_fn(|k| images[k].map_or(0, |i| i.layer)),
         flags: [

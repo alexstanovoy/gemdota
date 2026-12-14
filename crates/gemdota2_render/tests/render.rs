@@ -1716,3 +1716,377 @@ fn filmic_tonemap_applies_in_main_composite_and_portrait_hdr_blit() {
         seq += 1;
     }
 }
+
+#[test]
+fn additive_blend_attenuates_toward_black_under_distance_fog_and_fow() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([4, 4], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let black_page = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &[0, 0, 0, 255],
+    };
+    let materials = [
+        Material {
+            blend: Blend::Additive,
+            ..Material::unlit(Image {
+                page: PageId::new(0),
+                layer: 0,
+            })
+        },
+        Material {
+            blend: Blend::Additive,
+            ..Material::unlit(Image {
+                page: PageId::new(1),
+                layer: 0,
+            })
+        },
+    ];
+    let vertices = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(vertex);
+    let parts_black = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let parts_white = [Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(1),
+        near: 0,
+        far: None,
+    }];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_black,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_white,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[black_page, white()],
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let black_id = InstanceId {
+        model: ModelId::new(0),
+        slot: 0,
+        generation: 1,
+    };
+    let white_id = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 1,
+    };
+    // 1. Black additive quad beyond fog_end with bright salmon distance fog + green FoW veil -> exact (0,0,0).
+    let mut view = camera();
+    view.environment = Some(Environment {
+        distance_fog: [1.0, 0.35, 0.3],
+        veil_tint: [0.0, 1.0, 0.0],
+        fog_start: 0.0,
+        fog_end: 1.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(black_id, instance(0), &[Bone::IDENTITY]),
+            fog(&[0]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        &snap.color[0..3],
+        &[0, 0, 0],
+        "black additive quad must never inject fog.rgb or veil.rgb"
+    );
+
+    // 2. White additive quad fades to black beyond fog_end even when visible, and fades to black under FoW.
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(black_id),
+            Delta::Spawn(white_id, instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let distant_white = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        &distant_white.color[0..3],
+        &[0, 0, 0],
+        "additive quad beyond fog_end must fade to black"
+    );
+
+    view.environment = Some(Environment {
+        distance_fog: [1.0, 0.35, 0.3],
+        veil_tint: [0.0, 1.0, 0.0],
+        fog_start: 10.0,
+        fog_end: 20.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    renderer.draw(view, &target).unwrap();
+    let near_visible = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        &near_visible.color[0..3],
+        &[255, 255, 255],
+        "visible near additive quad keeps full intensity"
+    );
+
+    apply(&mut renderer, 2, &[fog(&[0])]).unwrap();
+    renderer.draw(view, &target).unwrap();
+    let near_fow = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        &near_fow.color[0..3],
+        &[0, 0, 0],
+        "additive quad in FoW must attenuate to black without adding veil"
+    );
+}
+
+#[test]
+fn normal_map_y_sign_and_global_hemisphere_and_amb1_match_7029() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 4], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    // 2x1 DXT5nm-style AlphaGreen normal map (A=nx, G=ny):
+    // texel 0 (left): nx=0 (128), ny=-0.75 (32) -> -ny = +0.75 -> tilts toward +B (+Y)
+    // texel 1 (right): nx=0 (128), ny=+0.75 (223) -> -ny = -0.75 -> tilts toward -B (-Y)
+    let normal_page = Page {
+        size: [2, 1],
+        display: [2, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[0, 32, 0, 128, 0, 223, 0, 128],
+    };
+    let lit_normal = Material {
+        surface: Surface::GlobalLit,
+        normal: Some((
+            Image {
+                page: PageId::new(1),
+                layer: 0,
+            },
+            NormalPacking::AlphaGreen,
+        )),
+        ..unlit(0)
+    };
+    let lit_plain = Material {
+        surface: Surface::GlobalLit,
+        double_sided: true,
+        ..unlit(0)
+    };
+    let make_uv_quad = |uv: [f32; 2], normal: [f32; 3]| {
+        [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(|p| Vertex {
+            uv,
+            normal,
+            ..vertex(p)
+        })
+    };
+    let upper_bevel = make_uv_quad([0.25, 0.5], [0., 0., 1.]);
+    let lower_bevel = make_uv_quad([0.75, 0.5], [0., 0., 1.]);
+    let up_quad = make_uv_quad([0.5, 0.5], [0., 0., 1.]);
+    // Front-facing quad with reversed winding so front_facing == true while vertex normal points -Z.
+    let down_quad = make_uv_quad([0.5, 0.5], [0., 0., -1.]);
+    let parts_upper = [Part {
+        vertices: &upper_bevel,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let parts_lower = [Part {
+        vertices: &lower_bevel,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    }];
+    let parts_up = [Part {
+        vertices: &up_quad,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(1),
+        near: 0,
+        far: None,
+    }];
+    let parts_down = [Part {
+        vertices: &down_quad,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(1),
+        near: 0,
+        far: None,
+    }];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_upper,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_lower,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_up,
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &parts_down,
+        },
+    ];
+    let scene = Scene {
+        epoch: Epoch::new(10),
+        first_sequence: 0,
+        pages: &[white(), normal_page],
+        materials: &[lit_normal, lit_plain],
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let model_id = |m: u32, gen_idx: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: gen_idx,
+    };
+
+    // 1. Normal map Y-sign: light from +Y (0, 0.9, 0.4359) illuminates upper bevel (ny<0 -> +B=+Y)
+    //    strictly brighter than lower bevel (ny>0 -> -B=-Y).
+    let mut light_y = camera();
+    light_y.light_direction = [0.0, 0.9, 0.435_889_9];
+    light_y.sun = [0.7, 0.7, 0.7];
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(model_id(0, 1), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(light_y, &target).unwrap();
+    let upper_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(model_id(0, 1)),
+            Delta::Spawn(model_id(1, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(light_y, &target).unwrap();
+    let lower_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color[0];
+    assert!(
+        upper_px > lower_px + 40,
+        "DX normal map upper bevel (-ny -> +B) must be brighter than lower bevel (+ny -> -B) under +Y light: upper={upper_px} lower={lower_px}"
+    );
+
+    // 2. Hemisphere orientation: with grazing sun along +X (dot(N,L)=0 -> reach=0),
+    //    N=+Z receives shade (blue) and N=-Z receives ground (red).
+    let mut hemi_view = camera();
+    hemi_view.light_direction = [1.0, 0.0, 0.0];
+    hemi_view.sun = [0.0; 3];
+    hemi_view.ambient = [0.0; 3];
+    hemi_view.environment = Some(Environment {
+        shade: [0.0, 0.0, 0.5],
+        ground: [0.5, 0.0, 0.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(model_id(1, 1)),
+            Delta::Spawn(model_id(2, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(hemi_view, &target).unwrap();
+    let up_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert!(
+        up_px[2] > 150 && up_px[0] == 0,
+        "N=+Z must sample shade (blue), got {:?}",
+        &up_px[0..4]
+    );
+
+    apply(
+        &mut renderer,
+        3,
+        &[
+            Delta::Despawn(model_id(2, 1)),
+            Delta::Spawn(model_id(3, 1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(hemi_view, &target).unwrap();
+    let down_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert!(
+        down_px[0] > 150 && down_px[2] == 0,
+        "N=-Z must sample ground (red), got {:?}",
+        &down_px[0..4]
+    );
+
+    // 3. amb1 (`sky`) is NOT suppressed by (1 - reach): fully sunlit N=+Z (reach == 1) still receives green amb1.
+    let mut amb1_view = camera();
+    amb1_view.light_direction = [0.0, 0.0, 1.0];
+    amb1_view.sun = [0.4, 0.0, 0.0];
+    amb1_view.ambient = [0.0, 0.4, 0.0];
+    amb1_view.environment = Some(Environment {
+        ambient_direction: [0.0, 0.0, 1.0],
+        shade: [0.0, 0.0, 0.0],
+        ground: [0.0, 0.0, 0.0],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        fog_exponent: 2.0,
+        ..Environment::default()
+    });
+    apply(
+        &mut renderer,
+        4,
+        &[
+            Delta::Despawn(model_id(3, 1)),
+            Delta::Spawn(model_id(2, 2), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(amb1_view, &target).unwrap();
+    let amb1_px = pollster::block_on(renderer.snapshot(&output)).unwrap().color;
+    assert!(
+        amb1_px[0] > 120 && amb1_px[1] > 120,
+        "sunlit surface (reach == 1) must still receive amb1 (green), got {:?}",
+        &amb1_px[0..4]
+    );
+}
