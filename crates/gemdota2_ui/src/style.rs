@@ -630,8 +630,7 @@ impl Style {
         };
         if key == "border" {
             if let Some((side, prop)) = rest.split_once('-') {
-                return side_index(side).is_some()
-                    && matches!(prop, "width" | "color" | "style");
+                return side_index(side).is_some() && matches!(prop, "width" | "color" | "style");
             }
             return side_index(rest).is_some();
         }

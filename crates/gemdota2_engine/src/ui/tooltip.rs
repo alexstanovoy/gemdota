@@ -207,18 +207,18 @@ pub(super) fn resolve(
                 body: hud::TooltipBody::Item(details),
             });
         }
-        if cursor == hud.courier_select_panel() {
-            if let Some(tok) = opt_token(ui, "DOTA_HUD_SelectCourier") {
-                return Some(hud::Tooltip {
-                    target: target(ui, cursor)?,
-                    side: edge(ui, cursor, cursor, hud::Edge::Above),
-                    body: hud::TooltipBody::Text {
-                        title: None,
-                        text: tok,
-                        style_class: None,
-                    },
-                });
-            }
+        if cursor == hud.courier_select_panel()
+            && let Some(tok) = opt_token(ui, "DOTA_HUD_SelectCourier")
+        {
+            return Some(hud::Tooltip {
+                target: target(ui, cursor)?,
+                side: edge(ui, cursor, cursor, hud::Edge::Above),
+                body: hud::TooltipBody::Text {
+                    title: None,
+                    text: tok,
+                    style_class: None,
+                },
+            });
         }
         if let Some(handler) = ui.panel(cursor).ok().and_then(|p| p.attr("onmouseover"))
             && let Some(tip) = resolve_xml_handler(ui, cursor, handler, unit, rate)
@@ -337,7 +337,8 @@ fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
     });
 
     let attrs = unit.attributes;
-    let dota_rate = dotaoss_proto::TickRate::new(rate.hz()).unwrap_or(dotaoss_proto::TickRate::DOTA);
+    let dota_rate =
+        dotaoss_proto::TickRate::new(rate.hz()).unwrap_or(dotaoss_proto::TickRate::DOTA);
     let attr_regen = dotaoss_core::attribute_regen_at(attrs, dota_rate);
     let per_sec = i64::from(dota_rate.per_second());
     let str_hp_regen_t = fixed_to_tenths(Fixed {

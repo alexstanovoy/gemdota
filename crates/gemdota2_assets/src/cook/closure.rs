@@ -6,9 +6,7 @@ use super::{Install, Plan, install::compiled};
 use crate::{Error, NamedPath, Result};
 use heatel::{
     Budget, Resource,
-    panorama::{
-        Layout, Panel, SourceKind, layout_from_resource, read_style, source_from_resource,
-    },
+    panorama::{Layout, Panel, SourceKind, layout_from_resource, read_style, source_from_resource},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,7 +61,10 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
 pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     // C++-filled HUD & Draft containers
     ("DOTATopBarPlayer", "C++ child of DOTATopBar"),
-    ("DOTAAbilityPanel", "C++ child of DOTAAbilityList & DOTAInventory"),
+    (
+        "DOTAAbilityPanel",
+        "C++ child of DOTAAbilityList & DOTAInventory",
+    ),
     ("DOTABuff", "C++ child of DOTABuffList"),
     ("DOTAShopItem", "C++ child of DOTAHUDShop / DOTAQuickBuy"),
     ("DOTAShopItemCombines", "C++ child of DOTAHUDShop"),
@@ -73,7 +74,10 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     ("DOTAHeroGridNew", "PreGame & Dashboard hero grid"),
     ("DOTAHeroInspect", "PreGame & Dashboard hero inspect"),
     ("DOTASimpleHeroDescription", "PreGame hero description"),
-    ("DOTAHudHeroPickingPlayer", "C++ child of PreGame team headers"),
+    (
+        "DOTAHudHeroPickingPlayer",
+        "C++ child of PreGame team headers",
+    ),
     (
         "DOTAHeroPickingCaptainsModePicksBans",
         "PreGame Captains Mode draft panel",
@@ -82,21 +86,33 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
     ("DOTAHeroPickingTeamComposition", "PreGame team composition"),
     // C++-spawned HUD tooltips
     ("DOTATooltipAbility", "ability & item hover tooltip"),
-    ("DOTAAbilityDetails", "child details inside DOTATooltipAbility"),
+    (
+        "DOTAAbilityDetails",
+        "child details inside DOTATooltipAbility",
+    ),
     ("DOTATooltipBuff", "buff/debuff hover tooltip"),
     ("DOTATooltipGold", "gold & buyback hover tooltip"),
     ("DOTATooltipGlyph", "glyph hover tooltip"),
     ("DOTATooltipRadar", "scan/radar hover tooltip"),
     ("DOTATooltipUnitDamageArmor", "portrait/stats hover tooltip"),
-    ("DOTATooltipAghsStatus", "Aghanim scepter/shard hover tooltip"),
+    (
+        "DOTATooltipAghsStatus",
+        "Aghanim scepter/shard hover tooltip",
+    ),
     ("DOTATooltipInnate", "innate ability hover tooltip"),
     ("DOTATooltipStatBranch", "talent branch hover tooltip"),
     ("DOTATooltipRoshanTimer", "Roshan timer hover tooltip"),
     ("DOTATooltipTormentorTimer", "Tormentor timer hover tooltip"),
-    ("DOTATooltipTopBarUltimate", "top bar ultimate hover tooltip"),
+    (
+        "DOTATooltipTopBarUltimate",
+        "top bar ultimate hover tooltip",
+    ),
     ("DOTATooltipRune", "rune hover tooltip"),
     ("DOTATooltipHeroAttribute", "hero attribute hover tooltip"),
-    ("DOTATooltipHeroAllAttributes", "universal attribute hover tooltip"),
+    (
+        "DOTATooltipHeroAllAttributes",
+        "universal attribute hover tooltip",
+    ),
     ("DOTATooltipUnitBounty", "unit bounty hover tooltip"),
     ("DOTATooltipHeroXPRange", "hero XP hover tooltip"),
     ("DOTATooltipNeutralItem", "neutral item hover tooltip"),
@@ -106,11 +122,23 @@ pub const DYNAMIC_ROOT_TAGS: &[(&str, &str)] = &[
         "DOTAContextMenuInventoryItem",
         "inventory item right-click context menu",
     ),
-    ("DOTAContextMenuShopItem", "shop item right-click context menu"),
-    ("DOTACourierLeftFountainToast", "courier left fountain toast"),
-    ("DOTASpecCourierKilledToast", "spectator courier killed toast"),
+    (
+        "DOTAContextMenuShopItem",
+        "shop item right-click context menu",
+    ),
+    (
+        "DOTACourierLeftFountainToast",
+        "courier left fountain toast",
+    ),
+    (
+        "DOTASpecCourierKilledToast",
+        "spectator courier killed toast",
+    ),
     // Dashboard & Lobby dynamic pages/rows
-    ("DOTAProfileBattleStatsPage", "Dashboard profile dock source"),
+    (
+        "DOTAProfileBattleStatsPage",
+        "Dashboard profile dock source",
+    ),
     ("DOTAAvatarImage", "Dashboard & lobby avatar image"),
     ("DOTALobbyBrowser", "Lobbies browser page"),
     ("DOTALobbyBrowserInstance", "Lobbies browser row"),
@@ -306,7 +334,10 @@ impl PanoramaClosure {
                 .map(|src| src.images)
                 .unwrap_or_default();
             if let Some(root) = &layout.root {
-                by_root.entry(root.kind.clone()).or_default().push(path.clone());
+                by_root
+                    .entry(root.kind.clone())
+                    .or_default()
+                    .push(path.clone());
             }
             parsed.insert(path, ParsedLayout { layout, images });
         }
@@ -430,7 +461,9 @@ impl PanoramaClosure {
             }
             for image in &entry.images {
                 if let Some(norm) = normalize_image_path(&image.path) {
-                    image_origins.entry(norm.clone()).or_insert_with(|| path.clone());
+                    image_origins
+                        .entry(norm.clone())
+                        .or_insert_with(|| path.clone());
                     if norm.ends_with(".vsvg_c") && image.width > 0 && image.height > 0 {
                         record_svg_size(
                             &mut svg_sizes,
@@ -454,7 +487,9 @@ impl PanoramaClosure {
                     && !raw_src.contains('{')
                     && let Some(norm) = normalize_image_path(raw_src)
                 {
-                    image_origins.entry(norm.clone()).or_insert_with(|| path.clone());
+                    image_origins
+                        .entry(norm.clone())
+                        .or_insert_with(|| path.clone());
                     if norm.ends_with(".vsvg_c")
                         && let Some(dims) = parse_xml_svg_size(
                             panel.attr("texturewidth"),
@@ -649,7 +684,8 @@ fn normalize_image_path(raw: &str) -> Option<String> {
         Some((base, ext @ ("png" | "psd" | "tga" | "jpg"))) => format!("{base}_{ext}.vtex"),
         _ => stem.to_owned(),
     };
-    if converted.ends_with(".vtex") || converted.ends_with(".vsvg") || converted.ends_with(".vmat") {
+    if converted.ends_with(".vtex") || converted.ends_with(".vsvg") || converted.ends_with(".vmat")
+    {
         Some(format!("{converted}_c"))
     } else {
         None
@@ -675,7 +711,10 @@ mod tests {
 
     #[test]
     fn tag_tables_are_sorted_and_disjoint() {
-        assert!(CORE_TAGS.windows(2).all(|w| w[0] < w[1]), "CORE_TAGS sorted");
+        assert!(
+            CORE_TAGS.windows(2).all(|w| w[0] < w[1]),
+            "CORE_TAGS sorted"
+        );
         assert!(
             NATIVE_TAGS.windows(2).all(|w| w[0] < w[1]),
             "NATIVE_TAGS sorted"
@@ -850,12 +889,15 @@ mod tests {
         // Verify courier .vsvg icon cooked at 48x48 display/extent.
         let pack = crate::Pack::open(&report.cooked.bytes.index, report.cooked.identity)
             .expect("open cooked HUD pack");
-        let courier_link =
-            crate::Link::<crate::Texture>::interface_texture("panorama/images/control_icons/24px/couriers.vsvg_c")
-                .expect("courier icon link");
+        let courier_link = crate::Link::<crate::Texture>::interface_texture(
+            "panorama/images/control_icons/24px/couriers.vsvg_c",
+        )
+        .expect("courier icon link");
         let key = pack.key(courier_link).expect("courier icon key in pack");
         let mut assets = crate::Assets::new(&pack, crate::Epoch::new(1));
-        let req = pack.request(key, assets.epoch()).expect("request courier icon");
+        let req = pack
+            .request(key, assets.epoch())
+            .expect("request courier icon");
         let comp = pack
             .decode(req, &report.cooked.bytes.shards[req.ordinal()])
             .expect("decode courier icon");

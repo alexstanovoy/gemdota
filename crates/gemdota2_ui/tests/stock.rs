@@ -3842,6 +3842,38 @@ fn unpruned_hud_and_draft_stay_within_draw_budget_and_css_allowlist() {
         "unexpectedly high worst-case HUD quad count: {}",
         list.quads().len()
     );
+    let count_draw_runs = |cut: &gemdota2_ui::draw::OverlayCut| -> usize {
+        use gemdota2_gpu_types::overlay::PaintSource;
+        let mut runs = 0usize;
+        let mut last: Option<(Option<u32>, Option<u32>, u8)> = None;
+        for range in cut.ranges() {
+            for q in range.items {
+                let page = match q.source {
+                    PaintSource::Image(region) => Some(region.page),
+                    _ => None,
+                };
+                let mask = q.opacity_mask.map(|m| m.region.page);
+                let key = (page, mask, q.blend as u8);
+                if last != Some(key) {
+                    runs += 1;
+                    last = Some(key);
+                }
+            }
+        }
+        runs
+    };
+    let mut hud_pano = gemdota2_ui::draw::Panorama::new(&list, 512).unwrap();
+    let hud_cut = hud_pano.prepare(&list, |_| None).unwrap();
+    assert_eq!(
+        hud_cut.complex_clip_fallbacks(),
+        0,
+        "worst-case un-pruned HUD must have 0 complex_clip_fallbacks"
+    );
+    let hud_runs = count_draw_runs(&hud_cut);
+    assert!(
+        hud_runs < 1024,
+        "worst-case un-pruned HUD draw runs {hud_runs} exceeded 1024 budget"
+    );
     // Native C++-idle overlays stay collapsed in-game instead of occluding HUD.
     for hidden_id in [
         "multiunit",
@@ -3897,6 +3929,18 @@ fn unpruned_hud_and_draft_stay_within_draw_budget_and_css_allowlist() {
     let plist = pick.ui.draw_list();
     assert!(plist.clips().len() < gemdota2_gpu_types::overlay::MAX_COMPLEX_CLIPS);
     assert!(plist.quads().len() < 2048);
+    let mut pick_pano = gemdota2_ui::draw::Panorama::new(&plist, 512).unwrap();
+    let pick_cut = pick_pano.prepare(&plist, |_| None).unwrap();
+    assert_eq!(
+        pick_cut.complex_clip_fallbacks(),
+        0,
+        "un-pruned Draft must have 0 complex_clip_fallbacks"
+    );
+    let pick_runs = count_draw_runs(&pick_cut);
+    assert!(
+        pick_runs < 1024,
+        "un-pruned Draft draw runs {pick_runs} exceeded 1024 budget"
+    );
 }
 
 #[test]
@@ -3986,7 +4030,10 @@ fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotke
     );
     let str_sum = hud.ui.resolve(stragiint, "StrengthSumLabel").unwrap();
     assert_eq!(hud.ui.panel(str_sum).unwrap().text.as_deref(), Some("28"));
-    let dmg_mod = hud.ui.resolve(hud.ui.root(), "DamageLabelModifier").unwrap();
+    let dmg_mod = hud
+        .ui
+        .resolve(hud.ui.root(), "DamageLabelModifier")
+        .unwrap();
     assert!(
         hud.ui
             .panel(dmg_mod)
@@ -4125,7 +4172,13 @@ fn innate_icon_centered_stragiint_visible_damage_armor_tooltip_and_courier_hotke
     hud.ui.present(UiTime::from_micros(1_800_000)).unwrap();
     let text_win = hud.ui.resolve(hud.ui.root(), "TextTooltipWindow").unwrap();
     let text_lbl = hud.ui.resolve(text_win, "TextLabel").unwrap();
-    let expanded = hud.ui.panel(text_lbl).unwrap().text.as_deref().unwrap_or("");
+    let expanded = hud
+        .ui
+        .panel(text_lbl)
+        .unwrap()
+        .text
+        .as_deref()
+        .unwrap_or("");
     assert!(
         expanded.contains("F3") && !expanded.contains("{s:"),
         "expected courier deliver tooltip to expand F3 hotkey, got {expanded:?}"

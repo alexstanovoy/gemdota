@@ -145,20 +145,21 @@ impl TooltipBody {
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let base = stock.load_path("panorama/layout/tooltips/tooltip_base.vxml_c")?;
-    let mut frame_tooltip = |kind: &str, mut inner: heatel::panorama::Layout| -> Result<(), Error> {
-        let content = inner.root.take().ok_or(Error::NoRoot)?;
-        let mut framed = base.clone();
-        framed.styles.extend(inner.styles);
-        let outer = root(&mut framed)?;
-        outer.kind = kind.into();
-        let contents = element(outer, "Contents")?;
-        contents.classes.extend(content.classes);
-        contents.children.extend(content.children);
-        element(root(&mut doc.layout)?, "Tooltips")?
-            .children
-            .push(widget(kind, format!("{kind}Window")));
-        doc.register(framed)
-    };
+    let mut frame_tooltip =
+        |kind: &str, mut inner: heatel::panorama::Layout| -> Result<(), Error> {
+            let content = inner.root.take().ok_or(Error::NoRoot)?;
+            let mut framed = base.clone();
+            framed.styles.extend(inner.styles);
+            let outer = root(&mut framed)?;
+            outer.kind = kind.into();
+            let contents = element(outer, "Contents")?;
+            contents.classes.extend(content.classes);
+            contents.children.extend(content.children);
+            element(root(&mut doc.layout)?, "Tooltips")?
+                .children
+                .push(widget(kind, format!("{kind}Window")));
+            doc.register(framed)
+        };
     for kind in [
         "DOTATooltipAbility",
         "DOTATooltipBuff",
@@ -171,7 +172,10 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         frame_tooltip(kind, inner)?;
     }
     for (kind, path) in [
-        ("TextTooltip", "panorama/layout/tooltips/tooltip_text.vxml_c"),
+        (
+            "TextTooltip",
+            "panorama/layout/tooltips/tooltip_text.vxml_c",
+        ),
         (
             "TitleTextTooltip",
             "panorama/layout/tooltips/tooltip_title_text.vxml_c",
@@ -571,7 +575,12 @@ impl Tooltips {
             "bonus_attack_range",
             info.bonus_attack_range,
         )?;
-        bind_int_bonus(ui, "MoveSpeedRow", "bonus_move_speed", info.bonus_move_speed)?;
+        bind_int_bonus(
+            ui,
+            "MoveSpeedRow",
+            "bonus_move_speed",
+            info.bonus_move_speed,
+        )?;
         bind_tenths_bonus(
             ui,
             "ManaRegenRow",
@@ -603,7 +612,12 @@ impl Tooltips {
                 _ => None,
             };
             ui.number(window, "base_all", all_base)?;
-            bind_int_bonus(ui, "StrengthContainer", "bonus_strength", info.bonus_strength)?;
+            bind_int_bonus(
+                ui,
+                "StrengthContainer",
+                "bonus_strength",
+                info.bonus_strength,
+            )?;
             bind_int_bonus(ui, "AgilityContainer", "bonus_agility", info.bonus_agility)?;
             bind_int_bonus(
                 ui,

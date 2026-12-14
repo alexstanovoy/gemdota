@@ -478,8 +478,7 @@ pub fn build_panorama_shared(
                         Ok(layout) => match index.observe(path, &layout) {
                             Ok(()) => observed += 1,
                             Err(_) => {
-                                local_errors.hud_layout =
-                                    local_errors.hud_layout.saturating_add(1);
+                                local_errors.hud_layout = local_errors.hud_layout.saturating_add(1);
                             }
                         },
                         Err(_) => {

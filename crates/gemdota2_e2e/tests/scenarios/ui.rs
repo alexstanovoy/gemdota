@@ -336,7 +336,8 @@ fn live_team_chat_appears_on_receipt_with_the_original_player_text() {
     );
     let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 2).unwrap());
     super::bind_hud(&mut hud, before, local.app()).unwrap();
-    let line = hud.ui().resolve(hud.ui().root(), "ChatLine0").unwrap();
+    let hud_chat = hud.ui().resolve(hud.ui().root(), "HudChat").unwrap();
+    let line = hud.ui().resolve(hud_chat, "ChatLine0").unwrap();
     expect(
         hud.ui().panel(line).unwrap().text.as_deref(),
         Expected::contract("no future echo in a historical bind", None),
@@ -653,6 +654,24 @@ fn all_cooked_ability_specials_expand_percent_tokens() {
         Expected::contract(
             "Exhaustive AbilitySpecials coverage: all cooked ability/item %var% tokens expand cleanly across Dota 7.42a",
             (true, true, true, Vec::new()),
+        ),
+    );
+}
+
+#[cfg(feature = "cook")]
+#[test]
+fn panorama_closure_and_ui_native_tag_tables_match_exactly() {
+    use gemdota2_assets::cook::closure;
+    use gemdota2_ui::native;
+    expect(
+        (
+            closure::ALIAS_TAGS == native::ALIAS_TAGS,
+            closure::CORE_TAGS == native::CORE_TAGS,
+            closure::NATIVE_TAGS == native::NATIVE_TAGS,
+        ),
+        Expected::contract(
+            "Cooker Panorama closure tag tables (ALIAS_TAGS, CORE_TAGS, NATIVE_TAGS) must match gemdota2_ui::native verbatim",
+            (true, true, true),
         ),
     );
 }

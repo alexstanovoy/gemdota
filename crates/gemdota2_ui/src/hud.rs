@@ -24,9 +24,7 @@ mod talents;
 mod tooltip;
 mod transport;
 pub use crate::SpecialValue;
-use crate::{
-    Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root,
-};
+use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
 use slots::Slots;
 pub use slots::{AbilitySlot, Cooldown, Inventory, ItemSlot, Slot};
 pub use status::{BuffSlot, HeroStats, PrimaryAttribute, Resource, Stats, TopBar, TopPlayer};

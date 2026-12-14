@@ -295,8 +295,18 @@ impl Status {
             s.primary == Some(PrimaryAttribute::Intelligence),
         )?;
         for (name, label_id, value, bonus) in [
-            ("strength", "StrengthModifierLabel", s.strength, s.bonus_strength),
-            ("agility", "AgilityModifierLabel", s.agility, s.bonus_agility),
+            (
+                "strength",
+                "StrengthModifierLabel",
+                s.strength,
+                s.bonus_strength,
+            ),
+            (
+                "agility",
+                "AgilityModifierLabel",
+                s.agility,
+                s.bonus_agility,
+            ),
             (
                 "intelligence",
                 "IntelligenceModifierLabel",
@@ -331,7 +341,11 @@ impl Status {
         for (var_key, label_id, bonus) in [
             ("bonus_damage", "DamageLabelModifier", s.bonus_damage),
             ("bonus_armor", "ArmorModifierLabel", s.bonus_armor),
-            ("bonus_move_speed", "MoveSpeedModifierLabel", s.bonus_movement),
+            (
+                "bonus_move_speed",
+                "MoveSpeedModifierLabel",
+                s.bonus_movement,
+            ),
         ] {
             let shown_bonus = bonus.filter(|&b| b != 0);
             ui.optional(self.stats, var_key, shown_bonus.map(UiText::Signed))?;

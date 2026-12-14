@@ -356,6 +356,19 @@ def dashboard_scope(path, text):
         )
 
 
+def no_hud_draft_pruning(path, text):
+    if (
+        path in ("crates/gemdota2_ui/src/hud.rs", "crates/gemdota2_ui/src/menu/pick.rs")
+        or path.startswith("crates/gemdota2_ui/src/hud/")
+    ):
+        forbid(
+            path,
+            text,
+            "G35 no HUD/draft XML pruning or silent loaders",
+            r"\.retain\s*\(|\bkeep\s*\(|\bremove\s*\(|\bchildren\.clear\s*\(|\.\s*children\s*=(?!=)|\bclasses\.retain\s*\(|\battributes\.retain\s*\(|\bif\s+let\s+Ok\s*\([^)]*\)\s*=\s*stock\.layout\b|\bstock\.layout\s*\([^)]*\)\s*\.ok\s*\(|\bset_optional_(?:class|var)\b",
+        )
+
+
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
     glam_features = glam.get("features", []) if isinstance(glam, dict) else []
@@ -445,6 +458,7 @@ def sources():
             feed_no_floats(name, path, text)
             map_frame_constants(path, text)
             dashboard_scope(path, text)
+            no_hud_draft_pruning(path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):

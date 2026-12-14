@@ -340,10 +340,7 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
         .ui()
         .resolve(rec_hud.ui().root(), "spectator_options")
         .unwrap();
-    let play_btn = rec_hud
-        .ui()
-        .resolve(rec_spec_opts, "PlayButton")
-        .unwrap();
+    let play_btn = rec_hud.ui().resolve(rec_spec_opts, "PlayButton").unwrap();
     let speed_more_btn = rec_hud
         .ui()
         .resolve(rec_hud.ui().root(), "SpeedMore")

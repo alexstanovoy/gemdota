@@ -205,7 +205,10 @@ fn run(cli: Cli) -> Result<()> {
         );
         return Err(Error::MissingPanorama {
             path: report.cooked.missing[0].clone(),
-            origin: format!("{} missing entries during cook", report.cooked.missing.len()),
+            origin: format!(
+                "{} missing entries during cook",
+                report.cooked.missing.len()
+            ),
         });
     }
     Ok(())

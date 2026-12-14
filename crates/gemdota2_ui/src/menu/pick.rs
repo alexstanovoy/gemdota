@@ -416,7 +416,11 @@ impl HeroPick {
         ui.string(ui.root(), "all_draft_phase_name", UiText::Token(phase_tok))?;
         let grid_panel = ui.named("HeroGrid")?;
         let arrange_tok = ui.token("DOTA_Armory_Attributes")?;
-        ui.string(grid_panel, "selected_config_name", UiText::Token(arrange_tok))?;
+        ui.string(
+            grid_panel,
+            "selected_config_name",
+            UiText::Token(arrange_tok),
+        )?;
         let mut inspect_abilities = Vec::with_capacity(6);
         let abilities_box = ui.named("HeroAbilities")?;
         for idx in 0..6 {
@@ -883,9 +887,7 @@ impl HeroPick {
                     .get(&card.id)
                     .cloned()
                     .map(UiText::Token)
-                    .unwrap_or_else(|| {
-                        UiText::Player(PlayerText::new("").expect("empty desc"))
-                    });
+                    .unwrap_or_else(|| UiText::Player(PlayerText::new("").expect("empty desc")));
                 ui.string(desc_panel, "hero_desc1", desc_text)?;
                 let similar = self.similar_icons.get(&card.id);
                 let any_similar = similar.is_some_and(|s| s.iter().any(Option::is_some));

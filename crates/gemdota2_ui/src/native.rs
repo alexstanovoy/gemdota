@@ -146,11 +146,7 @@ pub fn is_known_builtin_tag(tag: &str) -> bool {
 /// native widgets mounted inside full stock subtrees.
 pub(crate) fn apply_defaults(ui: &mut Ui) -> Result<(), Error> {
     let root_kind = ui.panel(ui.root())?.kind.clone();
-    let root_in_game = ui
-        .panel(ui.root())?
-        .classes
-        .iter()
-        .any(|c| c == "IsInGame");
+    let root_in_game = ui.panel(ui.root())?.classes.iter().any(|c| c == "IsInGame");
 
     let mut collapse: Vec<PanelId> = Vec::new();
     let mut no_pointer: Vec<PanelId> = Vec::new();

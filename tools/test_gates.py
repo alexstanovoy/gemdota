@@ -514,6 +514,41 @@ class Gates(unittest.TestCase):
                 with self.subTest(scoped=scoped, bad=bad), self.assertRaisesRegex(SystemExit, "G34"):
                     gates.dashboard_scope(scoped, bad)
 
+    def test_g35_forbids_hud_and_draft_pruning_and_silent_loaders(self):
+        good = (
+            "contents.children.extend(content.children);\n"
+            "let children = &mut element(&mut group, \"HeroList\")?.children;\n"
+            "let sheet = stock.layout(\"DOTAHUDShop\")?;\n"
+        )
+        for path in (
+            "crates/gemdota2_ui/src/hud.rs",
+            "crates/gemdota2_ui/src/hud/shop.rs",
+            "crates/gemdota2_ui/src/menu/pick.rs",
+        ):
+            gates.no_hud_draft_pruning(path, good)
+        for bad in (
+            'shop.children.retain(|c| c.id.as_deref() == Some("Main"));',
+            'keep(root, &["Main"]);',
+            'remove(root, "Stash");',
+            "node.children.clear();",
+            "contents.children = content.children;",
+            'node.classes.retain(|c| c != "Foo");',
+            'node.attributes.retain(|a| a.name != "style");',
+            'if let Ok(mut combines) = stock.layout("DOTAShopItemCombines") {}',
+            'let _ = stock.layout("DOTAHUDShop").ok();',
+            'set_optional_class(ui.toggle(id, "Foo", true))?;',
+            'set_optional_var(ui.number(id, "x", 1))?;',
+        ):
+            # Dashboard scope pruning under G34 stays outside G35.
+            gates.no_hud_draft_pruning("crates/gemdota2_ui/src/menu/dashboard.rs", bad)
+            for path in (
+                "crates/gemdota2_ui/src/hud.rs",
+                "crates/gemdota2_ui/src/hud/status.rs",
+                "crates/gemdota2_ui/src/menu/pick.rs",
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G35"):
+                    gates.no_hud_draft_pruning(path, bad)
+
 
 if __name__ == "__main__":
     unittest.main()

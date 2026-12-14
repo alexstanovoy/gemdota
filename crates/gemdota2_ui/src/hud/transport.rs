@@ -322,7 +322,11 @@ impl Transport {
             "FogDire",
             view.perspective == TransportPerspective::Dire,
         )?;
-        ui.toggle(p.status, "ShowStatusHeroIcon", view.focus_portrait.is_some())?;
+        ui.toggle(
+            p.status,
+            "ShowStatusHeroIcon",
+            view.focus_portrait.is_some(),
+        )?;
         ui.toggle(p.status, "ShowStatusName", view.focus_name.is_some())?;
         if let Some(icon) = p.status_hero_icon {
             ui.bind_image(icon, view.focus_portrait.clone())?;
