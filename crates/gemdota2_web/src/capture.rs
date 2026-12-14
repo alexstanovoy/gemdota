@@ -61,8 +61,9 @@ impl WebCaptureRunner {
             .await
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
         let adapter_label = format!(
-            "{:?} ({:?}, {:?})",
+            "{:?} ({:?}, {:?}, {:?})",
             ctx.info.name,
+            ctx.info.device_type,
             ctx.info.backend,
             ctx.tier.expect("compression tier required")
         );

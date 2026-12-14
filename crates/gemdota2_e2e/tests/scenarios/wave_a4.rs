@@ -4,8 +4,8 @@
 //! bit-exact `DrawFrame` and `FrameDigest`, and verifies shard-order determinism and parse errors.
 use dotaoss_proto::{AbilitySlot, HeroId, Role, SlotId, Target, Team, Vec2};
 use gemdota2_assets::{
-    Descriptor, Pack, Tier,
-    cook::{cook_pack, inspect_replay, options_from_replay},
+    Cache, Descriptor, Pack, Tier,
+    cook::{inspect_replay, options_from_replay},
 };
 use gemdota2_client::{Client as PureCpuClient, feed_all_shards};
 use gemdota2_engine::api::{
@@ -19,18 +19,15 @@ fn require_dota_dir() -> PathBuf {
     PathBuf::from(env::var_os("DOTA_DIR").expect("DOTA_DIR must be set to game/dota"))
 }
 
-fn cook_full_scoped_pack(replay_path: &std::path::Path) -> (Arc<Pack>, Vec<Vec<u8>>, Descriptor) {
+fn cook_full_scoped_pack(replay_path: &std::path::Path) -> (Cache, Arc<Pack>, Descriptor) {
     let dota_dir = require_dota_dir();
     let summary = inspect_replay(replay_path).expect("inspect recorded replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = Tier::Bc;
     options.skip_mips = 1;
     options.include_all_units = false;
-    let report = cook_pack(&options).expect("cook full scoped pack");
-    let pack = Arc::new(
-        Pack::open(&report.cooked.bytes.index, report.cooked.identity).expect("open cooked pack"),
-    );
-    (pack, report.cooked.bytes.shards, report.descriptor)
+    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
+    (cache, pack, desc)
 }
 
 pub(super) fn find_exact_tick_boundary(
@@ -139,7 +136,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
         trace
     };
 
-    let (pack, shards, desc) = cook_full_scoped_pack(&replay_path);
+    let (cache, pack, desc) = cook_full_scoped_pack(&replay_path);
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
 
@@ -153,7 +150,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
             base,
             Arc::clone(&pack),
             Some(desc.clone()),
-            |p, req| p.decode(req, &shards[req.ordinal()]),
+            |p, req| cache.load(p, req),
         )
         .expect("mount full cooked pack with descriptor on CPU client");
     };
@@ -452,7 +449,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
     }
 
-    let (pack, shards, desc) = cook_full_scoped_pack(&replay_path);
+    let (cache, pack, desc) = cook_full_scoped_pack(&replay_path);
 
     let replay_bytes = fs::read(&replay_path).expect("read recorded .drp");
     super::remove_if_exists(&replay_path);
@@ -490,7 +487,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         eval_at,
         Arc::clone(&pack),
         Some(desc.clone()),
-        |p, req| p.decode(req, &shards[req.ordinal()]),
+        |p, req| cache.load(p, req),
     )
     .expect("feed all shards at once");
     let bulk_frame = bulk
@@ -512,9 +509,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
     );
     let mut last_streamed = None;
     for req in requests {
-        let completion = pack
-            .decode(req, &shards[req.ordinal()])
-            .expect("decode reverse shard");
+        let completion = cache.load(&pack, req).expect("decode reverse shard");
         streamed
             .on_pack_ready(eval_at, completion)
             .expect("publish reverse shard");
@@ -568,7 +563,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         eval_at,
         Arc::clone(&pack),
         Some(desc.clone()),
-        |p, req| p.decode(req, &shards[req.ordinal()]),
+        |p, req| cache.load(p, req),
     )
     .expect("remount pack");
     let remounted_frame = bulk
@@ -593,7 +588,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         base,
         Arc::clone(&pack),
         Some(desc),
-        |p, req| p.decode(req, &shards[req.ordinal()]),
+        |p, req| cache.load(p, req),
     )
     .expect("mount pack with unknown keymap template");
     err_client.hydrate_pack(base);

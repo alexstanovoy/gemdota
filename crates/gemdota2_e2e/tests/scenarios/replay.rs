@@ -399,10 +399,7 @@ fn headless_gpu() -> (wgpu::Device, wgpu::Queue, gemdota2_assets::Tier) {
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
-    use gemdota2_assets::{
-        Cache,
-        cook::{cook_pack, inspect_replay, options_from_replay},
-    };
+    use gemdota2_assets::cook::{inspect_replay, options_from_replay};
     use gemdota2_present::{Presenter, feed_all_shards};
     use gemdota2_render::Batching;
     use gemdota2_testkit::capture::render_and_readback;
@@ -416,27 +413,26 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
     let drp_path = work.join("match.drp");
-    let cache_dir = work.join("pack-cache");
 
     // 1. Record a real SoloMid .drp replay with movement, combat, creeps, and spell casts.
     record_action_solo_replay(&drp_path);
     let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
 
-    // 2. Cook a real scoped build-7029 pack directly from the .drp replay.
+    // 2. Reuse or cook a real scoped build-7029 pack directly from the .drp replay.
     let (device, queue, asset_tier) = headless_gpu();
     let summary = inspect_replay(&drp_path).expect("inspect replay");
     let mut options = options_from_replay(dota_dir, &summary);
     options.tier = asset_tier;
     options.skip_mips = 1;
     options.include_all_units = false;
-    let report = cook_pack(&options).expect("cook scoped replay pack");
+    let (pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
     expect(
         (
             summary.heroes.len(),
-            report.hero_count >= 2,
-            report.hud_layout_count > 0,
-            report.font_count > 0,
-            report.sound_count > 0,
+            desc.hero_scripts.len() >= 2,
+            !desc.hud_layouts.is_empty(),
+            !desc.fonts.is_empty(),
+            !desc.sound_manifests.is_empty(),
         ),
         Expected::contract(
             "scoped replay cook produces heroes, HUD layouts, fonts, and sounds",
@@ -444,19 +440,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         ),
     );
 
-    // 3. Store into Cache + Descriptor, then reopen strictly through the runtime Cache path.
-    let cache = Cache::new(&cache_dir);
-    let _stored = cache
-        .store(report.cooked.identity, &report.cooked.bytes)
-        .expect("store pack cache");
-    cache
-        .store_descriptor(&report.descriptor)
-        .expect("store descriptor");
-    let (desc, pack) = cache
-        .open_descriptor()
-        .expect("open verified descriptor + pack");
-
-    // 4. Mount onto Presenter + headless Vulkan device and render into an offscreen target.
+    // 3. Mount onto Presenter + headless Vulkan device and render into an offscreen target.
     let size = [320, 180];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let ns: u64 = 1_000_000_000;
@@ -466,7 +450,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     feed_all_shards(
         presenter.client_mut(),
         at(0),
-        Arc::new(pack),
+        Arc::clone(&pack),
         Some(desc),
         |p, req| cache.load(p, req),
     )
@@ -641,17 +625,14 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
         ),
     );
 
-    // 6. Verify WebClient HTTP 206 streaming against Encoded::write_web.
-    let mut web_bin = Vec::new();
-    let web_manifest = report
-        .cooked
-        .bytes
-        .write_web(report.cooked.identity, &mut web_bin)
-        .expect("encode web pack");
+    // 6. Verify WebClient HTTP 206 streaming against the cached dual pack web bundle.
+    let desc_bytes = std::fs::read(pack_dir.join("pack.desc")).expect("read pack.desc");
+    let manifest_bytes = std::fs::read(pack_dir.join("pack.manifest")).expect("read pack.manifest");
+    let web_bin = std::fs::read(pack_dir.join("pack.bin")).expect("read pack.bin");
     let mut web_client =
         WebClient::open_recording(&replay_bytes, 0, "spectator").expect("web recording");
     let idx_range = web_client
-        .begin_pack(&report.descriptor.encode(), &web_manifest.encode())
+        .begin_pack(&desc_bytes, &manifest_bytes)
         .expect("begin_pack");
     let (idx_off, idx_len, total) = (idx_range[0] as usize, idx_range[1] as usize, idx_range[2]);
     let idx_hdr = format!("bytes {}-{}/{}", idx_off, idx_off + idx_len - 1, total);

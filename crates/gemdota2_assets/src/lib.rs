@@ -27,14 +27,14 @@ pub use appearance::{Appearance, Selection};
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
-pub use descriptor::{Descriptor, NamedPath, ParticleBinding};
+pub use descriptor::{DESCRIPTOR_VERSION, Descriptor, NamedPath, ParticleBinding};
 pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,
     KeymapTemplate, MinimapArt, ShopCatalog, ShopCategory, ShopItem, ShopTab, SpecialValue,
 };
 pub use material::Material;
 pub use model::Model;
-pub use pack::{Encoded, Identity, Pack, Request, Writer};
+pub use pack::{Encoded, Identity, Pack, Request, VERSION as PACK_VERSION, Writer};
 pub use particle::ParticleSet;
 pub use schema::{
     Asset, Compression, Kind, Link, SourceMap, SourceModel, SourcePanorama, SourceParticle,
@@ -46,6 +46,8 @@ pub use world::{HeightField, LightZone, MapFrame, WorldLighting, ZoneShade};
 
 /// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.
 pub const COOKER: [u8; 32] = *include_bytes!(concat!(env!("OUT_DIR"), "/identity"));
+/// Canonical alias for the cooker source/toolchain BLAKE3 fingerprint used in pack cache keys.
+pub const COOK_FINGERPRINT: [u8; 32] = COOKER;
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

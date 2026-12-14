@@ -3,8 +3,8 @@
 //! isolation, and day/night Vulkan rendering verification over cooked `maps/dota.vpk`.
 use dotaoss_proto::{AbilitySlot, Fixed, HeroId, Target, Team, Vec2};
 use gemdota2_assets::{
-    AssetState, Cache,
-    cook::{cook_pack, inspect_replay, options_from_replay},
+    AssetState,
+    cook::{inspect_replay, options_from_replay},
 };
 use gemdota2_engine::api::{
     Action, CameraRig, Clock, Control, Input, Instant, Perspective, Phase, TerrainGrid, Tick,
@@ -129,7 +129,6 @@ fn luma(rgb: [f64; 3]) -> f64 {
 fn cooked_dota_world_lighting_upload_and_fow_parity() {
     let dota_dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let capture_dir = std::env::var_os("GEMDOTA2_CAPTURE_DIR").map(PathBuf::from);
-    let reuse_pack = capture_dir.is_some() && std::env::var_os("GEMDOTA2_REUSE_PACK").is_some();
     let temp_work =
         std::env::temp_dir().join(format!("gemdota2_world_parity_{}", std::process::id()));
     let work = capture_dir.clone().unwrap_or_else(|| {
@@ -142,36 +141,17 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     } else {
         work.join("match.drp")
     };
-    let cache_dir = if capture_dir.is_some() {
-        work.join("sample-pack")
-    } else {
-        work.join("pack-cache")
-    };
 
     record_mid_solo_replay(&drp_path);
     let replay_bytes = fs::read(&drp_path).expect("read recorded replay");
 
     let (device, queue, asset_tier) = headless_gpu();
-    let cache = Cache::new(&cache_dir);
-    let (desc, pack) = if reuse_pack && cache_dir.join("pack.desc").is_file() {
-        cache
-            .open_descriptor()
-            .expect("reopen existing sample-pack")
-    } else {
-        let summary = inspect_replay(&drp_path).expect("inspect replay");
-        let mut options = options_from_replay(dota_dir, &summary);
-        options.tier = asset_tier;
-        options.skip_mips = if capture_dir.is_some() { 0 } else { 1 };
-        options.include_all_units = false;
-        let report = cook_pack(&options).expect("cook world parity pack");
-        let _stored = cache
-            .store(report.cooked.identity, &report.cooked.bytes)
-            .expect("store pack cache");
-        cache
-            .store_descriptor(&report.descriptor)
-            .expect("store descriptor");
-        cache.open_descriptor().expect("reopen descriptor and pack")
-    };
+    let summary = inspect_replay(&drp_path).expect("inspect replay");
+    let mut options = options_from_replay(dota_dir, &summary);
+    options.tier = asset_tier;
+    options.skip_mips = if capture_dir.is_some() { 0 } else { 1 };
+    options.include_all_units = false;
+    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
 
     let size = if capture_dir.is_some() {
         [1280, 720]
@@ -186,7 +166,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     feed_all_shards(
         presenter.client_mut(),
         at(0),
-        Arc::new(pack),
+        Arc::clone(&pack),
         Some(desc),
         |p, req| cache.load(p, req),
     )

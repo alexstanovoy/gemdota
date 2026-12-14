@@ -1,5 +1,6 @@
 //! Native, offline transformations of installed data.
 mod buffers;
+mod cache;
 mod catalog;
 mod cosmetics;
 mod coverage;
@@ -20,6 +21,7 @@ mod textures;
 mod vertex;
 mod world;
 
+pub use cache::{cook_cache_key, cook_cache_key_hex, cook_cache_key_with};
 pub use catalog::{Catalog, UnitTemplate};
 pub use cosmetics::Cosmetics;
 pub use coverage::Coverage;

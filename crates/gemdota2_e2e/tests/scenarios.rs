@@ -25,6 +25,7 @@ mod scenarios {
     mod keys;
     mod local_lobby;
     mod network;
+    mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod panorama_hud;
     mod playout;
@@ -71,7 +72,6 @@ mod scenarios {
         }
     }
 
-    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn remove_dir_if_exists(path: &std::path::Path) {
         if let Err(err) = std::fs::remove_dir_all(path)
             && err.kind() != std::io::ErrorKind::NotFound

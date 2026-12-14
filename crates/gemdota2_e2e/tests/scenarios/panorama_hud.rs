@@ -3,10 +3,7 @@
 //! hero portrait, minimap hero markers, pointer hit-testing without 3D click-through,
 //! and real stock Panorama tooltips (Ability, Passive, Item, Buff, Gold, Glyph).
 use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemId, SlotId, Target, Vec2};
-use gemdota2_assets::{
-    Cache,
-    cook::{cook_pack, inspect_replay, options_from_replay},
-};
+use gemdota2_assets::cook::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{
     Action, Clock, Control, Gesture, Hover, Input, InputRouter, Instant, Perspective, Phase,
     PointerInput, Tick,
@@ -136,7 +133,6 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     super::remove_dir_if_exists(&work);
     std::fs::create_dir_all(&work).expect("temp workdir");
     let drp_path = work.join("hud.drp");
-    let cache_dir = work.join("pack-cache");
 
     record_hud_replay(&drp_path);
     let replay_bytes = std::fs::read(&drp_path).expect("recorded replay bytes");
@@ -151,16 +147,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
         1
     };
     options.include_all_units = false;
-    let report = cook_pack(&options).expect("cook scoped HUD pack");
-
-    let cache = Cache::new(&cache_dir);
-    cache
-        .store(report.cooked.identity, &report.cooked.bytes)
-        .expect("store pack");
-    cache
-        .store_descriptor(&report.descriptor)
-        .expect("store descriptor");
-    let (desc, pack) = cache.open_descriptor().expect("open descriptor");
+    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&options);
 
     let size = [1280, 720];
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -170,7 +157,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     feed_all_shards(
         presenter.client_mut(),
         at(0),
-        Arc::new(pack),
+        Arc::clone(&pack),
         Some(desc),
         |p, req| cache.load(p, req),
     )

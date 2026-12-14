@@ -5,10 +5,7 @@
 //! structural invariants, repeat determinism, and cross-backend parity while optionally
 //! exporting review artifacts when `GEMDOTA_CAPTURE_OUT` is set.
 use dotaoss_proto::{AbilitySlot, Audience, Cheat, HeroId, ItemId, Target, Team, UnitKind, Vec2};
-use gemdota2_assets::{
-    Cache,
-    cook::{cook_pack, inspect_replay, options_from_replay},
-};
+use gemdota2_assets::cook::{inspect_replay, options_from_replay};
 use gemdota2_engine::api::{Action, Input, Phase};
 use gemdota2_testkit::{
     Client, Expected, Server,
@@ -20,9 +17,7 @@ use gemdota2_testkit::{
     expect,
 };
 use std::{
-    env,
-    fs::{self, File},
-    io::Write,
+    env, fs,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -66,17 +61,15 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
 
         let pack_dir = env::var_os("GEMDOTA_CAPTURE_PACK")
             .map(PathBuf::from)
-            .or_else(|| {
-                workspace_parent
-                    .as_ref()
-                    .map(|p| p.join("sample-pack"))
-                    .filter(|p| has_dual_pack(p))
-            })
             .unwrap_or_else(|| {
-                let dir = env::temp_dir()
-                    .join(format!("gemdota2_det_capture_pack_{}", std::process::id()));
-                cook_dual_pack(&replay_path, &dir, native.asset_tier());
-                dir
+                let dota_dir =
+                    PathBuf::from(env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+                let summary = inspect_replay(&replay_path).expect("inspect capture replay");
+                let mut options = options_from_replay(dota_dir, &summary);
+                options.tier = native.asset_tier();
+                options.skip_mips = 0;
+                options.include_all_units = false;
+                super::pack_cache::ensure_dual_pack(&options)
             });
 
         CaptureFixture {
@@ -84,51 +77,6 @@ fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
             pack_dir,
         }
     })
-}
-
-fn has_dual_pack(dir: &Path) -> bool {
-    let Ok((desc, _pack)) = Cache::new(dir).open_descriptor() else {
-        return false;
-    };
-    dir.join("pack.desc").is_file()
-        && dir.join("pack.manifest").is_file()
-        && dir.join("pack.bin").is_file()
-        && desc
-            .hud_layouts
-            .iter()
-            .any(|p| p.ends_with("dashboard.vxml_c"))
-        && desc
-            .hud_layouts
-            .iter()
-            .any(|p| p.ends_with("popup_settings_reborn.vxml_c"))
-}
-
-fn cook_dual_pack(replay_path: &Path, out_dir: &Path, tier: gemdota2_assets::Tier) {
-    let dota_dir = PathBuf::from(env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
-    let summary = inspect_replay(replay_path).expect("inspect capture replay");
-    let mut options = options_from_replay(dota_dir, &summary);
-    options.tier = tier;
-    options.skip_mips = 0;
-    options.include_all_units = false;
-    let report = cook_pack(&options).expect("cook dual capture pack");
-
-    let cache = Cache::new(out_dir);
-    cache
-        .store(report.cooked.identity, &report.cooked.bytes)
-        .expect("store native cache");
-    cache
-        .store_descriptor(&report.descriptor)
-        .expect("store pack descriptor");
-
-    let bin_file = File::create(out_dir.join("pack.bin")).expect("create pack.bin");
-    let manifest = report
-        .cooked
-        .bytes
-        .write_web(report.cooked.identity, bin_file)
-        .expect("write web pack.bin");
-    let mut mf = File::create(out_dir.join("pack.manifest")).expect("create pack.manifest");
-    mf.write_all(&manifest.encode())
-        .expect("write pack.manifest");
 }
 
 fn record_mid_solo_replay(path: &Path) {
