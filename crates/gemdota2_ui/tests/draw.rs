@@ -120,3 +120,82 @@ fn incremental_glyph_patch_and_reordered_or_skipped_frames_match_a_fresh_extract
     assert_eq!(list.quads(), ui.draw_list().quads());
     assert_eq!(ui.hit_test([U::px(129), U::px(82)]), Some(top));
 }
+
+#[test]
+fn blur_layer_limit_error_falls_back_to_sharp_rendering_and_bumps_counter() {
+    use gemdota2_gpu_types::overlay::PaintSource;
+    use gemdota2_ui::draw::Panorama;
+
+    let label = Panel {
+        kind: "Label".into(),
+        id: Some("BigText".into()),
+        attributes: vec![Attribute {
+            name: "text".into(),
+            value: "HELLO".into(),
+        }],
+        ..Panel::default()
+    };
+    let card = Panel {
+        kind: "Panel".into(),
+        id: Some("BlurCard".into()),
+        children: vec![label],
+        ..Panel::default()
+    };
+    let root = Panel {
+        kind: "Panel".into(),
+        id: Some("Root".into()),
+        children: vec![card],
+        ..Panel::default()
+    };
+    let layout = Layout {
+        root: Some(root),
+        styles: vec![StyleInclude {
+            path: "blur_limit.vcss".into(),
+        }],
+        ..Layout::default()
+    };
+    let css = r#"
+        #Root { width: 400px; height: 200px; }
+        #BlurCard {
+            width: 240px; height: 100px;
+            background-color: #112233ff;
+            blur: gaussian(4);
+        }
+        #BigText { font-size: 36px; color: #ffffffff; width: 200px; height: 60px; }
+    "#;
+    let mut ui = Ui::from_styles(
+        DocumentId::new(102).unwrap(),
+        Viewport::new(1920, 1080).unwrap(),
+        layout,
+        |_| Ok(parse_css(css).unwrap()),
+    )
+    .unwrap();
+    let mut fonts = Fonts::default();
+    let game = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    fonts
+        .add_opentype(
+            std::fs::read(game.join("panorama/fonts/radiancem-regular.otf"))
+                .unwrap()
+                .into(),
+        )
+        .unwrap();
+    ui.set_fonts(Arc::new(fonts));
+    ui.flush();
+
+    let list = ui.draw_list();
+    assert_eq!(list.blur_layers().len(), 1);
+    // Atlas side 16px cannot fit 36px glyphs, triggering PanoramaError::Limit inside compile_blur_layer.
+    let mut adapter = Panorama::new(&list, 16).unwrap();
+    let cut = adapter
+        .prepare(&list, |_| None)
+        .expect("blur layer Limit error must fall back to sharp instead of failing");
+    assert_eq!(cut.blur_fallbacks(), 1);
+    assert!(cut.blur_layers()[0].quads.is_empty());
+    let quads: Vec<_> = cut.ranges().flat_map(|r| r.items.iter().copied()).collect();
+    assert!(
+        quads
+            .iter()
+            .any(|q| matches!(q.source, PaintSource::Solid) && q.srgb == [0x11, 0x22, 0x33, 0xff]),
+        "sharp fallback must still emit the blurred subtree's solid background quad"
+    );
+}

@@ -54,6 +54,8 @@ pub struct OverlayCut {
     pub length: u32,
     pub missing: Vec<u32>,
     pub complex_clips: u32,
+    /// Number of blur layers that hit a resource limit during compilation and fell back to sharp rendering.
+    pub blur_fallbacks: u32,
     masks: Vec<MaskData>,
 }
 
@@ -95,6 +97,10 @@ impl OverlayCut {
         &self.blur_layers
     }
 
+    pub fn blur_fallbacks(&self) -> u32 {
+        self.blur_fallbacks
+    }
+
     pub fn masks(&self) -> impl Iterator<Item = OverlayMask<'_>> + Clone {
         self.masks.iter().map(|m| OverlayMask {
             origin: m.origin,
@@ -122,6 +128,8 @@ pub struct Panorama {
     prev_clips: Vec<OverlayClip>,
     prev_gradients: Vec<OverlayGradient>,
     clip_stack: Vec<u32>,
+    fallback_layers: Vec<Option<Vec<OverlayQuad>>>,
+    had_blur_fallback: bool,
     baseline: bool,
 }
 
@@ -142,6 +150,8 @@ impl Panorama {
             prev_clips: Vec::new(),
             prev_gradients: Vec::new(),
             clip_stack: Vec::new(),
+            fallback_layers: Vec::new(),
+            had_blur_fallback: false,
             baseline: true,
         })
     }
@@ -183,6 +193,7 @@ impl Panorama {
         cut.side = self.side;
         cut.length = list.quads().len() as u32;
         cut.complex_clips = 0;
+        cut.blur_fallbacks = 0;
         cut.quads.clear();
         cut.clips.clear();
         cut.gradients.clear();
@@ -193,6 +204,8 @@ impl Panorama {
         self.quad_clips.clear();
         self.quad_clips.resize(list.quads().len(), 0);
         self.clip_stack.clear();
+        self.fallback_layers.clear();
+        self.fallback_layers.resize(list.blur_layers().len(), None);
 
         // Traverse the op stream once in flat paint order, tracking nested
         // transformed or rounded ancestor clips and validating text spans.
@@ -251,8 +264,15 @@ impl Panorama {
             return Err(PanoramaError::Invalid("Panorama quad count"));
         }
 
-        // Collect & deduplicate all active CSS gradients (background, border-brush, opacity-brush).
-        for q in list.quads() {
+        // Collect & deduplicate all active CSS gradients (background, border-brush, opacity-brush),
+        // and locate each blur layer's composite host quad for sharp fallback.
+        let mut blur_hosts: Vec<Option<usize>> = vec![None; list.blur_layers().len()];
+        for (i, q) in list.quads().iter().enumerate() {
+            if let Source::Offscreen(draw::OffscreenSource::LayerBlur { layer }) = q.source
+                && let Some(slot) = blur_hosts.get_mut(usize::from(layer))
+            {
+                *slot = Some(i);
+            }
             if let Source::Gradient(expr) = &q.source
                 && let Some(grad) = q.gradient.or_else(|| parse_gradient(expr))
             {
@@ -261,16 +281,6 @@ impl Panorama {
             if let Some(brush) = q.opacity_brush {
                 intern_gradient(&mut cut.gradients, brush)?;
             }
-        }
-
-        cut.clips_changed = self.baseline && !cut.clips.is_empty() || cut.clips != self.prev_clips;
-        if cut.clips_changed {
-            self.prev_clips.clone_from(&cut.clips);
-        }
-        cut.gradients_changed =
-            self.baseline && !cut.gradients.is_empty() || cut.gradients != self.prev_gradients;
-        if cut.gradients_changed {
-            self.prev_gradients.clone_from(&cut.gradients);
         }
 
         if self.baseline {
@@ -282,13 +292,40 @@ impl Panorama {
         }
 
         // Compile every per-panel blur layer using the shared glyph atlas and resolver.
-        for layer in list.blur_layers() {
+        // If a blur layer hits a resource limit, compile its subtree for sharp main-pass
+        // fallback instead of dropping it to an empty layer.
+        for (idx, layer) in list.blur_layers().iter().enumerate() {
             let compiled = match self.compile_blur_layer(layer, cut, &mut resolve) {
                 Ok(compiled) => compiled,
-                Err(PanoramaError::Limit(_)) => OverlayBlurLayer::default(),
+                Err(PanoramaError::Limit(_)) => {
+                    cut.blur_fallbacks = cut.blur_fallbacks.saturating_add(1);
+                    if let Some(host_idx) = blur_hosts[idx] {
+                        let host = &list.quads()[host_idx];
+                        let host_clip_node = self.quad_clips[host_idx];
+                        let sharp = self.compile_sharp_fallback_layer(
+                            layer,
+                            host,
+                            host_clip_node,
+                            cut,
+                            &mut resolve,
+                        )?;
+                        self.fallback_layers[idx] = Some(sharp);
+                    }
+                    OverlayBlurLayer::default()
+                }
                 Err(other) => return Err(other),
             };
             cut.blur_layers.push(compiled);
+        }
+
+        cut.clips_changed = self.baseline && !cut.clips.is_empty() || cut.clips != self.prev_clips;
+        if cut.clips_changed {
+            self.prev_clips.clone_from(&cut.clips);
+        }
+        cut.gradients_changed =
+            self.baseline && !cut.gradients.is_empty() || cut.gradients != self.prev_gradients;
+        if cut.gradients_changed {
+            self.prev_gradients.clone_from(&cut.gradients);
         }
         Ok(())
     }
@@ -302,8 +339,52 @@ impl Panorama {
         force_full: bool,
         mut resolve: impl FnMut(&Source) -> Option<PaintRegion>,
     ) -> Result<(), PanoramaError> {
+        let has_fallback = self.fallback_layers.iter().any(Option::is_some);
+        if has_fallback {
+            cut.quads.clear();
+            cut.ranges.clear();
+            cut.missing.clear();
+            for (i, q) in list.quads().iter().enumerate() {
+                if let Source::Offscreen(draw::OffscreenSource::LayerBlur { layer }) = q.source
+                    && let Some(sharp) = self
+                        .fallback_layers
+                        .get(usize::from(layer))
+                        .and_then(Option::as_ref)
+                {
+                    cut.quads.extend_from_slice(sharp);
+                    continue;
+                }
+                let clip_node = self.quad_clips[i];
+                let mut missing_flag = false;
+                let quad = self.compile_quad(
+                    q,
+                    clip_node,
+                    &mut cut.gradients,
+                    &mut cut.masks,
+                    &mut resolve,
+                    &mut missing_flag,
+                )?;
+                if missing_flag {
+                    cut.missing.push(cut.quads.len() as u32);
+                }
+                cut.quads.push(quad);
+            }
+            cut.length = cut.quads.len() as u32;
+            if !cut.quads.is_empty() {
+                cut.ranges.push((0, 0..cut.quads.len()));
+            }
+            self.had_blur_fallback = true;
+            self.baseline = false;
+            return Ok(());
+        }
+
         let full = 0..cut.length;
-        let ranges = if self.baseline || cut.clips_changed || cut.gradients_changed || force_full {
+        let ranges = if self.baseline
+            || self.had_blur_fallback
+            || cut.clips_changed
+            || cut.gradients_changed
+            || force_full
+        {
             std::slice::from_ref(&full)
         } else {
             list.updates()
@@ -331,8 +412,117 @@ impl Panorama {
                 cut.ranges.push((span.start, start..cut.quads.len()));
             }
         }
+        self.had_blur_fallback = false;
         self.baseline = false;
         Ok(())
+    }
+
+    fn compile_sharp_fallback_layer(
+        &mut self,
+        layer: &draw::BlurLayer,
+        host: &draw::Quad,
+        host_clip_node: u32,
+        cut: &mut OverlayCut,
+        resolve: &mut impl FnMut(&Source) -> Option<PaintRegion>,
+    ) -> Result<Vec<OverlayQuad>, PanoramaError> {
+        let len = layer.quads.len();
+        let mut quad_clips = vec![host_clip_node; len];
+        let mut clip_stack = Vec::new();
+        let mut next = 0u32;
+        let mut active_clip = host_clip_node;
+        for op in &layer.ops {
+            match *op {
+                Op::PushClip(i) => {
+                    clip_stack.push(active_clip);
+                    let clip = layer
+                        .clips
+                        .get(i as usize)
+                        .ok_or(PanoramaError::Invalid("blur fallback clip index"))?;
+                    if draw::is_complex_clip(clip) && cut.clips.len() < 256 {
+                        cut.complex_clips += 1;
+                        cut.clips.push(OverlayClip {
+                            parent: active_clip,
+                            corners: clip.corners,
+                            axes: clip.axes,
+                            radii: clip.radii,
+                        });
+                        active_clip = cut.clips.len() as u32;
+                    }
+                }
+                Op::PopClip => {
+                    active_clip = clip_stack
+                        .pop()
+                        .ok_or(PanoramaError::Invalid("blur fallback clip pop"))?;
+                }
+                Op::Quad(i) if i == next => {
+                    quad_clips[i as usize] = active_clip;
+                    next += 1;
+                }
+                Op::Text(i) => {
+                    let r = &layer
+                        .text
+                        .get(i as usize)
+                        .ok_or(PanoramaError::Invalid("blur fallback text index"))?
+                        .quads;
+                    if r.start != next || r.end as usize > len {
+                        return Err(PanoramaError::Invalid("blur fallback text span"));
+                    }
+                    for slot in &mut quad_clips[r.start as usize..r.end as usize] {
+                        *slot = active_clip;
+                    }
+                    next = r.end;
+                }
+                _ => return Err(PanoramaError::Invalid("blur fallback paint order")),
+            }
+        }
+        if next as usize != len || !clip_stack.is_empty() {
+            return Err(PanoramaError::Invalid("blur fallback quad count"));
+        }
+        let host_opacity_mask = host.opacity_mask.as_ref().and_then(|(path, uv, strength)| {
+            let mask_src = Source::Image(ImageSource::Stock(path.clone()));
+            let region = resolve(&mask_src)?.sub_uv(*uv);
+            Some(OverlayOpacityMask {
+                region,
+                strength_q16: strength.raw(),
+            })
+        });
+        let mut out = Vec::with_capacity(len);
+        for (i, q) in layer.quads.iter().enumerate() {
+            let mut missing_flag = false;
+            let compiled = match self.compile_quad(
+                q,
+                quad_clips[i],
+                &mut cut.gradients,
+                &mut cut.masks,
+                resolve,
+                &mut missing_flag,
+            ) {
+                Ok(mut quad) => {
+                    quad.srgb[3] =
+                        ((u16::from(quad.srgb[3]) * u16::from(host.tint[3]) + 127) / 255) as u8;
+                    quad.clip = [
+                        quad.clip[0].max(host.clip[0]),
+                        quad.clip[1].max(host.clip[1]),
+                        quad.clip[2].min(host.clip[2]),
+                        quad.clip[3].min(host.clip[3]),
+                    ];
+                    if quad.opacity_mask.is_none() {
+                        quad.opacity_mask = host_opacity_mask;
+                    }
+                    Some(quad)
+                }
+                Err(PanoramaError::Limit(_)) => {
+                    // If an individual quad (e.g. an unrasterizable glyph) still hits a limit,
+                    // omit only that quad so the rest of the subtree still renders sharply.
+                    None
+                }
+                Err(other) => return Err(other),
+            };
+            if let Some(quad) = compiled {
+                out.push(quad);
+            }
+        }
+        Ok(out)
     }
 
     fn compile_blur_layer(

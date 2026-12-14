@@ -673,9 +673,15 @@ impl MenuStage {
             }
             return Ok(true);
         }
-        if let Some((_, name)) = self.listening_key.take() {
-            if let Some(chord) =
+        if self.listening_key.is_some() {
+            let Some(chord) =
                 Chord::from_w3c_code(code, modifiers.alt, modifiers.ctrl, modifiers.shift)
+            else {
+                // Bare modifier keydowns (AltLeft, ControlLeft, ShiftLeft, etc.) keep
+                // listening until an actual non-modifier key arrives.
+                return Ok(true);
+            };
+            if let Some((_, name)) = self.listening_key.take()
                 && keys.rebind_action(&name, chord).is_err()
             {
                 self.rebind_errors = self.rebind_errors.saturating_add(1);

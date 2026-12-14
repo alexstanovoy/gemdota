@@ -615,6 +615,29 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
             true,
         ),
     );
+    // Real keyboards emit bare modifier keydowns (AltLeft / ControlLeft / ShiftLeft) first;
+    // the keybind listener must stay active until a non-modifier key arrives.
+    let alt_consumed = menu
+        .on_settings_key(
+            "AltLeft",
+            Modifiers {
+                alt: true,
+                ctrl: false,
+                shift: false,
+            },
+            true,
+            &mut keys,
+            &camera,
+            &audio,
+        )
+        .unwrap();
+    expect(
+        (alt_consumed, menu.is_listening_for_key()),
+        Expected::contract(
+            "bare AltLeft keydown keeps live rebind listener active",
+            (true, true),
+        ),
+    );
     let consumed = menu
         .on_settings_key(
             "KeyX",
@@ -637,7 +660,7 @@ fn settings_vsync_capability_gating_audio_camera_and_live_keybind_rebind_roundtr
             keys.chord_for_action("HeroAttack"),
         ),
         Expected::contract(
-            "pressing ALT+X while listening rebinds HeroAttack in Keys",
+            "pressing AltLeft then KeyX with Alt while listening rebinds HeroAttack to ALT+X",
             (true, false, Some(expected_alt_x)),
         ),
     );
