@@ -39,6 +39,8 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTAHUDStrAgiInt",
     "DOTAHealthMana",
     "DOTAInnateDisplay",
+    "DOTAInnateIcon",
+    "DOTAFacetIcon",
     "DOTAAghsStatusDisplay",
     "DOTAHudTalentDisplay",
     "DOTAAbilityList",
@@ -55,6 +57,8 @@ const STOCK_PANEL_TAGS: &[&str] = &[
     "DOTACourier",
     "DOTAGlyph",
     "DOTARadarButton",
+    "DOTARoshanTimer",
+    "DOTATormentorTimer",
     "DOTAHUDDeathPanel",
     "DOTAGameEnd",
     "DOTACombatEvents",
@@ -591,13 +595,26 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             for def in &dotaoss_core::ITEMS {
                 item_keys.insert(def.key.to_owned());
             }
+        } else {
+            let initial: Vec<String> = item_keys.iter().cloned().collect();
+            for key in initial {
+                if let Some(id) = dotaoss_core::item_by_key(&key)
+                    && let Some(def) = dotaoss_core::item_def(id)
+                {
+                    for recipe in def.recipes() {
+                        for &part in recipe.parts {
+                            if let Some(part_def) = dotaoss_core::item_def(part) {
+                                item_keys.insert(part_def.key.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
         }
         let mut item_art_map: BTreeMap<u16, Link<Texture>> = BTreeMap::new();
         for item_key in &item_keys {
-            let short = item_key.strip_prefix("item_").unwrap_or(item_key);
-            let icon = format!("panorama/images/items/{short}_png.vtex_c");
-            if install.contains(&icon) {
-                let link = plan.texture(&icon, Class::Interface, Role::Colour)?;
+            if let Some(icon_path) = resolve_item_icon_path(&install, item_key) {
+                let link = plan.texture(&icon_path, Class::Interface, Role::Colour)?;
                 if let Some(id) = dotaoss_core::item_by_key(item_key) {
                     item_art_map.insert(id.0, link);
                 }
@@ -1216,4 +1233,44 @@ fn schedule_kv_tree(install: &Install, plan: &mut Plan, root: &str) -> Result<()
         }
     }
     Ok(())
+}
+
+fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {
+    const RECIPE_ICON: &str = "panorama/images/items/recipe_png.vtex_c";
+    let short = item_key.strip_prefix("item_").unwrap_or(item_key);
+    let specific = format!("panorama/images/items/{short}_png.vtex_c");
+    if install.contains(&specific) {
+        Some(specific)
+    } else if short.starts_with("recipe_") && install.contains(RECIPE_ICON) {
+        Some(RECIPE_ICON.to_owned())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recipe_items_resolve_to_stock_recipe_texture_and_boss_innate_layouts_exist() {
+        let dir = PathBuf::from(std::env::var_os("DOTA_DIR").expect("DOTA_DIR"));
+        let install = Install::open(&dir).expect("open install");
+        assert_eq!(
+            resolve_item_icon_path(&install, "item_recipe_magic_wand").as_deref(),
+            Some("panorama/images/items/recipe_png.vtex_c")
+        );
+        let layouts = collect_stock_layouts(&install).expect("collect stock layouts");
+        for expected in [
+            "innate_icon.vxml_c",
+            "facet_icon.vxml_c",
+            "dota_hud_roshan_timer.vxml_c",
+            "dota_hud_tormentor_timer.vxml_c",
+        ] {
+            assert!(
+                layouts.iter().any(|p| p.ends_with(expected)),
+                "expected cooked layout ending in {expected}"
+            );
+        }
+    }
 }

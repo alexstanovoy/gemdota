@@ -168,6 +168,8 @@ pub enum DraftAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Start {
     pub match_id: u64,
+    pub map: dotaoss_proto::MapId,
+    pub objectives: dotaoss_proto::ObjectiveSet,
     pub rate: TickRate,
     pub perspective: Perspective,
     pub pregame: u32,

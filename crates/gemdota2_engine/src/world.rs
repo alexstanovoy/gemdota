@@ -165,9 +165,37 @@ pub struct ScanState {
     pub available: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BossFalls {
+    /// `(game_tick_of_last_fall, total_falls)` for Roshan.
+    pub roshan: Option<(u32, u32)>,
+    /// `game_tick_of_last_fall` for Tormentor.
+    pub tormentor: Option<u32>,
+}
+
+impl BossFalls {
+    fn record(&mut self, tick: u32, events: &[EventKind]) {
+        for event in events {
+            if let EventKind::BossFell { objective, .. } = event {
+                match objective {
+                    dotaoss_proto::ObjectiveKind::Roshan => {
+                        let count = self.roshan.map_or(0, |(_, n)| n).saturating_add(1);
+                        self.roshan = Some((tick, count));
+                    }
+                    dotaoss_proto::ObjectiveKind::Tormentor => {
+                        self.tormentor = Some(tick);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
 struct Record {
     scan: Option<ScanState>,
     radars: Vec<dotaoss_proto::RadarView>,
+    bosses: BossFalls,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -186,8 +214,11 @@ enum Playout {
 
 pub struct World {
     scope: Scope,
+    map: dotaoss_proto::MapId,
+    objectives: dotaoss_proto::ObjectiveSet,
     rate: TickRate,
     pregame: u32,
+    bosses: BossFalls,
     playout: Playout,
     records: VecDeque<Record>,
     visible_since: BTreeMap<EntityId, u32>,
@@ -217,8 +248,11 @@ impl World {
                 match_id: start.match_id,
                 epoch: 0,
             },
+            map: start.map,
+            objectives: start.objectives,
             rate: start.rate,
             pregame: start.pregame,
+            bosses: BossFalls::default(),
             playout,
             records: VecDeque::with_capacity(history),
             visible_since: BTreeMap::new(),
@@ -321,6 +355,7 @@ impl World {
         playback.record(at, control).map_err(WorldError::Timing)?;
         if matches!(control, Control::Seek(_)) {
             *finished = false;
+            self.bosses = BossFalls::default();
             self.reset()?;
             return Ok(true);
         }
@@ -419,6 +454,8 @@ impl World {
         mut on_tick: impl FnMut(TickContext<'_>),
     ) {
         for skipped in &view.skipped_ticks {
+            let skipped_game_tick = skipped.tick.min(view.game_tick());
+            self.bosses.record(skipped_game_tick, &skipped.events);
             on_tick(TickContext {
                 rate: self.rate,
                 scope: self.scope,
@@ -428,6 +465,7 @@ impl World {
                 events: &skipped.events,
             });
         }
+        self.bosses.record(view.game_tick(), events);
         on_tick(TickContext {
             rate: self.rate,
             scope: self.scope,
@@ -466,6 +504,7 @@ impl World {
         self.records.push_back(Record {
             scan,
             radars,
+            bosses: self.bosses,
             playout,
             sequence,
             view,
@@ -531,6 +570,9 @@ impl World {
         Ok(WorldFrame {
             scan: earlier.scan,
             radars: &earlier.radars,
+            map: self.map,
+            objectives: self.objectives,
+            bosses: earlier.bosses,
             rate: self.rate,
             pregame: self.pregame,
             scope: self.scope,
@@ -547,6 +589,9 @@ impl World {
 pub struct WorldFrame<'a> {
     scan: Option<ScanState>,
     radars: &'a [dotaoss_proto::RadarView],
+    map: dotaoss_proto::MapId,
+    objectives: dotaoss_proto::ObjectiveSet,
+    bosses: BossFalls,
     rate: TickRate,
     pregame: u32,
     scope: Scope,
@@ -560,6 +605,24 @@ pub struct WorldFrame<'a> {
 impl<'a> WorldFrame<'a> {
     pub fn rate(&self) -> TickRate {
         self.rate
+    }
+    pub fn map_id(&self) -> dotaoss_proto::MapId {
+        self.map
+    }
+    pub fn objectives(&self) -> dotaoss_proto::ObjectiveSet {
+        self.objectives
+    }
+    pub fn pregame_ticks(&self) -> u32 {
+        self.pregame
+    }
+    pub fn boss_falls(&self) -> BossFalls {
+        self.bosses
+    }
+    pub fn raw_game_tick(&self) -> u32 {
+        self.earlier.game_tick()
+    }
+    pub fn day_tick(&self) -> u32 {
+        self.earlier.day_tick()
     }
     pub(crate) fn shop_view(&self) -> &WorldView {
         self.earlier
@@ -908,6 +971,8 @@ mod tests {
     fn rejected_ingest_preserves_prior_world_transactionally() {
         let start = Start {
             match_id: 1,
+            map: dotaoss_core::DOTA_ID,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate: TickRate::synthetic(20).unwrap(),
             perspective: Perspective::Team(Team::Radiant),
             pregame: 100,
@@ -952,6 +1017,8 @@ mod tests {
     fn live_spectator_viewer_transition_updates_scope_and_bumps_epoch() {
         let start = Start {
             match_id: 7,
+            map: dotaoss_core::DOTA_ID,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
             rate: TickRate::synthetic(20).unwrap(),
             perspective: Perspective::Spectator,
             pregame: 0,
@@ -986,5 +1053,252 @@ mod tests {
         assert_eq!(world.perspective(), Perspective::Team(Team::Dire));
         assert_eq!(world.epoch(), 1);
         assert_eq!(world.sample(at_ms(50)).unwrap().header().epoch, 1);
+    }
+
+    #[test]
+    fn courier_lookup_works_in_spectator_and_team_perspectives() {
+        use dotaoss_proto::{
+            ActivityView, Angle, Attributes, Fixed, HeroId, PlayerView, StatusFlags, UnitKind, Vec2,
+        };
+        let courier_id = EntityId {
+            idx: 42,
+            generation: 1,
+        };
+        let make_view = |viewer: Option<Team>| WorldView {
+            tick: 10,
+            viewer,
+            players: vec![PlayerView {
+                slot: SlotId(0),
+                team: Team::Radiant,
+                hero: HeroId(0),
+                unit: None,
+                level: 1,
+                xp: 0,
+                gold: None,
+                stash: None,
+                kit: None,
+                kills: 0,
+                deaths: 0,
+                assists: 0,
+                respawn_left: 0,
+                creep_score: None,
+                seen_at: None,
+                backpack: None,
+                bought_back_at: None,
+                buyback: None,
+                upgrades: None,
+                scepter_active: None,
+                current_net_worth: None,
+                courier_bag: None,
+                courier_respawn_left: None,
+                reliable_gold: None,
+                abandoned: false,
+                death_cost: None,
+                death_time: None,
+            }],
+            units: vec![UnitView {
+                id: courier_id,
+                kind: UnitKind::Courier,
+                team: Team::Radiant,
+                pos: Vec2::ZERO,
+                facing: Angle::default(),
+                hp: 75,
+                max_hp: 75,
+                mana: 0,
+                max_mana: 0,
+                move_speed: Fixed::ZERO,
+                attack_damage: 0,
+                attack_range: Fixed::ZERO,
+                attack_time: 0,
+                attack_point: 0,
+                attack_speed: 0,
+                armor: Fixed::ZERO,
+                magic_resist: Fixed::ZERO,
+                collision: Fixed::ZERO,
+                bound: Fixed::ZERO,
+                vision_radius: None,
+                true_sight_radius: None,
+                statuses: StatusFlags::default(),
+                attributes: Attributes::ZERO,
+                primary: None,
+                hero: None,
+                owner: Some(SlotId(0)),
+                level: 1,
+                abilities: Vec::new(),
+                items: Vec::new(),
+                effects: Vec::new(),
+                attack_damage_min: 0,
+                attack_damage_max: 0,
+                hp_regen: Fixed::ZERO,
+                mana_regen: Fixed::ZERO,
+                town_portal: None,
+                neutral_creep: None,
+                cast: None,
+                queue: Vec::new(),
+                status_resist: Fixed::ZERO,
+                evasion: Fixed::ZERO,
+                seen_by: None,
+                hit_health: None,
+                vision_grant: None,
+                cast_rates: None,
+                gathering: None,
+                lit_for: None,
+                forced: None,
+                channel: None,
+                creep_tier: None,
+                action_phase: None,
+                attack_speed_fraction: 0,
+                ability_layout_epoch: 0,
+                active_item: None,
+                controllable_by: None,
+                neutral: None,
+                is_illusion: false,
+                model_team_override: None,
+                barriers: Vec::new(),
+                activity: ActivityView::default(),
+                summoned_by: None,
+                control_host: None,
+                template: None,
+                objective_ready: None,
+                deny: None,
+            }],
+            ..WorldView::default()
+        };
+        for (perspective, allowed, viewer) in [
+            (
+                Perspective::Team(Team::Radiant),
+                Perspectives::RADIANT,
+                Some(Team::Radiant),
+            ),
+            (Perspective::Spectator, Perspectives::ALL, None),
+        ] {
+            let start = Start {
+                match_id: 9,
+                map: dotaoss_core::DOTA_ID,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
+                rate: TickRate::synthetic(20).unwrap(),
+                perspective,
+                pregame: 0,
+                timeline: Timeline::Arrival,
+            };
+            let mut world = World::start(&start, at_ms(0));
+            world
+                .ingest(
+                    at_ms(0),
+                    Arc::new(make_view(viewer)),
+                    &[],
+                    None,
+                    allowed,
+                    |_| {},
+                )
+                .unwrap();
+            let frame = world.sample(at_ms(0)).unwrap();
+            let courier = frame
+                .courier(SlotId(0))
+                .expect("courier must resolve in both Radiant and Spectator views");
+            assert_eq!(courier.observation().id, courier_id);
+        }
+    }
+
+    #[test]
+    fn boss_timers_track_roshan_lair_and_tormentor_transitions() {
+        use dotaoss_proto::ObjectiveKind;
+        use gemdota2_ui::hud::{RoshanStatus, TormentorSide, TormentorStatus};
+
+        let hz = 20u16;
+        let rate = TickRate::synthetic(hz).unwrap();
+        let pregame = 60 * u32::from(hz);
+        let start = Start {
+            match_id: 11,
+            map: dotaoss_core::DOTA_ID,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate,
+            perspective: Perspective::Spectator,
+            pregame,
+            timeline: Timeline::Arrival,
+        };
+        let mut world = World::start(&start, at_ms(0));
+        let push = |world: &mut World, tick: u32, events: &[EventKind]| {
+            let ms = u64::from(tick) * 1000 / u64::from(hz);
+            let view = WorldView {
+                tick,
+                viewer: None,
+                ..WorldView::default()
+            };
+            world
+                .ingest(
+                    at_ms(ms),
+                    Arc::new(view),
+                    events,
+                    None,
+                    Perspectives::ALL,
+                    |_| {},
+                )
+                .unwrap();
+            let frame = world.sample(at_ms(ms + 1_000)).unwrap();
+            crate::ui::controls::compute_boss_timers(&frame)
+        };
+
+        // Pre-15:00 game clock (daytime): Roshan Alive, Tormentor NotSpawned on day side.
+        let t_early = pregame + 120 * u32::from(hz);
+        let b0 = push(&mut world, t_early, &[]);
+        assert_eq!(b0.roshan.unwrap().status, RoshanStatus::Alive);
+        let t0 = b0.tormentor.unwrap();
+        assert_eq!(t0.status, TormentorStatus::NotSpawned);
+        assert!(matches!(
+            t0.side,
+            Some(TormentorSide::Top | TormentorSide::Bottom)
+        ));
+
+        // Roshan falls -> transitions BaseTimer -> VariableTimer -> Alive per ROSHAN_LAIR bounds.
+        let [base_s, late_s] = dotaoss_core::ROSHAN_LAIR.respawn_bounds(1);
+        let fall_tick = t_early + 10;
+        let b1 = push(
+            &mut world,
+            fall_tick,
+            &[EventKind::BossFell {
+                objective: ObjectiveKind::Roshan,
+                team: Some(Team::Radiant),
+                killer: None,
+            }],
+        );
+        assert_eq!(b1.roshan.unwrap().status, RoshanStatus::BaseTimer);
+        assert!(b1.roshan.unwrap().exact_seconds.is_some());
+
+        let mid_var = fall_tick + (base_s + 30) * u32::from(hz);
+        let b2 = push(&mut world, mid_var, &[]);
+        assert_eq!(b2.roshan.unwrap().status, RoshanStatus::VariableTimer);
+
+        let after_late = fall_tick + (late_s + 5) * u32::from(hz);
+        let b3 = push(&mut world, after_late, &[]);
+        assert_eq!(b3.roshan.unwrap().status, RoshanStatus::Alive);
+
+        // Post-15:00: Tormentor is Alive; after falling, Respawning until TORMENTOR_RESPAWN elapses.
+        let spawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz))
+            / 1000) as u32;
+        let t_post = (pregame + spawn_ticks + 100).max(after_late + 10);
+        let b4 = push(&mut world, t_post, &[]);
+        assert_eq!(b4.tormentor.unwrap().status, TormentorStatus::Alive);
+
+        let b5 = push(
+            &mut world,
+            t_post + 20,
+            &[EventKind::BossFell {
+                objective: ObjectiveKind::Tormentor,
+                team: Some(Team::Dire),
+                killer: None,
+            }],
+        );
+        assert_eq!(b5.tormentor.unwrap().status, TormentorStatus::Respawning);
+
+        // Demo map has no tormentor chasms -> tormentor timer is None.
+        let demo_start = Start {
+            map: dotaoss_core::DEMO_ID,
+            ..start
+        };
+        let mut demo_world = World::start(&demo_start, at_ms(0));
+        let b_demo = push(&mut demo_world, 10, &[]);
+        assert!(b_demo.roshan.is_some());
+        assert!(b_demo.tormentor.is_none());
     }
 }

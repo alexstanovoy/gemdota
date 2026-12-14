@@ -1,7 +1,9 @@
 //! Retain the command identity independently of labels and cooldowns.
-use crate::api::{CourierCommand, Input, Presented, WorldFrame};
-use dotaoss_proto::{AbilityId, AbilitySlot, EntityId, PlayerView, UnitView};
-use gemdota2_ui::{ActionId, Error, hud};
+use crate::api::{CourierCommand, Input, Perspective, Presented, WorldFrame};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, EntityId, ItemId, ObjectiveKind, PlayerView, UnitKind, UnitView,
+};
+use gemdota2_ui::{ActionId, Error, Image, Ratio, hud};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Command {
@@ -170,6 +172,7 @@ impl Controls {
         frame: &WorldFrame<'_>,
         player: &PlayerView,
         can_command: bool,
+        hero_portrait: Option<Image>,
     ) -> Result<Option<hud::Courier>, Error> {
         let hz = u32::from(frame.rate().hz());
         let Some(body) = frame.courier(player.slot) else {
@@ -191,6 +194,7 @@ impl Controls {
                 ),
                 items,
                 state: hud::CourierState::Idle,
+                hero_portrait,
                 ..Default::default()
             }));
         };
@@ -223,6 +227,7 @@ impl Controls {
                 items,
                 respawn_seconds: None,
                 state,
+                hero_portrait,
             }));
         }
         Ok(Some(hud::Courier {
@@ -235,8 +240,126 @@ impl Controls {
             items,
             respawn_seconds: None,
             state,
+            hero_portrait,
         }))
     }
+}
+
+/// Derive stock Roshan & Tormentor timer states cleanly from `dotaoss_core` map/lair rules,
+/// match tick rate, day/night schedule, Aegis carriers, and observed `BossFell` events.
+pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
+    let map = dotaoss_core::map_of(frame.map_id());
+    let objectives = frame.objectives();
+    let hz = u32::from(frame.rate().hz()).max(1);
+    let now = frame.raw_game_tick();
+    let pregame = frame.pregame_ticks();
+    let falls = frame.boss_falls();
+    let spectator = frame.perspective() == Perspective::Spectator;
+
+    let roshan = if objectives.has(ObjectiveKind::Roshan)
+        && let Some(lair) = map
+            .lairs
+            .iter()
+            .find(|l| l.objective == ObjectiveKind::Roshan)
+    {
+        let aegis_held = frame.shop_view().units.iter().any(|u| {
+            u.items
+                .iter()
+                .flatten()
+                .any(|item| item.id == ItemId::AEGIS)
+        });
+        let seen_alive = frame
+            .shop_view()
+            .units
+            .iter()
+            .any(|u| u.kind == UnitKind::Roshan && u.hp > 0);
+        let (status, exact_seconds, progress) = match falls.roshan {
+            Some((fell, count)) if !seen_alive || now <= fell => {
+                let [base_secs, late_secs] = lair.respawn_bounds(count);
+                let base = fell.saturating_add(base_secs.saturating_mul(hz));
+                let late = fell.saturating_add(late_secs.saturating_mul(hz));
+                if aegis_held && now < base {
+                    let rem = base.saturating_sub(now).div_ceil(hz);
+                    (
+                        hud::RoshanStatus::AegisHeld,
+                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Ratio::fraction(now.saturating_sub(fell), base.saturating_sub(fell)),
+                    )
+                } else if now < base {
+                    let rem = base.saturating_sub(now).div_ceil(hz);
+                    (
+                        hud::RoshanStatus::BaseTimer,
+                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Ratio::fraction(now.saturating_sub(fell), base.saturating_sub(fell)),
+                    )
+                } else if now < late {
+                    let rem = late.saturating_sub(now).div_ceil(hz);
+                    (
+                        hud::RoshanStatus::VariableTimer,
+                        spectator.then(|| rem.min(u32::from(u16::MAX)) as u16),
+                        Ratio::fraction(now.saturating_sub(base), late.saturating_sub(base)),
+                    )
+                } else {
+                    (hud::RoshanStatus::Alive, None, None)
+                }
+            }
+            _ if aegis_held => (hud::RoshanStatus::AegisHeld, None, None),
+            _ => (hud::RoshanStatus::Alive, None, None),
+        };
+        Some(hud::RoshanTimer {
+            status,
+            spectator,
+            exact_seconds,
+            progress,
+        })
+    } else {
+        None
+    };
+
+    let tormentor = if objectives.has(ObjectiveKind::Tormentor)
+        && let Some([day_chasm, night_chasm]) = map.tormentor_chasms
+    {
+        let night = dotaoss_core::time_of_day(
+            frame.day_tick(),
+            dotaoss_core::rules::Schedule::of(pregame),
+        )
+        .night;
+        let (chasm, other) = if night {
+            (night_chasm, day_chasm)
+        } else {
+            (day_chasm, night_chasm)
+        };
+        let side = Some(if chasm.y > other.y {
+            hud::TormentorSide::Top
+        } else {
+            hud::TormentorSide::Bottom
+        });
+        let spawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz))
+            / 1000) as u32;
+        let respawn_ticks = ((u64::from(dotaoss_core::TORMENTOR_RESPAWN.millis()) * u64::from(hz))
+            / 1000) as u32;
+        let horn = now.saturating_sub(pregame);
+        let (status, progress) = match falls.tormentor {
+            Some(fell) if now < fell.saturating_add(respawn_ticks) => (
+                hud::TormentorStatus::Respawning,
+                Ratio::fraction(now.saturating_sub(fell), respawn_ticks),
+            ),
+            _ if horn < spawn_ticks => (
+                hud::TormentorStatus::NotSpawned,
+                Ratio::fraction(horn, spawn_ticks),
+            ),
+            _ => (hud::TormentorStatus::Alive, None),
+        };
+        Some(hud::TormentorTimer {
+            status,
+            side,
+            progress,
+        })
+    } else {
+        None
+    };
+
+    hud::BossTimers { roshan, tormentor }
 }
 
 fn infer_courier_state(

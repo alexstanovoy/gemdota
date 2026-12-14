@@ -2445,3 +2445,222 @@ fn stock_stat_branch_hotkey_collapses_when_unbound_and_displays_bound_key() {
         Some("U")
     );
 }
+
+#[test]
+fn stock_innate_icon_boss_timers_and_quickbuy_overflow_bind_cleanly() {
+    use gemdota2_ui::{
+        UiTime, Visibility,
+        hud::{
+            BossTimers, HudControls, HudFacts, ItemId, QuickBuySlot, QuickBuyView, RoshanStatus,
+            RoshanTimer, ShopView, TormentorSide, TormentorStatus, TormentorTimer,
+        },
+    };
+    let at = UiTime::from_micros;
+    let mut hud = Hud::mount(mount(54), 6).unwrap();
+
+    let qb_slot = |i: u32| QuickBuySlot {
+        item: ItemId::new(i).unwrap(),
+        icon: None,
+        can_purchase: true,
+        secret_shop: false,
+        at_other_shop: false,
+        out_of_stock: false,
+        action: None,
+    };
+
+    // 1. Bind hero with innate, boss timers active, and <= 8 quickbuy slots (OverflowIndicator hidden).
+    let two_slots: Vec<QuickBuySlot> = (1..=2).map(qb_slot).collect();
+    hud.bind(
+        at(100),
+        &HudFacts {
+            has_innate: Some(true),
+            controls: HudControls {
+                bosses: BossTimers {
+                    roshan: Some(RoshanTimer {
+                        status: RoshanStatus::Alive,
+                        spectator: true,
+                        exact_seconds: None,
+                        progress: None,
+                    }),
+                    tormentor: Some(TormentorTimer {
+                        status: TormentorStatus::NotSpawned,
+                        side: Some(TormentorSide::Top),
+                        progress: None,
+                    }),
+                },
+                ..Default::default()
+            },
+            shop: ShopView {
+                quickbuy: QuickBuyView {
+                    slots: &two_slots,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Verify #InnateIcon has child .HeroBackgroundImage and .InnateIcon with stock texture.
+    let innate_icon = hud.ui.resolve(hud.ui.root(), "InnateIcon").unwrap();
+    let innate_desc = hud.ui.descendants(innate_icon).unwrap();
+    assert!(
+        innate_desc
+            .iter()
+            .any(|p| p.classes.iter().any(|c| c == "HeroBackgroundImage")),
+        "expected .HeroBackgroundImage inside #InnateIcon"
+    );
+    let icon_child = innate_desc
+        .iter()
+        .find(|p| p.classes.iter().any(|c| c == "InnateIcon"))
+        .expect("expected .InnateIcon child inside #InnateIcon");
+    assert!(
+        icon_child.geometry.rect.size[0] > U::ZERO && icon_child.geometry.rect.size[1] > U::ZERO,
+        "expected non-zero .InnateIcon rect: {:?}",
+        icon_child.geometry.rect
+    );
+    let dl = hud.ui.draw_list();
+    assert!(
+        dl.quads().iter().any(|q| {
+            q.panel == icon_child.id
+                && matches!(
+                    &q.source,
+                    gemdota2_ui::draw::Source::Image(gemdota2_ui::ImageSource::Stock(path))
+                        if path.contains("innate_icon_large")
+                )
+        }),
+        "expected textured draw quad for .InnateIcon"
+    );
+
+    // Verify #RoshanTimer and #TormentorTimer mount at 70x70 with expected state classes.
+    let roshan = hud.ui.resolve(hud.ui.root(), "RoshanTimer").unwrap();
+    let tormentor = hud.ui.resolve(hud.ui.root(), "TormentorTimer").unwrap();
+    assert_eq!(
+        hud.ui.panel(roshan).unwrap().geometry.rect.size,
+        [U::px(70), U::px(70)]
+    );
+    assert_eq!(
+        hud.ui.panel(tormentor).unwrap().geometry.rect.size,
+        [U::px(70), U::px(70)]
+    );
+    assert!(
+        hud.ui
+            .panel(roshan)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "RoshanAlive")
+    );
+    assert!(
+        hud.ui
+            .panel(tormentor)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "TormentorTop")
+    );
+    assert!(
+        hud.ui
+            .panel(tormentor)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "TormentorHasNotSpawned")
+    );
+
+    // Verify #OverflowIndicator is hidden when quickbuy has <= 8 slots.
+    let qb = hud.ui.resolve(hud.ui.root(), "quickbuy").unwrap();
+    let overflow = hud.ui.resolve(qb, "OverflowIndicator").unwrap();
+    assert!(
+        hud.ui
+            .panel(overflow)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "Hidden")
+    );
+    assert_eq!(
+        hud.ui.panel(overflow).unwrap().style.layout.visibility,
+        Visibility::Collapse
+    );
+
+    // 2. Bind 10 quickbuy slots + Roshan BaseTimer + Tormentor Respawning Bottom + has_innate=false.
+    let ten_slots: Vec<QuickBuySlot> = (1..=10).map(qb_slot).collect();
+    hud.bind(
+        at(200),
+        &HudFacts {
+            has_innate: Some(false),
+            controls: HudControls {
+                bosses: BossTimers {
+                    roshan: Some(RoshanTimer {
+                        status: RoshanStatus::BaseTimer,
+                        spectator: true,
+                        exact_seconds: Some(300),
+                        progress: None,
+                    }),
+                    tormentor: Some(TormentorTimer {
+                        status: TormentorStatus::Respawning,
+                        side: Some(TormentorSide::Bottom),
+                        progress: None,
+                    }),
+                },
+                ..Default::default()
+            },
+            shop: ShopView {
+                quickbuy: QuickBuyView {
+                    slots: &ten_slots,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let innate_display = hud.innate_panel().unwrap();
+    assert!(
+        hud.ui
+            .panel(innate_display)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "HasNothing")
+    );
+    assert_eq!(
+        hud.ui.panel(overflow).unwrap().style.layout.visibility,
+        Visibility::Visible
+    );
+    assert!(
+        hud.ui
+            .descendants(overflow)
+            .unwrap()
+            .iter()
+            .any(|p| p.text.as_deref() == Some("+2")),
+        "expected +2 overflow text"
+    );
+    assert!(
+        hud.ui
+            .panel(roshan)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "RoshanBaseTimer")
+    );
+    assert!(
+        hud.ui
+            .panel(tormentor)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "TormentorBottom")
+    );
+    assert!(
+        hud.ui
+            .panel(tormentor)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "TormentorRespawning")
+    );
+}

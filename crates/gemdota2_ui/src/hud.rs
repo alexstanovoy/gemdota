@@ -6,8 +6,8 @@ pub use chat::{Channel, ChatView, Message};
 pub use minimap::{Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 pub use controls::{
-    Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls, TeamAbility,
-    Winner,
+    BossTimers, Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls,
+    RoshanStatus, RoshanTimer, TeamAbility, TormentorSide, TormentorStatus, TormentorTimer, Winner,
 };
 mod feed;
 mod scoreboard;
@@ -70,6 +70,8 @@ pub struct HudFacts<'a> {
     pub hero_class: Option<&'a str>,
     pub scepter: bool,
     pub shard: bool,
+    /// Whether the inspected unit has an innate ability (`None` defaults to `hero.is_some()`).
+    pub has_innate: Option<bool>,
     pub buffs: &'a [BuffSlot],
     pub top: TopBar,
     pub talents: TalentTreeView,
@@ -298,7 +300,7 @@ impl Hud {
         self.ui.set_map(self.minimap, facts.map.as_ref())?;
         self.chat.bind(&mut self.ui, &facts.chat)?;
         self.buttons
-            .bind(&mut self.ui, facts.controls, facts.shop.open)?;
+            .bind(&mut self.ui, &facts.controls, facts.shop.open)?;
         self.scores
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;

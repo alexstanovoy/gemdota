@@ -58,6 +58,8 @@ impl SyntheticSession {
             },
             Start {
                 match_id: 0,
+                map: dotaoss_core::DOTA_ID,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective: Perspective::Team(team),
                 pregame,
@@ -77,6 +79,8 @@ impl SyntheticSession {
             },
             Start {
                 match_id: 0,
+                map: dotaoss_core::DOTA_ID,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective: Perspective::Spectator,
                 pregame,
@@ -102,6 +106,8 @@ impl SyntheticSession {
             },
             Start {
                 match_id: 0,
+                map: dotaoss_core::DOTA_ID,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
                 rate,
                 perspective,
                 pregame,
@@ -219,6 +225,8 @@ impl SessionPort for SyntheticSession {
                 Ok(Update::Start(self.start))
             }
             ServerMsg::MatchStart { info } => {
+                self.start.map = info.map;
+                self.start.objectives = info.rules.objectives;
                 for pick in &info.picks {
                     if !self.seats.iter().any(|s| s.slot == pick.slot) {
                         self.seats.push(LobbySlot {

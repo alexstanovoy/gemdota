@@ -1,6 +1,6 @@
 //! One binding for the stock HUD. Data comes from the displayed cut.
 //! The latest observation participates in command admission only.
-mod controls;
+pub(crate) mod controls;
 mod shop;
 mod tooltip;
 use crate::api::{
@@ -664,9 +664,14 @@ impl MatchHud {
         }
 
         let courier = match player {
-            Some(active_player) => self.controls.courier(frame, active_player, can_command)?,
+            Some(active_player) => {
+                let hero_icon = self.hero_portraits.get(&active_player.hero).cloned();
+                self.controls
+                    .courier(frame, active_player, can_command, hero_icon)?
+            }
             None => None,
         };
+        let bosses = controls::compute_boss_timers(frame);
         let (death, glyph, scan) = if can_command && let Some(active_player) = player {
             (
                 self.controls.death(frame, active_player)?,
@@ -699,9 +704,9 @@ impl MatchHud {
                 .or_else(|| self.hero_portraits.get(&p.hero))
                 .cloned()
         });
-        let hero_class = player
-            .and_then(|p| dotaoss_core::hero_def(p.hero))
-            .map(|d| d.key);
+        let hero_def = player.and_then(|p| dotaoss_core::hero_def(p.hero));
+        let hero_class = hero_def.map(|d| d.key);
+        let has_innate = hero_def.is_some_and(|d| d.innate.is_some());
         let scepter = player.is_some_and(|p| {
             p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
         });
@@ -744,6 +749,7 @@ impl MatchHud {
                 death,
                 glyph,
                 scan,
+                bosses,
                 end: winner.map(|winner| hud::GameEnd {
                     winner,
                     continue_action: None,
@@ -763,6 +769,7 @@ impl MatchHud {
             hero_class,
             scepter,
             shard,
+            has_innate: Some(has_innate),
             buffs: &self.buffs,
             top,
             talents,

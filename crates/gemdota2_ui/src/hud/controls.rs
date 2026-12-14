@@ -1,5 +1,5 @@
 use crate::{
-    ActionId, Document, Error, PanelId, Ratio, Stock, Ui, UiText,
+    ActionId, Document, Error, Image, PanelId, Ratio, Stock, Ui, UiText,
     stock::{element, root, widget},
 };
 
@@ -27,7 +27,7 @@ pub enum CourierState {
     Moving,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Courier {
     pub select: Option<ActionId>,
     pub deliver: Option<ActionId>,
@@ -36,6 +36,51 @@ pub struct Courier {
     pub items: u16,
     pub respawn_seconds: Option<u16>,
     pub state: CourierState,
+    pub hero_portrait: Option<Image>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoshanStatus {
+    #[default]
+    Alive,
+    BaseTimer,
+    VariableTimer,
+    AegisHeld,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoshanTimer {
+    pub status: RoshanStatus,
+    pub spectator: bool,
+    pub exact_seconds: Option<u16>,
+    pub progress: Option<Ratio>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TormentorStatus {
+    #[default]
+    NotSpawned,
+    Alive,
+    Respawning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TormentorSide {
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TormentorTimer {
+    pub status: TormentorStatus,
+    pub side: Option<TormentorSide>,
+    pub progress: Option<Ratio>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BossTimers {
+    pub roshan: Option<RoshanTimer>,
+    pub tormentor: Option<TormentorTimer>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,11 +109,12 @@ pub struct GameEnd {
     pub signout_delayed: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HudControls {
     pub courier: Option<Courier>,
     pub glyph: Option<TeamAbility>,
     pub scan: Option<TeamAbility>,
+    pub bosses: BossTimers,
     pub death: Option<Death>,
     pub end: Option<GameEnd>,
     pub shop: Option<ActionId>,
@@ -78,6 +124,8 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     doc.register(stock.layout("DOTACourier")?)?;
     doc.register(stock.layout("DOTAGlyph")?)?;
     doc.register(stock.layout("DOTARadarButton")?)?;
+    doc.register(stock.layout("DOTARoshanTimer")?)?;
+    doc.register(stock.layout("DOTATormentorTimer")?)?;
     doc.register(stock.layout("DOTAHUDDeathPanel")?)?;
     element(root(&mut doc.layout)?, "GameEndContainer")?
         .children
@@ -90,12 +138,31 @@ fn command(ui: &mut Ui, id: PanelId, action: Option<ActionId>) -> Result<(), Err
     ui.set_enabled(id, action.is_some())
 }
 
+fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::UnknownClass(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn set_optional_var(result: Result<(), Error>) -> Result<(), Error> {
+    match result {
+        Ok(()) | Err(Error::MissingVariable(_)) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 pub(super) struct Controls {
     last: Option<HudControls>,
     center: PanelId,
     courier: PanelId,
+    courier_hero_image: Option<PanelId>,
     glyph: PanelId,
     scan: PanelId,
+    roshan_container: Option<PanelId>,
+    roshan_timer: Option<PanelId>,
+    tormentor_container: Option<PanelId>,
+    tormentor_timer: Option<PanelId>,
     death: PanelId,
     end: PanelId,
     shop: PanelId,
@@ -104,12 +171,26 @@ pub(super) struct Controls {
 impl Controls {
     pub fn new(ui: &Ui) -> Result<Self, Error> {
         let quick = ui.named("quickbuy")?;
+        let courier = ui.resolve(quick, "courier")?;
+        let courier_hero_image = ui
+            .resolve(courier, "DeliverItemsButton")
+            .ok()
+            .and_then(|btn| ui.resolve(btn, "HeroImage").ok());
+        let roshan_container = ui.named("RoshanTimerContainer").ok();
+        let roshan_timer = ui.named("RoshanTimer").ok();
+        let tormentor_container = ui.named("TormentorTimerContainer").ok();
+        let tormentor_timer = ui.named("TormentorTimer").ok();
         Ok(Self {
             last: None,
             center: ui.named("center_block")?,
-            courier: ui.resolve(quick, "courier")?,
+            courier,
+            courier_hero_image,
             glyph: ui.named("glyph")?,
             scan: ui.named("RadarButton")?,
+            roshan_container,
+            roshan_timer,
+            tormentor_container,
+            tormentor_timer,
             death: ui.named("death_panel_buyback")?,
             end: ui.named("GameEnd")?,
             shop: ui.resolve(quick, "ShopButton")?,
@@ -126,18 +207,97 @@ impl Controls {
         self.scan
     }
 
-    pub fn bind(&mut self, ui: &mut Ui, state: HudControls, shop_open: bool) -> Result<(), Error> {
+    pub fn bind(&mut self, ui: &mut Ui, state: &HudControls, shop_open: bool) -> Result<(), Error> {
         ui.set_selected(self.shop, shop_open)?;
-        if self.last == Some(state) {
+        if self.last.as_ref() == Some(state) {
             return Ok(());
         }
         self.team(ui, self.glyph, state.glyph)?;
         self.team(ui, self.scan, state.scan)?;
-        self.courier(ui, state.courier)?;
+        self.bosses(ui, state.bosses)?;
+        self.courier(ui, state.courier.as_ref())?;
         self.death(ui, state.death)?;
         self.end(ui, state.end)?;
         ui.bind_action(self.shop, state.shop)?;
-        self.last = Some(state);
+        self.last = Some(state.clone());
+        Ok(())
+    }
+
+    fn bosses(&self, ui: &mut Ui, bosses: BossTimers) -> Result<(), Error> {
+        if let Some(container) = self.roshan_container {
+            ui.set_visible(container, bosses.roshan.is_some())?;
+        }
+        if let Some(id) = self.roshan_timer {
+            ui.set_visible(id, bosses.roshan.is_some())?;
+            if let Some(r) = bosses.roshan {
+                set_optional_class(ui.toggle(id, "RoshanAlive", r.status == RoshanStatus::Alive))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "RoshanBaseTimer",
+                    r.status == RoshanStatus::BaseTimer,
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "RoshanVariableTimer",
+                    r.status == RoshanStatus::VariableTimer,
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "AegisHeld",
+                    r.status == RoshanStatus::AegisHeld,
+                ))?;
+                set_optional_class(ui.toggle(id, "Spectator", r.spectator))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "SeeExactTimer",
+                    r.spectator && r.exact_seconds.is_some(),
+                ))?;
+                if let Ok(radial) = ui.resolve(id, "RoshanTimerRadial") {
+                    ui.set_progress(radial, r.progress)?;
+                }
+                set_optional_var(ui.optional(
+                    id,
+                    "roshan_timer_text",
+                    r.exact_seconds.map(|s| UiText::Clock(i32::from(s))),
+                ))?;
+            }
+        }
+        if let Some(container) = self.tormentor_container {
+            ui.set_visible(container, bosses.tormentor.is_some())?;
+        }
+        if let Some(id) = self.tormentor_timer {
+            ui.set_visible(id, bosses.tormentor.is_some())?;
+            if let Some(t) = bosses.tormentor {
+                set_optional_class(ui.toggle(
+                    id,
+                    "TormentorTop",
+                    t.side == Some(TormentorSide::Top),
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "TormentorBottom",
+                    t.side == Some(TormentorSide::Bottom),
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "TormentorHasNotSpawned",
+                    t.status == TormentorStatus::NotSpawned,
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "TormentorAlive",
+                    t.status == TormentorStatus::Alive,
+                ))?;
+                set_optional_class(ui.toggle(
+                    id,
+                    "TormentorRespawning",
+                    t.status == TormentorStatus::Respawning,
+                ))?;
+                if let Ok(radial) = ui.resolve(id, "TormentorTimerRadial") {
+                    ui.set_progress(radial, t.progress)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -166,18 +326,16 @@ impl Controls {
         command(ui, button_id, state.action)
     }
 
-    fn courier(&self, ui: &mut Ui, fact: Option<Courier>) -> Result<(), Error> {
+    fn courier(&self, ui: &mut Ui, fact: Option<&Courier>) -> Result<(), Error> {
         let id = self.courier;
-        let state = fact.unwrap_or_default();
+        let default = Courier::default();
+        let state = fact.unwrap_or(&default);
         ui.toggle(id, "NoCourier", fact.is_none())?;
         ui.toggle(id, "CourierDead", state.respawn_seconds.is_some())?;
         ui.toggle(id, "HasItemsOnCourier", state.items > 0)?;
         ui.toggle(id, "NoItemsOnCourier", state.items == 0)?;
-        ui.toggle(
-            id,
-            "DeliveringToHero",
-            state.state == CourierState::DeliveringToHero,
-        )?;
+        let delivering = state.state == CourierState::DeliveringToHero;
+        ui.toggle(id, "DeliveringToHero", delivering)?;
         ui.toggle(
             id,
             "GoingToFountain",
@@ -189,6 +347,12 @@ impl Controls {
             state.state == CourierState::GoingToSecretShop,
         )?;
         ui.toggle(id, "Moving", state.state == CourierState::Moving)?;
+        if let Some(hero_img) = self.courier_hero_image {
+            ui.bind_image(
+                hero_img,
+                delivering.then(|| state.hero_portrait.clone()).flatten(),
+            )?;
+        }
         ui.number(id, "num_courier_items", i32::from(state.items))?;
         ui.optional(
             id,

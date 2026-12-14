@@ -50,7 +50,13 @@ fn owned(unit: &UnitView, team: Team, seat: SlotId) -> bool {
 
 impl<'a> WorldFrame<'a> {
     pub fn courier(&self, seat: SlotId) -> Option<UnitSample<'a>> {
-        let team = self.scope.viewer?;
+        let team = self.scope.viewer.or_else(|| {
+            self.earlier
+                .players
+                .iter()
+                .find(|p| p.slot == seat)
+                .map(|p| p.team)
+        })?;
         let unit = self
             .earlier
             .units

@@ -95,6 +95,8 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
     doc.register(stock.layout("DOTAHUDStrAgiInt")?)?;
     doc.register(stock.layout("DOTAHealthMana")?)?;
     doc.register(stock.layout("DOTAInnateDisplay")?)?;
+    doc.register(stock.layout("DOTAInnateIcon")?)?;
+    doc.register(stock.layout("DOTAFacetIcon")?)?;
     doc.register(stock.layout("DOTAAghsStatusDisplay")?)?;
     doc.register(stock.layout("DOTAHudTalentDisplay")?)?;
     if let Ok(portrait) = stock.layout("DOTAPortrait") {
@@ -128,6 +130,7 @@ pub(super) struct Status {
     last_portrait: Option<Image>,
     last_hero_class: Option<String>,
     last_aghs: Option<(bool, bool)>,
+    last_has_innate: Option<bool>,
     last_buffs: Vec<BuffSlot>,
 }
 
@@ -197,6 +200,7 @@ impl Status {
             last_portrait: None,
             last_hero_class: None,
             last_aghs: None,
+            last_has_innate: None,
             last_buffs: Vec::new(),
         })
     }
@@ -362,6 +366,17 @@ impl Status {
             ui.toggle(aghs_id, "HasScepter", scepter)?;
             ui.toggle(aghs_id, "HasShard", shard)?;
             self.last_aghs = Some((scepter, shard));
+        }
+        let has_innate = facts.has_innate.unwrap_or(facts.hero.is_some());
+        if let Some(innate_id) = self.innate
+            && self.last_has_innate != Some(has_innate)
+        {
+            if let Err(err) = ui.toggle(innate_id, "HasNothing", !has_innate)
+                && !matches!(err, Error::UnknownClass(_))
+            {
+                return Err(err);
+            }
+            self.last_has_innate = Some(has_innate);
         }
         self.bind_buffs(ui, buffs)?;
         let previous = self.previous.as_ref();

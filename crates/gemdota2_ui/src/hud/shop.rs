@@ -246,6 +246,7 @@ struct QuickBuyPanels {
     row1: PanelId,
     sticky: PanelId,
     clear: PanelId,
+    overflow: Option<PanelId>,
     slots: Vec<PanelId>,
 }
 
@@ -342,6 +343,7 @@ impl Shop {
             let row1 = ui.resolve(qb, "Row1").ok()?;
             let sticky = ui.resolve(qb, "StickySlot").ok()?;
             let clear = ui.resolve(qb, "ClearQuickBuy").ok()?;
+            let overflow = ui.resolve(qb, "OverflowIndicator").ok();
             let slots = (0..MAX_QUICKBUY_SLOTS)
                 .filter_map(|i| ui.resolve(qb, &format!("QuickBuySlot{i}")).ok())
                 .collect();
@@ -351,6 +353,7 @@ impl Shop {
                 row1,
                 sticky,
                 clear,
+                overflow,
                 slots,
             })
         });
@@ -518,6 +521,13 @@ impl Shop {
         set_optional_class(ui.toggle(panels.host, "ShopInRange", qb.in_shop_range))?;
         ui.set_visible(panels.row0, !empty)?;
         ui.set_visible(panels.row1, qb.slots.len() > 4)?;
+        if let Some(overflow_panel) = panels.overflow {
+            let extra = qb.slots.len().saturating_sub(MAX_QUICKBUY_SLOTS);
+            set_optional_class(ui.toggle(overflow_panel, "Hidden", extra == 0))?;
+            if extra > 0 {
+                ui.number(overflow_panel, "overflow_amount", extra as i32)?;
+            }
+        }
         ui.bind_action(panels.clear, qb.clear_action)?;
         ui.set_visible(panels.clear, !empty && qb.clear_action.is_some())?;
 
