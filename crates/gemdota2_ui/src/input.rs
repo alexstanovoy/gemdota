@@ -53,6 +53,7 @@ pub(crate) struct Input {
     hover_since: Option<UiTime>,
     focus: Option<PanelId>,
     capture: Option<(Pointer, Target)>,
+    last_dropdown_pick: Option<PanelId>,
 }
 
 impl Ui {
@@ -119,8 +120,11 @@ impl Ui {
     /// Recheck a displayed target before dispatch. The host also checks the
     /// current authoritative revision and admission rules at command issue.
     pub fn is_current(&self, target: Target) -> bool {
-        self.panel(target.panel)
-            .is_ok_and(|p| p.geometry.hittable && p.action == target.action)
+        self.panel(target.panel).is_ok_and(|p| {
+            p.action == target.action
+                && (p.geometry.hittable
+                    || (self.input.last_dropdown_pick == Some(target.panel) && !p.state.disabled))
+        })
     }
 
     /// Bubble through decorative children until a native binding or XML
@@ -252,6 +256,7 @@ impl Ui {
     }
 
     pub(crate) fn route(&mut self, event: Option<(Pointer, PointerEvent)>) -> Option<Target> {
+        self.input.last_dropdown_pick = None;
         if self.input.focus.is_some_and(|id| {
             let p = &self.rows[id.index()];
             !p.geometry.visible || p.state.disabled || p.state.parent_disabled
@@ -327,6 +332,7 @@ impl Ui {
                                     })
                                 {
                                     self.select_dropdown_index(dd_idx, opt_idx);
+                                    self.input.last_dropdown_pick = Some(t.panel);
                                 }
                             }
                             activated = target;

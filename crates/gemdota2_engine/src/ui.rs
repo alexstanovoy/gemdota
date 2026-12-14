@@ -38,6 +38,8 @@ const TRANSPORT_PERSP_RADIANT_KEY: u32 = (1 << 19) + 7;
 const TRANSPORT_PERSP_DIRE_KEY: u32 = (1 << 19) + 8;
 const TRANSPORT_PERSP_SPEC_KEY: u32 = (1 << 19) + 9;
 const TRANSPORT_COLLAPSE_KEY: u32 = (1 << 19) + 10;
+const TRANSPORT_SPEED_LESS_KEY: u32 = (1 << 19) + 11;
+const TRANSPORT_SPEED_MORE_KEY: u32 = (1 << 19) + 12;
 const TRANSPORT_SPEED_BASE: u32 = (1 << 19) + 16;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
@@ -62,6 +64,7 @@ struct TransportState {
     collapsed: bool,
     scrubbing: bool,
     paused: bool,
+    speed_quarters: u8,
     tick: u32,
     range: Option<(u32, u32)>,
     rate_hz: u16,
@@ -180,6 +183,9 @@ pub struct MatchHud {
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
     pings: Vec<TimedPing>,
     transport: TransportState,
+    keys: Option<crate::keys::Keys>,
+    hotkeys_dirty: bool,
+    last_hotkey_commandable: Option<bool>,
     alt_held: bool,
     flipped: bool,
 }
@@ -239,8 +245,12 @@ impl MatchHud {
             pings: Vec::new(),
             transport: TransportState {
                 revision: 1,
+                speed_quarters: Speed::Normal.quarters(),
                 ..TransportState::default()
             },
+            keys: None,
+            hotkeys_dirty: true,
+            last_hotkey_commandable: None,
             alt_held: false,
             flipped: false,
         }
@@ -248,6 +258,14 @@ impl MatchHud {
 
     pub fn set_alt_held(&mut self, held: bool) {
         self.alt_held = held;
+    }
+
+    /// Synchronize active key bindings so `<DOTAHotkey>` HUD panels reflect live bindings.
+    pub fn set_keys(&mut self, keys: &crate::keys::Keys) {
+        if self.keys.as_ref() != Some(keys) {
+            self.keys = Some(keys.clone());
+            self.hotkeys_dirty = true;
+        }
     }
 
     #[must_use]
@@ -693,6 +711,17 @@ impl MatchHud {
         self.shop
             .sync(frame, shop_seat, can_command, quotes, &self.item_icons)?;
         let shop_toggle = self.shop.toggle_action();
+        if self.hotkeys_dirty || self.last_hotkey_commandable != Some(can_command) {
+            let keys = self.keys.as_ref();
+            self.hud.ui.bind_hotkeys(|name| {
+                if !can_command {
+                    return None;
+                }
+                keys?.chord_for_action(name).map(|c| c.display())
+            })?;
+            self.hotkeys_dirty = false;
+            self.last_hotkey_commandable = Some(can_command);
+        }
         let talents = self.build_talents(frame, player, can_command);
         let transport = self.build_transport(snap, frame, player);
         let tip = self.resolve_tooltip(frame, player, unit);
@@ -806,6 +835,7 @@ impl MatchHud {
         let speed_quarters = snap
             .playback
             .map_or(Speed::Normal.quarters(), |p| p.speed.quarters());
+        self.transport.speed_quarters = speed_quarters;
         let speed_steps = core::array::from_fn(|i| {
             can_rate.then(|| ActionId::new(TRANSPORT_SPEED_BASE + i as u32, rev))
         });
@@ -820,6 +850,7 @@ impl MatchHud {
             speed_quarters,
             progress,
             perspective,
+            player_perspective: false,
             allow_radiant,
             allow_dire,
             allow_spectator,
@@ -830,6 +861,8 @@ impl MatchHud {
             skip_back_10: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_BACK_10_KEY, rev)),
             skip_fwd_10: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_FWD_10_KEY, rev)),
             skip_fwd_60: can_seek.then(|| ActionId::new(TRANSPORT_SKIP_FWD_60_KEY, rev)),
+            speed_less: can_rate.then(|| ActionId::new(TRANSPORT_SPEED_LESS_KEY, rev)),
+            speed_more: can_rate.then(|| ActionId::new(TRANSPORT_SPEED_MORE_KEY, rev)),
             speed_steps,
             persp_radiant: allow_radiant.then(|| ActionId::new(TRANSPORT_PERSP_RADIANT_KEY, rev)),
             persp_dire: allow_dire.then(|| ActionId::new(TRANSPORT_PERSP_DIRE_KEY, rev)),
@@ -947,6 +980,14 @@ impl MatchHud {
             },
         ];
         let progress = Ratio::fraction(u32::from(p.level.min(25)), 25);
+        let hotkey = can_command
+            .then(|| {
+                self.keys
+                    .as_ref()?
+                    .chord_for_action("LearnStats")
+                    .map(|c| c.display())
+            })
+            .flatten();
         hud::TalentTreeView {
             has_tree: true,
             open: self.talent_open,
@@ -958,6 +999,8 @@ impl MatchHud {
             attribute_bonus_available: attr_avail,
             attribute_bonus_action: (can_command && attr_avail)
                 .then(|| ActionId::new(TALENT_ATTR_KEY, self.talent_revision)),
+            show_hotkey: hotkey.is_some(),
+            hotkey,
         }
     }
 
@@ -1436,6 +1479,33 @@ impl MatchHud {
                     )))));
                 }
                 return Ok(None);
+            }
+            if action.key() == TRANSPORT_SPEED_LESS_KEY {
+                let target = hud::TRANSPORT_SPEED_QUARTERS
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|&q| q < self.transport.speed_quarters)
+                    .unwrap_or(hud::TRANSPORT_SPEED_QUARTERS[0]);
+                if let Some(speed) = Speed::from_quarters(target) {
+                    return Ok(Some(HudPress::Command(Input::Transport(Control::Rate(
+                        speed,
+                    )))));
+                }
+            }
+            if action.key() == TRANSPORT_SPEED_MORE_KEY {
+                let target = hud::TRANSPORT_SPEED_QUARTERS
+                    .iter()
+                    .copied()
+                    .find(|&q| q > self.transport.speed_quarters)
+                    .unwrap_or(
+                        hud::TRANSPORT_SPEED_QUARTERS[hud::TRANSPORT_SPEED_QUARTERS.len() - 1],
+                    );
+                if let Some(speed) = Speed::from_quarters(target) {
+                    return Ok(Some(HudPress::Command(Input::Transport(Control::Rate(
+                        speed,
+                    )))));
+                }
             }
             if let Some(step) = action.key().checked_sub(TRANSPORT_SPEED_BASE)
                 && let Some(&quarters) = hud::TRANSPORT_SPEED_QUARTERS.get(step as usize)

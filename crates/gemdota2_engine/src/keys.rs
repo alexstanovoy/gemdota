@@ -258,6 +258,7 @@ fn action(name: &str) -> Option<Hotkey> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keys {
     bindings: BTreeMap<Chord, Hotkey>,
     playback: BTreeMap<Chord, PlaybackKey>,

@@ -2215,3 +2215,233 @@ fn pick_supports_captains_mode_draft_team_slots_and_hero_search() {
         Some(PickAction::CmPick(roster[1].id))
     );
 }
+
+#[test]
+fn stock_transport_dropdowns_open_select_and_never_overflow_buttons() {
+    use gemdota2_ui::{
+        ActionId, Pointer, PointerEvent, UiTime,
+        hud::{HudFacts, TransportPerspective, TransportView},
+    };
+    let at = UiTime::from_micros;
+    let center = |r: gemdota2_ui::Rect| {
+        [
+            U::from_raw(r.origin[0].raw() + r.size[0].raw() / 2),
+            U::from_raw(r.origin[1].raw() + r.size[1].raw() / 2),
+        ]
+    };
+    let mut hud = Hud::mount(mount(52), 6).unwrap();
+    let view = TransportView {
+        visible: true,
+        can_pause: true,
+        can_seek: true,
+        can_rate: true,
+        speed_quarters: 4,
+        perspective: TransportPerspective::Spectator,
+        allow_radiant: true,
+        allow_dire: true,
+        allow_spectator: true,
+        play_pause: Some(ActionId::new(1, 1)),
+        speed_less: Some(ActionId::new(2, 1)),
+        speed_more: Some(ActionId::new(3, 1)),
+        speed_steps: std::array::from_fn(|i| Some(ActionId::new(10 + i as u32, 1))),
+        persp_radiant: Some(ActionId::new(20, 1)),
+        persp_dire: Some(ActionId::new(21, 1)),
+        persp_spectator: Some(ActionId::new(22, 1)),
+        ..Default::default()
+    };
+    hud.bind(
+        at(100),
+        &HudFacts {
+            transport: view,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    hud.ui.present(at(100)).unwrap();
+
+    let host = hud.ui.resolve(hud.ui.root(), "spectator_options").unwrap();
+    let speed_more = hud.ui.resolve(host, "SpeedMore").unwrap();
+    let speed_less = hud.ui.resolve(host, "SpeedLess").unwrap();
+    let sm_parent = hud.ui.panel(speed_more).unwrap().parent.unwrap();
+    let sl_parent = hud.ui.panel(speed_less).unwrap().parent.unwrap();
+    assert_eq!(hud.ui.panel(sm_parent).unwrap().action, Some(ActionId::new(3, 1)));
+    assert_eq!(hud.ui.panel(sl_parent).unwrap().action, Some(ActionId::new(2, 1)));
+    let fog_dd = hud.ui.resolve(host, "FogDropDown").unwrap();
+    let speed_dd = hud.ui.resolve(host, "SpeedDropdown").unwrap();
+    assert_eq!(hud.ui.panel(fog_dd).unwrap().kind, "DropDown");
+    assert_eq!(hud.ui.panel(speed_dd).unwrap().kind, "DropDown");
+
+    // Verify camera_type displays camera mode (Free Camera), not FoW text.
+    let status = hud.ui.resolve(host, "SpectatorStatus").unwrap();
+    let status_texts: Vec<String> = hud
+        .ui
+        .descendants(status)
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.text.clone())
+        .collect();
+    assert!(
+        status_texts
+            .iter()
+            .any(|t| t.to_ascii_lowercase().contains("free camera")),
+        "expected Free Camera in SpectatorStatus, got {status_texts:?}"
+    );
+
+    // Every visible label inside a button/DropDown in #spectator_options must fit within its
+    // container rect without spilling outside.
+    for desc in hud.ui.descendants(host).unwrap() {
+        if desc.kind == "Label" && desc.geometry.visible {
+            let Some(parent_id) = desc.parent else {
+                continue;
+            };
+            let parent = hud.ui.panel(parent_id).unwrap();
+            if matches!(parent.kind.as_str(), "Button" | "TextButton" | "DropDown") {
+                let p_rect = parent.geometry.rect;
+                let l_rect = desc.geometry.rect;
+                assert!(
+                    l_rect.origin[1] + l_rect.size[1] <= p_rect.origin[1] + p_rect.size[1] + U::px(2),
+                    "label {:?} ({:?}) overflowed parent {:?} ({:?})",
+                    desc.text,
+                    l_rect,
+                    parent.name,
+                    p_rect
+                );
+            }
+        }
+    }
+
+    // Open #FogDropDown and click #FogRadiant inside #FogDropDownDropDownMenu.
+    let fog_menu = hud.ui.dropdown_menu(fog_dd).unwrap();
+    let fog_center = center(hud.ui.panel(fog_dd).unwrap().geometry.rect);
+    hud.ui
+        .pointer(at(200), Pointer::Mouse, PointerEvent::Down(fog_center))
+        .unwrap();
+    hud.ui
+        .pointer(at(210), Pointer::Mouse, PointerEvent::Up(fog_center))
+        .unwrap();
+    assert!(hud.ui.is_dropdown_open(fog_dd).unwrap());
+    let fog_rad = hud.ui.resolve(fog_menu, "FogRadiant").unwrap();
+    let rad_center = center(hud.ui.panel(fog_rad).unwrap().geometry.rect);
+    hud.ui
+        .pointer(at(220), Pointer::Mouse, PointerEvent::Down(rad_center))
+        .unwrap();
+    let pick = hud
+        .ui
+        .pointer(at(230), Pointer::Mouse, PointerEvent::Up(rad_center))
+        .unwrap()
+        .activate
+        .expect("clicking FogRadiant must activate its action");
+    assert_eq!(pick.panel, fog_rad);
+    assert_eq!(pick.action, Some(ActionId::new(20, 1)));
+    assert!(hud.ui.is_current(pick));
+    assert!(!hud.ui.is_dropdown_open(fog_dd).unwrap());
+
+    // Open #SpeedDropdown and select 2x.
+    let speed_menu = hud.ui.dropdown_menu(speed_dd).unwrap();
+    let speed_center = center(hud.ui.panel(speed_dd).unwrap().geometry.rect);
+    hud.ui
+        .pointer(at(300), Pointer::Mouse, PointerEvent::Down(speed_center))
+        .unwrap();
+    hud.ui
+        .pointer(at(310), Pointer::Mouse, PointerEvent::Up(speed_center))
+        .unwrap();
+    assert!(hud.ui.is_dropdown_open(speed_dd).unwrap());
+    let speed_2x = hud
+        .ui
+        .dropdown_options(speed_dd)
+        .unwrap()
+        .iter()
+        .copied()
+        .find(|&opt| hud.ui.panel(opt).unwrap().attr("speed") == Some("2"))
+        .expect("stock 2x option in SpeedDropdown");
+    assert_eq!(hud.ui.panel(speed_2x).unwrap().parent, Some(speed_menu));
+    let s2_center = center(hud.ui.panel(speed_2x).unwrap().geometry.rect);
+    hud.ui
+        .pointer(at(320), Pointer::Mouse, PointerEvent::Down(s2_center))
+        .unwrap();
+    let sp_pick = hud
+        .ui
+        .pointer(at(330), Pointer::Mouse, PointerEvent::Up(s2_center))
+        .unwrap()
+        .activate
+        .expect("clicking 2x option must activate its action");
+    assert_eq!(sp_pick.action, Some(ActionId::new(13, 1)));
+    assert!(hud.ui.is_current(sp_pick));
+    assert!(!hud.ui.is_dropdown_open(speed_dd).unwrap());
+}
+
+#[test]
+fn stock_stat_branch_hotkey_collapses_when_unbound_and_displays_bound_key() {
+    use gemdota2_ui::{
+        UiTime, Visibility,
+        hud::{HudFacts, TalentTreeView},
+    };
+    let at = UiTime::from_micros;
+    let mut hud = Hud::mount(mount(53), 6).unwrap();
+    // Unbound / spectating -> #StatBranchHotkey collapses to zero size.
+    hud.bind(
+        at(100),
+        &HudFacts {
+            talents: TalentTreeView {
+                has_tree: true,
+                hotkey: None,
+                show_hotkey: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let hk = hud.ui.resolve(hud.ui.root(), "StatBranchHotkey").unwrap();
+    let cb = hud.ui.resolve(hud.ui.root(), "center_block").unwrap();
+    assert!(
+        hud.ui
+            .panel(cb)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "HideStatBranchHotkey")
+    );
+    assert_eq!(
+        hud.ui.panel(hk).unwrap().style.layout.visibility,
+        Visibility::Collapse
+    );
+    assert_eq!(hud.ui.panel(hk).unwrap().geometry.rect.size, [U::ZERO, U::ZERO]);
+
+    // Controlled hero with bound LearnStats = "U" -> visible badge showing "U".
+    hud.bind(
+        at(200),
+        &HudFacts {
+            talents: TalentTreeView {
+                has_tree: true,
+                hotkey: Some("U".into()),
+                show_hotkey: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        !hud.ui
+            .panel(cb)
+            .unwrap()
+            .classes
+            .iter()
+            .any(|c| c == "HideStatBranchHotkey")
+    );
+    assert_eq!(
+        hud.ui.panel(hk).unwrap().style.layout.visibility,
+        Visibility::Visible
+    );
+    assert!(hud.ui.panel(hk).unwrap().geometry.rect.size[0] >= U::px(14));
+    assert_eq!(
+        hud.ui
+            .descendants(hk)
+            .unwrap()
+            .iter()
+            .find(|p| p.kind == "Label")
+            .and_then(|p| p.text.as_deref()),
+        Some("U")
+    );
+}

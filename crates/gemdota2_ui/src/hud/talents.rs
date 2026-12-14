@@ -43,6 +43,10 @@ pub struct TalentTreeView {
     pub attribute_bonus_available: bool,
     /// Action bound to `#UpgradeStat` when authorized and learnable.
     pub attribute_bonus_action: Option<ActionId>,
+    /// Active keybind display string for `#StatBranchHotkey` (`LearnStats`), when bound.
+    pub hotkey: Option<String>,
+    /// True iff `#StatBranchHotkey` should be shown (controlled hero with bound key).
+    pub show_hotkey: bool,
 }
 
 /// Stock Dota `dota_hud_stat_branch.vxml_c` upgrade slot mapping per tier `[lvl 10, 15, 20, 25]`:
@@ -99,8 +103,10 @@ struct TierPanels {
 }
 
 pub(super) struct Talents {
+    center_block: Option<PanelId>,
     stat_branch: Option<PanelId>,
     stat_branch_bg: Option<PanelId>,
+    stat_branch_hotkey: Option<PanelId>,
     attribute_pips: Option<PanelId>,
     drawer: Option<PanelId>,
     dialog: Option<PanelId>,
@@ -113,8 +119,10 @@ pub(super) struct Talents {
 
 impl Talents {
     pub fn new(ui: &mut Ui) -> Result<Self, Error> {
+        let center_block = ui.named("center_block").ok();
         let stat_branch = ui.named("StatBranch").ok();
         let stat_branch_bg = stat_branch.and_then(|sb| ui.resolve(sb, "StatBranchBG").ok());
+        let stat_branch_hotkey = ui.named("StatBranchHotkey").ok();
         let attribute_pips =
             stat_branch.and_then(|sb| ui.resolve(sb, "AttributePipsContainer").ok());
         let drawer = ui.named("StatBranchDrawer").ok();
@@ -156,8 +164,10 @@ impl Talents {
             ui.pointer_active(d, false)?;
         }
         Ok(Self {
+            center_block,
             stat_branch,
             stat_branch_bg,
+            stat_branch_hotkey,
             attribute_pips,
             drawer,
             dialog,
@@ -221,6 +231,15 @@ impl Talents {
                 view.has_tree && !view.open && view.hover_preview,
             ))?;
             set_optional_class(ui.toggle(dlg, "HideStatUpgradeOption", !view.has_tree))?;
+        }
+        let show_hotkey = view.has_tree
+            && view.show_hotkey
+            && view.hotkey.as_deref().is_some_and(|s| !s.is_empty());
+        if let Some(cb) = self.center_block {
+            set_optional_class(ui.toggle(cb, "HideStatBranchHotkey", !show_hotkey))?;
+        }
+        if let Some(hk) = self.stat_branch_hotkey {
+            ui.set_hotkey(hk, show_hotkey.then_some(view.hotkey.as_deref()).flatten())?;
         }
         if !view.has_tree {
             self.last = Some(view.clone());

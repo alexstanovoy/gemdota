@@ -3,13 +3,11 @@
 //! multi-perspective switching — zero mode checks, 100% stock Panorama layouts and CSS.
 use crate::{
     ActionId, DialogVar, Document, Error, Image, LayoutUnit, PanelId, Ratio, Stock, Ui, UiText,
-    stock::{element, root, widget},
+    style::decimal,
 };
-use heatel::panorama::Attribute;
 
 /// Supported speed step multipliers in quarters (`1 = 0.25x`, `2 = 0.5x`, `4 = 1x`, `8 = 2x`, `16 = 4x`).
 pub const TRANSPORT_SPEED_QUARTERS: [u8; 5] = [1, 2, 4, 8, 16];
-const SPEED_LABELS: [&str; 5] = ["0.25x", "0.5x", "1x", "2x", "4x"];
 
 /// Displayed perspective state on the Panorama Transport Bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +34,8 @@ pub struct TransportView {
     /// Normalized scrubber position `[0..=1]` across `[first_tick..=end_tick]`.
     pub progress: Option<Ratio>,
     pub perspective: TransportPerspective,
+    /// True when following a player's camera perspective; false for Free Camera.
+    pub player_perspective: bool,
     pub allow_radiant: bool,
     pub allow_dire: bool,
     pub allow_spectator: bool,
@@ -46,6 +46,8 @@ pub struct TransportView {
     pub skip_back_10: Option<ActionId>,
     pub skip_fwd_10: Option<ActionId>,
     pub skip_fwd_60: Option<ActionId>,
+    pub speed_less: Option<ActionId>,
+    pub speed_more: Option<ActionId>,
     pub speed_steps: [Option<ActionId>; 5],
     pub persp_radiant: Option<ActionId>,
     pub persp_dire: Option<ActionId>,
@@ -53,62 +55,12 @@ pub struct TransportView {
     pub scrubber: Option<ActionId>,
 }
 
-fn attr(name: &str, value: &str) -> Attribute {
-    Attribute {
-        name: name.into(),
-        value: value.into(),
-    }
-}
-
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
-    let Ok(mut options) = stock.layout("DOTASpectatorOptions") else {
+    let Ok(options) = stock.layout("DOTASpectatorOptions") else {
         return Ok(());
     };
     if let Ok(scrubber) = stock.layout("DOTAHUDReplayScrubber") {
         doc.register(scrubber)?;
-    }
-    let tree = root(&mut options)?;
-    if let Ok(fog_row) = element(tree, "FogRow") {
-        fog_row
-            .children
-            .retain(|c| c.id.as_deref() != Some("FogDropDown"));
-        let mut group = widget("Panel", "FogDropDown".into());
-        group.attributes.push(attr(
-            "style",
-            "flow-children: right; width: fill-parent-flow( 1.0 );",
-        ));
-        for (id, token) in [
-            ("FogRadiant", "#DOTA_SpectatorFOW_Radiant"),
-            ("FogDire", "#DOTA_SpectatorFOW_Dire"),
-            ("FogBoth", "#DOTA_SpectatorFOW_BothTeams"),
-        ] {
-            let mut btn = widget("Button", id.into());
-            btn.classes.push("JumpAheadButton".into());
-            btn.attributes.push(attr(
-                "style",
-                "width: fill-parent-flow( 1.0 ); height: 24px; margin-right: 4px; padding: 2px 4px;",
-            ));
-            let mut lbl = widget("Label", format!("{id}Label"));
-            lbl.attributes.push(attr("text", token));
-            btn.children.push(lbl);
-            group.children.push(btn);
-        }
-        fog_row.children.push(group);
-    }
-    if let Ok(speed_center) = element(tree, "SpeedControlsCenter") {
-        speed_center.children.clear();
-        for (idx, label) in SPEED_LABELS.iter().enumerate() {
-            let mut btn = widget("Button", format!("SpeedStep{idx}"));
-            btn.classes.push("JumpAheadButton".into());
-            btn.attributes.push(attr(
-                "style",
-                "width: 44px; height: 22px; margin-left: 2px; margin-right: 2px; padding: 2px 2px;",
-            ));
-            let mut lbl = widget("Label", format!("SpeedStep{idx}Label"));
-            lbl.attributes.push(attr("text", label));
-            btn.children.push(lbl);
-            speed_center.children.push(btn);
-        }
     }
     doc.register(options)
 }
@@ -128,7 +80,11 @@ struct Panels {
     skip_fwd_10: Option<PanelId>,
     skip_fwd_60: Option<PanelId>,
     scrubber: Option<PanelId>,
-    speed_buttons: [Option<PanelId>; 5],
+    speed_less: Option<PanelId>,
+    speed_more: Option<PanelId>,
+    speed_dropdown: Option<PanelId>,
+    speed_options: [Option<PanelId>; 5],
+    fog_dropdown: Option<PanelId>,
     fog_radiant: Option<PanelId>,
     fog_dire: Option<PanelId>,
     fog_both: Option<PanelId>,
@@ -201,11 +157,41 @@ impl Transport {
         let skip_fwd_10 = ui.resolve(playback, "SkipForward1Button").ok();
         let skip_fwd_60 = ui.resolve(playback, "SkipForward2Button").ok();
         let scrubber = ui.resolve(playback, "TimeScrubSlider").ok();
-        let speed_buttons =
-            std::array::from_fn(|i| ui.resolve(playback, &format!("SpeedStep{i}")).ok());
-        let fog_radiant = ui.resolve(host, "FogRadiant").ok();
-        let fog_dire = ui.resolve(host, "FogDire").ok();
-        let fog_both = ui.resolve(host, "FogBoth").ok();
+        let speed_less = ui
+            .resolve(playback, "SpeedLess")
+            .ok()
+            .and_then(|icon| ui.panel(icon).ok()?.parent);
+        let speed_more = ui
+            .resolve(playback, "SpeedMore")
+            .ok()
+            .and_then(|icon| ui.panel(icon).ok()?.parent);
+        let speed_dropdown = ui.resolve(playback, "SpeedDropdown").ok();
+
+        let mut speed_options = [None; 5];
+        if let Some(dd) = speed_dropdown
+            && let Ok(opts) = ui.dropdown_options(dd).map(|s| s.to_vec())
+        {
+            for opt in opts {
+                let quarters = ui
+                    .panel(opt)
+                    .ok()
+                    .and_then(|p| p.attr("speed"))
+                    .and_then(parse_speed_quarters);
+                if let Some(q) = quarters
+                    && let Some(idx) = TRANSPORT_SPEED_QUARTERS.iter().position(|&v| v == q)
+                {
+                    speed_options[idx] = Some(opt);
+                } else {
+                    ui.set_visible(opt, false)?;
+                }
+            }
+        }
+
+        let fog_dropdown = ui.resolve(host, "FogDropDown").ok();
+        let fog_menu = fog_dropdown.and_then(|dd| ui.dropdown_menu(dd).ok());
+        let fog_radiant = fog_menu.and_then(|m| ui.resolve(m, "FogRadiant").ok());
+        let fog_dire = fog_menu.and_then(|m| ui.resolve(m, "FogDire").ok());
+        let fog_both = fog_menu.and_then(|m| ui.resolve(m, "FogBoth").ok());
 
         Ok(Self {
             panels: Some(Panels {
@@ -223,7 +209,11 @@ impl Transport {
                 skip_fwd_10,
                 skip_fwd_60,
                 scrubber,
-                speed_buttons,
+                speed_less,
+                speed_more,
+                speed_dropdown,
+                speed_options,
+                fog_dropdown,
                 fog_radiant,
                 fog_dire,
                 fog_both,
@@ -327,7 +317,7 @@ impl Transport {
         set_optional_class(ui.toggle(p.playback, "ShowExpandedPlaybackControls", show_expanded))?;
         set_optional_class(ui.toggle(p.host, "HideSpeedControls", !view.can_rate))?;
 
-        // Status header: perspective color tint + focused hero icon & name.
+        // Status header: perspective color tint, camera mode, and focused hero icon & name.
         set_optional_class(ui.toggle(
             p.status,
             "FogBoth",
@@ -353,10 +343,10 @@ impl Transport {
             ui.bind_image(icon, view.focus_portrait.clone())?;
         }
         if let Some(var) = &p.camera_type {
-            let key = match view.perspective {
-                TransportPerspective::Spectator => "DOTA_SpectatorFOW_BothTeams",
-                TransportPerspective::Radiant => "DOTA_SpectatorFOW_Radiant",
-                TransportPerspective::Dire => "DOTA_SpectatorFOW_Dire",
+            let key = if view.player_perspective {
+                "dota_spectatormode_playerview"
+            } else {
+                "dota_spectatormode_freecam"
             };
             if let Ok(tok) = ui.token(key) {
                 ui.set_text(var, UiText::Token(tok))?;
@@ -368,31 +358,25 @@ impl Transport {
             ui.set_text(var, name)?;
         }
 
-        // Perspective selector buttons filtered strictly by Authority::perspectives.
-        for (btn, allowed, selected, action) in [
-            (
-                p.fog_radiant,
-                view.allow_radiant,
-                view.perspective == TransportPerspective::Radiant,
-                view.persp_radiant,
-            ),
-            (
-                p.fog_dire,
-                view.allow_dire,
-                view.perspective == TransportPerspective::Dire,
-                view.persp_dire,
-            ),
-            (
-                p.fog_both,
-                view.allow_spectator,
-                view.perspective == TransportPerspective::Spectator,
-                view.persp_spectator,
-            ),
+        // Stock <DropDown id="FogDropDown"> options filtered strictly by Authority::perspectives.
+        for (opt, allowed, action) in [
+            (p.fog_radiant, view.allow_radiant, view.persp_radiant),
+            (p.fog_dire, view.allow_dire, view.persp_dire),
+            (p.fog_both, view.allow_spectator, view.persp_spectator),
         ] {
-            if let Some(id) = btn {
+            if let Some(id) = opt {
                 ui.set_visible(id, allowed)?;
-                ui.set_selected(id, selected)?;
                 ui.bind_action(id, allowed.then_some(action).flatten())?;
+            }
+        }
+        if let Some(dd) = p.fog_dropdown {
+            let active = match view.perspective {
+                TransportPerspective::Radiant => p.fog_radiant,
+                TransportPerspective::Dire => p.fog_dire,
+                TransportPerspective::Spectator => p.fog_both,
+            };
+            if let Some(opt) = active {
+                ui.set_dropdown_selected(dd, opt)?;
             }
         }
 
@@ -424,23 +408,53 @@ impl Transport {
             ui.bind_action(slider, view.can_seek.then_some(view.scrubber).flatten())?;
         }
 
-        // Speed step buttons (0.25x, 0.5x, 1x, 2x, 4x).
-        for (idx, (&btn, &quarters)) in p
-            .speed_buttons
-            .iter()
-            .zip(&TRANSPORT_SPEED_QUARTERS)
-            .enumerate()
-        {
-            if let Some(id) = btn {
-                ui.set_visible(id, view.can_rate)?;
-                ui.set_selected(id, view.speed_quarters == quarters)?;
-                ui.bind_action(id, view.can_rate.then_some(view.speed_steps[idx]).flatten())?;
+        // Stock SpeedLessButton + SpeedDropdown + SpeedMoreButton.
+        if let Some(btn) = p.speed_less {
+            let can_step = view.can_rate && view.speed_quarters > TRANSPORT_SPEED_QUARTERS[0];
+            ui.set_visible(btn, view.can_rate)?;
+            ui.set_enabled(btn, can_step)?;
+            ui.bind_action(btn, can_step.then_some(view.speed_less).flatten())?;
+        }
+        if let Some(btn) = p.speed_more {
+            let max_q = TRANSPORT_SPEED_QUARTERS[TRANSPORT_SPEED_QUARTERS.len() - 1];
+            let can_step = view.can_rate && view.speed_quarters < max_q;
+            ui.set_visible(btn, view.can_rate)?;
+            ui.set_enabled(btn, can_step)?;
+            ui.bind_action(btn, can_step.then_some(view.speed_more).flatten())?;
+        }
+        if let Some(dd) = p.speed_dropdown {
+            ui.set_visible(dd, view.can_rate)?;
+            let mut active_opt = None;
+            for (idx, (&opt, &quarters)) in p
+                .speed_options
+                .iter()
+                .zip(&TRANSPORT_SPEED_QUARTERS)
+                .enumerate()
+            {
+                if let Some(id) = opt {
+                    ui.set_visible(id, view.can_rate)?;
+                    ui.bind_action(id, view.can_rate.then_some(view.speed_steps[idx]).flatten())?;
+                    if view.speed_quarters == quarters {
+                        active_opt = Some(id);
+                    }
+                }
+            }
+            if let Some(opt) = active_opt {
+                ui.set_dropdown_selected(dd, opt)?;
             }
         }
 
         self.last = Some(view.clone());
         Ok(())
     }
+}
+
+fn parse_speed_quarters(raw: &str) -> Option<u8> {
+    let hundredths = decimal(raw.trim(), 100, 1)?;
+    if hundredths <= 0 || (hundredths * 4) % 100 != 0 {
+        return None;
+    }
+    u8::try_from((hundredths * 4) / 100).ok()
 }
 
 fn set_optional_class(result: Result<(), Error>) -> Result<(), Error> {

@@ -1942,6 +1942,9 @@ impl Client {
             ActiveSurface::Hud => {
                 let frustum = self.project_minimap_frustum(at, hero_pos);
                 self.hud.set_minimap_frustum(frustum);
+                if let Some(hud) = self.hud.match_hud_mut() {
+                    hud.set_keys(self.router.keys());
+                }
                 let refreshed = if bind_hud {
                     self.hud.bind_and_refresh(
                         self.session.app(),

@@ -484,7 +484,14 @@ fn build_hud_transport_bar_scrub_and_perspective(replay: &Path, pack: &Path) -> 
     ));
     push_click(
         &mut spec.pointer_steps,
-        &["spectator_options", "FogRadiant"],
+        &["spectator_options", "FogDropDown"],
+        false,
+        false,
+        0,
+    );
+    push_click(
+        &mut spec.pointer_steps,
+        &["FogDropDownDropDownMenu", "FogRadiant"],
         false,
         false,
         0,
@@ -1083,12 +1090,10 @@ fn verify_hud_transport_bar_scrub_and_perspective(cap: &FrameCapture) -> Vec<Str
         "PlaybackControls",
         "TimeScrubSlider",
         "PlayButton",
-        "SpeedStep0",
-        "SpeedStep2",
-        "SpeedStep4",
-        "FogRadiant",
-        "FogDire",
-        "FogBoth",
+        "SpeedLess",
+        "SpeedDropdown",
+        "SpeedMore",
+        "FogDropDown",
     ] {
         if find_panel(&cap.ui.panels, id).is_none() {
             errs.push(format!(

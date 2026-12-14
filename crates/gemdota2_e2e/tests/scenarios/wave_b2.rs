@@ -265,12 +265,12 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
             .unwrap()
             .geometry
             .visible;
-        let ls_fog_rad_vis = live_spec_hud
+        let ls_fog_dd_vis = live_spec_hud
             .ui()
             .panel(
                 live_spec_hud
                     .ui()
-                    .resolve(live_spec_hud.ui().root(), "FogRadiant")
+                    .resolve(live_spec_hud.ui().root(), "FogDropDown")
                     .unwrap(),
             )
             .unwrap()
@@ -287,7 +287,7 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
             lp_playback_vis,
             live_spec_hud.transport_visible(),
             ls_playback_vis,
-            ls_fog_rad_vis,
+            ls_fog_dd_vis,
         )
     };
 
@@ -316,14 +316,19 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
         .geometry
         .visible;
 
-    // Click PlayButton -> emits Resume (since paused); click SpeedStep3 -> Rate(Double); click FogRadiant -> Perspective(Radiant).
+    // Click PlayButton -> emits Resume (since paused); click SpeedMore -> Rate(Double);
+    // open FogDropDown and select FogRadiant -> Perspective(Radiant).
     let play_btn = rec_hud
         .ui()
         .resolve(rec_hud.ui().root(), "PlayButton")
         .unwrap();
-    let speed2x_btn = rec_hud
+    let speed_more_btn = rec_hud
         .ui()
-        .resolve(rec_hud.ui().root(), "SpeedStep3")
+        .resolve(rec_hud.ui().root(), "SpeedMore")
+        .unwrap();
+    let fog_dd_btn = rec_hud
+        .ui()
+        .resolve(rec_hud.ui().root(), "FogDropDown")
         .unwrap();
     let fog_rad_btn = rec_hud
         .ui()
@@ -336,7 +341,8 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
         .unwrap();
 
     let play_press = click_panel(&mut rec_hud, t0, play_btn, false, false);
-    let speed_press = click_panel(&mut rec_hud, t0, speed2x_btn, false, false);
+    let speed_press = click_panel(&mut rec_hud, t0, speed_more_btn, false, false);
+    let _ = click_panel(&mut rec_hud, t0, fog_dd_btn, false, false);
     let persp_press = click_panel(&mut rec_hud, t0, fog_rad_btn, false, false);
     let scrub_press = click_panel(&mut rec_hud, t0, scrub_panel, false, false);
     let collapse_press = click_panel(&mut rec_hud, t0, collapse_btn, false, false);
