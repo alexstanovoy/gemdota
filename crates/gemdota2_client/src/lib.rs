@@ -2096,30 +2096,31 @@ impl Client {
                     self.menu.set_regions(&menu_tex_regions, &regions)?;
                     self.modal_surface = None;
                 }
-                if snap.phase != Phase::Selecting
-                    && snap.frame.is_some()
-                    && self.hud.bind_snapshot(app, &snap)?
-                    && self.hydrated.hud_hydrated
-                    && let Some((hud, _)) = &mut self.hud.hud
-                {
-                    let list = hud.ui().draw_list();
-                    if hydrate::collect_stock_image_links(
+            }
+            if snap.phase != Phase::Selecting
+                && snap.frame.is_some()
+                && self.hud.bind_snapshot(app, &snap)?
+                && self.hydrated.hud_hydrated
+                && let (Some(pack), Some(assets)) = (app.pack(), app.assets())
+                && let Some((hud, _)) = &mut self.hud.hud
+            {
+                let list = hud.ui().draw_list();
+                if hydrate::collect_stock_image_links(
+                    pack,
+                    assets,
+                    &list,
+                    &mut self.hydrated.hud_image_links,
+                    Some(hud),
+                ) {
+                    let (texture_regions, regions) = hydrate::register_overlay_textures(
+                        &mut self.overlay_pages,
                         pack,
                         assets,
-                        &list,
-                        &mut self.hydrated.hud_image_links,
-                        Some(hud),
-                    ) {
-                        let (texture_regions, regions) = hydrate::register_overlay_textures(
-                            &mut self.overlay_pages,
-                            pack,
-                            assets,
-                            &self.hydrated.hud_texture_links,
-                            &self.hydrated.hud_image_links,
-                        );
-                        self.hud.set_regions(texture_regions, regions)?;
-                        self.modal_surface = None;
-                    }
+                        &self.hydrated.hud_texture_links,
+                        &self.hydrated.hud_image_links,
+                    );
+                    self.hud.set_regions(texture_regions, regions)?;
+                    self.modal_surface = None;
                 }
             }
             snap.frame.as_ref().map_or(
