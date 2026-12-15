@@ -76,8 +76,6 @@ enum Input<'a> {
     Solid([u8; 4]),
 }
 
-/// One material table and deduplicated mip chains per loaded asset graph.
-/// IDs are local to this table. Upload one page per compatible input.
 /// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
 pub fn texture_page(
     pack: &assets::Pack,
@@ -128,6 +126,8 @@ pub fn cube_texture_page(
     })
 }
 
+/// One material table and deduplicated mip chains per loaded asset graph.
+/// IDs are local to this table. Upload one page per compatible input.
 pub struct Surfaces<'a> {
     pack: &'a assets::Pack,
     assets: &'a assets::Assets,
@@ -515,6 +515,7 @@ impl<'a> Surfaces<'a> {
                 if p.enabled("F_SPECULAR") {
                     m.masks[1] = texture("g_tSpecular")?.map(|v| v.0);
                     m.specular = [p.scalar("g_flSpecularIntensity", 1.); 3];
+                    m.specular_bloom = p.scalar("g_flSpecularBloom", 0.0).max(0.0);
                     m.exponent = p.scalar("g_flSpecularExponent", 0.0);
                 }
                 let scroll_mode = int_param("F_SCROLL_UV");
@@ -561,6 +562,7 @@ impl<'a> Surfaces<'a> {
                 }
                 if p.enabled("F_SPECULAR") {
                     m.specular = [p.scalar("g_flSpecularIntensity", 1.0); 3];
+                    m.specular_bloom = p.scalar("g_flSpecularBloom", 0.0).max(0.0);
                     m.exponent = p.scalar("g_flSpecularExponent", 0.0);
                     for (i, l) in layers.iter_mut().enumerate() {
                         l.specular = texture(&format!("g_tSpecular{i}"))?.map(|v| v.0);
@@ -629,10 +631,10 @@ impl<'a> Surfaces<'a> {
         }
         drop(texture);
         if let Some(link) = pending_cube_ext {
-            m.cube_map_exterior = self.cube(link).ok();
+            m.cube_map_exterior = Some(self.cube(link)?);
         }
         if let Some(link) = pending_cube_int {
-            m.cube_map_interior = self.cube(link).ok();
+            m.cube_map_interior = Some(self.cube(link)?);
         }
         if p.enabled("F_FULLBRIGHT") && matches!(family, Surface::GlobalLit | Surface::Hero) {
             m.surface = Surface::Unlit;

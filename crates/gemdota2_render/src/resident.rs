@@ -12,7 +12,10 @@ use crate::{
     Blend, Config, CubePageId, Error, Image, MAX_GEOMETRY_CHUNK_BYTES, Material, MaterialId, Model,
     ModelId, Page, PageId, ResidencyKey, Surface, VertexFamily,
     device::{Limits, RenderDevice},
-    geometry::{MAX_DRAWS, PageMeta, Pool, Stage, bounded, pack_material_meta, pack_vertex},
+    geometry::{
+        MAX_DRAWS, PageMeta, Pool, Stage, bounded, pack_material_meta, pack_static_vertex,
+        pack_terrain_vertex, pack_vertex,
+    },
     gpu::*,
     pipeline::{AtmospherePass, BloomPass, Composite, SkyPass, SurfacePass, Targets},
     texture,
@@ -795,8 +798,13 @@ impl Resident {
             "bone table",
         )?;
 
-        let mut total_verts = 0usize;
-        let mut total_indices = 0usize;
+        let mut skinned_verts = 0usize;
+        let mut skinned_indices = 0usize;
+        let mut static_verts = 0usize;
+        let mut static_indices = 0usize;
+        let mut terrain_verts = 0usize;
+        let mut terrain_indices = 0usize;
+        let mut added_buckets = 0usize;
         for part in model.parts {
             let mat_idx = part.material.get() as usize;
             if mat_idx >= self.materials.len()
@@ -814,10 +822,26 @@ impl Resident {
             {
                 return Err(Error::Invalid("triangle indices"));
             }
-            total_verts = total_verts.saturating_add(part.vertices.len());
-            total_indices = total_indices.saturating_add(part.indices.len());
+            let mat = self.materials.materials[mat_idx];
+            match mat.surface {
+                Surface::MultiBlend => {
+                    terrain_verts = terrain_verts.saturating_add(part.vertices.len());
+                    terrain_indices = terrain_indices.saturating_add(part.indices.len());
+                }
+                Surface::Water => {
+                    static_verts = static_verts.saturating_add(part.vertices.len());
+                    static_indices = static_indices.saturating_add(part.indices.len());
+                }
+                _ => {
+                    skinned_verts = skinned_verts.saturating_add(part.vertices.len());
+                    skinned_indices = skinned_indices.saturating_add(part.indices.len());
+                }
+            }
+            added_buckets += 1 + usize::from(mat.casts_shadow);
         }
-        GeometryArena::<GpuVertex>::validate_fit(total_verts, total_indices, limits)?;
+        GeometryArena::<GpuVertex>::validate_fit(skinned_verts, skinned_indices, limits)?;
+        GeometryArena::<StaticVertex>::validate_fit(static_verts, static_indices, limits)?;
+        GeometryArena::<TerrainVertex>::validate_fit(terrain_verts, terrain_indices, limits)?;
 
         let mut pool = Pool {
             first: self.slots_count,
@@ -831,34 +855,114 @@ impl Resident {
             vertices: [0, 0],
         };
 
-        let mut packed_verts = Vec::with_capacity(total_verts);
-        for part in model.parts {
-            for vertex in part.vertices {
-                packed_verts.push(pack_vertex(*vertex, &mut pool)?);
+        let mut packed_skinned = Vec::with_capacity(skinned_verts);
+        let mut packed_static: Vec<(usize, Vec<StaticVertex>)> = Vec::new();
+        let mut packed_terrain: Vec<(usize, Vec<TerrainVertex>)> = Vec::new();
+        for (part_idx, part) in model.parts.iter().enumerate() {
+            match self.materials.materials[part.material.get() as usize].surface {
+                Surface::MultiBlend => {
+                    let verts = part
+                        .vertices
+                        .iter()
+                        .map(|v| pack_terrain_vertex(*v))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    packed_terrain.push((part_idx, verts));
+                }
+                Surface::Water => {
+                    let verts = part
+                        .vertices
+                        .iter()
+                        .map(|v| pack_static_vertex(*v))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    packed_static.push((part_idx, verts));
+                }
+                _ => {
+                    for vertex in part.vertices {
+                        packed_skinned.push(pack_vertex(*vertex, &mut pool)?);
+                    }
+                }
             }
         }
 
-        let chunk_idx = self
-            .skinned
-            .ensure_chunk(device, total_verts, total_indices, limits)?;
-        let chunk = self.skinned.chunk_mut(chunk_idx);
-        let start_vertices = chunk.vertices.len();
-        let start_indices = chunk.indices.len();
-        let mut model_buckets: Vec<(GpuBucket, GpuDraw, u32, u16, u16)> = Vec::new();
-        let mut vert_cursor = 0usize;
+        let added_visible = (added_buckets as u64).saturating_mul(u64::from(model.capacity));
+        self.check_budget_counts(added_buckets, added_visible, storage)?;
 
-        for (part_idx, part) in model.parts.iter().enumerate() {
-            let mat_idx = part.material.get() as usize;
-            let base = chunk.vertices.len() as u32;
-            let first_index = chunk.indices.len() as u32;
-            let next_cursor = vert_cursor + part.vertices.len();
-            chunk
-                .vertices
-                .extend_from_slice(&packed_verts[vert_cursor..next_cursor]);
-            vert_cursor = next_cursor;
-            chunk
-                .indices
-                .extend(part.indices.iter().map(|index| index + base));
+        let mut added_entries = Vec::with_capacity(added_buckets);
+        if skinned_verts > 0 {
+            let chunk_idx =
+                self.skinned
+                    .ensure_chunk(device, skinned_verts, skinned_indices, limits)?;
+            let chunk = self.skinned.chunk_mut(chunk_idx);
+            #[cfg(feature = "snapshot")]
+            let start_vertices = chunk.vertices.len();
+            let mut model_buckets: Vec<(GpuBucket, GpuDraw, u32, u16, u16)> = Vec::new();
+            let mut vert_cursor = 0usize;
+            for (part_idx, part) in model.parts.iter().enumerate() {
+                let mat = self.materials.materials[part.material.get() as usize];
+                if matches!(mat.surface, Surface::MultiBlend | Surface::Water) {
+                    continue;
+                }
+                let base = chunk.vertices.len() as u32;
+                let first_index = chunk.indices.len() as u32;
+                let next_cursor = vert_cursor + part.vertices.len();
+                chunk
+                    .vertices
+                    .extend_from_slice(&packed_skinned[vert_cursor..next_cursor]);
+                vert_cursor = next_cursor;
+                chunk
+                    .indices
+                    .extend(part.indices.iter().map(|index| index + base));
+                let bucket = GpuBucket {
+                    first: pool.first,
+                    count: pool.count,
+                    material: part.material.get(),
+                    near_squared: u32::from(part.near).pow(2),
+                    far_squared: part.far.map_or(u32::MAX, |far| u32::from(far).pow(2)),
+                    ..Default::default()
+                };
+                let index_count = part.indices.len() as u32;
+                if mat.blend == Blend::Opaque
+                    && model_buckets
+                        .last()
+                        .is_some_and(|(b, _, _, _, _)| *b == bucket)
+                {
+                    model_buckets
+                        .last_mut()
+                        .expect("checked non-empty")
+                        .1
+                        .index_count += index_count;
+                } else {
+                    model_buckets.push((
+                        bucket,
+                        GpuDraw {
+                            first_index,
+                            index_count,
+                            ..Default::default()
+                        },
+                        part_idx as u32,
+                        part.near,
+                        part.far.unwrap_or(u16::MAX),
+                    ));
+                }
+            }
+            #[cfg(feature = "snapshot")]
+            {
+                pool.vertex_chunk = chunk_idx;
+                pool.vertices = [start_vertices as u32, skinned_verts as u32];
+            }
+            added_entries.extend(self.expand_entries(
+                key,
+                VertexFamily::Skinned,
+                chunk_idx,
+                model_buckets.into_iter(),
+            ));
+        }
+
+        for (part_idx, verts) in packed_static {
+            let part = &model.parts[part_idx];
+            let (chunk_idx, first_index, index_count) =
+                self.static_geom
+                    .append_part(device, &verts, part.indices, limits)?;
             let bucket = GpuBucket {
                 first: pool.first,
                 count: pool.count,
@@ -867,19 +971,11 @@ impl Resident {
                 far_squared: part.far.map_or(u32::MAX, |far| u32::from(far).pow(2)),
                 ..Default::default()
             };
-            let index_count = part.indices.len() as u32;
-            if self.materials.materials[mat_idx].blend == Blend::Opaque
-                && model_buckets
-                    .last()
-                    .is_some_and(|(b, _, _, _, _)| *b == bucket)
-            {
-                model_buckets
-                    .last_mut()
-                    .expect("checked non-empty")
-                    .1
-                    .index_count += index_count;
-            } else {
-                model_buckets.push((
+            added_entries.extend(self.expand_entries(
+                key,
+                VertexFamily::Static,
+                chunk_idx,
+                std::iter::once((
                     bucket,
                     GpuDraw {
                         first_index,
@@ -889,27 +985,38 @@ impl Resident {
                     part_idx as u32,
                     part.near,
                     part.far.unwrap_or(u16::MAX),
-                ));
-            }
+                )),
+            ));
         }
-
-        let added_entries = self.expand_entries(
-            key,
-            VertexFamily::Skinned,
-            chunk_idx,
-            model_buckets.into_iter(),
-        );
-        if let Err(err) = self.check_entry_budgets(&added_entries, storage) {
-            let chunk = self.skinned.chunk_mut(chunk_idx);
-            chunk.vertices.truncate(start_vertices);
-            chunk.indices.truncate(start_indices);
-            return Err(err);
-        }
-
-        #[cfg(feature = "snapshot")]
-        {
-            pool.vertex_chunk = chunk_idx;
-            pool.vertices = [start_vertices as u32, total_verts as u32];
+        for (part_idx, verts) in packed_terrain {
+            let part = &model.parts[part_idx];
+            let (chunk_idx, first_index, index_count) =
+                self.terrain_geom
+                    .append_part(device, &verts, part.indices, limits)?;
+            let bucket = GpuBucket {
+                first: pool.first,
+                count: pool.count,
+                material: part.material.get(),
+                near_squared: u32::from(part.near).pow(2),
+                far_squared: part.far.map_or(u32::MAX, |far| u32::from(far).pow(2)),
+                ..Default::default()
+            };
+            added_entries.extend(self.expand_entries(
+                key,
+                VertexFamily::Terrain,
+                chunk_idx,
+                std::iter::once((
+                    bucket,
+                    GpuDraw {
+                        first_index,
+                        index_count,
+                        ..Default::default()
+                    },
+                    part_idx as u32,
+                    part.near,
+                    part.far.unwrap_or(u16::MAX),
+                )),
+            ));
         }
 
         let id = ModelId::new(self.pools.len() as u32);
@@ -1086,13 +1193,6 @@ impl Resident {
             });
         }
         added
-    }
-
-    fn check_entry_budgets(&self, added: &[DrawEntry], storage: u64) -> Result<(), Error> {
-        let added_visible = added.iter().fold(0_u64, |acc, e| {
-            acc.saturating_add(u64::from(e.bucket.count))
-        });
-        self.check_budget_counts(added.len(), added_visible, storage)
     }
 
     fn check_budget_counts(

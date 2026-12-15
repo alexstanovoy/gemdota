@@ -91,6 +91,61 @@ pub(crate) fn pack_vertex(vertex: Vertex, pool: &mut Pool) -> Result<GpuVertex, 
     })
 }
 
+fn unit_u8(x: f32) -> u8 {
+    libm::roundf(x.clamp(0.0, 1.0) * 255.0) as u8
+}
+
+fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let c = linear.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
+    };
+    unit_u8(s)
+}
+
+pub(crate) fn pack_static_vertex(vertex: Vertex) -> Result<gemdota2_assets::StaticVertex, Error> {
+    if vertex
+        .normal
+        .iter()
+        .chain(&vertex.tangent)
+        .chain(&vertex.uv)
+        .chain(&vertex.paint)
+        .any(|x| !x.is_finite())
+    {
+        return Err(Error::Invalid("non-finite vertex"));
+    }
+    Ok(gemdota2_assets::StaticVertex {
+        position: vertex.position.map(|c| c as f32 / 65536.0),
+        normal_oct: gemdota2_assets::world::encode_oct16(vertex.normal),
+        tangent_oct: gemdota2_assets::world::encode_tangent_oct16(vertex.tangent),
+        uv: vertex.uv,
+        color: [
+            linear_to_srgb_u8(vertex.paint[0]),
+            linear_to_srgb_u8(vertex.paint[1]),
+            linear_to_srgb_u8(vertex.paint[2]),
+            unit_u8(vertex.paint[3]),
+        ],
+    })
+}
+
+pub(crate) fn pack_terrain_vertex(vertex: Vertex) -> Result<gemdota2_assets::TerrainVertex, Error> {
+    if vertex
+        .blend
+        .iter()
+        .chain(&vertex.softness)
+        .any(|x| !x.is_finite())
+    {
+        return Err(Error::Invalid("non-finite vertex"));
+    }
+    Ok(gemdota2_assets::TerrainVertex {
+        base: pack_static_vertex(vertex)?,
+        blend: vertex.blend.map(unit_u8),
+        softness: vertex.softness.map(unit_u8),
+    })
+}
+
 pub(crate) fn pack_material_meta(
     material: Material,
     pages: &[PageMeta],
@@ -131,7 +186,10 @@ pub(crate) fn pack_material_meta(
         }
     }
     if !(0.0..=1.0).contains(&material.cutoff)
+        || material.ambient_scale.is_nan()
         || !material.ambient_scale.is_finite()
+        || !material.specular_bloom.is_finite()
+        || material.specular_bloom < 0.0
         || material.floors.iter().any(|x| !(0.0..=1.0).contains(x))
         || material
             .tint
@@ -163,6 +221,9 @@ pub(crate) fn pack_material_meta(
     let mut terrain_normal = [[0.; 4]; 4];
     let mut terrain_spec_uv = [[0.; 4]; 4];
     let mut terrain_spec_layers = [0u32; 4];
+    if material.surface == Surface::MultiBlend && material.terrain.is_none() {
+        return Err(Error::Invalid("terrain family"));
+    }
     if let Some(layers) = material.terrain {
         if material.surface != Surface::MultiBlend || layers[0].color != material.color {
             return Err(Error::Invalid("terrain family"));
@@ -337,7 +398,7 @@ pub(crate) fn pack_material_meta(
         secondary_cutoff: with_w(material.secondary_tint, material.cutoff),
         specular_exponent: with_w(material.specular, material.exponent),
         rim: with_w(material.rim, water_force_override),
-        emission: with_w(material.emission, 0.),
+        emission: with_w(material.emission, material.specular_bloom),
         floors: [metal, glow, specular, exponent],
         factors: [
             warp,

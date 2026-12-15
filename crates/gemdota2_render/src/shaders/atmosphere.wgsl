@@ -8,11 +8,6 @@
 @group(0) @binding(7) var clamp_sampler: sampler;
 @group(0) @binding(8) var repeat_sampler: sampler;
 
-@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let triangle = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    return vec4f(triangle[index], 0.0, 1.0);
-}
-
 fn rot2d(p: vec2f, angle: f32) -> vec2f {
     let s = sin(angle);
     let c = cos(angle);

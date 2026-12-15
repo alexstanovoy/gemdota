@@ -3216,6 +3216,7 @@ impl Client {
             .and_then(|(pack, assets)| hydrate::ready_world(pack, assets, app.descriptor()));
         if let (Some(env), Some(world)) = (render_view.environment.as_mut(), ready_world) {
             env.water_z = world.water_z.unwrap_or(0.0);
+            env.sky_yaw_rad = world.sky_yaw_deg.to_radians();
         }
         let point_lights = ready_world.map_or_else(Vec::new, |world| {
             view::select_visible_point_lights(&camera, &world.point_lights, lighting_origin)

@@ -249,7 +249,9 @@ impl UiSurface {
                 .complex_clip_fallbacks
                 .saturating_add(u64::from(self.raw.complex_clip_fallbacks));
         }
-        if self.publication.clamp_to_max_runs(MAX_OVERLAY_DRAWS) {
+        // Never silently truncate overlay runs here: if UI exceeds `MAX_OVERLAY_DRAWS`,
+        // record the condition and let the renderer surface `DrawBudget("overlay runs")`.
+        if self.raw.ranges().count() > MAX_OVERLAY_DRAWS {
             self.clamped_frames = self.clamped_frames.saturating_add(1);
         }
         Ok(DetectedOffscreen {

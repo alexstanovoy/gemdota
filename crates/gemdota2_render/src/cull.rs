@@ -128,6 +128,7 @@ pub(crate) fn reflect_view_uniform(
     let mut reflect = *main;
     reflect.camera = reflect_camera;
     reflect.inv_camera = reflect_inv_camera;
+    reflect.planes[..6].copy_from_slice(&planes(reflect_camera));
     reflect.eye[2] = mirrored_eye_z;
     reflect.viewport = [reflection_size[0] as f32, reflection_size[1] as f32];
     reflect.time[2] = 1.0;
@@ -176,8 +177,11 @@ pub(crate) fn view_uniform(
         && ((!fog_disabled && e.fog_end <= e.fog_start)
             || e.fog_exponent <= 0.0
             || !(0.0..=1.0).contains(&e.fog_max_density)
-            || e.specular_power <= 0.0
+            || e.specular_power < 0.0
+            || e.sun_scale < 0.0
+            || !(0.0..=1.0).contains(&e.specular_independence)
             || !(0.0..=1.0).contains(&e.ambient_shadow_amount)
+            || e.veil_darkness < 0.0
             || e.bloom_scale < 0.0
             || e.height_fog_density < 0.0
             || e.height_fog_falloff < 0.0
@@ -185,6 +189,7 @@ pub(crate) fn view_uniform(
             || e.cloud_scale < 0.0
             || e.shade
                 .iter()
+                .chain(&e.shade_unscaled)
                 .chain(&e.ground)
                 .chain(&e.sky_tint)
                 .chain(&e.ambient_direction)
@@ -192,6 +197,7 @@ pub(crate) fn view_uniform(
                 .chain(&e.specular)
                 .chain(&e.specular_direction)
                 .chain(&e.distance_fog)
+                .chain(&e.camera_forward)
                 .chain(&e.veil_tint)
                 .chain(&e.height_fog_color)
                 .chain(&e.height_fog_scale)
@@ -206,10 +212,14 @@ pub(crate) fn view_uniform(
                     &e.fog_exponent,
                     &e.fog_max_density,
                     &e.camera_distance,
+                    &e.sun_scale,
                     &e.specular_power,
+                    &e.specular_independence,
                     &e.ambient_shadow_amount,
+                    &e.veil_darkness,
                     &e.bloom_scale,
                     &e.water_z,
+                    &e.sky_yaw_rad,
                     &e.height_fog_density,
                     &e.height_fog_max_z,
                     &e.height_fog_falloff,
@@ -228,6 +238,16 @@ pub(crate) fn view_uniform(
         0.0
     };
     let lut_enabled = f32::from(view.environment.is_some() && e.color_lut_enabled);
+    let cam_fwd_len = libm::sqrtf(
+        e.camera_forward[0] * e.camera_forward[0]
+            + e.camera_forward[1] * e.camera_forward[1]
+            + e.camera_forward[2] * e.camera_forward[2],
+    );
+    let cam_fwd = if cam_fwd_len > 1e-6 && cam_fwd_len.is_finite() {
+        e.camera_forward.map(|c| c / cam_fwd_len)
+    } else {
+        [0.0, 0.0, -1.0]
+    };
     Ok(GpuFrame {
         sky: with_w(e.sky_tint, e.fog_max_density),
         ambient_direction: with_w(e.ambient_direction, e.ambient_shadow_amount),
@@ -238,6 +258,14 @@ pub(crate) fn view_uniform(
         fog: with_w(e.distance_fog, e.fog_start),
         veil: with_w(e.veil_tint, e.fog_end),
         ambient_unscaled: with_w(e.ambient_unscaled, e.bloom_scale),
+        shade_unscaled: with_w(e.shade_unscaled, e.sun_scale),
+        spec_sky: [
+            e.specular_independence,
+            e.sky_yaw_rad,
+            e.veil_darkness,
+            0.0,
+        ],
+        camera_forward: with_w(cam_fwd, 0.0),
         height_fog_color: with_w(e.height_fog_color, e.height_fog_density),
         height_fog_params: [
             e.height_fog_max_z,
@@ -269,7 +297,7 @@ pub(crate) fn view_uniform(
             e.cloud2_dir_speed[0],
             e.cloud2_dir_speed[1],
         ],
-        counts: [0, 0, 0, 0],
+        counts: [0, u32::from(e.height_fog_type), 0, 0],
         camera: view.view_projection,
         inv_camera: invert_mat4(view.view_projection),
         light_camera: view.light_projection,
@@ -310,6 +338,18 @@ fn visible(frame: &GpuFrame, slot: &GpuSlot, bucket: &GpuBucket) -> bool {
     let start = bucket.plane_base as usize;
     frame.planes[start..start + 6].iter().all(|[x, y, z, w]| {
         x * center[0] + y * center[1] + z * center[2] + w >= -slot.start_pos[3] * 16384
+    })
+}
+
+/// Returns `true` if at least one instance in `buckets` passes `frame` frustum/LOD culling.
+pub(crate) fn any_bucket_visible(
+    frame: &GpuFrame,
+    slots: &[GpuSlot],
+    buckets: &[GpuBucket],
+) -> bool {
+    buckets.iter().any(|bucket| {
+        (bucket.first..bucket.first + bucket.count)
+            .any(|index| visible(frame, &slots[index as usize], bucket))
     })
 }
 

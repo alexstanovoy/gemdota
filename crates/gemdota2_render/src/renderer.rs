@@ -38,6 +38,7 @@ pub struct Renderer {
     offscreen_backgrounds: Vec<Option<OffscreenPortraitBg>>,
     offscreen_particles: Vec<OffscreenParticleBatch>,
     visibility: Visibility,
+    reflect_culled: bool,
     point_lights: Vec<GpuPointLight>,
     point_lights_dirty: bool,
     pub(crate) previous: Option<GpuFrame>,
@@ -60,8 +61,10 @@ pub(crate) struct Buffers {
     pub bones: Buffer,
     pub bones_cap: u32,
     pub visible: Buffer,
+    pub reflect_visible: Buffer,
     pub visible_cap: u32,
     pub draws: Buffer,
+    pub reflect_draws: Buffer,
     pub draws_cap: usize,
 }
 
@@ -163,12 +166,24 @@ impl Buffers {
                 u64::from(visible_cap) * 8,
                 U::STORAGE | U::VERTEX | U::COPY_DST | readback(),
             ),
+            reflect_visible: storage(
+                device,
+                "reflect visible",
+                u64::from(visible_cap) * 8,
+                U::STORAGE | U::VERTEX | U::COPY_DST,
+            ),
             visible_cap,
             draws: upload(
                 device,
                 "indirect",
                 draws,
                 U::STORAGE | U::INDIRECT | U::COPY_DST | readback(),
+            ),
+            reflect_draws: upload(
+                device,
+                "reflect indirect",
+                draws,
+                U::STORAGE | U::INDIRECT | U::COPY_DST,
             ),
             draws_cap,
         })
@@ -237,6 +252,12 @@ impl Buffers {
                 u64::from(self.visible_cap) * 8,
                 U::STORAGE | U::VERTEX | U::COPY_DST | readback(),
             );
+            self.reflect_visible = storage(
+                device,
+                "reflect visible",
+                u64::from(self.visible_cap) * 8,
+                U::STORAGE | U::VERTEX | U::COPY_DST,
+            );
             rebind = true;
         }
         if draws.len() > self.draws_cap {
@@ -256,18 +277,34 @@ impl Buffers {
                 (self.draws_cap * size_of::<GpuDraw>()) as u64,
                 U::STORAGE | U::INDIRECT | U::COPY_DST | readback(),
             );
+            self.reflect_draws = storage(
+                device,
+                "reflect indirect",
+                (self.draws_cap * size_of::<GpuDraw>()) as u64,
+                U::STORAGE | U::INDIRECT | U::COPY_DST,
+            );
             rebind = true;
         }
         if !draws.is_empty() {
-            queue.write_buffer(&self.draws, 0, bytemuck::cast_slice(draws));
+            let bytes = bytemuck::cast_slice(draws);
+            queue.write_buffer(&self.draws, 0, bytes);
+            queue.write_buffer(&self.reflect_draws, 0, bytes);
         }
         Ok(rebind)
     }
 }
 
 enum Visibility {
-    Direct(Vec<[u32; 2]>),
-    Indirect(wgpu::ComputePipeline, wgpu::BindGroup),
+    Direct {
+        main: Vec<[u32; 2]>,
+        reflect: Vec<[u32; 2]>,
+        reflect_draws: Vec<GpuDraw>,
+    },
+    Indirect {
+        pipeline: wgpu::ComputePipeline,
+        main: wgpu::BindGroup,
+        reflect: wgpu::BindGroup,
+    },
 }
 
 impl Visibility {
@@ -276,22 +313,40 @@ impl Visibility {
         mode: Batching,
         buffers: &Buffers,
         buckets: &[GpuBucket],
+        draws: &[GpuDraw],
         visible_count: u32,
     ) -> Self {
         if mode == Batching::Direct {
-            return Self::Direct(vec![[0; 2]; visible_count as usize]);
+            return Self::Direct {
+                main: vec![[0; 2]; visible_count as usize],
+                reflect: vec![[0; 2]; visible_count as usize],
+                reflect_draws: draws.to_vec(),
+            };
         }
         let device = rd.device();
-        let bind = Cull0 {
+        let bucket_buf = upload(device, "buckets", buckets, U::STORAGE);
+        let main = Cull0 {
             frame: &buffers.frame,
             slots: &buffers.slots,
-            buckets: &upload(device, "buckets", buckets, U::STORAGE),
+            buckets: &bucket_buf,
             draws: &buffers.draws,
             visible: &buffers.visible,
         }
         .bind(device, &rd.cull_layout);
+        let reflect = Cull0 {
+            frame: &buffers.reflect_frame,
+            slots: &buffers.slots,
+            buckets: &bucket_buf,
+            draws: &buffers.reflect_draws,
+            visible: &buffers.reflect_visible,
+        }
+        .bind(device, &rd.cull_layout);
         let pipeline = rd.cull_pipeline();
-        Self::Indirect(pipeline, bind)
+        Self::Indirect {
+            pipeline,
+            main,
+            reflect,
+        }
     }
 }
 
@@ -465,6 +520,7 @@ impl Renderer {
             config.batching,
             &buffers,
             &resident.buckets,
+            &resident.draws,
             resident.visible_count,
         );
         let particle_pipelines = DeviceShared::clone(&rd.particle_pipelines);
@@ -523,6 +579,7 @@ impl Renderer {
             offscreen_backgrounds: Vec::new(),
             offscreen_particles: Vec::new(),
             visibility,
+            reflect_culled: false,
             point_lights: Vec::new(),
             point_lights_dirty: false,
             previous: None,
@@ -904,8 +961,10 @@ impl Renderer {
                 self.config.batching,
                 &self.buffers,
                 &self.resident.buckets,
+                &self.resident.draws,
                 self.resident.visible_count,
             );
+            self.reflect_culled = false;
             self.previous = None;
         }
         Ok(())
@@ -938,11 +997,16 @@ impl Renderer {
     /// Set the active visible local deferred point lights (up to `MAX_VISIBLE_POINT_LIGHTS` = 64,
     /// canonical ascending ID order) for subsequent draws.
     pub fn set_point_lights(&mut self, lights: &[PointLightDraw]) -> Result<(), Error> {
-        let mut next = Vec::with_capacity(lights.len().min(MAX_VISIBLE_POINT_LIGHTS));
-        for light in lights.iter().take(MAX_VISIBLE_POINT_LIGHTS) {
+        if lights.len() > MAX_VISIBLE_POINT_LIGHTS {
+            return Err(Error::DrawBudget("visible point lights"));
+        }
+        let mut next = Vec::with_capacity(lights.len());
+        for light in lights {
             if !light.origin.iter().all(|v| v.is_finite())
                 || !light.color.iter().all(|v| v.is_finite())
                 || !(light.radius > 0.0 && light.radius.is_finite())
+                || !light.start_falloff.is_finite()
+                || !(0.0..=1.0).contains(&light.start_falloff)
             {
                 return Err(Error::Invalid("point light"));
             }
@@ -953,7 +1017,12 @@ impl Renderer {
                     light.origin[2],
                     light.radius,
                 ],
-                color_pad: [light.color[0], light.color[1], light.color[2], 0.0],
+                color_falloff: [
+                    light.color[0],
+                    light.color[1],
+                    light.color[2],
+                    (1.0 - light.start_falloff).max(1e-4),
+                ],
             });
         }
         if next != self.point_lights {
@@ -1110,6 +1179,7 @@ impl Renderer {
         self.point_lights.clear();
         self.point_lights_dirty = false;
         self.particle_budget_drops = 0;
+        self.reflect_culled = false;
         self.previous = None;
     }
 
@@ -1140,13 +1210,23 @@ impl Renderer {
         self.point_lights.clear();
         self.point_lights_dirty = false;
         self.particle_budget_drops = 0;
+        self.reflect_culled = false;
         self.previous = None;
         self.frame = 0;
         for draw in &mut self.resident.draws {
             draw.instance_count = 0;
         }
-        if let Visibility::Direct(indices) = &mut self.visibility {
-            indices.fill([0; 2]);
+        if let Visibility::Direct {
+            main,
+            reflect,
+            reflect_draws,
+        } = &mut self.visibility
+        {
+            main.fill([0; 2]);
+            reflect.fill([0; 2]);
+            for draw in reflect_draws {
+                draw.instance_count = 0;
+            }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&self.buffers.bones, 0, None);
@@ -1402,10 +1482,10 @@ impl Renderer {
     #[must_use]
     pub fn max_storage_binding_bytes(&self) -> u64 {
         let cull_buckets = match self.visibility {
-            Visibility::Indirect(_, _) => {
+            Visibility::Indirect { .. } => {
                 (self.resident.buckets.len().max(1) * size_of::<GpuBucket>()) as u64
             }
-            Visibility::Direct(_) => 0,
+            Visibility::Direct { .. } => 0,
         };
         [
             self.buffers.slots.size(),
@@ -1543,21 +1623,28 @@ impl Renderer {
             }
             self.point_lights_dirty = false;
         }
+        let water_visible = self.resident.opaque_end < self.resident.transparent_start
+            && cull::any_bucket_visible(
+                &frame,
+                &self.state.slots,
+                &self.resident.buckets[self.resident.opaque_end..self.resident.transparent_start],
+            );
+        let refl_frame = if self.resident.water.is_some() {
+            Some(cull::reflect_view_uniform(
+                &frame,
+                view,
+                crate::pipeline::reflection_size(self.config.size),
+            ))
+        } else {
+            None
+        };
         if changed {
             self.queue
                 .write_buffer(&self.buffers.frame, 0, bytemuck::bytes_of(&frame));
             uploaded_bytes += size_of::<GpuFrame>() as u64;
-            if self.resident.water.is_some() {
-                let refl_frame = cull::reflect_view_uniform(
-                    &frame,
-                    view,
-                    crate::pipeline::reflection_size(self.config.size),
-                );
-                self.queue.write_buffer(
-                    &self.buffers.reflect_frame,
-                    0,
-                    bytemuck::bytes_of(&refl_frame),
-                );
+            if let Some(rf) = &refl_frame {
+                self.queue
+                    .write_buffer(&self.buffers.reflect_frame, 0, bytemuck::bytes_of(rf));
                 uploaded_bytes += size_of::<GpuFrame>() as u64;
             }
             self.previous = Some(frame);
@@ -1566,29 +1653,73 @@ impl Renderer {
             uploaded_bytes += 16;
         }
         let mut compute = false;
-        if recull && !self.resident.buckets.is_empty() {
+        let mut reflect_compute = false;
+        if recull {
+            self.reflect_culled = false;
+        }
+        let need_reflect_cull =
+            water_visible && !self.reflect_culled && self.resident.opaque_end > 0;
+        if (recull || need_reflect_cull) && !self.resident.buckets.is_empty() {
             match &mut self.visibility {
-                Visibility::Direct(indices) => {
-                    cull::compact(
-                        &frame,
-                        &self.state.slots,
-                        &self.resident.buckets,
-                        &mut self.resident.draws,
-                        indices,
-                    );
-                    let bytes = bytemuck::cast_slice(indices);
-                    self.queue.write_buffer(&self.buffers.visible, 0, bytes);
-                    uploaded_bytes += bytes.len() as u64;
+                Visibility::Direct {
+                    main,
+                    reflect,
+                    reflect_draws,
+                } => {
+                    if recull {
+                        cull::compact(
+                            &frame,
+                            &self.state.slots,
+                            &self.resident.buckets,
+                            &mut self.resident.draws,
+                            main,
+                        );
+                        let bytes = bytemuck::cast_slice(main);
+                        self.queue.write_buffer(&self.buffers.visible, 0, bytes);
+                        uploaded_bytes += bytes.len() as u64;
+                    }
+                    if need_reflect_cull && let Some(rf) = &refl_frame {
+                        let n = self.resident.opaque_end;
+                        cull::compact(
+                            rf,
+                            &self.state.slots,
+                            &self.resident.buckets[..n],
+                            &mut reflect_draws[..n],
+                            reflect,
+                        );
+                        let bytes = bytemuck::cast_slice(reflect);
+                        self.queue
+                            .write_buffer(&self.buffers.reflect_visible, 0, bytes);
+                        uploaded_bytes += bytes.len() as u64;
+                        self.reflect_culled = true;
+                    }
                 }
-                Visibility::Indirect(pipeline, group) => {
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("visibility"),
-                        timestamp_writes: self.timer.as_ref().map(|t| t.compute(1)),
-                    });
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &*group, &[]);
-                    pass.dispatch_workgroups(self.resident.buckets.len() as u32, 1, 1);
-                    compute = true;
+                Visibility::Indirect {
+                    pipeline,
+                    main,
+                    reflect,
+                } => {
+                    if recull {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("visibility"),
+                            timestamp_writes: self.timer.as_ref().map(|t| t.compute(1)),
+                        });
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &*main, &[]);
+                        pass.dispatch_workgroups(self.resident.buckets.len() as u32, 1, 1);
+                        compute = true;
+                    }
+                    if need_reflect_cull {
+                        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("reflection-visibility"),
+                            timestamp_writes: None,
+                        });
+                        pass.set_pipeline(pipeline);
+                        pass.set_bind_group(0, &*reflect, &[]);
+                        pass.dispatch_workgroups(self.resident.opaque_end as u32, 1, 1);
+                        reflect_compute = true;
+                        self.reflect_culled = true;
+                    }
                 }
             }
         }
@@ -1606,7 +1737,7 @@ impl Renderer {
             GeometryPass::Opaque,
             self.resident.shadows..self.resident.opaque_end,
         );
-        if self.resident.opaque_end < self.resident.transparent_start {
+        if water_visible {
             for (source, destination) in [
                 (
                     &self.view_state.targets.hdr,
@@ -1709,11 +1840,7 @@ impl Renderer {
         }
         let final_draws = self.composite(&mut encoder, output);
         let slot = self.timer.as_mut().and_then(|timer| {
-            timer.resolve(
-                &mut encoder,
-                self.frame,
-                [animated, compute, motion, self.resident.water.is_some()],
-            )
+            timer.resolve(&mut encoder, self.frame, [animated, compute, motion, water_visible])
         });
         self.queue.submit([encoder.finish()]);
         if let (Some(timer), Some(index)) = (&self.timer, slot) {
@@ -1724,6 +1851,7 @@ impl Renderer {
             uploaded_bytes,
             draws: shadows + main + offscreen_draws + final_draws,
             compute_dispatches: u32::from(compute)
+                + u32::from(reflect_compute)
                 + u32::from(animated)
                 + u32::from(motion)
                 + offscreen_dispatches,
@@ -1787,80 +1915,36 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        let mut bound_terrain: Option<bool> = None;
         if stage == GeometryPass::Water {
             pass.set_bind_group(0, &self.surface.water_scene, &[]);
             pass.set_bind_group(2, &self.surface.water_lighting, &[]);
         }
-        let mut calls = 0;
-        let mut bound_chunk: Option<(VertexFamily, u16)> = None;
-        let mut pipeline = None;
-        let mut material = None;
-        for i in range {
-            let entry = self.resident.entries[i];
-            let bucket = self.resident.buckets[i];
-            let draw = self.resident.draws[i];
-            if self.config.batching == Batching::Direct && draw.instance_count == 0 {
-                continue;
-            }
-            if stage != GeometryPass::Water {
-                let is_terrain = self.resident.materials.materials[bucket.material as usize]
-                    .surface
-                    == Surface::MultiBlend;
-                if bound_terrain != Some(is_terrain) {
-                    if is_terrain {
-                        pass.set_bind_group(0, &self.surface.terrain_scene, &[]);
-                        if !shadow {
-                            pass.set_bind_group(2, &self.surface.terrain_lighting, &[]);
-                        }
-                    } else {
-                        pass.set_bind_group(0, &self.surface.scene, &[]);
-                        if !shadow {
-                            pass.set_bind_group(2, &self.surface.lighting, &[]);
-                        }
-                    }
-                    bound_terrain = Some(is_terrain);
-                }
-            }
-            let chunk_key = (entry.vertex_family, entry.chunk_index);
-            if bound_chunk != Some(chunk_key) {
-                let (vb, ib) = self
-                    .resident
-                    .buffers_for(entry.vertex_family, entry.chunk_index);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                bound_chunk = Some(chunk_key);
-            }
-            let variant = self.surface.per_draw[i];
-            if pipeline != Some(variant) {
-                pass.set_pipeline(&self.surface.variants[variant]);
-                pipeline = Some(variant);
-            }
-            if material != Some(bucket.material) {
-                pass.set_bind_group(
-                    1,
-                    &self.resident.materials.bind_groups[bucket.material as usize],
-                    &[],
-                );
-                material = Some(bucket.material);
-            }
-            // Portable bucket base. A nonzero first_instance requires an
-            // optional WebGPU feature even for a single indirect draw.
-            pass.set_vertex_buffer(
-                1,
-                self.buffers.visible.slice(u64::from(bucket.output) * 8..),
-            );
-            match self.config.batching {
-                Batching::Indirect => pass
-                    .draw_indexed_indirect(&self.buffers.draws, (i * size_of::<GpuDraw>()) as u64),
-                Batching::Direct => pass.draw_indexed(
-                    draw.first_index..draw.first_index + draw.index_count,
-                    0,
-                    0..draw.instance_count,
-                ),
-            }
-            calls += 1;
-        }
+        let bindings = if stage == GeometryPass::Water {
+            None
+        } else {
+            Some(BucketGroups {
+                scene: &self.surface.scene,
+                lighting: (!shadow).then_some(&self.surface.lighting),
+                terrain_scene: &self.surface.terrain_scene,
+                terrain_lighting: (!shadow).then_some(&self.surface.terrain_lighting),
+            })
+        };
+        let mut calls = draw_bucket_list(
+            &mut pass,
+            &self.resident,
+            &self.surface.variants,
+            bindings,
+            &self.buffers.visible,
+            range.map(|i| BucketCall {
+                bucket_idx: i,
+                variant: self.surface.per_draw[i],
+                visible_offset: self.resident.buckets[i].output,
+                mode: match self.config.batching {
+                    Batching::Indirect => BucketDrawMode::Indirect(&self.buffers.draws),
+                    Batching::Direct => BucketDrawMode::Direct(self.resident.draws[i].instance_count),
+                },
+            }),
+        );
         if stage == GeometryPass::Transparent
             && let Some(particles) = &self.particles
         {
@@ -1877,7 +1961,7 @@ impl Renderer {
                 view: &self.view_state.targets.reflection_depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+                    store: wgpu::StoreOp::Discard,
                 }),
                 stencil_ops: None,
             }),
@@ -1886,71 +1970,35 @@ impl Renderer {
         pass.set_pipeline(&self.view_state.sky.pipeline);
         pass.set_bind_group(0, &self.view_state.sky.bind, &[]);
         pass.draw(0..3, 0..1);
-        let mut calls = 1u32;
-
-        let mut bound_terrain: Option<bool> = None;
-        let mut bound_chunk: Option<(VertexFamily, u16)> = None;
-        let mut pipeline = None;
-        let mut material = None;
-        for i in self.resident.shadows..self.resident.opaque_end {
-            let Some(variant) = self.surface.reflect_per_draw[i] else {
-                continue;
-            };
-            let entry = self.resident.entries[i];
-            let bucket = self.resident.buckets[i];
-            let draw = self.resident.draws[i];
-            if self.config.batching == Batching::Direct && draw.instance_count == 0 {
-                continue;
-            }
-            let is_terrain = self.resident.materials.materials[bucket.material as usize].surface
-                == Surface::MultiBlend;
-            if bound_terrain != Some(is_terrain) {
-                if is_terrain {
-                    pass.set_bind_group(0, &self.surface.terrain_scene_reflect, &[]);
-                    pass.set_bind_group(2, &self.surface.terrain_lighting, &[]);
-                } else {
-                    pass.set_bind_group(0, &self.surface.scene_reflect, &[]);
-                    pass.set_bind_group(2, &self.surface.lighting, &[]);
-                }
-                bound_terrain = Some(is_terrain);
-            }
-            let chunk_key = (entry.vertex_family, entry.chunk_index);
-            if bound_chunk != Some(chunk_key) {
-                let (vb, ib) = self
-                    .resident
-                    .buffers_for(entry.vertex_family, entry.chunk_index);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                bound_chunk = Some(chunk_key);
-            }
-            if pipeline != Some(variant) {
-                pass.set_pipeline(&self.surface.reflect_variants[variant]);
-                pipeline = Some(variant);
-            }
-            if material != Some(bucket.material) {
-                pass.set_bind_group(
-                    1,
-                    &self.resident.materials.bind_groups[bucket.material as usize],
-                    &[],
-                );
-                material = Some(bucket.material);
-            }
-            pass.set_vertex_buffer(
-                1,
-                self.buffers.visible.slice(u64::from(bucket.output) * 8..),
-            );
-            match self.config.batching {
-                Batching::Indirect => pass
-                    .draw_indexed_indirect(&self.buffers.draws, (i * size_of::<GpuDraw>()) as u64),
-                Batching::Direct => pass.draw_indexed(
-                    draw.first_index..draw.first_index + draw.index_count,
-                    0,
-                    0..draw.instance_count,
-                ),
-            }
-            calls += 1;
-        }
-        calls
+        let reflect_direct_draws = match &self.visibility {
+            Visibility::Direct { reflect_draws, .. } => Some(reflect_draws.as_slice()),
+            Visibility::Indirect { .. } => None,
+        };
+        let calls = draw_bucket_list(
+            &mut pass,
+            &self.resident,
+            &self.surface.reflect_variants,
+            Some(BucketGroups {
+                scene: &self.surface.scene_reflect,
+                lighting: Some(&self.surface.lighting),
+                terrain_scene: &self.surface.terrain_scene_reflect,
+                terrain_lighting: Some(&self.surface.terrain_lighting),
+            }),
+            &self.buffers.reflect_visible,
+            (self.resident.shadows..self.resident.opaque_end).filter_map(|i| {
+                let variant = self.surface.reflect_per_draw[i]?;
+                Some(BucketCall {
+                    bucket_idx: i,
+                    variant,
+                    visible_offset: self.resident.buckets[i].output,
+                    mode: match reflect_direct_draws {
+                        Some(draws) => BucketDrawMode::Direct(draws[i].instance_count),
+                        None => BucketDrawMode::Indirect(&self.buffers.reflect_draws),
+                    },
+                })
+            }),
+        );
+        1 + calls
     }
 
     fn atmosphere(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
@@ -2020,6 +2068,106 @@ impl Renderer {
         };
         1 + paint.draw(&mut pass)
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BucketGroups<'a> {
+    pub scene: &'a wgpu::BindGroup,
+    pub lighting: Option<&'a wgpu::BindGroup>,
+    pub terrain_scene: &'a wgpu::BindGroup,
+    pub terrain_lighting: Option<&'a wgpu::BindGroup>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BucketDrawMode<'a> {
+    Indirect(&'a Buffer),
+    Direct(u32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BucketCall<'a> {
+    pub bucket_idx: usize,
+    pub variant: usize,
+    pub visible_offset: u32,
+    pub mode: BucketDrawMode<'a>,
+}
+
+/// Shared state-tracked bucket draw loop across main, shadow, reflection, and offscreen passes.
+pub(crate) fn draw_bucket_list<'a>(
+    pass: &mut wgpu::RenderPass<'_>,
+    resident: &Resident,
+    variants: &[wgpu::RenderPipeline],
+    groups: Option<BucketGroups<'_>>,
+    visible_buffer: &Buffer,
+    calls_iter: impl IntoIterator<Item = BucketCall<'a>>,
+) -> u32 {
+    let mut calls = 0u32;
+    let mut bound_terrain: Option<bool> = None;
+    let mut bound_chunk: Option<(VertexFamily, u16)> = None;
+    let mut pipeline = None;
+    let mut material = None;
+    for call in calls_iter {
+        if let BucketDrawMode::Direct(0) = call.mode {
+            continue;
+        }
+        let i = call.bucket_idx;
+        let entry = resident.entries[i];
+        let bucket = resident.buckets[i];
+        let draw = resident.draws[i];
+        if let Some(g) = groups {
+            let is_terrain =
+                resident.materials.materials[bucket.material as usize].surface == Surface::MultiBlend;
+            if bound_terrain != Some(is_terrain) {
+                if is_terrain {
+                    pass.set_bind_group(0, g.terrain_scene, &[]);
+                    if let Some(light) = g.terrain_lighting {
+                        pass.set_bind_group(2, light, &[]);
+                    }
+                } else {
+                    pass.set_bind_group(0, g.scene, &[]);
+                    if let Some(light) = g.lighting {
+                        pass.set_bind_group(2, light, &[]);
+                    }
+                }
+                bound_terrain = Some(is_terrain);
+            }
+        }
+        let chunk_key = (entry.vertex_family, entry.chunk_index);
+        if bound_chunk != Some(chunk_key) {
+            let (vb, ib) = resident.buffers_for(entry.vertex_family, entry.chunk_index);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            bound_chunk = Some(chunk_key);
+        }
+        if pipeline != Some(call.variant) {
+            pass.set_pipeline(&variants[call.variant]);
+            pipeline = Some(call.variant);
+        }
+        if material != Some(bucket.material) {
+            pass.set_bind_group(
+                1,
+                &resident.materials.bind_groups[bucket.material as usize],
+                &[],
+            );
+            material = Some(bucket.material);
+        }
+        // Portable bucket base. A nonzero first_instance requires an optional WebGPU feature.
+        pass.set_vertex_buffer(1, visible_buffer.slice(u64::from(call.visible_offset) * 8..));
+        match call.mode {
+            BucketDrawMode::Indirect(draws_buf) => {
+                pass.draw_indexed_indirect(draws_buf, (i * size_of::<GpuDraw>()) as u64);
+            }
+            BucketDrawMode::Direct(count) => {
+                pass.draw_indexed(
+                    draw.first_index..draw.first_index + draw.index_count,
+                    0,
+                    0..count,
+                );
+            }
+        }
+        calls += 1;
+    }
+    calls
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

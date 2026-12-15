@@ -47,14 +47,7 @@ struct Interpolants {
 
 fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
     let slot = slots[v.instance.x];
-    let t = f32(frame.fraction) / 65536.0;
-    var rotation = normalize(mix(slot.rotation_from, slot.rotation_to, t));
-    let yaw = facing(slot, frame.fraction);
-    if yaw != 0 {
-        let half_angle = f32(yaw) * (3.141592653589793 / 65536.0);
-        let twist = rotation * cos(half_angle);
-        rotation = twist + vec4f(-rotation.y, rotation.x, rotation.w, -rotation.z) * sin(half_angle);
-    }
+    let rotation = slot_rotation(slot, frame.fraction);
     let position = vec3f(v.position.xyz) / 65536.0;
     var local = position;
     var normal = v.normal.xyz;
@@ -65,8 +58,7 @@ fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
         normal = vec4f(normal, 0.0) * pose.matrix;
         tangent = vec4f(tangent, 0.0) * pose.matrix;
     }
-    let scale = mix(slot.scale.x, slot.scale.y, t);
-    let world = rotate(rotation, local * scale) + vec3f(origin(slot, frame.fraction)) / 65536.0;
+    let world = slot_world_pos(slot, frame.fraction, rotation, local);
     return Interpolants(
         projection * vec4f(world, 1.0),
         world,
@@ -93,19 +85,11 @@ struct StaticVertexIn {
 
 fn static_vertex_common(v: StaticVertexIn, projection: mat4x4f) -> Interpolants {
     let slot = slots[v.instance.x];
-    let t = f32(frame.fraction) / 65536.0;
-    var rotation = normalize(mix(slot.rotation_from, slot.rotation_to, t));
-    let yaw = facing(slot, frame.fraction);
-    if yaw != 0 {
-        let half_angle = f32(yaw) * (3.141592653589793 / 65536.0);
-        let twist = rotation * cos(half_angle);
-        rotation = twist + vec4f(-rotation.y, rotation.x, rotation.w, -rotation.z) * sin(half_angle);
-    }
+    let rotation = slot_rotation(slot, frame.fraction);
     let normal = decode_oct(v.normal_oct);
     let tangent = decode_tangent_oct(v.tangent_oct);
     let paint = vec4f(srgb_to_linear_rgb(v.color.rgb), v.color.a);
-    let scale = mix(slot.scale.x, slot.scale.y, t);
-    let world = rotate(rotation, v.position * scale) + vec3f(origin(slot, frame.fraction)) / 65536.0;
+    let world = slot_world_pos(slot, frame.fraction, rotation, v.position);
     return Interpolants(
         projection * vec4f(world, 1.0),
         world,
@@ -181,6 +165,7 @@ struct Surface {
     rim: vec3f,
     emission: vec3f,
     self_illum: f32,
+    bloom_mask: f32,
     diffuse: vec3f,
     env_spec: vec3f,
 }
@@ -218,6 +203,7 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
     var exponent = m.specular_exponent.w;
     var emission = vec3f(0.0);
     var self_illum = 0.0;
+    var bloom_mask = 0.0;
     var rim = m.rim.rgb;
     var env_spec = vec3f(0.0);
     let nl = dot(n, frame.light.xyz);
@@ -276,61 +262,32 @@ fn evaluate(i: Interpolants, m: GpuMaterial, base: vec4f, front: bool, eye: vec3
         if m.flags.z != 0u { tint = mix(m.secondary_cutoff.rgb, tint, a.g); }
         specular *= b.r;
         if (m.extra_flags.x & 2u) != 0u { specular *= base.a; }
-        if exponent <= 0.0 {
-            exponent = select(32.0, frame.specular.w, frame.shade.w > 0.0);
+        if exponent <= 0.0 && frame.shade.w > 0.0 {
+            exponent = frame.specular.w;
         }
         if m.flags.w != 0u {
-            self_illum = saturate(b.b);
+            // Dota 2 build 7029 g_tSpecular channels: R=reflectance, G=self-illum, B=bloom * g_flSpecularBloom.
+            self_illum = saturate(b.g);
+            bloom_mask = saturate(b.b * m.emission.w);
             emission = base_rgb * tint;
         }
     } else if m.flags.x == 5u {
-        if exponent <= 0.0 {
-            exponent = select(32.0, frame.specular.w, frame.shade.w > 0.0);
+        if exponent <= 0.0 && frame.shade.w > 0.0 {
+            exponent = frame.specular.w;
         }
     }
-    return Surface(base_rgb * tint, n, specular, max(1.0, exponent), rim, emission, self_illum, diffuse, env_spec);
-}
-
-fn shadow_visibility(world: vec3f) -> f32 {
-    var vis = 1.0;
-    let clip = frame.light_camera * vec4f(world, 1.0);
-    let p = clip.xyz / clip.w;
-    let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
-    let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)) && p.z >= 0.0 && p.z <= 1.0;
-    if inside {
-        let ref_z = max(p.z - 0.001, 0.0);
-        let step = 1.0 / vec2f(textureDimensions(shadow));
-        let corners = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, step.y), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, step.y), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, -step.y), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, -step.y), ref_z);
-        let edges = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, 0.0), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, 0.0), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, -step.y), ref_z)
-            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, step.y), ref_z);
-        let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
-        vis = corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
-    }
-    let inv_s = frame.cloud_params.x;
-    if inv_s > 0.0 {
-        let uv1 = world.xy * inv_s + frame.cloud_dirs.xy * (frame.cloud_params.y * inv_s * frame.time.x);
-        let uv2 = world.xy * inv_s + frame.cloud_dirs.zw * (frame.cloud_params.z * inv_s * frame.time.x);
-        let c1 = textureSampleLevel(clouds, repeat_sampler, uv1, 0u, 0.0).r;
-        let c2 = textureSampleLevel(clouds, repeat_sampler, uv2, 0u, 0.0).g;
-        vis *= saturate(min(c1, c2));
-    }
-    return vis;
-}
-
-fn fow_visibility(uv: vec2f) -> f32 {
-    let center = textureSampleLevel(sight, clamp_sampler, uv, 0.0).r;
-    let step = 1.0 / vec2f(textureDimensions(sight));
-    let neighbors = textureSampleLevel(sight, clamp_sampler, uv + vec2f(step.x, 0.0), 0.0).r
-        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(step.x, 0.0), 0.0).r
-        + textureSampleLevel(sight, clamp_sampler, uv + vec2f(0.0, step.y), 0.0).r
-        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(0.0, step.y), 0.0).r;
-    let filtered = (center * 4.0 + neighbors) * 0.125;
-    return mix(center, filtered, saturate(filtered * 1000.0));
+    return Surface(
+        base_rgb * tint,
+        n,
+        specular,
+        select(0.0, max(1.0, exponent), exponent > 0.0),
+        rim,
+        emission,
+        self_illum,
+        bloom_mask,
+        diffuse,
+        env_spec,
+    );
 }
 
 struct Pixel {
@@ -366,8 +323,19 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     let eye = normalize(vec3f(frame.eye.xyz) / 65536.0 - i.world);
 
     let uv = (i.world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
-    let visibility = fow_visibility(uv);
-    let shadow_factor = shadow_visibility(i.world);
+    let visibility = fow_visibility_5tap(sight, clamp_sampler, uv);
+    let shadow_factor = shadow_and_clouds(
+        i.world,
+        frame.light_camera,
+        frame.cloud_params,
+        frame.cloud_dirs,
+        frame.time.x,
+        shadow,
+        compare,
+        clouds,
+        repeat_sampler,
+        m.flags.x != 1u,
+    );
     let s = evaluate(i, m, base, front, eye, shadow_factor);
     var color = s.color;
     var local_light = vec3f(0.0);
@@ -387,7 +355,7 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
         }
         let nl = saturate(dot(s.normal, frame.light.xyz));
         let r_dot_l = saturate(dot(frame.light.xyz, reflect(-eye, s.normal)));
-        let spec = nl * pow(max(0.001, r_dot_l), s.exponent);
+        let spec = select(0.0, nl * pow(max(0.001, r_dot_l), s.exponent), s.exponent > 0.0);
         let spec_light = frame.sun_exposure.rgb * shadow_factor;
         var env_add = vec3f(0.0);
         if any(s.env_spec > vec3f(0.0)) {
@@ -399,61 +367,50 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
             + env_add
             + s.rim;
         color = mix(lit, s.emission, s.self_illum);
-    } else if m.flags.x == 5u {
-        let reach = shadow_factor * s.diffuse;
-        let direct = frame.sun_exposure.rgb * reach;
-        var indirect = frame.ambient_fog.rgb;
-        var spec_dir = frame.light.xyz;
-        var spec_light = direct;
-        if frame.shade.w > 0.0 {
-            let hemisphere = mix(frame.ground.rgb, frame.shade.rgb, s.normal.z * 0.5 + 0.5);
-            let amb_shadow = mix(1.0, shadow_factor, frame.ambient_direction.w);
-            let sky = frame.ambient_fog.rgb * saturate(dot(s.normal, frame.ambient_direction.xyz)) * amb_shadow;
-            indirect = sky + hemisphere * (1.0 - reach);
-            spec_dir = frame.specular_direction.xyz;
-            spec_light = frame.specular.rgb * shadow_factor;
-        }
-        let r_vec = reflect(-eye, s.normal);
-        let r_dot_l = saturate(dot(spec_dir, r_vec));
-        let spec = select(0.0, pow(max(r_dot_l, 1e-6), s.exponent), r_dot_l > 0.0);
-        let nv = saturate(dot(s.normal, eye));
-        let fres = saturate(
-            m.env_params.w + (1.0 - m.env_params.w) * pow(max(1.0 - nv, 1e-6), max(m.env_params.z, 0.1)),
-        );
-        let ext_col = select(
-            vec3f(0.0),
-            textureSampleLevel(cube_ext, clamp_sampler, r_vec, 0.0).rgb * m.env_params.x,
-            (m.extra_flags.x & 8u) != 0u,
-        );
-        let int_dir = normalize(-eye - s.normal * 0.25);
-        let int_col = select(
-            ext_col,
-            textureSampleLevel(cube_int, clamp_sampler, int_dir, 0.0).rgb * m.env_params.y,
-            (m.extra_flags.x & 16u) != 0u,
-        );
-        let crystal_env = mix(int_col * saturate(1.0 - m.tint.a * 0.5), ext_col, fres);
-        color = s.color * (indirect * m.factors.y + direct + local_light + crystal_env)
-            + spec_light * spec * s.specular;
     } else if m.flags.x != 0u {
-        let reach = shadow_factor * s.diffuse;
-        let direct = frame.sun_exposure.rgb * reach;
-        var indirect = frame.ambient_fog.rgb;
-        var spec_dir = frame.light.xyz;
-        var spec_light = direct;
-        if frame.shade.w > 0.0 {
-            let hemisphere = mix(frame.ground.rgb, frame.shade.rgb, s.normal.z * 0.5 + 0.5);
-            let amb_shadow = mix(1.0, shadow_factor, frame.ambient_direction.w);
-            let sky = frame.ambient_fog.rgb * saturate(dot(s.normal, frame.ambient_direction.xyz)) * amb_shadow;
-            indirect = sky + hemisphere * (1.0 - reach);
-            spec_dir = frame.specular_direction.xyz;
-            spec_light = frame.specular.rgb * shadow_factor;
+        var extra_light = local_light;
+        if m.flags.x == 5u {
+            let r_vec = reflect(-eye, s.normal);
+            let nv = saturate(dot(s.normal, eye));
+            let fres = saturate(
+                m.env_params.w + (1.0 - m.env_params.w) * pow(max(1.0 - nv, 1e-6), max(m.env_params.z, 0.1)),
+            );
+            let ext_col = select(
+                vec3f(0.0),
+                textureSampleLevel(cube_ext, clamp_sampler, r_vec, 0.0).rgb * m.env_params.x,
+                (m.extra_flags.x & 8u) != 0u,
+            );
+            let int_col = select(
+                ext_col,
+                textureSampleLevel(cube_int, clamp_sampler, -eye, 0.0).rgb * m.env_params.y,
+                (m.extra_flags.x & 16u) != 0u,
+            );
+            extra_light += mix(int_col, ext_col, fres);
         }
-        let r_dot_l = saturate(dot(spec_dir, reflect(-eye, s.normal)));
-        let spec = select(0.0, pow(max(r_dot_l, 1e-6), s.exponent), r_dot_l > 0.0);
-        let lit = s.color * (indirect * m.factors.y + direct + local_light)
-            + spec_light * spec * s.specular
-            + s.rim;
-        color = mix(lit, s.emission, s.self_illum);
+        color = shade_global_lit(
+            s.color,
+            s.normal,
+            eye,
+            shadow_factor,
+            s.specular,
+            s.exponent,
+            s.self_illum,
+            s.bloom_mask,
+            m.factors.y,
+            extra_light,
+            frame.shade.w > 0.0,
+            frame.light.xyz,
+            frame.sun_exposure.rgb,
+            frame.shade_unscaled.w,
+            frame.ambient_fog.rgb,
+            frame.ambient_direction.xyz,
+            frame.ambient_direction.w,
+            frame.shade.rgb,
+            frame.ground.rgb,
+            frame.specular.rgb,
+            frame.specular_direction.xyz,
+            frame.spec_sky.x,
+        );
     }
     if frame.time.z > 0.5 && i.world.z < frame.time.y { discard; }
     if base.a < m.secondary_cutoff.w { discard; }
@@ -486,15 +443,13 @@ fn shade_surface(i: Interpolants, front: bool) -> Pixel {
         let lit = pixel.rgb * visibility * (1.0 - fog_f);
         return Pixel(vec4f(lit, pixel.a), owner.outline);
     }
-    var lit = pixel.rgb;
-    if visibility < 1.0 {
-        let lum = dot(pixel.rgb, vec3f(0.3, 0.59, 0.11));
-        let fow_scale = frame.ambient_fog.w;
-        let fow_darkness = select(1.0, 1.0 / max(fow_scale, 1e-4), fow_scale > 0.0);
-        let fow_luma = max(pow(max(lum, 1e-6), fow_darkness), 0.5);
-        let fogged = pixel.rgb * fow_scale + frame.veil.rgb * fow_luma;
-        lit = mix(fogged, pixel.rgb, visibility);
-    }
+    var lit = apply_fow_transfer(
+        pixel.rgb,
+        visibility,
+        frame.ambient_fog.w,
+        frame.veil.rgb,
+        frame.spec_sky.z,
+    );
     if frame.shade.w > 0.0 {
         lit = mix(lit, frame.fog.rgb, fog_f);
     }

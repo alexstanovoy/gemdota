@@ -33,7 +33,7 @@ fn main() {
         let file = name.to_lowercase();
         let mut source = shared.clone();
         source.push_str(&fs::read_to_string(format!("src/shaders/{file}.wgsl")).unwrap());
-        if matches!(name, "Surface" | "Terrain" | "Water" | "Probe") {
+        if matches!(name, "Surface" | "Probe") {
             source.push_str(&fs::read_to_string("src/shaders/skin.wgsl").unwrap());
         }
         let module = parse(&source);

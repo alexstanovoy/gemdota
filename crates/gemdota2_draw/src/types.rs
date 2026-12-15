@@ -579,6 +579,8 @@ pub struct Material {
     pub diffuse_warp: Option<Image>,
     pub ambient_scale: f32,
     pub specular_scale: f32,
+    /// `global_lit_simple` / `multiblend` `g_flSpecularBloom` multiplier on `g_tSpecular.b` (default `0.0`).
+    pub specular_bloom: f32,
     pub rim_floor: f32,
     pub warp_rows: bool,
     pub warp_after_shadow: bool,
@@ -654,6 +656,7 @@ impl Material {
             diffuse_warp: None,
             ambient_scale: 1.,
             specular_scale: 1.,
+            specular_bloom: 0.,
             rim_floor: 0.,
             warp_rows: false,
             warp_after_shadow: true,
@@ -802,10 +805,8 @@ pub struct Style {
 /// used to offset distance fog (`max(camera_distance - STOCK_CAMERA_DISTANCE, 0.0)`).
 pub const STOCK_CAMERA_DISTANCE: f32 = 1200.0;
 
-/// Linear regional lighting and atmospheric input. Sight itself is always
-/// the independently projected Delta::Fog mask.
-/// Maximum frustum-culled local deferred point lights (`env_deferred_light_client_only`)
-/// uploaded per frame in canonical ascending light-ID order.
+/// Maximum frustum-culled local deferred point lights (`env_deferred_light_client_only` and
+/// `env_deferred_light`) uploaded per frame in canonical ascending light-ID order.
 pub const MAX_VISIBLE_POINT_LIGHTS: usize = 64;
 
 /// One visible local deferred point light in active render/simulation world space.
@@ -816,8 +817,12 @@ pub struct PointLightDraw {
     pub origin: [f32; 3],
     pub color: [f32; 3],
     pub radius: f32,
+    /// Normalized inner radius `[0, 1]` before smoothstep falloff begins (`start_falloff`).
+    pub start_falloff: f32,
 }
 
+/// Linear regional lighting and atmospheric input. Sight itself is always
+/// the independently projected `Delta::Fog` mask.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Environment {
@@ -825,10 +830,13 @@ pub struct Environment {
     pub ambient_direction: [f32; 3],
     pub ambient_unscaled: [f32; 3],
     pub shade: [f32; 3],
+    pub shade_unscaled: [f32; 3],
     pub ground: [f32; 3],
+    pub sun_scale: f32,
     pub specular: [f32; 3],
     pub specular_direction: [f32; 3],
     pub specular_power: f32,
+    pub specular_independence: f32,
     pub ambient_shadow_amount: f32,
     pub distance_fog: [f32; 3],
     pub fog_start: f32,
@@ -836,11 +844,14 @@ pub struct Environment {
     pub fog_exponent: f32,
     pub fog_max_density: f32,
     pub camera_distance: f32,
+    pub camera_forward: [f32; 3],
     pub no_reflection_fog: bool,
     pub veil_tint: [f32; 3],
+    pub veil_darkness: f32,
     pub bloom_scale: f32,
     pub color_lut_enabled: bool,
     pub water_z: f32,
+    pub sky_yaw_rad: f32,
     pub height_fog_color: [f32; 3],
     pub height_fog_density: f32,
     pub height_fog_max_z: f32,
@@ -851,6 +862,7 @@ pub struct Environment {
     pub height_fog_rotation: [f32; 2],
     pub height_fog_scroll0: [f32; 2],
     pub height_fog_scroll1: [f32; 2],
+    pub height_fog_type: u8,
     pub cloud_scale: f32,
     pub cloud1_dir_speed: [f32; 3],
     pub cloud2_dir_speed: [f32; 3],
@@ -863,10 +875,13 @@ impl Default for Environment {
             ambient_direction: [0.0; 3],
             ambient_unscaled: [0.0; 3],
             shade: [0.0; 3],
+            shade_unscaled: [0.0; 3],
             ground: [0.0; 3],
+            sun_scale: 1.0,
             specular: [0.0; 3],
             specular_direction: [0.0; 3],
-            specular_power: 32.0,
+            specular_power: 0.0,
+            specular_independence: 0.0,
             ambient_shadow_amount: 0.0,
             distance_fog: [0.0; 3],
             fog_start: 0.0,
@@ -874,21 +889,25 @@ impl Default for Environment {
             fog_exponent: 1.0,
             fog_max_density: 1.0,
             camera_distance: STOCK_CAMERA_DISTANCE,
-            no_reflection_fog: true,
+            camera_forward: [0.0, 0.0, -1.0],
+            no_reflection_fog: false,
             veil_tint: [0.0; 3],
+            veil_darkness: 0.0,
             bloom_scale: 0.0,
             color_lut_enabled: false,
             water_z: 0.0,
+            sky_yaw_rad: 0.0,
             height_fog_color: [0.0; 3],
             height_fog_density: 0.0,
             height_fog_max_z: 0.0,
             height_fog_falloff: 0.0,
             height_fog_exclusion_inner_radius: 0.0,
             height_fog_exclusion_height_bias: 0.0,
-            height_fog_scale: [1024.0; 2],
+            height_fog_scale: [0.0; 2],
             height_fog_rotation: [0.0; 2],
             height_fog_scroll0: [0.0; 2],
             height_fog_scroll1: [0.0; 2],
+            height_fog_type: 0,
             cloud_scale: 0.0,
             cloud1_dir_speed: [1.0, 0.0, 0.0],
             cloud2_dir_speed: [0.0, 1.0, 0.0],

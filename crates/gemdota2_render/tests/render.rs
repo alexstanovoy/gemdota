@@ -5787,6 +5787,7 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
             origin: [-100.0, 0.0, 24.0],
             radius: 90.0,
             color: [3.0, 0.35, 0.25],
+            start_falloff: 0.5,
         }])
         .unwrap();
     renderer.draw(view, &target).unwrap();

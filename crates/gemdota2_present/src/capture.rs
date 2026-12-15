@@ -403,7 +403,7 @@ impl LastPresent {
                 distance,
                 view_projection: render_view.view_projection,
             },
-            view: ViewSnapshot::from_render(render_view),
+            view: ViewSnapshot::from_render(render_view, prepared.draw.point_lights.len()),
             frame_stats: FrameStatsSnapshot {
                 frame: stats.frame,
                 draws: stats.draws,
@@ -453,15 +453,57 @@ pub struct CameraSnapshot {
 pub struct EnvironmentSnapshot {
     pub sky_tint: [f32; 3],
     pub ambient_direction: [f32; 3],
+    #[serde(default)]
+    pub ambient_unscaled: [f32; 3],
     pub shade: [f32; 3],
+    #[serde(default)]
+    pub shade_unscaled: [f32; 3],
     pub ground: [f32; 3],
+    #[serde(default)]
+    pub sun_scale: f32,
     pub specular: [f32; 3],
     pub specular_direction: [f32; 3],
+    #[serde(default)]
+    pub specular_power: f32,
+    #[serde(default)]
+    pub specular_independence: f32,
+    #[serde(default)]
+    pub ambient_shadow_amount: f32,
     pub distance_fog: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
     pub fog_exponent: f32,
+    #[serde(default)]
+    pub fog_max_density: f32,
+    #[serde(default)]
+    pub camera_distance: f32,
+    #[serde(default)]
+    pub no_reflection_fog: bool,
     pub veil_tint: [f32; 3],
+    #[serde(default)]
+    pub veil_darkness: f32,
+    #[serde(default)]
+    pub bloom_scale: f32,
+    #[serde(default)]
+    pub color_lut_enabled: bool,
+    #[serde(default)]
+    pub water_z: f32,
+    #[serde(default)]
+    pub sky_yaw_rad: f32,
+    #[serde(default)]
+    pub height_fog_color: [f32; 3],
+    #[serde(default)]
+    pub height_fog_density: f32,
+    #[serde(default)]
+    pub height_fog_max_z: f32,
+    #[serde(default)]
+    pub height_fog_falloff: f32,
+    #[serde(default)]
+    pub height_fog_exclusion_inner_radius: f32,
+    #[serde(default)]
+    pub height_fog_type: u8,
+    #[serde(default)]
+    pub cloud_scale: f32,
 }
 
 impl From<Environment> for EnvironmentSnapshot {
@@ -469,15 +511,36 @@ impl From<Environment> for EnvironmentSnapshot {
         Self {
             sky_tint: e.sky_tint,
             ambient_direction: e.ambient_direction,
+            ambient_unscaled: e.ambient_unscaled,
             shade: e.shade,
+            shade_unscaled: e.shade_unscaled,
             ground: e.ground,
+            sun_scale: e.sun_scale,
             specular: e.specular,
             specular_direction: e.specular_direction,
+            specular_power: e.specular_power,
+            specular_independence: e.specular_independence,
+            ambient_shadow_amount: e.ambient_shadow_amount,
             distance_fog: e.distance_fog,
             fog_start: e.fog_start,
             fog_end: e.fog_end,
             fog_exponent: e.fog_exponent,
+            fog_max_density: e.fog_max_density,
+            camera_distance: e.camera_distance,
+            no_reflection_fog: e.no_reflection_fog,
             veil_tint: e.veil_tint,
+            veil_darkness: e.veil_darkness,
+            bloom_scale: e.bloom_scale,
+            color_lut_enabled: e.color_lut_enabled,
+            water_z: e.water_z,
+            sky_yaw_rad: e.sky_yaw_rad,
+            height_fog_color: e.height_fog_color,
+            height_fog_density: e.height_fog_density,
+            height_fog_max_z: e.height_fog_max_z,
+            height_fog_falloff: e.height_fog_falloff,
+            height_fog_exclusion_inner_radius: e.height_fog_exclusion_inner_radius,
+            height_fog_type: e.height_fog_type,
+            cloud_scale: e.cloud_scale,
         }
     }
 }
@@ -492,10 +555,12 @@ pub struct ViewSnapshot {
     pub fog_light: f32,
     pub exposure: f32,
     pub light_projection: [[f32; 4]; 4],
+    #[serde(default)]
+    pub point_light_count: usize,
 }
 
 impl ViewSnapshot {
-    fn from_render(view: View) -> Self {
+    fn from_render(view: View, point_light_count: usize) -> Self {
         Self {
             environment: view.environment.map(EnvironmentSnapshot::from),
             light_direction: view.light_direction,
@@ -505,6 +570,7 @@ impl ViewSnapshot {
             fog_light: view.fog_light,
             exposure: view.exposure,
             light_projection: view.light_projection,
+            point_light_count,
         }
     }
 }

@@ -49,7 +49,7 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
-    pub fn new(device: &Device, config: Config, water: bool) -> Self {
+    fn with_shadow(device: &Device, config: Config, water: bool, shadow: TextureView) -> Self {
         let attachment = Usage::RENDER_ATTACHMENT;
         let sampled = attachment | Usage::TEXTURE_BINDING;
         let view = |name, size, format, usage| {
@@ -89,47 +89,25 @@ impl Targets {
                 wgpu::TextureFormat::Rgba8Unorm,
                 sampled,
             ),
-            shadow: view("shadow", [config.shadow_size; 2], DEPTH, sampled),
+            shadow,
         }
+    }
+
+    pub fn new(device: &Device, config: Config, water: bool) -> Self {
+        let shadow = texture::texture(
+            device,
+            "shadow",
+            [config.shadow_size; 2],
+            DEPTH,
+            Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        Self::with_shadow(device, config, water, shadow)
     }
 
     /// Recreate only viewport-sized attachments while keeping the shadow map intact.
     pub fn resize(&mut self, device: &Device, config: Config, water: bool) {
-        let attachment = Usage::RENDER_ATTACHMENT;
-        let sampled = attachment | Usage::TEXTURE_BINDING;
-        let view = |name, size, format, usage| {
-            texture::texture(device, name, size, format, usage).create_view(&Default::default())
-        };
-        let depth_usage = if water || cfg!(feature = "snapshot") {
-            sampled | Usage::COPY_SRC
-        } else {
-            sampled
-        };
-        if water {
-            let copy = Usage::TEXTURE_BINDING | Usage::COPY_DST;
-            let refl_ext = reflection_size(config.size);
-            self.background = view("refraction", config.size, HDR, copy);
-            self.floor = view("bed", config.size, DEPTH, copy);
-            self.reflection = view("planar reflection", refl_ext, HDR, sampled);
-            self.reflection_depth = view("planar reflection depth", refl_ext, DEPTH, attachment);
-        }
-        let bloom_ext = bloom_size(config.size);
-        self.depth = view("depth", config.size, DEPTH, depth_usage);
-        self.hdr = view("scene color", config.size, HDR, sampled | Usage::COPY_SRC);
-        self.hdr_atmo = view(
-            "atmosphere color",
-            config.size,
-            HDR,
-            sampled | Usage::COPY_DST,
-        );
-        self.bloom_a = view("bloom a", bloom_ext, HDR, sampled);
-        self.bloom_b = view("bloom b", bloom_ext, HDR, sampled);
-        self.selection = view(
-            "selected silhouette",
-            config.size,
-            wgpu::TextureFormat::Rgba8Unorm,
-            sampled,
-        );
+        *self = Self::with_shadow(device, config, water, self.shadow.clone());
     }
 }
 
@@ -179,6 +157,86 @@ pub(crate) struct SceneBuffers<'a> {
 }
 
 impl SurfacePass {
+    fn build_scene_groups(
+        device: &Device,
+        scene_layout: &BindGroupLayout,
+        terrain_layout: &BindGroupLayout,
+        water_layout: &BindGroupLayout,
+        repeat_sampler: &wgpu::Sampler,
+        b: SceneBuffers<'_>,
+    ) -> (BindGroup, BindGroup, BindGroup, BindGroup, BindGroup) {
+        let surf = |frame| {
+            Surface0 {
+                frame,
+                slots: b.slots,
+                bones: b.bones,
+                materials: b.parameters,
+                point_lights: b.point_lights,
+                repeat_sampler,
+            }
+            .bind(device, scene_layout)
+        };
+        let terr = |frame| {
+            Terrain0 {
+                frame,
+                slots: b.slots,
+                materials: b.parameters,
+                point_lights: b.point_lights,
+                repeat_sampler,
+            }
+            .bind(device, terrain_layout)
+        };
+        let water = Water0 {
+            frame: b.frame,
+            slots: b.slots,
+            materials: b.parameters,
+            repeat_sampler,
+        }
+        .bind(device, water_layout);
+        (
+            surf(b.frame),
+            surf(b.reflect_frame),
+            terr(b.frame),
+            terr(b.reflect_frame),
+            water,
+        )
+    }
+
+    fn build_light_groups(
+        device: &Device,
+        light_layout: &BindGroupLayout,
+        terrain_layout: &BindGroupLayout,
+        water_layout: &BindGroupLayout,
+        clamp_sampler: &wgpu::Sampler,
+        compare_sampler: &wgpu::Sampler,
+        fog: &wgpu::Texture,
+        clouds: &TextureView,
+        targets: &Targets,
+    ) -> (BindGroup, BindGroup, BindGroup) {
+        let lighting = Surface2 {
+            sight: &fog.create_view(&Default::default()),
+            clamp_sampler,
+            shadow: &targets.shadow,
+            compare: compare_sampler,
+            clouds,
+        }
+        .bind(device, light_layout);
+        let terrain_lighting = Terrain2 {
+            shadow: &targets.shadow,
+            clouds,
+            compare: compare_sampler,
+        }
+        .bind(device, terrain_layout);
+        let water_lighting = Water2 {
+            background: &targets.background,
+            bed: &targets.floor,
+            reflection_map: &targets.reflection,
+            clamp_sampler,
+        }
+        .bind(device, water_layout);
+        (lighting, terrain_lighting, water_lighting)
+    }
+
     pub fn new(
         rd: &RenderDevice,
         inputs: Bindings<'_>,
@@ -187,101 +245,51 @@ impl SurfacePass {
         fixed: bool,
     ) -> Self {
         let device = rd.device();
-        let scene_layout = rd.surface_scene_layout.clone();
-        let terrain_scene_layout = rd.terrain_scene_layout.clone();
-        let water_scene_layout = rd.water_scene_layout.clone();
-        let light_layout = rd.surface_light_layout.clone();
-        let terrain_light_layout = rd.terrain_light_layout.clone();
-        let water_light_layout = rd.water_light_layout.clone();
-        let repeat_sampler = rd.repeat_sampler.clone();
-        let scene = Surface0 {
-            frame: inputs.frame,
-            slots: inputs.slots,
-            bones: inputs.bones,
-            materials: inputs.parameters,
-            point_lights: inputs.point_lights,
-            repeat_sampler: &repeat_sampler,
-        }
-        .bind(device, &scene_layout);
-        let scene_reflect = Surface0 {
-            frame: inputs.reflect_frame,
-            slots: inputs.slots,
-            bones: inputs.bones,
-            materials: inputs.parameters,
-            point_lights: inputs.point_lights,
-            repeat_sampler: &repeat_sampler,
-        }
-        .bind(device, &scene_layout);
-        let terrain_scene = Terrain0 {
-            frame: inputs.frame,
-            slots: inputs.slots,
-            bones: inputs.bones,
-            materials: inputs.parameters,
-            point_lights: inputs.point_lights,
-            repeat_sampler: &repeat_sampler,
-        }
-        .bind(device, &terrain_scene_layout);
-        let terrain_scene_reflect = Terrain0 {
-            frame: inputs.reflect_frame,
-            slots: inputs.slots,
-            bones: inputs.bones,
-            materials: inputs.parameters,
-            point_lights: inputs.point_lights,
-            repeat_sampler: &repeat_sampler,
-        }
-        .bind(device, &terrain_scene_layout);
-        let water_scene = Water0 {
-            frame: inputs.frame,
-            slots: inputs.slots,
-            bones: inputs.bones,
-            materials: inputs.parameters,
-            repeat_sampler: &repeat_sampler,
-        }
-        .bind(device, &water_scene_layout);
-        let clamp_sampler = rd.clamp_sampler.clone();
-        let compare_sampler = rd.compare_sampler.clone();
-        let lighting = Surface2 {
-            sight: &inputs.fog.create_view(&Default::default()),
-            clamp_sampler: &clamp_sampler,
-            shadow: &inputs.targets.shadow,
-            compare: &compare_sampler,
-            clouds: inputs.clouds,
-        }
-        .bind(device, &light_layout);
-        let terrain_lighting = Terrain2 {
-            shadow: &inputs.targets.shadow,
-            clouds: inputs.clouds,
-            compare: &compare_sampler,
-        }
-        .bind(device, &terrain_light_layout);
-        let water_lighting = Water2 {
-            shadow: &inputs.targets.shadow,
-            background: &inputs.targets.background,
-            bed: &inputs.targets.floor,
-            reflection_map: &inputs.targets.reflection,
-            clamp_sampler: &clamp_sampler,
-            compare: &compare_sampler,
-            clouds: inputs.clouds,
-        }
-        .bind(device, &water_light_layout);
+        let (scene, scene_reflect, terrain_scene, terrain_scene_reflect, water_scene) =
+            Self::build_scene_groups(
+                device,
+                &rd.surface_scene_layout,
+                &rd.terrain_scene_layout,
+                &rd.water_scene_layout,
+                &rd.repeat_sampler,
+                SceneBuffers {
+                    frame: inputs.frame,
+                    reflect_frame: inputs.reflect_frame,
+                    slots: inputs.slots,
+                    bones: inputs.bones,
+                    parameters: inputs.parameters,
+                    point_lights: inputs.point_lights,
+                },
+            );
+        let (lighting, terrain_lighting, water_lighting) = Self::build_light_groups(
+            device,
+            &rd.surface_light_layout,
+            &rd.terrain_light_layout,
+            &rd.water_light_layout,
+            &rd.clamp_sampler,
+            &rd.compare_sampler,
+            inputs.fog,
+            inputs.clouds,
+            inputs.targets,
+        );
         let mut pass = Self {
             scene,
             scene_reflect,
             terrain_scene,
             terrain_scene_reflect,
             water_scene,
-            scene_layout,
-            terrain_scene_layout,
-            water_scene_layout,
-            repeat_sampler,
+            scene_layout: rd.surface_scene_layout.clone(),
+            terrain_scene_layout: rd.terrain_scene_layout.clone(),
+            water_scene_layout: rd.water_scene_layout.clone(),
+            repeat_sampler: rd.repeat_sampler.clone(),
             lighting,
             terrain_lighting,
             water_lighting,
-            light_layout,
-            terrain_light_layout,
-            water_light_layout,
-            clamp_sampler,
-            compare_sampler,
+            light_layout: rd.surface_light_layout.clone(),
+            terrain_light_layout: rd.terrain_light_layout.clone(),
+            water_light_layout: rd.water_light_layout.clone(),
+            clamp_sampler: rd.clamp_sampler.clone(),
+            compare_sampler: rd.compare_sampler.clone(),
             variants: Vec::new(),
             per_draw: Vec::new(),
             reflect_variants: Vec::new(),
@@ -347,58 +355,20 @@ impl SurfacePass {
     }
 
     pub fn rebind_scene(&mut self, device: &Device, buffers: SceneBuffers<'_>) {
-        let SceneBuffers {
-            frame,
-            reflect_frame,
-            slots,
-            bones,
-            parameters,
-            point_lights,
-        } = buffers;
-        self.scene = Surface0 {
-            frame,
-            slots,
-            bones,
-            materials: parameters,
-            point_lights,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.scene_layout);
-        self.scene_reflect = Surface0 {
-            frame: reflect_frame,
-            slots,
-            bones,
-            materials: parameters,
-            point_lights,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.scene_layout);
-        self.terrain_scene = Terrain0 {
-            frame,
-            slots,
-            bones,
-            materials: parameters,
-            point_lights,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.terrain_scene_layout);
-        self.terrain_scene_reflect = Terrain0 {
-            frame: reflect_frame,
-            slots,
-            bones,
-            materials: parameters,
-            point_lights,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.terrain_scene_layout);
-        self.water_scene = Water0 {
-            frame,
-            slots,
-            bones,
-            materials: parameters,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.water_scene_layout);
+        let (scene, scene_reflect, terrain_scene, terrain_scene_reflect, water_scene) =
+            Self::build_scene_groups(
+                device,
+                &self.scene_layout,
+                &self.terrain_scene_layout,
+                &self.water_scene_layout,
+                &self.repeat_sampler,
+                buffers,
+            );
+        self.scene = scene;
+        self.scene_reflect = scene_reflect;
+        self.terrain_scene = terrain_scene;
+        self.terrain_scene_reflect = terrain_scene_reflect;
+        self.water_scene = water_scene;
     }
 
     pub fn sync_draws(
@@ -475,30 +445,20 @@ impl SurfacePass {
         clouds: &TextureView,
         targets: &Targets,
     ) {
-        self.lighting = Surface2 {
-            sight: &fog.create_view(&Default::default()),
-            clamp_sampler: &self.clamp_sampler,
-            shadow: &targets.shadow,
-            compare: &self.compare_sampler,
+        let (lighting, terrain_lighting, water_lighting) = Self::build_light_groups(
+            device,
+            &self.light_layout,
+            &self.terrain_light_layout,
+            &self.water_light_layout,
+            &self.clamp_sampler,
+            &self.compare_sampler,
+            fog,
             clouds,
-        }
-        .bind(device, &self.light_layout);
-        self.terrain_lighting = Terrain2 {
-            shadow: &targets.shadow,
-            clouds,
-            compare: &self.compare_sampler,
-        }
-        .bind(device, &self.terrain_light_layout);
-        self.water_lighting = Water2 {
-            shadow: &targets.shadow,
-            background: &targets.background,
-            bed: &targets.floor,
-            reflection_map: &targets.reflection,
-            clamp_sampler: &self.clamp_sampler,
-            compare: &self.compare_sampler,
-            clouds,
-        }
-        .bind(device, &self.water_light_layout);
+            targets,
+        );
+        self.lighting = lighting;
+        self.terrain_lighting = terrain_lighting;
+        self.water_lighting = water_lighting;
     }
 }
 
@@ -591,7 +551,8 @@ pub(crate) struct SurfacePipelineSpec {
     pub mirrored: bool,
 }
 
-pub(crate) fn create_surface_pipeline(
+/// Unified render-pipeline builder for `Surface`, `MultiBlend` (terrain), and `Water` shaders.
+pub(crate) fn create_geometry_pipeline(
     device: &Device,
     module: &ShaderModule,
     layout: &wgpu::PipelineLayout,
@@ -607,261 +568,109 @@ pub(crate) fn create_surface_pipeline(
     let mut skinned_attrs = VERTEX;
     skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
     skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
-    let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
-        VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
-        VertexFamily::Static => (size_of::<StaticVertex>() as u64, &STATIC_VERTEX),
-        VertexFamily::Terrain => (size_of::<TerrainVertex>() as u64, &STATIC_VERTEX),
-    };
-    let buffers = [
-        Some(wgpu::VertexBufferLayout {
-            array_stride: stride,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: attrs,
-        }),
-        Some(wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![7 => Uint32x2],
-        }),
-    ];
-    let entry_point = match (family, shadow) {
-        (VertexFamily::Skinned, true) => "shadow_vertex",
-        (VertexFamily::Skinned, false) => "world_vertex",
-        (VertexFamily::Static | VertexFamily::Terrain, true) => "shadow_static_vertex",
-        (VertexFamily::Static | VertexFamily::Terrain, false) => "world_static_vertex",
-    };
-    let skin_const = [("fixed_skin", f64::from(fixed))];
-    let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
-        &skin_const
-    } else {
-        &[]
-    };
-    let blend = if material.blend == Blend::Opaque {
-        Blend::Alpha
-    } else {
-        material.blend
-    };
-    let main_targets = [Some(color(HDR, blend)), Some(mask(true))];
-    let reflect_targets = [Some(color(HDR, blend))];
-    let frag_entry = if shadow {
-        "shadow_fragment"
-    } else if mirrored {
-        "reflect_fragment"
-    } else {
-        "world_fragment"
-    };
-    let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
-        &[]
-    } else if mirrored {
-        &reflect_targets
-    } else {
-        &main_targets
-    };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if shadow {
-            "caster"
-        } else if mirrored {
-            "reflection"
-        } else {
-            "world"
-        }),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some(entry_point),
-            buffers: &buffers,
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(frag_entry),
-            compilation_options: Default::default(),
-            targets: frag_targets,
-        }),
-        primitive: wgpu::PrimitiveState {
-            front_face: if mirrored {
-                wgpu::FrontFace::Cw
-            } else {
-                wgpu::FrontFace::Ccw
-            },
-            cull_mode: (!material.double_sided).then_some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(material.blend == Blend::Opaque),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: if shadow {
-                wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 4.5,
-                    clamp: 0.,
-                }
-            } else if material.overlay_bias {
-                wgpu::DepthBiasState {
-                    constant: -2,
-                    slope_scale: -1.0,
-                    clamp: 0.,
-                }
-            } else {
-                Default::default()
-            },
-        }),
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
 
-pub(crate) fn create_terrain_pipeline(
-    device: &Device,
-    module: &ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    spec: SurfacePipelineSpec,
-) -> RenderPipeline {
-    let SurfacePipelineSpec {
-        material,
-        shadow,
-        fixed,
-        family,
-        mirrored,
-    } = spec;
-    let mut skinned_attrs = VERTEX;
-    skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
-    skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
-    let (stride, attrs): (u64, &[wgpu::VertexAttribute]) = match family {
-        VertexFamily::Skinned => (size_of::<GpuVertex>() as u64, &skinned_attrs),
-        VertexFamily::Static => (size_of::<StaticVertex>() as u64, &STATIC_VERTEX),
-        VertexFamily::Terrain => (size_of::<TerrainVertex>() as u64, &TERRAIN_VERTEX),
-    };
-    let buffers = [
-        Some(wgpu::VertexBufferLayout {
-            array_stride: stride,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: attrs,
-        }),
-        Some(wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![7 => Uint32x2],
-        }),
-    ];
-    let entry_point = match (family, shadow) {
-        (VertexFamily::Skinned, true) => "terrain_shadow_vertex",
-        (VertexFamily::Skinned, false) => "terrain_vertex",
-        (VertexFamily::Static, true) => "terrain_shadow_static_vertex",
-        (VertexFamily::Static, false) => "terrain_static_vertex",
-        (VertexFamily::Terrain, true) => "terrain_shadow_terrain_vertex",
-        (VertexFamily::Terrain, false) => "terrain_terrain_vertex",
-    };
-    let skin_const = [("fixed_skin", f64::from(fixed))];
-    let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
-        &skin_const
-    } else {
-        &[]
-    };
-    let main_targets = [Some(color(HDR, Blend::Alpha)), Some(mask(true))];
-    let reflect_targets = [Some(color(HDR, Blend::Alpha))];
-    let frag_entry = if shadow {
-        "terrain_shadow_fragment"
-    } else if mirrored {
-        "terrain_reflect_fragment"
-    } else {
-        "terrain_fragment"
-    };
-    let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
-        &[]
-    } else if mirrored {
-        &reflect_targets
-    } else {
-        &main_targets
-    };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(if shadow {
-            "terrain-caster"
-        } else if mirrored {
-            "terrain-reflection"
-        } else {
-            "terrain"
-        }),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some(entry_point),
-            buffers: &buffers,
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some(frag_entry),
-            compilation_options: Default::default(),
-            targets: frag_targets,
-        }),
-        primitive: wgpu::PrimitiveState {
-            front_face: if mirrored {
-                wgpu::FrontFace::Cw
+    let (stride, attrs, vertex_entry, frag_entry, label, depth_write, blend): (
+        u64,
+        &[wgpu::VertexAttribute],
+        &str,
+        &str,
+        &str,
+        bool,
+        Blend,
+    ) = match material.surface {
+        Surface::MultiBlend => (
+            size_of::<TerrainVertex>() as u64,
+            &TERRAIN_VERTEX,
+            if shadow {
+                "terrain_shadow_terrain_vertex"
             } else {
-                wgpu::FrontFace::Ccw
+                "terrain_terrain_vertex"
             },
-            cull_mode: (!material.double_sided).then_some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: if shadow {
-                wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 4.5,
-                    clamp: 0.,
-                }
+            if shadow {
+                "terrain_shadow_fragment"
+            } else if mirrored {
+                "terrain_reflect_fragment"
             } else {
-                Default::default()
+                "terrain_fragment"
             },
-        }),
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-pub(crate) fn create_water_pipeline(
-    device: &Device,
-    module: &ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    material: Material,
-    fixed: bool,
-    family: VertexFamily,
-) -> RenderPipeline {
-    let mut skinned_attrs = VERTEX;
-    skinned_attrs[7].offset = std::mem::offset_of!(GpuVertex, paint) as u64;
-    skinned_attrs[8].offset = std::mem::offset_of!(GpuVertex, softness) as u64;
-    let (stride, attrs, entry_point): (u64, &[wgpu::VertexAttribute], &str) = match family {
-        VertexFamily::Skinned => (
-            size_of::<GpuVertex>() as u64,
-            &skinned_attrs,
-            "water_vertex",
+            if shadow {
+                "terrain-caster"
+            } else if mirrored {
+                "terrain-reflection"
+            } else {
+                "terrain"
+            },
+            true,
+            Blend::Alpha,
         ),
-        VertexFamily::Static => (
+        Surface::Water => (
             size_of::<StaticVertex>() as u64,
             &STATIC_VERTEX,
             "water_static_vertex",
+            "water_fragment",
+            "water",
+            true,
+            Blend::Alpha,
         ),
-        VertexFamily::Terrain => (
-            size_of::<TerrainVertex>() as u64,
-            &STATIC_VERTEX,
-            "water_static_vertex",
-        ),
+        _ => {
+            let (s, a, ve) = match family {
+                VertexFamily::Skinned => (
+                    size_of::<GpuVertex>() as u64,
+                    &skinned_attrs[..],
+                    if shadow {
+                        "shadow_vertex"
+                    } else {
+                        "world_vertex"
+                    },
+                ),
+                VertexFamily::Static => (
+                    size_of::<StaticVertex>() as u64,
+                    &STATIC_VERTEX[..],
+                    if shadow {
+                        "shadow_static_vertex"
+                    } else {
+                        "world_static_vertex"
+                    },
+                ),
+                VertexFamily::Terrain => (
+                    size_of::<TerrainVertex>() as u64,
+                    &STATIC_VERTEX[..],
+                    if shadow {
+                        "shadow_static_vertex"
+                    } else {
+                        "world_static_vertex"
+                    },
+                ),
+            };
+            let b = if material.blend == Blend::Opaque {
+                Blend::Alpha
+            } else {
+                material.blend
+            };
+            (
+                s,
+                a,
+                ve,
+                if shadow {
+                    "shadow_fragment"
+                } else if mirrored {
+                    "reflect_fragment"
+                } else {
+                    "world_fragment"
+                },
+                if shadow {
+                    "caster"
+                } else if mirrored {
+                    "reflection"
+                } else {
+                    "world"
+                },
+                material.blend == Blend::Opaque,
+                b,
+            )
+        }
     };
+
     let buffers = [
         Some(wgpu::VertexBufferLayout {
             array_stride: stride,
@@ -875,18 +684,42 @@ pub(crate) fn create_water_pipeline(
         }),
     ];
     let skin_const = [("fixed_skin", f64::from(fixed))];
-    let constants: &[(&str, f64)] = if family == VertexFamily::Skinned {
-        &skin_const
-    } else {
+    let use_skin_const = !matches!(material.surface, Surface::MultiBlend | Surface::Water)
+        && family == VertexFamily::Skinned;
+    let constants: &[(&str, f64)] = if use_skin_const { &skin_const } else { &[] };
+    let main_targets = [Some(color(HDR, blend)), Some(mask(true))];
+    let reflect_targets = [Some(color(HDR, blend))];
+    let frag_targets: &[Option<wgpu::ColorTargetState>] = if shadow {
         &[]
+    } else if mirrored {
+        &reflect_targets
+    } else {
+        &main_targets
     };
-    let targets = [Some(color(HDR, Blend::Alpha)), Some(mask(true))];
+    let bias = if shadow {
+        wgpu::DepthBiasState {
+            constant: 2,
+            slope_scale: 4.5,
+            clamp: 0.,
+        }
+    } else if material.overlay_bias
+        && !matches!(material.surface, Surface::MultiBlend | Surface::Water)
+    {
+        wgpu::DepthBiasState {
+            constant: -2,
+            slope_scale: -1.0,
+            clamp: 0.,
+        }
+    } else {
+        Default::default()
+    };
+
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("water"),
+        label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module,
-            entry_point: Some(entry_point),
+            entry_point: Some(vertex_entry),
             buffers: &buffers,
             compilation_options: wgpu::PipelineCompilationOptions {
                 constants,
@@ -895,20 +728,25 @@ pub(crate) fn create_water_pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("water_fragment"),
+            entry_point: Some(frag_entry),
             compilation_options: Default::default(),
-            targets: &targets,
+            targets: frag_targets,
         }),
         primitive: wgpu::PrimitiveState {
+            front_face: if mirrored {
+                wgpu::FrontFace::Cw
+            } else {
+                wgpu::FrontFace::Ccw
+            },
             cull_mode: (!material.double_sided).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH,
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(depth_write),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
-            bias: Default::default(),
+            bias,
         }),
         multisample: Default::default(),
         multiview_mask: None,
@@ -958,20 +796,34 @@ pub(crate) struct SkyPass {
 }
 
 impl SkyPass {
-    pub fn new(rd: &RenderDevice, reflect_frame: &wgpu::Buffer, sky_cube: &TextureView) -> Self {
-        let group_layout = rd.sky_layout.clone();
-        let clamp_sampler = rd.clamp_sampler.clone();
-        let bind = Sky0 {
+    fn make_bind(
+        device: &Device,
+        layout: &BindGroupLayout,
+        clamp_sampler: &wgpu::Sampler,
+        reflect_frame: &wgpu::Buffer,
+        sky_cube: &TextureView,
+    ) -> BindGroup {
+        Sky0 {
             frame: reflect_frame,
             sky_cube,
-            clamp_sampler: &clamp_sampler,
+            clamp_sampler,
         }
-        .bind(rd.device(), &group_layout);
+        .bind(device, layout)
+    }
+
+    pub fn new(rd: &RenderDevice, reflect_frame: &wgpu::Buffer, sky_cube: &TextureView) -> Self {
+        let bind = Self::make_bind(
+            rd.device(),
+            &rd.sky_layout,
+            &rd.clamp_sampler,
+            reflect_frame,
+            sky_cube,
+        );
         Self {
             pipeline: rd.sky_pipeline.clone(),
             bind,
-            group_layout,
-            clamp_sampler,
+            group_layout: rd.sky_layout.clone(),
+            clamp_sampler: rd.clamp_sampler.clone(),
         }
     }
 
@@ -981,12 +833,13 @@ impl SkyPass {
         reflect_frame: &wgpu::Buffer,
         sky_cube: &TextureView,
     ) {
-        self.bind = Sky0 {
-            frame: reflect_frame,
+        self.bind = Self::make_bind(
+            device,
+            &self.group_layout,
+            &self.clamp_sampler,
+            reflect_frame,
             sky_cube,
-            clamp_sampler: &self.clamp_sampler,
-        }
-        .bind(device, &self.group_layout);
+        );
     }
 }
 
@@ -1036,16 +889,16 @@ pub(crate) struct AtmospherePass {
 }
 
 impl AtmospherePass {
-    pub fn new(
-        rd: &RenderDevice,
+    fn make_bind(
+        device: &Device,
+        layout: &BindGroupLayout,
+        clamp_sampler: &wgpu::Sampler,
+        repeat_sampler: &wgpu::Sampler,
         frame: &wgpu::Buffer,
         targets: &Targets,
         textures: AtmosphereTextures<'_>,
-    ) -> Self {
-        let group_layout = rd.atmosphere_layout.clone();
-        let clamp_sampler = rd.clamp_sampler.clone();
-        let repeat_sampler = rd.repeat_sampler.clone();
-        let bind = Atmosphere0 {
+    ) -> BindGroup {
+        Atmosphere0 {
             frame,
             hdr: &targets.hdr,
             depth_tex: &targets.depth,
@@ -1053,16 +906,33 @@ impl AtmospherePass {
             fow_clouds0: textures.fow_clouds0,
             fow_clouds1: textures.fow_clouds1,
             fog_opacity: textures.fog_opacity,
-            clamp_sampler: &clamp_sampler,
-            repeat_sampler: &repeat_sampler,
+            clamp_sampler,
+            repeat_sampler,
         }
-        .bind(rd.device(), &group_layout);
+        .bind(device, layout)
+    }
+
+    pub fn new(
+        rd: &RenderDevice,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        textures: AtmosphereTextures<'_>,
+    ) -> Self {
+        let bind = Self::make_bind(
+            rd.device(),
+            &rd.atmosphere_layout,
+            &rd.clamp_sampler,
+            &rd.repeat_sampler,
+            frame,
+            targets,
+            textures,
+        );
         Self {
             pipeline: rd.atmosphere_pipeline.clone(),
             bind,
-            group_layout,
-            clamp_sampler,
-            repeat_sampler,
+            group_layout: rd.atmosphere_layout.clone(),
+            clamp_sampler: rd.clamp_sampler.clone(),
+            repeat_sampler: rd.repeat_sampler.clone(),
         }
     }
 
@@ -1073,18 +943,15 @@ impl AtmospherePass {
         targets: &Targets,
         textures: AtmosphereTextures<'_>,
     ) {
-        self.bind = Atmosphere0 {
+        self.bind = Self::make_bind(
+            device,
+            &self.group_layout,
+            &self.clamp_sampler,
+            &self.repeat_sampler,
             frame,
-            hdr: &targets.hdr,
-            depth_tex: &targets.depth,
-            sight: textures.sight,
-            fow_clouds0: textures.fow_clouds0,
-            fow_clouds1: textures.fow_clouds1,
-            fog_opacity: textures.fog_opacity,
-            clamp_sampler: &self.clamp_sampler,
-            repeat_sampler: &self.repeat_sampler,
-        }
-        .bind(device, &self.group_layout);
+            targets,
+            textures,
+        );
     }
 }
 
@@ -1100,41 +967,59 @@ pub(crate) struct BloomPass {
 }
 
 impl BloomPass {
-    pub fn new(rd: &RenderDevice, frame: &wgpu::Buffer, targets: &Targets) -> Self {
-        let group_layout = rd.bloom_layout.clone();
-        let clamp_sampler = rd.clamp_sampler.clone();
+    fn make_binds(
+        device: &Device,
+        layout: &BindGroupLayout,
+        clamp_sampler: &wgpu::Sampler,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+    ) -> (BindGroup, BindGroup, BindGroup) {
         let make = |source| {
             Bloom0 {
                 frame,
                 source,
-                clamp_sampler: &clamp_sampler,
+                clamp_sampler,
             }
-            .bind(rd.device(), &group_layout)
+            .bind(device, layout)
         };
+        (
+            make(&targets.hdr_atmo),
+            make(&targets.bloom_a),
+            make(&targets.bloom_b),
+        )
+    }
+
+    pub fn new(rd: &RenderDevice, frame: &wgpu::Buffer, targets: &Targets) -> Self {
+        let (bind_extract, bind_blur_h, bind_blur_v) = Self::make_binds(
+            rd.device(),
+            &rd.bloom_layout,
+            &rd.clamp_sampler,
+            frame,
+            targets,
+        );
         Self {
             extract: rd.bloom_extract_pipeline.clone(),
             blur_h: rd.bloom_blur_h_pipeline.clone(),
             blur_v: rd.bloom_blur_v_pipeline.clone(),
-            bind_extract: make(&targets.hdr_atmo),
-            bind_blur_h: make(&targets.bloom_a),
-            bind_blur_v: make(&targets.bloom_b),
-            group_layout,
-            clamp_sampler,
+            bind_extract,
+            bind_blur_h,
+            bind_blur_v,
+            group_layout: rd.bloom_layout.clone(),
+            clamp_sampler: rd.clamp_sampler.clone(),
         }
     }
 
     pub fn rebind(&mut self, device: &Device, frame: &wgpu::Buffer, targets: &Targets) {
-        let make = |source| {
-            Bloom0 {
-                frame,
-                source,
-                clamp_sampler: &self.clamp_sampler,
-            }
-            .bind(device, &self.group_layout)
-        };
-        self.bind_extract = make(&targets.hdr_atmo);
-        self.bind_blur_h = make(&targets.bloom_a);
-        self.bind_blur_v = make(&targets.bloom_b);
+        let (bind_extract, bind_blur_h, bind_blur_v) = Self::make_binds(
+            device,
+            &self.group_layout,
+            &self.clamp_sampler,
+            frame,
+            targets,
+        );
+        self.bind_extract = bind_extract;
+        self.bind_blur_h = bind_blur_h;
+        self.bind_blur_v = bind_blur_v;
     }
 }
 
@@ -1175,6 +1060,25 @@ pub(crate) fn create_composite_pipeline(
 }
 
 impl Composite {
+    fn make_bind(
+        device: &Device,
+        layout: &BindGroupLayout,
+        clamp_sampler: &wgpu::Sampler,
+        frame: &wgpu::Buffer,
+        targets: &Targets,
+        color_lut: &TextureView,
+    ) -> BindGroup {
+        Post0 {
+            frame,
+            hdr: &targets.hdr_atmo,
+            selection: &targets.selection,
+            bloom: &targets.bloom_a,
+            color_lut,
+            clamp_sampler,
+        }
+        .bind(device, layout)
+    }
+
     pub fn new(
         rd: &RenderDevice,
         frame: &wgpu::Buffer,
@@ -1182,24 +1086,19 @@ impl Composite {
         color_lut: &TextureView,
         config: Config,
     ) -> Self {
-        let device = rd.device();
-        let group = rd.post_layout.clone();
-        let clamp_sampler = rd.clamp_sampler.clone();
-        let bind = Post0 {
+        let bind = Self::make_bind(
+            rd.device(),
+            &rd.post_layout,
+            &rd.clamp_sampler,
             frame,
-            hdr: &targets.hdr_atmo,
-            selection: &targets.selection,
-            bloom: &targets.bloom_a,
+            targets,
             color_lut,
-            clamp_sampler: &clamp_sampler,
-        }
-        .bind(device, &group);
-        let pipeline = rd.composite_pipeline(config.format);
+        );
         Self {
-            pipeline,
+            pipeline: rd.composite_pipeline(config.format),
             bind,
-            group_layout: group,
-            clamp_sampler,
+            group_layout: rd.post_layout.clone(),
+            clamp_sampler: rd.clamp_sampler.clone(),
         }
     }
 
@@ -1210,14 +1109,13 @@ impl Composite {
         targets: &Targets,
         color_lut: &TextureView,
     ) {
-        self.bind = Post0 {
+        self.bind = Self::make_bind(
+            device,
+            &self.group_layout,
+            &self.clamp_sampler,
             frame,
-            hdr: &targets.hdr_atmo,
-            selection: &targets.selection,
-            bloom: &targets.bloom_a,
+            targets,
             color_lut,
-            clamp_sampler: &self.clamp_sampler,
-        }
-        .bind(device, &self.group_layout);
+        );
     }
 }

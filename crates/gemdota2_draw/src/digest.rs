@@ -343,48 +343,94 @@ impl CanonicalHasher {
     }
 
     fn environment(&mut self, env: &Environment) -> Result<(), DrawError> {
-        self.f32_slice("environment.sky_tint", &env.sky_tint)?;
-        self.f32_slice("environment.ambient_direction", &env.ambient_direction)?;
-        self.f32_slice("environment.ambient_unscaled", &env.ambient_unscaled)?;
-        self.f32_slice("environment.shade", &env.shade)?;
-        self.f32_slice("environment.ground", &env.ground)?;
-        self.f32_slice("environment.specular", &env.specular)?;
-        self.f32_slice("environment.specular_direction", &env.specular_direction)?;
-        self.f32("environment.specular_power", env.specular_power)?;
-        self.f32(
-            "environment.ambient_shadow_amount",
-            env.ambient_shadow_amount,
-        )?;
-        self.f32_slice("environment.distance_fog", &env.distance_fog)?;
-        self.f32("environment.fog_start", env.fog_start)?;
-        self.f32("environment.fog_end", env.fog_end)?;
-        self.f32("environment.fog_exponent", env.fog_exponent)?;
-        self.f32("environment.fog_max_density", env.fog_max_density)?;
-        self.f32("environment.camera_distance", env.camera_distance)?;
-        self.bool(env.no_reflection_fog);
-        self.f32_slice("environment.veil_tint", &env.veil_tint)?;
-        self.f32("environment.bloom_scale", env.bloom_scale)?;
-        self.bool(env.color_lut_enabled);
-        self.f32("environment.water_z", env.water_z)?;
-        self.f32_slice("environment.height_fog_color", &env.height_fog_color)?;
-        self.f32("environment.height_fog_density", env.height_fog_density)?;
-        self.f32("environment.height_fog_max_z", env.height_fog_max_z)?;
-        self.f32("environment.height_fog_falloff", env.height_fog_falloff)?;
+        let Environment {
+            sky_tint,
+            ambient_direction,
+            ambient_unscaled,
+            shade,
+            shade_unscaled,
+            ground,
+            sun_scale,
+            specular,
+            specular_direction,
+            specular_power,
+            specular_independence,
+            ambient_shadow_amount,
+            distance_fog,
+            fog_start,
+            fog_end,
+            fog_exponent,
+            fog_max_density,
+            camera_distance,
+            camera_forward,
+            no_reflection_fog,
+            veil_tint,
+            veil_darkness,
+            bloom_scale,
+            color_lut_enabled,
+            water_z,
+            sky_yaw_rad,
+            height_fog_color,
+            height_fog_density,
+            height_fog_max_z,
+            height_fog_falloff,
+            height_fog_exclusion_inner_radius,
+            height_fog_exclusion_height_bias,
+            height_fog_scale,
+            height_fog_rotation,
+            height_fog_scroll0,
+            height_fog_scroll1,
+            height_fog_type,
+            cloud_scale,
+            cloud1_dir_speed,
+            cloud2_dir_speed,
+        } = env;
+        self.f32_slice("environment.sky_tint", sky_tint)?;
+        self.f32_slice("environment.ambient_direction", ambient_direction)?;
+        self.f32_slice("environment.ambient_unscaled", ambient_unscaled)?;
+        self.f32_slice("environment.shade", shade)?;
+        self.f32_slice("environment.shade_unscaled", shade_unscaled)?;
+        self.f32_slice("environment.ground", ground)?;
+        self.f32("environment.sun_scale", *sun_scale)?;
+        self.f32_slice("environment.specular", specular)?;
+        self.f32_slice("environment.specular_direction", specular_direction)?;
+        self.f32("environment.specular_power", *specular_power)?;
+        self.f32("environment.specular_independence", *specular_independence)?;
+        self.f32("environment.ambient_shadow_amount", *ambient_shadow_amount)?;
+        self.f32_slice("environment.distance_fog", distance_fog)?;
+        self.f32("environment.fog_start", *fog_start)?;
+        self.f32("environment.fog_end", *fog_end)?;
+        self.f32("environment.fog_exponent", *fog_exponent)?;
+        self.f32("environment.fog_max_density", *fog_max_density)?;
+        self.f32("environment.camera_distance", *camera_distance)?;
+        self.f32_slice("environment.camera_forward", camera_forward)?;
+        self.bool(*no_reflection_fog);
+        self.f32_slice("environment.veil_tint", veil_tint)?;
+        self.f32("environment.veil_darkness", *veil_darkness)?;
+        self.f32("environment.bloom_scale", *bloom_scale)?;
+        self.bool(*color_lut_enabled);
+        self.f32("environment.water_z", *water_z)?;
+        self.f32("environment.sky_yaw_rad", *sky_yaw_rad)?;
+        self.f32_slice("environment.height_fog_color", height_fog_color)?;
+        self.f32("environment.height_fog_density", *height_fog_density)?;
+        self.f32("environment.height_fog_max_z", *height_fog_max_z)?;
+        self.f32("environment.height_fog_falloff", *height_fog_falloff)?;
         self.f32(
             "environment.height_fog_exclusion_inner_radius",
-            env.height_fog_exclusion_inner_radius,
+            *height_fog_exclusion_inner_radius,
         )?;
         self.f32(
             "environment.height_fog_exclusion_height_bias",
-            env.height_fog_exclusion_height_bias,
+            *height_fog_exclusion_height_bias,
         )?;
-        self.f32_slice("environment.height_fog_scale", &env.height_fog_scale)?;
-        self.f32_slice("environment.height_fog_rotation", &env.height_fog_rotation)?;
-        self.f32_slice("environment.height_fog_scroll0", &env.height_fog_scroll0)?;
-        self.f32_slice("environment.height_fog_scroll1", &env.height_fog_scroll1)?;
-        self.f32("environment.cloud_scale", env.cloud_scale)?;
-        self.f32_slice("environment.cloud1_dir_speed", &env.cloud1_dir_speed)?;
-        self.f32_slice("environment.cloud2_dir_speed", &env.cloud2_dir_speed)?;
+        self.f32_slice("environment.height_fog_scale", height_fog_scale)?;
+        self.f32_slice("environment.height_fog_rotation", height_fog_rotation)?;
+        self.f32_slice("environment.height_fog_scroll0", height_fog_scroll0)?;
+        self.f32_slice("environment.height_fog_scroll1", height_fog_scroll1)?;
+        self.u8(*height_fog_type);
+        self.f32("environment.cloud_scale", *cloud_scale)?;
+        self.f32_slice("environment.cloud1_dir_speed", cloud1_dir_speed)?;
+        self.f32_slice("environment.cloud2_dir_speed", cloud2_dir_speed)?;
         Ok(())
     }
 
@@ -594,10 +640,18 @@ impl CanonicalHasher {
         self.i32(frame.sim_offset_q16[1]);
         self.u64(frame.point_lights.len() as u64);
         for light in &frame.point_lights {
-            self.u32(light.id);
-            self.f32_slice("point_light.origin", &light.origin)?;
-            self.f32_slice("point_light.color", &light.color)?;
-            self.f32("point_light.radius", light.radius)?;
+            let PointLightDraw {
+                id,
+                origin,
+                color,
+                radius,
+                start_falloff,
+            } = light;
+            self.u32(*id);
+            self.f32_slice("point_light.origin", origin)?;
+            self.f32_slice("point_light.color", color)?;
+            self.f32("point_light.radius", *radius)?;
+            self.f32("point_light.start_falloff", *start_falloff)?;
         }
         Ok(())
     }

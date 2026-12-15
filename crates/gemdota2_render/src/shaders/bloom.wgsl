@@ -2,11 +2,6 @@
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var clamp_sampler: sampler;
 
-@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let triangle = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    return vec4f(triangle[index], 0.0, 1.0);
-}
-
 fn bright_extract(color: vec3f, bloom_scale: f32) -> vec3f {
     let c = clamp(color, vec3f(0.0), vec3f(65504.0));
     let lum = max(max(c.r, c.g), c.b);

@@ -2,7 +2,7 @@
 //! `OverlayPageId` slots (`BLUR`, `SCENE_PORTRAIT`, `SCENE_PARTICLE`) before
 //! final Panorama overlay compositing.
 use crate::{
-    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, VertexFamily, View,
+    BlurPass, Error, InstanceId, PageId, ParticleRow, SpriteDraw, Surface, View,
     cull,
     device::RenderDevice,
     gpu::*,
@@ -291,7 +291,6 @@ impl Offscreen {
                 Terrain0 {
                     frame: frame_buf,
                     slots,
-                    bones,
                     materials: parameters,
                     point_lights: &rd.empty_point_lights,
                     repeat_sampler: &surface.repeat_sampler,
@@ -365,7 +364,6 @@ impl Offscreen {
             let terrain_bind = Terrain0 {
                 frame: &frame_buf,
                 slots,
-                bones,
                 materials: parameters,
                 point_lights: &rd.empty_point_lights,
                 repeat_sampler: &surface.repeat_sampler,
@@ -909,60 +907,26 @@ impl Offscreen {
                     pass.draw(0..3, 0..1);
                     calls += 1;
                 }
-                let mut active_terrain: Option<bool> = None;
-                let mut active_chunk: Option<(VertexFamily, u16)> = None;
-                let mut active_pipe = None;
-                let mut active_mat = None;
-                for &(bucket_idx, vis_off, inst_count) in &self.draws_scratch[draw_range.clone()] {
-                    let entry = ctx.resident.entries[bucket_idx];
-                    let bucket = ctx.resident.buckets[bucket_idx];
-                    let draw = ctx.resident.draws[bucket_idx];
-                    let is_terrain = ctx.resident.materials.materials[bucket.material as usize]
-                        .surface
-                        == Surface::MultiBlend;
-                    if active_terrain != Some(is_terrain) {
-                        if is_terrain {
-                            pass.set_bind_group(0, &self.portrait_terrain_scenes[panel_idx], &[]);
-                            pass.set_bind_group(2, ctx.offscreen_terrain_lighting, &[]);
-                        } else {
-                            pass.set_bind_group(0, &self.portrait_scenes[panel_idx], &[]);
-                            pass.set_bind_group(2, ctx.offscreen_lighting, &[]);
-                        }
-                        active_terrain = Some(is_terrain);
-                    }
-                    let chunk_key = (entry.vertex_family, entry.chunk_index);
-                    if active_chunk != Some(chunk_key) {
-                        let (vb, ib) = ctx
-                            .resident
-                            .buffers_for(entry.vertex_family, entry.chunk_index);
-                        pass.set_vertex_buffer(0, vb.slice(..));
-                        pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                        active_chunk = Some(chunk_key);
-                    }
-                    let variant = ctx.surface.per_draw[bucket_idx];
-                    if active_pipe != Some(variant) {
-                        pass.set_pipeline(&ctx.surface.variants[variant]);
-                        active_pipe = Some(variant);
-                    }
-                    if active_mat != Some(bucket.material) {
-                        pass.set_bind_group(
-                            1,
-                            &ctx.resident.materials.bind_groups[bucket.material as usize],
-                            &[],
-                        );
-                        active_mat = Some(bucket.material);
-                    }
-                    pass.set_vertex_buffer(
-                        1,
-                        self.portrait_visible.slice(u64::from(vis_off) * 8..),
-                    );
-                    pass.draw_indexed(
-                        draw.first_index..draw.first_index + draw.index_count,
-                        0,
-                        0..inst_count,
-                    );
-                    calls += 1;
-                }
+                calls += crate::renderer::draw_bucket_list(
+                    &mut pass,
+                    ctx.resident,
+                    &ctx.surface.variants,
+                    Some(crate::renderer::BucketGroups {
+                        scene: &self.portrait_scenes[panel_idx],
+                        lighting: Some(ctx.offscreen_lighting),
+                        terrain_scene: &self.portrait_terrain_scenes[panel_idx],
+                        terrain_lighting: Some(ctx.offscreen_terrain_lighting),
+                    }),
+                    &self.portrait_visible,
+                    self.draws_scratch[draw_range.clone()]
+                        .iter()
+                        .map(|&(bucket_idx, vis_off, inst_count)| crate::renderer::BucketCall {
+                            bucket_idx,
+                            variant: ctx.surface.per_draw[bucket_idx],
+                            visible_offset: vis_off,
+                            mode: crate::renderer::BucketDrawMode::Direct(inst_count),
+                        }),
+                );
             }
             calls += self.blit_region_slot(
                 encoder,

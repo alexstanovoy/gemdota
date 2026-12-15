@@ -2,11 +2,6 @@
 @group(0) @binding(1) var sky_cube: texture_cube<f32>;
 @group(0) @binding(2) var clamp_sampler: sampler;
 
-@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
-    let triangle = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
-    return vec4f(triangle[index], 1.0, 1.0);
-}
-
 @fragment fn sky(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let st = position.xy / max(frame.viewport, vec2f(1.0));
     let ndc = vec2f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0);
@@ -17,7 +12,12 @@
     let raw = p1 - p0;
     let len = length(raw);
     let dir = select(vec3f(0.0, 0.0, 1.0), raw / len, len > 1e-6);
-    let texel = textureSampleLevel(sky_cube, clamp_sampler, dir, 0.0).rgb;
+    let yaw = -frame.spec_sky.y;
+    let cy = cos(yaw);
+    let sy = sin(yaw);
+    let rot = vec3f(dir.x * cy - dir.y * sy, dir.x * sy + dir.y * cy, dir.z);
+    let cube_dir = vec3f(rot.x, rot.z, rot.y);
+    let texel = textureSampleLevel(sky_cube, clamp_sampler, cube_dir, 0.0).rgb;
     let tint = select(vec3f(1.0), frame.sky.rgb, frame.shade.w > 0.0);
     return vec4f(max(texel * tint, vec3f(0.0)), 1.0);
 }

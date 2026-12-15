@@ -205,8 +205,8 @@ struct SurfacePipelineKey {
 #[derive(Default)]
 struct DeviceCaches {
     surface: BTreeMap<SurfacePipelineKey, wgpu::RenderPipeline>,
-    terrain: BTreeMap<(bool, bool, bool, u8, bool), wgpu::RenderPipeline>,
-    water: BTreeMap<(bool, bool, u8), wgpu::RenderPipeline>,
+    terrain: BTreeMap<(bool, bool, bool), wgpu::RenderPipeline>,
+    water: BTreeMap<bool, wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
     overlay: BTreeMap<
         u8,
@@ -662,6 +662,29 @@ impl RenderDevice {
         });
     }
 
+    fn cached_map<K: Ord + Copy, V: Clone>(
+        &self,
+        map: impl Fn(&DeviceCaches) -> &BTreeMap<K, V>,
+        map_mut: impl Fn(&mut DeviceCaches) -> &mut BTreeMap<K, V>,
+        key: K,
+        build: impl FnOnce() -> V,
+    ) -> V {
+        if let Some(hit) = self
+            .caches
+            .with(|caches| map(caches).get(&key).cloned())
+            .flatten()
+        {
+            return hit;
+        }
+        let compiled = build();
+        self.caches.with_mut(|caches| {
+            map_mut(caches)
+                .entry(key)
+                .or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
     pub(crate) fn surface_pipeline(
         &self,
         material: Material,
@@ -671,10 +694,10 @@ impl RenderDevice {
         mirrored: bool,
     ) -> wgpu::RenderPipeline {
         if material.surface == Surface::Water {
-            return self.water_pipeline(material, fixed, family);
+            return self.water_pipeline(material);
         }
         if material.surface == Surface::MultiBlend {
-            return self.terrain_pipeline(material, shadow, fixed, family, mirrored);
+            return self.terrain_pipeline(material, shadow, mirrored);
         }
         let key = SurfacePipelineKey {
             shadow,
@@ -685,141 +708,101 @@ impl RenderDevice {
             mirrored,
             overlay_bias: !shadow && material.overlay_bias,
         };
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.surface.get(&key).cloned())
-            .flatten()
-        {
-            return p;
-        }
         let pipe_layout = if shadow {
             &self.surface_depth_layout
         } else {
             &self.surface_main_layout
         };
-        let compiled = pipeline::create_surface_pipeline(
-            &self.device,
-            &self.surface_module,
-            pipe_layout,
-            pipeline::SurfacePipelineSpec {
-                material,
-                shadow,
-                fixed,
-                family,
-                mirrored,
+        self.cached_map(
+            |c| &c.surface,
+            |c| &mut c.surface,
+            key,
+            || {
+                pipeline::create_geometry_pipeline(
+                    &self.device,
+                    &self.surface_module,
+                    pipe_layout,
+                    pipeline::SurfacePipelineSpec {
+                        material,
+                        shadow,
+                        fixed,
+                        family,
+                        mirrored,
+                    },
+                )
             },
-        );
-        self.caches.with_mut(|caches| {
-            caches
-                .surface
-                .entry(key)
-                .or_insert_with(|| compiled.clone());
-        });
-        compiled
+        )
     }
 
     pub(crate) fn terrain_pipeline(
         &self,
         material: Material,
         shadow: bool,
-        fixed: bool,
-        family: VertexFamily,
         mirrored: bool,
     ) -> wgpu::RenderPipeline {
-        let key = (
-            shadow,
-            material.double_sided,
-            fixed && family == VertexFamily::Skinned,
-            family as u8,
-            mirrored,
-        );
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.terrain.get(&key).cloned())
-            .flatten()
-        {
-            return p;
-        }
+        let key = (shadow, material.double_sided, mirrored);
         let pipe_layout = if shadow {
             &self.terrain_depth_layout
         } else {
             &self.terrain_main_layout
         };
-        let compiled = pipeline::create_terrain_pipeline(
-            &self.device,
-            &self.terrain_module,
-            pipe_layout,
-            pipeline::SurfacePipelineSpec {
-                material,
-                shadow,
-                fixed,
-                family,
-                mirrored,
+        self.cached_map(
+            |c| &c.terrain,
+            |c| &mut c.terrain,
+            key,
+            || {
+                pipeline::create_geometry_pipeline(
+                    &self.device,
+                    &self.terrain_module,
+                    pipe_layout,
+                    pipeline::SurfacePipelineSpec {
+                        material,
+                        shadow,
+                        fixed: false,
+                        family: VertexFamily::Terrain,
+                        mirrored,
+                    },
+                )
             },
-        );
-        self.caches.with_mut(|caches| {
-            caches
-                .terrain
-                .entry(key)
-                .or_insert_with(|| compiled.clone());
-        });
-        compiled
+        )
     }
 
-    pub(crate) fn water_pipeline(
-        &self,
-        material: Material,
-        fixed: bool,
-        family: VertexFamily,
-    ) -> wgpu::RenderPipeline {
-        let key = (
+    pub(crate) fn water_pipeline(&self, material: Material) -> wgpu::RenderPipeline {
+        self.cached_map(
+            |c| &c.water,
+            |c| &mut c.water,
             material.double_sided,
-            fixed && family == VertexFamily::Skinned,
-            family as u8,
-        );
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.water.get(&key).cloned())
-            .flatten()
-        {
-            return p;
-        }
-        let compiled = pipeline::create_water_pipeline(
-            &self.device,
-            &self.water_module,
-            &self.water_main_layout,
-            material,
-            fixed,
-            family,
-        );
-        self.caches.with_mut(|caches| {
-            caches.water.entry(key).or_insert_with(|| compiled.clone());
-        });
-        compiled
+            || {
+                pipeline::create_geometry_pipeline(
+                    &self.device,
+                    &self.water_module,
+                    &self.water_main_layout,
+                    pipeline::SurfacePipelineSpec {
+                        material,
+                        shadow: false,
+                        fixed: false,
+                        family: VertexFamily::Static,
+                        mirrored: false,
+                    },
+                )
+            },
+        )
     }
 
     pub(crate) fn composite_pipeline(&self, format: PageFormat) -> wgpu::RenderPipeline {
-        let key = format as u8;
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.composite.get(&key).cloned())
-            .flatten()
-        {
-            return p;
-        }
-        let compiled = pipeline::create_composite_pipeline(
-            &self.device,
-            &self.post_module,
-            &self.post_pipeline_layout,
-            format,
-        );
-        self.caches.with_mut(|caches| {
-            caches
-                .composite
-                .entry(key)
-                .or_insert_with(|| compiled.clone());
-        });
-        compiled
+        self.cached_map(
+            |c| &c.composite,
+            |c| &mut c.composite,
+            format as u8,
+            || {
+                pipeline::create_composite_pipeline(
+                    &self.device,
+                    &self.post_module,
+                    &self.post_pipeline_layout,
+                    format,
+                )
+            },
+        )
     }
 
     pub(crate) fn overlay_pipelines(
@@ -830,27 +813,19 @@ impl RenderDevice {
         wgpu::RenderPipeline,
         wgpu::RenderPipeline,
     ) {
-        let key = format as u8;
-        if let Some(triple) = self
-            .caches
-            .with(|caches| caches.overlay.get(&key).cloned())
-            .flatten()
-        {
-            return triple;
-        }
-        let compiled = overlay::create_overlay_pipelines(
-            &self.device,
-            &self.overlay_module,
-            &self.overlay_pipeline_layout,
-            format,
-        );
-        self.caches.with_mut(|caches| {
-            caches
-                .overlay
-                .entry(key)
-                .or_insert_with(|| (compiled.0.clone(), compiled.1.clone(), compiled.2.clone()));
-        });
-        compiled
+        self.cached_map(
+            |c| &c.overlay,
+            |c| &mut c.overlay,
+            format as u8,
+            || {
+                overlay::create_overlay_pipelines(
+                    &self.device,
+                    &self.overlay_module,
+                    &self.overlay_pipeline_layout,
+                    format,
+                )
+            },
+        )
     }
 
     fn cached_compute(

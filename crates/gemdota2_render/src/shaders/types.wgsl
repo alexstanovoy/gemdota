@@ -21,6 +21,9 @@ struct GpuFrame {
     fog: vec4f,
     veil: vec4f,
     ambient_unscaled: vec4f,
+    shade_unscaled: vec4f,
+    spec_sky: vec4f,
+    camera_forward: vec4f,
     height_fog_color: vec4f,
     height_fog_params: vec4f,
     height_fog_layers: vec4f,
@@ -32,7 +35,7 @@ struct GpuFrame {
 
 struct GpuPointLight {
     origin_radius: vec4f,
-    color_pad: vec4f,
+    color_falloff: vec4f,
 }
 
 struct GpuSlot {
@@ -303,8 +306,158 @@ fn point_light_irradiance(world: vec3f, normal: vec3f, pl: GpuPointLight) -> vec
     }
     let dist = sqrt(max(dist_sq, 1e-6));
     let ndl = saturate(dot(normal, delta / dist));
-    let ratio = dist / r;
-    let win = max(1.0 - ratio * ratio, 0.0);
-    let atten = (win * win) / (1.0 + 4.0 * ratio * ratio);
-    return pl.color_pad.rgb * (ndl * atten);
+    let atten = smoothstep(0.0, max(pl.color_falloff.w, 1e-4), saturate((r - dist) / r));
+    return pl.color_falloff.rgb * (ndl * atten);
+}
+
+fn slot_rotation(slot: GpuSlot, fraction: u32) -> vec4f {
+    let t = f32(fraction) / 65536.0;
+    var rotation = normalize(mix(slot.rotation_from, slot.rotation_to, t));
+    let yaw = facing(slot, fraction);
+    if yaw != 0 {
+        let half_angle = f32(yaw) * (3.141592653589793 / 65536.0);
+        let twist = rotation * cos(half_angle);
+        rotation = twist + vec4f(-rotation.y, rotation.x, rotation.w, -rotation.z) * sin(half_angle);
+    }
+    return rotation;
+}
+
+fn slot_world_pos(slot: GpuSlot, fraction: u32, rotation: vec4f, local: vec3f) -> vec3f {
+    let t = f32(fraction) / 65536.0;
+    let scale = mix(slot.scale.x, slot.scale.y, t);
+    return rotate(rotation, local * scale) + vec3f(origin(slot, fraction)) / 65536.0;
+}
+
+fn shadow_and_clouds(
+    world: vec3f,
+    light_camera: mat4x4f,
+    cloud_params: vec4f,
+    cloud_dirs: vec4f,
+    time_x: f32,
+    shadow: texture_depth_2d,
+    compare: sampler_comparison,
+    clouds: texture_2d_array<f32>,
+    repeat_sampler: sampler,
+    apply_clouds: bool,
+) -> f32 {
+    var vis = 1.0;
+    let clip = light_camera * vec4f(world, 1.0);
+    let p = clip.xyz / clip.w;
+    let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
+    let inside = all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0)) && p.z >= 0.0 && p.z <= 1.0;
+    if inside {
+        let ref_z = max(p.z - 0.001, 0.0);
+        let step = 1.0 / vec2f(textureDimensions(shadow));
+        let corners = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, -step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, -step.y), ref_z);
+        let edges = textureSampleCompareLevel(shadow, compare, uv + vec2f(step.x, 0.0), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(-step.x, 0.0), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, -step.y), ref_z)
+            + textureSampleCompareLevel(shadow, compare, uv + vec2f(0.0, step.y), ref_z);
+        let center = textureSampleCompareLevel(shadow, compare, uv, ref_z);
+        vis = corners * 0.07490636 + edges * 0.1235955 + center * 0.2059925;
+    }
+    let inv_s = cloud_params.x;
+    if apply_clouds && inv_s > 0.0 {
+        let uv1 = world.xy * inv_s + cloud_dirs.xy * (cloud_params.y * inv_s * time_x);
+        let uv2 = world.xy * inv_s + cloud_dirs.zw * (cloud_params.z * inv_s * time_x);
+        let c1 = textureSampleLevel(clouds, repeat_sampler, uv1, 0u, 0.0).r;
+        let c2 = textureSampleLevel(clouds, repeat_sampler, uv2, 0u, 0.0).g;
+        vis *= saturate(min(c1, c2));
+    }
+    return vis;
+}
+
+fn fow_visibility_5tap(sight: texture_2d<f32>, clamp_sampler: sampler, uv: vec2f) -> f32 {
+    let center = textureSampleLevel(sight, clamp_sampler, uv, 0.0).r;
+    let step = 1.0 / vec2f(textureDimensions(sight));
+    let neighbors = textureSampleLevel(sight, clamp_sampler, uv + vec2f(step.x, 0.0), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(step.x, 0.0), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv + vec2f(0.0, step.y), 0.0).r
+        + textureSampleLevel(sight, clamp_sampler, uv - vec2f(0.0, step.y), 0.0).r;
+    let filtered = (center * 4.0 + neighbors) * 0.125;
+    return mix(center, filtered, saturate(filtered * 1000.0));
+}
+
+fn apply_fow_transfer(
+    lit: vec3f,
+    visibility: f32,
+    fog_light: f32,
+    veil_rgb: vec3f,
+    veil_darkness: f32,
+) -> vec3f {
+    if visibility >= 1.0 {
+        return lit;
+    }
+    let lum = max(dot(lit, vec3f(0.3, 0.59, 0.11)), 0.0);
+    let fow_scale = select(fog_light, veil_darkness * 0.035, veil_darkness > 0.0);
+    let fow_tint = select(veil_rgb, veil_rgb * (veil_darkness * 0.6375), veil_darkness > 0.0);
+    let fow_luma = max(pow(max(lum, 1e-6), 0.1), 0.5);
+    let fogged = lit * fow_scale + fow_tint * fow_luma;
+    return mix(fogged, lit, visibility);
+}
+
+fn shade_global_lit(
+    diffuse_color: vec3f,
+    n: vec3f,
+    eye: vec3f,
+    shadow_factor: f32,
+    spec_mask_rgb: vec3f,
+    spec_exp: f32,
+    self_illum: f32,
+    bloom_mask: f32,
+    ambient_scale: f32,
+    local_light: vec3f,
+    has_env: bool,
+    light_dir: vec3f,
+    sun_rgb: vec3f,
+    sun_scale: f32,
+    amb_rgb: vec3f,
+    amb_dir: vec3f,
+    amb_shadow_amt: f32,
+    shade_rgb: vec3f,
+    ground_rgb: vec3f,
+    spec_rgb_env: vec3f,
+    spec_dir_env: vec3f,
+    spec_indep: f32,
+) -> vec3f {
+    let nl = saturate(dot(n, light_dir));
+    let reach = shadow_factor * nl;
+    let direct = sun_rgb * reach;
+    let luma_w = vec3f(0.2125, 0.7154, 0.0721);
+    var indirect = amb_rgb;
+    var spec_dir = light_dir;
+    var spec_color = sun_rgb;
+    if has_env {
+        let amb1_desat = mix(amb_rgb, vec3f(dot(amb_rgb, luma_w)), bloom_mask);
+        let hemi = mix(ground_rgb, shade_rgb, n.z * 0.5 + 0.5);
+        let hemi_desat = mix(hemi, vec3f(dot(hemi, luma_w)), bloom_mask);
+        let amb_shadow = mix(1.0, shadow_factor, amb_shadow_amt);
+        let sky = amb1_desat * saturate(dot(n, amb_dir)) * amb_shadow;
+        indirect = sky + hemi_desat * (1.0 - reach);
+        spec_dir = spec_dir_env;
+        spec_color = spec_rgb_env;
+    }
+    var spec_term = vec3f(0.0);
+    if spec_exp > 0.0 {
+        let r_dot_l = saturate(dot(spec_dir, reflect(-eye, n)));
+        let spec_pow = select(0.0, pow(max(r_dot_l, 1e-6), spec_exp), r_dot_l > 0.0);
+        spec_term = spec_color * spec_mask_rgb * spec_pow;
+    }
+    let indep = select(1.0, saturate(spec_indep), has_env);
+    let albedo = diffuse_color + spec_term * (1.0 - indep);
+    let indep_spec = select(
+        spec_term * shadow_factor,
+        spec_term * sun_scale * indep * shadow_factor,
+        has_env,
+    );
+    let lit = albedo * (indirect * ambient_scale + direct + local_light) + indep_spec;
+    return mix(lit, albedo, self_illum);
+}
+
+@vertex fn fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let triangle = array(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    return vec4f(triangle[index], 0.0, 1.0);
 }
