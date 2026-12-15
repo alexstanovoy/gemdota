@@ -38,82 +38,79 @@ pub(super) fn cook_heightfield(
     let mut grid = vec![UNVISITED; side * side];
     let mut hits = 0usize;
 
-    // Pass 1: authored terrain (`multiblend` / `dota_terrain`) and `water_dota` meshes.
-    // Pass 2 (fallback for maps without multiblend, e.g. hero_demo): low ground meshes.
-    for terrain_only in [true, false] {
-        if !terrain_only && hits > side * side / 8 {
-            break;
+    // Rasterize strictly authored terrain (`multiblend` / `dota_terrain`) and `water_dota`
+    // surfaces, excluding trees, props, buildings, foliage, and decorations.
+    for prop in &data.geometry.placements {
+        if prop.classname.as_deref() == Some("ent_dota_tree") {
+            continue;
         }
-        for prop in &data.geometry.placements {
-            let override_has_terrain = prop
-                .material_overrides
-                .iter()
-                .any(|o| is_terrain_material_path(install, &mut mat_cache, &o.material));
-            if terrain_only
-                && !override_has_terrain
-                && !model_references_terrain(
-                    install,
-                    &mut mat_cache,
-                    &mut model_has_terrain,
-                    &prop.model,
-                )
+        let override_has_terrain = prop
+            .material_overrides
+            .iter()
+            .any(|o| is_terrain_material_path(install, &mut mat_cache, &o.material));
+        if !override_has_terrain
+            && !model_references_terrain(
+                install,
+                &mut mat_cache,
+                &mut model_has_terrain,
+                &prop.model,
+            )
+        {
+            continue;
+        }
+        let key = compiled(&prop.model);
+        let cached = decoded_models
+            .entry(key)
+            .or_insert_with(|| decode_height_model(install, &mut mat_cache, &prop.model));
+        let Some(cached) = cached.as_ref() else {
+            continue;
+        };
+        let Some(transform) = convert_transform(prop.transform) else {
+            continue;
+        };
+        let model = &cached.model;
+        let Some(lod) = model.levels().next() else {
+            continue;
+        };
+        let skin = resolve_skin(model, prop.skin.as_deref());
+        let body = entity_body(lumps, prop.source);
+        let mask = model.body_mask(body).unwrap_or(model.default_mask);
+
+        for (mi, mesh) in model.meshes.iter().enumerate() {
+            if mesh.lod_mask & (1_u64 << lod.bit()) == 0
+                || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
             {
                 continue;
             }
-            let key = compiled(&prop.model);
-            let cached = decoded_models
-                .entry(key)
-                .or_insert_with(|| decode_height_model(install, &mut mat_cache, &prop.model));
-            let Some(cached) = cached.as_ref() else {
-                continue;
-            };
-            let Some(transform) = convert_transform(prop.transform) else {
-                continue;
-            };
-            let model = &cached.model;
-            let Some(lod) = model.levels().next() else {
-                continue;
-            };
-            let skin = resolve_skin(model, prop.skin.as_deref());
-            let body = entity_body(lumps, prop.source);
-            let mask = model.body_mask(body).unwrap_or(model.default_mask);
-
-            for (mi, mesh) in model.meshes.iter().enumerate() {
-                if mesh.lod_mask & (1_u64 << lod.bit()) == 0
-                    || (mesh.group_mask != 0 && mesh.group_mask & mask == 0)
-                {
+            for (di, primitive) in mesh.primitives.iter().enumerate() {
+                if prop.draw_call.is_some_and(|d| mi != 0 || di != d) {
                     continue;
                 }
-                for (di, primitive) in mesh.primitives.iter().enumerate() {
-                    if prop.draw_call.is_some_and(|d| mi != 0 || di != d) {
-                        continue;
-                    }
-                    let is_terrain = prop
-                        .material_overrides
-                        .iter()
-                        .find(|o| o.mesh == mi && o.draw_call.is_none_or(|d| d == di))
-                        .map(|o| is_terrain_material_path(install, &mut mat_cache, &o.material))
-                        .unwrap_or_else(|| {
-                            model
-                                .material(primitive, skin)
-                                .and_then(|link| cached.terrain_materials.get(&link).copied())
-                                .unwrap_or(false)
-                        });
-                    if terrain_only && !is_terrain {
-                        continue;
-                    }
-                    let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
-                        continue;
-                    };
-                    let mut raster = HeightRaster {
-                        grid: &mut grid,
-                        side,
-                        min_x_q16: i128::from(min_x) << 16,
-                        min_y_q16: i128::from(min_y) << 16,
-                        cell_q16: i128::from(cell_q16),
-                    };
-                    hits += raster.triangles(buffer, &primitive.indices, transform, !terrain_only);
+                let is_terrain = prop
+                    .material_overrides
+                    .iter()
+                    .find(|o| o.mesh == mi && o.draw_call.is_none_or(|d| d == di))
+                    .map(|o| is_terrain_material_path(install, &mut mat_cache, &o.material))
+                    .unwrap_or_else(|| {
+                        model
+                            .material(primitive, skin)
+                            .and_then(|link| cached.terrain_materials.get(&link).copied())
+                            .unwrap_or(false)
+                    });
+                if !is_terrain {
+                    continue;
                 }
+                let Some(buffer) = mesh.buffers.get(usize::from(primitive.vertices)) else {
+                    continue;
+                };
+                let mut raster = HeightRaster {
+                    grid: &mut grid,
+                    side,
+                    min_x_q16: i128::from(min_x) << 16,
+                    min_y_q16: i128::from(min_y) << 16,
+                    cell_q16: i128::from(cell_q16),
+                };
+                hits += raster.triangles(buffer, &primitive.indices, transform);
             }
         }
     }
@@ -122,10 +119,11 @@ pub(super) fn cook_heightfield(
         return None;
     }
 
+    const MIN_VALID_GROUND_Q16: i32 = -1000 << 16;
     let mut sum = 0_i128;
     let mut count = 0_i128;
     for &z in &grid {
-        if z != UNVISITED {
+        if z != UNVISITED && z > MIN_VALID_GROUND_Q16 {
             sum += i128::from(z);
             count += 1;
         }
@@ -302,15 +300,12 @@ impl HeightRaster<'_> {
         buffer: &VertexBuffer,
         indices: &[u32],
         transform: [[i64; 4]; 3],
-        filter_ground: bool,
     ) -> usize {
         let mut hits = 0usize;
         let side = self.side;
         let last = (side - 1) as i128;
         let max_grid_x = self.min_x_q16 + last * self.cell_q16;
         let max_grid_y = self.min_y_q16 + last * self.cell_q16;
-        let min_z_ground = -512_i128 << 16;
-        let max_z_ground = 768_i128 << 16;
 
         for &[a, b, c] in indices.as_chunks::<3>().0 {
             let (Some(pa), Some(pb), Some(pc)) = (
@@ -323,14 +318,6 @@ impl HeightRaster<'_> {
             let p0 = transform_point(transform, pa);
             let p1 = transform_point(transform, pb);
             let p2 = transform_point(transform, pc);
-
-            if filter_ground {
-                let max_z = p0[2].max(p1[2]).max(p2[2]);
-                let min_z = p0[2].min(p1[2]).min(p2[2]);
-                if max_z > max_z_ground || min_z < min_z_ground {
-                    continue;
-                }
-            }
 
             let tri_min_x = p0[0].min(p1[0]).min(p2[0]);
             let tri_max_x = p0[0].max(p1[0]).max(p2[0]);
@@ -404,7 +391,7 @@ impl HeightRaster<'_> {
 
 fn fill_missing_cells(grid: &mut [i32], side: usize, fallback: i32) {
     let mut next = grid.to_vec();
-    for _ in 0..16 {
+    for _ in 0..64 {
         let mut remaining = 0usize;
         for y in 0..side {
             for x in 0..side {

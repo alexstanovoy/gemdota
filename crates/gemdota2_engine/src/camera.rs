@@ -1,6 +1,6 @@
 //! Closed-form fixed-point camera rig and terrain elevation queries.
 //! Panning is anchored at input edges so sampling at any instant is rate-independent.
-use crate::api::{Camera, Instant, PickError, WorldPoint};
+use crate::api::{Camera, Duration, Instant, PickError, WorldPoint};
 use alloc::vec::Vec;
 use dotaoss_proto::{Angle, Fixed, Vec2};
 
@@ -31,6 +31,50 @@ const FOCAL_SCALE: u64 = 1_000_000;
 const FOCAL_RATIO_DEFAULT: i64 = 952_099;
 const FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
 const FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
+// Binary client camera height-smoothing ConVars verified against Dota 2 7.42a (build 7029):
+//   dota_camera_smooth_count = 8 (17x17 grid, offsets -8..=+8)
+//   dota_camera_smooth_distance = 96.0 (sample step = 1.5 * 96 = 144 world units -> 2304x2304 footprint)
+//   dota_camera_terrain_sample_timer_duration = 0.1 s
+//   dota_camera_z_interp_speed = 10.0 s^-1
+//   valid ground height threshold: z > -1000.0
+const CAMERA_SMOOTH_HALF_EXTENT: i32 = 8;
+const CAMERA_SMOOTH_STEP_Q16: i32 = 144 << 16;
+const CAMERA_VALID_GROUND_MIN_Q16: i32 = -1000 << 16;
+const CAMERA_TERRAIN_SAMPLE_PERIOD_NS: u64 = 100_000_000;
+const CAMERA_Z_DECAY_SATURATE_NS: u64 = 2_500_000_000;
+const Q30: u64 = 1 << 30;
+
+/// Exact pure-integer Q0.30 evaluation of `exp(-10.0 * elapsed_ns / 1e9)` using argument
+/// reduction (`r <= 1/16`) and a 6th-order Taylor polynomial in Q0.40 (< 1 ULP error in Q0.30).
+fn exp_neg_10_q30(elapsed_ns: u64) -> u64 {
+    if elapsed_ns == 0 {
+        return Q30;
+    }
+    if elapsed_ns >= CAMERA_Z_DECAY_SATURATE_NS {
+        return 0;
+    }
+    const ONE_Q40: u128 = 1_u128 << 40;
+    const LIMIT_Q40: u128 = ONE_Q40 >> 4; // 1/16
+    // x = 10 * elapsed_ns / 1_000_000_000 = elapsed_ns / 100_000_000
+    let mut r = (u128::from(elapsed_ns) << 40) / 100_000_000_u128;
+    let mut shifts = 0_u32;
+    while r > LIMIT_Q40 {
+        r >>= 1;
+        shifts += 1;
+    }
+    let t1 = r;
+    let t2 = (r * r) >> 40;
+    let t3 = (t2 * r) >> 40;
+    let t4 = (t3 * r) >> 40;
+    let t5 = (t4 * r) >> 40;
+    let t6 = (t5 * r) >> 40;
+    let mut y = ONE_Q40 - t1 + (t2 / 2) - (t3 / 6) + (t4 / 24) - (t5 / 120) + (t6 / 720);
+    for _ in 0..shifts {
+        y = (y * y + (ONE_Q40 >> 1)) >> 40;
+    }
+    let rounded = (y + (1_u128 << 9)) >> 10;
+    u64::try_from(rounded.min(u128::from(Q30))).unwrap_or(Q30)
+}
 
 /// Pure fixed-point heightfield supplying terrain elevation and ray-terrain depth.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +174,46 @@ impl TerrainGrid {
         }
     }
 
+    /// Sample the Dota 2 `7.42a` (`build 7029`) `17x17` (`step = 144`) smooth camera ground
+    /// elevation around `focus`, averaging valid ground cells (`z > -1000`).
+    #[must_use]
+    pub fn smooth_camera_height(&self, focus: Vec2) -> Fixed {
+        match self {
+            Self::Flat(z) => *z,
+            Self::Grid { .. } => {
+                let mut sum = 0_i128;
+                let mut count = 0_i128;
+                for iy in -CAMERA_SMOOTH_HALF_EXTENT..=CAMERA_SMOOTH_HALF_EXTENT {
+                    let y = focus
+                        .y
+                        .raw
+                        .saturating_add(iy.saturating_mul(CAMERA_SMOOTH_STEP_Q16));
+                    for ix in -CAMERA_SMOOTH_HALF_EXTENT..=CAMERA_SMOOTH_HALF_EXTENT {
+                        let x = focus
+                            .x
+                            .raw
+                            .saturating_add(ix.saturating_mul(CAMERA_SMOOTH_STEP_Q16));
+                        let z = self.height_at(Vec2 {
+                            x: Fixed { raw: x },
+                            y: Fixed { raw: y },
+                        });
+                        if z.raw > CAMERA_VALID_GROUND_MIN_Q16 {
+                            sum += i128::from(z.raw);
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    Fixed {
+                        raw: (sum / count).clamp(i128::from(i32::MIN), i128::from(i32::MAX)) as i32,
+                    }
+                } else {
+                    self.height_at(focus)
+                }
+            }
+        }
+    }
+
     /// Compute exact camera forward depth where the physical pixel ray strikes the terrain.
     pub fn ray_depth(&self, camera: &Camera, pixel: [u32; 2]) -> Result<Fixed, PickError> {
         let eye = camera.eye().raw();
@@ -200,6 +284,14 @@ impl TerrainGrid {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SmoothHeight {
+    current_q16: i64,
+    target_q16: i64,
+    last_step_at: Instant,
+    last_sample_at: Instant,
+}
+
 /// Interactive Dota camera controlled by edge pan, keyboard pan, zoom and hero lock.
 /// All motion is a pure closed-form function of `Instant`, with zero frame-delta accumulation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +309,7 @@ pub struct CameraRig {
     edge_pan_enabled: bool,
     zoom_enabled: bool,
     hold_select_to_follow: bool,
+    smooth_z: Option<SmoothHeight>,
 }
 
 impl CameraRig {
@@ -236,6 +329,7 @@ impl CameraRig {
             edge_pan_enabled: true,
             zoom_enabled: true,
             hold_select_to_follow: true,
+            smooth_z: None,
         }
     }
 
@@ -471,6 +565,62 @@ impl CameraRig {
     pub fn center_on(&mut self, at: Instant, target: Vec2) {
         self.anchor_focus = self.clamp([i64::from(target.x.raw), i64::from(target.y.raw)]);
         self.anchor_at = at;
+        self.smooth_z = None;
+    }
+
+    /// Clear cached smooth camera ground height so the next query snaps to the active terrain.
+    pub fn reset_height(&mut self) {
+        self.smooth_z = None;
+    }
+
+    /// Advance Dota 2 `7.42a` smooth camera ground Z:
+    /// - Following a hero tracks the hero's ground elevation directly.
+    /// - Free camera samples the `17x17` (`step = 144`) ground grid on a `0.1 s` cadence
+    ///   and smoothly interpolates toward the target height with rate-independent decay `1 - exp(-10 * elapsed)`.
+    pub fn update_height(&mut self, at: Instant, terrain: &TerrainGrid, hero_pos: Option<Vec2>) {
+        if self.follow {
+            let focus = hero_pos.unwrap_or_else(|| self.focus_at(at));
+            let z = i64::from(terrain.height_at(focus).raw);
+            self.smooth_z = Some(SmoothHeight {
+                current_q16: z,
+                target_q16: z,
+                last_step_at: at,
+                last_sample_at: at,
+            });
+            return;
+        }
+        let focus = self.focus_at(at);
+        let Some(state) = &mut self.smooth_z else {
+            let z = i64::from(terrain.smooth_camera_height(focus).raw);
+            self.smooth_z = Some(SmoothHeight {
+                current_q16: z,
+                target_q16: z,
+                last_step_at: at,
+                last_sample_at: at,
+            });
+            return;
+        };
+        if let Ok(since_sample) = at.since(state.last_sample_at)
+            && since_sample.nanos() >= CAMERA_TERRAIN_SAMPLE_PERIOD_NS
+        {
+            state.target_q16 = i64::from(terrain.smooth_camera_height(focus).raw);
+            let steps = since_sample.nanos() / CAMERA_TERRAIN_SAMPLE_PERIOD_NS;
+            let advance = steps.saturating_mul(CAMERA_TERRAIN_SAMPLE_PERIOD_NS);
+            state.last_sample_at = state
+                .last_sample_at
+                .after(Duration::from_nanos(advance))
+                .unwrap_or(at);
+        }
+        if let Ok(elapsed) = at.since(state.last_step_at) {
+            let ns = elapsed.nanos();
+            if ns > 0 {
+                let decay = exp_neg_10_q30(ns);
+                let diff = i128::from(state.current_q16 - state.target_q16);
+                let next_diff = (diff * i128::from(decay)) / i128::from(Q30);
+                state.current_q16 = state.target_q16 + next_diff as i64;
+                state.last_step_at = at;
+            }
+        }
     }
 
     pub fn set_follow(&mut self, at: Instant, follow: bool, hero_pos: Option<Vec2>) {
@@ -484,7 +634,7 @@ impl CameraRig {
         self.follow = follow;
     }
 
-    /// Evaluate the active ground focus point (including terrain height) at `at`.
+    /// Evaluate the active ground focus point (including smoothed terrain height) at `at`.
     #[must_use]
     pub fn focus_point(
         &self,
@@ -492,12 +642,20 @@ impl CameraRig {
         terrain: &TerrainGrid,
         hero_pos: Option<Vec2>,
     ) -> WorldPoint {
-        let focus = if self.follow {
-            hero_pos.unwrap_or_else(|| self.focus_at(at))
-        } else {
-            self.focus_at(at)
+        if self.follow {
+            let focus = hero_pos.unwrap_or_else(|| self.focus_at(at));
+            return WorldPoint::at(focus, terrain.height_at(focus));
+        }
+        let focus = self.focus_at(at);
+        let z = match self.smooth_z {
+            Some(state) => Fixed {
+                raw: state
+                    .current_q16
+                    .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+            },
+            None => terrain.smooth_camera_height(focus),
         };
-        WorldPoint::at(focus, terrain.height_at(focus))
+        WorldPoint::at(focus, z)
     }
 
     /// Construct the exact fixed-point `picking::Camera` at `at` over `terrain`.

@@ -164,6 +164,164 @@ fn hero_demo_world_cooks_lighting_gracefully() {
 }
 
 #[test]
+fn heightfield_excludes_trees_and_props_on_demo_and_dota() {
+    let dota = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let demo_root = dota.parent().unwrap().join("dota_addons/hero_demo");
+    let cases = [
+        (
+            "demo",
+            Install::open(&dota)
+                .unwrap()
+                .overlay_at(&demo_root, "maps/hero_demo_main.vpk")
+                .unwrap()
+                .overlay_dir(&demo_root)
+                .unwrap(),
+            "maps/hero_demo_main/world.vwrld_c",
+        ),
+        (
+            "dota",
+            Install::open(&dota)
+                .unwrap()
+                .overlay("maps/dota.vpk")
+                .unwrap(),
+            "maps/dota/world.vwrld_c",
+        ),
+    ];
+    for (label, install, world_path) in cases {
+        let mut plan = Plan::new(Tier::Bc, 0);
+        let world = plan.place_world(&install, world_path).unwrap();
+        let hf = world.heightfield.as_ref().expect("cooked heightfield");
+        let sim_off = world.map_frame.expect("cooked map frame").sim_offset;
+        let min_h = hf.heights.iter().copied().min().unwrap() as f64 / 65536.0;
+        let max_h = hf.heights.iter().copied().max().unwrap() as f64 / 65536.0;
+        assert!(
+            min_h >= -4096.0 && max_h <= 1088.0,
+            "{label}: heightfield range [{min_h:.1}, {max_h:.1}] out of terrain bounds"
+        );
+
+        let stride = hf.size[0] as usize;
+        // Compare HeightField elevation at every ent_dota_tree XY against the tree's authored
+        // base ground origin Z from the entity lump — proves tree canopies are never rasterized.
+        let lumps = install.entities(world_path).unwrap();
+        let mut tree_deltas = Vec::new();
+        let mut max_tree_z = f64::NEG_INFINITY;
+        for entity in lumps.iter().flat_map(|l| &l.entities) {
+            if entity.get("classname").and_then(|v| v.as_str()) != Some("ent_dota_tree") {
+                continue;
+            }
+            let Some(origin_val) = entity.get("origin") else {
+                continue;
+            };
+            let coords: Vec<f64> = if let Some(arr) = origin_val.as_array() {
+                arr.iter().filter_map(|v| v.as_f64()).collect()
+            } else if let Some(s) = origin_val.as_str() {
+                s.split_whitespace()
+                    .filter_map(|t| t.parse::<f64>().ok())
+                    .collect()
+            } else {
+                continue;
+            };
+            if coords.len() < 3 {
+                continue;
+            }
+            let sx = coords[0] + f64::from(sim_off[0]);
+            let sy = coords[1] + f64::from(sim_off[1]);
+            let gx = (((sx - f64::from(hf.min_xy[0])) * 65536.0) / f64::from(hf.cell_q16))
+                .round()
+                .clamp(0.0, (hf.size[0] - 1) as f64) as usize;
+            let gy = (((sy - f64::from(hf.min_xy[1])) * 65536.0) / f64::from(hf.cell_q16))
+                .round()
+                .clamp(0.0, (hf.size[1] - 1) as f64) as usize;
+            let z = f64::from(hf.heights[gy * stride + gx]) / 65536.0;
+            max_tree_z = max_tree_z.max(z);
+            tree_deltas.push((z - coords[2]).abs());
+        }
+        assert!(!tree_deltas.is_empty());
+        tree_deltas.sort_by(|a, b| a.total_cmp(b));
+        let median_delta = tree_deltas[tree_deltas.len() / 2];
+        let p95_delta = tree_deltas[tree_deltas.len() * 95 / 100];
+        println!(
+            "{label}: hf=[{min_h:.1}, {max_h:.1}] trees={} max_tree_z={max_tree_z:.1} median_abs_delta={median_delta:.1} p95_abs_delta={p95_delta:.1}",
+            tree_deltas.len(),
+        );
+        // Before the fix, demo trees had median Z=311 (+183 above Z=128 ground) and max Z=547.
+        assert!(
+            median_delta <= 16.0,
+            "{label}: median |HF - tree_base_z| = {median_delta:.1} exceeds ground tolerance"
+        );
+        if label == "demo" {
+            assert!(
+                max_tree_z <= 320.0,
+                "demo trees spiked to {max_tree_z:.1} (expected ground Z <= 320)"
+            );
+        }
+    }
+}
+
+#[test]
+fn hero_demo_pack_cooks_minimap_overview_and_bounds() {
+    use gemdota2_assets::{
+        AssetState, Assets, Cache, Epoch,
+        cook::{CookOptions, HeroSelection, MapChoice, cook_pack},
+    };
+    let dota_dir = std::path::PathBuf::from(std::env::var_os("DOTA_DIR").unwrap());
+    let mut options = CookOptions::for_map(
+        dota_dir,
+        MapChoice::Demo,
+        HeroSelection::List(vec!["npc_dota_hero_nevermore".into()]),
+    );
+    options.tier = Tier::Bc;
+    options.skip_mips = 1;
+    options.include_all_units = false;
+    options.include_audio = false;
+    options.include_particles = false;
+    let report = cook_pack(&options).expect("cook scoped demo pack");
+    let minimap_link = report
+        .descriptor
+        .hud_art
+        .minimap
+        .expect("demo pack must cook authentic hero_demo_main minimap overview");
+    let frame = report.descriptor.map_frame.expect("demo map frame");
+    // hero_demo_main.txt: pos_x=-5312, pos_y=4448, scale=8.688 -> source width/height ~8896
+    // shifted by SIM_ORIGIN_SHIFT (+9216, +9216).
+    assert_eq!(frame.minimap_bounds[0], -5312 + frame.sim_offset[0]);
+    assert!(
+        frame.minimap_bounds[2] > 8000 && frame.minimap_bounds[3] > 8000,
+        "unexpected demo minimap bounds: {:?}",
+        frame.minimap_bounds
+    );
+
+    let dir = std::env::temp_dir().join(format!("gemdota2_demo_minimap_{}", std::process::id()));
+    if let Err(err) = std::fs::remove_dir_all(&dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        panic!("clear temp dir: {err}");
+    }
+    let cache = Cache::new(&dir);
+    cache
+        .store(report.cooked.identity, &report.cooked.bytes)
+        .unwrap();
+    cache.store_descriptor(&report.descriptor).unwrap();
+    let (desc, pack) = cache.open_descriptor().unwrap();
+    let mut assets = Assets::new(&pack, Epoch::new(1));
+    let key = pack.key(minimap_link).expect("demo minimap key");
+    for r in pack.requests(assets.epoch()) {
+        let comp = cache.load(&pack, r).unwrap();
+        assets.publish(comp).unwrap();
+    }
+    let AssetState::Ready(tex) = assets.get(key) else {
+        panic!("demo minimap texture not ready");
+    };
+    let [w, h] = tex.extent();
+    assert!(
+        w >= 256 && h >= 256,
+        "demo minimap texture too small: {w}x{h}"
+    );
+    assert_eq!(desc.hud_art.minimap, Some(minimap_link));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn pack_v8_cooked_fields_roundtrip() {
     use gemdota2_assets::{
         AssetState, Assets, Cache, Epoch, MapFrame, ShopTab,

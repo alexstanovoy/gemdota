@@ -243,6 +243,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     if has_core {
         install = install.with_core(&core_dir)?;
     }
+    let mut loose_digest_files: Vec<(String, PathBuf)> = Vec::new();
     let map_vpk_path = match options.map {
         MapChoice::Dota => {
             install = install.overlay("maps/dota.vpk")?;
@@ -250,7 +251,18 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
         MapChoice::Demo => {
             let demo_root = game_root.join("dota_addons/hero_demo");
-            install = install.overlay_at(&demo_root, "maps/hero_demo_main.vpk")?;
+            install = install
+                .overlay_at(&demo_root, "maps/hero_demo_main.vpk")?
+                .overlay_dir(&demo_root)?;
+            for rel in [
+                "resource/overviews/hero_demo_main.txt",
+                "materials/overviews/hero_demo_main.vmat_c",
+            ] {
+                let candidate = demo_root.join(rel);
+                if candidate.is_file() {
+                    loose_digest_files.push((format!("hero_demo/{rel}"), candidate));
+                }
+            }
             demo_root.join("maps/hero_demo_main.vpk")
         }
     };
@@ -270,6 +282,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     if has_core {
         digest_files.push(("core/pak01_dir.vpk".into(), core_dir.join("pak01_dir.vpk")));
     }
+    digest_files.extend(loose_digest_files);
 
     // 1. Map / World + water flow map + cooked MapFrame & overview metadata.
     let mut map_world = None;
@@ -622,7 +635,12 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
 
         // Minimap overview texture resolved from `resource/overviews/<map>.txt`
         // plus stock minimap icon sprites (`materials/vgui/hud/minimap_*`).
-        hud_art.minimap = schedule_minimap(&install, map_overview.as_ref(), &mut plan)?;
+        hud_art.minimap = schedule_minimap(
+            &install,
+            map_overview.as_ref(),
+            &mut plan,
+            &mut digest_files,
+        )?;
         hud_art.minimap_art = schedule_minimap_art(&install, &mut plan)?;
 
         // Portraits (topbar, vertical HUD selection, minimap icons), spell icons & item icons
@@ -972,6 +990,7 @@ fn schedule_minimap(
     install: &Install,
     overview: Option<&MapOverview>,
     plan: &mut Plan,
+    digest_files: &mut Vec<(String, PathBuf)>,
 ) -> Result<Option<Link<Texture>>> {
     let candidates = overview
         .into_iter()
@@ -989,6 +1008,10 @@ fn schedule_minimap(
             continue;
         };
         if install.contains_resource(color) {
+            let compiled_tex = compiled(color);
+            if let Some(loose) = install.loose_file(&compiled_tex) {
+                digest_files.push((format!("loose/{compiled_tex}"), loose));
+            }
             return Ok(Some(plan.texture(color, Class::Interface, Role::Colour)?));
         }
     }

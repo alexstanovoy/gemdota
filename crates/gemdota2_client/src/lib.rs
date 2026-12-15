@@ -310,6 +310,7 @@ impl Client {
         self.audio.clear();
         if !self.custom_terrain {
             self.terrain = TerrainGrid::default();
+            self.camera.reset_height();
         }
         self.fog.invalidate();
         self.bump_scene_revision();
@@ -678,6 +679,7 @@ impl Client {
                 match TerrainGrid::from_heightfield(hf) {
                     Ok(grid) => {
                         self.terrain = grid;
+                        self.camera.reset_height();
                         self.hydrated.terrain_hydrated = true;
                     }
                     Err(_) => {
@@ -1330,6 +1332,7 @@ impl Client {
         self.audio.clear();
         if !self.custom_terrain {
             self.terrain = TerrainGrid::default();
+            self.camera.reset_height();
         }
         self.fog.invalidate();
         self.bump_scene_revision();
@@ -1596,6 +1599,7 @@ impl Client {
     pub fn mount_terrain(&mut self, terrain: TerrainGrid) {
         self.custom_terrain = true;
         self.terrain = terrain;
+        self.camera.reset_height();
     }
 
     pub fn mount_keys(&mut self, keys: Keys) {
@@ -2294,6 +2298,7 @@ impl Client {
                 .or(snap.authority.seat)
                 .and_then(|s| frame.hero(s))
                 .map(|h| h.observation().pos);
+            self.camera.update_height(at, &self.terrain, hero_pos);
             let Ok(cam) = self
                 .camera
                 .camera(at, self.viewport, &self.terrain, hero_pos)
@@ -2469,6 +2474,7 @@ impl Client {
                 .or(snap.authority.seat)
                 .and_then(|s| frame.hero(s).map(|h| h.observation().pos))
         });
+        self.camera.update_height(at, &self.terrain, hero_pos);
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
         let point = Point(focus.raw().map(|v| ((v * 1000) >> 16) as i32));
         if let Some(listener) = gemdota2_audio::Listener::new(point, [1, 0, 0]) {
@@ -3162,6 +3168,7 @@ impl Client {
         let fog_size = self.fog.dimensions();
         let fog_visibility = self.fog.texels().to_vec();
 
+        self.camera.update_height(at, &self.terrain, hero_pos);
         let focus = self.camera.focus_point(at, &self.terrain, hero_pos);
         let lighting = app
             .pack()

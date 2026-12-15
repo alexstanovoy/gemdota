@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use heatel::{
     DirSource, Resource, Source,
@@ -15,6 +15,7 @@ pub struct Install {
     source: DirSource,
     index: Vpk,
     overlays: Vec<(Option<DirSource>, Vpk)>,
+    loose_dirs: Vec<PathBuf>,
     fallbacks: Vec<Vpk>,
     shared: Option<(DirSource, Vpk)>,
 }
@@ -60,6 +61,7 @@ impl Install {
             source,
             index,
             overlays: Vec::new(),
+            loose_dirs: Vec::new(),
             fallbacks: Vec::new(),
             shared: None,
         })
@@ -107,6 +109,16 @@ impl Install {
         let package = Vpk::open(&dir, archive)?;
         package.verify_directory_md5()?;
         self.overlays.push((Some(dir), package));
+        Ok(self)
+    }
+
+    /// Mount a loose asset directory (e.g. an addon root like `dota_addons/hero_demo`)
+    /// searched after VPK overlays and before the base `pak01_dir.vpk` archive.
+    pub fn overlay_dir(mut self, root: impl AsRef<Path>) -> Result<Self> {
+        if self.loose_dirs.len() >= 16 {
+            return Err(Error::Limit("loose directory mounts"));
+        }
+        self.loose_dirs.push(root.as_ref().to_path_buf());
         Ok(self)
     }
 
@@ -208,12 +220,50 @@ impl Install {
         self.byte_len(path).is_some()
     }
 
+    /// Return the on-disk path if `path` resolves from a mounted loose directory overlay.
+    pub fn loose_file(&self, path: &str) -> Option<PathBuf> {
+        validate_path(path).ok()?;
+        for (_, vpk) in self.overlays.iter().rev() {
+            if vpk.get(path).is_some() {
+                return None;
+            }
+        }
+        for dir in self.loose_dirs.iter().rev() {
+            let candidate = dir.join(path);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
     /// Exact size of the original entry, including its preload bytes.
     pub fn byte_len(&self, path: &str) -> Option<u64> {
         validate_path(path).ok()?;
-        self.packages()
-            .chain(self.shared())
-            .find_map(|vpk| vpk.get(path).map(|e| e.size()))
+        for (_, vpk) in self.overlays.iter().rev() {
+            if let Some(entry) = vpk.get(path) {
+                return Some(entry.size());
+            }
+        }
+        for dir in self.loose_dirs.iter().rev() {
+            let candidate = dir.join(path);
+            if let Ok(meta) = fs::metadata(&candidate)
+                && meta.is_file()
+            {
+                return Some(meta.len());
+            }
+        }
+        if let Some(entry) = self.index.get(path) {
+            return Some(entry.size());
+        }
+        for vpk in &self.fallbacks {
+            if let Some(entry) = vpk.get(path) {
+                return Some(entry.size());
+            }
+        }
+        self.shared
+            .as_ref()
+            .and_then(|(_, vpk)| vpk.get(path).map(|e| e.size()))
     }
 
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
@@ -222,6 +272,12 @@ impl Install {
             if let Some(entry) = vpk.get(path) {
                 let dir = src.as_ref().unwrap_or(&self.source);
                 return Ok(vpk.read(dir, entry)?);
+            }
+        }
+        for dir in self.loose_dirs.iter().rev() {
+            let candidate = dir.join(path);
+            if candidate.is_file() {
+                return Ok(fs::read(candidate)?);
             }
         }
         if let Some(entry) = self.index.get(path) {

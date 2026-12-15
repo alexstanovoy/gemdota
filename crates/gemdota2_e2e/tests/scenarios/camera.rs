@@ -298,3 +298,135 @@ fn interleaved_host_steps_with_fresh_monotonic_timestamps_never_yield_queue_late
         Expected::contract("stale timestamp yields Queue(Late)", true),
     );
 }
+
+#[test]
+fn smooth_camera_height_matches_dota_7029_grid_smoothing_and_rate_independence() {
+    // Build a 65x65 cliff heightfield over [0..=8192] x [0..=8192] (128-unit cells):
+    // x < 4096 is low ground (Z = 128), x >= 4096 is high ground (Z = 384),
+    // with an outer chasm strip (x < 512, Z = -2048) that must be excluded (z > -1000).
+    let side = 65_usize;
+    let mut heights = vec![128 << 16; side * side];
+    for y in 0..side {
+        for x in 0..side {
+            let world_x = (x as i32) * 128;
+            heights[y * side + x] = if world_x < 512 {
+                -4000 << 16
+            } else if world_x >= 4096 {
+                384 << 16
+            } else {
+                128 << 16
+            };
+        }
+    }
+    let terrain = TerrainGrid::from_heights(
+        Vec2::ZERO,
+        Fixed::from_int(128),
+        [side as u32, side as u32],
+        heights,
+    )
+    .unwrap();
+
+    // (a) Chasm exclusion (z > -1000): near x = 1024, the 17x17 (step=144) window reaches x < 512
+    // (-2048 chasm), yet valid-only averaging stays cleanly at Z = 128.
+    expect(
+        terrain.smooth_camera_height(Vec2::from_ints(1024, 4096)),
+        Expected::contract(
+            "chasm samples (z <= -1000) excluded from 17x17 camera average",
+            Fixed::from_int(128),
+        ),
+    );
+
+    // (b) Smooth monotonic Z transition across the x = 4096 cliff when panning right.
+    let ns: u64 = 1_000_000_000;
+    let mut rig = CameraRig::new(at(0), Vec2::from_ints(2048, 4096));
+    rig.update_height(at(0), &terrain, None);
+    expect(
+        rig.focus_point(at(0), &terrain, None).raw()[2],
+        Expected::contract(
+            "initial focus snaps instantaneously to low ground 128",
+            i64::from(Fixed::from_int(128).raw),
+        ),
+    );
+    rig.set_key_pan(at(0), [1, 0]);
+    let mut prev_z = rig.focus_point(at(0), &terrain, None).raw()[2];
+    let mut max_step = 0_i64;
+    let mut monotonic = true;
+    for step_idx in 1..=90_u64 {
+        let t = at(step_idx * 16_000_000);
+        rig.update_height(t, &terrain, None);
+        let z = rig.focus_point(t, &terrain, None).raw()[2];
+        if z < prev_z {
+            monotonic = false;
+        }
+        max_step = max_step.max(z - prev_z);
+        prev_z = z;
+    }
+    expect(
+        (
+            monotonic,
+            prev_z > i64::from(Fixed::from_int(350).raw),
+            max_step < i64::from(Fixed::from_int(40).raw),
+        ),
+        Expected::contract(
+            "panning across 256-unit cliff rises smoothly and monotonically without abrupt jumps",
+            (true, true, true),
+        ),
+    );
+
+    // (c) Frame-rate independence: 2 x 16ms matches 1 x 32ms to within 2 Q16.16 LSB!
+    let mut rig_fine = CameraRig::new(at(0), Vec2::from_ints(2048, 4096));
+    let mut rig_coarse = CameraRig::new(at(0), Vec2::from_ints(2048, 4096));
+    rig_fine.update_height(at(0), &terrain, None);
+    rig_coarse.update_height(at(0), &terrain, None);
+    rig_fine.set_key_pan(at(0), [1, 0]);
+    rig_coarse.set_key_pan(at(0), [1, 0]);
+    // Advance both past the 0.1s terrain sample mark so target_q16 updates to the cliff side,
+    // then compare 2 x 16ms vs 1 x 32ms during pure exponential smoothing.
+    let base_ns = 700_000_000_u64; // 0.7s -> focus at 2048 + 2100 = 4148
+    rig_fine.update_height(at(base_ns), &terrain, None);
+    rig_coarse.update_height(at(base_ns), &terrain, None);
+    rig_fine.set_key_pan(at(base_ns), [0, 0]);
+    rig_coarse.set_key_pan(at(base_ns), [0, 0]);
+    rig_fine.update_height(at(base_ns + 16_000_000), &terrain, None);
+    rig_fine.update_height(at(base_ns + 32_000_000), &terrain, None);
+    rig_coarse.update_height(at(base_ns + 32_000_000), &terrain, None);
+    let diff = (rig_fine
+        .focus_point(at(base_ns + 32_000_000), &terrain, None)
+        .raw()[2]
+        - rig_coarse
+            .focus_point(at(base_ns + 32_000_000), &terrain, None)
+            .raw()[2])
+        .abs();
+    expect(
+        diff <= 2,
+        Expected::contract(
+            "exponential Z smoothing is frame-rate independent (2x16ms matches 1x32ms within 2 Q16 LSB)",
+            true,
+        ),
+    );
+
+    // (d) Instant convergence on camera snap/center_on.
+    rig_fine.center_on(at(ns), Vec2::from_ints(6144, 4096));
+    rig_fine.update_height(at(ns), &terrain, None);
+    expect(
+        rig_fine.focus_point(at(ns), &terrain, None).raw()[2],
+        Expected::contract(
+            "center_on snaps Z immediately to high ground 384",
+            i64::from(Fixed::from_int(384).raw),
+        ),
+    );
+
+    // (e) Following a hero tracks the hero's direct ground Z (not 17x17 averaged Z).
+    let hero_on_edge = Vec2::from_ints(4096, 4096);
+    rig_fine.set_follow(at(ns), true, Some(hero_on_edge));
+    rig_fine.update_height(at(ns), &terrain, Some(hero_on_edge));
+    expect(
+        rig_fine
+            .focus_point(at(ns), &terrain, Some(hero_on_edge))
+            .raw()[2],
+        Expected::contract(
+            "followed hero tracks direct ground Z at hero position",
+            i64::from(Fixed::from_int(384).raw),
+        ),
+    );
+}
