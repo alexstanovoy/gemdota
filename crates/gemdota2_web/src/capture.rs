@@ -73,6 +73,9 @@ impl WebCaptureRunner {
         let ctx = gpu::request_headless(Some("gemdota2-web-capture"), true)
             .await
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
+        ctx.device.on_uncaptured_error(std::sync::Arc::new(|err| {
+            console_error(&format!("WebGPU uncaptured error: {err}"));
+        }));
         let adapter_label = format!(
             "{:?} ({:?}, {:?}, {:?})",
             ctx.info.name,

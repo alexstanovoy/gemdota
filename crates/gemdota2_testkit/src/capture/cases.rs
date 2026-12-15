@@ -3972,12 +3972,13 @@ fn build_hero_spell_gpu_particles_live(_replay: &Path, pack: &Path) -> FrameSpec
         CapturePerspective::Spectator,
         CameraTarget::FocusSeat(0),
     );
-    // `rich_hud_replay` queues Axe Berserker's Call at `capture_tick - 10` (0.3s / 9-tick cast
-    // point completes at `capture_tick - 1`); step live into `capture_tick + 4` (~167ms post-cast)
-    // so live GPU particles burst in view.
+    // `rich_hud_replay` queues Axe Berserker's Call at `capture_tick - 10` (0.4s / 12-tick cast
+    // point completes at `capture_tick + 2`); step live into `capture_tick + 7` (~167ms post-cast)
+    // so both the GPU-evaluated shockwave rings (`_h`, start=0.10s, life=0.125-0.150s) and the
+    // continuous shout path emitters (`_d`, `_f`) are blazing live in view.
     let base_tick = spec.tick;
     spec.play_from_tick = Some(base_tick.saturating_sub(14));
-    spec.tick = base_tick.saturating_add(4);
+    spec.tick = base_tick.saturating_add(7);
     spec.zoom_steps = 2;
     spec
 }

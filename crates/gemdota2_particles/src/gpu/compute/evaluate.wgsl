@@ -212,7 +212,7 @@ fn facing(y:f32,x:f32)->f32{
     var t=r;
     if reduce {t=divide(add(r,-1.),add(r,1.));}
     let z=-product(t,t);
-    let c=array<f32,10>(1.,1./3.,1./5.,1./7.,1./9.,1./11.,1./13.,1./15.,1./17.,1./19.);
+    var c=array<f32,10>(1.,1./3.,1./5.,1./7.,1./9.,1./11.,1./13.,1./15.,1./17.,1./19.);
     var acc=c[9];
     for(var i=8;i>=0;i--){acc=add(c[i],product(acc,z));}
     var angle=product(t,acc);
@@ -235,7 +235,7 @@ fn mul64(a:vec2<u32>,b:vec2<u32>)->vec2<u32>{
     let h=a.x>>16u;
     let p=b.x&65535u;
     let q=b.x>>16u;
-    let cross0=(l*p>>16u)+h*p;
+    let cross0=((l*p)>>16u)+h*p;
     let cross1=(cross0&65535u)+l*q;
     let upper=h*q+(cross0>>16u)+(cross1>>16u);
     return vec2(a.x*b.x,upper+a.y*b.x+a.x*b.y);

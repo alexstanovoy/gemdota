@@ -516,10 +516,15 @@ pub fn pick_mesh(
 }
 
 /// Extract sprite texture path and draw blend mode from a particle renderer node.
+/// Refraction normal-map sprites (`m_bRefract`) are skipped because the color billboard
+/// pipeline does not perform screen-space refraction distortion.
 pub fn sprite_renderer_info(renderer: &gemdota2_particles::Renderer) -> Option<(&str, Blend)> {
     let heatel::particle::Renderer::Sprites(sprite) = &renderer.class else {
         return None;
     };
+    if sprite.look.refract {
+        return None;
+    }
     let path = sprite.look.texture.as_deref()?;
     let blend = match sprite.look.blend {
         heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,

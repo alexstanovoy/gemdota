@@ -12,10 +12,10 @@ use gemdota2_draw::{
 };
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
 use gemdota2_particles::{
-    Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpuParticleSim,
-    EffectId as FxEffectId, GameTime as FxTime, PreEmission, Quat, Start as FxStart,
-    Vec3 as FxVec3,
-    bridge::SystemDefinition,
+    Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
+    EffectId as FxEffectId, Force as FxForce, GameTime as FxTime, Initializer as FxInit,
+    Operator as FxOp, PreEmission, Quat, Start as FxStart, Vec3 as FxVec3,
+    bridge::{SystemDefinition, Update as FxUpdate},
     emit::Mode as EmitMode,
     gpu::{Particle, State as FxGpuState},
 };
@@ -114,6 +114,8 @@ enum EffectBinding {
         target: Option<EntityId>,
         point: Option<Vec2>,
         ability: AbilityId,
+        radius: Option<f32>,
+        spatial_cps: CpMask,
         end_at: Option<i64>,
         ending_sent: bool,
     },
@@ -289,6 +291,7 @@ impl EffectStage {
                 .map(|u| (world_pos(u.pos, terrain), facing_quat(u.facing)));
             let point_pos = cast.point().map(|pt| world_pos(pt, terrain));
             let radius = meta.and_then(|m| m.radius_for(cast.level()));
+            let spatial_cps = spatial_cp_mask(&definition);
 
             let mut points = ControlPoints::default();
             if let Some((t_pos, t_quat)) = target_pos {
@@ -298,31 +301,32 @@ impl EffectStage {
                     points.set_transform(cp1, FxVec3::from_array(t_pos), t_quat);
                 }
             } else if let Some(p_pos) = point_pos {
-                // Ground/point-targeted AoE spell: CP0 = cast point, CP1 = authored radius (or caster), CP2 = caster.
+                // Ground/point-targeted AoE spell: CP0 = cast point; CP1 = caster when used
+                // spatially, otherwise authored radius; CP2 = caster.
                 points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(p_pos), caster_quat);
                 if let Some(cp1) = CpIndex::new(1) {
-                    let v = radius.map_or(FxVec3::from_array(caster_pos), FxVec3::splat);
-                    points.set_transform(cp1, v, Quat::IDENTITY);
+                    if spatial_cps.contains_all(CpMask::of(cp1)) {
+                        points.set_transform(cp1, FxVec3::from_array(caster_pos), caster_quat);
+                    } else {
+                        let v = radius.map_or(FxVec3::from_array(caster_pos), FxVec3::splat);
+                        points.set_transform(cp1, v, Quat::IDENTITY);
+                    }
                 }
                 if let Some(cp2) = CpIndex::new(2) {
                     points.set_transform(cp2, FxVec3::from_array(caster_pos), caster_quat);
                 }
             } else {
-                // Self / no-target spell: CP0 = caster, CP1 = authored radius (or caster pos), CP2 = authored duration.
-                points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(caster_pos), caster_quat);
-                if let Some(cp1) = CpIndex::new(1) {
-                    let v = radius.map_or(FxVec3::from_array(caster_pos), FxVec3::splat);
-                    points.set_transform(cp1, v, Quat::IDENTITY);
-                }
-                if let Some(dur) = duration_micros
-                    && let Some(cp2) = CpIndex::new(2)
-                {
-                    points.set_transform(
-                        cp2,
-                        FxVec3::new(dur as f32 / 1_000_000.0, 0.0, 0.0),
-                        Quat::IDENTITY,
-                    );
-                }
+                // Self / no-target spell: bind CPs according to the compiled particle graph's
+                // spatial vs scalar usage so world-space locks/paths anchor to the caster while
+                // scalar radius/duration CPs receive authored AbilitySpecials values.
+                apply_self_cast_cps(
+                    &mut points,
+                    FxVec3::from_array(caster_pos),
+                    caster_quat,
+                    spatial_cps,
+                    radius,
+                    duration_micros,
+                );
             }
 
             let end_at = duration_micros.map(|d| start.at.micros().saturating_add(d));
@@ -345,6 +349,8 @@ impl EffectStage {
                     target: cast.target(),
                     point: cast.point(),
                     ability: cast.ability(),
+                    radius,
+                    spatial_cps,
                     end_at,
                     ending_sent: false,
                 },
@@ -485,20 +491,29 @@ impl EffectStage {
                     target,
                     point,
                     ability,
+                    radius,
+                    spatial_cps,
                     end_at,
                     ending_sent,
                 } => {
                     if let Some(frame) = frame {
                         if let Some(c_unit) = frame.unit(*caster) {
                             let obs = c_unit.observation();
-                            let c_pos = world_pos(obs.pos, terrain);
+                            let c_pos = FxVec3::from_array(world_pos(obs.pos, terrain));
                             let c_quat = facing_quat(obs.facing);
                             if point.is_none() {
-                                item.points.set_transform(
-                                    CpIndex::ORIGIN,
-                                    FxVec3::from_array(c_pos),
-                                    c_quat,
-                                );
+                                if target.is_some() {
+                                    item.points.set_transform(CpIndex::ORIGIN, c_pos, c_quat);
+                                } else {
+                                    apply_self_cast_cps(
+                                        &mut item.points,
+                                        c_pos,
+                                        c_quat,
+                                        *spatial_cps,
+                                        *radius,
+                                        None,
+                                    );
+                                }
                             }
                             if !*ending_sent && item.start.held {
                                 let has_buff = obs.effects.iter().any(|e| {
@@ -582,6 +597,120 @@ fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
 fn facing_quat(angle: Angle) -> Quat {
     let half = (f32::from(angle.brads) * core::f32::consts::PI) / 65536.0;
     Quat::from_xyzw(0.0, 0.0, libm::sinf(half), libm::cosf(half))
+}
+
+fn apply_self_cast_cps(
+    points: &mut ControlPoints,
+    caster_pos: FxVec3,
+    caster_quat: Quat,
+    spatial_cps: CpMask,
+    radius: Option<f32>,
+    duration_micros: Option<i64>,
+) {
+    points.set_transform(CpIndex::ORIGIN, caster_pos, caster_quat);
+    let cp1 = CpIndex::new(1);
+    let cp1_spatial = cp1.is_some_and(|cp| spatial_cps.contains_all(CpMask::of(cp)));
+    if let Some(cp1) = cp1 {
+        if cp1_spatial {
+            points.set_transform(cp1, caster_pos, caster_quat);
+        } else {
+            let v = radius.map_or(caster_pos, FxVec3::splat);
+            points.set_transform(cp1, v, Quat::IDENTITY);
+        }
+    }
+    if let Some(cp2) = CpIndex::new(2) {
+        if spatial_cps.contains_all(CpMask::of(cp2)) {
+            let pos = match (cp1_spatial, radius) {
+                (true, Some(reach)) => caster_pos + (caster_quat * FxVec3::X) * reach,
+                _ => caster_pos,
+            };
+            points.set_transform(cp2, pos, caster_quat);
+        } else if let Some(dur) = duration_micros {
+            points.set_transform(
+                cp2,
+                FxVec3::new(dur as f32 / 1_000_000.0, 0.0, 0.0),
+                Quat::IDENTITY,
+            );
+        }
+    }
+}
+
+/// Inspect a compiled particle tree to identify every control point referenced as a
+/// world-space position/transform (paths, locks, spheres, boxes, rings, attractors)
+/// rather than a scalar parameter vector.
+fn spatial_cp_mask(def: &SystemDefinition) -> CpMask {
+    let mut mask = CpMask::EMPTY;
+    let mark_path = |path: &gemdota2_particles::geometry::Path, mask: &mut CpMask| {
+        *mask = mask.with(path.start).with(path.end);
+        if let Some(mid) = path.mid {
+            *mask = mask.with(mid);
+        }
+    };
+    for stage in &def.initializers {
+        match &stage.function {
+            FxInit::Sphere(s) => {
+                if let Some(cp) = s.point {
+                    mask = mask.with(cp);
+                }
+            }
+            FxInit::CreateWithinBox { cp, .. }
+            | FxInit::RingWave { cp, .. }
+            | FxInit::CreateInEpitrochoid { cp, .. }
+            | FxInit::PositionWarp { cp, .. }
+            | FxInit::DistanceToCp { cp, .. }
+            | FxInit::NormalAlignToCp { cp, .. }
+            | FxInit::NormalOffsetVec { cp, .. }
+            | FxInit::Orient2dRelToCp { cp, .. }
+            | FxInit::VelocityRandom { cp, .. }
+            | FxInit::InheritVelocity { cp, .. }
+            | FxInit::InitialDirection { cp, .. } => {
+                mask = mask.with(*cp);
+            }
+            FxInit::SpiralSphere { origin, .. } => {
+                mask = mask.with(*origin);
+            }
+            FxInit::CreateSequentialPath { path, .. } | FxInit::AlongPath { path, .. } => {
+                mark_path(path, &mut mask);
+            }
+            _ => {}
+        }
+    }
+    for stage in &def.operators {
+        if let FxUpdate::Particle(op) = &stage.function {
+            match op.as_ref() {
+                FxOp::PositionLock { cp, .. }
+                | FxOp::SetToControlPoint { cp, .. }
+                | FxOp::DistanceToCp { cp, .. }
+                | FxOp::RotateAroundAxis { cp, .. }
+                | FxOp::DampenToCp { cp, .. }
+                | FxOp::Direction { cp, .. } => {
+                    mask = mask.with(*cp);
+                }
+                FxOp::Orient2dRelToCp { cp: Some(cp), .. }
+                | FxOp::MaintainOffset { cp: Some(cp), .. } => {
+                    mask = mask.with(*cp);
+                }
+                FxOp::LockPath { path, .. } | FxOp::MaintainPath { path, .. } => {
+                    mark_path(path, &mut mask);
+                }
+                _ => {}
+            }
+        }
+    }
+    for stage in &def.forces {
+        match &stage.function {
+            FxForce::Twist { cp, .. }
+            | FxForce::Attract { cp, .. }
+            | FxForce::DrivenAttract { cp, .. } => {
+                mask = mask.with(*cp);
+            }
+            _ => {}
+        }
+    }
+    for child in &def.children {
+        mask = mask.union(spatial_cp_mask(&child.definition));
+    }
+    mask
 }
 
 fn has_continuous_emitter(def: &SystemDefinition) -> bool {
