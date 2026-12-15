@@ -4,7 +4,7 @@
 use crate::hydrate;
 use dotaoss_proto::{AbilityId, Angle, EntityId, Inflictor, Vec2};
 use gemdota2_assets::{
-    AbilitySpecials, AssetState, Assets, Descriptor, Link, Pack, Texture,
+    AbilityFxParams, AssetState, Assets, Descriptor, Link, Pack, Texture,
     texture::{Class, Role},
 };
 use gemdota2_draw::{
@@ -34,79 +34,6 @@ pub struct SystemSpriteSpec {
     pub uv: [f32; 4],
 }
 
-/// Authored level-indexed spell spatial/duration parameters read from cooked `AbilitySpecials`.
-#[derive(Clone, Debug, Default)]
-struct AbilityFxMeta {
-    radius: Vec<f32>,
-    duration_micros: Vec<i64>,
-}
-
-impl AbilityFxMeta {
-    fn from_specials(specials: &AbilitySpecials, key: &str) -> Self {
-        let parse_f32s = |names: &[&str]| -> Vec<f32> {
-            for &name in names {
-                if let Some(levels) = specials.value(key, name) {
-                    let parsed: Vec<f32> = levels
-                        .iter()
-                        .filter_map(|s| s.trim().parse::<f32>().ok())
-                        .filter(|v| v.is_finite() && *v > 0.0)
-                        .collect();
-                    if !parsed.is_empty() {
-                        return parsed;
-                    }
-                }
-            }
-            Vec::new()
-        };
-        let radius = parse_f32s(&[
-            "radius",
-            "area_of_effect",
-            "aoe_radius",
-            "blast_radius",
-            "search_radius",
-            "effect_radius",
-        ]);
-        let duration_secs = parse_f32s(&[
-            "duration",
-            "buff_duration",
-            "abilityduration",
-            "debuff_duration",
-            "channel_time",
-            "slow_duration",
-            "stun_duration",
-        ]);
-        let duration_micros = duration_secs
-            .into_iter()
-            .map(|s| libm::roundf(s * 1_000_000.0) as i64)
-            .filter(|&us| us > 0)
-            .collect();
-        Self {
-            radius,
-            duration_micros,
-        }
-    }
-
-    fn radius_for(&self, level: Option<u8>) -> Option<f32> {
-        let idx = level
-            .and_then(|l| usize::from(l).checked_sub(1))
-            .unwrap_or(0);
-        self.radius
-            .get(idx)
-            .or_else(|| self.radius.first())
-            .copied()
-    }
-
-    fn duration_for(&self, level: Option<u8>) -> Option<i64> {
-        let idx = level
-            .and_then(|l| usize::from(l).checked_sub(1))
-            .unwrap_or(0);
-        self.duration_micros
-            .get(idx)
-            .or_else(|| self.duration_micros.first())
-            .copied()
-    }
-}
-
 #[derive(Clone, Debug)]
 enum EffectBinding {
     Cast {
@@ -121,8 +48,6 @@ enum EffectBinding {
     },
     Projectile {
         projectile_id: EntityId,
-        last_pos: [f32; 3],
-        last_time_micros: i64,
         ending_sent: bool,
     },
 }
@@ -135,7 +60,7 @@ pub struct LiveEffect {
     pub points: ControlPoints,
     pub sprites: Vec<Option<SystemSpriteSpec>>,
     binding: EffectBinding,
-    last_sync_micros: i64,
+    last_sync_micros: Option<i64>,
     pending_actions: Vec<FxAction>,
 }
 
@@ -144,25 +69,33 @@ pub struct LiveEffect {
 pub struct EffectStage {
     stream: EffectStream,
     compiled: BTreeMap<AbilityId, Arc<SystemDefinition>>,
-    meta: BTreeMap<AbilityId, AbilityFxMeta>,
+    fx_params: BTreeMap<AbilityId, AbilityFxParams>,
     sprite_templates: BTreeMap<AbilityId, Vec<Option<SystemSpriteSpec>>>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
     draws_dropped: u64,
+    evicted_effects: u64,
 }
 
 impl EffectStage {
     pub fn reset_compiled(&mut self) {
+        self.stream.clear();
         self.compiled.clear();
-        self.meta.clear();
+        self.fx_params.clear();
         self.sprite_templates.clear();
         self.active.clear();
         self.draws_dropped = 0;
+        self.evicted_effects = 0;
     }
 
     #[must_use]
     pub fn draws_dropped(&self) -> u64 {
         self.draws_dropped
+    }
+
+    #[must_use]
+    pub fn evicted_effects(&self) -> u64 {
+        self.evicted_effects
     }
 
     pub fn clear_active(&mut self) {
@@ -197,22 +130,26 @@ impl EffectStage {
         self.active.iter()
     }
 
-    /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) to submit on the next GPU dispatch.
-    pub fn take_pending_actions(&mut self) -> Vec<(FxEffectId, FxAction)> {
+    /// Drain queued lifecycle actions (`EndCap`, `Release`, etc.) for effects whose start time
+    /// has been reached at `game_micros`.
+    pub fn take_pending_actions_at(&mut self, game_micros: i64) -> Vec<(FxEffectId, FxAction)> {
         let mut out = Vec::new();
         for effect in &mut self.active {
-            for action in effect.pending_actions.drain(..) {
-                out.push((effect.start.id, action));
+            if effect.start.at.micros() <= game_micros {
+                for action in effect.pending_actions.drain(..) {
+                    out.push((effect.start.id, action));
+                }
             }
         }
         out
     }
 
-    /// Retire effects whose GPU `Evaluator` lifecycle has reached `Phase::Dead`.
+    /// Retire effects whose GPU `Evaluator` lifecycle has reached `Phase::Dead` or failed spawn.
     pub fn retire_effects(&mut self, finished: &[FxEffectId]) {
         if finished.is_empty() {
             return;
         }
+        self.stream.retire(finished);
         self.active
             .retain(|item| !finished.contains(&item.start.id));
     }
@@ -234,13 +171,14 @@ impl EffectStage {
             textures_out,
         );
         for (&ab_id, def) in &self.compiled {
-            if !self.meta.contains_key(&ab_id)
+            if !self.fx_params.contains_key(&ab_id)
                 && let Some(ab_def) = dotaoss_core::ability_def(ab_id)
+                && let Ok(idx) = desc
+                    .ability_fx_params
+                    .binary_search_by(|p| p.ability.as_str().cmp(ab_def.key))
             {
-                self.meta.insert(
-                    ab_id,
-                    AbilityFxMeta::from_specials(&desc.ability_specials, ab_def.key),
-                );
+                self.fx_params
+                    .insert(ab_id, desc.ability_fx_params[idx].clone());
             }
             self.sprite_templates.entry(ab_id).or_insert_with(|| {
                 let mut sprites = Vec::new();
@@ -249,6 +187,16 @@ impl EffectStage {
             });
         }
         saw_pending
+    }
+
+    fn push_live_effect(&mut self, effect: LiveEffect) {
+        if self.active.len() >= MAX_ACTIVE_EFFECTS
+            && let Some(evicted) = self.active.pop_front()
+        {
+            self.stream.retire(&[evicted.start.id]);
+            self.evicted_effects = self.evicted_effects.saturating_add(1);
+        }
+        self.active.push_back(effect);
     }
 
     pub fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
@@ -268,10 +216,13 @@ impl EffectStage {
             let Some(definition) = self.compiled.get(&cast.ability()).cloned() else {
                 continue;
             };
-            let meta = self.meta.get(&cast.ability());
+            let params = self.fx_params.get(&cast.ability());
             let continuous = has_continuous_emitter(&definition);
             let duration_micros = if continuous {
-                meta.and_then(|m| m.duration_for(cast.level()))
+                params
+                    .and_then(|p| p.duration_secs_for(cast.level()))
+                    .map(|secs| libm::roundf(secs * 1_000_000.0) as i64)
+                    .filter(|&us| us > 0)
             } else {
                 None
             };
@@ -283,51 +234,33 @@ impl EffectStage {
                 continue;
             };
 
-            let caster_pos = world_pos(caster_unit.pos, terrain);
+            let caster_pos = FxVec3::from_array(world_pos(caster_unit.pos, terrain));
             let caster_quat = facing_quat(caster_unit.facing);
-            let target_pos = cast
-                .target()
-                .and_then(|tid| view.unit(tid))
-                .map(|u| (world_pos(u.pos, terrain), facing_quat(u.facing)));
-            let point_pos = cast.point().map(|pt| world_pos(pt, terrain));
-            let radius = meta.and_then(|m| m.radius_for(cast.level()));
+            let target_pose = cast.target().and_then(|tid| view.unit(tid)).map(|u| {
+                (
+                    FxVec3::from_array(world_pos(u.pos, terrain)),
+                    facing_quat(u.facing),
+                )
+            });
+            let point_pos = cast
+                .point()
+                .map(|pt| FxVec3::from_array(world_pos(pt, terrain)));
+            let radius = params.and_then(|p| p.radius_for(cast.level()));
             let spatial_cps = spatial_cp_mask(&definition);
 
             let mut points = ControlPoints::default();
-            if let Some((t_pos, t_quat)) = target_pos {
-                // Unit-targeted spell: CP0 = caster, CP1 = target unit.
-                points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(caster_pos), caster_quat);
-                if let Some(cp1) = CpIndex::new(1) {
-                    points.set_transform(cp1, FxVec3::from_array(t_pos), t_quat);
-                }
-            } else if let Some(p_pos) = point_pos {
-                // Ground/point-targeted AoE spell: CP0 = cast point; CP1 = caster when used
-                // spatially, otherwise authored radius; CP2 = caster.
-                points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(p_pos), caster_quat);
-                if let Some(cp1) = CpIndex::new(1) {
-                    if spatial_cps.contains_all(CpMask::of(cp1)) {
-                        points.set_transform(cp1, FxVec3::from_array(caster_pos), caster_quat);
-                    } else {
-                        let v = radius.map_or(FxVec3::from_array(caster_pos), FxVec3::splat);
-                        points.set_transform(cp1, v, Quat::IDENTITY);
-                    }
-                }
-                if let Some(cp2) = CpIndex::new(2) {
-                    points.set_transform(cp2, FxVec3::from_array(caster_pos), caster_quat);
-                }
-            } else {
-                // Self / no-target spell: bind CPs according to the compiled particle graph's
-                // spatial vs scalar usage so world-space locks/paths anchor to the caster while
-                // scalar radius/duration CPs receive authored AbilitySpecials values.
-                apply_self_cast_cps(
-                    &mut points,
-                    FxVec3::from_array(caster_pos),
+            apply_cast_cps(
+                &mut points,
+                CastCpArgs {
+                    caster_pos,
                     caster_quat,
+                    target_pose,
+                    point_pos,
                     spatial_cps,
                     radius,
                     duration_micros,
-                );
-            }
+                },
+            );
 
             let end_at = duration_micros.map(|d| start.at.micros().saturating_add(d));
             let sprites = self
@@ -335,10 +268,7 @@ impl EffectStage {
                 .get(&cast.ability())
                 .cloned()
                 .unwrap_or_default();
-            if self.active.len() >= MAX_ACTIVE_EFFECTS {
-                self.active.pop_front();
-            }
-            self.active.push_back(LiveEffect {
+            self.push_live_effect(LiveEffect {
                 ability: cast.ability(),
                 start,
                 definition,
@@ -354,7 +284,7 @@ impl EffectStage {
                     end_at,
                     ending_sent: false,
                 },
-                last_sync_micros: start.at.micros(),
+                last_sync_micros: None,
                 pending_actions: Vec::new(),
             });
         }
@@ -384,6 +314,17 @@ impl EffectStage {
                 }
                 let pos = world_pos(proj.pos, terrain);
                 let quat = facing_quat(proj.facing);
+                let vel = if let Some((next_xy, dt_ticks)) = frame.projectile_next(proj.id) {
+                    let next_pos = world_pos(next_xy, terrain);
+                    let scale = f32::from(frame.rate().hz()) / dt_ticks as f32;
+                    FxVec3::new(
+                        (next_pos[0] - pos[0]) * scale,
+                        (next_pos[1] - pos[1]) * scale,
+                        (next_pos[2] - pos[2]) * scale,
+                    )
+                } else {
+                    FxVec3::ZERO
+                };
                 let target_pos = proj.target.and_then(|tid| frame.unit(tid)).map(|u| {
                     (
                         world_pos(u.observation().pos, terrain),
@@ -396,41 +337,21 @@ impl EffectStage {
                         EffectBinding::Projectile { projectile_id, .. } if projectile_id == proj.id
                     )
                 }) {
-                    if let EffectBinding::Projectile {
-                        last_pos,
-                        last_time_micros,
-                        ..
-                    } = &mut existing.binding
+                    existing.points.set(
+                        CpIndex::ORIGIN,
+                        ControlPoint {
+                            pos: FxVec3::from_array(pos),
+                            orientation: quat,
+                            entity_velocity: vel,
+                            ..ControlPoint::default()
+                        },
+                    );
+                    if let Some((t_pos, t_quat)) = target_pos
+                        && let Some(cp1) = CpIndex::new(1)
                     {
-                        let dt_us = game_micros.saturating_sub(*last_time_micros);
-                        let vel = if dt_us > 0 {
-                            let inv_dt = 1_000_000.0 / dt_us as f32;
-                            FxVec3::new(
-                                (pos[0] - last_pos[0]) * inv_dt,
-                                (pos[1] - last_pos[1]) * inv_dt,
-                                (pos[2] - last_pos[2]) * inv_dt,
-                            )
-                        } else {
-                            FxVec3::ZERO
-                        };
-                        *last_pos = pos;
-                        *last_time_micros = game_micros;
-                        existing.points.set(
-                            CpIndex::ORIGIN,
-                            ControlPoint {
-                                pos: FxVec3::from_array(pos),
-                                orientation: quat,
-                                entity_velocity: vel,
-                                ..ControlPoint::default()
-                            },
-                        );
-                        if let Some((t_pos, t_quat)) = target_pos
-                            && let Some(cp1) = CpIndex::new(1)
-                        {
-                            existing
-                                .points
-                                .set_transform(cp1, FxVec3::from_array(t_pos), t_quat);
-                        }
+                        existing
+                            .points
+                            .set_transform(cp1, FxVec3::from_array(t_pos), t_quat);
                     }
                 } else if let Some(definition) = self.compiled.get(&ab).cloned() {
                     self.next_projectile_id = self.next_projectile_id.saturating_add(1);
@@ -444,16 +365,21 @@ impl EffectStage {
                             held: true,
                         };
                         let mut points = ControlPoints::default();
-                        points.set_transform(CpIndex::ORIGIN, FxVec3::from_array(pos), quat);
+                        points.set(
+                            CpIndex::ORIGIN,
+                            ControlPoint {
+                                pos: FxVec3::from_array(pos),
+                                orientation: quat,
+                                entity_velocity: vel,
+                                ..ControlPoint::default()
+                            },
+                        );
                         if let Some(cp1) = CpIndex::new(1) {
                             let (p1, q1) = target_pos.unwrap_or((pos, quat));
                             points.set_transform(cp1, FxVec3::from_array(p1), q1);
                         }
                         let sprites = self.sprite_templates.get(&ab).cloned().unwrap_or_default();
-                        if self.active.len() >= MAX_ACTIVE_EFFECTS {
-                            self.active.pop_front();
-                        }
-                        self.active.push_back(LiveEffect {
+                        self.push_live_effect(LiveEffect {
                             ability: ab,
                             start,
                             definition,
@@ -461,11 +387,9 @@ impl EffectStage {
                             sprites,
                             binding: EffectBinding::Projectile {
                                 projectile_id: proj.id,
-                                last_pos: pos,
-                                last_time_micros: game_micros,
                                 ending_sent: false,
                             },
-                            last_sync_micros: game_micros,
+                            last_sync_micros: Some(game_micros),
                             pending_actions: Vec::new(),
                         });
                     }
@@ -473,17 +397,24 @@ impl EffectStage {
             }
         }
 
-        // 2. Refresh unit-anchored CPs, retire backward/oversized time jumps, and end expired bindings.
+        // 2. Refresh unit-anchored CPs, preserve future buffered casts until `start.at <= game_micros`,
+        //    retire backward/oversized time jumps, and end expired bindings.
+        let mut dropped = Vec::new();
         self.active.retain_mut(|item| {
-            if game_micros < item.start.at.micros() || game_micros < item.last_sync_micros {
+            if item.last_sync_micros.is_some_and(|prev| game_micros < prev) {
+                dropped.push(item.start.id);
                 return false;
             }
+            if game_micros < item.start.at.micros() {
+                return true;
+            }
+            let prev = item.last_sync_micros.unwrap_or(item.start.at.micros());
             let max_step = min_step_limit(&item.definition).max(1);
-            let gap = game_micros.abs_diff(item.last_sync_micros);
-            if gap / max_step > 4000 {
+            if game_micros.abs_diff(prev) / max_step > 4000 {
+                dropped.push(item.start.id);
                 return false;
             }
-            item.last_sync_micros = game_micros;
+            item.last_sync_micros = Some(game_micros);
 
             match &mut item.binding {
                 EffectBinding::Cast {
@@ -505,13 +436,17 @@ impl EffectStage {
                                 if target.is_some() {
                                     item.points.set_transform(CpIndex::ORIGIN, c_pos, c_quat);
                                 } else {
-                                    apply_self_cast_cps(
+                                    apply_cast_cps(
                                         &mut item.points,
-                                        c_pos,
-                                        c_quat,
-                                        *spatial_cps,
-                                        *radius,
-                                        None,
+                                        CastCpArgs {
+                                            caster_pos: c_pos,
+                                            caster_quat: c_quat,
+                                            target_pose: None,
+                                            point_pos: None,
+                                            spatial_cps: *spatial_cps,
+                                            radius: *radius,
+                                            duration_micros: None,
+                                        },
                                     );
                                 }
                             }
@@ -553,7 +488,6 @@ impl EffectStage {
                 EffectBinding::Projectile {
                     projectile_id,
                     ending_sent,
-                    ..
                 } => {
                     if !*ending_sent && !live_projectile_ids.contains(projectile_id) {
                         item.pending_actions.push(FxAction::EndCap);
@@ -564,6 +498,7 @@ impl EffectStage {
             }
             true
         });
+        self.stream.retire(&dropped);
 
         // 3. Refresh sprite sheet UVs once textures become resident.
         if let (Some(pack), Some(assets)) = (pack, assets) {
@@ -576,7 +511,7 @@ impl EffectStage {
             }
         }
 
-        let live_effects_digest = hash_live_effects(&self.active);
+        let live_effects_digest = hash_live_effects(&self.active, game_micros);
         ParticleFrame {
             rows: Vec::new(),
             draws: Vec::new(),
@@ -599,14 +534,57 @@ fn facing_quat(angle: Angle) -> Quat {
     Quat::from_xyzw(0.0, 0.0, libm::sinf(half), libm::cosf(half))
 }
 
-fn apply_self_cast_cps(
-    points: &mut ControlPoints,
+#[derive(Clone, Copy)]
+struct CastCpArgs {
     caster_pos: FxVec3,
     caster_quat: Quat,
+    target_pose: Option<(FxVec3, Quat)>,
+    point_pos: Option<FxVec3>,
     spatial_cps: CpMask,
     radius: Option<f32>,
     duration_micros: Option<i64>,
-) {
+}
+
+/// Standard Source 2 Dota spell control-point binding table:
+/// - Unit-targeted: `CP0 = caster`, `CP1 = target`.
+/// - Ground-targeted: `CP0 = point`, `CP1 = caster` (when spatial) or `splat(radius)` (scalar), `CP2 = caster`.
+/// - Self / no-target: `CP0 = caster`, `CP1 = caster` (when spatial) or `splat(radius)`,
+///   `CP2 = caster + forward * radius` (when spatial) or `(duration_secs, 0, 0)` (scalar).
+fn apply_cast_cps(points: &mut ControlPoints, args: CastCpArgs) {
+    let CastCpArgs {
+        caster_pos,
+        caster_quat,
+        target_pose,
+        point_pos,
+        spatial_cps,
+        radius,
+        duration_micros,
+    } = args;
+    if let Some((target_pos, target_quat)) = target_pose {
+        points.set_transform(CpIndex::ORIGIN, caster_pos, caster_quat);
+        if let Some(cp1) = CpIndex::new(1) {
+            points.set_transform(cp1, target_pos, target_quat);
+        }
+        return;
+    }
+    if let Some(point_pos) = point_pos {
+        points.set_transform(CpIndex::ORIGIN, point_pos, caster_quat);
+        if let Some(cp1) = CpIndex::new(1) {
+            if spatial_cps.contains_all(CpMask::of(cp1)) {
+                points.set_transform(cp1, caster_pos, caster_quat);
+            } else {
+                points.set_transform(
+                    cp1,
+                    radius.map_or(caster_pos, FxVec3::splat),
+                    Quat::IDENTITY,
+                );
+            }
+        }
+        if let Some(cp2) = CpIndex::new(2) {
+            points.set_transform(cp2, caster_pos, caster_quat);
+        }
+        return;
+    }
     points.set_transform(CpIndex::ORIGIN, caster_pos, caster_quat);
     let cp1 = CpIndex::new(1);
     let cp1_spatial = cp1.is_some_and(|cp| spatial_cps.contains_all(CpMask::of(cp)));
@@ -614,8 +592,11 @@ fn apply_self_cast_cps(
         if cp1_spatial {
             points.set_transform(cp1, caster_pos, caster_quat);
         } else {
-            let v = radius.map_or(caster_pos, FxVec3::splat);
-            points.set_transform(cp1, v, Quat::IDENTITY);
+            points.set_transform(
+                cp1,
+                radius.map_or(caster_pos, FxVec3::splat),
+                Quat::IDENTITY,
+            );
         }
     }
     if let Some(cp2) = CpIndex::new(2) {
@@ -773,15 +754,20 @@ fn hash_f32(h: &mut blake3::Hasher, v: f32) {
     h.update(&bits.to_le_bytes());
 }
 
-fn hash_live_effects(active: &VecDeque<LiveEffect>) -> ResidencyKey {
-    if active.is_empty() {
+/// History-independent digest over started effects (omits session-counter `EffectId`).
+fn hash_live_effects(active: &VecDeque<LiveEffect>, game_micros: i64) -> ResidencyKey {
+    let mut visible: Vec<&LiveEffect> = active
+        .iter()
+        .filter(|item| item.start.at.micros() <= game_micros)
+        .collect();
+    if visible.is_empty() {
         return ResidencyKey::ZERO;
     }
+    visible.sort_by_key(|item| (item.start.at.micros(), item.ability.0, item.start.variation));
     let mut h = blake3::Hasher::new();
-    h.update(b"gemdota2.live_effects.v1");
-    h.update(&(active.len() as u64).to_le_bytes());
-    for item in active {
-        h.update(&item.start.id.get().to_le_bytes());
+    h.update(b"gemdota2.live_effects.v2");
+    h.update(&(visible.len() as u64).to_le_bytes());
+    for item in visible {
         h.update(&item.start.at.micros().to_le_bytes());
         h.update(&item.start.variation.to_le_bytes());
         h.update(&[u8::from(item.start.held)]);
@@ -937,5 +923,86 @@ fn to_particle_row(p: Particle) -> ParticleRow {
         second_sequence: p.second_sequence,
         lifetime: p.lifetime,
         specular: p.specular,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ability_fx_params_preserves_zero_level_alignment() {
+        let params = AbilityFxParams {
+            ability: "test_spell".into(),
+            radius: vec![None, Some(250.0), Some(325.0)],
+            duration_secs: vec![None, None, Some(2.5), Some(3.5)],
+        };
+        assert_eq!(params.radius_for(Some(1)), None);
+        assert_eq!(params.radius_for(Some(2)), Some(250.0));
+        assert_eq!(params.radius_for(Some(3)), Some(325.0));
+        assert_eq!(params.radius_for(Some(4)), Some(325.0));
+        assert_eq!(params.duration_secs_for(Some(1)), None);
+        assert_eq!(params.duration_secs_for(Some(2)), None);
+        assert_eq!(params.duration_secs_for(Some(3)), Some(2.5));
+        assert_eq!(params.duration_secs_for(Some(4)), Some(3.5));
+    }
+
+    #[test]
+    fn apply_cast_cps_covers_unit_ground_and_self_bindings() {
+        let caster = FxVec3::new(10.0, 20.0, 30.0);
+        let target = FxVec3::new(100.0, 200.0, 30.0);
+        let point = FxVec3::new(50.0, 60.0, 30.0);
+        let cp1 = CpIndex::new(1).unwrap();
+        let cp2 = CpIndex::new(2).unwrap();
+
+        let mut unit_pts = ControlPoints::default();
+        apply_cast_cps(
+            &mut unit_pts,
+            CastCpArgs {
+                caster_pos: caster,
+                caster_quat: Quat::IDENTITY,
+                target_pose: Some((target, Quat::IDENTITY)),
+                point_pos: None,
+                spatial_cps: CpMask::EMPTY,
+                radius: Some(300.0),
+                duration_micros: None,
+            },
+        );
+        assert_eq!(unit_pts[CpIndex::ORIGIN].pos, caster);
+        assert_eq!(unit_pts[cp1].pos, target);
+
+        let mut ground_pts = ControlPoints::default();
+        apply_cast_cps(
+            &mut ground_pts,
+            CastCpArgs {
+                caster_pos: caster,
+                caster_quat: Quat::IDENTITY,
+                target_pose: None,
+                point_pos: Some(point),
+                spatial_cps: CpMask::EMPTY,
+                radius: Some(275.0),
+                duration_micros: None,
+            },
+        );
+        assert_eq!(ground_pts[CpIndex::ORIGIN].pos, point);
+        assert_eq!(ground_pts[cp1].pos, FxVec3::splat(275.0));
+        assert_eq!(ground_pts[cp2].pos, caster);
+
+        let mut self_pts = ControlPoints::default();
+        apply_cast_cps(
+            &mut self_pts,
+            CastCpArgs {
+                caster_pos: caster,
+                caster_quat: Quat::IDENTITY,
+                target_pose: None,
+                point_pos: None,
+                spatial_cps: CpMask::of(cp1).union(CpMask::of(cp2)),
+                radius: Some(315.0),
+                duration_micros: Some(2_000_000),
+            },
+        );
+        assert_eq!(self_pts[CpIndex::ORIGIN].pos, caster);
+        assert_eq!(self_pts[cp1].pos, caster);
+        assert_eq!(self_pts[cp2].pos, caster + FxVec3::new(315.0, 0.0, 0.0));
     }
 }

@@ -1577,9 +1577,18 @@ impl Client {
         self.effects.live_effects()
     }
 
-    /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for dispatch.
-    pub fn take_effect_actions(&mut self) -> Vec<(FxEffectId, gemdota2_particles::Action)> {
-        self.effects.take_pending_actions()
+    /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for effects started
+    /// at or before `game_micros`.
+    pub fn take_effect_actions_at(
+        &mut self,
+        game_micros: i64,
+    ) -> Vec<(FxEffectId, gemdota2_particles::Action)> {
+        self.effects.take_pending_actions_at(game_micros)
+    }
+
+    #[must_use]
+    pub fn evicted_effects(&self) -> u64 {
+        self.effects.evicted_effects()
     }
 
     /// Retire effects whose GPU `Evaluator` lifecycle has reached `Phase::Dead`.

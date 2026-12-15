@@ -196,6 +196,47 @@ pub struct ParticleBinding {
 }
 wire!(ParticleBinding { ability, path, set });
 
+/// Cooked per-ability spatial and duration parameters derived from Dota KV metadata
+/// (`affected_by_aoe_increase`, `AbilityDuration`, `AbilityChannelTime`), preserving
+/// exact per-level index alignment (`None` for zero/non-positive levels).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbilityFxParams {
+    pub ability: String,
+    pub radius: Vec<Option<f32>>,
+    pub duration_secs: Vec<Option<f32>>,
+}
+wire!(AbilityFxParams {
+    ability,
+    radius,
+    duration_secs
+});
+
+impl AbilityFxParams {
+    #[must_use]
+    pub fn radius_for(&self, level: Option<u8>) -> Option<f32> {
+        level_value(&self.radius, level)
+    }
+
+    #[must_use]
+    pub fn duration_secs_for(&self, level: Option<u8>) -> Option<f32> {
+        level_value(&self.duration_secs, level)
+    }
+}
+
+fn level_value(values: &[Option<f32>], level: Option<u8>) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    let idx = level
+        .and_then(|l| usize::from(l).checked_sub(1))
+        .unwrap_or(0);
+    if idx < values.len() {
+        values[idx]
+    } else {
+        values.last().copied().flatten()
+    }
+}
+
 /// Unit/hero template name to cooked `Appearance` link for O(1) on-demand shard residency.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceBinding {
@@ -282,6 +323,8 @@ pub struct Descriptor {
     pub ability_scripts: Vec<String>,
     pub hero_scripts: Vec<NamedPath>,
     pub ability_particles: Vec<ParticleBinding>,
+    /// Typed per-ability AoE radius and duration parameters cooked from KV metadata.
+    pub ability_fx_params: Vec<AbilityFxParams>,
     /// Template-key (`npc_dota_*`) to cooked `Appearance` link index for on-demand shard fetching.
     pub appearances: Vec<AppearanceBinding>,
     /// Stock `"default"` framing cooked directly from `scripts/npc/portraits.txt`.
@@ -309,6 +352,7 @@ wire!(Descriptor {
     ability_scripts,
     hero_scripts,
     ability_particles,
+    ability_fx_params,
     appearances,
     default_portrait,
     scene_worlds,
@@ -358,6 +402,7 @@ impl Descriptor {
             self.ability_scripts.len(),
             self.hero_scripts.len(),
             self.ability_particles.len(),
+            self.ability_fx_params.len(),
             self.appearances.len(),
             self.scene_worlds.len(),
             self.ui_particles.len(),
@@ -405,6 +450,29 @@ impl Descriptor {
         }
         if !self.appearances.windows(2).all(|w| w[0].name < w[1].name) {
             return Err(Error::Invalid("appearance bindings order"));
+        }
+        for fx in &self.ability_fx_params {
+            if fx.ability.is_empty()
+                || fx.ability.len() > 256
+                || fx.ability.chars().any(char::is_control)
+                || fx.radius.len() > 32
+                || fx.duration_secs.len() > 32
+                || fx
+                    .radius
+                    .iter()
+                    .chain(&fx.duration_secs)
+                    .flatten()
+                    .any(|&v| !v.is_finite() || v <= 0.0)
+            {
+                return Err(Error::Invalid("ability fx params"));
+            }
+        }
+        if !self
+            .ability_fx_params
+            .windows(2)
+            .all(|w| w[0].ability < w[1].ability)
+        {
+            return Err(Error::Invalid("ability fx params order"));
         }
         self.hud_art.validate()?;
         self.shop_catalog.validate()?;

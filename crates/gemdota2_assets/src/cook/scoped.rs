@@ -2,7 +2,7 @@
 use super::{
     Catalog, Cooked, Cosmetics, Install, PanoramaClosure, Plan,
     fields::Fields,
-    hud::{MapOverview, cook_ability_specials, cook_keymap, cook_shop_catalog},
+    hud::{MapOverview, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog},
     install::{compiled, mount_digest},
     world::{read_map_overview, resolve_map_frame},
 };
@@ -387,6 +387,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     let mut shop_catalog = ShopCatalog::default();
     let mut default_keymap = DefaultKeymap::default();
     let mut ability_specials = AbilitySpecials::default();
+    let mut ability_fx_params = Vec::new();
     let mut scene_worlds: Vec<SceneWorldEntry> = Vec::new();
     let mut ui_particles: Vec<NamedParticle> = Vec::new();
 
@@ -700,7 +701,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                 Some(allowed)
             }
         };
-        ability_specials = cook_ability_specials(&script_refs, filter.as_ref())?;
+        (ability_specials, ability_fx_params) =
+            cook_ability_specials_and_fx(&script_refs, filter.as_ref())?;
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
@@ -909,6 +911,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_scripts,
         hero_scripts,
         ability_particles,
+        ability_fx_params,
         appearances,
         default_portrait,
         scene_worlds,

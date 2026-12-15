@@ -328,6 +328,7 @@ fn pack_v8_wire_schema_roundtrip() {
         ability_scripts: Vec::new(),
         hero_scripts: Vec::new(),
         ability_particles: Vec::new(),
+        ability_fx_params: Vec::new(),
         appearances: Vec::new(),
         default_portrait: None,
         scene_worlds: Vec::new(),

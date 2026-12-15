@@ -255,8 +255,18 @@ pub fn cook_ability_specials(
     scripts: &[&[u8]],
     filter: Option<&BTreeSet<String>>,
 ) -> Result<AbilitySpecials> {
+    cook_ability_specials_and_fx(scripts, filter).map(|(specials, _)| specials)
+}
+
+/// Cook both `AbilitySpecials` and typed `AbilityFxParams` (`affected_by_aoe_increase`,
+/// `AbilityDuration`, `AbilityChannelTime`) in a single `TooltipData` pass, preserving
+/// zero-valued levels at their exact indices.
+pub fn cook_ability_specials_and_fx(
+    scripts: &[&[u8]],
+    filter: Option<&BTreeSet<String>>,
+) -> Result<(AbilitySpecials, Vec<crate::AbilityFxParams>)> {
     if scripts.is_empty() {
-        return Ok(AbilitySpecials::default());
+        return Ok((AbilitySpecials::default(), Vec::new()));
     }
     let parsed = TooltipData::read(&[], &[], scripts)?;
     let fmt_levels = |nums: &[f64]| -> Vec<String> {
@@ -271,7 +281,19 @@ pub fn cook_ability_specials(
             })
             .collect()
     };
+    let map_positive_levels = |nums: &[f64]| -> Vec<Option<f32>> {
+        nums.iter()
+            .take(32)
+            .map(|&v| {
+                let f = v as f32;
+                (f.is_finite() && f > 0.0).then_some(f)
+            })
+            .collect()
+    };
+    let has_positive = |nums: &[f64]| nums.iter().any(|&v| v.is_finite() && v > 0.0);
+
     let mut by_key: BTreeMap<String, Vec<SpecialValue>> = BTreeMap::new();
+    let mut fx_params = Vec::new();
     let push_unique = |list: &mut Vec<SpecialValue>, name: String, levels: Vec<String>| {
         if !levels.is_empty() && !list.iter().any(|v| v.name.eq_ignore_ascii_case(&name)) {
             list.push(SpecialValue { name, levels });
@@ -279,6 +301,37 @@ pub fn cook_ability_specials(
     };
     for (key, def) in parsed.definitions() {
         let include_def = filter.is_none_or(|allowed| allowed.contains(key));
+        if include_def {
+            let radius_raw = def
+                .values
+                .get("radius")
+                .filter(|raw| raw.aoe_affected && has_positive(&raw.levels))
+                .or_else(|| {
+                    def.values
+                        .values()
+                        .find(|raw| raw.aoe_affected && has_positive(&raw.levels))
+                });
+            let duration_raw = def
+                .value("abilityduration")
+                .filter(|raw| has_positive(&raw.levels))
+                .or_else(|| {
+                    def.value("abilitychanneltime")
+                        .filter(|raw| has_positive(&raw.levels))
+                });
+            let radius = radius_raw
+                .map(|raw| map_positive_levels(&raw.levels))
+                .unwrap_or_default();
+            let duration_secs = duration_raw
+                .map(|raw| map_positive_levels(&raw.levels))
+                .unwrap_or_default();
+            if !radius.is_empty() || !duration_secs.is_empty() {
+                fx_params.push(crate::AbilityFxParams {
+                    ability: key.clone(),
+                    radius,
+                    duration_secs,
+                });
+            }
+        }
         for (var_name, raw) in &def.values {
             if include_def && !raw.levels.is_empty() {
                 let list = by_key.entry(key.clone()).or_default();
@@ -320,5 +373,5 @@ pub fn cook_ability_specials(
         .collect();
     let specials = AbilitySpecials { entries };
     specials.validate()?;
-    Ok(specials)
+    Ok((specials, fx_params))
 }

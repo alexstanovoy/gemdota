@@ -39,8 +39,8 @@ use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, FrameStats, Instance, InstanceId,
-    LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
-    OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
+    LiveDispatchOutcome, LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES,
+    ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
     OffscreenScenePanel, Page, PageId, PreparedWorld, Projection, RenderDevice, Renderer, Scene,
     Transform as GpuTransform, Upload, WearableMerge, WorldInstance, WorldUploadStats,
     from_wgpu_format, texture_page,
@@ -194,6 +194,8 @@ pub struct Presenter {
     overlay_upload_fallbacks: u64,
     particle_upload_failures: u64,
     residency_failures: u64,
+    live_particle_spawn_failures: u64,
+    live_particle_dropped_spans: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
@@ -219,6 +221,8 @@ impl Presenter {
             overlay_upload_fallbacks: 0,
             particle_upload_failures: 0,
             residency_failures: 0,
+            live_particle_spawn_failures: 0,
+            live_particle_dropped_spans: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
@@ -728,6 +732,16 @@ impl Presenter {
     #[must_use]
     pub fn actor_pose_count(&self) -> usize {
         self.client.actor_pose_count()
+    }
+
+    #[must_use]
+    pub fn live_particle_spawn_failures(&self) -> u64 {
+        self.live_particle_spawn_failures
+    }
+
+    #[must_use]
+    pub fn live_particle_dropped_spans(&self) -> u64 {
+        self.live_particle_dropped_spans
     }
 
     #[must_use]
@@ -1486,11 +1500,16 @@ impl Presenter {
         scene.renderer.set_offscreen_particles(offscreen_particles);
 
         // Dispatch live GPU particle Evaluator and render through `Renderer::draw_evaluated`
-        // whenever any drawable live spell/projectile spans are active.
-        let actions = self.client.take_effect_actions();
-        let resolved_sprites: Vec<Vec<Option<LiveSystemSprite>>> = self
+        // ONLY for effects whose start timestamp has been reached (`start.at <= now`).
+        let now_micros = prepared.draw.game_micros.get();
+        let actions = self.client.take_effect_actions_at(now_micros);
+        let started_effects: Vec<_> = self
             .client
             .live_effects()
+            .filter(|effect| effect.start.at.micros() <= now_micros)
+            .collect();
+        let resolved_sprites: Vec<Vec<Option<LiveSystemSprite>>> = started_effects
+            .iter()
             .map(|effect| {
                 effect
                     .sprites
@@ -1511,9 +1530,8 @@ impl Presenter {
                     .collect()
             })
             .collect();
-        let live_inputs: Vec<LiveEffectInput<'_>> = self
-            .client
-            .live_effects()
+        let live_inputs: Vec<LiveEffectInput<'_>> = started_effects
+            .iter()
             .zip(&resolved_sprites)
             .map(|(effect, sprites)| LiveEffectInput {
                 start: effect.start,
@@ -1522,7 +1540,7 @@ impl Presenter {
                 sprites,
             })
             .collect();
-        let (has_live, finished_effects) = match scene.live_particles.dispatch(
+        let dispatch_outcome = match scene.live_particles.dispatch(
             &render_device,
             prepared.draw.game_micros,
             &live_inputs,
@@ -1531,12 +1549,20 @@ impl Presenter {
             Ok(outcome) => outcome,
             Err(err) if is_recoverable_residency_error(&err) => {
                 self.residency_failures = self.residency_failures.saturating_add(1);
-                (false, Vec::new())
+                LiveDispatchOutcome::default()
             }
             Err(err) => return Err(err.into()),
         };
+        self.live_particle_spawn_failures = self
+            .live_particle_spawn_failures
+            .saturating_add(dispatch_outcome.spawn_failures);
+        self.live_particle_dropped_spans = self
+            .live_particle_dropped_spans
+            .saturating_add(dispatch_outcome.dropped_spans);
         let epoch = Epoch::new(prepared.cut.epoch);
-        let stats = if has_live && let Some(live_frame) = scene.live_particles.live_frame(epoch) {
+        let stats = if dispatch_outcome.has_drawable
+            && let Some(live_frame) = scene.live_particles.live_frame(epoch)
+        {
             scene.had_live_particles = true;
             scene.renderer.draw_evaluated(
                 prepared.draw.view,
@@ -1546,15 +1572,16 @@ impl Presenter {
             )?
         } else {
             if scene.had_live_particles {
-                scene.renderer.set_particle_rows(epoch, &[], &[])?;
+                scene.renderer.clear_particles(epoch)?;
                 scene.had_live_particles = false;
             }
             scene
                 .renderer
                 .draw_at(prepared.draw.view, prepared.draw.game_micros, output)?
         };
-        if !finished_effects.is_empty() {
-            self.client.retire_finished_effects(&finished_effects);
+        if !dispatch_outcome.finished.is_empty() {
+            self.client
+                .retire_finished_effects(&dispatch_outcome.finished);
         }
         #[cfg(feature = "snapshot")]
         {

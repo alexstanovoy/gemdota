@@ -477,7 +477,7 @@ impl Offscreen {
         Self::clear_target(encoder, "offscreen-portrait-reset", &self.portrait_out_2d);
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
         for pool in &mut self.particle_pools {
-            pool.clear_cached_binds();
+            pool.clear_active();
         }
     }
 
@@ -987,7 +987,7 @@ impl Offscreen {
                     &batch.draws,
                 )?;
             } else {
-                pool.clear_cached_binds();
+                pool.clear_active();
             }
             if pool.dispatch(ctx.pipelines, encoder) {
                 dispatches += 1;

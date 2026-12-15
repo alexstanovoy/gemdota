@@ -27,7 +27,9 @@ pub use catalog::{Catalog, UnitTemplate};
 pub use closure::PanoramaClosure;
 pub use cosmetics::Cosmetics;
 pub use coverage::Coverage;
-pub use hud::{cook_ability_specials, cook_keymap, cook_shop_catalog};
+pub use hud::{
+    cook_ability_specials, cook_ability_specials_and_fx, cook_keymap, cook_shop_catalog,
+};
 pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
 pub use plan::{Audit, Cooked, Plan};

@@ -146,6 +146,14 @@ impl EffectStream {
         &self.active
     }
 
+    /// Retire specific active effects (e.g., when GPU evaluation finishes or capacity evicts).
+    pub fn retire(&mut self, ids: &[particles::EffectId]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.active.retain(|entry| !ids.contains(&entry.id));
+    }
+
     pub fn clear(&mut self) {
         self.active.clear();
     }

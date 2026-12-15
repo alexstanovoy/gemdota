@@ -72,6 +72,15 @@ pub struct LiveEffectInput<'a> {
     pub sprites: &'a [Option<LiveSystemSprite>],
 }
 
+/// Outcome of one `LiveParticleEngine::dispatch` frame, isolating per-effect failures cleanly.
+#[derive(Debug, Default)]
+pub struct LiveDispatchOutcome {
+    pub has_drawable: bool,
+    pub finished: Vec<ParticleEffectId>,
+    pub spawn_failures: u64,
+    pub dropped_spans: u64,
+}
+
 /// Persistent GPU compute evaluator wrapper managing dynamic spell/projectile lifetimes
 /// without recompiling `evaluate.wgsl` or discarding active effects between frames.
 #[derive(Default)]
@@ -93,15 +102,15 @@ impl LiveParticleEngine {
 
     /// Synchronize active effects, dispatch GPU particle evaluation at `time`, and collect
     /// drawable `LiveSprite` spans for `Renderer::draw_evaluated`.
-    /// Returns `(has_drawable_sprites, finished_effect_ids)`.
     pub fn dispatch(
         &mut self,
         rd: &RenderDevice,
         time: GameMicros,
         effects: &[LiveEffectInput<'_>],
         actions: &[(ParticleEffectId, ParticleAction)],
-    ) -> Result<(bool, Vec<ParticleEffectId>), Error> {
+    ) -> Result<LiveDispatchOutcome, Error> {
         self.sprites.clear();
+        let mut outcome = LiveDispatchOutcome::default();
         if effects.is_empty() {
             if let Some(eval) = &mut self.evaluator
                 && !eval.is_empty()
@@ -109,7 +118,7 @@ impl LiveParticleEngine {
                 eval.clear();
             }
             self.last_time = None;
-            return Ok((false, Vec::new()));
+            return Ok(outcome);
         }
         let now = time.get();
         if self.last_time.is_some_and(|prev| now < prev)
@@ -135,46 +144,86 @@ impl LiveParticleEngine {
             eval.retire(id);
         }
 
-        // 2. Spawn newly arrived effects without resetting running effects.
+        // 2. Spawn newly arrived effects; report and retire spawn failures immediately.
         for item in effects {
-            if !eval.effect_ids().any(|id| id == item.start.id) {
-                eval.spawn(Launch {
-                    definition: Arc::clone(&item.definition),
-                    start: item.start,
-                    points: item.points,
-                })
-                .ok();
+            if !eval.effect_ids().any(|id| id == item.start.id)
+                && eval
+                    .spawn(Launch {
+                        definition: Arc::clone(&item.definition),
+                        start: item.start,
+                        points: item.points,
+                    })
+                    .is_err()
+            {
+                outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
+                if !outcome.finished.contains(&item.start.id) {
+                    outcome.finished.push(item.start.id);
+                }
             }
         }
 
-        // 3. Gather control points in `eval`'s exact effect order and filter valid actions.
-        let mut ordered_points: Vec<ParticleControlPoints> = Vec::new();
-        let mut valid_ids: Vec<ParticleEffectId> = Vec::new();
-        for id in eval.effect_ids() {
-            if let Some(item) = effects.iter().find(|e| e.start.id == id) {
-                ordered_points.push(item.points.clone());
-                valid_ids.push(id);
+        // 3. Dispatch with per-effect isolation on `Reversed(id)` / `IntervalTooLong(id)`.
+        let max_attempts = effects.len().max(1);
+        let mut dispatched = false;
+        for _ in 0..=max_attempts {
+            let mut ordered_points: Vec<ParticleControlPoints> = Vec::new();
+            let mut valid_ids: Vec<ParticleEffectId> = Vec::new();
+            for id in eval.effect_ids() {
+                if let Some(item) = effects.iter().find(|e| e.start.id == id) {
+                    ordered_points.push(item.points.clone());
+                    valid_ids.push(id);
+                }
             }
-        }
-        let filtered_actions: Vec<(ParticleEffectId, ParticleAction)> = actions
-            .iter()
-            .copied()
-            .filter(|(id, _)| valid_ids.contains(id))
-            .collect();
-
-        if eval
-            .dispatch(
+            if valid_ids.is_empty() {
+                dispatched = true;
+                break;
+            }
+            let filtered_actions: Vec<(ParticleEffectId, ParticleAction)> = actions
+                .iter()
+                .copied()
+                .filter(|(id, _)| valid_ids.contains(id))
+                .collect();
+            match eval.dispatch(
                 ParticleGameTime::from_micros(now),
                 &ordered_points,
                 &filtered_actions,
                 None,
-            )
-            .is_err()
-        {
-            // Recover cleanly on oversized jump or reversed timestamp without aborting rendering.
+            ) {
+                Ok(_) => {
+                    dispatched = true;
+                    break;
+                }
+                Err(
+                    gemdota2_particles::gpu::compute::Error::Reversed(bad_id)
+                    | gemdota2_particles::gpu::compute::Error::IntervalTooLong(bad_id),
+                ) => {
+                    eval.retire(bad_id);
+                    if !outcome.finished.contains(&bad_id) {
+                        outcome.finished.push(bad_id);
+                    }
+                }
+                Err(_) => {
+                    eval.clear();
+                    self.last_time = None;
+                    for id in valid_ids {
+                        if !outcome.finished.contains(&id) {
+                            outcome.finished.push(id);
+                        }
+                    }
+                    return Ok(outcome);
+                }
+            }
+        }
+        if !dispatched {
+            let leftover: Vec<ParticleEffectId> = eval.effect_ids().collect();
             eval.clear();
             self.last_time = None;
-            return Ok((false, valid_ids));
+            for id in leftover {
+                if !outcome.finished.contains(&id) {
+                    outcome.finished.push(id);
+                }
+            }
+            return Ok(outcome);
         }
         self.last_time = Some(now);
 
@@ -183,7 +232,8 @@ impl LiveParticleEngine {
                 continue;
             }
             if self.sprites.len() >= gemdota2_draw::MAX_PARTICLE_DRAWS {
-                break;
+                outcome.dropped_spans = outcome.dropped_spans.saturating_add(1);
+                continue;
             }
             let Some(item) = effects.iter().find(|e| e.start.id == span.effect) else {
                 continue;
@@ -202,11 +252,14 @@ impl LiveParticleEngine {
                 },
             });
         }
-        let finished = eval.finished_effects();
-        for &id in &finished {
+        for id in eval.finished_effects() {
             eval.retire(id);
+            if !outcome.finished.contains(&id) {
+                outcome.finished.push(id);
+            }
         }
-        Ok((!self.sprites.is_empty(), finished))
+        outcome.has_drawable = !self.sprites.is_empty();
+        Ok(outcome)
     }
 
     /// Borrow the latest dispatched GPU evaluator & sprite spans for `Renderer::draw_evaluated`.
@@ -242,7 +295,7 @@ pub(crate) struct OffscreenParticlePool {
 }
 
 impl OffscreenParticlePool {
-    pub(crate) fn clear_cached_binds(&mut self) {
+    pub(crate) fn clear_active(&mut self) {
         self.active_draws.clear();
         self.active_count = 0;
     }
@@ -602,8 +655,17 @@ fn validate(rows: &[Particle]) -> Result<(), Error> {
 }
 
 impl Renderer {
-    /// A replacement retires all prior rows. No particle is inferred from
-    /// an unrelated system's lifetime, visibility or other game motion.
+    /// Release any resident main-pass particle buffers once live effects finish.
+    pub fn clear_particles(&mut self, epoch: Epoch) -> Result<(), Error> {
+        self.state.check_epoch(epoch)?;
+        if let Some(old) = self.particles.take() {
+            self.resident_bytes -= old.bytes;
+        }
+        Ok(())
+    }
+
+    /// Direct row upload used solely by renderer unit tests and offline scene fixtures.
+    #[cfg(any(test, feature = "snapshot", feature = "fixture"))]
     pub fn set_particles(
         &mut self,
         epoch: Epoch,
@@ -611,28 +673,20 @@ impl Renderer {
         groups: &[SpriteDraw],
     ) -> Result<(), Error> {
         self.state.check_epoch(epoch)?;
-        self.install_particles(Some(rows), groups)
-    }
-
-    /// Upload pure `gemdota2_draw::ParticleRow`s without requiring callers to depend
-    /// directly on `gemdota2_particles`.
-    pub fn set_particle_rows(
-        &mut self,
-        epoch: Epoch,
-        rows: &[ParticleRow],
-        groups: &[SpriteDraw],
-    ) -> Result<(), Error> {
-        let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
-        self.set_particles(epoch, &converted, groups)
+        if rows.is_empty() && groups.is_empty() {
+            return self.clear_particles(epoch);
+        }
+        validate(rows)?;
+        self.install_particles(groups, Some(rows))
     }
 
     fn install_particles(
         &mut self,
-        rows: Option<&[Particle]>,
         groups: &[SpriteDraw],
+        rows: Option<&[Particle]>,
     ) -> Result<(), Error> {
         let old = self.particles.as_ref().map_or(0, |p| p.bytes);
-        if rows.is_none_or(<[Particle]>::is_empty) && groups.is_empty() {
+        if groups.is_empty() {
             self.particles = None;
             self.resident_bytes -= old;
             return Ok(());
@@ -652,9 +706,6 @@ impl Renderer {
             || self.resident_bytes - old + bytes > self.config.max_bytes
         {
             return Err(Error::Limit("GPU particle storage"));
-        }
-        if let Some(rows) = rows {
-            validate(rows)?;
         }
         let device = &self.device;
         let pipelines = &self.particle_pipelines;
@@ -776,7 +827,7 @@ impl Renderer {
         });
         if !reusable {
             let groups: Vec<_> = frame.sprites.iter().map(|s| s.draw).collect();
-            self.install_particles(None, &groups)?;
+            self.install_particles(&groups, None)?;
         }
         let Some(p) = &mut self.particles else {
             return Ok(());
@@ -796,25 +847,6 @@ impl Renderer {
         }
         p.dirty = true;
         p.live = true;
-        Ok(())
-    }
-
-    /// Replace just the attributes when the live counts and sheet runs agree.
-    pub fn update_particles(&mut self, epoch: Epoch, rows: &[Particle]) -> Result<(), Error> {
-        self.state.check_epoch(epoch)?;
-        let particles = self
-            .particles
-            .as_mut()
-            .ok_or(Error::Invalid("no particle program"))?;
-        if rows.len() != particles.count as usize {
-            return Err(Error::Invalid("particle count"));
-        }
-        validate(rows)?;
-        self.queue
-            .write_buffer(&particles.input, 0, bytemuck::cast_slice(rows));
-        particles.dirty = true;
-        particles.live = false;
-        self.state.queued_bytes += size_of_val(rows) as u64;
         Ok(())
     }
 }

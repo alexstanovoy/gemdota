@@ -679,6 +679,18 @@ impl<'a> WorldFrame<'a> {
         &self.earlier.projectiles
     }
 
+    /// Next authoritative tick position and elapsed tick count `(next_pos, dt_ticks)` for
+    /// projectile `id`, deriving velocity solely from the tick bracket (frame-cadence independent).
+    pub fn projectile_next(&self, id: EntityId) -> Option<(dotaoss_proto::Vec2, u32)> {
+        let next = self.next?;
+        let dt_ticks = next.view.tick.checked_sub(self.earlier.tick)?;
+        if dt_ticks == 0 {
+            return None;
+        }
+        let proj = next.view.projectiles.iter().find(|p| p.id == id)?;
+        Some((proj.pos, dt_ticks))
+    }
+
     #[cfg(feature = "snapshot")]
     pub fn snapshot(&self) -> &'a WorldView {
         self.earlier
