@@ -54,6 +54,7 @@ pub use mix::mix_offline;
 mod network;
 pub use network::ScriptedNetwork;
 
+#[cfg(any(feature = "cook", feature = "capture"))]
 pub use gemdota2_assets::cook::{HeroKit, all_hero_kits};
 
 mod server;

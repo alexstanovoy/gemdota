@@ -1559,10 +1559,16 @@ impl Client {
             if !self.menu.has_dashboard() {
                 self.hydrate_pack(at);
             }
-            let _ =
-                self.menu
-                    .bind_dashboard_for_frame(at, self.phase(), self.session.app().lobby());
-            let _ = self.menu.invalidate_dashboard();
+            if self
+                .menu
+                .bind_dashboard_for_frame(at, self.phase(), self.session.app().lobby())
+                .is_err()
+            {
+                self.input_errors = self.input_errors.saturating_add(1);
+            }
+            if self.menu.invalidate_dashboard().is_err() {
+                self.input_errors = self.input_errors.saturating_add(1);
+            }
         } else {
             self.leave_to_dashboard(at);
         }

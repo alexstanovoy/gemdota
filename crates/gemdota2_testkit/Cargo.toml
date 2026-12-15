@@ -10,7 +10,9 @@ workspace = true
 
 [features]
 default = []
+cook = ["dep:gemdota2_assets", "gemdota2_assets/cook"]
 capture = [
+    "cook",
     "gemdota2_engine/snapshot",
     "gemdota2_engine/deterministic-render",
     "dep:gemdota2_assets",

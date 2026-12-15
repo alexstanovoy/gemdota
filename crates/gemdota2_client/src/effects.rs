@@ -309,18 +309,8 @@ impl EffectStage {
     }
 
     #[must_use]
-    pub fn unit_projectile_def_count(&self) -> usize {
-        self.unit_projectiles.len()
-    }
-
-    #[must_use]
     pub fn selection_def_count(&self) -> usize {
         self.selection_defs.len()
-    }
-
-    #[must_use]
-    pub fn active_cast_effect_count(&self) -> usize {
-        self.active.iter().filter(|e| e.is_cast()).count()
     }
 
     #[must_use]

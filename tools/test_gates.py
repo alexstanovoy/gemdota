@@ -1,5 +1,7 @@
 """Negative controls for escape accounting and feature unification."""
 import collections
+import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -611,70 +613,139 @@ class Gates(unittest.TestCase):
     def test_g39_enforces_shader_provenance_allowlist(self):
         allowed = sorted(gates.ALLOWED_SHADERS)
         gates.shader_provenance(allowed)
-        self.assertNotIn("groundring.wgsl", gates.ALLOWED_SHADERS)
-        with self.assertRaisesRegex(SystemExit, "G39.*groundring.wgsl"):
-            gates.shader_provenance(allowed + ["groundring.wgsl"])
+        self.assertNotIn("crates/gemdota2_render/src/shaders/groundring.wgsl", gates.ALLOWED_SHADERS)
+        # Probe 8: shader in render/shaders OR anywhere else in the workspace is caught.
+        for extra in (
+            "crates/gemdota2_render/src/shaders/groundring.wgsl",
+            "crates/gemdota2_anim/src/gpu/extra.wgsl",
+            "crates/gemdota2_ui/src/custom.wgsl",
+        ):
+            with self.subTest(extra=extra), self.assertRaisesRegex(SystemExit, "G39"):
+                gates.shader_provenance(allowed + [extra])
         with self.assertRaisesRegex(SystemExit, "G39.*stale"):
             gates.shader_provenance(allowed[:-1])
+        # Probe 9: inline WGSL inside Rust source is caught.
+        gates.no_inline_wgsl("render", "crates/gemdota2_render/src/lib.rs", "let src = include_str!(\"shaders/post.wgsl\");")
+        for inline in (
+            'const WGSL: &str = "@fragment fn fs_main() -> @location(0) vec4<f32> { return vec4(1.0); }";',
+            'const VS: &str = "@vertex fn vs_main() {}";',
+            'const CS: &str = "@compute @workgroup_size(64) fn cs_main() {}";',
+        ):
+            with self.subTest(inline=inline), self.assertRaisesRegex(SystemExit, "G39"):
+                gates.no_inline_wgsl("render", "crates/gemdota2_render/src/lib.rs", inline)
 
     def test_g40_forbids_raw_ui_painters_rgba_literals_and_inline_styles(self):
-        good = "let _ = ui.toggle(panel, \"Visible\", true);\n#[cfg(test)]\nmod tests { const TEST_RGBA: [u8; 4] = [1, 2, 3, 4]; }"
+        good = (
+            "let _ = ui.toggle(panel, \"Visible\", true);\n"
+            "let identity: [u8; 4] = [255, 255, 255, 255];\n"
+            "let axis = [1, 0, 0];\n"
+            "#[cfg(test)]\nmod tests { const TEST_RGBA: [u8; 4] = [1, 2, 3, 4]; }"
+        )
         for crate, path in (
             ("client", "crates/gemdota2_client/src/lib.rs"),
             ("engine", "crates/gemdota2_engine/src/ui.rs"),
             ("present", "crates/gemdota2_present/src/lib.rs"),
+            ("draw", "crates/gemdota2_draw/src/lib.rs"),
+            ("render", "crates/gemdota2_render/src/lib.rs"),
+            ("web", "crates/gemdota2_web/src/lib.rs"),
+            ("native", "crates/gemdota2_native/src/main.rs"),
+            ("ui", "crates/gemdota2_ui/src/draw.rs"),
             ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
             ("ui", "crates/gemdota2_ui/src/menu/dashboard.rs"),
         ):
             gates.no_raw_ui_painters(crate, path, good)
-        # Panorama engine internals and canonical constants stay outside G40.
-        gates.no_raw_ui_painters("ui", "crates/gemdota2_ui/src/draw.rs", "const BG_RGBA: [u8; 4] = [0, 0, 0, 255];")
-        gates.no_raw_ui_painters("assets", gates.CONSTANTS_PATH, "pub const HEALTHBAR_LOCAL_RGB: [u8; 3] = [64, 128, 64];")
+        # Canonical constants file and CSS named-color parser function stay outside G40.
+        gates.no_raw_ui_painters("assets", gates.CONSTANTS_PATH, "pub const MINIMAP_RADIANT_RGBA: [u8; 4] = [0, 255, 0, 255];")
+        gates.no_raw_ui_painters("ui", "crates/gemdota2_ui/src/style.rs", 'fn color_base(s: &str) -> Option<[u8; 4]> { Some([255, 0, 0, 255]) }')
+        # Probes 1-5: _TINT: [f32; 3], unnamed [u8; 4], u32 hex, helper-returned color, and raw painters in ALL crates incl. ui/draw.rs.
         for bad in (
             "let mut b = OverlayBuilder::new();",
             "builder.push_rect(r, c);",
             'ui.set_inline_style(p, "background-color: red;");',
             'let xml = "<Panel style=\\"width: 10px;\\"/>";',
-            "const MODAL_SCRIM_RGBA: [u8; 4] = [0, 0, 0, 180];",
-            "let q = Quad { rgba: [255, 0, 0, 255] };",
+            "const MY_TINT: [f32; 3] = [0.2, 0.8, 0.3];",
+            "const BAR_FILL: [u8; 4] = [10, 20, 30, 255];",
+            "const BAR_HEX: u32 = 0xFF00AAFF;",
+            "fn bar_bg() -> [u8; 4] { [10, 20, 30, 255] }",
+            "fn bar_tint() -> [f32; 3] { [0.2, 0.8, 0.3] }",
+            "let tick = [0, 0, 0, 210];",
             "let c = Color::rgba(1.0, 0.0, 0.0, 1.0);",
         ):
             for crate, path in (
                 ("client", "crates/gemdota2_client/src/world_overlay.rs"),
                 ("engine", "crates/gemdota2_engine/src/ui.rs"),
                 ("present", "crates/gemdota2_present/src/lib.rs"),
+                ("web", "crates/gemdota2_web/src/lib.rs"),
+                ("native", "crates/gemdota2_native/src/main.rs"),
+                ("ui", "crates/gemdota2_ui/src/draw.rs"),
+                ("ui", "crates/gemdota2_ui/src/cascade.rs"),
+                ("ui", "crates/gemdota2_ui/src/native.rs"),
+                ("ui", "crates/gemdota2_ui/src/style.rs"),
+                ("ui", "crates/gemdota2_ui/src/text.rs"),
                 ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G40"):
+                    gates.no_raw_ui_painters(crate, path, bad)
+        # Also verify raw painters / unnamed colors fail in `render` and `draw`.
+        for crate, path in (("render", "crates/gemdota2_render/src/lib.rs"), ("draw", "crates/gemdota2_draw/src/lib.rs")):
+            for bad in (
+                "builder.push_rect(r, c);",
+                "const MY_TINT: [f32; 3] = [0.2, 0.8, 0.3];",
+                "fn bar_bg() -> [u8; 4] { [10, 20, 30, 255] }",
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G40"):
                     gates.no_raw_ui_painters(crate, path, bad)
 
     def test_g41_enforces_custom_panorama_asset_allowlist(self):
         allowed = sorted(gates.ALLOWED_CUSTOM_UI_ASSETS)
-        gates.custom_ui_assets(allowed)
+        css_ok = {
+            rel: ("a { color: red; }\n" * count)
+            for rel, count in gates.ALLOWED_CUSTOM_CSS_RULE_COUNTS.items()
+        }
+        gates.custom_ui_assets(allowed, css_ok)
         self.assertIn("TEMPORARY", gates.ALLOWED_CUSTOM_UI_ASSETS["crates/gemdota2_ui/assets/menu/heroes.xml"])
         with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
             gates.custom_ui_assets(allowed + ["crates/gemdota2_ui/assets/hud/custom_bars.xml"])
         with self.assertRaisesRegex(SystemExit, "G41.*stale"):
             gates.custom_ui_assets(allowed[:-1])
+        # Probe 13: adding a new CSS rule to hud.css fails G41.
+        css_extra = dict(css_ok)
+        css_extra["crates/gemdota2_ui/assets/hud/hud.css"] += "\n#SneakyRule { width: 100px; }\n"
+        with self.assertRaisesRegex(SystemExit, "G41.*rule count"):
+            gates.custom_ui_assets(allowed, css_extra)
 
     def test_g42_forbids_per_entity_literals_and_validates_constants_citations(self):
         good = (
             "let aegis = ItemId::AEGIS;\n"
             "let tp = ItemId::TOWN_PORTAL_SCROLL;\n"
             "let h = hud::HeroId::new(1);\n"
+            "let zero = HeroId(0);\n"
+            'let probe = PlayerText::new("X");\n'
+            'let tok = LocaleKey::new("#DOTA_HealthBar_Status_Stunned");\n'
             "#[cfg(test)]\nmod tests { const X: &str = \"npc_dota_hero_nevermore\"; }"
         )
         gates.no_per_entity_literals("engine", "crates/gemdota2_engine/src/ui.rs", good)
         gates.no_per_entity_literals("assets", "crates/gemdota2_assets/src/cook/scoped.rs", 'let k = "npc_dota_hero_nevermore";')
         gates.no_per_entity_literals("testkit", "crates/gemdota2_testkit/src/capture/cases.rs", "let h = HeroId::SHADOW_FIEND;")
+        # Probes 10-12: per-entity strings, ability/item keys, numeric IDs, and hardcoded English UI text.
         for bad in (
             'let h = "npc_dota_hero_nevermore";',
             'let m = "modifier_black_king_bar_immune";',
             'let p = "particles/units/heroes/hero_nevermore/nevermore_base_attack.vpcf";',
+            'let ab = "nevermore_shadowraze1";',
+            'let it = "item_blink";',
             "let h = HeroId::SHADOW_FIEND;",
+            "let h = HeroId(11);",
             "let a = AbilityId::SHADOWRAZE1;",
+            "let a = AbilityId(5061);",
             "let e = EffectId::STUNNED;",
+            "let e = EffectId(7);",
             "let i = ItemId::BLINK;",
+            "let i = ItemId(1);",
+            'let t = PlayerText::new("Stunned");',
+            'ui.set_text(panel, "Paused");',
+            'let bad_tok = LocaleKey::new("Game Paused");',
+            'let s = match kind { StatusKind::Stunned => "STUNNED" };',
         ):
             for crate, path in (
                 ("client", "crates/gemdota2_client/src/effects.rs"),
@@ -684,10 +755,65 @@ class Gates(unittest.TestCase):
             ):
                 with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G42"):
                     gates.no_per_entity_literals(crate, path, bad)
-        parsed = gates.parse_dota_7029_constants("/// `dota_camera_speed = 3000.0` (`libclient.so`).\npub const SPEED: i64 = 3000;\n")
+        # Structured provenance tags + visibility coverage (Probes 6-7).
+        parsed = gates.parse_dota_7029_constants(
+            "/// Speed (`3000.0`). [source: convar:dota_camera_speed=3000.0]\n"
+            "pub const CAMERA_SPEED_Q16: i64 = 3000 * Q16;\n"
+        )
         self.assertEqual(len(parsed), 1)
-        with self.assertRaisesRegex(SystemExit, "G42.*missing /// provenance citation"):
-            gates.parse_dota_7029_constants("pub const UNDOCUMENTED: i64 = 42;\n")
+        for bad_const in (
+            "pub const UNDOCUMENTED: i64 = 42;\n",
+            "pub(crate) const HIDDEN_CONST: i64 = 42;\n",
+            "pub static HIDDEN_STATIC: i64 = 42;\n",
+            "const PRIVATE_CONST: i64 = 42;\n",
+            "/// Invented prose citation without structured tag.\npub const PROSE_ONLY: i64 = 42;\n",
+            "/// Mismatched default. [source: convar:dota_friendly_color=0,255,0,255]\npub const MINIMAP_RADIANT_RGBA: [u8; 4] = [102, 230, 102, 255];\n",
+            "/// Bad kind. [source: madeup:foo]\npub const BAD_KIND: i64 = 1;\n",
+        ):
+            with self.subTest(bad_const=bad_const), self.assertRaisesRegex(SystemExit, "G42"):
+                gates.parse_dota_7029_constants(bad_const)
+        # Exceeding MAX_UNVERIFIED_CONSTANTS fails G42.
+        too_many_unverified = "".join(
+            f"/// X. [source: UNVERIFIED:test]\npub const U_{idx}: u32 = {idx};\n"
+            for idx in range(gates.MAX_UNVERIFIED_CONSTANTS + 1)
+        )
+        with self.assertRaisesRegex(SystemExit, "G42.*UNVERIFIED"):
+            gates.parse_dota_7029_constants(too_many_unverified)
+
+        # Install provenance verification rejects wrong values & nonexistent shaders when DOTA_DIR is set.
+        dota_env = os.environ.get("DOTA_DIR")
+        if dota_env:
+            dota_install = Path(dota_env)
+            with self.assertRaisesRegex(SystemExit, "provenance:.*dota_friendly_color"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text=(
+                        "/// Wrong default. [source: convar:dota_friendly_color=102,230,102,255]\n"
+                        "pub const MINIMAP_RADIANT_RGBA: [u8; 4] = [102, 230, 102, 255];\n"
+                    ),
+                )
+            with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent shader"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text="",
+                    shaders_map={"crates/gemdota2_render/src/shaders/bloom.wgsl": "bloom_vulkan_50_ps.vcs"},
+                )
+            with self.assertRaisesRegex(SystemExit, "provenance:.*nonexistent VPK asset"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text=(
+                        '/// Missing. [source: vpk:particles/does_not_exist.vpcf_c]\n'
+                        'pub const MISSING: &str = "particles/does_not_exist.vpcf";\n'
+                    ),
+                )
+            with self.assertRaisesRegex(SystemExit, "provenance:.*binary string"):
+                gates.verify_provenance_against_install(
+                    dota_install,
+                    constants_text=(
+                        "/// Fake symbol. [source: binary:C_DOTA_BaseNPC::UpdateSelectionRing]\n"
+                        "pub const FAKE_SYM: f32 = 1.0;\n"
+                    ),
+                )
 
 
 if __name__ == "__main__":

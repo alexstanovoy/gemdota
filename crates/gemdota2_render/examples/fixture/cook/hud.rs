@@ -182,6 +182,7 @@ impl Display {
                 markers: vec![],
                 pings: vec![],
                 frustum: None,
+                frustum_color: [255; 4],
             })),
             ..Default::default()
         };

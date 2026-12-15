@@ -2,8 +2,10 @@
 """Fast source checks and resolved, target-specific graph checks."""
 import collections
 import json
+import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tomllib
@@ -79,26 +81,33 @@ FRAME_PROBES = {
 }
 ESCAPES = ROOT / "tools/gates/escapes.json"
 
-# G39: Every WGSL shader under crates/gemdota2_render/src/shaders/ must trace to a
-# reviewed Dota 2 7.42a (build 7029) .vcs shader or core render-pipeline stage.
+# G39: Every WGSL shader anywhere under crates/ must trace to a reviewed
+# Dota 2 7.42a (build 7029) .vcs shader (verified in shaders_vulkan_dir.vpk) or
+# core GPU compute/pipeline stage.
 ALLOWED_SHADERS = {
-    "atmosphere.wgsl": "deferred_post_process_vulkan_50_ps.vcs + height_fog + FoW (pre-fog bloom, height fog, 5-tap FoW, distance fog)",
-    "bloom.wgsl": "bloom_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
-    "blur.wgsl": "Panorama UI gaussian_blur offscreen panel backdrop blur pass",
-    "cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
-    "motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
-    "overlay.wgsl": "Panorama UI textured/SDF quad and glyph compositor pass",
-    "portraitbg.wgsl": "DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",
-    "post.wgsl": "deferred_post_process_vulkan_50_ps.vcs (Dota 7029 filmic tonemap, 3D .vcc LUT, selection outline, opaque fog void)",
-    "probe.wgsl": "Render pipeline stage: deterministic GPU skinned-vertex probe compute",
-    "skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
-    "sky.wgsl": "sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
-    "sprite.wgsl": "spritecard_vulkan_50_ps.vcs + projected_vulkan_50_ps.vcs (billboard and ground-projected .vpcf particles)",
-    "surface.wgsl": "hero_vulkan_50_ps.vcs + global_lit_simple_vulkan_50_ps.vcs + crystal_vulkan_50_ps.vcs",
-    "terrain.wgsl": "multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
-    "types.wgsl": "Shared WGSL structs and deferred_global_light_vulkan_50_ps.vcs / dota_filmic functions",
-    "water.wgsl": "water_dota_vulkan_50_ps.vcs (dual-flow planar reflection and refraction water)",
-    "wearablemerge.wgsl": "Render pipeline stage: Q16.16 hero wearable bone-palette merge compute",
+    "crates/gemdota2_anim/src/gpu/morph.wgsl": "Animation pipeline stage: GPU vertex morph-target blend compute",
+    "crates/gemdota2_anim/src/gpu/palette.wgsl": "Animation pipeline stage: GPU Q16.16 bone-palette matrix assembly compute",
+    "crates/gemdota2_anim/src/gpu/pose.wgsl": "Animation pipeline stage: GPU skeletal keyframe pose evaluation compute",
+    "crates/gemdota2_anim/src/gpu/timing.wgsl": "Animation pipeline stage: GPU animation cycle timing evaluation compute",
+    "crates/gemdota2_anim/src/gpu/wide.wgsl": "Animation pipeline stage: GPU wide-clip blend evaluation compute",
+    "crates/gemdota2_particles/src/gpu/compute/evaluate.wgsl": "Particle pipeline stage: GPU .vpcf operator simulation compute",
+    "crates/gemdota2_render/src/shaders/atmosphere.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (pre-fog bloom, height fog, 5-tap FoW, distance fog)",
+    "crates/gemdota2_render/src/shaders/bloom.wgsl": "shaders/vfx/bloom_dota_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
+    "crates/gemdota2_render/src/shaders/blur.wgsl": "shaders/vfx/blur_vulkan_50_ps.vcs (Panorama UI gaussian_blur offscreen panel backdrop blur pass)",
+    "crates/gemdota2_render/src/shaders/cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
+    "crates/gemdota2_render/src/shaders/motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
+    "crates/gemdota2_render/src/shaders/overlay.wgsl": "shaders/vfx/panorama_vulkan_50_ps.vcs + shaders/vfx/panorama_fancyquad_vulkan_50_ps.vcs (Panorama UI quad/glyph compositor)",
+    "crates/gemdota2_render/src/shaders/portraitbg.wgsl": "Render pipeline stage: DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",
+    "crates/gemdota2_render/src/shaders/post.wgsl": "shaders/vfx/deferred_post_process_vulkan_50_ps.vcs (Dota 7029 filmic tonemap, 3D .vcc LUT, selection outline, opaque fog void)",
+    "crates/gemdota2_render/src/shaders/probe.wgsl": "Render pipeline stage: deterministic GPU skinned-vertex probe compute",
+    "crates/gemdota2_render/src/shaders/skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
+    "crates/gemdota2_render/src/shaders/sky.wgsl": "shaders/vfx/sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
+    "crates/gemdota2_render/src/shaders/sprite.wgsl": "shaders/vfx/spritecard_vulkan_50_ps.vcs + shaders/vfx/projected_dota_vulkan_50_ps.vcs (billboard, ribbon, and ground-projected .vpcf particles)",
+    "crates/gemdota2_render/src/shaders/surface.wgsl": "shaders/vfx/hero_vulkan_50_ps.vcs + shaders/vfx/global_lit_simple_vulkan_50_ps.vcs + shaders/vfx/crystal_vulkan_50_ps.vcs",
+    "crates/gemdota2_render/src/shaders/terrain.wgsl": "shaders/vfx/multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
+    "crates/gemdota2_render/src/shaders/types.wgsl": "shaders/vfx/deferred_global_light_vulkan_50_ps.vcs (shared WGSL structs and dota_filmic lighting functions)",
+    "crates/gemdota2_render/src/shaders/water.wgsl": "shaders/vfx/water_dota_vulkan_50_ps.vcs (dual-flow planar reflection and refraction water)",
+    "crates/gemdota2_render/src/shaders/wearablemerge.wgsl": "Render pipeline stage: Q16.16 hero wearable bone-palette merge compute",
 }
 
 # G41: Every custom Panorama asset under crates/gemdota2_ui/assets/ must be explicitly
@@ -120,6 +129,20 @@ ALLOWED_CUSTOM_UI_ASSETS = {
     "crates/gemdota2_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules",
 }
 
+# G41: Exact reviewed CSS selector-block (`{`) counts for custom stylesheets under
+# crates/gemdota2_ui/assets/. Prevents silently sneaking new style overrides into
+# existing allowlisted files (such as hud.css).
+ALLOWED_CUSTOM_CSS_RULE_COUNTS = {
+    "crates/gemdota2_ui/assets/hud/hud.css": 31,
+    "crates/gemdota2_ui/assets/hud/world_bars.css": 58,
+    "crates/gemdota2_ui/assets/menu/dock.css": 15,
+    "crates/gemdota2_ui/assets/menu/pages.css": 67,
+    "crates/gemdota2_ui/assets/menu/pregame.css": 3,
+    "crates/gemdota2_ui/assets/menu/queue.css": 55,
+    "crates/gemdota2_ui/assets/menu/queue_controls.css": 7,
+    "crates/gemdota2_ui/assets/menu/settings.css": 2,
+}
+
 # G42: Universal game-rule ItemId constants permitted in product runtime code.
 ALLOWED_ITEM_ID_RULES = {
     "AEGIS",
@@ -127,6 +150,60 @@ ALLOWED_ITEM_ID_RULES = {
 }
 
 CONSTANTS_PATH = "crates/gemdota2_assets/src/dota_7029_constants.rs"
+MAX_UNVERIFIED_CONSTANTS = 9
+VALID_SOURCE_KINDS = {"convar", "vpk", "vpk_payload", "shader", "kv", "binary", "derived", "UNVERIFIED"}
+
+# Fallback Dota hero ability / item keys used when the sibling dotaoss registry is absent.
+FALLBACK_ENTITY_KEYS = {
+    "nevermore_shadowraze1",
+    "nevermore_shadowraze2",
+    "nevermore_shadowraze3",
+    "nevermore_necromastery",
+    "nevermore_dark_lord",
+    "nevermore_requiem",
+    "axe_berserkers_call",
+    "axe_battle_hunger",
+    "axe_counter_helix",
+    "axe_culling_blade",
+    "pudge_meat_hook",
+    "pudge_rot",
+    "pudge_dismember",
+    "lina_dragon_slave",
+    "lina_light_strike_array",
+    "lina_laguna_blade",
+    "invoker_quas",
+    "invoker_wex",
+    "invoker_exort",
+    "invoker_invoke",
+    "antimage_blink",
+    "juggernaut_blade_fury",
+    "item_blink",
+    "item_black_king_bar",
+    "item_magic_wand",
+}
+_ENTITY_KEYS_CACHE = None
+
+
+def load_entity_keys():
+    """Load live Dota ability and item internal keys from sibling dotaoss registry + fallback set."""
+    global _ENTITY_KEYS_CACHE
+    if _ENTITY_KEYS_CACHE is not None:
+        return _ENTITY_KEYS_CACHE
+    keys = set(FALLBACK_ENTITY_KEYS)
+    ids_path = ROOT.parent / "dotaoss/crates/dotaoss_proto/registry/ids.txt"
+    if ids_path.is_file():
+        for line in ids_path.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 4 and parts[2] == "live":
+                space, _, _, key = parts
+                if space == "ability" and "_" in key and not key.startswith(
+                    ("generic_", "special_bonus_", "attribute_")
+                ):
+                    keys.add(key)
+                elif space == "item" and key.startswith("item_"):
+                    keys.add(key)
+    _ENTITY_KEYS_CACHE = frozenset(keys)
+    return _ENTITY_KEYS_CACHE
 
 
 def exceptions(path, text):
@@ -502,8 +579,28 @@ def strip_cfg_test(text):
     return re.split(r"(?m)^\s*#\[cfg\(test\)\]", text, maxsplit=1)[0]
 
 
+def strip_fn_body(text, fn_name):
+    """Replace the balanced-brace body of `fn <fn_name>(...)` with spaces (preserving line numbers)."""
+    m = re.search(rf"\bfn\s+{re.escape(fn_name)}\b[^{{]*\{{", text)
+    if not m:
+        return text
+    depth = 1
+    i = m.end()
+    n = len(text)
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    body = text[m.end() : i - 1]
+    masked = re.sub(r"[^\n]", " ", body)
+    return text[: m.end()] + masked + text[i - 1 :]
+
+
 def shader_provenance(shader_files):
-    """G39: every `.wgsl` under crates/gemdota2_render/src/shaders/ must be in ALLOWED_SHADERS."""
+    """G39: every `.wgsl` file across the entire workspace must be in ALLOWED_SHADERS."""
     actual = set(shader_files)
     allowed = set(ALLOWED_SHADERS)
     extra = sorted(actual - allowed)
@@ -514,19 +611,36 @@ def shader_provenance(shader_files):
         raise SystemExit(f"G39 stale ALLOWED_SHADERS entries missing on disk: {stale}")
 
 
-def no_raw_ui_painters(name, path, text):
-    """G40: forbid raw UI painters, raw RGBA color literals, and Rust inline-style injection in UI/client/engine/present."""
-    if "/src/" not in path or path == CONSTANTS_PATH:
+def no_inline_wgsl(name, path, text):
+    """G39: forbid inline WGSL shader source (`@vertex`/`@fragment`/`@compute`) inside Rust files."""
+    if name in ("testkit", "e2e") or "/src/" not in path or path.endswith("/tests.rs") or "/tests/" in path:
         return
-    in_scope = name in ("client", "engine", "present") or (
-        name == "ui"
-        and (
-            path in ("crates/gemdota2_ui/src/hud.rs", "crates/gemdota2_ui/src/menu.rs")
-            or path.startswith("crates/gemdota2_ui/src/hud/")
-            or path.startswith("crates/gemdota2_ui/src/menu/")
-        )
-    )
-    if not in_scope:
+    prod = strip_cfg_test(text)
+    forbid(path, prod, "G39 inline WGSL shader in Rust source", r"@(?:vertex|fragment|compute)\b")
+
+
+_IDENTITY_U8_4 = {
+    (0, 0, 0, 0),
+    (255, 255, 255, 255),
+    (0, 0, 0, 255),
+    (0, 1, 2, 3),
+}
+_IDENTITY_U8_3 = {
+    (0, 0, 0),
+    (255, 255, 255),
+    (1, 0, 0),
+    (0, 1, 0),
+    (0, 0, 1),
+    (0, 1, 2),
+    (1, 2, 3),
+}
+
+
+def no_raw_ui_painters(name, path, text):
+    """G40: forbid raw UI painters, raw color literals, and Rust inline-style injection."""
+    if "/src/" not in path or path == CONSTANTS_PATH or path.endswith("/tests.rs") or "/tests/" in path:
+        return
+    if name not in ("client", "engine", "present", "draw", "render", "web", "native", "ui"):
         return
     prod = strip_cfg_test(text)
     forbid(
@@ -538,15 +652,55 @@ def no_raw_ui_painters(name, path, text):
     forbid(
         path,
         prod,
-        "G40 raw RGBA/color literal in product UI/client/engine/present",
-        r"\b[A-Z0-9_]*(?:RGBA|COLOR|SCRIM)[A-Z0-9_]*\s*:\s*\[(?:u8|f32)\s*;\s*[34]\]"
-        r"|\b(?:rgba|color|tint|bg|fg|fill|border_color)\s*:\s*\[\s*(?:\d+(?:\.\d+)?(?:u8|f32)?\s*,\s*){3}\d+(?:\.\d+)?(?:u8|f32)?\s*\]"
+        "G40 raw color constant or constructor outside dota_7029_constants.rs",
+        r"\b(?:const|static)\s+(?:mut\s+)?[A-Z0-9_]+\s*:\s*\[(?:u8|f32)\s*;\s*[34]\]"
         r"|\bColor\s*::\s*(?:rgba|rgb|from_rgba)\b",
     )
+    if name in ("ui", "client", "engine", "present", "web", "native"):
+        forbid(
+            path,
+            prod,
+            "G40 raw u32 hex color literal outside dota_7029_constants.rs",
+            r"\b0x[0-9A-Fa-f_]{6,8}(?:u32)?\b",
+        )
+        forbid(
+            path,
+            prod,
+            "G40 function returning raw float color literal",
+            r"\bfn\s+\w+[^{]*->\s*\[f32\s*;\s*[34]\]\s*\{[^}]*\[\s*-?\d+\.\d+",
+        )
+
+    # Scan for non-identity [u8; 3] / [u8; 4] literals (catches unnamed color constants,
+    # struct fields, inline expressions, and helper functions returning `[u8; 4]`).
+    scan = prod
+    if path == "crates/gemdota2_ui/src/style.rs":
+        scan = strip_fn_body(scan, "color_base")
+    elif path == "crates/gemdota2_ui/src/motion.rs":
+        scan = strip_fn_body(scan, "parse")
+    for match in re.finditer(
+        r"\[\s*(\d{1,3})\s*(?:u8)?\s*,\s*(\d{1,3})\s*(?:u8)?\s*,\s*(\d{1,3})\s*(?:u8)?"
+        r"(?:\s*,\s*(\d{1,3})\s*(?:u8)?)?\s*\]",
+        scan,
+    ):
+        vals = tuple(int(g) for g in match.groups() if g is not None)
+        if any(v > 255 for v in vals):
+            continue
+        if (len(vals) == 4 and vals in _IDENTITY_U8_4) or (len(vals) == 3 and vals in _IDENTITY_U8_3):
+            continue
+        line = scan.count("\n", 0, match.start()) + 1
+        raise SystemExit(
+            f"{path}:{line}: G40 raw RGB/RGBA byte literal outside dota_7029_constants.rs: {match[0]}"
+        )
 
 
-def custom_ui_assets(asset_files):
-    """G41: every custom asset under crates/gemdota2_ui/assets/ must be in ALLOWED_CUSTOM_UI_ASSETS."""
+def count_css_rules(css_text):
+    """Count selector rule blocks (`{`) in CSS text after stripping block comments."""
+    cleaned = re.sub(r"/\*.*?\*/", "", css_text, flags=re.S)
+    return cleaned.count("{")
+
+
+def custom_ui_assets(asset_files, css_contents=None):
+    """G41: every custom asset under crates/gemdota2_ui/assets/ must be in ALLOWED_CUSTOM_UI_ASSETS and match reviewed CSS rule counts."""
     actual = set(asset_files)
     allowed = set(ALLOWED_CUSTOM_UI_ASSETS)
     extra = sorted(actual - allowed)
@@ -555,11 +709,27 @@ def custom_ui_assets(asset_files):
     stale = sorted(allowed - actual)
     if stale:
         raise SystemExit(f"G41 stale ALLOWED_CUSTOM_UI_ASSETS entries missing on disk: {stale}")
+    if css_contents is not None:
+        for rel, text in sorted(css_contents.items()):
+            expected = ALLOWED_CUSTOM_CSS_RULE_COUNTS.get(rel)
+            if expected is None:
+                raise SystemExit(f"G41 custom CSS file missing from ALLOWED_CUSTOM_CSS_RULE_COUNTS: {rel}")
+            actual_rules = count_css_rules(text)
+            if actual_rules != expected:
+                raise SystemExit(
+                    f"{rel}: G41 custom CSS rule count changed ({actual_rules} != reviewed {expected})"
+                )
 
 
 def no_per_entity_literals(name, path, text):
-    """G42: forbid per-hero/ability/item/modifier/hero-particle literals in non-test production code."""
-    if name in ("testkit", "e2e") or "/src/" not in path or path.startswith("crates/gemdota2_assets/src/cook/"):
+    """G42: forbid per-entity literals, numeric IDs, live ability/item keys, and hardcoded English HUD text."""
+    if (
+        name in ("testkit", "e2e")
+        or "/src/" not in path
+        or path.startswith("crates/gemdota2_assets/src/cook/")
+        or path.endswith("/tests.rs")
+        or "/tests/" in path
+    ):
         return
     prod = strip_cfg_test(text)
     if path == "crates/gemdota2_audio/src/bindings.rs":
@@ -570,58 +740,483 @@ def no_per_entity_literals(name, path, text):
         prod,
         "G42 per-entity literal in production code",
         r'"(?:npc_dota_hero_[^"]*|modifier_[^"]*|particles/units/heroes/[^"]*)"'
-        r'|\b(?:HeroId|AbilityId|EffectId)\s*::\s*[A-Z]\w*',
+        r'|\b(?:HeroId|AbilityId|EffectId)\s*::\s*[A-Z]\w*'
+        r'|\b(?:HeroId|AbilityId|ItemId|EffectId)\s*\(\s*[1-9]\d*\b',
     )
     for match in re.finditer(r"\bItemId\s*::\s*([A-Z]\w*)", prod):
         if match.group(1) not in ALLOWED_ITEM_ID_RULES:
             line = prod.count("\n", 0, match.start()) + 1
             raise SystemExit(f"{path}:{line}: G42 unreviewed ItemId constant: {match[0]}")
 
+    entity_keys = load_entity_keys()
+    for match in re.finditer(r'"([a-z][a-z0-9_]{3,})"', prod):
+        if match.group(1) in entity_keys:
+            line = prod.count("\n", 0, match.start()) + 1
+            raise SystemExit(
+                f"{path}:{line}: G42 hardcoded Dota ability/item key in production code: {match[0]}"
+            )
+
+    # Forbid hardcoded English UI display text in HUD / engine / gameplay client / present / hosts.
+    in_ui_text_scope = (
+        name in ("engine", "present", "draw", "render", "web", "native")
+        or (name == "client" and not path.endswith("/menu.rs"))
+        or (
+            name == "ui"
+            and (path == "crates/gemdota2_ui/src/hud.rs" or path.startswith("crates/gemdota2_ui/src/hud/"))
+        )
+    )
+    if in_ui_text_scope:
+        forbid(
+            path,
+            prod,
+            "G42 hardcoded English UI text (use stock #DOTA_* localization token)",
+            r'\bPlayerText\s*::\s*new\s*\(\s*"[^"]*[A-Za-z]{2,}[^"]*"'
+            r'|\b(?:set_text|set_label)\s*\([^;\n]*?"(?!#)[^"]*[A-Za-z]{2,}[^"]*"'
+            r'|\bLocaleKey\s*::\s*new\s*\(\s*"[^"]*\s[^"]*"',
+        )
+        if not path.endswith(("/keys.rs", "/tooltip.rs")):
+            forbid(
+                path,
+                prod,
+                "G42 hardcoded English status/display phrase (use stock #DOTA_* token)",
+                r'=>\s*"[A-Z]{4,}(?:\s+[A-Z]{2,})*"',
+            )
+
+
+def _check_constant_value_matches_source(line_no, name, ty, val, source_kind, source_spec):
+    """Verify internal consistency between a Rust constant's value and its structured `[source: ...]` tag."""
+    if source_kind == "convar":
+        if "=" not in source_spec:
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 convar tag for {name} must specify `<name>=<default>`"
+            )
+        _, expected = source_spec.split("=", 1)
+        expected = expected.strip()
+        if ty == "[u8; 4]":
+            m = re.fullmatch(r"\[\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\]", val)
+            exp_parts = [int(x.strip()) for x in expected.split(",")]
+            if not m or [int(g) for g in m.groups()] != exp_parts:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {val} does not match convar default {expected}"
+                )
+        elif ty == "f32":
+            if abs(float(val.replace("_", "")) - float(expected)) > 1e-4:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {val} does not match convar default {expected}"
+                )
+        elif ty in ("i32", "u32") and "Q16" not in name and not name.endswith("_NUM"):
+            if abs(float(val.replace("_", "")) - float(expected)) > 1e-4:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {val} does not match convar default {expected}"
+                )
+        elif name.endswith("_Q16") and "* Q16" in val:
+            num = float(val.split("*", 1)[0].strip().replace("_", ""))
+            if abs(num - float(expected)) > 1e-4:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {val} does not match convar default {expected}"
+                )
+        elif name.endswith("_NS"):
+            ns = int(val.replace("_", ""))
+            if abs(ns / 1e9 - float(expected)) > 1e-6:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {val} does not match convar default {expected}s"
+                )
+        elif name.endswith("_BRADS"):
+            brads = int(val.replace("_", ""))
+            deg = float(expected)
+            pos_brads = round(deg / 360.0 * 65536.0)
+            neg_brads = round((360.0 - deg) / 360.0 * 65536.0)
+            if brads not in (pos_brads, neg_brads):
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{line_no}: G42 {name} value {brads} does not match convar angle {deg} deg"
+                )
+    elif source_kind == "vpk" and ty == "&str":
+        lit = val.strip().strip('"')
+        if lit != source_spec and f"{lit}_c" != source_spec:
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 {name} literal {lit!r} does not match vpk tag {source_spec!r}"
+            )
+    elif source_kind == "vpk_payload":
+        if "=" not in source_spec:
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 vpk_payload tag for {name} must specify `<asset>=<symbol>`"
+            )
+        _, needle = source_spec.split("=", 1)
+        if ty == "&str" and val.strip().strip('"') != needle.strip():
+            raise SystemExit(
+                f"{CONSTANTS_PATH}:{line_no}: G42 {name} literal {val} does not match vpk_payload symbol {needle!r}"
+            )
+
 
 def parse_dota_7029_constants(text):
-    """Parse every `pub const` in dota_7029_constants.rs along with its `///` provenance citation."""
+    """Parse every `const` and `static` (any visibility) in dota_7029_constants.rs with structured `[source: ...]` validation."""
     entries = []
+    unverified = []
     lines = text.splitlines()
     docs = []
     i = 0
+    decl_start_re = re.compile(
+        r"^(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static(?:\s+mut)?)\s+([A-Z0-9_]+)\s*:"
+    )
+    decl_full_re = re.compile(
+        r"^(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static(?:\s+mut)?)\s+([A-Z0-9_]+)\s*:\s*([^=]+?)\s*=\s*(.+?);"
+    )
+    source_tag_re = re.compile(r"\[source:\s*([A-Za-z_]+)\s*:\s*([^\]]+?)\s*\]")
     while i < len(lines):
         stripped = lines[i].strip()
         if stripped.startswith("///"):
             docs.append(stripped.removeprefix("///").strip())
             i += 1
             continue
-        if stripped.startswith("pub const "):
+        if decl_start_re.match(stripped):
+            start_line = i + 1
             decl = stripped
-            while ";" not in decl and i + 1 < len(lines):
+            while not decl.rstrip().endswith(";") and i + 1 < len(lines):
                 i += 1
                 decl += " " + lines[i].strip()
-            match = re.match(r"pub\s+const\s+([A-Z0-9_]+)\s*:\s*([^=]+?)\s*=\s*(.+?);", decl)
-            if match:
-                name, ty, val = match.group(1), match.group(2).strip(), match.group(3).strip()
-                citation = " ".join(docs).strip()
-                if not citation:
-                    raise SystemExit(f"{CONSTANTS_PATH}:{i + 1}: G42 constant {name} missing /// provenance citation")
-                entries.append((name, ty, val, citation))
+            match = decl_full_re.match(decl)
+            if not match:
+                raise SystemExit(f"{CONSTANTS_PATH}:{start_line}: G42 unparseable constant/static: {decl}")
+            name, ty, val = match.group(1), match.group(2).strip(), match.group(3).strip()
+            citation = " ".join(docs).strip()
+            if not citation:
+                raise SystemExit(f"{CONSTANTS_PATH}:{start_line}: G42 constant {name} missing /// provenance citation")
+            tag = source_tag_re.search(citation)
+            if not tag:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{start_line}: G42 constant {name} missing structured `[source: <kind>:<spec>]` tag"
+                )
+            source_kind, source_spec = tag.group(1), tag.group(2).strip()
+            if source_kind not in VALID_SOURCE_KINDS or not source_spec:
+                raise SystemExit(
+                    f"{CONSTANTS_PATH}:{start_line}: G42 constant {name} has invalid source kind {source_kind!r}"
+                )
+            _check_constant_value_matches_source(start_line, name, ty, val, source_kind, source_spec)
+            if source_kind == "UNVERIFIED":
+                unverified.append(name)
+            entries.append((name, ty, val, citation, source_kind, source_spec))
             docs = []
             i += 1
             continue
         if stripped and not stripped.startswith("#["):
             docs = []
         i += 1
+    if len(unverified) > MAX_UNVERIFIED_CONSTANTS:
+        raise SystemExit(
+            f"{CONSTANTS_PATH}: G42 UNVERIFIED constant count {len(unverified)} exceeds cap {MAX_UNVERIFIED_CONSTANTS}: {unverified}"
+        )
     return entries
 
 
-def print_provenance():
-    """Print complete provenance audit table for all non-VPK shaders, custom UI assets, and binary constants."""
-    print("=== G39 Shaders (crates/gemdota2_render/src/shaders/*.wgsl) ===")
+def _vpk_read_payload(vpk_dir_path, target_rel):
+    """Read a single file's bytes from a Source 2 `_dir.vpk` and its numbered archive chunks."""
+    blob = vpk_dir_path.read_bytes()
+    sig, ver, tree_size = struct.unpack_from("<III", blob, 0)
+    if sig != 0x55AA1234:
+        raise SystemExit(f"provenance: invalid VPK signature in {vpk_dir_path}")
+    off = 12 if ver == 1 else 28
+    end = off + tree_size
+    prefix_stem = vpk_dir_path.name.removesuffix("_dir.vpk")
+    while off < end:
+        z = blob.find(b"\0", off)
+        ext = blob[off:z].decode("utf-8", "replace")
+        off = z + 1
+        if not ext:
+            break
+        while True:
+            z = blob.find(b"\0", off)
+            directory = blob[off:z].decode("utf-8", "replace")
+            off = z + 1
+            if not directory:
+                break
+            while True:
+                z = blob.find(b"\0", off)
+                fname = blob[off:z].decode("utf-8", "replace")
+                off = z + 1
+                if not fname:
+                    break
+                _, preload, arch, eoff, elen, _ = struct.unpack_from("<IHHIIH", blob, off)
+                off += 18
+                preload_data = blob[off : off + preload]
+                off += preload
+                rel = ("" if directory == " " else directory + "/") + fname + "." + ext
+                if rel == target_rel:
+                    if arch == 0x7FFF:
+                        return preload_data
+                    arch_path = vpk_dir_path.with_name(f"{prefix_stem}_{arch:03d}.vpk")
+                    with arch_path.open("rb") as fh:
+                        fh.seek(eoff)
+                        return preload_data + fh.read(elen)
+    return None
+
+
+def _vpk_list_entries(vpk_path):
+    """Read the directory tree of a Source 2 `_dir.vpk` and return the set of relative paths."""
+    blob = vpk_path.read_bytes()
+    sig, ver, tree_size = struct.unpack_from("<III", blob, 0)
+    if sig != 0x55AA1234:
+        raise SystemExit(f"provenance: invalid VPK signature in {vpk_path}")
+    off = 12 if ver == 1 else 28
+    end = off + tree_size
+    entries = set()
+    while off < end:
+        z = blob.find(b"\0", off)
+        ext = blob[off:z].decode("utf-8", "replace")
+        off = z + 1
+        if not ext:
+            break
+        while True:
+            z = blob.find(b"\0", off)
+            directory = blob[off:z].decode("utf-8", "replace")
+            off = z + 1
+            if not directory:
+                break
+            while True:
+                z = blob.find(b"\0", off)
+                fname = blob[off:z].decode("utf-8", "replace")
+                off = z + 1
+                if not fname:
+                    break
+                preload_bytes = struct.unpack_from("<H", blob, off + 4)[0]
+                off += 18 + preload_bytes
+                prefix = "" if directory == " " else directory + "/"
+                entries.add(f"{prefix}{fname}.{ext}")
+    return entries
+
+
+def _extract_libclient_convar_defaults(libclient_path, convar_specs, binary_strings):
+    """Verify binary strings and extract ConVar defaults directly from Dota 7029 `libclient.so`."""
+    data = libclient_path.read_bytes()
+    e_shoff = struct.unpack_from("<Q", data, 40)[0]
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+    shstr_off = struct.unpack_from("<Q", data, e_shoff + e_shstrndx * e_shentsize + 24)[0]
+    sections = {}
+    for idx in range(e_shnum):
+        off = e_shoff + idx * e_shentsize
+        sh_name, _, _, sh_addr, sh_offset, sh_size = struct.unpack_from("<IIQQQQ", data, off)
+        end = data.find(b"\0", shstr_off + sh_name)
+        name = data[shstr_off + sh_name : end].decode("ascii", "replace")
+        sections[name] = (sh_addr, sh_offset, sh_size)
+
+    def va_to_off(va):
+        for sname, (addr, soff, size) in sections.items():
+            if addr <= va < addr + size:
+                return soff + (va - addr), sname
+        return None, None
+
+    ro_sections = [
+        (sname, sections[sname])
+        for sname in (".rodata.str1.1", ".rodata.str1.8", ".rodata")
+        if sname in sections
+    ]
+    missing_bin = []
+    for needle in sorted(binary_strings):
+        raw = b"\0" + needle.encode("utf-8") + b"\0"
+        if not any(data[soff : soff + size].find(raw) != -1 for _, (_, soff, size) in ro_sections):
+            missing_bin.append(needle)
+    if missing_bin:
+        raise SystemExit(f"provenance: binary string(s) not found in {libclient_path}: {missing_bin}")
+
+    str_vas = {}
+    for cv in convar_specs:
+        raw = b"\0" + cv.encode("utf-8") + b"\0"
+        for _, (addr, soff, size) in ro_sections:
+            pos = data[soff : soff + size].find(raw)
+            if pos != -1:
+                str_vas[cv] = addr + pos + 1
+                break
+    missing_cv = sorted(set(convar_specs) - set(str_vas))
+    if missing_cv:
+        raise SystemExit(f"provenance: ConVar name(s) not found in {libclient_path}: {missing_cv}")
+
+    text_va, text_off, text_size = sections[".text"]
+    text_bytes = data[text_off : text_off + text_size]
+    va_to_cv = {va: cv for cv, va in str_vas.items()}
+    refs = {cv: [] for cv in convar_specs}
+    lea_re = re.compile(rb"[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
+    for m in lea_re.finditer(text_bytes):
+        pos = m.start()
+        if pos + 7 > text_size:
+            continue
+        disp = struct.unpack_from("<i", text_bytes, pos + 3)[0]
+        cv = va_to_cv.get(text_va + pos + 7 + disp)
+        if cv is not None:
+            refs[cv].append(pos)
+
+    movss_re = re.compile(rb"\xf3\x0f\x10[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
+    mov32_rip_re = re.compile(rb"(?:\x44)?\x8b[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
+    mov_edx_imm_re = re.compile(rb"\xba")
+    mov_rbp_imm32_re = re.compile(rb"\xc7\x85.{4}(.{4})", re.S)
+
+    extracted = {}
+    for cv, kind in convar_specs.items():
+        if not refs[cv]:
+            raise SystemExit(f"provenance: no .text registration reference found for ConVar {cv}")
+        cands = []
+        for pos in refs[cv]:
+            win_start = max(0, pos - 80)
+            win_end = min(text_size, pos + 160)
+            chunk = text_bytes[win_start:win_end]
+            if kind == "f32":
+                for mm in movss_re.finditer(chunk):
+                    p = win_start + mm.start()
+                    if p + 8 > text_size:
+                        continue
+                    disp = struct.unpack_from("<i", text_bytes, p + 4)[0]
+                    toff, sn = va_to_off(text_va + p + 8 + disp)
+                    if toff is not None and sn.startswith(".rodata"):
+                        val = struct.unpack_from("<f", data, toff)[0]
+                        if math.isfinite(val):
+                            cands.append((abs(p - pos), val))
+            elif kind == "i32":
+                for mm in mov_edx_imm_re.finditer(chunk):
+                    p = win_start + mm.start()
+                    if p + 5 > text_size:
+                        continue
+                    cands.append((abs(p - pos), struct.unpack_from("<i", text_bytes, p + 1)[0]))
+            elif kind == "rgba":
+                for mm in mov32_rip_re.finditer(chunk):
+                    p = win_start + mm.start()
+                    ilen = 7 if chunk[mm.start()] == 0x44 else 6
+                    if p + ilen > text_size:
+                        continue
+                    disp = struct.unpack_from("<i", text_bytes, p + ilen - 4)[0]
+                    toff, sn = va_to_off(text_va + p + ilen + disp)
+                    if toff is not None and sn.startswith(".rodata"):
+                        rgba = tuple(data[toff : toff + 4])
+                        if rgba != (0, 0, 0, 0):
+                            cands.append((abs(p - pos), rgba))
+                for mm in mov_rbp_imm32_re.finditer(chunk):
+                    p = win_start + mm.start()
+                    rgba = tuple(mm.group(1))
+                    if rgba != (0, 0, 0, 0):
+                        cands.append((abs(p - pos), rgba))
+        if not cands:
+            raise SystemExit(f"provenance: could not extract {kind} default for ConVar {cv}")
+        cands.sort(key=lambda item: item[0])
+        extracted[cv] = cands[0][1]
+    return extracted
+
+
+def verify_provenance_against_install(dota_dir, constants_text=None, shaders_map=None):
+    """Verify every shader `.vcs`, `vpk:`, `binary:`, and `convar:` entry directly against Dota 7029 on disk."""
+    root = Path(dota_dir)
+    if (root / "game/dota/pak01_dir.vpk").is_file():
+        game_dir = root / "game"
+    elif (root / "pak01_dir.vpk").is_file() and root.name == "dota":
+        game_dir = root.parent
+    else:
+        raise SystemExit(f"provenance: --dota-dir does not point to a Dota 2 install: {dota_dir}")
+
+    dota_game = game_dir / "dota"
+    core_game = game_dir / "core"
+    libclient = dota_game / "bin/linuxsteamrt64/libclient.so"
+    if not libclient.is_file():
+        raise SystemExit(f"provenance: missing {libclient}")
+
+    if constants_text is None:
+        constants_text = (ROOT / CONSTANTS_PATH).read_text()
+    if shaders_map is None:
+        shaders_map = ALLOWED_SHADERS
+    entries = parse_dota_7029_constants(constants_text)
+
+    # 1. Verify all cited `.vcs` shaders exist in `{dota,core}/shaders_vulkan_dir.vpk`.
+    shader_vpk_entries = _vpk_list_entries(dota_game / "shaders_vulkan_dir.vpk") | _vpk_list_entries(
+        core_game / "shaders_vulkan_dir.vpk"
+    )
+    cited_shaders = set()
+    for wgsl, desc in shaders_map.items():
+        for vcs in re.findall(r"(?:shaders/vfx/)?[a-z0-9_]+\.vcs", desc):
+            full = vcs if vcs.startswith("shaders/") else f"shaders/vfx/{vcs}"
+            cited_shaders.add(full)
+            if full not in shader_vpk_entries:
+                raise SystemExit(f"provenance: G39 {wgsl} cites nonexistent shader {full}")
+
+    # 2. Verify all `vpk:` asset paths exist in `{dota,core}/pak01_dir.vpk`.
+    pak_entries = _vpk_list_entries(dota_game / "pak01_dir.vpk") | _vpk_list_entries(core_game / "pak01_dir.vpk")
+    vpk_checked = 0
+    binary_strings = set()
+    convar_specs = {}
+    convar_expected = {}
+    unverified_count = 0
+    for name, _, _, _, kind, spec in entries:
+        if kind == "vpk":
+            if spec not in pak_entries:
+                raise SystemExit(f"provenance: G42 {name} cites nonexistent VPK asset {spec}")
+            vpk_checked += 1
+        elif kind == "vpk_payload":
+            asset_rel, needle = spec.split("=", 1)
+            asset_rel, needle = asset_rel.strip(), needle.strip()
+            payload = _vpk_read_payload(dota_game / "pak01_dir.vpk", asset_rel)
+            if payload is None:
+                payload = _vpk_read_payload(core_game / "pak01_dir.vpk", asset_rel)
+            if payload is None or needle.encode("utf-8") not in payload:
+                raise SystemExit(
+                    f"provenance: G42 {name} cites {needle!r} inside {asset_rel}, not found on disk"
+                )
+            vpk_checked += 1
+        elif kind == "binary":
+            binary_strings.add(spec)
+        elif kind == "convar":
+            cv, exp = spec.split("=", 1)
+            cv, exp = cv.strip(), exp.strip()
+            if "," in exp:
+                convar_specs[cv] = "rgba"
+                convar_expected[cv] = ("rgba", tuple(int(x.strip()) for x in exp.split(",")), name)
+            elif "." in exp:
+                convar_specs[cv] = "f32"
+                convar_expected[cv] = ("f32", float(exp), name)
+            else:
+                convar_specs[cv] = "i32"
+                convar_expected[cv] = ("i32", int(exp), name)
+        elif kind == "UNVERIFIED":
+            unverified_count += 1
+
+    # 3. Verify all `binary:` strings and `convar:` default values directly against `libclient.so`.
+    extracted = _extract_libclient_convar_defaults(libclient, convar_specs, binary_strings)
+    for cv, (kind, expected, const_name) in sorted(convar_expected.items()):
+        actual = extracted[cv]
+        ok = abs(actual - expected) <= 1e-4 if kind == "f32" else actual == expected
+        if not ok:
+            raise SystemExit(
+                f"provenance: G42 {const_name} claims {cv}={expected!r}, but libclient.so has {actual!r}"
+            )
+    return {
+        "shaders": len(cited_shaders),
+        "vpk": vpk_checked,
+        "binary": len(binary_strings),
+        "convars": len(convar_expected),
+        "unverified": unverified_count,
+    }
+
+
+def print_provenance(dota_dir=None):
+    """Print complete provenance audit table and optionally verify every entry against Dota 7029 on disk."""
+    print("=== G39 Shaders (workspace crates/**/*.wgsl) ===")
     for name, source in sorted(ALLOWED_SHADERS.items()):
-        print(f"  {name:22s} | {source}")
+        print(f"  {name:54s} | {source}")
     print("\n=== G41 Custom Panorama Assets (crates/gemdota2_ui/assets/**) ===")
     for rel, reason in sorted(ALLOWED_CUSTOM_UI_ASSETS.items()):
-        print(f"  {rel:48s} | {reason}")
-    print(f"\n=== G42 Binary-Verified Dota 7029 Constants ({CONSTANTS_PATH}) ===")
-    for name, ty, val, citation in parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text()):
+        rules = ALLOWED_CUSTOM_CSS_RULE_COUNTS.get(rel)
+        suffix = f" [rules={rules}]" if rules is not None else ""
+        print(f"  {rel:48s} | {reason}{suffix}")
+    print(f"\n=== G42 Dota 7029 Constants ({CONSTANTS_PATH}) ===")
+    entries = parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
+    unverified = 0
+    for name, ty, val, citation, kind, _ in entries:
+        if kind == "UNVERIFIED":
+            unverified += 1
         print(f"  {name:36s} | {ty:10s} = {val:36s} | {citation}")
+    print(f"\nUNVERIFIED constants: {unverified}/{MAX_UNVERIFIED_CONSTANTS}")
+    if dota_dir:
+        stats = verify_provenance_against_install(dota_dir)
+        print(
+            "provenance verified against install: "
+            f"{stats['shaders']} shaders, {stats['vpk']} vpk assets, "
+            f"{stats['binary']} binary strings, {stats['convars']} convars matched, "
+            f"{stats['unverified']}/{MAX_UNVERIFIED_CONSTANTS} UNVERIFIED",
+            flush=True,
+        )
 
 
 def portable_math(root_deps, clippy_cfg):
@@ -678,10 +1273,15 @@ def sources():
         if filename.startswith("crates/gemdota2_ui/assets/menu/"):
             dashboard_scope(filename, (ROOT / filename).read_text())
 
-    shader_dir = ROOT / "crates/gemdota2_render/src/shaders"
-    shader_provenance([p.name for p in sorted(shader_dir.glob("*.wgsl"))])
+    shader_provenance([p.relative_to(ROOT).as_posix() for p in sorted(CRATES.rglob("*.wgsl"))])
     ui_assets_dir = ROOT / "crates/gemdota2_ui/assets"
-    custom_ui_assets([p.relative_to(ROOT).as_posix() for p in sorted(ui_assets_dir.rglob("*")) if p.is_file()])
+    ui_asset_paths = [p.relative_to(ROOT).as_posix() for p in sorted(ui_assets_dir.rglob("*")) if p.is_file()]
+    css_contents = {
+        rel: (ROOT / rel).read_text()
+        for rel in ui_asset_paths
+        if rel.endswith(".css")
+    }
+    custom_ui_assets(ui_asset_paths, css_contents)
     parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
 
     actual = collections.Counter()
@@ -723,6 +1323,7 @@ def sources():
             incremental_residency(name, path, text)
             no_sentinel_world_keys(name, path, text)
             no_runtime_world_placements(name, path, text)
+            no_inline_wgsl(name, path, text)
             no_raw_ui_painters(name, path, text)
             no_per_entity_literals(name, path, text)
             if name != "feed":
@@ -886,9 +1487,21 @@ def graphs():
                         raise SystemExit(f"G30 {crate} reaches {name} for {host}")
 
 
+def _parse_dota_dir_arg(argv):
+    for idx, arg in enumerate(argv):
+        if arg == "--dota-dir" and idx + 1 < len(argv):
+            return argv[idx + 1]
+        if arg.startswith("--dota-dir="):
+            return arg.split("=", 1)[1]
+    return None
+
+
 if __name__ == "__main__":
     sources()
+    dota_dir = _parse_dota_dir_arg(sys.argv[1:])
     if "--provenance" in sys.argv:
-        print_provenance()
+        print_provenance(dota_dir=dota_dir)
     elif "--source-only" not in sys.argv:
+        if dota_dir:
+            verify_provenance_against_install(dota_dir)
         graphs()

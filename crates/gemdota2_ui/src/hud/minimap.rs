@@ -42,6 +42,8 @@ pub struct Minimap {
     /// Projected 4 ground-plane corners `[top_left, top_right, bottom_right, bottom_left]`
     /// of the active camera frustum in normalized `[0..1, 0..1]` minimap space.
     pub frustum: Option<[[Ratio; 2]; 4]>,
+    /// Outline color for the minimap camera frustum trapezoid.
+    pub frustum_color: Color,
 }
 
 impl Marker {

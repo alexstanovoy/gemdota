@@ -451,7 +451,7 @@ fn camera_projection_matches_dota_7029_four_point_calibration() {
         gemdota2_engine::api::WorldPoint::from_raw([
             (-3900.0 * 65536.0) as i64,
             (-4067.0 * 65536.0) as i64,
-            (1142.354_37 * 65536.0) as i64,
+            (1_142.354_37 * 65536.0) as i64,
         ]),
         rig.yaw(),
         rig.pitch(),

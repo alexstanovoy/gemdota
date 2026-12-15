@@ -36,10 +36,6 @@ const BLOOM_MATERIAL_PATH: &str = "materials/dev/bloom.vmat";
 const FOW_CLOUDS_PATH: &str = "materials/dev/fow_clouds_01.vtex";
 const DEFAULT_CLOUD_TEXTURE_PATH: &str = "materials/effects/light_clouds_00.vtex";
 
-/// Dota 2 `7.42a` (`build 7029`) `r_dota_shadow_ambient_light` runtime default multiplier
-/// applied to both `g_flGlobalLightAmbientScale1` and `g_flGlobalLightAmbientScale2`.
-const SHADOW_AMBIENT_LIGHT_SCALE: f64 = 1.5;
-
 /// Dota 2 `7.42a` (`build 7029`) runtime cloud-shadow defaults applied by the client when
 /// `env_global_light` does not set `dota_no_clouds`.
 const STOCK_CLOUD_SCALE: f32 = 8000.0;
@@ -979,7 +975,8 @@ fn convert_shade(
         raw.and_then(|e| entity_f64(e, &format!("height_fog_scroll{axis}_{time}")))
             .map_or(0.0, |v| v as f32)
     };
-    let shadow_ambient_scale = fmul(shade.ground_scale, SHADOW_AMBIENT_LIGHT_SCALE);
+    let shadow_ambient = f64::from(crate::dota_7029_constants::SHADOW_AMBIENT_LIGHT_SCALE);
+    let shadow_ambient_scale = fmul(shade.ground_scale, shadow_ambient);
 
     ZoneShade {
         sun_direction,
@@ -991,7 +988,7 @@ fn convert_shade(
         } else {
             0.0
         },
-        ambient: linear_rgb(shade.sky, fmul(shade.sky_scale, SHADOW_AMBIENT_LIGHT_SCALE)),
+        ambient: linear_rgb(shade.sky, fmul(shade.sky_scale, shadow_ambient)),
         ambient_unscaled: linear_rgb(shade.sky, 1.0),
         shade: linear_rgb(shade.shade, shadow_ambient_scale),
         shade_unscaled: linear_rgb(shade.shade, 1.0),

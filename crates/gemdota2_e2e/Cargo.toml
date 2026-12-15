@@ -26,7 +26,7 @@ gemdota2_engine.workspace = true
 gemdota2_testkit.workspace = true
 
 [features]
-cook = ["gemdota2_assets/cook"]
+cook = ["gemdota2_assets/cook", "gemdota2_testkit/cook"]
 render = [
     "cook",
     "gemdota2_testkit/capture",

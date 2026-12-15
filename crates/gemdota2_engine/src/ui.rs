@@ -1436,6 +1436,7 @@ impl MatchHud {
             markers,
             pings,
             frustum: self.minimap_frustum,
+            frustum_color: gemdota2_assets::dota_7029_constants::MINIMAP_FRUSTUM_RGBA,
         }))
     }
 

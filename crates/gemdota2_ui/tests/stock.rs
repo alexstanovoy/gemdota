@@ -1564,6 +1564,7 @@ fn minimap_composes_authorized_markers_in_order_and_revokes_the_old_hit() {
             markers: vec![marker(3), marker(4)],
             pings: Vec::new(),
             frustum: None,
+            frustum_color: [255; 4],
         })),
         ..Default::default()
     };
@@ -1739,6 +1740,7 @@ fn full_hud_publishes_clipped_progress_markers_and_text_in_one_quad_stream() {
         }],
         pings: Vec::new(),
         frustum: None,
+        frustum_color: [255; 4],
     };
     let slots = vec![AbilitySlot::default(); 4];
     let mut facts = HudFacts {

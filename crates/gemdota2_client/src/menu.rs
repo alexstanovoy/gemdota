@@ -232,11 +232,6 @@ impl SettingsStore {
         self.dropdowns.insert(key.to_owned(), value.to_owned());
     }
 
-    fn set_key(&mut self, key: &str, chord: &str) {
-        self.custom_keys
-            .insert(key.to_owned(), chord.parse::<Chord>().ok());
-    }
-
     fn reset_hotkeys(&mut self) {
         self.set_bool("dota_quickcast_onkeydown", true);
         self.set_bool("DirectCastBindingCheckBox", false);
@@ -249,19 +244,7 @@ impl SettingsStore {
         self.set_choice("hotkey_unit", "#dota_settings_abilitybar_default");
         self.set_choice("cast", "#dota_settings_cast");
         self.set_choice("itemcast", "#dota_settings_cast");
-        for (bind, chord) in [
-            ("Inventory1", "Z"),
-            ("Inventory2", "X"),
-            ("Inventory3", "C"),
-            ("Inventory4", "V"),
-            ("Inventory5", "B"),
-            ("Inventory6", "N"),
-            ("InventoryNeutral", "T"),
-            ("InventoryTP", "Y"),
-            ("ChatWheel", "G"),
-        ] {
-            self.set_key(bind, chord);
-        }
+        self.custom_keys.clear();
     }
 
     fn reset_options(&mut self) {
@@ -1017,12 +1000,10 @@ impl MenuStage {
                     FieldKind::Key => {
                         let chord = if action_hotkey(other).is_some() {
                             keys.chord_for_action(other)
+                        } else if let Some(custom) = self.settings_store.custom_keys.get(other) {
+                            *custom
                         } else {
-                            self.settings_store
-                                .custom_keys
-                                .get(other)
-                                .copied()
-                                .flatten()
+                            keys.chord_for_action(other)
                         };
                         let text = chord.and_then(|c| PlayerText::new(&c.display()).ok());
                         Some(SettingValue::Key(text))

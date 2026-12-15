@@ -1573,7 +1573,7 @@ fn emit(
                     w.emit_quad(
                         quad_corners,
                         Source::Solid,
-                        [255, 255, 255, 220],
+                        map.frustum_color,
                         QuadSpec {
                             uv_q16: PaintRegion::FULL_UV,
                             radii: [0; 4],

@@ -266,14 +266,16 @@ export function bindWebClient({ client, canvas, socket = null, packLoader = null
 
     const handleKey = down => event => {
         if (!event.code) return;
+        const flags =
+            (event.altKey ? 1 : 0)
+            | (event.ctrlKey ? 2 : 0)
+            | (event.shiftKey ? 4 : 0)
+            | (event.repeat ? 8 : 0);
         const consumed = client.key_event(
             stamp(event.timeStamp),
             event.code,
-            event.altKey,
-            event.ctrlKey,
-            event.shiftKey,
+            flags,
             down,
-            Boolean(event.repeat),
         );
         if (consumed) event.preventDefault();
         processHostCommands(event.timeStamp);

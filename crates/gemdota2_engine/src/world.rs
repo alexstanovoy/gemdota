@@ -1332,7 +1332,7 @@ mod tests {
         );
         assert_eq!(b5.tormentor.unwrap().status, TormentorStatus::Respawning);
 
-        // Demo map has no tormentor chasms -> tormentor timer is None.
+        // Hero Demo shows both Roshan and Tormentor HUD widgets right of the minimap (Tormentor starts NotSpawned).
         let demo_start = Start {
             map: dotaoss_core::DEMO_ID,
             ..start
@@ -1340,7 +1340,10 @@ mod tests {
         let mut demo_world = World::start(&demo_start, at_ms(0));
         let b_demo = push(&mut demo_world, 10, &[]);
         assert!(b_demo.roshan.is_some());
-        assert!(b_demo.tormentor.is_none());
+        assert_eq!(
+            b_demo.tormentor.expect("demo tormentor timer").status,
+            TormentorStatus::NotSpawned
+        );
     }
 
     fn test_player(

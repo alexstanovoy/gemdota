@@ -491,7 +491,7 @@ impl Status {
                         ("last_hits", i32::from(qs.last_hits)),
                         ("denies", i32::from(qs.denies)),
                     ] {
-                        let _ = ui.number(qs_id, name, val);
+                        ui.number(qs_id, name, val)?;
                     }
                 }
                 self.last_quick_stats = Some(key);

@@ -234,20 +234,24 @@ impl WebClient {
     }
 
     /// Pass physical W3C `KeyboardEvent.code` directly through the unified key router.
+    /// `flags` bitmask: `1 = alt`, `2 = ctrl`, `4 = shift`, `8 = repeat`.
     /// Returns `true` when the key was consumed so JS calls `event.preventDefault()`.
     pub fn key_event(
         &mut self,
         micros: u64,
         code: &str,
-        alt: bool,
-        ctrl: bool,
-        shift: bool,
+        flags: u8,
         down: bool,
-        repeat: bool,
     ) -> Result<bool, String> {
         let at = self.stamp(micros)?;
+        let modifiers = Modifiers {
+            alt: (flags & 1) != 0,
+            ctrl: (flags & 2) != 0,
+            shift: (flags & 4) != 0,
+        };
+        let repeat = (flags & 8) != 0;
         self.presenter
-            .on_key(at, code, Modifiers { alt, ctrl, shift }, down, repeat)
+            .on_key(at, code, modifiers, down, repeat)
             .map_err(|e| e.to_string())
     }
 

@@ -268,8 +268,10 @@ fn action(name: &str) -> Option<Hotkey> {
 pub struct Keys {
     bindings: BTreeMap<Chord, Hotkey>,
     playback: BTreeMap<Chord, PlaybackKey>,
+    extra_actions: BTreeMap<String, Chord>,
     default_bindings: BTreeMap<Chord, Hotkey>,
     default_playback: BTreeMap<Chord, PlaybackKey>,
+    default_extra_actions: BTreeMap<String, Chord>,
 }
 
 impl Default for Keys {
@@ -277,8 +279,10 @@ impl Default for Keys {
         Self {
             bindings: BTreeMap::new(),
             playback: BTreeMap::new(),
+            extra_actions: BTreeMap::new(),
             default_bindings: BTreeMap::new(),
             default_playback: BTreeMap::new(),
+            default_extra_actions: BTreeMap::new(),
         }
         .with_playback_defaults()
     }
@@ -292,8 +296,12 @@ impl Keys {
         let preset = keymap.template(name).ok_or(KeyError::Template)?;
         let mut keys = BTreeMap::new();
         let mut playback = BTreeMap::new();
+        let mut extra_actions = BTreeMap::new();
         for entry in &preset.bindings {
             let Some(intent) = action(&entry.action) else {
+                if let Ok(chord) = entry.chord.parse::<Chord>() {
+                    extra_actions.entry(entry.action.clone()).or_insert(chord);
+                }
                 continue;
             };
             let chord = entry.chord.parse::<Chord>()?;
@@ -310,11 +318,14 @@ impl Keys {
         }
         let default_bindings = keys.clone();
         let default_playback = playback.clone();
+        let default_extra_actions = extra_actions.clone();
         Ok(Self {
             bindings: keys,
             playback,
+            extra_actions,
             default_bindings,
             default_playback,
+            default_extra_actions,
         })
     }
 
@@ -386,7 +397,9 @@ impl Keys {
     /// Look up the primary chord currently bound to a stock Panorama bind name.
     #[must_use]
     pub fn chord_for_action(&self, name: &str) -> Option<Chord> {
-        let target = action(name)?;
+        let Some(target) = action(name) else {
+            return self.extra_actions.get(name).copied();
+        };
         if let Hotkey::Playback(pb) = target {
             return self
                 .playback
@@ -434,6 +447,7 @@ impl Keys {
     pub fn reset_defaults(&mut self) {
         self.bindings = self.default_bindings.clone();
         self.playback = self.default_playback.clone();
+        self.extra_actions = self.default_extra_actions.clone();
     }
 
     pub(crate) fn command(&self, mut chord: Chord) -> Option<(Hotkey, bool)> {
