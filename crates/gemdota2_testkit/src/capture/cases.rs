@@ -115,7 +115,7 @@ pub fn find_case(id: &str) -> Option<&'static TestCase> {
     ALL_CASES.iter().find(|c| c.id == id)
 }
 
-static ALL_CASES: [TestCase; 43] = [
+static ALL_CASES: [TestCase; 46] = [
     TestCase {
         id: "hero_mid_day_spectator",
         description: "Day mid-lane Axe vs Pudge (tick 1080, Spectator): sun, asset lighting, world/shadow draws, Aghs aspect, HP/MP gradients, portrait, minimap",
@@ -373,6 +373,24 @@ static ALL_CASES: [TestCase; 43] = [
         description: "Main Menu interactive tab switch (LOBBIES) + hover feedback (LADDER) + seamless #TopBarRightFill",
         build: build_menu_dashboard_hover_and_tabs,
         verify: verify_menu_dashboard_hover_and_tabs,
+    },
+    TestCase {
+        id: "hero_gpu_animation_pose_t0",
+        description: "Close-up stationary Axe + 3D portrait at T0: GPU Animator + wearable merge compute skinning active",
+        build: build_hero_gpu_animation_pose_t0,
+        verify: verify_hero_gpu_animation_pose,
+    },
+    TestCase {
+        id: "hero_gpu_animation_pose_t1",
+        description: "Close-up stationary Axe + 3D portrait at T0+400ms: GPU Animator + 3D portrait visibly advance pose",
+        build: build_hero_gpu_animation_pose_t1,
+        verify: verify_hero_gpu_animation_pose,
+    },
+    TestCase {
+        id: "hero_spell_gpu_particles_live",
+        description: "Live Axe Berserker's Call GPU particles via Evaluator + draw_evaluated with real cooked CPs",
+        build: build_hero_spell_gpu_particles_live,
+        verify: verify_hero_spell_gpu_particles_live,
     },
 ];
 
@@ -3401,9 +3419,77 @@ fn build_hud_shop_neutrals_tab(replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_hud_shop_neutrals_tab(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
+    let by_slot: std::collections::BTreeMap<u32, &PanelSnapshot> =
+        cap.ui.panels.iter().map(|p| (p.slot, p)).collect();
     if let Some(cat) = find_panel(&cap.ui.panels, "GridNeutralsCategory") {
         if !cat.classes.iter().any(|c| c == "ShowAllNeutralItems") {
             errs.push("expected .ShowAllNeutralItems on #GridNeutralsCategory".into());
+        }
+        let shop_items: Vec<&PanelSnapshot> = cap
+            .ui
+            .panels
+            .iter()
+            .filter(|p| {
+                p.visible && p.kind == "DOTAShopItem" && is_descendant_of(p, cat.slot, &by_slot)
+            })
+            .collect();
+        if shop_items.len() < 12 {
+            errs.push(format!(
+                "expected at least 12 visible neutral DOTAShopItem panels under #GridNeutralsCategory, got {}",
+                shop_items.len()
+            ));
+        }
+        let mut bound_icons = 0usize;
+        let mut unbound_icons = 0usize;
+        let mut non_blank_icons = 0usize;
+        for item in &shop_items {
+            let img = cap.ui.panels.iter().find(|p| {
+                p.visible
+                    && (p.kind == "DOTAItemImage" || p.id == "ItemImage")
+                    && is_descendant_of(p, item.slot, &by_slot)
+            });
+            match img {
+                Some(icon) if icon.has_image && icon.image_dimensions.is_some() => {
+                    bound_icons += 1;
+                    let x0 = (icon.rect_q6[0].max(0) / 64) as u32;
+                    let y0 = (icon.rect_q6[1].max(0) / 64) as u32;
+                    let w = (icon.rect_q6[2].max(0) / 64) as u32;
+                    let h = (icon.rect_q6[3].max(0) / 64) as u32;
+                    if w >= 4 && h >= 4 && x0 + w <= cap.image.width && y0 + h <= cap.image.height {
+                        let mut min_luma = 255.0_f64;
+                        let mut max_luma = 0.0_f64;
+                        for py in (y0 + 1)..(y0 + h - 1) {
+                            for px in (x0 + 1)..(x0 + w - 1) {
+                                let idx = ((py * cap.image.width + px) * 4) as usize;
+                                let l = luma_rgb([
+                                    f64::from(cap.rgba8[idx]),
+                                    f64::from(cap.rgba8[idx + 1]),
+                                    f64::from(cap.rgba8[idx + 2]),
+                                ]);
+                                min_luma = min_luma.min(l);
+                                max_luma = max_luma.max(l);
+                            }
+                        }
+                        if max_luma - min_luma > 10.0 {
+                            non_blank_icons += 1;
+                        }
+                    }
+                }
+                _ => {
+                    unbound_icons += 1;
+                }
+            }
+        }
+        if bound_icons < 12 || unbound_icons != 0 {
+            errs.push(format!(
+                "expected all visible neutral shop items to bind real cooked icons (bound={bound_icons}, unbound={unbound_icons}, total={})",
+                shop_items.len()
+            ));
+        }
+        if non_blank_icons < 12 {
+            errs.push(format!(
+                "expected at least 12 non-blank rendered neutral artifact icons in Shop Neutrals tab, got {non_blank_icons}"
+            ));
         }
     } else {
         errs.push("expected visible #GridNeutralsCategory after clicking #GridNeutralsTab".into());
@@ -3829,6 +3915,91 @@ fn verify_menu_dashboard_hover_and_tabs(cap: &FrameCapture) -> Vec<String> {
             btn.hovered, btn.classes
         )),
         None => errs.push("expected visible #TopBarLearn tab in Dashboard".into()),
+    }
+    errs
+}
+
+fn build_hero_gpu_animation_pose_t0(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hero_gpu_animation_pose_t0",
+        pack,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.zoom_steps = 4;
+    spec
+}
+
+fn build_hero_gpu_animation_pose_t1(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hero_gpu_animation_pose_t1",
+        pack,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    spec.tick = spec.tick.saturating_add(12);
+    spec.zoom_steps = 4;
+    spec
+}
+
+fn verify_hero_gpu_animation_pose(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.gpu.visible_instances == 0 {
+        errs.push("expected visible hero GPU instances during animation pose capture".into());
+    }
+    if cap.gpu.frame_stats.compute_dispatches == 0 {
+        errs.push(
+            "expected GPU animation compute dispatches > 0 for live hero + portrait skinning"
+                .into(),
+        );
+    }
+    if !cap.ui.offscreen_scene_panel {
+        errs.push("expected active offscreen 3D portrait scene panel".into());
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected lit animated hero in viewport center, got center rgb {center:?}"
+        ));
+    }
+    errs
+}
+
+fn build_hero_spell_gpu_particles_live(_replay: &Path, pack: &Path) -> FrameSpec {
+    let mut spec = rich_spec(
+        "hero_spell_gpu_particles_live",
+        pack,
+        CapturePerspective::Spectator,
+        CameraTarget::FocusSeat(0),
+    );
+    // `rich_hud_replay` queues Axe Berserker's Call at `capture_tick - 10` (0.3s / 9-tick cast
+    // point completes at `capture_tick - 1`); step live into `capture_tick + 4` (~167ms post-cast)
+    // so live GPU particles burst in view.
+    let base_tick = spec.tick;
+    spec.play_from_tick = Some(base_tick.saturating_sub(14));
+    spec.tick = base_tick.saturating_add(4);
+    spec.zoom_steps = 2;
+    spec
+}
+
+fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.gpu.visible_instances == 0 {
+        errs.push("expected visible hero GPU instances during live spell particle capture".into());
+    }
+    if cap.gpu.particle_count == 0 {
+        errs.push(
+            "expected live GPU particle_count > 0 via Evaluator + Renderer::draw_evaluated".into(),
+        );
+    }
+    if cap.gpu.frame_stats.compute_dispatches == 0 {
+        errs.push("expected GPU compute_dispatches > 0 for live particle + animation pass".into());
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected non-blank live spell particle frame in viewport center, got {center:?}"
+        ));
     }
     errs
 }

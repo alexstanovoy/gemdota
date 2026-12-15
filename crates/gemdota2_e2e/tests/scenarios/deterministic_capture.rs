@@ -546,10 +546,141 @@ fn native_vs_web_deterministic_parity() {
         }
     }
 
+    verify_animation_pose_progression("native", all, &native_caps, &mut all_failures);
+    verify_animation_pose_progression("web", all, &web_caps, &mut all_failures);
+
     expect(
         all_failures,
         Expected::contract(
             "Native Vulkan and Chromium WebGPU produce exact structural equality and tight pixel parity under deterministic-render",
+            Vec::new(),
+        ),
+    );
+}
+
+fn count_diff_pixels_in_rect(
+    a: &gemdota2_testkit::capture::FrameCapture,
+    b: &gemdota2_testkit::capture::FrameCapture,
+    rect: [u32; 4],
+) -> u64 {
+    let [x0, y0, w, h] = rect;
+    let x1 = x0.saturating_add(w).min(a.image.width).min(b.image.width);
+    let y1 = y0.saturating_add(h).min(a.image.height).min(b.image.height);
+    let mut diff = 0u64;
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let ia = ((py * a.image.width + px) * 4) as usize;
+            let ib = ((py * b.image.width + px) * 4) as usize;
+            if a.rgba8[ia..ia + 4] != b.rgba8[ib..ib + 4] {
+                diff += 1;
+            }
+        }
+    }
+    diff
+}
+
+fn verify_animation_pose_progression(
+    backend: &str,
+    all: &[cases::TestCase],
+    caps: &[gemdota2_testkit::capture::FrameCapture],
+    failures: &mut Vec<String>,
+) {
+    let Some(i0) = all
+        .iter()
+        .position(|c| c.id == "hero_gpu_animation_pose_t0")
+    else {
+        failures.push(format!("{backend}: missing hero_gpu_animation_pose_t0"));
+        return;
+    };
+    let Some(i1) = all
+        .iter()
+        .position(|c| c.id == "hero_gpu_animation_pose_t1")
+    else {
+        failures.push(format!("{backend}: missing hero_gpu_animation_pose_t1"));
+        return;
+    };
+    let t0 = &caps[i0];
+    let t1 = &caps[i1];
+    if t0.frame_digest_blake3 == t1.frame_digest_blake3 {
+        failures.push(format!(
+            "{backend}: hero_gpu_animation_pose_t0 and t1 share identical frame_digest ({})",
+            t0.frame_digest_blake3
+        ));
+    }
+    if t0.image.rgba_blake3 == t1.image.rgba_blake3 {
+        failures.push(format!(
+            "{backend}: hero_gpu_animation_pose_t0 and t1 share identical RGBA8 image"
+        ));
+    }
+    let hero_rect = [
+        t0.image.width * 3 / 8,
+        t0.image.height / 4,
+        t0.image.width / 4,
+        t0.image.height / 2,
+    ];
+    let hero_diff = count_diff_pixels_in_rect(t0, t1, hero_rect);
+    if hero_diff < 32 {
+        failures.push(format!(
+            "{backend}: expected visible GPU-skinned hero pixel progression between t0 and t1 (diff_px={hero_diff})"
+        ));
+    }
+    if let Some(portrait) =
+        t0.ui.panels.iter().find(|p| {
+            p.visible && p.id == "PortraitContainer" && p.rect_q6[2] > 0 && p.rect_q6[3] > 0
+        })
+    {
+        let rect = [
+            (portrait.rect_q6[0].max(0) / 64) as u32,
+            (portrait.rect_q6[1].max(0) / 64) as u32,
+            (portrait.rect_q6[2].max(0) / 64) as u32,
+            (portrait.rect_q6[3].max(0) / 64) as u32,
+        ];
+        let portrait_diff = count_diff_pixels_in_rect(t0, t1, rect);
+        if portrait_diff < 16 {
+            failures.push(format!(
+                "{backend}: expected visible 3D portrait animation progression between t0 and t1 (diff_px={portrait_diff})"
+            ));
+        }
+    }
+}
+
+#[test]
+fn c3_gpu_animation_particles_and_neutral_icons_native() {
+    let native = native_harness();
+    let fx = fixture(native);
+    let ids = [
+        "hero_gpu_animation_pose_t0",
+        "hero_gpu_animation_pose_t1",
+        "hero_spell_gpu_particles_live",
+        "hud_shop_neutrals_tab",
+    ];
+    let tcs: Vec<_> = ids
+        .iter()
+        .map(|id| cases::find_case(id).expect("registered C3 case"))
+        .collect();
+    let specs: Vec<_> = tcs
+        .iter()
+        .map(|tc| tc.build_spec(&fx.replay_path, &fx.pack_dir))
+        .collect();
+    let caps = native
+        .capture_batch(&specs)
+        .expect("native C3 capture batch");
+    let mut errs = Vec::new();
+    for (tc, cap) in tcs.iter().zip(&caps) {
+        for err in tc.verify(cap) {
+            errs.push(format!("{}: {err}", tc.id));
+        }
+    }
+    verify_animation_pose_progression(
+        "native",
+        &tcs.iter().copied().copied().collect::<Vec<_>>(),
+        &caps,
+        &mut errs,
+    );
+    expect(
+        errs,
+        Expected::contract(
+            "Wave C3 GPU animation progression, live GPU spell particles, and Shop Neutrals real icons pass on Native Vulkan",
             Vec::new(),
         ),
     );

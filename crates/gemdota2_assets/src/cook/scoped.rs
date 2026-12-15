@@ -836,12 +836,15 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     if options.include_particles {
+        let (child_counts, child_refs) = inspect_particle_roots(&install, &precached_particles);
         let mut bound = BTreeSet::new();
         for ab_key in &abilities {
             let direct = ability_particle_map
                 .get(ab_key)
                 .and_then(|list| list.iter().find(|p| install.contains_resource(p)).cloned());
-            let chosen = direct.or_else(|| find_ability_particle(&precached_particles, ab_key));
+            let chosen = direct.or_else(|| {
+                find_ability_particle(&precached_particles, &child_counts, &child_refs, ab_key)
+            });
             if let Some(vpcf) = chosen
                 && install.contains_resource(&vpcf)
             {
@@ -1116,37 +1119,120 @@ fn cook_sound_bank(
     Ok(Some(link))
 }
 
-fn find_ability_particle(precached: &BTreeSet<String>, ability_key: &str) -> Option<String> {
-    let needle = ability_key.to_ascii_lowercase();
-    let compact = needle.replace('_', "");
-    let mut best_exact: Option<&String> = None;
-    for p in precached {
-        let lower = p.to_ascii_lowercase();
-        let file = lower.rsplit('/').next().unwrap_or(&lower);
-        let file_compact = file.replace('_', "");
-        if (file.contains(&needle) || file_compact.contains(&compact))
-            && best_exact.is_none_or(|cur| p.len() < cur.len())
-        {
-            best_exact = Some(p);
+/// Inspect compiled `.vpcf_c` external references once to distinguish multi-layer
+/// ability root particle trees from child sub-systems (`*_b.vpcf`, `*_c.vpcf`, etc.).
+fn inspect_particle_roots(
+    install: &Install,
+    precached: &BTreeSet<String>,
+) -> (BTreeMap<String, usize>, BTreeSet<String>) {
+    let mut child_counts = BTreeMap::new();
+    let mut referenced_children = BTreeSet::new();
+    for path in precached {
+        let comp = compiled(path);
+        let Ok(bytes) = install.read(&comp) else {
+            continue;
+        };
+        let Ok(res) = Resource::parse(&bytes) else {
+            continue;
+        };
+        let Ok(refs) = res.external_refs() else {
+            continue;
+        };
+        let mut count = 0usize;
+        for entry in refs {
+            let child = compiled(&entry.name);
+            if child.ends_with(".vpcf_c") && child != comp {
+                count += 1;
+                referenced_children.insert(child);
+            }
+        }
+        child_counts.insert(comp, count);
+    }
+    (child_counts, referenced_children)
+}
+
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let (mut i, mut j, mut edits) = (0usize, 0usize, 0u8);
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if short.len() == long.len() {
+                i += 1;
+                j += 1;
+            } else {
+                j += 1;
+            }
         }
     }
-    if let Some(exact) = best_exact {
-        return Some(exact.clone());
-    }
+    true
+}
+
+fn find_ability_particle(
+    precached: &BTreeSet<String>,
+    child_counts: &BTreeMap<String, usize>,
+    referenced_children: &BTreeSet<String>,
+    ability_key: &str,
+) -> Option<String> {
+    let needle = ability_key.to_ascii_lowercase();
+    let compact = needle.replace('_', "");
     let words: Vec<&str> = needle.split('_').filter(|w| w.len() >= 3).collect();
-    if words.len() < 2 {
+    if words.is_empty() {
         return None;
     }
+    let min_word_hits = words.len().min(2);
     precached
         .iter()
         .filter_map(|p| {
+            let comp = compiled(p);
+            if referenced_children.contains(&comp) {
+                return None;
+            }
             let lower = p.to_ascii_lowercase();
             let file = lower.rsplit('/').next().unwrap_or(&lower);
-            let hits = words.iter().filter(|w| file.contains(*w)).count();
-            (hits >= 2).then_some((hits, std::cmp::Reverse(p.len()), p))
+            let stem = file.strip_suffix(".vpcf").unwrap_or(file);
+            if stem.contains("unused")
+                || stem.contains("loadout")
+                || stem.contains("hero_effect")
+                || stem.contains("status_effect")
+            {
+                return None;
+            }
+            let file_compact = stem.replace('_', "");
+            let exact = stem.contains(&needle) || file_compact.contains(&compact);
+            let tokens: Vec<&str> = stem.split('_').filter(|t| !t.is_empty()).collect();
+            let hits = words
+                .iter()
+                .filter(|&&w| {
+                    stem.contains(w)
+                        || (w.len() >= 5 && tokens.iter().any(|&t| within_one_edit(w, t)))
+                })
+                .count();
+            if !exact && hits < min_word_hits {
+                return None;
+            }
+            let children = child_counts.get(&comp).copied().unwrap_or(0);
+            Some((
+                children > 0,
+                exact,
+                hits,
+                children,
+                std::cmp::Reverse(p.len()),
+                p,
+            ))
         })
         .max()
-        .map(|(_, _, p)| p.clone())
+        .map(|(_, _, _, _, _, p)| p.clone())
 }
 
 /// Count resident `Appearance` entries in a pack index.
