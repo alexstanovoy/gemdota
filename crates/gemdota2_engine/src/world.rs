@@ -674,6 +674,11 @@ impl<'a> WorldFrame<'a> {
         self.earlier.cheats.is_some_and(|cheats| cheats.all_vision)
     }
 
+    /// Disclosed in-flight spell and attack projectiles for this sampled frame.
+    pub fn projectiles(&self) -> &'a [dotaoss_proto::ProjectileView] {
+        &self.earlier.projectiles
+    }
+
     #[cfg(feature = "snapshot")]
     pub fn snapshot(&self) -> &'a WorldView {
         self.earlier

@@ -368,7 +368,7 @@ impl EffectStage {
         // 1. Spawn / update projectile-bound live effects from real `WorldView.projectiles`.
         let mut live_projectile_ids = BTreeSet::new();
         if let Some(frame) = frame {
-            for proj in &frame.snapshot().projectiles {
+            for proj in frame.projectiles() {
                 live_projectile_ids.insert(proj.id);
                 let Some(Inflictor::Ability(ab)) = proj.inflictor else {
                     continue;
