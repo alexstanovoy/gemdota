@@ -3674,3 +3674,379 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
         "ScreenZ upright billboard should stand vertically above floor and clip below z=0: upper={screen_z_upper} lower={screen_z_lower} world_z_lower={world_z_lower}"
     );
 }
+
+#[test]
+fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_max_bytes() {
+    use gemdota2_draw::{ParticleRow, SpriteDraw};
+    use gemdota2_particles::{
+        ControlPoints, EffectId, GameTime as FxTime, Start,
+        bridge::{self, AssetId, AssetKind, Decoded, Resources},
+    };
+    use std::sync::Arc;
+
+    struct SyntheticFx(heatel::particle::System);
+    impl Resources for SyntheticFx {
+        fn system(&self, _path: &str) -> Result<Decoded, String> {
+            Ok(Decoded::from(self.0.clone()))
+        }
+        fn resolve(&self, _kind: AssetKind, _path: &str) -> Option<AssetId> {
+            None
+        }
+    }
+
+    let (device, queue) = device_and_queue();
+    let rd = RenderDevice::new(device.clone(), queue.clone());
+    assert_eq!(rd.particle_eval_pipeline_compiles(), 0);
+
+    let sys = heatel::particle::System::from_document(&heatel::kv3::Document {
+        format: [0; 16],
+        root: heatel::kv3::Object::from([
+            ("m_nMaxParticles", heatel::kv3::Value::Int(16)),
+            ("m_nInitialParticles", heatel::kv3::Value::Int(4)),
+        ])
+        .into(),
+    })
+    .expect("synthetic particle system");
+    let def = bridge::compile("synthetic.vpcf", &SyntheticFx(sys))
+        .expect("compile synthetic system")
+        .definition;
+    let points = ControlPoints::default();
+    let input = LiveEffectInput {
+        start: Start {
+            at: FxTime::from_micros(0),
+            id: EffectId::new(1).unwrap(),
+            variation: 0,
+            held: false,
+        },
+        definition: Arc::clone(&def),
+        points: &points,
+        sprites: &[None],
+    };
+
+    // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
+    let mut engine_a = LiveParticleEngine::default();
+    engine_a
+        .dispatch(&rd, GameMicros::new(100_000), &[input], &[])
+        .unwrap();
+    assert_eq!(rd.particle_eval_pipeline_compiles(), 1);
+    assert!(engine_a.storage_bytes() > 0);
+
+    let input_b = LiveEffectInput {
+        start: Start {
+            at: FxTime::from_micros(0),
+            id: EffectId::new(2).unwrap(),
+            variation: 0,
+            held: false,
+        },
+        definition: Arc::clone(&def),
+        points: &points,
+        sprites: &[None],
+    };
+    let mut engine_b = LiveParticleEngine::default();
+    engine_b
+        .dispatch(&rd, GameMicros::new(100_000), &[input_b], &[])
+        .unwrap();
+    assert_eq!(
+        rd.particle_eval_pipeline_compiles(),
+        1,
+        "second LiveParticleEngine on same RenderDevice must reuse cached evaluate.wgsl pipeline"
+    );
+
+    // Budget enforcement on LiveParticleEngine: tiny ceiling rejects initial allocation cleanly.
+    let mut tight_engine = LiveParticleEngine::default();
+    tight_engine.set_max_bytes(1024);
+    let input_tight = LiveEffectInput {
+        start: Start {
+            at: FxTime::from_micros(0),
+            id: EffectId::new(3).unwrap(),
+            variation: 0,
+            held: false,
+        },
+        definition: def,
+        points: &points,
+        sprites: &[None],
+    };
+    assert_eq!(
+        tight_engine
+            .dispatch(&rd, GameMicros::new(100_000), &[input_tight], &[])
+            .err(),
+        Some(Error::Limit("GPU particle storage"))
+    );
+
+    // Budget enforcement & resident_bytes accounting on OffscreenParticlePool + external evaluator bytes.
+    let size = [16, 16];
+    let base_cfg = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, base_cfg);
+    let target = output.create_view(&Default::default());
+    let epoch = Epoch::new(10);
+    let atlas_data = [255u8; 1];
+    let dummy_rgba = [0u8; 4];
+    let overlay_pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &atlas_data,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch,
+        pages: &[white()],
+        materials: &[],
+        models: &[],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 4,
+        }),
+    };
+    let probe = Renderer::new(&device, &queue, base_cfg, &scene).unwrap();
+    let baseline = probe.resident_bytes();
+    // Allow just enough headroom for one 64-particle pool (~10 KiB) + one 32 B slot, not a 1024-particle pool.
+    let tight_cfg = Config {
+        max_bytes: baseline + 32 * 1024,
+        ..base_cfg
+    };
+    let mut renderer = Renderer::new(&device, &queue, tight_cfg, &scene).unwrap();
+    let plan = OffscreenPlan {
+        blur: None,
+        scene_panels: Vec::new(),
+        particle_scenes: vec![OffscreenParticleScene {
+            atlas_rect: [0, 0, 16, 16],
+            view: camera(),
+            clear_color: [0.0; 4],
+        }],
+    };
+    let make_row = || ParticleRow {
+        id: [1, 0],
+        parent: [0, 0],
+        position: [0.0, 0.0, 0.5],
+        radius: 0.25,
+        previous: [0.0, 0.0, 0.5],
+        trail_length: 0.0,
+        velocity: [0.0; 3],
+        age: 0.0,
+        color: [1.0, 0.0, 0.0],
+        alpha: 1.0,
+        normal: [0.0, 0.0, 1.0],
+        alpha2: 1.0,
+        rotation: 0.0,
+        roll_speed: 0.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        sequence: 0,
+        second_sequence: 0,
+        lifetime: 1.0,
+        specular: 0.0,
+    };
+    renderer.set_offscreen(plan.clone());
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
+        rows: vec![make_row()],
+        draws: vec![SpriteDraw {
+            page: PageId::new(0),
+            count: 1,
+            blend: Blend::Alpha,
+            orientation: SpriteOrientation::Screen,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }],
+    }]);
+    renderer.draw(camera(), &target).unwrap();
+    let after_small = renderer.resident_bytes();
+    assert!(
+        after_small > baseline,
+        "OffscreenParticlePool buffers must be charged to resident_bytes (before={baseline}, after={after_small})"
+    );
+    // Charging external evaluator bytes past max_bytes must fail cleanly.
+    assert_eq!(
+        renderer.set_external_particle_bytes(64 * 1024),
+        Err(Error::Limit("GPU particle storage"))
+    );
+    // Growing OffscreenParticlePool beyond max_bytes must fail cleanly without allocating past budget.
+    renderer.set_offscreen(plan);
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
+        rows: vec![make_row(); 1024],
+        draws: vec![SpriteDraw {
+            page: PageId::new(0),
+            count: 1024,
+            blend: Blend::Alpha,
+            orientation: SpriteOrientation::Screen,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }],
+    }]);
+    assert_eq!(
+        renderer.draw(camera(), &target).err(),
+        Some(Error::Limit("GPU particle storage"))
+    );
+}
+
+#[test]
+fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplication() {
+    use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
+
+    let (device, queue) = device_and_queue();
+    let size = [32, 32];
+    let config = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let epoch = Epoch::new(10);
+
+    // Small translucent red quad covering only the center quarter of the portrait (`[-0.5, 0.5]`),
+    // leaving a transparent margin around it.
+    let v = |x: i32, y: i32| Vertex {
+        position: [x * (UNIT / 2), y * (UNIT / 2), UNIT / 2],
+        normal: [0., 0., 1.],
+        tangent: [1., 0., 0., 1.],
+        uv: [0.5; 2],
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [1., 0., 0., 0.],
+        softness: [0.5; 4],
+        paint: [1.; 4],
+    };
+    let vertices = [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)];
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    };
+    let model = Model {
+        capacity: 1,
+        bones: 0,
+        parts: &[part],
+    };
+    let mut mat = unlit(0);
+    mat.blend = Blend::Alpha;
+    mat.tint = [1.0, 0.0, 0.0, 0.5];
+    mat.double_sided = true;
+
+    let atlas_data = [255u8; 1];
+    let dummy_rgba = [0u8; 4];
+    let overlay_pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &atlas_data,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch,
+        pages: &[white()],
+        materials: &[mat],
+        models: &[model],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let q6 = |px: i32| px * 64;
+    let corners = [
+        [0, 0],
+        [q6(size[0] as i32), 0],
+        [q6(size[0] as i32), q6(size[1] as i32)],
+        [0, q6(size[1] as i32)],
+    ];
+    let clip = [0, 0, q6(size[0] as i32), q6(size[1] as i32)];
+    let atlas = SCENE_PANEL_ATLAS_SIZE;
+    let bg_quad = Quad {
+        corners,
+        clip,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [0.0, 0.0, 1.0, 1.0],
+        mask: true,
+        ..Quad::default()
+    };
+    let portrait_quad = Quad {
+        corners,
+        clip,
+        uv: [0.0, 0.0, 32.0 / atlas[0] as f32, 32.0 / atlas[1] as f32],
+        tint: [1.0; 4],
+        filters: [1.0, 1.0, 1.4],
+        page: Some(OverlayPageId::SCENE_PORTRAIT),
+        ..Quad::default()
+    };
+    let off_id = id(0, 1);
+    apply(
+        &mut renderer,
+        0,
+        &[
+            fog(&[255]),
+            Delta::Spawn(off_id, instance(0), &[]),
+            Delta::Offscreen(off_id, true),
+            Delta::Quads {
+                first: QuadIndex::new(0),
+                items: &[bg_quad, portrait_quad],
+            },
+        ],
+    )
+    .unwrap();
+    renderer.set_offscreen(OffscreenPlan {
+        blur: None,
+        scene_panels: vec![OffscreenScenePanel {
+            atlas_rect: [0, 0, 32, 32],
+            view: camera(),
+            instances: vec![off_id],
+            clear_color: [0.0, 0.0, 0.0, 0.0],
+        }],
+        particle_scenes: Vec::new(),
+    });
+    renderer.draw(camera(), &target).unwrap();
+    let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+
+    // Margin pixel (2, 2) is transparent in SCENE_PORTRAIT: must remain pure blue even with contrast=1.4!
+    let margin = &snap.color[4 * (2 * 32 + 2)..][..4];
+    assert_eq!(
+        margin,
+        &[0, 0, 255, 255],
+        "transparent SCENE_PORTRAIT margin must not glow under contrast filter, got {margin:?}"
+    );
+    // Center pixel (16, 16) composites 50%-alpha red over solid blue in sRGB:
+    // linear_out = premul_red + 0.5 * blue => sRGB(0.5) ~= 188 (double-premul 0.25 would be ~137!).
+    let center = &snap.color[4 * (16 * 32 + 16)..][..4];
+    assert!(
+        center[0] >= 175 && center[2] <= 195 && center[2] >= 175,
+        "50%-alpha transparent SCENE_PORTRAIT must composite with single alpha (~188 red / ~188 blue in sRGB), not alpha^2: got {center:?}"
+    );
+}

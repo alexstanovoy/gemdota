@@ -38,6 +38,7 @@ pub struct Renderer {
     pub(crate) previous: Option<GpuFrame>,
     frame: u64,
     pub(crate) resident_bytes: u64,
+    external_particle_bytes: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
     timer: Option<Timer>,
 }
@@ -493,6 +494,7 @@ impl Renderer {
             previous: None,
             frame: 0,
             resident_bytes,
+            external_particle_bytes: 0,
             animation: None,
             timer: if config.timestamps {
                 Timer::new(device, queue)
@@ -1017,6 +1019,54 @@ impl Renderer {
     }
 
     #[must_use]
+    pub fn max_bytes(&self) -> u64 {
+        self.config.max_bytes
+    }
+
+    /// Charge external GPU particle evaluator buffer bytes against `config.max_bytes`.
+    pub fn set_external_particle_bytes(&mut self, bytes: u64) -> Result<(), Error> {
+        let base = self
+            .resident_bytes
+            .saturating_sub(self.external_particle_bytes);
+        let next = base.saturating_add(bytes);
+        if next > self.config.max_bytes {
+            return Err(Error::Limit("GPU particle storage"));
+        }
+        self.external_particle_bytes = bytes;
+        self.resident_bytes = next;
+        Ok(())
+    }
+
+    /// Largest single GPU buffer allocated by this `Renderer` (for WebGPU 256 MiB limit checks).
+    #[must_use]
+    pub fn max_buffer_bytes(&self) -> u64 {
+        [
+            self.resident.vertex_buffer.size(),
+            self.resident.index_buffer.size(),
+            self.max_storage_binding_bytes(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
+    /// Largest single GPU storage-buffer binding allocated by this `Renderer` (for WebGPU 128 MiB limit checks).
+    #[must_use]
+    pub fn max_storage_binding_bytes(&self) -> u64 {
+        [
+            self.buffers.slots.size(),
+            self.buffers.bones.size(),
+            self.buffers.visible.size(),
+            self.buffers.draws.size(),
+            self.resident.materials.buffer.size(),
+            self.particles.as_ref().map_or(0, |p| p.input.size()),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
+    #[must_use]
     pub fn timestamps_available(&self) -> bool {
         self.timer.is_some()
     }
@@ -1072,8 +1122,9 @@ impl Renderer {
         }
         let encode = !self.config.format.is_srgb() && config_wgpu != texture::HDR;
         let mut frame = cull::view_uniform(view, self.config.size, encode)?;
+        let time_secs = wrapped_time_secs(time);
         if self.resident.water.is_some() || self.resident.materials.scrolling {
-            frame.time[0] = time.get() as f32 / 1_000_000.;
+            frame.time[0] = time_secs;
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(live) = live {
@@ -1174,7 +1225,7 @@ impl Renderer {
         let mut offscreen_draws = 0u32;
         let mut offscreen_dispatches = 0u32;
         if let Some(offscreen) = &mut self.offscreen {
-            let offscreen_time_secs = time.get() as f32 / 1_000_000.;
+            let offscreen_time_secs = time_secs;
             // Run 3D scene-panel & UI particle passes BEFORE per-panel blur so blurred
             // portrait layers (e.g. `.UnitSilenced #portraitHUD`, `.UnitDead #portraitHUDOverlay`)
             // sample the current frame's portrait deterministically.
@@ -1213,13 +1264,18 @@ impl Renderer {
                     fog_view: &self.render_device.unfogged_sight,
                     page_views: &self.resident.page_views,
                     time_secs: offscreen_time_secs,
+                    max_additional_bytes: self
+                        .config
+                        .max_bytes
+                        .saturating_sub(self.resident_bytes),
                 };
-                let (d, b, disp) = offscreen.execute_particle_scenes(
+                let (d, b, disp, added_pool_bytes) = offscreen.execute_particle_scenes(
                     &mut encoder,
                     &self.offscreen_plan.particle_scenes,
                     &self.offscreen_particles,
                     &pctx,
                 )?;
+                self.resident_bytes = self.resident_bytes.saturating_add(added_pool_bytes);
                 offscreen_draws += d;
                 uploaded_bytes += b;
                 offscreen_dispatches += disp;
@@ -1378,6 +1434,11 @@ impl Renderer {
     }
 }
 
+fn wrapped_time_secs(time: crate::GameMicros) -> f32 {
+    const PERIOD_MICROS: i64 = 3_600_000_000;
+    time.get().rem_euclid(PERIOD_MICROS) as f32 / 1_000_000.0
+}
+
 fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
     wgpu::RenderPassColorAttachment {
         view,
@@ -1432,4 +1493,24 @@ fn payload_resident(config: Config, scene: &Scene<'_>, r: &Resident) -> u64 {
             table(r.buckets.len() as u32, size_of::<GpuBucket>())
         }
         + r.page_bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrapped_time_secs;
+    use crate::GameMicros;
+
+    #[test]
+    fn wrapped_time_secs_preserves_short_times_and_wraps_long_uptimes() {
+        assert_eq!(wrapped_time_secs(GameMicros::new(0)), 0.0);
+        assert_eq!(wrapped_time_secs(GameMicros::new(12_500_000)), 12.5);
+        // 100 hours + 42.125 seconds wraps cleanly modulo 3600s without f32 mantissa degradation.
+        let long_us = 100 * 3_600_000_000 + 42_125_000;
+        let wrapped = wrapped_time_secs(GameMicros::new(long_us));
+        assert!((0.0..3600.0).contains(&wrapped));
+        assert!((wrapped - 42.125).abs() < 1e-4, "got {wrapped}");
+        // Negative timestamps wrap cleanly into [0, 3600).
+        let neg = wrapped_time_secs(GameMicros::new(-500_000));
+        assert!((neg - 3599.5).abs() < 1e-3, "got {neg}");
+    }
 }

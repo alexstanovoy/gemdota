@@ -203,6 +203,7 @@ pub struct Presenter {
     residency_failures: u64,
     live_particle_spawn_failures: u64,
     live_particle_dropped_spans: u64,
+    live_particle_global_wipes: u64,
     anim_program_rebuilds: u64,
     anim_bone_overflows: u64,
     actors_capped: u64,
@@ -232,6 +233,7 @@ impl Presenter {
             residency_failures: 0,
             live_particle_spawn_failures: 0,
             live_particle_dropped_spans: 0,
+            live_particle_global_wipes: 0,
             anim_program_rebuilds: 0,
             anim_bone_overflows: 0,
             actors_capped: 0,
@@ -753,6 +755,43 @@ impl Presenter {
     #[must_use]
     pub fn live_particle_dropped_spans(&self) -> u64 {
         self.live_particle_dropped_spans
+    }
+
+    #[must_use]
+    pub fn live_particle_global_wipes(&self) -> u64 {
+        self.live_particle_global_wipes
+    }
+
+    #[must_use]
+    pub fn gpu_resident_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.resident_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_max_buffer_bytes(&self) -> u64 {
+        self.scene.as_ref().map_or(0, |s| {
+            s.renderer
+                .max_buffer_bytes()
+                .max(s.live_particles.max_buffer_bytes())
+        })
+    }
+
+    #[must_use]
+    pub fn gpu_max_storage_binding_bytes(&self) -> u64 {
+        self.scene.as_ref().map_or(0, |s| {
+            s.renderer
+                .max_storage_binding_bytes()
+                .max(s.live_particles.max_buffer_bytes())
+        })
+    }
+
+    #[must_use]
+    pub fn particle_eval_pipeline_compiles(&self) -> u64 {
+        self.gpu
+            .as_ref()
+            .map_or(0, |g| g.render_device.particle_eval_pipeline_compiles())
     }
 
     #[must_use]
@@ -1579,6 +1618,13 @@ impl Presenter {
                 sprites,
             })
             .collect();
+        let eval_headroom = scene.renderer.max_bytes().saturating_sub(
+            scene
+                .renderer
+                .resident_bytes()
+                .saturating_sub(scene.live_particles.storage_bytes()),
+        );
+        scene.live_particles.set_max_bytes(eval_headroom);
         let dispatch_outcome = match scene.live_particles.dispatch(
             &render_device,
             prepared.draw.game_micros,
@@ -1592,12 +1638,25 @@ impl Presenter {
             }
             Err(err) => return Err(err.into()),
         };
+        if let Err(err) = scene
+            .renderer
+            .set_external_particle_bytes(scene.live_particles.storage_bytes())
+        {
+            if is_recoverable_residency_error(&err) {
+                self.residency_failures = self.residency_failures.saturating_add(1);
+            } else {
+                return Err(err.into());
+            }
+        }
         self.live_particle_spawn_failures = self
             .live_particle_spawn_failures
             .saturating_add(dispatch_outcome.spawn_failures);
         self.live_particle_dropped_spans = self
             .live_particle_dropped_spans
             .saturating_add(dispatch_outcome.dropped_spans);
+        self.live_particle_global_wipes = self
+            .live_particle_global_wipes
+            .saturating_add(dispatch_outcome.global_wipes);
         let epoch = Epoch::new(prepared.cut.epoch);
         let stats = if dispatch_outcome.has_drawable
             && let Some(live_frame) = scene.live_particles.live_frame(epoch)

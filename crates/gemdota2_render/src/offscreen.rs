@@ -185,6 +185,7 @@ pub(crate) struct ParticleSceneContext<'a> {
     pub fog_view: &'a TextureView,
     pub page_views: &'a [TextureView],
     pub time_secs: f32,
+    pub max_additional_bytes: u64,
 }
 
 pub(crate) fn create_portrait_bg_pipeline(
@@ -910,7 +911,7 @@ impl Offscreen {
         scenes: &[OffscreenParticleScene],
         batches: &[OffscreenParticleBatch],
         ctx: &ParticleSceneContext<'_>,
-    ) -> Result<(u32, u64, u32), Error> {
+    ) -> Result<(u32, u64, u32, u64), Error> {
         let [atlas_w, atlas_h] = SCENE_PANEL_ATLAS_SIZE;
         let [scratch_w, scratch_h] = SCENE_CELL_SCRATCH_SIZE;
         let mut scheduled: Vec<(usize, [u32; 4])> =
@@ -950,7 +951,7 @@ impl Offscreen {
 
         if scheduled.is_empty() {
             Self::clear_target(encoder, "offscreen-particle-clear", &self.particle_out_2d);
-            return Ok((0, uploaded, 0));
+            return Ok((0, uploaded, 0, 0));
         }
 
         let blit_bytes = bytemuck::cast_slice(&blit_params);
@@ -963,6 +964,7 @@ impl Offscreen {
 
         let mut calls = 0u32;
         let mut dispatches = 0u32;
+        let mut added_pool_bytes = 0u64;
         for (slot_i, &(scene_idx, atlas_rect)) in scheduled.iter().enumerate() {
             let scene = &scenes[scene_idx];
             let [_, _, rw, rh] = atlas_rect;
@@ -974,7 +976,8 @@ impl Offscreen {
             };
             let pool = &mut self.particle_pools[scene_idx];
             if let Some(batch) = batches.get(scene_idx) {
-                uploaded += ctx.pipelines.prepare_offscreen_pooled(
+                let remaining = ctx.max_additional_bytes.saturating_sub(added_pool_bytes);
+                let (up, added) = ctx.pipelines.prepare_offscreen_pooled(
                     pool,
                     OffscreenParticleTarget {
                         device: ctx.device,
@@ -985,7 +988,10 @@ impl Offscreen {
                     },
                     &batch.rows,
                     &batch.draws,
+                    remaining,
                 )?;
+                uploaded += up;
+                added_pool_bytes = added_pool_bytes.saturating_add(added);
             } else {
                 pool.clear_active();
             }
@@ -1041,7 +1047,7 @@ impl Offscreen {
                 },
             );
         }
-        Ok((calls, uploaded, dispatches))
+        Ok((calls, uploaded, dispatches, added_pool_bytes))
     }
 }
 

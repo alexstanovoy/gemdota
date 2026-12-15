@@ -185,6 +185,7 @@ pub struct Evaluator {
     row_capacity: usize,
     max_rows: usize,
     command_budget: usize,
+    max_bytes: Option<u64>,
     per_step: Vec<(usize, usize)>,
     pending_launch: Vec<bool>,
 }
@@ -198,7 +199,7 @@ fn capacity(def: &SystemDefinition) -> usize {
     })
 }
 
-fn create_pipeline(device: &Device) -> wgpu::ComputePipeline {
+pub fn create_pipeline(device: &Device) -> wgpu::ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("particle operator evaluator"),
         source: wgpu::ShaderSource::Wgsl(include_str!("compute/evaluate.wgsl").into()),
@@ -241,14 +242,32 @@ fn device_caps(device: &Device) -> Result<(usize, usize), Error> {
     Ok((max_rows, command_budget))
 }
 
+fn projected_buffer_bytes(rows: usize, commands: usize) -> u64 {
+    let row_bytes = (size_of::<Particle>() * 3 + size_of::<Work>() + size_of::<f32>() * 2) as u64;
+    (rows as u64)
+        .saturating_mul(row_bytes)
+        .saturating_add((commands as u64).saturating_mul(size_of::<Command>() as u64))
+}
+
 impl Evaluator {
-    /// Allocate an empty persistent GPU particle evaluator that compiles `evaluate.wgsl`
-    /// once and supports dynamic `spawn`/`retire` without rebuilding pipelines.
-    pub fn empty(device: &Device, queue: &Queue) -> Result<Self, Error> {
+    /// Minimum GPU storage bytes needed to initialize an empty `Evaluator` on `device`.
+    pub fn initial_empty_bytes(device: &Device) -> Result<u64, Error> {
         let (max_rows, command_budget) = device_caps(device)?;
         let rows = INITIAL_EMPTY_ROWS.min(max_rows).max(1);
         let reserve = INITIAL_EMPTY_COMMANDS.min(command_budget).max(1);
-        let pipeline = create_pipeline(device);
+        Ok(projected_buffer_bytes(rows, reserve))
+    }
+
+    /// Allocate an empty persistent GPU particle evaluator using a precompiled `evaluate.wgsl`
+    /// pipeline (shared via `RenderDevice`), avoiding redundant per-scene shader compilation.
+    pub fn empty_with_pipeline(
+        device: &Device,
+        queue: &Queue,
+        pipeline: wgpu::ComputePipeline,
+    ) -> Result<Self, Error> {
+        let (max_rows, command_budget) = device_caps(device)?;
+        let rows = INITIAL_EMPTY_ROWS.min(max_rows).max(1);
+        let reserve = INITIAL_EMPTY_COMMANDS.min(command_budget).max(1);
         let buffers = Buffers::new(device, rows, reserve);
         let bind = buffers.bind(device, &pipeline);
         let frame = Frame {
@@ -268,10 +287,23 @@ impl Evaluator {
             row_capacity: rows,
             max_rows,
             command_budget,
+            max_bytes: None,
             per_step: Vec::new(),
             pending_launch: Vec::new(),
             frame,
         })
+    }
+
+    /// Allocate an empty persistent GPU particle evaluator that compiles `evaluate.wgsl`
+    /// once and supports dynamic `spawn`/`retire` without rebuilding pipelines.
+    pub fn empty(device: &Device, queue: &Queue) -> Result<Self, Error> {
+        let pipeline = create_pipeline(device);
+        Self::empty_with_pipeline(device, queue, pipeline)
+    }
+
+    /// Set a strict byte ceiling for this evaluator's GPU storage buffers.
+    pub fn set_max_bytes(&mut self, limit: u64) {
+        self.max_bytes = Some(limit);
     }
 
     pub fn new(device: &Device, queue: &Queue, launches: &[Launch<'_>]) -> Result<Self, Error> {
@@ -331,6 +363,7 @@ impl Evaluator {
             row_capacity: rows,
             max_rows,
             command_budget,
+            max_bytes: None,
             per_step,
             pending_launch: vec![true; launches.len()],
             frame,
@@ -371,6 +404,12 @@ impl Evaluator {
                 .max(needed_rows);
             let cmd_cap = (self.buffers.commands.size() / size_of::<Command>() as u64) as usize;
             let new_cmds = total_reserve.max(cmd_cap).max(1).min(self.command_budget);
+            if self
+                .max_bytes
+                .is_some_and(|cap| projected_buffer_bytes(new_rows, new_cmds) > cap)
+            {
+                return Err(Error::Capacity);
+            }
             let new_buffers = Buffers::new(&self.device, new_rows, new_cmds);
             if !self.effects.is_empty() {
                 let old_cap = self.row_capacity;
@@ -457,6 +496,9 @@ impl Evaluator {
     pub fn storage_bytes(&self) -> u64 {
         self.buffers.bytes()
     }
+    pub fn max_buffer_bytes(&self) -> u64 {
+        self.buffers.max_buffer_bytes()
+    }
 
     /// `points` is in launch order. Lifecycle actions are applied in order at
     /// `at`. No wait or device readback occurs on this path.
@@ -513,6 +555,14 @@ impl Evaluator {
         assert!(count <= self.command_budget, "validated command budget");
         if count as u64 * size_of::<Command>() as u64 > self.buffers.commands.size() {
             let capacity = count.next_power_of_two().min(self.command_budget);
+            let next_bytes = self
+                .buffers
+                .bytes()
+                .saturating_sub(self.buffers.commands.size())
+                .saturating_add((capacity as u64).saturating_mul(size_of::<Command>() as u64));
+            if self.max_bytes.is_some_and(|cap| next_bytes > cap) {
+                return Err(Error::Capacity);
+            }
             self.buffers.commands =
                 allocate::<Command>(&self.device, "particle commands", capacity);
             self.bind = self.buffers.bind(&self.device, &self.pipeline);
@@ -616,6 +666,18 @@ impl Buffers {
             + self.work.size()
             + self.commands.size()
             + self.raw_alpha.size()
+    }
+    fn max_buffer_bytes(&self) -> u64 {
+        [
+            self.particles[0].size(),
+            self.seeds.size(),
+            self.work.size(),
+            self.commands.size(),
+            self.raw_alpha.size(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
     }
     fn bind(&self, device: &Device, pipeline: &wgpu::ComputePipeline) -> [wgpu::BindGroup; 2] {
         let layout = pipeline.get_bind_group_layout(0);

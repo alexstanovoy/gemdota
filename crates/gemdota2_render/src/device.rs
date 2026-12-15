@@ -205,6 +205,8 @@ struct DeviceCaches {
     cull_pipeline: Option<wgpu::ComputePipeline>,
     animation_pipeline: Option<wgpu::ComputePipeline>,
     wearable_merge_pipeline: Option<wgpu::ComputePipeline>,
+    particle_eval_pipeline: Option<wgpu::ComputePipeline>,
+    particle_eval_compiles: u64,
     textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
     texture_order: VecDeque<TextureCacheKey>,
     texture_bytes: u64,
@@ -635,6 +637,31 @@ impl RenderDevice {
                 .get_or_insert_with(|| compiled.clone());
         });
         compiled
+    }
+
+    pub(crate) fn particle_eval_pipeline(&self) -> wgpu::ComputePipeline {
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.particle_eval_pipeline.clone())
+            .flatten()
+        {
+            return p;
+        }
+        let compiled = gemdota2_particles::gpu::compute::create_pipeline(&self.device);
+        self.caches.with_mut(|caches| {
+            if caches.particle_eval_pipeline.is_none() {
+                caches.particle_eval_pipeline = Some(compiled.clone());
+                caches.particle_eval_compiles = caches.particle_eval_compiles.saturating_add(1);
+            }
+        });
+        compiled
+    }
+
+    #[must_use]
+    pub fn particle_eval_pipeline_compiles(&self) -> u64 {
+        self.caches
+            .with(|caches| caches.particle_eval_compiles)
+            .unwrap_or(0)
     }
 
     pub(crate) fn upload_cached_world_page(

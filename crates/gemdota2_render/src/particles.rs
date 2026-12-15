@@ -80,6 +80,7 @@ pub struct LiveDispatchOutcome {
     pub finished: Vec<ParticleEffectId>,
     pub spawn_failures: u64,
     pub dropped_spans: u64,
+    pub global_wipes: u64,
 }
 
 /// Persistent GPU compute evaluator wrapper managing dynamic spell/projectile lifetimes
@@ -89,9 +90,30 @@ pub struct LiveParticleEngine {
     evaluator: Option<Evaluator>,
     last_time: Option<i64>,
     sprites: Vec<LiveSprite>,
+    max_bytes: Option<u64>,
 }
 
 impl LiveParticleEngine {
+    /// Set a strict byte ceiling for the underlying GPU `Evaluator`'s storage buffers.
+    pub fn set_max_bytes(&mut self, max_bytes: u64) {
+        self.max_bytes = Some(max_bytes);
+        if let Some(eval) = &mut self.evaluator {
+            eval.set_max_bytes(max_bytes);
+        }
+    }
+
+    #[must_use]
+    pub fn storage_bytes(&self) -> u64 {
+        self.evaluator.as_ref().map_or(0, Evaluator::storage_bytes)
+    }
+
+    #[must_use]
+    pub fn max_buffer_bytes(&self) -> u64 {
+        self.evaluator
+            .as_ref()
+            .map_or(0, Evaluator::max_buffer_bytes)
+    }
+
     /// Reset all active live effects while preserving the compiled compute pipeline and buffers.
     pub fn reset(&mut self) {
         if let Some(eval) = &mut self.evaluator {
@@ -128,10 +150,29 @@ impl LiveParticleEngine {
             eval.clear();
         }
         let eval = match &mut self.evaluator {
-            Some(eval) => eval,
+            Some(eval) => {
+                if let Some(limit) = self.max_bytes {
+                    eval.set_max_bytes(limit);
+                }
+                eval
+            }
             slot @ None => {
-                let created = Evaluator::empty(rd.device(), rd.queue())
-                    .map_err(|_| Error::Limit("GPU particle evaluator"))?;
+                if let Some(limit) = self.max_bytes {
+                    let initial = Evaluator::initial_empty_bytes(rd.device())
+                        .map_err(|_| Error::Limit("GPU particle evaluator"))?;
+                    if initial > limit {
+                        return Err(Error::Limit("GPU particle storage"));
+                    }
+                }
+                let mut created = Evaluator::empty_with_pipeline(
+                    rd.device(),
+                    rd.queue(),
+                    rd.particle_eval_pipeline(),
+                )
+                .map_err(|_| Error::Limit("GPU particle evaluator"))?;
+                if let Some(limit) = self.max_bytes {
+                    created.set_max_bytes(limit);
+                }
                 slot.insert(created)
             }
         };
@@ -206,6 +247,7 @@ impl LiveParticleEngine {
                 Err(_) => {
                     eval.clear();
                     self.last_time = None;
+                    outcome.global_wipes = outcome.global_wipes.saturating_add(1);
                     for id in valid_ids {
                         if !outcome.finished.contains(&id) {
                             outcome.finished.push(id);
@@ -219,6 +261,7 @@ impl LiveParticleEngine {
             let leftover: Vec<ParticleEffectId> = eval.effect_ids().collect();
             eval.clear();
             self.last_time = None;
+            outcome.global_wipes = outcome.global_wipes.saturating_add(1);
             for id in leftover {
                 if !outcome.finished.contains(&id) {
                     outcome.finished.push(id);
@@ -304,6 +347,13 @@ pub(crate) struct OffscreenParticlePool {
 }
 
 impl OffscreenParticlePool {
+    pub(crate) fn storage_bytes(&self) -> u64 {
+        let input_bytes = self.input.as_ref().map_or(0, wgpu::Buffer::size);
+        let sampled_bytes = self.sampled.as_ref().map_or(0, wgpu::Buffer::size);
+        let slot_bytes = (self.slots.len() * size_of::<GpuSpriteStyle>()) as u64;
+        input_bytes + sampled_bytes + slot_bytes
+    }
+
     pub(crate) fn clear_active(&mut self) {
         self.active_draws.clear();
         self.active_count = 0;
@@ -465,7 +515,8 @@ impl ParticlePipelines {
         target: OffscreenParticleTarget<'_>,
         rows: &[ParticleRow],
         draws: &[SpriteDraw],
-    ) -> Result<u64, Error> {
+        max_additional_bytes: u64,
+    ) -> Result<(u64, u64), Error> {
         let OffscreenParticleTarget {
             device,
             queue,
@@ -476,7 +527,7 @@ impl ParticlePipelines {
         pool.active_draws.clear();
         pool.active_count = 0;
         if rows.is_empty() || draws.is_empty() {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let count = validate_sprite_groups(draws, page_views.len(), Some(rows.len()))?;
         let limits = Limits::portable();
@@ -492,8 +543,24 @@ impl ParticlePipelines {
         let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
         validate(&converted)?;
 
-        if count > pool.capacity || pool.input.is_none() {
-            let new_cap = count.next_power_of_two().max(64).min(max_cap).max(count);
+        let old_pool_bytes = pool.storage_bytes();
+        let grow_buffers = count > pool.capacity || pool.input.is_none();
+        let next_cap = if grow_buffers {
+            count.next_power_of_two().max(64).min(max_cap).max(count)
+        } else {
+            pool.capacity
+        };
+        let next_slots = pool.slots.len().max(draws.len());
+        let projected_pool_bytes = u64::from(next_cap)
+            * (size_of::<Particle>() + size_of::<GpuSprite>()) as u64
+            + (next_slots * size_of::<GpuSpriteStyle>()) as u64;
+        let added_bytes = projected_pool_bytes.saturating_sub(old_pool_bytes);
+        if added_bytes > max_additional_bytes {
+            return Err(Error::Limit("GPU particle storage"));
+        }
+
+        if grow_buffers {
+            let new_cap = next_cap;
             let input_bytes = u64::from(new_cap) * size_of::<Particle>() as u64;
             let output_bytes = u64::from(new_cap) * size_of::<GpuSprite>() as u64;
             let input = device.create_buffer(&wgpu::BufferDescriptor {
@@ -578,7 +645,7 @@ impl ParticlePipelines {
         }
         pool.active_draws.extend_from_slice(draws);
         pool.active_count = count;
-        Ok(uploaded)
+        Ok((uploaded, pool.storage_bytes().saturating_sub(old_pool_bytes)))
     }
 }
 
