@@ -40,7 +40,7 @@ fn authorized_axe_spawn_uses_rule_candidates_and_one_cursor_for_both_faces_and_p
         Perspective::Player { seat: 1, team: 0 },
         seed,
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let book_id = engine.register_book(book.clone()).unwrap();
     let subject = Subject {
@@ -57,7 +57,7 @@ fn authorized_axe_spawn_uses_rule_candidates_and_one_cursor_for_both_faces_and_p
             occurrence: 4,
             ..Default::default()
         },
-        at: Time::Game(GameTime::default()),
+        at: Time::Game(AudioTime::default()),
         audience: Audience::Player(1),
         source: Some(Source::Follow(target)),
     };

@@ -56,6 +56,8 @@ impl WebClient {
 impl WebClient {
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
     pub fn new(name: String, micros: u64) -> Result<WebClient, String> {
+        #[cfg(target_arch = "wasm32")]
+        log::init();
         let elapsed = Duration::from_micros(micros);
         let mut clock = Clock::new(HostTime::measured(elapsed));
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
@@ -87,6 +89,8 @@ impl WebClient {
         micros: u64,
         perspective: &str,
     ) -> Result<WebClient, String> {
+        #[cfg(target_arch = "wasm32")]
+        log::init();
         let host = HostTime::measured(Duration::from_micros(micros));
         let mut clock = Clock::new(host);
         let at = clock.now().map_err(|e| format!("clock: {e:?}"))?;
@@ -485,6 +489,8 @@ const _: () = assert!(
 mod audio;
 #[cfg(target_arch = "wasm32")]
 pub use audio::BrowserDevice;
+#[cfg(target_arch = "wasm32")]
+mod log;
 
 #[cfg(all(
     target_arch = "wasm32",

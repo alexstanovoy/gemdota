@@ -22,7 +22,7 @@ fn engine(bank: &Arc<Catalog>) -> AudioEngine {
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     e.submit(Cue {
         request: req(33),

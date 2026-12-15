@@ -1204,15 +1204,12 @@ fn prepare_capture_scene_cpu(
                 .play_from_tick
                 .filter(|&start| start < spec.tick)
                 .unwrap_or(spec.tick);
-            presenter.input(
-                t,
-                Input::Transport(Control::Seek(Tick::from_record(seek_tick))),
-            )?;
+            presenter.input(t, Input::Transport(Control::Seek(Tick::new(seek_tick))))?;
             if seek_tick < spec.tick {
                 let rate_hz = presenter
                     .match_snapshot(t)
                     .frame
-                    .map(|f| f.rate().hz())
+                    .map(|f| f.rate().per_second())
                     .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
                 let tick_span_ns = 1_000_000_000_u64.div_ceil(u64::from(rate_hz.max(1)));
                 let max_steps = spec.tick.saturating_sub(seek_tick).saturating_add(8);
@@ -1233,7 +1230,7 @@ fn prepare_capture_scene_cpu(
                 let rate_hz = presenter
                     .match_snapshot(t)
                     .frame
-                    .map(|f| f.rate().hz())
+                    .map(|f| f.rate().per_second())
                     .ok_or_else(|| PresentError::Capture("missing frame after seek".into()))?;
                 let tick_span_ns = 1_000_000_000_u128 / u128::from(rate_hz.max(1));
                 let advance = (u128::from(spec.fraction_q16) * 1_000_000_000)

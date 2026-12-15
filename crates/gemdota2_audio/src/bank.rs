@@ -11,8 +11,8 @@ use std::{
 use gemdota2_wire::{Reader, Result as WireResult, Wire, WireError, read_index, wire, write_index};
 
 use crate::{
-    Binding, Bindings, Catalog, ClipId, EventId, Evidence, Inventory, Origin, OutcomeId, Routing,
-    Track, Trigger,
+    AudioError, Binding, Bindings, Catalog, ClipId, EventId, Evidence, Inventory, Origin,
+    OutcomeId, Routing, Track, Trigger,
     mix::{
         GROUPS, Group, Layer, Mix, Trigger as MixTrigger,
         graph::{Dynamics, MixCommand, MixGraph, MixValue},
@@ -38,11 +38,11 @@ pub struct SoundBank {
 
 impl SoundBank {
     /// Encode into the canonical, deterministic versioned binary representation.
-    pub fn encode(&self) -> Result<Vec<u8>, String> {
+    pub fn encode(&self) -> Result<Vec<u8>, AudioError> {
         validate_routing(self.catalog.routing())?;
         validate_catalog(&self.catalog)?;
         if self.bound_abilities.len() > MAX_ITEMS {
-            return Err("bound abilities exceed limit".into());
+            return Err(AudioError::LimitExceeded("bound abilities exceed limit"));
         }
 
         // Retain every compiled binding row individually so one uncompiled row never drops valid siblings.
@@ -79,29 +79,34 @@ impl SoundBank {
     }
 
     /// Decode and validate a pre-cooked `SoundBank` blob. Rejects any other version explicitly.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, AudioError> {
         let mut r = Reader::new(bytes, MAX_DECODE_BUDGET);
-        let magic = r.take(8).map_err(|e| e.to_string())?;
+        let magic = r.take(8).map_err(|e| AudioError::Wire(e.to_string()))?;
         if magic != MAGIC {
-            return Err("invalid sound bank magic".into());
+            return Err(AudioError::InvalidBankMagic);
         }
-        let version = u16::read(&mut r).map_err(|e| e.to_string())?;
+        let version = u16::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
         if version != SOUND_BANK_VERSION {
-            return Err(format!(
-                "unsupported sound bank version {version} (expected {SOUND_BANK_VERSION})"
-            ));
+            return Err(AudioError::UnsupportedBankVersion {
+                version,
+                expected: SOUND_BANK_VERSION,
+            });
         }
 
-        let routing = Arc::new(<Routing as Wire>::read(&mut r).map_err(|e| e.to_string())?);
-        let paths = Vec::<String>::read(&mut r).map_err(|e| e.to_string())?;
-        let stacks = BTreeMap::<Text, Vec<Operator>>::read(&mut r).map_err(|e| e.to_string())?;
-        let events = Vec::<Event>::read(&mut r).map_err(|e| e.to_string())?;
-        let inventory = Inventory::read(&mut r).map_err(|e| e.to_string())?;
-        let outcomes = BTreeMap::<String, OutcomeId>::read(&mut r).map_err(|e| e.to_string())?;
+        let routing =
+            Arc::new(<Routing as Wire>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?);
+        let paths = Vec::<String>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        let stacks = BTreeMap::<Text, Vec<Operator>>::read(&mut r)
+            .map_err(|e| AudioError::Wire(e.to_string()))?;
+        let events = Vec::<Event>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        let inventory = Inventory::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        let outcomes = BTreeMap::<String, OutcomeId>::read(&mut r)
+            .map_err(|e| AudioError::Wire(e.to_string()))?;
         let rows = BTreeMap::<Trigger, BTreeMap<String, Vec<Binding>>>::read(&mut r)
-            .map_err(|e| e.to_string())?;
-        let bound_abilities = Vec::<u16>::read(&mut r).map_err(|e| e.to_string())?;
-        r.end().map_err(|e| e.to_string())?;
+            .map_err(|e| AudioError::Wire(e.to_string()))?;
+        let bound_abilities =
+            Vec::<u16>::read(&mut r).map_err(|e| AudioError::Wire(e.to_string()))?;
+        r.end().map_err(|e| AudioError::Wire(e.to_string()))?;
 
         let names = events
             .iter()
@@ -131,7 +136,7 @@ impl SoundBank {
         validate_catalog(&catalog)?;
         validate_bindings(&bindings, &catalog)?;
         if bound_abilities.len() > MAX_ITEMS {
-            return Err("bound abilities exceed limit".into());
+            return Err(AudioError::LimitExceeded("bound abilities exceed limit"));
         }
 
         Ok(Self {
@@ -600,23 +605,25 @@ trigger_wire!(
     Marker = 61u8,
 );
 
-fn check_finite(v: f32) -> Result<(), String> {
+fn check_finite(v: f32) -> Result<(), AudioError> {
     if v.is_finite() {
         Ok(())
     } else {
-        Err("non-finite float in sound bank".into())
+        Err(AudioError::InvalidFormat("non-finite float in sound bank"))
     }
 }
 
-fn validate_routing(r: &Routing) -> Result<(), String> {
+fn validate_routing(r: &Routing) -> Result<(), AudioError> {
     if r.groups.is_empty() || r.groups.len() > GROUPS {
-        return Err("invalid sound bank group count".into());
+        return Err(AudioError::InvalidFormat("invalid sound bank group count"));
     }
     if r.mixes.is_empty() || r.mixes.len() > 256 {
-        return Err("invalid sound bank mix count".into());
+        return Err(AudioError::InvalidFormat("invalid sound bank mix count"));
     }
     if r.layers.len() > 1024 || r.dynamics.len() > 32 {
-        return Err("sound bank routing exceeds limit".into());
+        return Err(AudioError::LimitExceeded(
+            "sound bank routing exceeds limit",
+        ));
     }
     for g in &r.groups {
         if let Some(v) = g.duck_gain {
@@ -628,17 +635,21 @@ fn validate_routing(r: &Routing) -> Result<(), String> {
     }
     for l in &r.layers {
         if l.levels.len() > GROUPS || l.triggers.len() > 256 {
-            return Err("sound bank layer exceeds limit".into());
+            return Err(AudioError::LimitExceeded("sound bank layer exceeds limit"));
         }
         for &(group, gain) in &l.levels {
             if group >= r.groups.len() {
-                return Err("sound bank layer group out of range".into());
+                return Err(AudioError::InvalidFormat(
+                    "sound bank layer group out of range",
+                ));
             }
             check_finite(gain)?;
         }
         for t in &l.triggers {
             if t.group >= r.groups.len() {
-                return Err("sound bank trigger group out of range".into());
+                return Err(AudioError::InvalidFormat(
+                    "sound bank trigger group out of range",
+                ));
             }
             check_finite(t.threshold)?;
             check_finite(t.amount)?;
@@ -661,22 +672,23 @@ fn validate_routing(r: &Routing) -> Result<(), String> {
     }
     if let Some(g) = &r.graph {
         if g.submixes.len() > 32 || g.commands.len() > 4096 || g.heap.len() > 256 {
-            return Err("VMIX graph exceeds limit".into());
+            return Err(AudioError::LimitExceeded("VMIX graph exceeds limit"));
         }
         for &v in &g.heap {
             check_finite(v)?;
         }
-        let check_sub = |idx: u8| -> Result<(), String> {
+        let check_sub = |idx: u8| -> Result<(), AudioError> {
             (usize::from(idx) < g.submixes.len())
                 .then_some(())
-                .ok_or_else(|| "VMIX submix index out of range".into())
+                .ok_or(AudioError::InvalidFormat("VMIX submix index out of range"))
         };
-        let check_proc = |idx: u8| -> Result<(), String> {
-            (usize::from(idx) < r.dynamics.len())
-                .then_some(())
-                .ok_or_else(|| "VMIX processor index out of range".into())
-        };
-        let check_val = |v: MixValue| -> Result<(), String> {
+        let check_proc =
+            |idx: u8| -> Result<(), AudioError> {
+                (usize::from(idx) < r.dynamics.len()).then_some(()).ok_or(
+                    AudioError::InvalidFormat("VMIX processor index out of range"),
+                )
+            };
+        let check_val = |v: MixValue| -> Result<(), AudioError> {
             match v {
                 MixValue::Constant(c) => check_finite(c),
                 MixValue::Heap(_) => Ok(()),
@@ -734,20 +746,20 @@ fn validate_port(
     clip_count: usize,
     op_count: Option<usize>,
     depth: u8,
-) -> Result<(), String> {
+) -> Result<(), AudioError> {
     if depth > MAX_PORT_DEPTH {
-        return Err("port nesting exceeds limit".into());
+        return Err(AudioError::LimitExceeded("port nesting exceeds limit"));
     }
     match port {
         Port::Sample(clip, _) if clip.index() >= clip_count => {
-            Err("port clip ID out of range".into())
+            Err(AudioError::InvalidFormat("port clip ID out of range"))
         }
         Port::Link(_, _, idx) if *idx != usize::MAX && op_count.is_some_and(|n| *idx >= n) => {
-            Err("operator link slot out of range".into())
+            Err(AudioError::InvalidFormat("operator link slot out of range"))
         }
         Port::List(items) => {
             if items.len() > 4096 {
-                return Err("port list exceeds limit".into());
+                return Err(AudioError::LimitExceeded("port list exceeds limit"));
             }
             for item in items.iter() {
                 validate_port(item, clip_count, op_count, depth + 1)?;
@@ -758,18 +770,20 @@ fn validate_port(
     }
 }
 
-fn validate_catalog(c: &Catalog) -> Result<(), String> {
+fn validate_catalog(c: &Catalog) -> Result<(), AudioError> {
     let clips = c.paths.len();
     if clips > MAX_ITEMS || c.stacks.len() > MAX_ITEMS || c.events.len() > MAX_ITEMS {
-        return Err("sound catalog exceeds limit".into());
+        return Err(AudioError::LimitExceeded("sound catalog exceeds limit"));
     }
     for ops in c.stacks.values() {
         if ops.len() > 4096 {
-            return Err("sound stack exceeds operator limit".into());
+            return Err(AudioError::LimitExceeded(
+                "sound stack exceeds operator limit",
+            ));
         }
         for op in ops {
             if op.fields.len() > 4096 || op.args.len() > 4096 {
-                return Err("operator fields exceed limit".into());
+                return Err(AudioError::LimitExceeded("operator fields exceed limit"));
             }
             for port in op.fields.values().chain(op.args.values()) {
                 validate_port(port, clips, Some(ops.len()), 0)?;
@@ -778,21 +792,24 @@ fn validate_catalog(c: &Catalog) -> Result<(), String> {
     }
     for ev in &c.events {
         if !c.stacks.contains_key(&ev.stack) {
-            return Err(format!("event references unknown stack {}", ev.stack));
+            return Err(AudioError::Validation(format!(
+                "event references unknown stack {}",
+                ev.stack
+            )));
         }
         if ev.params.len() > 4096 || ev.tracks.len() > 256 {
-            return Err("event definition exceeds limit".into());
+            return Err(AudioError::LimitExceeded("event definition exceeds limit"));
         }
         for port in ev.params.values() {
             validate_port(port, clips, None, 0)?;
         }
         for track in ev.tracks.values() {
             if track.files.len() > 4096 || track.index > 4096 {
-                return Err("track exceeds limit".into());
+                return Err(AudioError::LimitExceeded("track exceeds limit"));
             }
             for &(clip, _) in &track.files {
                 if clip.index() >= clips {
-                    return Err("track clip ID out of range".into());
+                    return Err(AudioError::InvalidFormat("track clip ID out of range"));
                 }
             }
         }
@@ -800,21 +817,26 @@ fn validate_catalog(c: &Catalog) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_bindings(b: &Bindings, catalog: &Catalog) -> Result<(), String> {
+fn validate_bindings(b: &Bindings, catalog: &Catalog) -> Result<(), AudioError> {
     if b.outcomes.len() > 4096 || b.rows.len() > 4096 {
-        return Err("sound bindings exceed limit".into());
+        return Err(AudioError::LimitExceeded("sound bindings exceed limit"));
     }
     for table in b.rows.values() {
         if table.len() > MAX_ITEMS {
-            return Err("sound binding table exceeds limit".into());
+            return Err(AudioError::LimitExceeded(
+                "sound binding table exceeds limit",
+            ));
         }
         for rows in table.values() {
             if rows.len() > 256 {
-                return Err("sound binding rows exceed limit".into());
+                return Err(AudioError::LimitExceeded("sound binding rows exceed limit"));
             }
             for row in rows {
                 if catalog.event(&row.event).is_none() {
-                    return Err(format!("binding references unknown event {}", row.event));
+                    return Err(AudioError::Validation(format!(
+                        "binding references unknown event {}",
+                        row.event
+                    )));
                 }
             }
         }
@@ -955,7 +977,18 @@ mod tests {
         let mut bad_ver = bytes.clone();
         bad_ver[8..10].copy_from_slice(&99u16.to_le_bytes());
         let err = SoundBank::decode(&bad_ver).expect_err("must reject wrong version");
-        assert!(err.contains("unsupported sound bank version 99"), "{err}");
+        assert_eq!(
+            err,
+            AudioError::UnsupportedBankVersion {
+                version: 99,
+                expected: SOUND_BANK_VERSION,
+            }
+        );
+        assert!(
+            err.to_string()
+                .contains("unsupported sound bank version 99"),
+            "{err}"
+        );
 
         let mut bad_magic = bytes.clone();
         bad_magic[0] = b'X';
@@ -974,7 +1007,7 @@ mod tests {
         // Claim 100_000 groups inside a 14-byte payload.
         100_000u32.write(&mut hostile);
         let err = SoundBank::decode(&hostile).expect_err("must reject oversized count");
-        assert!(err.contains("collection length"), "{err}");
+        assert!(err.to_string().contains("collection length"), "{err}");
     }
 
     #[test]

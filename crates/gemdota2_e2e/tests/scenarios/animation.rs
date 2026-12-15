@@ -19,7 +19,7 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
         target: None,
     };
     let now = Clock::new(Manual::default()).now().unwrap();
-    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 100, now);
+    let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 100, now);
     let view = WorldView {
         tick: 50,
         viewer: Some(Team::Radiant),
@@ -63,7 +63,7 @@ fn disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time
         ),
     );
     expect(
-        world.sample(now).unwrap().game_time().animation(),
+        world.sample(now).unwrap().game_time(),
         Expected::contract("50 ticks before horn at 20Hz", GameTime(-2_500_000)),
     );
 }
@@ -77,7 +77,7 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
     };
     let level = EventKind::LevelUp { unit, level: 2 };
     let now = Clock::new(Manual::default()).now().unwrap();
-    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 2, now);
+    let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 2, now);
     let view = WorldView {
         tick: 1,
         viewer: Some(Team::Radiant),
@@ -104,7 +104,7 @@ fn particles_use_signed_event_time_and_never_guess_a_skipped_onset() {
         ),
     );
     expect(
-        world.sample(now).unwrap().game_time().particles(),
+        world.sample(now).unwrap().game_time(),
         Expected::contract(
             "presentation clock shares signed origin",
             gemdota2_particles::GameTime::from_micros(-50_000),
@@ -153,7 +153,7 @@ fn a_live_windup_resolves_only_the_disclosed_script_binding() {
     let at = player.frame().presented();
     player.act(Input::Play(at, Action::Cast(slot, Target::None)));
     let mut observed = None;
-    for _ in 0..player.app().rate().unwrap().hz() {
+    for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut other);
         let frame = player.frame();
         let hero = frame.hero(SlotId(0)).unwrap();
@@ -200,7 +200,7 @@ fn a_visible_cast_point_keeps_fractional_beats_but_no_inferred_recovery_or_commi
             phase,
             elapsed: 1250,
         });
-        let mut world = start_live_seat(TickRate::synthetic(hz).unwrap(), Team::Radiant, 1, now);
+        let mut world = start_live_seat(TickRate::new(hz).unwrap(), Team::Radiant, 1, now);
         ingest_tick(&mut world, now, source.clone(), vec![], |context| {
             expect(
                 context.casts().count(),

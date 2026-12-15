@@ -13,9 +13,11 @@ default = []
 deterministic-render = []
 
 [dependencies]
+gemdota2_gpu_types.workspace = true
 glam = { workspace = true, features = ["std"] }
 heatel = { workspace = true, features = ["anim", "face", "kv", "sound"] }
 libm.workspace = true
+thiserror = { workspace = true, features = ["std"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 bytemuck.workspace = true

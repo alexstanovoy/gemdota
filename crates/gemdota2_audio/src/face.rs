@@ -36,8 +36,9 @@ pub struct Flex {
 #[derive(Default)]
 pub struct Phonemes(BTreeMap<u32, Vec<(u32, i64)>>);
 impl Phonemes {
-    pub fn read(bytes: &[u8]) -> Result<Self, String> {
-        let table = PhonemeTable::parse(bytes).map_err(|e| e.to_string())?;
+    pub fn read(bytes: &[u8]) -> Result<Self, crate::AudioError> {
+        let table =
+            PhonemeTable::parse(bytes).map_err(|e| crate::AudioError::Resource(e.to_string()))?;
         let keys = table.keys.iter().map(|k| token(k));
         Ok(Self(
             table

@@ -1,8 +1,8 @@
 //! Presentation decisions run at input and authored deadlines. No callback,
 //! device progress, display frame or undisclosed actor participates.
 use crate::{
-    Action, Catalog, Clip, ClipId, Clock, Command, Control, Cue, Cursor, End, Epoch, EventId,
-    GameTime, Header, Key, MAX_VOICES, Media, MixId, Perspective, Rate, Request, SAMPLE_RATE,
+    Action, AudioTime, Catalog, Clip, ClipId, Clock, Command, Control, Cue, Cursor, End, Epoch,
+    EventId, Header, Key, MAX_VOICES, Media, MixId, Perspective, Rate, Request, SAMPLE_RATE,
     Sample, Seed, Source, Speech, Start, Time, View, VoiceId,
     space::{difference, length, vector},
     stack::{
@@ -181,7 +181,7 @@ impl AudioEngine {
         perspective: Perspective,
         seed: Seed,
         at: Sample,
-        game: GameTime,
+        game: AudioTime,
     ) -> Self {
         Self {
             catalog,
@@ -328,7 +328,7 @@ impl AudioEngine {
         perspective: Perspective,
         seed: Seed,
         at: Sample,
-        game: GameTime,
+        game: AudioTime,
         reason: End,
     ) -> Result<(), Error> {
         if epoch == self.epoch {

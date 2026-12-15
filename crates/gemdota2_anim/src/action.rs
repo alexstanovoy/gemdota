@@ -2,8 +2,9 @@
 //! supplies the action lifetime, movement facts and visible form/equipment tags.
 //! Nothing here detects a release, channel, attack or cancellation from samples.
 use crate::{
-    ActionProgress, ActivityId, AnimError, AnimIntent, Animator, DrawKey, GameTime, GraphRef,
-    Handle, ModifierId, Phase, Selection, SequenceGraph, Slot, Span, Timing, attack_point,
+    ActionProgress, ActivityId, AnimError, AnimIntent, Animator, DecodeError, DrawKey, GameTime,
+    GraphRef, Handle, ModifierId, Phase, Selection, SequenceGraph, Slot, Span, Timing,
+    attack_point,
 };
 use heatel::keyvalues::Kv;
 use std::sync::Arc;
@@ -108,19 +109,21 @@ impl Tiers {
         unit: &Kv,
         base: Option<&Kv>,
         field: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         let mut thresholds = Vec::new();
         let Some(values) = unit.get(field).or_else(|| base?.get(field)) else {
             return Ok(Self(thresholds));
         };
         for (tag, value) in values
             .block()
-            .ok_or_else(|| format!("{field} must be a block"))?
+            .ok_or_else(|| DecodeError::InvalidValue(format!("{field} must be a block")))?
         {
             let min = value
                 .as_str()
                 .and_then(|s| s.trim().parse::<u16>().ok())
-                .ok_or_else(|| format!("invalid threshold in {field}"))?;
+                .ok_or_else(|| {
+                    DecodeError::InvalidValue(format!("invalid threshold in {field}"))
+                })?;
             thresholds.push((u32::from(min) << 16, graph.modifier(tag)));
         }
         thresholds.sort_by_key(|(min, _)| *min);
@@ -157,7 +160,7 @@ impl<'a> AttackBinding<'a> {
         unit: &Kv,
         base: Option<&Kv>,
         activity: ActivityId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         Self::read_ref(GraphRef::Borrowed(graph), unit, base, activity)
     }
 
@@ -166,7 +169,7 @@ impl<'a> AttackBinding<'a> {
         unit: &Kv,
         base: Option<&Kv>,
         activity: ActivityId,
-    ) -> Result<AttackBinding<'static>, String> {
+    ) -> Result<AttackBinding<'static>, DecodeError> {
         AttackBinding::read_ref(GraphRef::Shared(graph), unit, base, activity)
     }
 
@@ -177,9 +180,9 @@ impl<'a> AttackBinding<'a> {
         point: Option<Span>,
         range_tiers: &[(u32, &str)],
         speed_tiers: &[(u32, &str)],
-    ) -> Result<AttackBinding<'static>, String> {
+    ) -> Result<AttackBinding<'static>, DecodeError> {
         if graph.variants(activity).is_none() {
-            return Err("attack activity outside model".into());
+            return Err(DecodeError::ActivityOutsideModel);
         }
         let build_tiers = |raw: &[(u32, &str)]| -> Tiers {
             let mut list: Vec<(u32, Option<ModifierId>)> = raw
@@ -202,9 +205,9 @@ impl<'a> AttackBinding<'a> {
     pub fn default_shared(
         graph: Arc<SequenceGraph>,
         activity: ActivityId,
-    ) -> Result<AttackBinding<'static>, String> {
+    ) -> Result<AttackBinding<'static>, DecodeError> {
         if graph.variants(activity).is_none() {
-            return Err("attack activity outside model".into());
+            return Err(DecodeError::ActivityOutsideModel);
         }
         Ok(AttackBinding {
             graph: GraphRef::Shared(graph),
@@ -220,9 +223,9 @@ impl<'a> AttackBinding<'a> {
         unit: &Kv,
         base: Option<&Kv>,
         activity: ActivityId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         if graph.variants(activity).is_none() {
-            return Err("attack activity outside model".into());
+            return Err(DecodeError::ActivityOutsideModel);
         }
         let point = attack_point(unit, base)?;
         let distance = Tiers::read(&graph, unit, base, "AttackRangeActivityModifiers")?;
@@ -416,9 +419,11 @@ impl<'a> CastBindings<'a> {
         &mut self,
         id: AbilityKey,
         row: &crate::AbilityAnimation<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<(), DecodeError> {
         if self.entries.contains_key(&id) {
-            return Err(format!("duplicate animation binding {id:?}"));
+            return Err(DecodeError::DuplicateBinding {
+                id: format!("{id:?}"),
+            });
         }
         self.entries.insert(
             id,
@@ -440,12 +445,17 @@ impl<'a> CastBindings<'a> {
         global: &Kv,
         unit: &Kv,
         key: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), DecodeError> {
         if self.entries.contains_key(&id) {
-            return Err(format!("duplicate animation binding {id:?}"));
+            return Err(DecodeError::DuplicateBinding {
+                id: format!("{id:?}"),
+            });
         }
-        let row = crate::AbilityAnimation::read(global, unit, key)?
-            .ok_or_else(|| format!("missing definition for {key}"))?;
+        let row = crate::AbilityAnimation::read(global, unit, key)?.ok_or_else(|| {
+            DecodeError::MissingDefinition {
+                key: key.to_owned(),
+            }
+        })?;
         self.entries.insert(
             id,
             BoundAbility {
@@ -547,13 +557,15 @@ impl CastBindings<'_> {
         sources: &AbilitySources<'_>,
         actor: &'a Kv,
         slot: u16,
-    ) -> Result<&'a str, String> {
+    ) -> Result<&'a str, DecodeError> {
         let name = actor
             .get(&format!("Ability{slot}"))
             .and_then(Kv::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("missing actor ability slot {slot}"))?;
+            .ok_or(DecodeError::MissingAbilitySlot {
+                slot: usize::from(slot),
+            })?;
         let local = actor
             .children_of("AbilityDefinitions")
             .iter()
@@ -563,7 +575,11 @@ impl CastBindings<'_> {
         } else {
             match sources.owners.get(&name.to_ascii_lowercase()) {
                 Some(Some(row)) => *row,
-                Some(None) => return Err(format!("ambiguous ability declaration for {name}")),
+                Some(None) => {
+                    return Err(DecodeError::AmbiguousAbility {
+                        name: name.to_owned(),
+                    });
+                }
                 None => actor,
             }
         };

@@ -43,4 +43,5 @@ gemdota2_ui.workspace = true
 libm = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive", "std"], optional = true }
 serde_json = { workspace = true, features = ["std"], optional = true }
+tracing = { workspace = true, features = ["std"] }
 wgpu = { workspace = true, features = ["std"] }

@@ -169,7 +169,7 @@ fn join_chat_start_select_and_play_a_live_solo_match() {
             target: Target::None,
         },
     );
-    for _ in 0..player.app().rate().unwrap().hz() {
+    for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut opponent);
     }
     let casts = player
@@ -232,7 +232,7 @@ fn displayed_enemy_receives_a_targeted_melee_strike() {
         Action::Attack(aim),
         Order::Attack { target: aim },
     );
-    for _ in 0..player.app().rate().unwrap().hz() {
+    for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut opponent);
         if player.events().iter().any(|e| matches!(e,EventKind::Damaged {source:Some(id),target,..} if *id==attacker && *target==victim)) { break; }
     }
@@ -324,10 +324,7 @@ fn refusal_receipt_and_settlement_are_three_distinct_boundaries() {
     player.until("server receipt", |app| app.receipt().is_some());
     expect(
         player.app().receipt(),
-        Expected::contract(
-            "receipt before lockstep advances",
-            Some((1, Tick::from_record(2))),
-        ),
+        Expected::contract("receipt before lockstep advances", Some((1, Tick::new(2)))),
     );
     expect(
         player.app().settlement(),

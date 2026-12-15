@@ -9,7 +9,7 @@ use alloc::{
 use core::num::NonZeroU32;
 use dotaoss_proto::{AbilityId, EntityId};
 use gemdota2_audio::{
-    self as audio, AudioEngine, Catalog, Command, Cue, Epoch, Error, GameTime, Media, Perspective,
+    self as audio, AudioEngine, AudioTime, Catalog, Command, Cue, Epoch, Error, Media, Perspective,
     Rate, Request, Sample, Seed, Time,
 };
 
@@ -38,14 +38,14 @@ impl Soundtrack {
         rate: TickRate,
         game_tick: i64,
     ) -> Self {
-        let hz = NonZeroU32::new(u32::from(rate.hz())).expect("validated tick rate");
+        let hz = NonZeroU32::new(u32::from(rate.per_second())).expect("validated tick rate");
         let engine = AudioEngine::new(
             catalog.clone(),
             epoch,
             perspective,
             seed,
             Sample(0),
-            GameTime::ticks(game_tick, 0, hz),
+            AudioTime::ticks(game_tick, 0, hz),
         );
         Self {
             engine,
@@ -125,7 +125,7 @@ impl Soundtrack {
                     occurrence: cast.fact().occurrence().id(),
                     ..audio::Key::default()
                 },
-                at: Time::Game(GameTime::ticks(game_tick, 0, self.hz)),
+                at: Time::Game(AudioTime::ticks(game_tick, 0, self.hz)),
                 audience,
                 source: origins.caster,
             };
@@ -151,7 +151,7 @@ impl Soundtrack {
             request: Request {
                 epoch: self.epoch,
                 key: marker.key,
-                at: Time::Game(GameTime::ticks(game_tick, phase, self.hz)),
+                at: Time::Game(AudioTime::ticks(game_tick, phase, self.hz)),
                 audience: marker.audience,
                 source: marker.source,
             },
@@ -267,7 +267,7 @@ impl Soundtrack {
             perspective,
             seed,
             at,
-            GameTime::ticks(game_tick, 0, self.hz),
+            AudioTime::ticks(game_tick, 0, self.hz),
             reason,
         )?;
         self.epoch = epoch;

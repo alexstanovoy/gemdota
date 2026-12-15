@@ -6,7 +6,7 @@ use gemdota2_testkit::{Expected, Manual, expect};
 #[test]
 fn a_new_feed_invalidates_presented_input_even_at_the_same_tick() {
     let at = Clock::new(Manual::default()).now().unwrap();
-    let mut app = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 0, at);
+    let mut app = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 0, at);
     let view = WorldView {
         tick: 5,
         viewer: Some(Team::Radiant),

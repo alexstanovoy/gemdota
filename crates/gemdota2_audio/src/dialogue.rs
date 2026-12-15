@@ -88,10 +88,11 @@ pub struct Book {
     pub(crate) refs: BTreeMap<String, RuleId>,
 }
 impl Book {
-    pub fn read(
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+    pub fn read<E: std::fmt::Display>(
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
         root: &str,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::AudioError> {
+        use crate::AudioError;
         let mut book = Self::default();
         let mut pending = vec![(asset(root)?, false)];
         let mut seen = BTreeSet::new();
@@ -99,7 +100,9 @@ impl Book {
         let mut budget = Budget::new(128 << 20);
         while let Some((path, install)) = pending.pop() {
             if install {
-                let rules = files.remove(&path).ok_or("unresolved talker include")?;
+                let rules = files
+                    .remove(&path)
+                    .ok_or(AudioError::InvalidFormat("unresolved talker include"))?;
                 book.append(read, rules, &mut budget)?;
                 book.sources.push(path);
                 continue;
@@ -109,12 +112,22 @@ impl Book {
             }
             if seen.len() > 128 || !path.starts_with("scripts/talker/") || !path.ends_with(".vrr_c")
             {
-                return Err(format!("invalid talker include {path}"));
+                return Err(AudioError::InvalidValue(format!(
+                    "invalid talker include {path}"
+                )));
             }
-            let bytes = read(&path)?;
-            let resource = Resource::parse(&bytes).map_err(|e| e.to_string())?;
-            let rules = talker::read_response_rules(&resource, &mut budget)
-                .map_err(|e| format!("{path}: {e}"))?;
+            let bytes = read(&path).map_err(|e| AudioError::Scoped {
+                path: path.clone(),
+                detail: e.to_string(),
+            })?;
+            let resource =
+                Resource::parse(&bytes).map_err(|e| AudioError::Resource(e.to_string()))?;
+            let rules = talker::read_response_rules(&resource, &mut budget).map_err(|e| {
+                AudioError::Scoped {
+                    path: path.clone(),
+                    detail: e.to_string(),
+                }
+            })?;
             pending.push((path.clone(), true));
             for name in rules.includes.iter().rev() {
                 pending.push((asset(name)?, false));
@@ -124,12 +137,12 @@ impl Book {
         Ok(book)
     }
 
-    fn append(
+    fn append<E: std::fmt::Display>(
         &mut self,
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
         rules: talker::ResponseRules,
         budget: &mut Budget,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::AudioError> {
         self.scripts.extend(rules.sound_event_scripts);
         for item in rules.criteria {
             let row = Criterion {
@@ -171,7 +184,15 @@ impl Book {
                 let name = response.value.unwrap_or_default();
                 match response.kind {
                     ResponseKind::Speak if !name.is_empty() => line.sounds.push((name, 0)),
-                    ResponseKind::Scene => line.scene(&read(&asset(&name)?)?, budget)?,
+                    ResponseKind::Scene => {
+                        let scene_path = asset(&name)?;
+                        let scene_bytes =
+                            read(&scene_path).map_err(|e| crate::AudioError::Scoped {
+                                path: scene_path,
+                                detail: e.to_string(),
+                            })?;
+                        line.scene(&scene_bytes, budget)?;
+                    }
                     ResponseKind::Response => line.reference = Some(name.to_ascii_lowercase()),
                     _ => (),
                 }
@@ -233,13 +254,15 @@ impl Book {
 }
 
 impl Line {
-    fn scene(&mut self, bytes: &[u8], budget: &mut Budget) -> Result<(), String> {
+    fn scene(&mut self, bytes: &[u8], budget: &mut Budget) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         let root = Resource::parse(bytes)
-            .map_err(|e| e.to_string())?
+            .map_err(|e| AudioError::Resource(e.to_string()))?
             .data_in(budget)
-            .ok_or("missing scene DATA")?
-            .map_err(|e| e.to_string())?;
-        self.expression = Some(Scene::read(&root).map_err(|e| e.to_string())?);
+            .ok_or(AudioError::InvalidFormat("missing scene DATA"))?
+            .map_err(|e| AudioError::Resource(e.to_string()))?;
+        self.expression =
+            Some(Scene::read(&root).map_err(|e| AudioError::Resource(e.to_string()))?);
         let time = |v: &Value, k: &str| v.get(k).and_then(Value::finite_f32).map_or(0, fixed);
         self.scene_duration = frames(time(&root, "_scene_stop_time_"));
         let active = |v: &&Value| v.get("active").and_then(Value::as_bool) != Some(false);
@@ -262,12 +285,12 @@ impl Line {
             let name = event
                 .get("param")
                 .and_then(Value::as_str)
-                .ok_or("VCD speech without event")?;
+                .ok_or(AudioError::InvalidFormat("VCD speech without event"))?;
             let start = time(event, "start_time").saturating_add(time(event, "startdelay"));
             self.scene_duration = self.scene_duration.max(frames(time(event, "end_time")));
             self.sounds.push((name.into(), frames(start)));
             if self.sounds.len() > 256 {
-                return Err("too many scene voices".into());
+                return Err(crate::AudioError::LimitExceeded("too many scene voices"));
             }
         }
         Ok(())

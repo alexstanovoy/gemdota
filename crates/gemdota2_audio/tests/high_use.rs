@@ -210,7 +210,7 @@ fn a_target_hit_can_play_without_the_caster_but_each_pulse_has_one_owner() {
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let hit = hooks.lookup(Trigger::Damaged, "item_bfury").unwrap();
     let request = Request {
@@ -419,7 +419,7 @@ fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample(
                 perspective: 0,
             },
             Sample(0),
-            GameTime::default(),
+            AudioTime::default(),
         );
         let key = Key {
             occurrence: 1,
@@ -429,7 +429,7 @@ fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample(
         let mut req = Request {
             epoch: Epoch::default(),
             key,
-            at: Time::Game(GameTime::default()),
+            at: Time::Game(AudioTime::default()),
             source: None,
             audience: Audience::Public,
         };
@@ -519,7 +519,7 @@ fn resolved_releases_and_neutral_contacts_have_exact_emitter_and_multiplicity() 
             perspective: 2,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let origins = Origins {
         caster: Some(Source::Listener),
@@ -585,7 +585,7 @@ fn resolved_releases_and_neutral_contacts_have_exact_emitter_and_multiplicity() 
                 occurrence: count as u64,
                 ..Default::default()
             },
-            at: Time::Game(GameTime::default()),
+            at: Time::Game(AudioTime::default()),
             audience: Audience::Public,
             source: None,
         };

@@ -18,7 +18,7 @@ fn view(tick: u32) -> WorldView {
     }
 }
 fn world() -> ClientApp<SyntheticSession> {
-    start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 100, at(0))
+    start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 100, at(0))
 }
 
 #[test]

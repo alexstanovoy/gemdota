@@ -137,13 +137,14 @@ impl Controls {
         let tick = frame.header().tick;
         let seconds = |ticks: u32| {
             ticks
-                .div_ceil(u32::from(frame.rate().hz()))
+                .div_ceil(u32::from(frame.rate().per_second()))
                 .try_into()
                 .map_err(|_| Error::Limit("death timer"))
         };
         let mut buyback = None;
         if let Some(quote) = crate::input::BuybackQuote::read(player)
-            && let Some(bb) = super::buyback_state(player, tick, u32::from(frame.rate().hz()))
+            && let Some(bb) =
+                super::buyback_state(player, tick, u32::from(frame.rate().per_second()))
         {
             let action = (can_command && bb.ready)
                 .then(|| self.bind(4, Command::Buyback(quote)))
@@ -176,7 +177,7 @@ impl Controls {
         keys: Option<&crate::keys::Keys>,
         paused: bool,
     ) -> Result<Option<hud::Courier>, Error> {
-        let hz = u32::from(frame.rate().hz());
+        let hz = u32::from(frame.rate().per_second());
         let key_for = |action: &str| -> Option<alloc::string::String> {
             keys?.chord_for_action(action).map(|c| c.display())
         };
@@ -291,7 +292,7 @@ impl Controls {
 /// match tick rate, day/night schedule, Aegis carriers, and observed `BossFell` events.
 pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
     let map = dotaoss_core::map_of(frame.map_id());
-    let hz = u32::from(frame.rate().hz()).max(1);
+    let hz = u32::from(frame.rate().per_second()).max(1);
     let now = frame.raw_game_tick();
     let pregame = frame.pregame_ticks();
     let falls = frame.boss_falls();

@@ -1,8 +1,11 @@
 //! Manifest expansion is ordered. The host resolves paths using its mount order, including
 //! the shared core package. Only explicitly selected NPCs and overrides are added afterward.
-use crate::asset;
+use crate::{AudioError, asset};
 use heatel::{Budget, Resource, keyvalues, kv3::Value, sound::SoundEventGraph};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 #[derive(Default)]
 pub struct Cooker {
@@ -21,11 +24,11 @@ pub struct Npc {
 }
 
 impl Cooker {
-    pub fn load(
+    pub fn load<E: fmt::Display>(
         &mut self,
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
         path: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), AudioError> {
         let root = asset(path)?;
         let mut pending = vec![root.clone()];
         let mut budget = Budget::new(512 << 20);
@@ -34,26 +37,39 @@ impl Cooker {
                 continue;
             }
             if self.loaded.len() >= 4096 {
-                return Err("sound manifest exceeds 4096 entries".into());
+                return Err(AudioError::LimitExceeded(
+                    "sound manifest exceeds 4096 entries",
+                ));
             }
             let bytes = match read(&path) {
                 Ok(bytes) => bytes,
                 Err(e) if path != root => {
-                    self.unavailable.push((path, e));
+                    self.unavailable.push((path, e.to_string()));
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    return Err(AudioError::Scoped {
+                        path,
+                        detail: e.to_string(),
+                    });
+                }
             };
-            let resource = Resource::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+            let resource = Resource::parse(&bytes).map_err(|e| AudioError::Scoped {
+                path: path.clone(),
+                detail: e.to_string(),
+            })?;
             if path.ends_with(".vrman_c") {
                 let root = resource
                     .data_in(&mut budget)
-                    .ok_or("manifest has no DATA")?
-                    .map_err(|e| format!("{path}: {e}"))?;
+                    .ok_or(AudioError::InvalidFormat("manifest has no DATA"))?
+                    .map_err(|e| AudioError::Scoped {
+                        path: path.clone(),
+                        detail: e.to_string(),
+                    })?;
                 let groups = root
                     .get("resourceManifest")
                     .and_then(Value::as_array)
-                    .ok_or("missing resourceManifest")?;
+                    .ok_or(AudioError::InvalidFormat("missing resourceManifest"))?;
                 for group in groups.iter().rev() {
                     for entry in group
                         .as_array()
@@ -61,14 +77,18 @@ impl Cooker {
                         .iter()
                         .rev()
                     {
-                        let raw = entry.as_str().ok_or("invalid manifest entry")?;
+                        let raw = entry
+                            .as_str()
+                            .ok_or(AudioError::InvalidFormat("invalid manifest entry"))?;
                         let name = asset(raw)?;
                         if [".vsndstck_c", ".vsndevts_c", ".vrman_c"]
                             .iter()
                             .any(|ext| name.ends_with(ext))
                         {
                             if pending.len() >= 4096 {
-                                return Err("too many pending sound resources".into());
+                                return Err(AudioError::LimitExceeded(
+                                    "too many pending sound resources",
+                                ));
                             }
                             pending.push(name);
                         }
@@ -77,13 +97,21 @@ impl Cooker {
             } else if path.ends_with(".vsndstck_c") {
                 self.graph
                     .read_stacks(&resource, &mut budget)
-                    .map_err(|e| format!("{path}: {e}"))?;
+                    .map_err(|e| AudioError::Scoped {
+                        path: path.clone(),
+                        detail: e.to_string(),
+                    })?;
             } else if path.ends_with(".vsndevts_c") {
                 self.graph
                     .read_events(&resource, &mut budget)
-                    .map_err(|e| format!("{path}: {e}"))?;
+                    .map_err(|e| AudioError::Scoped {
+                        path: path.clone(),
+                        detail: e.to_string(),
+                    })?;
             } else {
-                return Err(format!("unexpected sound resource {path}"));
+                return Err(AudioError::InvalidValue(format!(
+                    "unexpected sound resource {path}"
+                )));
             }
             self.loaded.insert(path);
         }
@@ -91,20 +119,26 @@ impl Cooker {
     }
 
     /// Read authored bindings without deciding which gameplay occurrence owns a cue.
-    pub fn npc(
+    pub fn npc<E: fmt::Display>(
         &mut self,
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
         path: &str,
         name: &str,
-    ) -> Result<Npc, String> {
-        let bytes = read(path)?;
-        let script = keyvalues::parse_kv(keyvalues::text(&bytes).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    ) -> Result<Npc, AudioError> {
+        let bytes = read(path).map_err(|e| AudioError::Scoped {
+            path: path.to_owned(),
+            detail: e.to_string(),
+        })?;
+        let text = keyvalues::text(&bytes).map_err(|e| AudioError::Resource(e.to_string()))?;
+        let script = keyvalues::parse_kv(text).map_err(|e| AudioError::Resource(e.to_string()))?;
         let unit = script
             .children()
             .iter()
             .find_map(|(_, table)| table.get(name))
-            .ok_or_else(|| format!("{path}: missing NPC {name}"))?;
+            .ok_or_else(|| AudioError::Scoped {
+                path: path.to_owned(),
+                detail: format!("missing NPC {name}"),
+            })?;
         for key in ["GameSoundsFile", "VoiceFile"] {
             if let Some(path) = unit.nonempty(key).filter(|p| *p != "0") {
                 self.load(read, path)?;

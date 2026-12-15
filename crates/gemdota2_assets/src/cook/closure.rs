@@ -915,15 +915,15 @@ mod tests {
                 .iter()
                 .map(Vec::len)
                 .sum::<usize>();
-        eprintln!(
-            "HUD closure pack: {} entries, {} layouts, {} manifest, {} fonts, {} shards, {} KiB stored, {} KiB raw",
-            report.total_entries,
-            report.hud_layout_count,
-            report.descriptor.hud_layout_manifest.len(),
-            report.font_count,
-            report.shard_count,
-            stored_bytes / 1024,
-            report.raw_bytes / 1024,
+        tracing::info!(
+            entries = report.total_entries,
+            layouts = report.hud_layout_count,
+            manifest = report.descriptor.hud_layout_manifest.len(),
+            fonts = report.font_count,
+            shards = report.shard_count,
+            stored_kib = stored_bytes / 1024,
+            raw_kib = report.raw_bytes / 1024,
+            "HUD closure pack cooked"
         );
     }
 }

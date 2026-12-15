@@ -1,5 +1,5 @@
 //! Activity references in the installed scripts. The caller supplies *disclosed* identities.
-use crate::{Rate, Span};
+use crate::{DecodeError, Rate, Span};
 use heatel::keyvalues::Kv;
 
 /// Authored placement. Omission is represented by None, including on channelled spells.
@@ -46,7 +46,7 @@ impl<'a> AbilityAnimation<'a> {
     /// Resolve a key in a DOTAAbilities block and the unit's AbilityDefinitions.
     /// Local fields override shared definitions, then the declared class and ability_base.
     /// An explicitly empty field clears an inherited one.
-    pub fn read(global: &'a Kv, unit: &'a Kv, key: &str) -> Result<Option<Self>, String> {
+    pub fn read(global: &'a Kv, unit: &'a Kv, key: &str) -> Result<Option<Self>, DecodeError> {
         let definitions = unit.get("AbilityDefinitions");
         let mut cursor = key;
         // Each level may have a local overlay and a shared definition. Keep
@@ -60,7 +60,9 @@ impl<'a> AbilityAnimation<'a> {
                 break;
             }
             if used == rows.len() {
-                return Err(format!("{key} exceeds 16 animation base classes"));
+                return Err(DecodeError::BaseClassDepthExceeded {
+                    key: key.to_owned(),
+                });
             }
             for row in [local, shared].into_iter().flatten() {
                 if rows[..used]
@@ -68,7 +70,10 @@ impl<'a> AbilityAnimation<'a> {
                     .flatten()
                     .any(|&r| std::ptr::eq::<Kv>(r, row))
                 {
-                    return Err(format!("{key} has cyclic animation base class {cursor}"));
+                    return Err(DecodeError::CyclicBaseClass {
+                        key: key.to_owned(),
+                        cursor: cursor.to_owned(),
+                    });
                 }
             }
             rows[used..used + 2].copy_from_slice(&[local, shared]);
@@ -97,7 +102,12 @@ impl<'a> AbilityAnimation<'a> {
             Some("DEFAULT") => Some(GestureSlot::Default),
             Some("ABSOLUTE") => Some(GestureSlot::Absolute),
             Some("ATTACK") => Some(GestureSlot::Attack),
-            Some(value) => return Err(format!("{key} has unknown gesture slot {value}")),
+            Some(value) => {
+                return Err(DecodeError::UnknownGestureSlot {
+                    key: key.to_owned(),
+                    value: value.to_owned(),
+                });
+            }
         };
         let points = field("AbilityCastPoint")
             .unwrap_or_default()
@@ -106,8 +116,9 @@ impl<'a> AbilityAnimation<'a> {
             .collect::<Result<_, _>>()?;
         let playback = match field("AnimationPlaybackRate") {
             None => Rate::NORMAL,
-            Some(s) => Rate::ratio(u64::from(millionths(s)?), 1_000_000)
-                .ok_or("invalid animation playback rate")?,
+            Some(s) => Rate::ratio(u64::from(millionths(s)?), 1_000_000).ok_or(
+                DecodeError::InvalidFormat("invalid animation playback rate"),
+            )?,
         };
         Ok(Some(Self {
             playback,
@@ -127,7 +138,7 @@ impl<'a> AbilityAnimation<'a> {
 }
 
 /// The original animation's point, before the simulator applied attack modifiers.
-pub fn attack_point(unit: &Kv, defaults: Option<&Kv>) -> Result<Option<Span>, String> {
+pub fn attack_point(unit: &Kv, defaults: Option<&Kv>) -> Result<Option<Span>, DecodeError> {
     [Some(unit), defaults]
         .into_iter()
         .flatten()
@@ -143,12 +154,14 @@ pub(crate) fn point_at(points: &[Span], level: u32) -> Option<Span> {
         .copied()
 }
 
-fn seconds(value: &str) -> Result<Span, String> {
+fn seconds(value: &str) -> Result<Span, DecodeError> {
     millionths(value).map(Span)
 }
 
-fn millionths(value: &str) -> Result<u32, String> {
-    let invalid = || format!("invalid animation point {value:?}");
+fn millionths(value: &str) -> Result<u32, DecodeError> {
+    let invalid = || DecodeError::InvalidPoint {
+        value: value.to_owned(),
+    };
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
     if value.is_empty() || value == "." || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());

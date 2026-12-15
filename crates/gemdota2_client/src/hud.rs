@@ -9,7 +9,9 @@ use gemdota2_draw::{
     overlay::{Publication, convert_clip, convert_gradient, convert_quad},
     scene_panel_atlas_cell,
 };
-use gemdota2_engine::api::{ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama};
+use gemdota2_engine::api::{
+    ClientApp, MatchHud, MatchSnapshot, OverlayCut, PaintRegion, Panorama, PanoramaError,
+};
 use gemdota2_feed::Session;
 use gemdota2_gpu_types::overlay::{BlendMode, OverlayGradient, ShadowMode};
 use gemdota2_ui::{
@@ -83,7 +85,7 @@ impl UiSurface {
         ui: &Ui,
         paths: Vec<String>,
         regions: BTreeMap<String, PaintRegion>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PanoramaError> {
         Self::from_draw_list(ui.draw_list(), paths, regions)
     }
 
@@ -91,8 +93,8 @@ impl UiSurface {
         list: DrawList,
         paths: Vec<String>,
         regions: BTreeMap<String, PaintRegion>,
-    ) -> Result<Self, String> {
-        let adapter = Panorama::new(&list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
+    ) -> Result<Self, PanoramaError> {
+        let adapter = Panorama::new(&list, GLYPH_ATLAS_SIDE)?;
         Ok(Self {
             list,
             adapter,
@@ -111,9 +113,9 @@ impl UiSurface {
         })
     }
 
-    pub fn invalidate(&mut self, ui: &Ui) -> Result<(), String> {
+    pub fn invalidate(&mut self, ui: &Ui) -> Result<(), PanoramaError> {
         self.list = ui.draw_list();
-        self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
+        self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
         self.publication = Publication::default();
         Ok(())
     }
@@ -122,7 +124,7 @@ impl UiSurface {
         &mut self,
         ui: &Ui,
         available: OffscreenAvailability,
-    ) -> Result<DetectedOffscreen, String> {
+    ) -> Result<DetectedOffscreen, PanoramaError> {
         self.list.refresh(ui);
         self.finish_refresh_offscreen(available, false)
     }
@@ -131,13 +133,12 @@ impl UiSurface {
         &mut self,
         list: DrawList,
         available: OffscreenAvailability,
-    ) -> Result<DetectedOffscreen, String> {
+    ) -> Result<DetectedOffscreen, PanoramaError> {
         let reset = self.list.document() != list.document()
             || !std::sync::Arc::ptr_eq(self.list.font_set(), list.font_set());
         self.list = list;
         if reset {
-            self.adapter =
-                Panorama::new(&self.list, GLYPH_ATLAS_SIDE).map_err(|e| e.to_string())?;
+            self.adapter = Panorama::new(&self.list, GLYPH_ATLAS_SIDE)?;
             self.publication = Publication::default();
         }
         self.finish_refresh_offscreen(available, true)
@@ -147,7 +148,7 @@ impl UiSurface {
         &mut self,
         available: OffscreenAvailability,
         always_full: bool,
-    ) -> Result<DetectedOffscreen, String> {
+    ) -> Result<DetectedOffscreen, PanoramaError> {
         let packed_blur = if available.blur {
             pack_blur_layers(self.list.blur_layers())
         } else {
@@ -192,8 +193,7 @@ impl UiSurface {
 
         // Phase 1: compile blur-layer quads/clips/gradients BEFORE resolving main LayerBlur quads.
         self.adapter
-            .begin_refresh(&mut self.raw, &self.list, resolve_base)
-            .map_err(|e| e.to_string())?;
+            .begin_refresh(&mut self.raw, &self.list, resolve_base)?;
 
         let (blur, resolved_blur) = if available.blur {
             build_blur_pass(self.raw.blur_layers(), &packed_blur, self.raw.side())
@@ -226,22 +226,20 @@ impl UiSurface {
         }
 
         // Phase 2: resolve main quads, mapping LayerBlur ONLY for layers actually scheduled in BlurPass.
-        self.adapter
-            .finish_refresh(
-                &mut self.raw,
-                &self.list,
-                force_full,
-                |source| match source {
-                    Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
-                        if !active[0] {
-                            return None;
-                        }
-                        resolved_blur.get(usize::from(*layer)).copied().flatten()
+        self.adapter.finish_refresh(
+            &mut self.raw,
+            &self.list,
+            force_full,
+            |source| match source {
+                Source::Offscreen(OffscreenSource::LayerBlur { layer }) => {
+                    if !active[0] {
+                        return None;
                     }
-                    other => resolve_base(other),
-                },
-            )
-            .map_err(|e| e.to_string())?;
+                    resolved_blur.get(usize::from(*layer)).copied().flatten()
+                }
+                other => resolve_base(other),
+            },
+        )?;
         self.publication
             .update(self.raw.summary(), self.raw.masks(), self.raw.ranges());
         if self.raw.complex_clip_fallbacks > 0 {
@@ -340,7 +338,7 @@ impl HudStage {
         image_paths: Vec<String>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
-        let surface = UiSurface::new(hud.ui(), image_paths, regions).map_err(ClientError::Ui)?;
+        let surface = UiSurface::new(hud.ui(), image_paths, regions)?;
         self.hud = Some((hud, surface));
         Ok(())
     }
@@ -353,14 +351,14 @@ impl HudStage {
         if let Some((hud, surface)) = &mut self.hud {
             surface.texture_regions = texture_regions;
             surface.regions.extend(regions);
-            surface.invalidate(hud.ui()).map_err(ClientError::Ui)?;
+            surface.invalidate(hud.ui())?;
         }
         Ok(())
     }
 
     pub fn invalidate(&mut self) -> Result<(), ClientError> {
         if let Some((hud, surface)) = &mut self.hud {
-            surface.invalidate(hud.ui()).map_err(ClientError::Ui)?;
+            surface.invalidate(hud.ui())?;
         }
         Ok(())
     }
@@ -402,9 +400,7 @@ impl HudStage {
         let Some((hud, surface)) = &mut self.hud else {
             return Ok(None);
         };
-        let detected = surface
-            .refresh_with_offscreen(hud.ui(), available)
-            .map_err(ClientError::Ui)?;
+        let detected = surface.refresh_with_offscreen(hud.ui(), available)?;
         Ok(Some((surface.overlay_frame(page_keys), detected)))
     }
 

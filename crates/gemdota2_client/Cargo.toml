@@ -37,3 +37,4 @@ gemdota2_ui.workspace = true
 glam = { workspace = true, features = ["std"] }
 heatel = { workspace = true, features = ["panorama", "particle", "resource"] }
 libm.workspace = true
+thiserror = { workspace = true, features = ["std"] }

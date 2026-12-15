@@ -593,7 +593,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
     // Rate, Seek, Perspective -> Unauthorized
     for denied in [
         Input::Transport(Control::Rate(Speed::Double)),
-        Input::Transport(Control::Seek(Tick::from_record(1))),
+        Input::Transport(Control::Seek(Tick::new(1))),
         Input::Perspective(Perspective::Team(Team::Radiant)),
         Input::Perspective(Perspective::Team(Team::Dire)),
         Input::Perspective(Perspective::Spectator),
@@ -791,7 +791,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Input::Transport(Control::Pause),
         Input::Transport(Control::Resume),
         Input::Transport(Control::Rate(Speed::Double)),
-        Input::Transport(Control::Seek(Tick::from_record(1))),
+        Input::Transport(Control::Seek(Tick::new(1))),
         Input::Play(obs_stamp, Action::Stop),
         Input::Buy(Purchase::synthetic(
             obs_stamp,
@@ -852,8 +852,8 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
             rate,
             Perspective::Spectator,
             1,
-            Tick::from_record(1),
-            Tick::from_record(100),
+            Tick::new(1),
+            Tick::new(100),
         ),
         at,
     );
@@ -872,7 +872,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
                 None,
                 PauseRight::Local,
                 true,
-                Some((Tick::from_record(1), Tick::from_record(100))),
+                Some((Tick::new(1), Tick::new(100))),
             ),
         ),
     );
@@ -903,7 +903,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         ),
     );
     // Seek emits Reposition
-    rec.push_input(at, Input::Transport(Control::Seek(Tick::from_record(25))))
+    rec.push_input(at, Input::Transport(Control::Seek(Tick::new(25))))
         .unwrap();
     rec.advance_to(at, |_| {}).unwrap();
     expect(
@@ -911,7 +911,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Expected::contract(
             "recorded seek emits Reposition egress",
             Some(Reposition {
-                tick: Tick::from_record(25),
+                tick: Tick::new(25),
                 perspective: Perspective::Spectator,
             }),
         ),
@@ -925,7 +925,7 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         Expected::contract(
             "recorded perspective switch emits Reposition egress",
             Some(Reposition {
-                tick: Tick::from_record(25),
+                tick: Tick::new(25),
                 perspective: Perspective::Team(Team::Dire),
             }),
         ),

@@ -6,6 +6,8 @@ pub mod effects;
 pub mod glyph;
 pub mod overlay;
 
+pub use effects::GameTime;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InstanceKey {
     pub slot: u32,

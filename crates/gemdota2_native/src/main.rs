@@ -179,7 +179,7 @@ fn scan_recordings_dir(dir: &Path) -> Vec<LocalRecording> {
     let entries = match fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(err) => {
-            eprintln!("scan recordings dir {}: {err}", dir.display());
+            tracing::warn!(dir = %dir.display(), error = %err, "scan recordings dir failed");
             return Vec::new();
         }
     };
@@ -305,7 +305,7 @@ impl WindowHost {
         for msg in messages {
             let at = self.now();
             if let Err(err) = self.presenter.on_server_msg(at, msg) {
-                eprintln!("server message error: {err}");
+                tracing::error!(error = %err, "server message error");
                 disconnect = true;
                 break;
             }
@@ -334,7 +334,7 @@ impl WindowHost {
             .presenter
             .feed_needed_shards(at, pack, |p, req| cache.load(p, req))
         {
-            eprintln!("on-demand shard load error: {err}");
+            tracing::warn!(error = %err, "on-demand shard load error");
         }
     }
 
@@ -342,7 +342,7 @@ impl WindowHost {
         if let Some(net) = &mut self.net
             && let Err(err) = self.presenter.send_all(|msg| net.send(msg))
         {
-            eprintln!("network send error: {err}");
+            tracing::warn!(error = %err, "network send error");
         }
     }
 
@@ -357,7 +357,7 @@ impl WindowHost {
                         self.presenter.reset_network(at);
                     }
                     if let Err(err) = self.presenter.input(at, Input::Connect { name, role }) {
-                        eprintln!("connect error: {err}");
+                        tracing::error!(address, error = %err, "connect error");
                         self.net = None;
                         self.presenter.reset_network(at);
                         self.presenter
@@ -368,7 +368,7 @@ impl WindowHost {
                 self.flush_net();
             }
             Err(err) => {
-                eprintln!("connect to {address} failed: {err}");
+                tracing::error!(address, error = %err, "connect failed");
                 self.presenter.reset_network(at);
                 self.presenter
                     .report_connection_error(format!("connect to {address} failed: {err}"));
@@ -400,7 +400,7 @@ impl WindowHost {
         let meta = match fs::metadata(path) {
             Ok(m) => m,
             Err(err) => {
-                eprintln!("open recording {path}: {err}");
+                tracing::warn!(path, error = %err, "open recording metadata failed");
                 self.presenter
                     .report_connection_error(format!("cannot read {path}: {err}"));
                 return;
@@ -416,7 +416,7 @@ impl WindowHost {
         let bytes = match fs::read(path) {
             Ok(b) => b,
             Err(err) => {
-                eprintln!("read recording {path}: {err}");
+                tracing::warn!(path, error = %err, "read recording failed");
                 self.presenter
                     .report_connection_error(format!("cannot read {path}: {err}"));
                 return;
@@ -424,14 +424,16 @@ impl WindowHost {
         };
         let at = self.now();
         if let Err(err) = self.presenter.open_recording(at, bytes, perspective) {
-            eprintln!("open recording {path} failed: {err}");
+            tracing::error!(path, error = %err, "open recording failed");
             return;
         }
         self.net = None;
         if let Some(dir) = self.pack_dir.clone() {
             match mount_pack_dir(&mut self.presenter, &dir, at) {
                 Ok(source) => self.pack_source = Some(source),
-                Err(err) => eprintln!("remount pack {dir} after opening recording: {err}"),
+                Err(err) => {
+                    tracing::warn!(dir, error = %err, "remount pack after opening recording failed")
+                }
             }
         }
     }
@@ -444,14 +446,14 @@ impl WindowHost {
                     if let Some(surface) = &mut self.surface {
                         let applied = surface.set_present_mode(present_mode_to_wgpu(mode));
                         if !applied {
-                            eprintln!("unsupported present mode: {mode:?}");
+                            tracing::warn!(?mode, "unsupported present mode");
                         }
                     }
                 }
                 HostCommand::Quit => {
                     let at = self.now();
                     if let Err(err) = self.presenter.input(at, Input::Leave) {
-                        eprintln!("leave on quit: {err}");
+                        tracing::warn!(error = %err, "leave on quit failed");
                     }
                     self.flush_net();
                     event_loop.exit();
@@ -534,11 +536,11 @@ impl ApplicationHandler for WindowHost {
         match NativeDevice::open(self.presenter.supervisor_mut()) {
             Ok(audio) => {
                 if let Err(err) = audio.play() {
-                    eprintln!("audio play error: {err}");
+                    tracing::warn!(error = %err, "audio play error");
                 }
                 self.audio = Some(audio);
             }
-            Err(err) => eprintln!("audio unavailable: {err}"),
+            Err(err) => tracing::warn!(error = %err, "audio unavailable"),
         }
         self.window = Some(window.clone());
         self.surface = Some(state);
@@ -551,7 +553,7 @@ impl ApplicationHandler for WindowHost {
         match event {
             WindowEvent::CloseRequested => {
                 if let Err(err) = self.presenter.input(at, Input::Leave) {
-                    eprintln!("leave error: {err}");
+                    tracing::warn!(error = %err, "leave error");
                 }
                 self.flush_net();
                 event_loop.exit();
@@ -565,7 +567,7 @@ impl ApplicationHandler for WindowHost {
                     .presenter
                     .on_event(at, HostEvent::Resize { size: dims })
                 {
-                    eprintln!("resize error: {err}");
+                    tracing::warn!(error = %err, "resize error");
                 }
             }
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
@@ -580,7 +582,7 @@ impl ApplicationHandler for WindowHost {
                         shift: self.modifiers.shift_key(),
                     },
                 ) {
-                    eprintln!("pointer move error: {err}");
+                    tracing::warn!(error = %err, "pointer move error");
                 }
             }
             WindowEvent::CursorLeft { .. } => {
@@ -590,7 +592,7 @@ impl ApplicationHandler for WindowHost {
                         source: Pointer::Mouse,
                     },
                 ) {
-                    eprintln!("pointer lost error: {err}");
+                    tracing::warn!(error = %err, "pointer lost error");
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -612,7 +614,7 @@ impl ApplicationHandler for WindowHost {
                             shift: self.modifiers.shift_key(),
                         },
                     ) {
-                        eprintln!("pointer input error: {err}");
+                        tracing::warn!(error = %err, "pointer input error");
                     }
                     self.flush_net();
                     self.process_host_commands(event_loop);
@@ -626,7 +628,7 @@ impl ApplicationHandler for WindowHost {
                 if steps != 0
                     && let Err(err) = self.presenter.on_event(at, HostEvent::Wheel { steps })
                 {
-                    eprintln!("wheel error: {err}");
+                    tracing::warn!(error = %err, "wheel error");
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -644,7 +646,7 @@ impl ApplicationHandler for WindowHost {
                             down: event.state == ElementState::Pressed,
                         },
                     ) {
-                        eprintln!("key input error: {err}");
+                        tracing::warn!(error = %err, "key input error");
                     }
                     self.flush_net();
                     self.process_host_commands(event_loop);
@@ -661,12 +663,12 @@ impl ApplicationHandler for WindowHost {
                             .map(|stats| stats.is_some())
                     })
                 {
-                    eprintln!("present error: {err}");
+                    tracing::warn!(error = %err, "present error");
                 }
                 if let Some(audio) = &mut self.audio
                     && let Err(err) = audio.recover(self.presenter.supervisor_mut())
                 {
-                    eprintln!("audio recover error: {err}");
+                    tracing::warn!(error = %err, "audio recover error");
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();
@@ -696,16 +698,16 @@ fn mount_pack_dir(
     presenter.hydrate_pack(at);
     if let Some(census) = presenter.pack_census() {
         let stats = presenter.mount_stats();
-        eprintln!(
-            "DotaOSS pack mounted (on-demand): {} ready / {} pending / {} missing assets (world={} terrain={} hud={} audio={} particles={})",
-            census.ready,
-            census.pending,
-            census.missing,
-            stats.has_world,
-            stats.has_terrain_grid,
-            stats.has_hud,
-            stats.has_audio,
-            stats.particle_defs,
+        tracing::info!(
+            ready = census.ready,
+            pending = census.pending,
+            missing = census.missing,
+            world = stats.has_world,
+            terrain = stats.has_terrain_grid,
+            hud = stats.has_hud,
+            audio = stats.has_audio,
+            particles = stats.particle_defs,
+            "pack mounted (on-demand)"
         );
     }
     Ok((cache, pack))
@@ -713,6 +715,12 @@ fn mount_pack_dir(
 
 #[expect(clippy::disallowed_methods, reason = "native process origin")]
 fn main() -> io::Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .init();
     let origin = Instant::now();
     let launch = parse_args()?;
     let mut clock = Clock::new(stamp(origin));

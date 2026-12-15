@@ -17,6 +17,7 @@ gemdota2_wire.workspace = true
 libm.workspace = true
 heatel = { workspace = true, features = ["anim", "face", "sound", "talker"] }
 nanomp3 = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
 heatel = { workspace = true, features = ["vpk", "locate"] }

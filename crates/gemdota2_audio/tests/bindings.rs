@@ -129,7 +129,7 @@ fn all_definition_tables_account_for_every_row_and_bind_installed_facts() {
             perspective: 2,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let trigger = hooks.lookup(Trigger::GoldAward, "").unwrap();
     for seat in 1..=2 {
@@ -203,7 +203,7 @@ fn projection_layers_route_duel_and_a_disclosed_rupture_target_without_naming_th
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let own = Source::WorldPoint(Point([1_000_000, 0, 0]));
     let request = Request {

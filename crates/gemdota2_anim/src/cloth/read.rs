@@ -1,61 +1,73 @@
 mod filter;
 mod surface;
 use super::*;
+use crate::DecodeError;
 use heatel::{Resource, kv3::Value, model::ModelRig};
 
-type Result<T> = std::result::Result<T, String>;
+type Result<T> = std::result::Result<T, DecodeError>;
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value> {
     v.get(key)
-        .ok_or_else(|| format!("missing cloth field {key}"))
+        .ok_or_else(|| DecodeError::InvalidValue(format!("missing cloth field {key}")))
 }
 fn array<'a>(v: &'a Value, key: &str) -> Result<&'a [Value]> {
     field(v, key)?
         .as_array()
-        .ok_or_else(|| format!("invalid cloth list {key}"))
+        .ok_or_else(|| DecodeError::InvalidValue(format!("invalid cloth list {key}")))
 }
 fn number(v: &Value) -> Result<f32> {
     v.as_f64()
         .map(|x| x as f32)
         .filter(|x| x.is_finite())
-        .ok_or_else(|| "invalid cloth number".into())
+        .ok_or(DecodeError::InvalidFormat("invalid cloth number"))
 }
 fn scalar(v: &Value, key: &str) -> Result<f32> {
     number(field(v, key)?)
 }
 fn vector(values: &[Value]) -> Result<Vec3> {
     let [x, y, z, ..] = values else {
-        return Err("short cloth vector".into());
+        return Err(DecodeError::InvalidFormat("short cloth vector"));
     };
     Ok(Vec3::new(number(x)?, number(y)?, number(z)?))
 }
 fn rotation(values: &[Value]) -> Result<Quat> {
     let [x, y, z, w, ..] = values else {
-        return Err("short cloth quaternion".into());
+        return Err(DecodeError::InvalidFormat("short cloth quaternion"));
     };
     let q = Quat::from_xyzw(number(x)?, number(y)?, number(z)?, number(w)?);
     if !(q.length_squared() > 0.0 && q.length_squared().is_finite()) {
-        return Err("degenerate cloth quaternion".into());
+        return Err(DecodeError::InvalidFormat("degenerate cloth quaternion"));
     }
     Ok(q.normalize())
 }
 fn transform(row: &Value) -> Result<(Vec3, Quat)> {
-    let values = row.as_array().ok_or("invalid cloth transform")?;
+    let values = row
+        .as_array()
+        .ok_or(DecodeError::InvalidFormat("invalid cloth transform"))?;
     Ok((
         vector(values)?,
-        rotation(values.get(4..).ok_or("missing cloth rotation")?)?,
+        rotation(
+            values
+                .get(4..)
+                .ok_or(DecodeError::InvalidFormat("missing cloth rotation"))?,
+        )?,
     ))
 }
 fn integer(v: &Value) -> Result<usize> {
     v.as_u64()
         .and_then(|x| usize::try_from(x).ok())
-        .ok_or_else(|| "invalid cloth index".into())
+        .ok_or(DecodeError::InvalidFormat("invalid cloth index"))
 }
 fn sphere(v: &Value) -> Result<(Vec3, f32)> {
-    let raw = v.as_array().ok_or("invalid cloth sphere")?;
-    let radius = number(raw.get(3).ok_or("missing sphere radius")?)?;
+    let raw = v
+        .as_array()
+        .ok_or(DecodeError::InvalidFormat("invalid cloth sphere"))?;
+    let radius = number(
+        raw.get(3)
+            .ok_or(DecodeError::InvalidFormat("missing sphere radius"))?,
+    )?;
     if radius < 0.0 {
-        return Err("negative cloth radius".into());
+        return Err(DecodeError::InvalidFormat("negative cloth radius"));
     }
     Ok((vector(raw)?, radius))
 }
@@ -72,9 +84,11 @@ impl Reader<'_> {
         };
         let list = value
             .as_array()
-            .ok_or_else(|| format!("invalid cloth array {key}"))?;
+            .ok_or_else(|| DecodeError::InvalidValue(format!("invalid cloth array {key}")))?;
         if list.len() > 65536 {
-            return Err(format!("cloth array {key} too large"));
+            return Err(DecodeError::InvalidValue(format!(
+                "cloth array {key} too large"
+            )));
         }
         Ok(list)
     }
@@ -82,7 +96,10 @@ impl Reader<'_> {
     fn node(&self, v: &Value) -> Result<usize> {
         let i = integer(v)?;
         if i >= self.count {
-            return Err(format!("cloth node {i} outside {}", self.count));
+            return Err(DecodeError::InvalidValue(format!(
+                "cloth node {i} outside {}",
+                self.count
+            )));
         }
         Ok(i)
     }
@@ -91,7 +108,7 @@ impl Reader<'_> {
     }
     fn pair(&self, v: &Value) -> Result<[usize; 2]> {
         let [a, b] = array(v, "nNode")? else {
-            return Err("invalid cloth node pair".into());
+            return Err(DecodeError::InvalidFormat("invalid cloth node pair"));
         };
         Ok([self.node(a)?, self.node(b)?])
     }
@@ -110,12 +127,16 @@ impl Reader<'_> {
             .any(|a| a.len() != self.count)
             || (!radii.is_empty() && radii.len() != self.count - pinned)
         {
-            return Err("cloth node arrays do not match their declared lengths".into());
+            return Err(DecodeError::InvalidFormat(
+                "cloth node arrays do not match their declared lengths",
+            ));
         }
         let mut nodes = Vec::with_capacity(self.count);
         for i in 0..self.count {
             let (rest, orientation) = transform(&poses[i])?;
-            let name = names[i].as_str().ok_or("invalid cloth node name")?;
+            let name = names[i]
+                .as_str()
+                .ok_or(DecodeError::InvalidFormat("invalid cloth node name"))?;
             let bone = rig
                 .bones
                 .iter()
@@ -144,7 +165,8 @@ impl Reader<'_> {
                 .map(|token| token as u32);
             nodes.push(Node {
                 set,
-                collision_mask: u16::try_from(mask).map_err(|_| "invalid collision mask")?,
+                collision_mask: u16::try_from(mask)
+                    .map_err(|_| DecodeError::InvalidFormat("invalid collision mask"))?,
                 bone,
                 rest,
                 orientation,
@@ -204,7 +226,7 @@ impl Reader<'_> {
                 let node = self.index(row, "nNode")?;
                 let [(a, r0), (b, r1)] = if tapered {
                     let [a, b] = array(row, "vSphere")? else {
-                        return Err("invalid tapered capsule".into());
+                        return Err(DecodeError::InvalidFormat("invalid tapered capsule"));
                     };
                     [sphere(a)?, sphere(b)?]
                 } else {
@@ -221,7 +243,9 @@ impl Reader<'_> {
             }
         }
         if self.count * out.len() > 1 << 20 {
-            return Err("cloth collision budget exceeded".into());
+            return Err(DecodeError::BudgetExceeded(
+                "cloth collision budget exceeded",
+            ));
         }
         Ok(out)
     }
@@ -232,7 +256,7 @@ impl Reader<'_> {
         for row in self.list("m_FitMatrices")? {
             let end = integer(field(row, "nEnd")?)?;
             if end < begin || end > len {
-                return Err("invalid cloth fit range".into());
+                return Err(DecodeError::InvalidFormat("invalid cloth fit range"));
             }
             let (position, rotation) = transform(field(row, "bone")?)?;
             fits.push(Fit {
@@ -255,7 +279,7 @@ impl Reader<'_> {
             .map(integer)
             .transpose()?;
         if pinned > self.count || driven.is_some_and(|end| pinned > end || end > self.count) {
-            return Err("invalid cloth node partitions".into());
+            return Err(DecodeError::InvalidFormat("invalid cloth node partitions"));
         }
         let mut nodes = self.nodes(rig, pinned, driven.unwrap_or(self.count))?;
         let offsets = self.offsets(&mut nodes)?;
@@ -278,7 +302,7 @@ impl Reader<'_> {
                 let min = scalar(row, "flMinDist")?;
                 let max = scalar(row, "flMaxDist")?;
                 if min < 0.0 || max < min {
-                    return Err("invalid cloth rod interval".into());
+                    return Err(DecodeError::InvalidFormat("invalid cloth rod interval"));
                 }
                 Ok(Rod {
                     a,
@@ -338,7 +362,9 @@ impl Reader<'_> {
             .collect::<Result<_>>()?;
         let extra = integer(field(self.model, "m_nExtraIterations")?)?;
         if extra > 32 {
-            return Err("cloth iteration budget exceeded".into());
+            return Err(DecodeError::BudgetExceeded(
+                "cloth iteration budget exceeded",
+            ));
         }
         let maps = self.vertex_maps()?;
         Ok(Cloth {
@@ -373,7 +399,7 @@ impl Cloth {
         let Some(doc) = resource
             .kv3(b"PHYS")
             .transpose()
-            .map_err(|e| e.to_string())?
+            .map_err(|e| DecodeError::Resource(e.to_string()))?
         else {
             return Ok(None);
         };
@@ -388,7 +414,7 @@ impl Cloth {
             return Ok(None);
         }
         if count > 4096 {
-            return Err("cloth node budget exceeded".into());
+            return Err(DecodeError::BudgetExceeded("cloth node budget exceeded"));
         }
         Reader { model, count }.compile(rig).map(Some)
     }
@@ -400,7 +426,7 @@ impl Reader<'_> {
         for row in self.list("m_Effects")? {
             let name = field(row, "sName")?
                 .as_str()
-                .ok_or("invalid cloth effect name")?;
+                .ok_or(DecodeError::InvalidFormat("invalid cloth effect name"))?;
             let p = field(row, "m_Params")?;
             let vertex_map = p.get("VertexMap").and_then(Value::as_i64).map(|v| v as u32);
             let action = match integer(field(row, "nType")?)? {
@@ -425,7 +451,7 @@ impl Reader<'_> {
                     .and_then(Value::as_array)
                     .unwrap_or_default();
                 if layers.len() > 256 {
-                    return Err("too many cloth vortex layers".into());
+                    return Err(DecodeError::BudgetExceeded("too many cloth vortex layers"));
                 }
                 let vortices = layers
                     .iter()

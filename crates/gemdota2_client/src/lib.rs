@@ -27,10 +27,10 @@ pub use menu::{
 use dotaoss_proto::EntityId;
 use dotaoss_proto::{ClientMsg, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{
-    Age, AnimIntent, Animator, DrawKey as AnimDrawKey, GameTime as AnimGameTime,
-    InstanceId as AnimInstanceId, MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId,
-    Perspective as AnimPerspective, Phase as AnimPhase, Rate as AnimRate, Selection, SequenceGraph,
-    SequenceId, Slot as AnimSlot, Timing as AnimTiming,
+    Age, AnimIntent, Animator, DrawKey as AnimDrawKey, InstanceId as AnimInstanceId,
+    MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId, Perspective as AnimPerspective,
+    Phase as AnimPhase, Rate as AnimRate, Selection, SequenceGraph, SequenceId, Slot as AnimSlot,
+    Timing as AnimTiming,
 };
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
@@ -50,15 +50,14 @@ use gemdota2_draw::{
 use gemdota2_engine::api::{
     AllyClick, AppError, AssetEvent, Camera, CameraRig, Chord, Control, FrameHeader, Gesture,
     Hover, Input, InputRouter, Instant, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
-    Phase, PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid, Tick, TickContext,
-    WorldError, WorldFrame,
+    PanoramaError, Phase, PointerInput, SceneReader, SelectionScreen, Soundtrack, TerrainGrid,
+    Tick, TickContext, WorldError, WorldFrame,
 };
 use gemdota2_feed::{Fault, Match, MatchError};
-use gemdota2_gpu_types::{InstanceKey, Transform as BracketTransform};
+use gemdota2_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
 use gemdota2_particles::{
-    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, GameTime as FxTime,
-    Quat as FxQuat, Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition,
-    gpu::State as FxGpuState,
+    ControlPoints, CpIndex, CpuParticleSim, EffectId as FxEffectId, Quat as FxQuat,
+    Start as FxStart, Vec3 as FxVec3, bridge::SystemDefinition, gpu::State as FxGpuState,
 };
 use gemdota2_ui::{Pointer, Viewport};
 use std::{
@@ -91,49 +90,24 @@ pub struct MountStats {
     pub errors: hydrate::HydrationErrors,
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    Match(MatchError),
+    #[error("match: {0}")]
+    Match(#[from] MatchError),
+    #[error("app: {0:?}")]
     App(AppError<Fault>),
+    #[error("world: {0:?}")]
     World(WorldError),
-    Draw(DrawError),
-    Assets(gemdota2_assets::Error),
+    #[error("draw: {0}")]
+    Draw(#[from] DrawError),
+    #[error("assets: {0}")]
+    Assets(#[from] gemdota2_assets::Error),
+    #[error("audio: {0}")]
     Audio(String),
+    #[error("panorama: {0:?}")]
+    Panorama(#[from] PanoramaError),
+    #[error("ui: {0}")]
     Ui(String),
-}
-
-impl std::fmt::Display for ClientError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Match(e) => write!(f, "match: {e}"),
-            Self::App(e) => write!(f, "app: {e:?}"),
-            Self::World(e) => write!(f, "world: {e:?}"),
-            Self::Draw(e) => write!(f, "draw: {e}"),
-            Self::Assets(e) => write!(f, "assets: {e}"),
-            Self::Audio(e) => write!(f, "audio: {e}"),
-            Self::Ui(e) => write!(f, "ui: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for ClientError {}
-
-impl From<MatchError> for ClientError {
-    fn from(e: MatchError) -> Self {
-        Self::Match(e)
-    }
-}
-
-impl From<DrawError> for ClientError {
-    fn from(e: DrawError) -> Self {
-        Self::Draw(e)
-    }
-}
-
-impl From<gemdota2_assets::Error> for ClientError {
-    fn from(e: gemdota2_assets::Error) -> Self {
-        Self::Assets(e)
-    }
 }
 
 /// Complete output of one pure-CPU client presentation frame:
@@ -617,7 +591,7 @@ impl Client {
             tick: frame.header().tick,
             first_tick: pb.first_tick.index(),
             last_keyframe_tick: pb.last_keyframe.index(),
-            rate_hz: frame.rate().hz(),
+            rate_hz: frame.rate().per_second(),
             game_micros: frame.game_time().micros(),
             paused: pb.paused,
             speed_quarters: pb.speed.quarters(),
@@ -2898,16 +2872,14 @@ impl Client {
                                 ),
                                 paths,
                                 regions,
-                            )
-                            .map_err(ClientError::Ui)?;
+                            )?;
                             s.texture_links = tex_links;
                             s.texture_regions = tex_regions;
                             slot.insert(s)
                         }
                     };
-                    let detected = surface
-                        .refresh_draw_list_with_offscreen(composed, offscreen_avail)
-                        .map_err(ClientError::Ui)?;
+                    let detected =
+                        surface.refresh_draw_list_with_offscreen(composed, offscreen_avail)?;
                     (true, surface.overlay_frame(page_keys), detected)
                 } else {
                     (
@@ -2953,7 +2925,7 @@ impl Client {
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) = (app.pack(), app.assets(), app.descriptor());
             let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
-            let anim_time = AnimGameTime(game_micros);
+            let anim_time = GameTime(game_micros);
             const PRE_HORN_BIAS_MICROS: i64 = 3_600_000_000;
             let ui_fx_micros = if snap.frame.is_some() {
                 game_micros.saturating_add(PRE_HORN_BIAS_MICROS).max(0)
@@ -3541,7 +3513,7 @@ struct PortraitRigRequest<'a> {
     instance_key: InstanceKey,
     preferred_activity: &'a str,
     fallback_activity: &'a str,
-    anim_time: AnimGameTime,
+    anim_time: GameTime,
 }
 
 /// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
@@ -3779,7 +3751,7 @@ fn spawn_ui_particle_sim(
     let fx_id = FxEffectId::new(((u64::from(panel_id) + 1) << 32) | (idx as u64 + 1))
         .expect("non-zero ui effect id");
     let start = FxStart {
-        at: FxTime::from_micros(start_micros),
+        at: GameTime::from_micros(start_micros),
         id: fx_id,
         variation: 0,
         held: true,
@@ -3844,7 +3816,7 @@ fn evaluate_ui_particle_scene<'a>(
 
     let seed_micros = query.now_micros.max(0);
     let target_micros = seed_micros.saturating_add(UI_FX_PREWARM_MICROS);
-    let target_time = FxTime::from_micros(target_micros);
+    let target_time = GameTime::from_micros(target_micros);
     let mut rows = Vec::new();
     let mut draws = Vec::new();
     let mut gpu_state = FxGpuState::default();
@@ -3924,4 +3896,67 @@ pub fn feed_all_shards(
         }
     }
     Ok(epoch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::any::TypeId;
+
+    #[test]
+    fn unified_time_types_share_single_canonical_definitions() {
+        assert_eq!(
+            TypeId::of::<gemdota2_engine::api::Tick>(),
+            TypeId::of::<dotaoss_proto::Tick>()
+        );
+        assert_eq!(
+            TypeId::of::<gemdota2_engine::api::TickRate>(),
+            TypeId::of::<dotaoss_proto::TickRate>()
+        );
+        assert_eq!(
+            TypeId::of::<gemdota2_engine::api::GameTime>(),
+            TypeId::of::<gemdota2_gpu_types::GameTime>()
+        );
+        assert_eq!(
+            TypeId::of::<gemdota2_anim::GameTime>(),
+            TypeId::of::<gemdota2_gpu_types::GameTime>()
+        );
+        assert_eq!(
+            TypeId::of::<gemdota2_particles::GameTime>(),
+            TypeId::of::<gemdota2_gpu_types::GameTime>()
+        );
+        assert_ne!(
+            TypeId::of::<gemdota2_audio::AudioTime>(),
+            TypeId::of::<gemdota2_gpu_types::GameTime>()
+        );
+    }
+
+    #[test]
+    fn typed_errors_format_specific_messages() {
+        let anim_err = gemdota2_anim::DecodeError::AmbiguousAbility {
+            name: "test_ability".to_owned(),
+        };
+        assert_eq!(
+            anim_err.to_string(),
+            "ambiguous ability declaration for test_ability"
+        );
+
+        let audio_err = gemdota2_audio::AudioError::UnsupportedBankVersion {
+            version: 7,
+            expected: gemdota2_audio::SOUND_BANK_VERSION,
+        };
+        assert!(
+            audio_err
+                .to_string()
+                .contains("unsupported sound bank version 7")
+        );
+
+        let clip_err = hydrate::AudioClipError::MissingAsset {
+            path: "sounds/test.vsnd_c".to_owned(),
+        };
+        assert_eq!(
+            clip_err.to_string(),
+            "missing sound asset sounds/test.vsnd_c"
+        );
+    }
 }

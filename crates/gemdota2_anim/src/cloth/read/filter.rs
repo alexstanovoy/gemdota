@@ -11,23 +11,27 @@ impl Reader<'_> {
                 let size = integer(field(row, "nVertexCount")?)?;
                 let start = integer(field(row, "nVertexBase")?)?;
                 if size > remaining || start > self.count || size > self.count - start {
-                    return Err("cloth vertex map exceeds node count".into());
+                    return Err(DecodeError::InvalidFormat(
+                        "cloth vertex map exceeds node count",
+                    ));
                 }
                 remaining -= size;
                 let bytes = raw
                     .get(offset..)
                     .and_then(|slice| slice.get(..size))
-                    .ok_or("short cloth vertex map")?;
+                    .ok_or(DecodeError::InvalidFormat("short cloth vertex map"))?;
                 let values = bytes
                     .iter()
                     .map(|byte| {
-                        u8::try_from(integer(byte)?)
-                            .map_err(|_| "cloth vertex map value exceeds byte range".to_owned())
+                        u8::try_from(integer(byte)?).map_err(|_| {
+                            DecodeError::InvalidFormat("cloth vertex map value exceeds byte range")
+                        })
                     })
                     .collect::<Result<_>>()?;
                 let hash = field(row, "nNameHash")?
                     .as_i64()
-                    .ok_or("invalid vertex map token")? as u32;
+                    .ok_or(DecodeError::InvalidFormat("invalid vertex map token"))?
+                    as u32;
                 Ok(VertexMap {
                     start,
                     hash,
@@ -50,10 +54,11 @@ impl Reader<'_> {
             .unwrap_or(65535);
         let map = (index != 65535).then_some(index);
         if map.is_some_and(|i| i >= map_count) {
-            return Err("invalid collider vertex map".into());
+            return Err(DecodeError::InvalidFormat("invalid collider vertex map"));
         }
         Ok(Filter {
-            mask: u16::try_from(mask).map_err(|_| "invalid collider mask")?,
+            mask: u16::try_from(mask)
+                .map_err(|_| DecodeError::InvalidFormat("invalid collider mask"))?,
             map,
         })
     }
@@ -61,7 +66,7 @@ impl Reader<'_> {
     pub(super) fn boxes(&self, map_count: usize) -> Result<Vec<BoxCollider>> {
         let boxes = self.list("m_BoxRigids")?;
         if boxes.len() * self.count > 1 << 20 {
-            return Err("cloth box budget exceeded".into());
+            return Err(DecodeError::BudgetExceeded("cloth box budget exceeded"));
         }
         boxes
             .iter()
@@ -69,7 +74,7 @@ impl Reader<'_> {
                 let (center, rotation) = transform(field(b, "tmFrame2")?)?;
                 let size = vector(array(b, "vSize")?)?;
                 if size.min_element() < 0.0 {
-                    return Err("negative cloth box size".into());
+                    return Err(DecodeError::InvalidFormat("negative cloth box size"));
                 }
                 Ok(BoxCollider {
                     node: self.index(b, "nNode")?,

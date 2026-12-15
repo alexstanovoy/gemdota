@@ -291,7 +291,7 @@ fn a_targeted_cast_uses_the_unit_under_the_ray_at_release() {
             },
         ),
     );
-    for _ in 0..player.app().rate().unwrap().hz() {
+    for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(&mut player, &mut other);
     }
     let committed = player

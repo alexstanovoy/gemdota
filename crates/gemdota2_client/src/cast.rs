@@ -725,7 +725,7 @@ impl ActorAnim {
         pose_errors: &mut u64,
     ) {
         let obs = unit.observation();
-        let at = frame.game_time().animation();
+        let at = frame.game_time();
         self.instance_key = unit.key();
         self.drain_markers(at, rig);
         self.last_time = at;
@@ -768,7 +768,7 @@ impl ActorAnim {
         }
 
         let beats_per_second =
-            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(frame.rate().hz());
+            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(frame.rate().per_second());
         let phase_view = obs.action_phase;
         let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
         let elapsed_beats = phase_view.map_or(0, |p| p.elapsed);
@@ -1099,7 +1099,7 @@ impl Cast {
         let mut per_model_counts: BTreeMap<(Link<Model>, u16), usize> = BTreeMap::new();
         let mut units: Vec<_> = frame.units().collect();
         units.sort_by_key(UnitSample::key);
-        let at = frame.game_time().animation();
+        let at = frame.game_time();
         for unit in units {
             let obs = unit.observation();
             let Some(template) = obs.template else {
@@ -1215,7 +1215,7 @@ impl Cast {
         let anims = &self.anims;
         let pose_errors = &mut self.pose_errors;
         let pick_errors = &mut self.pick_errors;
-        let at = frame.game_time().animation();
+        let at = frame.game_time();
         for unit in frame.units() {
             let obs = unit.observation();
             let Some(template) = obs.template else {

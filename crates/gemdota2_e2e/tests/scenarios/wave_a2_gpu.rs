@@ -100,7 +100,7 @@ fn resize_preserves_hud_and_scene() {
     presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(target_tick))),
+            Input::Transport(Control::Seek(Tick::new(target_tick))),
         )
         .unwrap();
 
@@ -212,7 +212,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
     presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(action_tick))),
+            Input::Transport(Control::Seek(Tick::new(action_tick))),
         )
         .unwrap();
     let snap = presenter.session().snapshot(at(1_000_000));
@@ -322,7 +322,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
     presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(target_tick))),
+            Input::Transport(Control::Seek(Tick::new(target_tick))),
         )
         .unwrap();
     let p1 = render_and_readback(
@@ -367,10 +367,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
     .unwrap();
 
     presenter
-        .input(
-            at(7_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(1))),
-        )
+        .input(at(7_000_000), Input::Transport(Control::Seek(Tick::new(1))))
         .unwrap();
     let p4 = render_and_readback(
         &ctx.device,

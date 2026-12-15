@@ -1,9 +1,6 @@
 //! Time is supplied by the engine. No transport ticks or frame intervals enter a segment.
+pub use gemdota2_gpu_types::GameTime;
 use std::num::NonZeroU32;
-
-/// Signed microseconds on the presented game timeline (zero at horn).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GameTime(pub i64);
 
 /// A clip interval in microseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]

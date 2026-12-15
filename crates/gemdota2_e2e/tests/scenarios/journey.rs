@@ -147,7 +147,7 @@ fn move_and_strike(player: &mut Client, other: &mut Client) -> EntityId {
     let hits = |client: &Client| {
         client.events().iter().filter(|e|matches!(e, EventKind::Damaged{source:Some(source),target,inflictor:None,..} if *target==id && *source==actor)).count()
     };
-    for _ in 0..player.app().rate().unwrap().hz() {
+    for _ in 0..player.app().rate().unwrap().per_second() {
         Client::step(player, other);
         if hits(player) > 0 {
             break;
@@ -198,12 +198,12 @@ fn click_ability(player: &mut Client) {
 
 fn follow_cast(player: &mut Client, other: &mut Client, actor: EntityId) {
     let rate = player.app().rate().unwrap();
-    let hz = u64::from(rate.hz());
+    let hz = u64::from(rate.per_second());
     let (mut track, catalog, media, follow, name) = local_call(actor, rate);
     let mut effects = EffectStream::default();
     let mut releases = Vec::new();
     let mut sampled = false;
-    for _ in 0..rate.hz() {
+    for _ in 0..rate.per_second() {
         Client::step_observing(player, other, |context| {
             track
                 .commits(context, sound::Audience::Player(0), 0, |_| None)

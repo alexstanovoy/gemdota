@@ -44,20 +44,33 @@ impl Scape {
 
 #[cfg(feature = "cook")]
 impl Cooker {
-    pub fn soundscapes(
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+    pub fn soundscapes<E: std::fmt::Display>(
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
         manifest: &str,
-    ) -> Result<Soundscapes, String> {
-        let bytes = read(manifest)?;
+    ) -> Result<Soundscapes, crate::AudioError> {
+        use crate::AudioError;
+        let bytes = read(manifest).map_err(|e| AudioError::Scoped {
+            path: manifest.to_owned(),
+            detail: e.to_string(),
+        })?;
         let files = soundscapes::manifest_files(
-            heatel::keyvalues::text(&bytes).map_err(|e| e.to_string())?,
+            heatel::keyvalues::text(&bytes).map_err(|e| AudioError::Resource(e.to_string()))?,
         );
         if files.is_empty() {
-            return Err("no soundscape scripts in manifest".into());
+            return Err(AudioError::InvalidFormat(
+                "no soundscape scripts in manifest",
+            ));
         }
         let mut scripts = Vec::new();
         for file in files {
-            let text = String::from_utf8(read(&file)?).map_err(|e| format!("{file}: {e}"))?;
+            let raw = read(&file).map_err(|e| AudioError::Scoped {
+                path: file.clone(),
+                detail: e.to_string(),
+            })?;
+            let text = String::from_utf8(raw).map_err(|e| AudioError::Scoped {
+                path: file,
+                detail: e.to_string(),
+            })?;
             scripts.push(text);
         }
         Ok(soundscapes::read_soundscapes(
@@ -67,7 +80,7 @@ impl Cooker {
 
     /// Lower the legacy wave form to the install's 2D / 3D Source 1 stacks.
     /// Unlike an NPC soundevent it has no repeated-instance limiter.
-    pub fn ambience(&mut self, scape: &Soundscape) -> Result<Scape, String> {
+    pub fn ambience(&mut self, scape: &Soundscape) -> Result<Scape, crate::AudioError> {
         let mut rows = Vec::new();
         let mut defs = Vec::new();
         for (n, entry) in scape.entries.iter().enumerate() {
@@ -157,7 +170,7 @@ impl Cooker {
         }
         self.graph
             .add_events(Value::object(defs), &mut Budget::new(4 << 20))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::AudioError::Resource(e.to_string()))?;
         Ok(Scape(rows))
     }
 }

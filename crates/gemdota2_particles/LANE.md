@@ -84,7 +84,7 @@ then the focused rerun passed after preserving departing parents through child
 initialization. Strict Clippy and wasm32 library checking passed. The browser,
 in-match hooks and a physical phone were outside these checks.
 
-Set `DOTA_DIR` to game/dota and `HEAVY` to heavy.sh. Use `--impact previous.txt`
+Set `DOTA_DIR` to game/dota and `HEAVY` to heavy.py. Use `--impact previous.txt`
 with paths stripped of their `complete ` prefix for the per-root regression check.
 
 ```sh

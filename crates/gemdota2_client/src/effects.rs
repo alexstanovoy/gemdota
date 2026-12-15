@@ -14,8 +14,8 @@ use gemdota2_draw::{
 use gemdota2_engine::api::{EffectStream, GameTime, TerrainGrid, TickContext, WorldFrame};
 use gemdota2_particles::{
     Action as FxAction, ControlPoint, ControlPoints, CpIndex, CpMask, CpuParticleSim,
-    EffectId as FxEffectId, Force as FxForce, GameTime as FxTime, Initializer as FxInit,
-    Operator as FxOp, PreEmission, Quat, Start as FxStart, Vec3 as FxVec3,
+    EffectId as FxEffectId, Force as FxForce, Initializer as FxInit, Operator as FxOp, PreEmission,
+    Quat, Start as FxStart, Vec3 as FxVec3,
     bridge::{SystemDefinition, Update as FxUpdate},
     emit::Mode as EmitMode,
     gpu::{Particle, State as FxGpuState},
@@ -321,7 +321,7 @@ impl EffectStage {
                 let quat = facing_quat(proj.facing);
                 let vel = if let Some((next_xy, dt_ticks)) = frame.projectile_next(proj.id) {
                     let next_pos = world_pos(next_xy, terrain);
-                    let scale = f32::from(frame.rate().hz()) / dt_ticks as f32;
+                    let scale = f32::from(frame.rate().per_second()) / dt_ticks as f32;
                     FxVec3::new(
                         (next_pos[0] - pos[0]) * scale,
                         (next_pos[1] - pos[1]) * scale,
@@ -363,7 +363,7 @@ impl EffectStage {
                     let raw_id = (1_u64 << 62) | self.next_projectile_id;
                     if let Some(id) = FxEffectId::new(raw_id) {
                         let start = FxStart {
-                            at: FxTime::from_micros(game_micros),
+                            at: GameTime::from_micros(game_micros),
                             id,
                             variation: (u64::from(proj.id.generation) << 32)
                                 | u64::from(proj.id.idx),

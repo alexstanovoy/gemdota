@@ -737,10 +737,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
 
     let mut t = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
     presenter
-        .input(
-            t,
-            Input::Transport(Control::Seek(Tick::from_record(seek_start))),
-        )
+        .input(t, Input::Transport(Control::Seek(Tick::new(seek_start))))
         .expect("seek before spell cast");
     presenter
         .input(t, Input::Focus(Some(SlotId(0))))
@@ -829,7 +826,7 @@ fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gp
         .after(Duration::from_nanos(1_000_000_000))
         .unwrap();
     steady
-        .input(st, Input::Transport(Control::Seek(Tick::from_record(120))))
+        .input(st, Input::Transport(Control::Seek(Tick::new(120))))
         .expect("seek to steady mid walk");
     steady
         .input(st, Input::Focus(Some(SlotId(0))))

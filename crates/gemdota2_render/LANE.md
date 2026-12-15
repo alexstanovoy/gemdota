@@ -77,7 +77,7 @@ This measures browser frame callbacks for one quad. Pixel 10 is unmeasured.
 
 Run `cargo run --release --example frame_time --features deterministic-render`
 and `cargo run --release --example frame_time`. One run per build on shared
-RTX 5090 Vulkan 610.57.04 under heavy.sh. The five bodies repeat in view with
+RTX 5090 Vulkan 610.57.04 under heavy.py. The five bodies repeat in view with
 continuous motion and a different idle key every eight samples. 1920×1080,
 2048² shadow, 11 draws, 64 warmup + 720 measured, timestamps on, snapshot off.
 Includes upload, encode, submit and a fence every frame. Measurements in µs.

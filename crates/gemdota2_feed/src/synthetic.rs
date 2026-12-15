@@ -171,7 +171,7 @@ pub fn reconnect_app(
         ServerMsg::Welcome {
             player_id: dotaoss_proto::PlayerId(2),
             slot: app.authority().seat,
-            tick_rate: app.rate().map_or(20, TickRate::hz),
+            tick_rate: app.rate().map_or(20, TickRate::per_second),
             mode: dotaoss_proto::TickMode::Lockstep,
             rejoin: dotaoss_proto::SeatKey([0; 32]),
         },
@@ -264,7 +264,7 @@ impl SessionPort for SyntheticSession {
             ServerMsg::Heard(heard) => Ok(Update::Heard(heard)),
             ServerMsg::PauseChanged { tick, pause } => {
                 self.pause = Some(pause);
-                Ok(Update::Paused(Tick::from_record(tick)))
+                Ok(Update::Paused(Tick::new(tick)))
             }
             ServerMsg::MatchOver { winner, .. } => Ok(Update::End(Outcome::Finished(winner))),
             ServerMsg::MatchAborted { reason, .. } => Ok(Update::End(Outcome::Aborted(reason))),

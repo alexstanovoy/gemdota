@@ -1588,20 +1588,57 @@ fn compile_audio_from_pack(
     ))
 }
 
+/// Errors produced when resolving or decoding a `.vsnd_c` audio clip from the mounted pack.
+#[derive(Debug, thiserror::Error)]
+pub enum AudioClipError {
+    #[error("invalid sound path {path}: {source}")]
+    InvalidPath {
+        path: String,
+        #[source]
+        source: gemdota2_assets::Error,
+    },
+    #[error("missing sound link {path}")]
+    MissingLink { path: String },
+    #[error("missing sound asset {path}")]
+    MissingAsset { path: String },
+    #[error("decode sound clip {path}: {source}")]
+    Decode {
+        path: String,
+        #[source]
+        source: gemdota2_audio::AudioError,
+    },
+}
+
 /// Lazily decode one `.vsnd_c` clip from the mounted pack on demand when a cue needs it.
 /// Returns `Ok(None)` ONLY when the clip shard is still `Pending`; returns `Err` when the clip
 /// is absent from the pack, marked `Missing`, or fails to decode.
-pub fn decode_audio_clip(pack: &Pack, assets: &Assets, path: &str) -> Result<Option<Clip>, String> {
+pub fn decode_audio_clip(
+    pack: &Pack,
+    assets: &Assets,
+    path: &str,
+) -> Result<Option<Clip>, AudioClipError> {
     let link = Link::<SourceSound>::sound(path)
         .or_else(|_| Link::<SourceSound>::sound_file(path))
-        .map_err(|e| e.to_string())?;
-    let key = pack
-        .key(link)
-        .ok_or_else(|| format!("missing sound link {path}"))?;
+        .map_err(|source| AudioClipError::InvalidPath {
+            path: path.to_owned(),
+            source,
+        })?;
+    let key = pack.key(link).ok_or_else(|| AudioClipError::MissingLink {
+        path: path.to_owned(),
+    })?;
     match assets.get(key) {
-        AssetState::Ready(sound) => Clip::decode(&sound.bytes).map(Some),
+        AssetState::Ready(sound) => {
+            Clip::decode(&sound.bytes)
+                .map(Some)
+                .map_err(|source| AudioClipError::Decode {
+                    path: path.to_owned(),
+                    source,
+                })
+        }
         AssetState::Pending => Ok(None),
-        AssetState::Missing(_) => Err(format!("missing sound asset {path}")),
+        AssetState::Missing(_) => Err(AudioClipError::MissingAsset {
+            path: path.to_owned(),
+        }),
     }
 }
 

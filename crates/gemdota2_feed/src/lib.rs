@@ -7,8 +7,8 @@ pub mod synthetic;
 
 use dotaoss_client::{
     Ingested, IssueError, IssuedOrder, Lobby, Seat, SessionError, SessionOptions, SubmitError,
-    order_legality::Verdict,
 };
+use dotaoss_core::admission::{Verdict, scan_legality};
 use dotaoss_proto::{
     ClientMsg, CodecError, LobbySlot, MAX_PAYLOAD_LEN, OutgoingOrder, PREAMBLE_LEN, PreambleError,
     REPLAY_PREAMBLE_MAGIC, RejectReason, Role, SeatIdentity, SeatKey, ServerMsg, SlotId,
@@ -18,8 +18,7 @@ use dotaoss_proto::{
 use gemdota2_engine::api::{
     AppError, AssetEvent, Authority, ClientApp, Control, Input, Instant, LobbyView, MatchSnapshot,
     Outcome, PauseRight, Perspective, Perspectives, PurchaseAvailability, Quote, QuoteParts,
-    RoutedOrder, SessionPort, Start, Tick, TickContext, TickRate, Timeline, TimingError, Update,
-    WorldError,
+    RoutedOrder, SessionPort, Start, Tick, TickContext, Timeline, TimingError, Update, WorldError,
 };
 use std::sync::Arc;
 
@@ -399,7 +398,7 @@ impl SessionPort for Session {
         };
         let start = if let ServerMsg::MatchStart { info } = &message {
             Some((
-                TickRate::announced(info).map_err(Fault::Timing)?,
+                info.tick_rate().map_err(|e| Fault::Timing(e.into()))?,
                 info.map,
                 info.rules.objectives,
                 info.rules.pregame_ticks,
@@ -439,10 +438,10 @@ impl SessionPort for Session {
                 }
                 ServerMsg::OrderReceived { seq, tick, .. } if has_session => Update::Receipt {
                     seq,
-                    earliest: Tick::from_record(tick),
+                    earliest: Tick::new(tick),
                 },
                 ServerMsg::Heard(heard) => Update::Heard(heard),
-                ServerMsg::PauseChanged { tick, .. } => Update::Paused(Tick::from_record(tick)),
+                ServerMsg::PauseChanged { tick, .. } => Update::Paused(Tick::new(tick)),
                 ServerMsg::Ping => Update::Ping,
                 _ => Update::Other,
             },
@@ -472,15 +471,13 @@ impl SessionPort for Session {
             Ingested::TickComplete { .. } => {
                 let session = seat.session().ok_or(Fault::IncompleteTick)?;
                 let view = session.current_arc().ok_or(Fault::IncompleteTick)?;
-                let scan = view.viewer.and_then(|team| session.scan(team)).map(|side| {
-                    gemdota2_engine::api::ScanState {
+                let scan = view
+                    .viewer
+                    .and_then(|team| session.scan_state(team))
+                    .map(|side| gemdota2_engine::api::ScanState {
                         charges: side.ledger.charges,
-                        available: matches!(
-                            dotaoss_client::order_legality::scan_legality(Some(&side)),
-                            Verdict::Legal
-                        ),
-                    }
-                });
+                        available: matches!(scan_legality(Some(side)), Verdict::Legal),
+                    });
                 Update::Complete {
                     scan,
                     view: Arc::clone(view),

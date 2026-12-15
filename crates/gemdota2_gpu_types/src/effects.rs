@@ -1,8 +1,8 @@
 use core::num::NonZeroU64;
 
-/// Signed game microseconds. Paused ticks must pass an unchanged instant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct GameTime(i64);
+/// Signed presented game microseconds (zero at horn). Paused ticks must pass an unchanged instant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GameTime(pub i64);
 
 impl GameTime {
     pub const fn from_micros(value: i64) -> Self {

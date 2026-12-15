@@ -28,6 +28,7 @@ cook = [
     "dep:dotaoss_replay",
     "dep:resvg",
     "dep:gemdota2_audio",
+    "dep:tracing",
 ]
 
 [dependencies]
@@ -52,6 +53,7 @@ dotaoss_proto = { workspace = true, optional = true }
 dotaoss_replay = { workspace = true, features = ["reader"], optional = true }
 resvg = { workspace = true, optional = true }
 gemdota2_audio = { workspace = true, features = ["cook"], optional = true }
+tracing = { workspace = true, features = ["std"], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 dotadem.workspace = true

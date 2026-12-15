@@ -371,10 +371,8 @@ fn unit_damage_armor(unit: &UnitView, rate: TickRate) -> hud::UnitDamageArmor {
     });
 
     let attrs = unit.attributes;
-    let dota_rate =
-        dotaoss_proto::TickRate::new(rate.hz()).unwrap_or(dotaoss_proto::TickRate::DOTA);
-    let attr_regen = dotaoss_core::attribute_regen_at(attrs, dota_rate);
-    let per_sec = i64::from(dota_rate.per_second());
+    let attr_regen = dotaoss_core::attribute_regen_at(attrs, rate);
+    let per_sec = i64::from(rate.per_second());
     let str_hp_regen_t = fixed_to_tenths(Fixed {
         raw: (i64::from(attr_regen.hp.raw) * per_sec)
             .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
@@ -450,7 +448,7 @@ fn edge(ui: &Ui, host: PanelId, anchor: PanelId, fallback: hud::Edge) -> hud::Ed
 
 fn ticks_to_secs(ticks: u32, rate: TickRate) -> u16 {
     ticks
-        .div_ceil(u32::from(rate.hz()))
+        .div_ceil(u32::from(rate.per_second()))
         .min(u32::from(u16::MAX)) as u16
 }
 

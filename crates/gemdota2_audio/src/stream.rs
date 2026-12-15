@@ -125,11 +125,13 @@ impl Media {
     }
     /// Select bounded pages for long MP3s and preflight short PCM before decode.
     /// Invoked on the worker, independently of display and device callbacks.
-    pub fn load(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), String> {
+    pub fn load(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         if bytes.len() > crate::clip::MAX_ENCODED_BYTES {
-            return Err("encoded clip too large".into());
+            return Err(AudioError::LimitExceeded("encoded clip too large"));
         }
-        let sound = Sound::parse(bytes, &mut Budget::new(16 << 20)).map_err(|e| e.to_string())?;
+        let sound = Sound::parse(bytes, &mut Budget::new(16 << 20))
+            .map_err(|e| AudioError::Resource(e.to_string()))?;
         let bytes_needed = sound
             .samples()
             .saturating_mul(u64::from(sound.channels()))
@@ -141,47 +143,54 @@ impl Media {
             return self.stream(id, bytes);
         }
         if bytes_needed > (self.limit - self.used) as u64 {
-            return Err("resident PCM budget exhausted".into());
+            return Err(AudioError::BudgetExceeded("resident PCM budget exhausted"));
         }
-        self.insert(id, Clip::decode(bytes)?).map_err(str::to_owned)
+        self.insert(id, Clip::decode(bytes)?)
+            .map_err(AudioError::InvalidFormat)
     }
     /// Register one original VSND without materializing its full decoded body.
-    pub fn stream(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), String> {
+    pub fn stream(&mut self, id: ClipId, bytes: &[u8]) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         if self.clips.contains_key(&id) {
-            return Err("duplicate clip registration".into());
+            return Err(AudioError::DuplicateClip);
         }
         if self.streams.len() >= MAX_STREAMS {
-            return Err("too many active streaming decoders".into());
+            return Err(AudioError::LimitExceeded(
+                "too many active streaming decoders",
+            ));
         }
         if bytes.len() > self.encoded_limit - self.encoded
             || bytes.len() > crate::clip::MAX_ENCODED_BYTES
         {
-            return Err("stream exceeds encoded budget".into());
+            return Err(AudioError::BudgetExceeded("stream exceeds encoded budget"));
         }
         let mut budget = Budget::new(16 << 20);
-        let sound = Sound::parse(bytes, &mut budget).map_err(|e| e.to_string())?;
+        let sound =
+            Sound::parse(bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
         if sound.format() != SoundFormat::Mp3 {
-            return Err("streaming requires an MP3 VSND".into());
+            return Err(AudioError::UnsupportedFormat(
+                "streaming requires an MP3 VSND",
+            ));
         }
         let channels = usize::from(sound.channels());
         let samples = PAGE as usize * PAGES * channels;
         if samples * size_of::<f32>() > self.limit - self.used {
-            return Err("stream exceeds PCM budget".into());
+            return Err(AudioError::BudgetExceeded("stream exceeds PCM budget"));
         }
         let file = sound.file().into_owned();
         let encoded = file.len();
-        let input =
-            nanomp3::Reader::<_, f32>::new(Cursor::new(file)).map_err(|_| "invalid MP3 stream")?;
+        let input = nanomp3::Reader::<_, f32>::new(Cursor::new(file))
+            .map_err(|_| AudioError::InvalidFormat("invalid MP3 stream"))?;
         let frames = input
             .total_samples()
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| *n > 0)
-            .ok_or("invalid MP3 duration")?;
+            .ok_or(AudioError::InvalidFormat("invalid MP3 duration"))?;
         if !matches!(channels, 1 | 2)
             || input.channels().map(|v| v as usize) != Some(channels)
             || input.sample_rate() != sound.sample_rate()
         {
-            return Err("MP3 format differs from VSND".into());
+            return Err(AudioError::InvalidFormat("MP3 format differs from VSND"));
         }
         let clip = Clip::stream_header(bytes, &sound, frames, &mut budget)?;
         let mut stream = Stream {
@@ -195,7 +204,7 @@ impl Media {
             next: 0,
             slot: 0,
         };
-        stream.ensure(0)?;
+        stream.ensure(0).map_err(AudioError::InvalidFormat)?;
         self.clips.insert(id, Arc::new(clip));
         self.encoded += encoded;
         self.used += samples * size_of::<f32>();

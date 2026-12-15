@@ -47,13 +47,14 @@ impl Port {
 }
 
 #[cfg(feature = "cook")]
-fn port(value: &Value, depth: u8) -> Result<Port, String> {
+fn port(value: &Value, depth: u8) -> Result<Port, crate::AudioError> {
+    use crate::AudioError;
     if depth > 4 {
-        return Err("excessive operator array depth".into());
+        return Err(AudioError::LimitExceeded("excessive operator array depth"));
     }
     if let Some(s) = value.as_str() {
         if s.len() > 4096 {
-            return Err("operator string too long".into());
+            return Err(AudioError::LimitExceeded("operator string too long"));
         }
         if let Some((op, field)) = s.strip_prefix('@').and_then(|s| s.split_once('.')) {
             return Ok(Port::Link(op.into(), field.into(), usize::MAX));
@@ -101,7 +102,7 @@ fn port(value: &Value, depth: u8) -> Result<Port, String> {
         return Ok(Port::Empty);
     };
     if list.len() > 4096 {
-        return Err("operator array too long".into());
+        return Err(AudioError::LimitExceeded("operator array too long"));
     }
     Ok(Port::List(
         list.into_iter()
@@ -152,7 +153,8 @@ impl Catalog {
         graph: &SoundEventGraph,
         routing: Routing,
         roots: impl IntoIterator<Item = &'a str>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, crate::AudioError> {
+        use crate::AudioError;
         let mut bank = Self {
             events: Vec::new(),
             names: BTreeMap::new(),
@@ -169,7 +171,7 @@ impl Catalog {
             pending.insert(
                 *names
                     .get(&root.to_ascii_lowercase())
-                    .ok_or_else(|| format!("unknown soundevent {root}"))?,
+                    .ok_or_else(|| AudioError::Validation(format!("unknown soundevent {root}")))?,
             );
         }
         let mut clips = BTreeMap::new();
@@ -178,21 +180,21 @@ impl Catalog {
                 continue;
             }
             if bank.events.len() >= 131072 {
-                return Err("event catalogue limit".into());
+                return Err(AudioError::LimitExceeded("event catalogue limit"));
             }
             let event = graph
                 .resolve(name)
-                .map_err(|e| e.to_string())?
-                .ok_or("missing event")?;
+                .map_err(|e| AudioError::Resource(e.to_string()))?
+                .ok_or(AudioError::InvalidFormat("missing event"))?;
             let stack = event
                 .kind()
-                .ok_or_else(|| format!("{name}: missing type"))?;
+                .ok_or_else(|| AudioError::Validation(format!("{name}: missing type")))?;
             let mut params = Fields::new();
             for source in std::iter::once(name).chain(event.base_chain()) {
                 let def = graph
                     .event_definition(source)
                     .and_then(Value::as_object)
-                    .ok_or("missing event base")?;
+                    .ok_or(AudioError::InvalidFormat("missing event base"))?;
                 for (k, v) in def.iter() {
                     if !matches!(k, "base" | "type") && !params.contains_key(k) {
                         params.insert(k.into(), port(v, 0)?);
@@ -209,7 +211,7 @@ impl Catalog {
                 let mut files = Vec::new();
                 for file in track.files() {
                     if files.len() >= 4096 {
-                        return Err(format!("{name}: too many variants"));
+                        return Err(AudioError::Validation(format!("{name}: too many variants")));
                     }
                     let Some(path) = file.compiled_path() else {
                         continue;
@@ -312,17 +314,20 @@ impl Catalog {
         g: &SoundEventGraph,
         stack: &str,
         chain: &mut Vec<Text>,
-    ) -> Result<(), String> {
+    ) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         if chain.len() >= 16 || chain.iter().any(|s| &**s == stack) {
-            return Err(format!("recursive stack import {stack}"));
+            return Err(AudioError::Validation(format!(
+                "recursive stack import {stack}"
+            )));
         }
         if self.stacks.contains_key(stack) {
             return Ok(());
         }
         let ops = g
             .stack_operators(stack, &mut Budget::new(8 << 20))
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("missing sound stack {stack}"))?;
+            .map_err(|e| AudioError::Resource(e.to_string()))?
+            .ok_or_else(|| AudioError::Validation(format!("missing sound stack {stack}")))?;
         chain.push(stack.into());
         let mut program = Vec::new();
         for op in ops {
@@ -331,7 +336,7 @@ impl Catalog {
             for (key, v) in op
                 .fields
                 .as_object()
-                .ok_or("missing operator definition")?
+                .ok_or(AudioError::InvalidFormat("missing operator definition"))?
                 .iter()
             {
                 match key {
@@ -403,7 +408,11 @@ impl Catalog {
         Ok(())
     }
 
-    fn targets<'a>(&'a self, stack: &'a str, params: &'a Fields) -> Result<Vec<&'a str>, String> {
+    fn targets<'a>(
+        &'a self,
+        stack: &'a str,
+        params: &'a Fields,
+    ) -> Result<Vec<&'a str>, crate::AudioError> {
         let mut names = Vec::new();
         let mut pending = vec![stack];
         let mut visited = BTreeSet::new();

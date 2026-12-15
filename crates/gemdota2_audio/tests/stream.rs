@@ -37,7 +37,7 @@ fn long_stock_music_stream_matches_whole_decode_across_seeks_wrap_and_a_tiny_pcm
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     e.submit(Cue {
         event,
@@ -99,12 +99,14 @@ fn long_stock_music_stream_matches_whole_decode_across_seeks_wrap_and_a_tiny_pcm
         Media::with_budgets(256 << 10, 1024)
             .stream(id, &bytes)
             .unwrap_err()
+            .to_string()
             .contains("encoded budget")
     );
     assert!(
         Media::with_budgets(1024, 8 << 20)
             .stream(id, &bytes)
             .unwrap_err()
+            .to_string()
             .contains("PCM budget")
     );
 }
@@ -135,14 +137,14 @@ fn mobile_worker_automatically_pages_a_long_track_into_the_device_ring() {
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     e.submit(Cue {
         event,
         request: Request {
             epoch: Epoch::default(),
             key: Key::default(),
-            at: Time::Game(GameTime::default()),
+            at: Time::Game(AudioTime::default()),
             source: Some(Source::Listener),
             audience: Audience::Public,
         },

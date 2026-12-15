@@ -47,7 +47,7 @@ fn installed_speaker_accumulator_uses_only_the_projected_group_and_rechecks_ever
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let follows = [1, 2].map(|name| Follow {
         subject: Subject {
@@ -148,7 +148,7 @@ fn ui_panner_uses_the_stereo_curve_and_an_explicit_bypass() {
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     for (i, name) in ["pan", "bypass"].into_iter().enumerate() {
         e.submit(Cue {

@@ -834,7 +834,7 @@ impl MenuStage {
             .filter(|p| p.name.as_deref().is_some_and(|n| n.starts_with("Card")))
             .count();
         self.hero_count = hero_count;
-        let mut surface = UiSurface::new(&dash.ui, Vec::new(), regions).map_err(ClientError::Ui)?;
+        let mut surface = UiSurface::new(&dash.ui, Vec::new(), regions)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
         self.dashboard = Some((dash, surface));
@@ -848,8 +848,7 @@ impl MenuStage {
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
-        let mut surface =
-            UiSurface::new(&settings.ui, Vec::new(), regions).map_err(ClientError::Ui)?;
+        let mut surface = UiSurface::new(&settings.ui, Vec::new(), regions)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
         self.settings = Some((settings, surface));
@@ -862,7 +861,7 @@ impl MenuStage {
         screen: SelectionScreen,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
-        let surface = UiSurface::new(screen.ui(), Vec::new(), regions).map_err(ClientError::Ui)?;
+        let surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
         self.selection = Some((screen, surface));
         Ok(())
     }
@@ -874,8 +873,7 @@ impl MenuStage {
         texture_regions: Vec<Option<PaintRegion>>,
         regions: BTreeMap<String, PaintRegion>,
     ) -> Result<(), ClientError> {
-        let mut surface =
-            UiSurface::new(screen.ui(), Vec::new(), regions).map_err(ClientError::Ui)?;
+        let mut surface = UiSurface::new(screen.ui(), Vec::new(), regions)?;
         surface.texture_links = texture_links;
         surface.texture_regions = texture_regions;
         self.selection = Some((screen, surface));
@@ -894,19 +892,17 @@ impl MenuStage {
         if let Some((dash, surface)) = &mut self.dashboard {
             surface.texture_regions = texture_regions.to_vec();
             surface.regions.extend(regions.clone());
-            surface.invalidate(&dash.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&dash.ui)?;
         }
         if let Some((settings, surface)) = &mut self.settings {
             surface.texture_regions = texture_regions.to_vec();
             surface.regions.extend(regions.clone());
-            surface.invalidate(&settings.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&settings.ui)?;
         }
         if let Some((selection, surface)) = &mut self.selection {
             surface.texture_regions = texture_regions.to_vec();
             surface.regions.extend(regions.clone());
-            surface
-                .invalidate(selection.ui())
-                .map_err(ClientError::Ui)?;
+            surface.invalidate(selection.ui())?;
         }
         Ok(())
     }
@@ -1086,34 +1082,34 @@ impl MenuStage {
 
     pub fn invalidate(&mut self) -> Result<(), ClientError> {
         if let Some((dash, surface)) = &mut self.dashboard {
-            surface.invalidate(&dash.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&dash.ui)?;
         }
         if let Some((settings, surface)) = &mut self.settings {
-            surface.invalidate(&settings.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&settings.ui)?;
         }
         if let Some((screen, surface)) = &mut self.selection {
-            surface.invalidate(screen.ui()).map_err(ClientError::Ui)?;
+            surface.invalidate(screen.ui())?;
         }
         Ok(())
     }
 
     pub fn invalidate_dashboard(&mut self) -> Result<(), ClientError> {
         if let Some((dash, surface)) = &mut self.dashboard {
-            surface.invalidate(&dash.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&dash.ui)?;
         }
         Ok(())
     }
 
     pub fn invalidate_settings(&mut self) -> Result<(), ClientError> {
         if let Some((settings, surface)) = &mut self.settings {
-            surface.invalidate(&settings.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&settings.ui)?;
         }
         Ok(())
     }
 
     pub fn invalidate_selection(&mut self) -> Result<(), ClientError> {
         if let Some((screen, surface)) = &mut self.selection {
-            surface.invalidate(screen.ui()).map_err(ClientError::Ui)?;
+            surface.invalidate(screen.ui())?;
         }
         Ok(())
     }
@@ -1198,13 +1194,13 @@ impl MenuStage {
         if let Some((dash, surface)) = &mut self.dashboard
             && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut dash.ui, shared)
         {
-            surface.invalidate(&dash.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&dash.ui)?;
             changed = true;
         }
         if let Some((settings, surface)) = &mut self.settings
             && crate::hydrate::register_ui_stock_image_sizes(pack, assets, &mut settings.ui, shared)
         {
-            surface.invalidate(&settings.ui).map_err(ClientError::Ui)?;
+            surface.invalidate(&settings.ui)?;
             changed = true;
         }
         if let Some((selection, surface)) = &mut self.selection
@@ -1215,9 +1211,7 @@ impl MenuStage {
                 shared,
             )
         {
-            surface
-                .invalidate(selection.ui())
-                .map_err(ClientError::Ui)?;
+            surface.invalidate(selection.ui())?;
             changed = true;
         }
         Ok(changed)
@@ -2142,9 +2136,7 @@ impl MenuStage {
                 .ui
                 .present(UiTime::from_micros(at.nanos() / 1000))
                 .map_err(|e| ClientError::Ui(format!("settings present: {e:?}")))?;
-            let detected = surface
-                .refresh_with_offscreen(&settings.ui, available)
-                .map_err(ClientError::Ui)?;
+            let detected = surface.refresh_with_offscreen(&settings.ui, available)?;
             return Ok(Some((surface.overlay_frame(page_keys), detected)));
         }
         match phase {
@@ -2155,9 +2147,7 @@ impl MenuStage {
                 let Some((screen, surface)) = &mut self.selection else {
                     return Ok(None);
                 };
-                let detected = surface
-                    .refresh_with_offscreen(screen.ui(), available)
-                    .map_err(ClientError::Ui)?;
+                let detected = surface.refresh_with_offscreen(screen.ui(), available)?;
                 Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
             Phase::Offline | Phase::Connecting | Phase::Lobby | Phase::Disconnected => {
@@ -2167,9 +2157,7 @@ impl MenuStage {
                 let Some((dash, surface)) = &mut self.dashboard else {
                     return Ok(None);
                 };
-                let detected = surface
-                    .refresh_with_offscreen(&dash.ui, available)
-                    .map_err(ClientError::Ui)?;
+                let detected = surface.refresh_with_offscreen(&dash.ui, available)?;
                 Ok(Some((surface.overlay_frame(page_keys), detected)))
             }
             Phase::Starting | Phase::Playing | Phase::Ended(_) => Ok(None),

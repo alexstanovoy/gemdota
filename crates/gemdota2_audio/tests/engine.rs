@@ -55,7 +55,7 @@ fn engine(bank: &Arc<Catalog>) -> AudioEngine {
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     )
 }
 fn follow(id: u64) -> Follow {
@@ -263,7 +263,7 @@ fn policy_frozen_game_marker_ui_cancel_epoch_fence_and_frame_schedule_are_exact(
     let run = |split: bool| {
         let mut e = engine(&bank);
         let mut game = cue(bank.event(ROOTS[2]).unwrap(), 11, 0, Source::Listener);
-        game.request.at = Time::Game(GameTime::ticks(12, 16384, NonZeroU32::new(30).unwrap()));
+        game.request.at = Time::Game(AudioTime::ticks(12, 16384, NonZeroU32::new(30).unwrap()));
         e.submit(game).unwrap();
         let cancelled = cue(bank.event(ROOTS[3]).unwrap(), 12, 10000, Source::Listener);
         e.submit(cancelled).unwrap();
@@ -307,7 +307,7 @@ fn policy_frozen_game_marker_ui_cancel_epoch_fence_and_frame_schedule_are_exact(
                 perspective: 2,
             },
             Sample(0),
-            GameTime::default(),
+            AudioTime::default(),
             End::Seek,
         )
         .unwrap();
@@ -527,7 +527,7 @@ fn readiness_rechecks_the_latest_public_position_and_keeps_game_phase_across_rat
     e.project(Epoch::default(), view).unwrap();
     let event = bank.event(ROOTS[2]).unwrap();
     let mut request = cue(event, 1, 0, Source::Follow(follow(1)));
-    request.request.at = Time::Game(GameTime::default());
+    request.request.at = Time::Game(AudioTime::default());
     e.submit(request).unwrap();
     e.advance(Sample(480), &media).unwrap();
     e.set_rate(Rate::PAUSED).unwrap();

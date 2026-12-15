@@ -151,11 +151,14 @@ pub(crate) fn fixed(number: f32) -> i64 {
 
 impl Routing {
     #[cfg(feature = "cook")]
-    pub fn read(bytes: &[u8], main_graph: Option<&[u8]>) -> Result<Self, String> {
-        let source =
-            read_sound_mixer(bytes, &mut Budget::new(16 << 20)).map_err(|e| e.to_string())?;
+    pub fn read(bytes: &[u8], main_graph: Option<&[u8]>) -> Result<Self, crate::AudioError> {
+        use crate::AudioError;
+        let source = read_sound_mixer(bytes, &mut Budget::new(16 << 20))
+            .map_err(|e| AudioError::Resource(e.to_string()))?;
         if source.groups.is_empty() || source.groups.len() > GROUPS || source.mixes.is_empty() {
-            return Err("expected 1..=32 groups and a base mix".into());
+            return Err(AudioError::InvalidFormat(
+                "expected 1..=32 groups and a base mix",
+            ));
         }
         let mut rules = Self {
             groups: source
@@ -181,7 +184,7 @@ impl Routing {
                 .groups
                 .iter()
                 .position(|g| g.name.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("unknown mix group {name}"))
+                .ok_or_else(|| AudioError::Validation(format!("unknown mix group {name}")))
         };
         let gain = |level: &GroupLevel| level.volume * (1. - level.mute);
         for mix in source.mixes {

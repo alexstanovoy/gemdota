@@ -69,12 +69,13 @@ pub(crate) enum MixCommand {
     },
 }
 #[cfg(feature = "cook")]
-pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), String> {
-    let resource = Resource::parse(bytes).map_err(|e| e.to_string())?;
+pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), crate::AudioError> {
+    use crate::AudioError;
+    let resource = Resource::parse(bytes).map_err(|e| AudioError::Resource(e.to_string()))?;
     let root = resource
         .kv3(b"DATA")
-        .ok_or("VMIX graph has no DATA")?
-        .map_err(|e| e.to_string())?
+        .ok_or(AudioError::InvalidFormat("VMIX graph has no DATA"))?
+        .map_err(|e| AudioError::Resource(e.to_string()))?
         .root;
     let graph = root
         .get("Graphs")
@@ -82,19 +83,21 @@ pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), Strin
         .unwrap_or_default()
         .iter()
         .find(|g| g.get("m_bIsMainGraph") == Some(&Value::Bool(true)))
-        .ok_or("VMIX main graph missing")?;
+        .ok_or(AudioError::InvalidFormat("VMIX main graph missing"))?;
     let descriptors = graph
         .get("m_Submixes")
         .and_then(Value::as_array)
-        .ok_or("VMIX submixes missing")?;
+        .ok_or(AudioError::InvalidFormat("VMIX submixes missing"))?;
     if descriptors.len() > 32 {
-        return Err("VMIX exceeds 32 submixes".into());
+        return Err(AudioError::LimitExceeded("VMIX exceeds 32 submixes"));
     }
     let mut masks = Vec::new();
     let mut explicit = 0u32;
     for s in descriptors {
-        let name = text(s, "m_name").ok_or("unnamed VMIX submix")?;
-        let mask = match text(s, "m_nSendOperator").ok_or("VMIX send operator missing")? {
+        let name = text(s, "m_name").ok_or(AudioError::InvalidFormat("unnamed VMIX submix"))?;
+        let mask = match text(s, "m_nSendOperator")
+            .ok_or(AudioError::InvalidFormat("VMIX send operator missing"))?
+        {
             "MIXGROUP_VOICES" => mix
                 .groups
                 .iter()
@@ -117,7 +120,11 @@ pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), Strin
                     .fold(0, |mask, (i, _)| mask | (1 << i))
             }
             "INVERSE_TOTAL_SEND" | "NO_VOICES" => 0,
-            other => return Err(format!("unsupported VMIX send operator {other}")),
+            other => {
+                return Err(AudioError::InvalidValue(format!(
+                    "unsupported VMIX send operator {other}"
+                )));
+            }
         };
         explicit |= mask;
         masks.push(mask);
@@ -132,8 +139,13 @@ pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), Strin
         .and_then(Value::as_array)
         .unwrap_or_default()
     {
-        let d = p.get("m_desc").ok_or("VMIX processor has no descriptor")?;
-        let n = |key| num(d, key).ok_or_else(|| format!("VMIX dynamics lacks {key}"));
+        let d = p.get("m_desc").ok_or(AudioError::InvalidFormat(
+            "VMIX processor has no descriptor",
+        ))?;
+        let n = |key| {
+            num(d, key)
+                .ok_or_else(|| AudioError::InvalidValue(format!("VMIX dynamics lacks {key}")))
+        };
         match text(p, "_class") {
             Some("CVMixDynamicsProcessorDesc") => mix.dynamics.push(Dynamics {
                 threshold: n("m_fldbCompressionThreshold")?,
@@ -149,108 +161,124 @@ pub(super) fn read_dynamics(bytes: &[u8], mix: &mut Routing) -> Result<(), Strin
             Some("CVMixPresetDSPProcessorDesc") if text(d, "m_effectName") == Some("core.null") => {
                 mix.dynamics.push(Dynamics::default())
             }
-            other => return Err(format!("unsupported VMIX processor {other:?}")),
+            other => {
+                return Err(AudioError::InvalidValue(format!(
+                    "unsupported VMIX processor {other:?}"
+                )));
+            }
         }
     }
     if mix.dynamics.len() > 32 {
-        return Err("VMIX exceeds 32 processors".into());
+        return Err(AudioError::LimitExceeded("VMIX exceeds 32 processors"));
     }
     let raw_heap = graph
         .get("m_heap")
         .and_then(|v| v.get("m_storage"))
         .and_then(Value::as_array)
-        .ok_or("VMIX heap missing")?;
+        .ok_or(AudioError::InvalidFormat("VMIX heap missing"))?;
     if raw_heap.len() > 256 {
-        return Err("VMIX heap exceeds 256 values".into());
+        return Err(AudioError::LimitExceeded("VMIX heap exceeds 256 values"));
     }
     let mut heap = vec![0.0; raw_heap.len()];
-    let mut value = |r: Option<&Value>| -> Result<MixValue, String> {
+    let mut value = |r: Option<&Value>| -> Result<MixValue, AudioError> {
         let Some(r) = r else {
-            return Err("VMIX value reference missing".into());
+            return Err(AudioError::InvalidFormat("VMIX value reference missing"));
         };
         match text(r, "category") {
             Some("NULL_POINTER") => Ok(MixValue::Constant(1.0)),
             Some("HEAP_OFFSET") => {
-                let i = num(r, "index").ok_or("VMIX heap index missing")? as usize;
+                let i = num(r, "index")
+                    .ok_or(AudioError::InvalidFormat("VMIX heap index missing"))?
+                    as usize;
                 let raw = raw_heap
                     .get(i)
                     .and_then(Value::as_u64)
-                    .ok_or("invalid VMIX heap offset")?;
+                    .ok_or(AudioError::InvalidFormat("invalid VMIX heap offset"))?;
                 let number = f32::from_bits(raw as u32);
                 if !number.is_finite() {
-                    return Err("nonfinite VMIX scalar".into());
+                    return Err(AudioError::InvalidFormat("nonfinite VMIX scalar"));
                 }
                 heap[i] = number;
                 Ok(MixValue::Heap(i as u8))
             }
-            other => Err(format!("unsupported VMIX scalar reference {other:?}")),
+            other => Err(AudioError::InvalidValue(format!(
+                "unsupported VMIX scalar reference {other:?}"
+            ))),
         }
     };
     let mut commands = Vec::new();
     for c in graph
         .get("m_MixCommands")
         .and_then(Value::as_array)
-        .ok_or("VMIX commands missing")?
+        .ok_or(AudioError::InvalidFormat("VMIX commands missing"))?
     {
-        let index = |key| -> Result<u8, String> {
+        let index = |key| -> Result<u8, AudioError> {
             let i = c
                 .get(key)
                 .and_then(|v| num(v, "index"))
-                .ok_or("VMIX submix index missing")? as usize;
+                .ok_or(AudioError::InvalidFormat("VMIX submix index missing"))?
+                as usize;
             if i >= descriptors.len() {
-                return Err("invalid VMIX submix index".into());
+                return Err(AudioError::InvalidFormat("invalid VMIX submix index"));
             }
             Ok(i as u8)
         };
-        let processor = || -> Result<u8, String> {
-            let i = num(c, "processor").ok_or("VMIX processor index missing")? as usize;
+        let processor = || -> Result<u8, AudioError> {
+            let i = num(c, "processor")
+                .ok_or(AudioError::InvalidFormat("VMIX processor index missing"))?
+                as usize;
             if i >= mix.dynamics.len() {
-                return Err("invalid VMIX processor index".into());
+                return Err(AudioError::InvalidFormat("invalid VMIX processor index"));
             }
             Ok(i as u8)
         };
         use MixCommand::*;
-        let command = match text(c, "command").ok_or("VMIX command missing")? {
-            "CMD_SUBMIX_COPY" => Copy {
-                source: index("inputSubmix0")?,
-                target: index("outputSubmix")?,
-                gain: value(c.get("m_nInputValue0"))?,
-            },
-            "CMD_SUBMIX_ACCUMULATE" => Accumulate {
-                source: index("inputSubmix0")?,
-                target: index("outputSubmix")?,
-                gain: value(c.get("m_nInputValue0"))?,
-            },
-            "CMD_SUBMIX_PROCESS" => Process {
-                source: index("inputSubmix0")?,
-                target: index("outputSubmix")?,
-                processor: processor()?,
-            },
-            "CMD_SUBMIX_GENERATE_SIDECHAIN" => Sidechain {
-                source: index("inputSubmix0")?,
-                processor: processor()?,
-            },
-            name @ ("CMD_CONTROL_COPY" | "CMD_CONTROL_COND_COPY_IF_NEGATIVE") => {
-                let MixValue::Heap(target) = value(c.get("m_nInputValue0"))? else {
-                    return Err("VMIX control target is not heap".into());
-                };
-                ControlCopy {
-                    source: value(c.get("m_nInputValue1"))?,
-                    target,
-                    only_negative: name == "CMD_CONTROL_COND_COPY_IF_NEGATIVE",
+        let command =
+            match text(c, "command").ok_or(AudioError::InvalidFormat("VMIX command missing"))? {
+                "CMD_SUBMIX_COPY" => Copy {
+                    source: index("inputSubmix0")?,
+                    target: index("outputSubmix")?,
+                    gain: value(c.get("m_nInputValue0"))?,
+                },
+                "CMD_SUBMIX_ACCUMULATE" => Accumulate {
+                    source: index("inputSubmix0")?,
+                    target: index("outputSubmix")?,
+                    gain: value(c.get("m_nInputValue0"))?,
+                },
+                "CMD_SUBMIX_PROCESS" => Process {
+                    source: index("inputSubmix0")?,
+                    target: index("outputSubmix")?,
+                    processor: processor()?,
+                },
+                "CMD_SUBMIX_GENERATE_SIDECHAIN" => Sidechain {
+                    source: index("inputSubmix0")?,
+                    processor: processor()?,
+                },
+                name @ ("CMD_CONTROL_COPY" | "CMD_CONTROL_COND_COPY_IF_NEGATIVE") => {
+                    let MixValue::Heap(target) = value(c.get("m_nInputValue0"))? else {
+                        return Err(AudioError::InvalidFormat("VMIX control target is not heap"));
+                    };
+                    ControlCopy {
+                        source: value(c.get("m_nInputValue1"))?,
+                        target,
+                        only_negative: name == "CMD_CONTROL_COND_COPY_IF_NEGATIVE",
+                    }
                 }
-            }
-            "CMD_SUBMIX_OUTPUTx2" => Output {
-                source: index("inputSubmix0")?,
-                other: index("inputSubmix1")?,
-                gain: value(c.get("m_nInputValue0"))?,
-                other_gain: value(c.get("m_nInputValue1"))?,
-            },
-            "CMD_SUBMIX_DEBUG" | "CMD_SUBMIX_METER" => continue,
-            other => return Err(format!("unsupported VMIX command {other}")),
-        };
+                "CMD_SUBMIX_OUTPUTx2" => Output {
+                    source: index("inputSubmix0")?,
+                    other: index("inputSubmix1")?,
+                    gain: value(c.get("m_nInputValue0"))?,
+                    other_gain: value(c.get("m_nInputValue1"))?,
+                },
+                "CMD_SUBMIX_DEBUG" | "CMD_SUBMIX_METER" => continue,
+                other => {
+                    return Err(AudioError::InvalidValue(format!(
+                        "unsupported VMIX command {other}"
+                    )));
+                }
+            };
         if commands.len() >= 256 {
-            return Err("VMIX exceeds 256 commands".into());
+            return Err(AudioError::LimitExceeded("VMIX exceeds 256 commands"));
         }
         commands.push(command);
     }

@@ -36,7 +36,7 @@ pub(super) fn find_exact_tick_boundary(
 ) -> Option<(Instant, u32)> {
     let base_frame = client.match_snapshot(start).frame?;
     let target_tick = base_frame.header().tick + 1;
-    let hz = u64::from(base_frame.rate().hz().max(1));
+    let hz = u64::from(base_frame.rate().per_second().max(1));
     let mut lo = start.nanos();
     let mut hi = lo + (2_u64 * 1_000_000_000).div_ceil(hz);
     let end_tick = client
@@ -202,7 +202,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     recorded_client
         .input(
             spec_eval_at,
-            Input::Transport(Control::Seek(Tick::from_record(spec_tick))),
+            Input::Transport(Control::Seek(Tick::new(spec_tick))),
         )
         .expect("seek recording to live Spectator tick");
     recorded_client
@@ -359,7 +359,7 @@ fn live_and_recorded_links_produce_identical_draw_frames() {
     rec_rad_client
         .input(
             rad_eval_at,
-            Input::Transport(Control::Seek(Tick::from_record(rad_tick))),
+            Input::Transport(Control::Seek(Tick::new(rad_tick))),
         )
         .expect("seek recording to live Radiant tick");
     rec_rad_client
@@ -470,7 +470,7 @@ fn shard_arrival_order_and_remount_are_deterministic() {
         client
             .input(
                 eval_at,
-                Input::Transport(Control::Seek(Tick::from_record(cast_tick))),
+                Input::Transport(Control::Seek(Tick::new(cast_tick))),
             )
             .expect("seek to cast tick");
         client

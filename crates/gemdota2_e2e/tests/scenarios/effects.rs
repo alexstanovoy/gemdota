@@ -13,7 +13,7 @@ pub(super) mod device;
 #[test]
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     let now = Clock::new(Manual::default()).now().unwrap();
-    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 3, now);
+    let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 3, now);
     let actor = EntityId {
         idx: 12,
         generation: 4,
@@ -178,7 +178,7 @@ fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
     };
     let actor = actor_unit.id;
 
-    let rate = TickRate::synthetic(30).unwrap();
+    let rate = TickRate::new(30).unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 1, now);
     let terrain = TerrainGrid::default();
     let tick_ns = 1_000_000_000_u64 / 30;

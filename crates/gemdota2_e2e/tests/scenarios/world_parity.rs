@@ -247,10 +247,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
 
     // A) Day hero framing at tick 1080 (Axe in real mid-lane combat).
     presenter
-        .input(
-            at(ns),
-            Input::Transport(Control::Seek(Tick::from_record(1080))),
-        )
+        .input(at(ns), Input::Transport(Control::Seek(Tick::new(1080))))
         .expect("seek day 1080");
     presenter.center_on_hero(at(ns));
     let hero_day_px =
@@ -303,10 +300,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
             .expect("render day");
 
     presenter
-        .input(
-            at(3 * ns),
-            Input::Transport(Control::Seek(Tick::from_record(300))),
-        )
+        .input(at(3 * ns), Input::Transport(Control::Seek(Tick::new(300))))
         .expect("seek night 300");
     presenter.camera_mut().center_on(at(3 * ns), river_focus);
     let map_night_spec_px =
@@ -344,10 +338,7 @@ fn cooked_dota_world_lighting_upload_and_fow_parity() {
     // C) Real FoW verification in dotaoss coordinates: seek back to day tick 1080 and pause so
     // both perspectives observe the exact same tick and lighting.
     presenter
-        .input(
-            at(4 * ns),
-            Input::Transport(Control::Seek(Tick::from_record(1080))),
-        )
+        .input(at(4 * ns), Input::Transport(Control::Seek(Tick::new(1080))))
         .expect("seek day 1080 for FoW");
     presenter
         .input(at(4 * ns), Input::Transport(Control::Pause))

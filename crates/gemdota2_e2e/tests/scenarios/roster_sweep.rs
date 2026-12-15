@@ -323,9 +323,7 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
     presenter
         .input(
             t,
-            Input::Transport(Control::Seek(Tick::from_record(
-                start_tick.saturating_sub(2),
-            ))),
+            Input::Transport(Control::Seek(Tick::new(start_tick.saturating_sub(2)))),
         )
         .expect("seek to 5v5 teamfight start");
     presenter

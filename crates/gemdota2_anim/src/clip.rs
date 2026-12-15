@@ -1,5 +1,5 @@
 //! Key sampling in model coordinates. 16 fractional bits for positions and Q2.30 XYZW rotations.
-use crate::{BoneId, Clip, Cycle, PoseValue, Rate, Span, Weight, graph::micros};
+use crate::{BoneId, Clip, Cycle, DecodeError, PoseValue, Rate, Span, Weight, graph::micros};
 use heatel::anim::{AnimationInfo, Keys, SourceTracks};
 use std::num::NonZeroU32;
 
@@ -24,7 +24,7 @@ impl Rotation {
         self.0
     }
 
-    pub(crate) fn import(q: [f32; 4]) -> Result<Self, String> {
+    pub(crate) fn import(q: [f32; 4]) -> Result<Self, DecodeError> {
         let norm = q
             .iter()
             .map(|&x| {
@@ -34,7 +34,7 @@ impl Rotation {
             .sum::<f64>()
             .sqrt();
         if !norm.is_finite() || norm == 0.0 {
-            return Err("degenerate rotation key".into());
+            return Err(DecodeError::InvalidFormat("degenerate rotation key"));
         }
         Ok(Self(q.map(|v| {
             (f64::from(v) * f64::from(UNIT) / norm).round() as i32
@@ -159,10 +159,10 @@ pub struct MorphTrack {
     pub keys: Box<[Key<i32>]>,
 }
 
-fn charge(bytes: &mut usize, count: usize, stride: usize) -> Result<(), String> {
+fn charge(bytes: &mut usize, count: usize, stride: usize) -> Result<(), DecodeError> {
     *bytes = bytes
         .checked_sub(count.saturating_mul(stride))
-        .ok_or("animation track byte limit")?;
+        .ok_or(DecodeError::BudgetExceeded("animation track byte limit"))?;
     Ok(())
 }
 
@@ -170,10 +170,10 @@ fn keys<const N: usize, T>(
     keys: Keys<N>,
     fps: f64,
     budget: &mut usize,
-    convert: impl Fn([f32; N]) -> Result<T, String>,
-) -> Result<Box<[Key<T>]>, String> {
+    convert: impl Fn([f32; N]) -> Result<T, DecodeError>,
+) -> Result<Box<[Key<T>]>, DecodeError> {
     if keys.times.len() != keys.values.len() {
-        return Err("mismatched animation keys".into());
+        return Err(DecodeError::InvalidFormat("mismatched animation keys"));
     }
     charge(budget, keys.times.len(), size_of::<Key<T>>())?;
     // The reader emits f32 seconds. Recover the frame before rounding to integral µs.
@@ -181,7 +181,7 @@ fn keys<const N: usize, T>(
     for (time, value) in keys.times.into_iter().zip(keys.values) {
         let at = micros((f64::from(time) * fps).round() / fps)?;
         if out.last().is_some_and(|key: &Key<T>| key.at >= at) {
-            return Err("non-increasing animation keys".into());
+            return Err(DecodeError::InvalidFormat("non-increasing animation keys"));
         }
         out.push(Key {
             at,
@@ -191,9 +191,9 @@ fn keys<const N: usize, T>(
     Ok(out.into_boxed_slice())
 }
 
-pub(crate) fn position(x: [f32; 3]) -> Result<[i64; 3], String> {
+pub(crate) fn position(x: [f32; 3]) -> Result<[i64; 3], DecodeError> {
     if x.iter().any(|v| !(-2147483648.0..2147483648.0).contains(v)) {
-        return Err("invalid local translation".into());
+        return Err(DecodeError::InvalidFormat("invalid local translation"));
     }
     Ok(x.map(|v| (f64::from(v) * 65536.0).round() as i64))
 }
@@ -217,7 +217,7 @@ impl Clip {
         info: &mut AnimationInfo,
         tracks: SourceTracks,
         budget: &mut usize,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         let fps = f64::from(info.fps);
         let ground_speed = speed(&tracks, fps);
         charge(budget, tracks.bones.len(), size_of::<BoneTrack>())?;
@@ -236,7 +236,7 @@ impl Clip {
                     )?,
                 })
             })
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<_, DecodeError>>()?;
         charge(budget, tracks.morphs.len(), size_of::<MorphTrack>())?;
         let morphs = tracks
             .morphs
@@ -248,7 +248,7 @@ impl Clip {
                     keys: keys(m.keys, fps, budget, |[x]| Ok(PoseValue::import(x)?.0))?,
                 })
             })
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<_, DecodeError>>()?;
         let frame_time = |n: u32| micros(f64::from(n) / fps);
         let markers = info
             .events
@@ -261,7 +261,9 @@ impl Clip {
                         Some(
                             data.get("suppress")
                                 .and_then(heatel::kv3::Value::as_bool)
-                                .ok_or("missing constant-layer suppression flag")?,
+                                .ok_or(DecodeError::InvalidFormat(
+                                    "missing constant-layer suppression flag",
+                                ))?,
                         )
                     }
                     _ => None,
@@ -273,7 +275,7 @@ impl Clip {
                     event,
                 })
             })
-            .collect::<Result<_, String>>()?;
+            .collect::<Result<_, DecodeError>>()?;
         Ok(Self {
             name: std::mem::take(&mut info.name),
             frames: info.frames,
@@ -361,7 +363,7 @@ mod tests {
         assert_eq!(x.compose(x), Rotation([0, 0, 0, -UNIT]));
         assert_eq!(
             Rotation::import([0.0; 4]),
-            Err("degenerate rotation key".into())
+            Err(DecodeError::InvalidFormat("degenerate rotation key"))
         );
         assert_eq!(lerp(i32::MIN, i32::MAX, half), -1);
     }

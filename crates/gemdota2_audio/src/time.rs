@@ -10,9 +10,9 @@ pub struct Sample(pub u64);
 
 /// Signed gameplay time in millionths of a 48 kHz sample, including prehorn.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub struct GameTime(pub(crate) i128);
+pub struct AudioTime(pub(crate) i128);
 
-impl GameTime {
+impl AudioTime {
     /// Absolute game tick and Q0.16 phase, relative to the same anchor as the clock.
     pub fn ticks(tick: i64, phase: u16, hz: NonZeroU32) -> Self {
         let ticks = i128::from(tick) * 65536 + i128::from(phase);
@@ -28,7 +28,7 @@ impl GameTime {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Time {
-    Game(GameTime),
+    Game(AudioTime),
     Ui(Sample),
 }
 
@@ -36,7 +36,7 @@ impl Time {
     #[must_use]
     pub fn offset(self, frames: u64) -> Self {
         match self {
-            Self::Game(t) => Self::Game(GameTime(t.0 + i128::from(frames) * i128::from(UNIT))),
+            Self::Game(t) => Self::Game(AudioTime(t.0 + i128::from(frames) * i128::from(UNIT))),
             Self::Ui(t) => Self::Ui(Sample(t.0.saturating_add(frames))),
         }
     }
@@ -59,21 +59,21 @@ impl Rate {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Clock {
     anchor: Sample,
-    game: GameTime,
+    game: AudioTime,
     pub(crate) rate: Rate,
 }
 impl Default for Clock {
     fn default() -> Self {
-        Self::new(Sample(0), GameTime::default(), Rate::NORMAL)
+        Self::new(Sample(0), AudioTime::default(), Rate::NORMAL)
     }
 }
 impl Clock {
-    pub fn new(anchor: Sample, game: GameTime, rate: Rate) -> Self {
+    pub fn new(anchor: Sample, game: AudioTime, rate: Rate) -> Self {
         Self { anchor, game, rate }
     }
-    pub fn game_at(self, at: Sample) -> GameTime {
+    pub fn game_at(self, at: Sample) -> AudioTime {
         let frames = i128::from(at.0) - i128::from(self.anchor.0);
-        GameTime(self.game.0 + frames * i128::from(self.rate.0))
+        AudioTime(self.game.0 + frames * i128::from(self.rate.0))
     }
     /// Map through this segment only. Future game deadlines stay pending during pause.
     pub fn sample(self, at: Time) -> Option<Sample> {

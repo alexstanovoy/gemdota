@@ -178,7 +178,7 @@ fn three_permutation_shard_arrival_produces_identical_digest_and_pixels() {
         presenter
             .input(
                 at(1_000_000),
-                Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+                Input::Transport(Control::Seek(Tick::new(fix.target_tick))),
             )
             .expect("seek target tick");
 
@@ -262,7 +262,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+            Input::Transport(Control::Seek(Tick::new(fix.target_tick))),
         )
         .expect("seek");
     presenter
@@ -371,7 +371,7 @@ fn on_demand_shards_and_full_map_budget_admit_without_mid_match_rebuild() {
     match_presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+            Input::Transport(Control::Seek(Tick::new(fix.target_tick))),
         )
         .expect("seek");
 
@@ -445,7 +445,7 @@ fn isolated_portrait_uses_origin_rig_and_cooked_background_independent_of_world_
         presenter
             .input(
                 at(1_000_000),
-                Input::Transport(Control::Seek(Tick::from_record(tick))),
+                Input::Transport(Control::Seek(Tick::new(tick))),
             )
             .expect("seek");
         let t = at(10_000_000);
@@ -586,7 +586,7 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
     presenter
         .input(
             at(1_000_000),
-            Input::Transport(Control::Seek(Tick::from_record(fix.target_tick))),
+            Input::Transport(Control::Seek(Tick::new(fix.target_tick))),
         )
         .expect("seek");
 

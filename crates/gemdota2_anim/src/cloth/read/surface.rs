@@ -21,10 +21,10 @@ impl Reader<'_> {
         let mut edges = Vec::new();
         for row in tris {
             let [i, j, k] = array(row, "nNode")? else {
-                return Err("invalid cloth triangle".into());
+                return Err(DecodeError::InvalidFormat("invalid cloth triangle"));
             };
             let [x, y] = array(row, "v2")? else {
-                return Err("invalid cloth triangle shape".into());
+                return Err(DecodeError::InvalidFormat("invalid cloth triangle shape"));
             };
             let w1 = scalar(row, "w1")?;
             let w2 = scalar(row, "w2")?;
@@ -39,13 +39,15 @@ impl Reader<'_> {
             let nodes = array(row, "nNode")?;
             let coords = array(row, "vShape")?;
             if nodes.len() != 4 || coords.len() != 4 {
-                return Err("invalid cloth quad".into());
+                return Err(DecodeError::InvalidFormat("invalid cloth quad"));
             }
             let mut corners = [(0, Vec3::ZERO, 0.0); 4];
             for (i, value) in coords.iter().enumerate() {
-                let v = value.as_array().ok_or("invalid cloth quad shape")?;
+                let v = value
+                    .as_array()
+                    .ok_or(DecodeError::InvalidFormat("invalid cloth quad shape"))?;
                 if v.len() != 4 {
-                    return Err("missing cloth quad weights".into());
+                    return Err(DecodeError::InvalidFormat("missing cloth quad weights"));
                 }
                 corners[i] = (self.node(&nodes[i])?, vector(v)?, number(&v[3])?);
             }
@@ -69,7 +71,7 @@ fn shape(corners: &[(usize, Vec3, f32)], slack: f32, out: &mut Vec<Rod>) -> Resu
             }
             let distance = (pa - pb).length();
             if !distance.is_finite() || !sum.is_finite() || slack < 0.0 {
-                return Err("invalid cloth surface span".into());
+                return Err(DecodeError::InvalidFormat("invalid cloth surface span"));
             }
             out.push(Rod {
                 a,
@@ -88,7 +90,7 @@ impl Reader<'_> {
     fn indices<const N: usize>(&self, row: &Value) -> Result<[usize; N]> {
         let raw = array(row, "nNode")?;
         if raw.len() != N {
-            return Err("cloth bending node count".into());
+            return Err(DecodeError::InvalidFormat("cloth bending node count"));
         }
         let mut out = [0; N];
         for (dst, v) in out.iter_mut().zip(raw) {
@@ -100,7 +102,7 @@ impl Reader<'_> {
     fn factors<const N: usize>(&self, row: &Value) -> Result<[f32; N]> {
         let raw = array(row, "flWeight")?;
         if raw.len() != N {
-            return Err("cloth bending weight count".into());
+            return Err(DecodeError::InvalidFormat("cloth bending weight count"));
         }
         let mut out = [0.; N];
         for (dst, v) in out.iter_mut().zip(raw) {

@@ -49,7 +49,7 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     // 1. Open in Radiant perspective: sees Radiant hero & Radiant gold, conceals Dire hero & Dire gold.
     let mut feed = Match::recording(bytes, at(0), Perspective::Team(Team::Radiant)).unwrap();
     let f0 = feed.snapshot(at(0)).frame.unwrap();
-    let rate_hz = u32::from(f0.rate().hz());
+    let rate_hz = u32::from(f0.rate().per_second());
     let first_tick = f0.header().tick;
     let rad_gold_visible = f0
         .players()
@@ -123,7 +123,7 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let seek_at = after_2x_at + 1000;
     feed.input_with(
         at(seek_at),
-        Input::Transport(Control::Seek(Tick::from_record(first_tick))),
+        Input::Transport(Control::Seek(Tick::new(first_tick))),
         |_| {},
     )
     .unwrap();
@@ -147,7 +147,7 @@ fn replay_feed_controls_pause_speed_seek_and_perspective_isolation() {
     let target_tick = first_tick + 15;
     feed.input_with(
         at(fwd_at),
-        Input::Transport(Control::Seek(Tick::from_record(target_tick))),
+        Input::Transport(Control::Seek(Tick::new(target_tick))),
         |_| {},
     )
     .unwrap();
@@ -467,7 +467,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     presenter.hydrate_pack(at(0));
 
     // Jump to active mid-lane combat (~36 s in) and center on the hero before rendering.
-    let combat_tick = Tick::from_record(1080);
+    let combat_tick = Tick::new(1080);
     presenter
         .input(at(ns), Input::Transport(Control::Seek(combat_tick)))
         .expect("seek to mid combat");
@@ -576,7 +576,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     presenter
         .input(
             at(t_rad),
-            Input::Transport(Control::Seek(Tick::from_record(opening))),
+            Input::Transport(Control::Seek(Tick::new(opening))),
         )
         .expect("seek back");
     presenter

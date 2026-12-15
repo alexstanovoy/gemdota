@@ -55,17 +55,17 @@ pub struct KillSummary {
 struct Counters {
     streak: Option<u32>,
     multiple: Option<u32>,
-    last: Option<GameTime>,
+    last: Option<AudioTime>,
 }
 #[derive(Clone, Default)]
 pub(super) struct KillHistory {
     complete: bool,
-    latest: Option<(u64, GameTime)>,
+    latest: Option<(u64, AudioTime)>,
     players: BTreeMap<u16, Counters>,
     teams: BTreeMap<Side, Option<u32>>,
 }
 impl KillHistory {
-    fn fold(&mut self, at: GameTime, event: KillCredit) -> Result<Option<KillSummary>, Error> {
+    fn fold(&mut self, at: AudioTime, event: KillCredit) -> Result<Option<KillSummary>, Error> {
         if let Some((ordinal, time)) = self.latest {
             if event.ordinal <= ordinal {
                 return Ok(None);
@@ -105,7 +105,7 @@ impl KillHistory {
                 // Build 6997 dota_kill_streak_expire_time, in unpaused game time.
                 if player
                     .last
-                    .is_some_and(|t| at.0 - t.0 >= GameTime::micros(6_000_000).0)
+                    .is_some_and(|t| at.0 - t.0 >= AudioTime::micros(6_000_000).0)
                 {
                     player.multiple = Some(0);
                 }

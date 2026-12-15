@@ -1,5 +1,7 @@
 //! Compiled model graph. Table indices and auto-layer order are those of the model.
-use crate::{BlendGrid, Envelope, Parameter, PoseValue, Span, Weight, activity::Activities};
+use crate::{
+    BlendGrid, DecodeError, Envelope, Parameter, PoseValue, Span, Weight, activity::Activities,
+};
 use heatel::{
     Resource,
     anim::{self, AnimationSet, SequenceFlags},
@@ -90,14 +92,17 @@ pub struct SequenceGraph {
 
 impl SequenceGraph {
     /// Compile a VMDL in Source space. No filesystem, asset lookup or renderer required.
-    pub fn read(resource: &Resource) -> Result<Self, String> {
-        let rig = ModelRig::read(resource).map_err(|e| e.to_string())?;
-        let mut set = AnimationSet::read(resource).map_err(|e| e.to_string())?;
+    pub fn read(resource: &Resource) -> Result<Self, DecodeError> {
+        let rig = ModelRig::read(resource).map_err(|e| DecodeError::Resource(e.to_string()))?;
+        let mut set =
+            AnimationSet::read(resource).map_err(|e| DecodeError::Resource(e.to_string()))?;
         if rig.bones.len() > 512
             || rig.bones.len() != set.bones().len()
                 && (!set.clips.is_empty() || !set.sequences.is_empty())
         {
-            return Err("invalid animation skeleton size".into());
+            return Err(DecodeError::InvalidFormat(
+                "invalid animation skeleton size",
+            ));
         }
         if rig
             .bones
@@ -105,7 +110,9 @@ impl SequenceGraph {
             .enumerate()
             .any(|(i, b)| b.parent.is_some_and(|p| p >= i))
         {
-            return Err("animation parent must precede its child".into());
+            return Err(DecodeError::InvalidFormat(
+                "animation parent must precede its child",
+            ));
         }
         let parameters = set
             .pose_parameters
@@ -121,7 +128,7 @@ impl SequenceGraph {
         let mut sequences = Vec::with_capacity(set.sequences.len());
         for row in &set.sequences {
             let sequence = sequence(&set, row, &parameters)
-                .map_err(|e| format!("sequence {}: {e}", row.name))?;
+                .map_err(|e| DecodeError::scoped(format!("sequence {}", row.name), e))?;
             activities.insert(SequenceId(sequences.len()), &row.activity_entries)?;
             sequences.push(sequence);
         }
@@ -129,12 +136,15 @@ impl SequenceGraph {
         let mut clips = Vec::with_capacity(set.clips.len());
         let mut budget = crate::clip::MAX_TRACK_BYTES;
         for index in 0..set.clips.len() {
-            let tracks = set
-                .decode_clip(index)
-                .map_err(|e| format!("clip {index}: {e}"))?;
+            let tracks = set.decode_clip(index).map_err(|e| {
+                DecodeError::scoped(
+                    format!("clip {index}"),
+                    DecodeError::Resource(e.to_string()),
+                )
+            })?;
             clips.push(
                 Clip::decode(&mut set.clips[index], tracks, &mut budget)
-                    .map_err(|e| format!("clip {index}: {e}"))?,
+                    .map_err(|e| DecodeError::scoped(format!("clip {index}"), e))?,
             );
         }
         Ok(Self {
@@ -211,13 +221,13 @@ impl SequenceGraph {
     }
 }
 
-fn mask(set: &AnimationSet, mask: &anim::BoneMask) -> Result<BoneMask, String> {
+fn mask(set: &AnimationSet, mask: &anim::BoneMask) -> Result<BoneMask, DecodeError> {
     let mut named = vec![None; set.bones().len()];
     for &(reference, value) in &mask.bones {
         let bone = set
             .bone_references
             .get(reference)
-            .ok_or("invalid local mask bone")?;
+            .ok_or(DecodeError::InvalidFormat("invalid local mask bone"))?;
         if let Some(index) = bone.bone {
             named[index] = Some(Weight::import(value)?);
         }
@@ -234,7 +244,7 @@ fn mask(set: &AnimationSet, mask: &anim::BoneMask) -> Result<BoneMask, String> {
         .morphs
         .iter()
         .map(|(key, w)| Ok((key.clone(), Weight::import(*w)?)))
-        .collect::<Result<_, String>>()?;
+        .collect::<Result<_, DecodeError>>()?;
     Ok(BoneMask {
         name: mask.name.clone(),
         weights: weights.into(),
@@ -243,27 +253,32 @@ fn mask(set: &AnimationSet, mask: &anim::BoneMask) -> Result<BoneMask, String> {
     })
 }
 
-fn resolve(set: &AnimationSet, index: Option<usize>, layer: bool) -> Result<Source, String> {
+fn resolve(set: &AnimationSet, index: Option<usize>, layer: bool) -> Result<Source, DecodeError> {
     let reference = index
         .and_then(|i| set.references.get(i))
-        .ok_or("missing sequence reference")?;
+        .ok_or(DecodeError::InvalidFormat("missing sequence reference"))?;
     let seq = reference.sequence.map(|i| Source::Sequence(SequenceId(i)));
     let clip = reference.clip.map(|i| Source::Clip(ClipId(i)));
     // Most names denote both. Fetching a clip through its sequence would recurse forever.
-    if layer { seq.or(clip) } else { clip.or(seq) }
-        .ok_or_else(|| format!("unresolved animation reference {}", reference.name))
+    if layer { seq.or(clip) } else { clip.or(seq) }.ok_or_else(|| {
+        DecodeError::UnresolvedReference {
+            name: reference.name.clone(),
+        }
+    })
 }
 
-fn layer(set: &AnimationSet, row: &anim::AutoLayer) -> Result<Layer, String> {
+fn layer(set: &AnimationSet, row: &anim::AutoLayer) -> Result<Layer, DecodeError> {
     let f = row.flags;
     if f.fetch_frame || f.no_blend || f.spline || f.subtract || f.crossfade {
-        return Err("unsupported autolayer operation".into());
+        return Err(DecodeError::InvalidFormat(
+            "unsupported autolayer operation",
+        ));
     }
     let parameter = if f.pose {
         let i = row
             .pose_parameter
             .filter(|&i| i < set.pose_parameters.len())
-            .ok_or("invalid layer pose parameter")?;
+            .ok_or(DecodeError::InvalidFormat("invalid layer pose parameter"))?;
         Some(ParameterId(i))
     } else {
         None
@@ -275,7 +290,7 @@ fn layer(set: &AnimationSet, row: &anim::AutoLayer) -> Result<Layer, String> {
         PoseValue::import(row.end)?,
     ]);
     if !envelope.0.is_sorted() {
-        return Err("non-monotone layer envelope".into());
+        return Err(DecodeError::InvalidFormat("non-monotone layer envelope"));
     }
     Ok(Layer {
         target: resolve(set, row.reference, true)?,
@@ -290,7 +305,7 @@ fn sequence(
     set: &AnimationSet,
     row: &anim::LayeredSequence,
     params: &[Parameter],
-) -> Result<Sequence, String> {
+) -> Result<Sequence, DecodeError> {
     let cells = row
         .blend
         .references
@@ -304,7 +319,7 @@ fn sequence(
         .map(|l| layer(set, l))
         .collect::<Result<_, _>>()?;
     if row.bone_mask.is_some_and(|i| i >= set.bone_masks.len()) {
-        return Err("invalid bone mask".into());
+        return Err(DecodeError::InvalidFormat("invalid bone mask"));
     }
     Ok(Sequence {
         name: row.name.clone(),
@@ -318,10 +333,12 @@ fn sequence(
     })
 }
 
-pub(crate) fn micros(seconds: f64) -> Result<Span, String> {
+pub(crate) fn micros(seconds: f64) -> Result<Span, DecodeError> {
     let value = (seconds * 1_000_000.0).round();
     if !(0.0..=u32::MAX as f64).contains(&value) {
-        return Err(format!("invalid clip time {seconds}"));
+        return Err(DecodeError::InvalidValue(format!(
+            "invalid clip time {seconds}"
+        )));
     }
     Ok(Span(value as u32))
 }
@@ -331,7 +348,10 @@ const MAX_VISITS: usize = 256;
 const MAX_LAYERS: usize = 64;
 
 /// Limit a full expansion including repeated children. Acyclic DAGs can also explode.
-fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Result<usize, String> {
+fn validate_graph(
+    sequences: &[Sequence],
+    clips: &[anim::AnimationInfo],
+) -> Result<usize, DecodeError> {
     fn visit(
         sequences: &[Sequence],
         clips: &[anim::AnimationInfo],
@@ -339,18 +359,24 @@ fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Resu
         stack: &mut Vec<SequenceId>,
         cost: &mut (usize, usize, usize),
         depth: &mut usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), DecodeError> {
         if stack.contains(&id) {
-            return Err(format!("cyclic animation at {}", sequences[id.0].name));
+            return Err(DecodeError::CyclicGraph {
+                sequence: sequences[id.0].name.clone(),
+            });
         }
         if stack.len() >= MAX_DEPTH {
-            return Err("animation graph too deep".into());
+            return Err(DecodeError::BudgetExceeded("animation graph too deep"));
         }
-        let seq = sequences.get(id.0).ok_or("missing nested sequence")?;
+        let seq = sequences
+            .get(id.0)
+            .ok_or(DecodeError::InvalidFormat("missing nested sequence"))?;
         cost.0 += seq.grid.cells().len() + seq.layers.len();
         cost.1 += seq.layers.len();
         if cost.0 > MAX_VISITS || cost.1 > MAX_LAYERS {
-            return Err("animation graph expansion exceeds budget".into());
+            return Err(DecodeError::BudgetExceeded(
+                "animation graph expansion exceeds budget",
+            ));
         }
         stack.push(id);
         *depth = (*depth).max(stack.len());
@@ -366,11 +392,13 @@ fn validate_graph(sequences: &[Sequence], clips: &[anim::AnimationInfo]) -> Resu
                 Source::Clip(id) => {
                     cost.2 += clips
                         .get(id.index())
-                        .ok_or("missing nested clip")?
+                        .ok_or(DecodeError::InvalidFormat("missing nested clip"))?
                         .events
                         .len();
                     if cost.2 > 65536 {
-                        return Err("expanded marker count exceeds budget".into());
+                        return Err(DecodeError::BudgetExceeded(
+                            "expanded marker count exceeds budget",
+                        ));
                     }
                 }
             }
@@ -428,18 +456,20 @@ mod tests {
     fn invalid_graphs_stop_at_import_before_recursing_through_samples() {
         assert_eq!(
             validate_graph(&[link(100)], &[]),
-            Err("missing nested sequence".into())
+            Err(DecodeError::InvalidFormat("missing nested sequence"))
         );
         assert_eq!(
             validate_graph(&[link(1), link(0)], &[]),
-            Err("cyclic animation at link".into())
+            Err(DecodeError::CyclicGraph {
+                sequence: "link".to_owned(),
+            })
         );
         let chain: Vec<_> = (0..=MAX_DEPTH)
             .map(|i| link((i + 1) % (MAX_DEPTH + 1)))
             .collect();
         assert_eq!(
             validate_graph(&chain, &[]),
-            Err("animation graph too deep".into())
+            Err(DecodeError::BudgetExceeded("animation graph too deep"))
         );
     }
 }

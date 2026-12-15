@@ -567,7 +567,10 @@ fn local_and_shared_base_chains_resolve_each_field_and_reject_cycles() {
     assert_eq!(row.playback, Rate::fit(Span(5), Span(4)).unwrap());
     assert_eq!(
         AbilityAnimation::read(&shared, &unit, "cycle").unwrap_err(),
-        "cycle has cyclic animation base class cycle"
+        gemdota2_anim::DecodeError::CyclicBaseClass {
+            key: "cycle".to_owned(),
+            cursor: "cycle".to_owned(),
+        }
     );
 }
 
@@ -673,7 +676,9 @@ fn ambiguous_foreign_declarations_cannot_bind_by_picking_the_first_hero() {
     let mut book = CastBindings::new(&rig, GestureSlots::new(0, 1, 2).unwrap());
     assert_eq!(
         book.bind_slot(AbilityKey(1), &owners, &unit, 1),
-        Err("ambiguous ability declaration for same".to_owned())
+        Err(gemdota2_anim::DecodeError::AmbiguousAbility {
+            name: "same".to_owned(),
+        })
     );
     assert!(book.get(AbilityKey(1)).is_none());
 }

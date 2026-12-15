@@ -2,11 +2,9 @@
 //! Zero floating-point arithmetic, zero clocks, and full message fidelity (`MatchOver`, `MatchAborted`,
 //! `Heard`, `SeatIdentity`, `PauseChanged`, `WorkshopCastability`, and `ScanState`).
 use crate::{MatchError, Session};
+use dotaoss_core::projection::SideProjector;
 use dotaoss_proto::{EventKind, ReplayRecord, ServerMsg, WorkshopCastabilityView, WorldView};
-use dotaoss_replay::{
-    project::TeamProjector,
-    reader::{ReplayPlayer, ReplayStatus, scan_keyframes},
-};
+use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus, scan_keyframes};
 use gemdota2_engine::api::{
     ClientApp, Instant, Perspective, Reposition, Tick, TickContext, Timeline,
 };
@@ -24,7 +22,7 @@ struct PendingTick {
 
 struct StreamState {
     player: ReplayPlayer,
-    projector: Option<TeamProjector>,
+    projector: Option<SideProjector>,
     pending: Option<PendingTick>,
     deferred_end: Option<(u32, ServerMsg)>,
     last_tick: u32,
@@ -43,7 +41,7 @@ impl StreamState {
             _ => ReplayPlayer::from_reader(Cursor::new(bytes.clone())),
         };
         let projector = match perspective {
-            Perspective::Team(team) => Some(TeamProjector::new(team)),
+            Perspective::Team(team) => Some(SideProjector::for_replay(team)),
             Perspective::Spectator => None,
         };
         Ok(Self {
@@ -227,8 +225,8 @@ impl Recording {
             .map_or(first_tick, |&(tick, _)| tick)
             .max(first_tick);
         let timeline = Timeline::Recorded {
-            first: Tick::from_record(first_tick),
-            last: Tick::from_record(last_keyframe),
+            first: Tick::new(first_tick),
+            last: Tick::new(last_keyframe),
         };
         let mut app = ClientApp::new(Session::watching(timeline, perspective));
         let mut recording = Self {

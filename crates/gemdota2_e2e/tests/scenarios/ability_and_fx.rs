@@ -64,13 +64,13 @@ fn complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render
     ));
 
     let rate = player.app().rate().unwrap();
-    let hz = u64::from(rate.hz());
+    let hz = u64::from(rate.per_second());
     let (mut track, catalog, media, _follow, _name) = local_call(actor, rate);
     let mut effects = EffectStream::default();
     let mut windup_verified = false;
     let mut release = None;
 
-    for _ in 0..rate.hz() {
+    for _ in 0..rate.per_second() {
         Client::step_observing(&mut player, &mut other, |context| {
             track
                 .commits(context, sound::Audience::Player(0), 0, |_| None)
@@ -403,7 +403,7 @@ fn concealment_revokes_position_effects_sound_and_render_body_without_leaks() {
         .unwrap()
     };
 
-    let rate = TickRate::synthetic(20).unwrap();
+    let rate = TickRate::new(20).unwrap();
     let (mut track, _catalog, media, follow, _name) = local_call(enemy, rate);
     let mut world = start_live_seat(rate, Team::Radiant, 1, at(0));
 
@@ -592,7 +592,7 @@ fn overlapping_casts_keep_independent_lifetimes_effects_and_audio_streams() {
         .now()
         .unwrap()
     };
-    let rate = TickRate::synthetic(20).unwrap();
+    let rate = TickRate::new(20).unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 1, at(0));
     let caster_a = EntityId {
         idx: 10,

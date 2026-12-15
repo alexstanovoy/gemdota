@@ -1,5 +1,5 @@
 //! Integer pose drivers and blend coordinates. Float conversion is confined to import.
-use crate::{Cycle, ParameterId, SequenceGraph, Source};
+use crate::{Cycle, DecodeError, ParameterId, SequenceGraph, Source};
 use heatel::anim::{self, BlendDimensions};
 
 const ONE: u32 = 1 << 16;
@@ -16,9 +16,11 @@ impl Weight {
     pub fn bits(self) -> u32 {
         self.0
     }
-    pub(crate) fn import(value: f32) -> Result<Self, String> {
+    pub(crate) fn import(value: f32) -> Result<Self, DecodeError> {
         if !(0.0..=1.0).contains(&value) {
-            return Err(format!("invalid blend weight {value}"));
+            return Err(DecodeError::InvalidValue(format!(
+                "invalid blend weight {value}"
+            )));
         }
         Ok(Self((value * ONE as f32).round() as u32))
     }
@@ -41,10 +43,12 @@ impl Weight {
 pub struct PoseValue(pub i32);
 
 impl PoseValue {
-    pub(crate) fn import(x: f32) -> Result<Self, String> {
+    pub(crate) fn import(x: f32) -> Result<Self, DecodeError> {
         let scaled = (f64::from(x) * 65536.0).round();
         if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&scaled) {
-            return Err(format!("invalid pose scalar {x}"));
+            return Err(DecodeError::InvalidValue(format!(
+                "invalid pose scalar {x}"
+            )));
         }
         Ok(Self(scaled as i32))
     }
@@ -67,13 +71,16 @@ pub struct Parameter {
 }
 
 impl Parameter {
-    pub(crate) fn read(p: &anim::PoseParameter) -> Result<Self, String> {
+    pub(crate) fn read(p: &anim::PoseParameter) -> Result<Self, DecodeError> {
         let period = p
             .looping
             .then(|| PoseValue::import(p.loop_range))
             .transpose()?;
         if period.is_some_and(|v| v.0 <= 0) {
-            return Err(format!("invalid period on {}", p.name));
+            return Err(DecodeError::InvalidValue(format!(
+                "invalid period on {}",
+                p.name
+            )));
         }
         Ok(Self {
             name: p.name.clone(),
@@ -124,9 +131,16 @@ struct Pair {
 }
 
 impl Axis {
-    fn read(grid: &anim::BlendGrid, axis: usize, parameters: &[Parameter]) -> Result<Self, String> {
-        let parameter = grid.pose_parameters[axis].ok_or("missing blend parameter")?;
-        let info = parameters.get(parameter).ok_or("invalid blend parameter")?;
+    fn read(
+        grid: &anim::BlendGrid,
+        axis: usize,
+        parameters: &[Parameter],
+    ) -> Result<Self, DecodeError> {
+        let parameter = grid.pose_parameters[axis]
+            .ok_or(DecodeError::InvalidFormat("missing blend parameter"))?;
+        let info = parameters
+            .get(parameter)
+            .ok_or(DecodeError::InvalidFormat("invalid blend parameter"))?;
         let size = grid.size[axis];
         let raw = &grid.pose_keys[axis];
         let stride = if axis == 1 && raw.len() != size {
@@ -135,14 +149,22 @@ impl Axis {
             1
         };
         let keys = (0..size)
-            .map(|i| PoseValue::import(*raw.get(i * stride).ok_or("missing grid coordinate")?))
-            .collect::<Result<Box<[_]>, String>>()?;
+            .map(|i| {
+                PoseValue::import(
+                    *raw.get(i * stride)
+                        .ok_or(DecodeError::InvalidFormat("missing grid coordinate"))?,
+                )
+            })
+            .collect::<Result<Box<[_]>, DecodeError>>()?;
         let direction = keys[0].cmp(&keys[size - 1]);
         if keys
             .windows(2)
             .any(|w| w[0] == w[1] || w[0].cmp(&w[1]) != direction)
         {
-            return Err(format!("non-monotone keys for {}", info.name));
+            return Err(DecodeError::InvalidValue(format!(
+                "non-monotone keys for {}",
+                info.name
+            )));
         }
         Ok(Self {
             parameter: ParameterId(parameter),
@@ -210,7 +232,7 @@ impl BlendGrid {
         grid: &anim::BlendGrid,
         cells: Box<[Source]>,
         parameters: &[Parameter],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         let mut axes = [None, None];
         let [width, height] = grid.size;
         if grid.cycle_pose
@@ -218,21 +240,27 @@ impl BlendGrid {
             || grid.fixed_blend_weights.is_some()
             || grid.calculate_pose_parameters
         {
-            return Err("unsupported grid driver".into());
+            return Err(DecodeError::InvalidFormat("unsupported grid driver"));
         }
         if grid.dimensions == BlendDimensions::Single {
             if cells.len() > 1 {
-                return Err("multiple references in a single cell".into());
+                return Err(DecodeError::InvalidFormat(
+                    "multiple references in a single cell",
+                ));
             }
         } else {
             if width == 0 || height == 0 || width.checked_mul(height) != Some(cells.len()) {
-                return Err("grid size differs from reference count".into());
+                return Err(DecodeError::InvalidFormat(
+                    "grid size differs from reference count",
+                ));
             }
             axes[0] = Some(Axis::read(grid, 0, parameters)?);
             if grid.dimensions != BlendDimensions::One {
                 axes[1] = Some(Axis::read(grid, 1, parameters)?);
             } else if height != 1 {
-                return Err("more than one row in a linear blend".into());
+                return Err(DecodeError::InvalidFormat(
+                    "more than one row in a linear blend",
+                ));
             }
         }
         Ok(Self {

@@ -8,17 +8,17 @@ fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().unwrap()
 }
 fn rate(hz: u16) -> TickRate {
-    TickRate::synthetic(hz).unwrap()
+    TickRate::new(hz).unwrap()
 }
 fn tick(n: u32) -> Tick {
-    Tick::from_record(n)
+    Tick::new(n)
 }
 
 #[test]
 fn announced_rate_bounds_are_enforced() {
     for hz in [0, 9, 241, u16::MAX] {
         expect(
-            TickRate::synthetic(hz),
+            TickRate::new(hz).map_err(TimingError::from),
             Expected::contract(
                 "public API Q7 permits 10..=240",
                 Err(TimingError::UnsupportedRate(hz)),

@@ -61,7 +61,7 @@ fn placement_changes_do_not_restart_a_surviving_ambient_loop() {
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let request = |occurrence| Request {
         epoch: Epoch::default(),

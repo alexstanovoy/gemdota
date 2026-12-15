@@ -16,7 +16,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
     };
     source.units.retain(|unit| unit.id == own);
     let zero = Clock::new(Manual::default()).now().unwrap();
-    let mut world = start_live_seat(TickRate::synthetic(20).unwrap(), Team::Radiant, 1, zero);
+    let mut world = start_live_seat(TickRate::new(20).unwrap(), Team::Radiant, 1, zero);
     let mut cursor = SceneReader::default();
     let mut mirror = BTreeMap::new();
     let mut stamps = Vec::new();
@@ -118,7 +118,7 @@ fn ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse() {
 fn fallen_behind_reader_gets_an_atomic_baseline_then_contiguous_cuts() {
     let mut reader = SceneReader::default();
     let zero = Clock::new(Manual::default()).now().unwrap();
-    let mut world = start_live_seat(TickRate::synthetic(10).unwrap(), Team::Radiant, 0, zero);
+    let mut world = start_live_seat(TickRate::new(10).unwrap(), Team::Radiant, 0, zero);
     for tick in 1..=70 {
         let now = Clock::new(Manual {
             nanos: u64::from(tick) * 100_000_000,

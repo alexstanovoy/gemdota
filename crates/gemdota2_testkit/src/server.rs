@@ -467,7 +467,7 @@ impl Client {
                 ServerMsg::Events { tick, .. } => {
                     let nominal = self.match_start
                         + (u64::from(*tick) * 1_000_000_000)
-                            .div_ceil(u64::from(self.app.rate().unwrap().hz()));
+                            .div_ceil(u64::from(self.app.rate().unwrap().per_second()));
                     nominal.max(self.clock.port_mut().nanos + 1)
                 }
                 _ => self.clock.port_mut().nanos + 1,
@@ -495,8 +495,7 @@ impl Client {
             !clients.is_empty(),
             "step_many requires at least one client"
         );
-        let next =
-            Tick::from_record(clients[0].app.latest_tick().expect("opening tick").index() + 1);
+        let next = Tick::new(clients[0].app.latest_tick().expect("opening tick").index() + 1);
         for client in clients.iter_mut() {
             client.act(Input::EndTurn);
         }
@@ -505,7 +504,7 @@ impl Client {
         }
     }
     pub fn step_observing(a: &mut Client, b: &mut Client, observe: impl FnMut(&TickContext<'_>)) {
-        let next = Tick::from_record(a.app.latest_tick().expect("opening tick").index() + 1);
+        let next = Tick::new(a.app.latest_tick().expect("opening tick").index() + 1);
         a.act(Input::EndTurn);
         b.act(Input::EndTurn);
         a.receive_until(

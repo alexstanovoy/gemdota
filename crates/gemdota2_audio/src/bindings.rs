@@ -170,10 +170,11 @@ pub struct Bindings {
 }
 
 #[cfg(feature = "cook")]
-fn scripts(
-    read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+fn scripts<E: std::fmt::Display>(
+    read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
     root: &str,
-) -> Result<Vec<Kv>, String> {
+) -> Result<Vec<Kv>, crate::AudioError> {
+    use crate::AudioError;
     let mut result = Vec::new();
     let mut stack = vec![root.to_owned()];
     let mut visited = BTreeSet::new();
@@ -183,10 +184,16 @@ fn scripts(
             continue;
         }
         if visited.len() > 512 {
-            return Err("too many NPC script includes".into());
+            return Err(AudioError::LimitExceeded("too many NPC script includes"));
         }
-        let bytes = read(&path)?;
-        let text = keyvalues::text(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        let bytes = read(&path).map_err(|e| AudioError::Scoped {
+            path: path.clone(),
+            detail: e.to_string(),
+        })?;
+        let text = keyvalues::text(&bytes).map_err(|e| AudioError::Scoped {
+            path: path.clone(),
+            detail: e.to_string(),
+        })?;
         let mut body = String::with_capacity(text.len());
         let mut includes = Vec::new();
         for line in text.lines() {
@@ -195,14 +202,17 @@ fn scripts(
                     .trim()
                     .strip_prefix('"')
                     .and_then(|v| v.split_once('"'))
-                    .ok_or("invalid NPC include")?
+                    .ok_or(AudioError::InvalidFormat("invalid NPC include"))?
                     .0;
-                let parent = path.rsplit_once('/').ok_or("invalid NPC path")?.0;
+                let parent = path
+                    .rsplit_once('/')
+                    .ok_or(AudioError::InvalidFormat("invalid NPC path"))?
+                    .0;
                 if file.contains(['\\', ':', '\0'])
                     || file.split('/').any(|part| matches!(part, "" | "." | ".."))
                     || includes.len() >= 512
                 {
-                    return Err("invalid NPC include path".into());
+                    return Err(AudioError::InvalidFormat("invalid NPC include path"));
                 }
                 includes.push(format!("{parent}/{file}"));
             } else {
@@ -211,8 +221,10 @@ fn scripts(
             }
         }
         stack.extend(includes.into_iter().rev());
-        let data =
-            keyvalues::parse_kv_in(&body, &mut budget).map_err(|e| format!("{path}: {e}"))?;
+        let data = keyvalues::parse_kv_in(&body, &mut budget).map_err(|e| AudioError::Scoped {
+            path: path.clone(),
+            detail: e.to_string(),
+        })?;
         result.push(data);
     }
     Ok(result)
@@ -241,7 +253,9 @@ fn inherited<'a>(units: &BTreeMap<String, &'a Kv>, mut unit: &'a Kv, key: &str) 
 
 #[cfg(feature = "cook")]
 impl Bindings {
-    pub fn read(read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
+    pub fn read<E: std::fmt::Display>(
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
+    ) -> Result<Self, crate::AudioError> {
         let mut result = Self::default();
         for (path, table, kind) in [
             ("scripts/npc/npc_heroes.txt", "DOTAHeroes", Definition::Hero),
@@ -360,7 +374,8 @@ impl Bindings {
             });
         }
     }
-    fn observed(&mut self) -> Result<(), String> {
+    fn observed(&mut self) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         for row in include_str!("../data/bindings.tsv")
             .lines()
             .filter(|s| !s.starts_with('#'))
@@ -369,7 +384,7 @@ impl Bindings {
                 .split('\t')
                 .collect::<Vec<_>>()
                 .try_into()
-                .map_err(|_| "invalid binding evidence")?;
+                .map_err(|_| AudioError::InvalidFormat("invalid binding evidence"))?;
             use Trigger::*;
             let trigger = match edge {
                 "item" => ItemUsed,
@@ -415,7 +430,11 @@ impl Bindings {
                     });
                     continue;
                 }
-                _ => return Err(format!("unknown captured trigger {edge}")),
+                _ => {
+                    return Err(AudioError::InvalidValue(format!(
+                        "unknown captured trigger {edge}"
+                    )));
+                }
             };
             // A measured conditional edge owns this event instead of the generic cast.
             if matches!(
@@ -479,7 +498,8 @@ impl Bindings {
         }
     }
 
-    fn edges(&mut self) -> Result<(), String> {
+    fn edges(&mut self) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         for row in include_str!("../data/edges_6997.tsv")
             .lines()
             .filter(|s| !s.starts_with('#'))
@@ -488,7 +508,7 @@ impl Bindings {
                 .split('\t')
                 .collect::<Vec<_>>()
                 .try_into()
-                .map_err(|_| "invalid disclosed edge row")?;
+                .map_err(|_| AudioError::InvalidFormat("invalid disclosed edge row"))?;
             let trigger = match edge {
                 "cut" => Trigger::TreeCut,
                 "plant" => Trigger::TreePlanted,
@@ -518,9 +538,9 @@ impl Bindings {
                     let outcome = edge
                         .strip_prefix("result:")
                         .filter(|name| !name.is_empty())
-                        .ok_or_else(|| format!("unknown edge {edge}"))?;
+                        .ok_or_else(|| AudioError::InvalidValue(format!("unknown edge {edge}")))?;
                     let next = u16::try_from(self.outcomes.len())
-                        .map_err(|_| "too many outcome labels")?;
+                        .map_err(|_| AudioError::LimitExceeded("too many outcome labels"))?;
                     Trigger::Result(
                         *self
                             .outcomes
@@ -534,7 +554,11 @@ impl Bindings {
                 "target" => Origin::Target,
                 "world" => Origin::Point,
                 "supplied" => Origin::Supplied,
-                _ => return Err(format!("invalid edge source {source}")),
+                _ => {
+                    return Err(AudioError::InvalidValue(format!(
+                        "invalid edge source {source}"
+                    )));
+                }
             };
             let evidence = if witness.starts_with("fact:") {
                 Evidence::Installed
@@ -560,7 +584,8 @@ impl Bindings {
 
 #[cfg(feature = "cook")]
 impl Bindings {
-    fn replays(&mut self) -> Result<(), String> {
+    fn replays(&mut self) -> Result<(), crate::AudioError> {
+        use crate::AudioError;
         for row in include_str!("../data/replay_6997.tsv")
             .lines()
             .filter(|s| !s.starts_with('#'))
@@ -572,15 +597,19 @@ impl Bindings {
                 Some("phase") => Trigger::CastStart,
                 Some("modifier_add") => Trigger::ModifierApplied,
                 Some("modifier_remove") => Trigger::ModifierRemoved,
-                _ => return Err("invalid replay edge".into()),
+                _ => return Err(AudioError::InvalidFormat("invalid replay edge")),
             };
-            let key = fields.next().ok_or("missing replay subject")?;
-            let event = fields.next().ok_or("missing replay event")?;
+            let key = fields
+                .next()
+                .ok_or(AudioError::InvalidFormat("missing replay subject"))?;
+            let event = fields
+                .next()
+                .ok_or(AudioError::InvalidFormat("missing replay event"))?;
             let origin = match fields.next() {
                 Some("caster") => Origin::Caster,
                 Some("target") => Origin::Target,
                 Some("world") => Origin::Point,
-                _ => return Err("invalid replay source".into()),
+                _ => return Err(AudioError::InvalidFormat("invalid replay source")),
             };
             if trigger == Trigger::CastStart
                 && let Some(rows) = self
@@ -597,14 +626,14 @@ impl Bindings {
     }
 
     /// Whole-install audit. Match cooking can instead resolve against a selected graph.
-    pub fn load(
+    pub fn load<E: std::fmt::Display>(
         &mut self,
         cook: &mut Cooker,
-        read: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
+        read: &mut impl FnMut(&str) -> Result<Vec<u8>, E>,
+    ) -> Result<(), crate::AudioError> {
         for path in self.files.iter().chain(self.voices.values()) {
             if let Err(error) = cook.load(read, path) {
-                cook.unavailable.push((path.clone(), error));
+                cook.unavailable.push((path.clone(), error.to_string()));
             }
         }
         self.resolve(cook);

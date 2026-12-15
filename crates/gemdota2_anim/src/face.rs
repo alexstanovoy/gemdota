@@ -1,6 +1,6 @@
 //! Route the ordered audio flex stream to a model's MRPH controllers and targets.
 //! Audio owns speech timing and the mapping from phonemes to controls.
-use crate::PoseValue;
+use crate::{DecodeError, PoseValue};
 use heatel::{
     Resource,
     face::{Flex as Rules, MorphSet, Op},
@@ -35,7 +35,7 @@ fn convert(millionths: i64) -> Value {
 }
 type Value = i32;
 
-fn fixed(v: f32) -> Result<Value, String> {
+fn fixed(v: f32) -> Result<Value, DecodeError> {
     Ok(PoseValue::import(v)?.0)
 }
 fn narrow(v: i64) -> Value {
@@ -81,35 +81,43 @@ pub struct FaceRig {
 
 impl FaceRig {
     /// First embedded MRPH. For a model with separate face parts use compile per mesh.
-    pub fn read(resource: &Resource) -> Result<Option<Self>, String> {
+    pub fn read(resource: &Resource) -> Result<Option<Self>, DecodeError> {
         let Some(doc) = resource
             .kv3(b"MRPH")
             .transpose()
-            .map_err(|e| e.to_string())?
+            .map_err(|e| DecodeError::Resource(e.to_string()))?
         else {
             return Ok(None);
         };
-        let set = MorphSet::read(&doc.root, "").map_err(|e| e.to_string())?;
+        let set =
+            MorphSet::read(&doc.root, "").map_err(|e| DecodeError::Resource(e.to_string()))?;
         let authored = doc
             .root
             .get("m_FlexRules")
             .and_then(heatel::kv3::Value::as_array)
             .unwrap_or_default();
         if set.flex.rules.len() != authored.len() {
-            return Err("unsupported model flex operation".into());
+            return Err(DecodeError::InvalidFormat(
+                "unsupported model flex operation",
+            ));
         }
         Self::compile(&set.flex).map(Some)
     }
 
-    pub fn compile(flex: &Rules) -> Result<Self, String> {
+    pub fn compile(flex: &Rules) -> Result<Self, DecodeError> {
         if flex.controllers.len() > 256 || flex.descs.len() > 512 || flex.rules.len() > 512 {
-            return Err("facial table exceeds import limit".into());
+            return Err(DecodeError::BudgetExceeded(
+                "facial table exceeds import limit",
+            ));
         }
         let mut controllers = Vec::new();
         let mut indices = BTreeMap::new();
         for c in &flex.controllers {
             if c.min > c.max || indices.insert(token(&c.name), controllers.len()).is_some() {
-                return Err(format!("invalid or duplicate controller {}", c.name));
+                return Err(DecodeError::InvalidValue(format!(
+                    "invalid or duplicate controller {}",
+                    c.name
+                )));
             }
             controllers.push(Controller {
                 low: fixed(c.min)?,
@@ -143,10 +151,12 @@ impl Rule {
         source: &[Op],
         flex: &Rules,
         depth: &mut usize,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DecodeError> {
         use Instruction as I;
         if target >= flex.descs.len() || source.len() > 4096 {
-            return Err("invalid flex rule target or length".into());
+            return Err(DecodeError::InvalidFormat(
+                "invalid flex rule target or length",
+            ));
         }
         let mut ops = Vec::with_capacity(source.len());
         let mut top = 0_usize;
@@ -155,7 +165,9 @@ impl Rule {
                 Op::Const(v) => I::Number(fixed(v)?),
                 Op::Fetch1(i) if i < flex.controllers.len() => I::Controller(i),
                 Op::Fetch2(i) if i < flex.descs.len() => I::Target(i),
-                Op::Fetch1(_) | Op::Fetch2(_) => return Err("invalid flex rule input".into()),
+                Op::Fetch1(_) | Op::Fetch2(_) => {
+                    return Err(DecodeError::InvalidFormat("invalid flex rule input"));
+                }
                 Op::Neg => I::Neg,
                 Op::Add => I::Add,
                 Op::Sub => I::Sub,
@@ -168,13 +180,13 @@ impl Rule {
                 I::Number(_) | I::Controller(_) | I::Target(_) => top + 1,
                 I::Neg if top >= 1 => top,
                 _ if top >= 2 => top - 1,
-                _ => return Err("flex stack underflow".into()),
+                _ => return Err(DecodeError::InvalidFormat("flex stack underflow")),
             };
             *depth = (*depth).max(top);
             ops.push(step)
         }
         if top != 1 {
-            return Err("unbalanced flex rule".into());
+            return Err(DecodeError::InvalidFormat("unbalanced flex rule"));
         }
         Ok(Self { target, ops })
     }

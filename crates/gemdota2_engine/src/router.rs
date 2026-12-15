@@ -152,17 +152,17 @@ impl InputRouter {
                 let (Some((first, _)), Some(frame)) = (auth.seek, snap.frame.as_ref()) else {
                     return KeyRoute::Ignored;
                 };
-                let step = u32::from(frame.rate().hz()) * 5;
+                let step = u32::from(frame.rate().per_second()) * 5;
                 let target = frame.header().tick.saturating_sub(step).max(first.index());
-                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::from_record(target))))
+                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::new(target))))
             }
             PlaybackKey::SeekForward => {
                 let (Some(_), Some(frame)) = (auth.seek, snap.frame.as_ref()) else {
                     return KeyRoute::Ignored;
                 };
-                let step = u32::from(frame.rate().hz()) * 5;
+                let step = u32::from(frame.rate().per_second()) * 5;
                 let target = frame.header().tick.saturating_add(step);
-                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::from_record(target))))
+                KeyRoute::Issue(Input::Transport(Control::Seek(Tick::new(target))))
             }
             PlaybackKey::Perspective(perspective) if auth.perspectives.contains(perspective) => {
                 KeyRoute::Issue(Input::Perspective(perspective))

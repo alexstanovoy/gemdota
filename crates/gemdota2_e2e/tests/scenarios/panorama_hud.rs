@@ -176,10 +176,7 @@ fn replay_and_live_hud_hover_tooltips_aspect_and_gradients() {
     // Seek right after Axe casts Berserker's Call (active buff + cooldown + mid-lane fight),
     // then pause so hover fade-in transitions run cleanly against a fixed match tick.
     presenter
-        .input(
-            at(ns),
-            Input::Transport(Control::Seek(Tick::from_record(1095))),
-        )
+        .input(at(ns), Input::Transport(Control::Seek(Tick::new(1095))))
         .expect("seek to active combat");
     presenter
         .input(at(ns + 1000), Input::Transport(Control::Pause))

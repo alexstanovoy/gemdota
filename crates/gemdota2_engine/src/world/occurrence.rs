@@ -47,18 +47,6 @@ impl Occurrence {
     }
 }
 
-impl GameTime {
-    pub fn animation(self) -> anim::GameTime {
-        anim::GameTime(self.micros())
-    }
-}
-
-impl GameTime {
-    pub fn particles(self) -> particles::GameTime {
-        particles::GameTime::from_micros(self.micros())
-    }
-}
-
 /// One active root particle lifetime tracked by the engine independently of GPU pools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ActiveEffect {
@@ -94,7 +82,7 @@ impl EffectStream {
             .animation(subject, role, 0, 0)
             .draw(anim::Purpose(2));
         Ok(Some(particles::Start {
-            at: at.particles(),
+            at,
             id,
             variation,
             held,

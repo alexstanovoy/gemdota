@@ -310,7 +310,7 @@ fn transport_bar_follows_authority_matrix_and_drives_controls() {
     let base = clock.now().unwrap();
     let mut rec = Match::recording(bytes, base, Perspective::Spectator).unwrap();
     let t0 = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
-    rec.input(t0, Input::Transport(Control::Seek(Tick::from_record(30))))
+    rec.input(t0, Input::Transport(Control::Seek(Tick::new(30))))
         .unwrap();
     rec.input(t0, Input::Transport(Control::Pause)).unwrap();
     let mut rec_hud = mount_full_hud();
@@ -934,7 +934,7 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
 
     let mut clock = Clock::new(Manual::default());
     let t0 = clock.now().unwrap();
-    let rate = TickRate::synthetic(30).unwrap();
+    let rate = TickRate::new(30).unwrap();
 
     // Clone real WorldView and inject a Dire illusion hero + Neutral Roshan alongside the real
     // Radiant hero, Dire hero, and Dire courier.
@@ -1075,8 +1075,8 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
             rate,
             Perspective::Spectator,
             1,
-            Tick::from_record(1),
-            Tick::from_record(100),
+            Tick::new(1),
+            Tick::new(100),
         ),
         t0,
     );
@@ -1089,7 +1089,7 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
     )
     .unwrap();
     let had_kill_before_seek = rec.snapshot(t0).kills.len() == 1;
-    rec.push_input(t1, Input::Transport(Control::Seek(Tick::from_record(50))))
+    rec.push_input(t1, Input::Transport(Control::Seek(Tick::new(50))))
         .unwrap();
     rec.advance_to(t1, |_| {}).unwrap();
     let cleared_on_seek = rec.snapshot(t1).kills.is_empty();

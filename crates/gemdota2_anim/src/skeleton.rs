@@ -1,6 +1,8 @@
 //! Source-space hierarchy and renderer-facing transforms. A wearable copies matching
 //! model matrices before resolving its own children and uses its own inverse binds.
-use crate::{AttachmentId, BonePose, PoseValue, Rotation, SequenceGraph, clip::position};
+use crate::{
+    AttachmentId, BonePose, DecodeError, PoseValue, Rotation, SequenceGraph, clip::position,
+};
 use glam::{Mat4, Quat, Vec3};
 use heatel::model::{ModelRig, WeightedAttachment};
 
@@ -22,7 +24,7 @@ pub(crate) struct Skeleton {
 }
 
 impl Skeleton {
-    pub fn new(rig: &ModelRig) -> Result<Self, String> {
+    pub fn new(rig: &ModelRig) -> Result<Self, DecodeError> {
         let mut bind = Vec::with_capacity(rig.bones.len());
         let mut model = Vec::with_capacity(rig.bones.len());
         for (i, b) in rig.bones.iter().enumerate() {
@@ -33,7 +35,7 @@ impl Skeleton {
             };
             let matrix = b.parent.map_or(Mat4::IDENTITY, |p| model[p]) * pose.matrix();
             if !matrix.is_finite() || matrix.determinant() == 0.0 {
-                return Err(format!("singular bind transform on bone {i}"));
+                return Err(DecodeError::SingularBind { bone: i });
             }
             bind.push(pose);
             model.push(matrix);
@@ -41,7 +43,7 @@ impl Skeleton {
         for transform in &mut model {
             *transform = transform.inverse();
             if !transform.is_finite() {
-                return Err("non-finite inverse bind".into());
+                return Err(DecodeError::NonFiniteInverseBind);
             }
         }
         Ok(Self {

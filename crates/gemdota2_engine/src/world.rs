@@ -80,13 +80,7 @@ pub enum WorldError {
     Timing(TimingError),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GameTime(i64);
-impl GameTime {
-    pub fn micros(self) -> i64 {
-        self.0
-    }
-}
+pub use gemdota2_gpu_types::GameTime;
 
 /// One delivery edge. An event in a skipped prefix deliberately has no view.
 pub struct TickContext<'a> {
@@ -113,7 +107,7 @@ impl<'a> TickContext<'a> {
     }
     pub fn game_time(&self) -> Option<GameTime> {
         self.game_tick
-            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.hz()))))
+            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.per_second()))))
     }
     pub fn tick(&self) -> Tick {
         self.tick
@@ -126,7 +120,7 @@ impl<'a> TickContext<'a> {
         let scope = self.scope;
         let at = self
             .game_tick
-            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.hz()))));
+            .map(|n| GameTime((n * 1_000_000).div_euclid(i64::from(self.rate.per_second()))));
         self.events
             .iter()
             .enumerate()
@@ -230,7 +224,7 @@ impl World {
             Timeline::Arrival => (
                 // Three seconds of catch-up, maximum delay and one second of late input.
                 Playout::Arrival(Live::new(start.rate)),
-                usize::from(start.rate.hz()) * 5 + 2,
+                usize::from(start.rate.per_second()) * 5 + 2,
             ),
             Timeline::Recorded { first, last } => (
                 Playout::Recorded {
@@ -239,7 +233,7 @@ impl World {
                     last: last.max(first),
                     finished: false,
                 },
-                usize::from(start.rate.hz()) * 4 + 8,
+                usize::from(start.rate.per_second()) * 4 + 8,
             ),
         };
         Self {
@@ -427,7 +421,7 @@ impl World {
             }
         }
         self.validate_bounds_and_order(&view, events)?;
-        let tick = Tick::from_record(view.tick);
+        let tick = Tick::new(view.tick);
         let (reset, mapping) = match &mut self.playout {
             Playout::Arrival(live) => {
                 let reset = live.arrive(at, tick).map_err(WorldError::Timing)?;
@@ -460,7 +454,7 @@ impl World {
                 rate: self.rate,
                 scope: self.scope,
                 game_tick: None,
-                tick: Tick::from_record(skipped.tick),
+                tick: Tick::new(skipped.tick),
                 view: None,
                 events: &skipped.events,
             });
@@ -559,8 +553,8 @@ impl World {
         let fraction = if next.is_some() { time.fraction() } else { 0 };
         let game_ticks = i64::from(view.game_tick()) - i64::from(self.pregame);
         let phase = if next.is_some() { time.phase() } else { 0 };
-        let micros =
-            (game_ticks * 1_000_000_000 + phase).div_euclid(i64::from(self.rate.hz()) * 1000);
+        let micros = (game_ticks * 1_000_000_000 + phase)
+            .div_euclid(i64::from(self.rate.per_second()) * 1000);
         let header = FrameHeader {
             epoch: self.scope.epoch,
             sequence: earlier.sequence,
@@ -807,7 +801,7 @@ impl World {
     pub fn latest_tick(&self) -> Option<Tick> {
         self.records
             .back()
-            .map(|record| Tick::from_record(record.view.tick))
+            .map(|record| Tick::new(record.view.tick))
     }
 
     fn displayed(&self, stamp: Presented) -> Result<usize, InputError> {
@@ -995,7 +989,7 @@ mod tests {
             match_id: 1,
             map: dotaoss_core::DOTA_ID,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
-            rate: TickRate::synthetic(20).unwrap(),
+            rate: TickRate::new(20).unwrap(),
             perspective: Perspective::Team(Team::Radiant),
             pregame: 100,
             timeline: Timeline::Arrival,
@@ -1041,7 +1035,7 @@ mod tests {
             match_id: 7,
             map: dotaoss_core::DOTA_ID,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
-            rate: TickRate::synthetic(20).unwrap(),
+            rate: TickRate::new(20).unwrap(),
             perspective: Perspective::Spectator,
             pregame: 0,
             timeline: Timeline::Arrival,
@@ -1111,7 +1105,7 @@ mod tests {
                 match_id: 9,
                 map: dotaoss_core::DOTA_ID,
                 objectives: dotaoss_proto::ObjectiveSet::ALL,
-                rate: TickRate::synthetic(20).unwrap(),
+                rate: TickRate::new(20).unwrap(),
                 perspective,
                 pregame: 0,
                 timeline: Timeline::Arrival,
@@ -1141,7 +1135,7 @@ mod tests {
         use gemdota2_ui::hud::{RoshanStatus, TormentorSide, TormentorStatus};
 
         let hz = 20u16;
-        let rate = TickRate::synthetic(hz).unwrap();
+        let rate = TickRate::new(hz).unwrap();
         let pregame = 60 * u32::from(hz);
         let start = Start {
             match_id: 11,
@@ -1383,7 +1377,7 @@ mod tests {
         use gemdota2_ui::hud::{RoshanPit, RoshanStatus};
 
         let hz = 30u32;
-        let rate = TickRate::synthetic(30).unwrap();
+        let rate = TickRate::new(30).unwrap();
         let pregame = 90 * hz;
         let start = Start {
             match_id: 12,
@@ -1530,7 +1524,7 @@ mod tests {
             match_id: 13,
             map: dotaoss_core::DOTA_ID,
             objectives: dotaoss_proto::ObjectiveSet::ALL,
-            rate: TickRate::synthetic(30).unwrap(),
+            rate: TickRate::new(30).unwrap(),
             perspective: Perspective::Team(Team::Radiant),
             pregame: 0,
             timeline: Timeline::Arrival,

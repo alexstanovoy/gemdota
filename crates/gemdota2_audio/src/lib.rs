@@ -3,8 +3,11 @@
 /// Stereo frames per second before device conversion.
 pub const SAMPLE_RATE: u32 = 48_000;
 
+mod error;
+pub use error::AudioError;
+
 mod time;
-pub use time::{Clock, GameTime, Rate, Sample, Time};
+pub use time::{AudioTime, Clock, Rate, Sample, Time};
 
 mod clip;
 mod stream;
@@ -54,13 +57,15 @@ pub mod device;
 pub use device::{DeviceMetrics, DeviceReader, DeviceSupervisor, Produced};
 mod panorama;
 
-pub(crate) fn asset(path: &str) -> Result<String, String> {
+pub(crate) fn asset(path: &str) -> Result<String, AudioError> {
     if path.is_empty()
         || path.len() > 1024
         || path.contains(['\\', ':', '\0'])
         || path.split('/').any(|v| matches!(v, "" | "." | ".."))
     {
-        return Err(format!("invalid asset name {path:?}"));
+        return Err(AudioError::InvalidAssetName {
+            path: path.to_owned(),
+        });
     }
     Ok(if path.ends_with("_c") {
         path.to_owned()

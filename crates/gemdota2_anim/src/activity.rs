@@ -1,5 +1,5 @@
 //! Activity resolution works exclusively on ASEQ activity rows and active modifier ids.
-use crate::{DrawKey, Purpose, SequenceGraph, SequenceId};
+use crate::{DecodeError, DrawKey, Purpose, SequenceGraph, SequenceId};
 use heatel::anim::ActivityEntry;
 use std::{collections::BTreeMap, num::NonZeroU64};
 
@@ -41,7 +41,7 @@ impl Activities {
         &mut self,
         sequence: SequenceId,
         entries: &[ActivityEntry],
-    ) -> Result<(), String> {
+    ) -> Result<(), DecodeError> {
         let mut current: Option<&mut Variant> = None;
         for entry in entries {
             if entry.is_activity() {
@@ -53,8 +53,12 @@ impl Activities {
                 let variants = &mut self.rows[id.0];
                 variants.push(Variant {
                     sequence,
-                    weight: u32::try_from(entry.weight)
-                        .map_err(|_| format!("invalid activity weight on {}", entry.name))?,
+                    weight: u32::try_from(entry.weight).map_err(|_| {
+                        DecodeError::InvalidValue(format!(
+                            "invalid activity weight on {}",
+                            entry.name
+                        ))
+                    })?,
                     required: Vec::new(),
                 });
                 current = variants.last_mut();
@@ -64,7 +68,9 @@ impl Activities {
                 // Repeated cosmetic tags count once.
                 if !row.required.contains(&id) {
                     if row.required.len() == 64 {
-                        return Err("activity has too many required modifiers".into());
+                        return Err(DecodeError::BudgetExceeded(
+                            "activity has too many required modifiers",
+                        ));
                     }
                     row.required.push(id);
                 }

@@ -45,7 +45,7 @@ fn an_authored_remap_fades_the_loop_continuously_across_pause_and_stop() {
             perspective: 2,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let key = Key::default();
     e.submit(Cue {
@@ -53,7 +53,7 @@ fn an_authored_remap_fades_the_loop_continuously_across_pause_and_stop() {
         request: Request {
             epoch: Epoch::default(),
             key,
-            at: Time::Game(GameTime::default()),
+            at: Time::Game(AudioTime::default()),
             audience: Audience::Public,
             source: Some(Source::Listener),
         },

@@ -276,7 +276,7 @@ fn audio_drains_consumed_without_late_error() {
 fn bounded_effect_stream() {
     use gemdota2_feed::synthetic::{ingest_tick, start_live_seat};
 
-    let rate = TickRate::synthetic(30).unwrap();
+    let rate = TickRate::new(30).unwrap();
     let mut world = start_live_seat(rate, Team::Radiant, 0, at(0));
     let actor = EntityId {
         idx: 7,
@@ -498,7 +498,7 @@ fn identical_hud_digest_live_vs_recording() {
     rec_feed
         .input_with(
             rec_at,
-            Input::Transport(Control::Seek(Tick::from_record(target_tick))),
+            Input::Transport(Control::Seek(Tick::new(target_tick))),
             |_| {},
         )
         .unwrap();

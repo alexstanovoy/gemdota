@@ -59,7 +59,7 @@ fn a_projected_marker_reaches_the_engine_audio_stream_without_a_render() {
                 match_id: 3,
                 perspective: 1,
             },
-            TickRate::synthetic(30).unwrap(),
+            TickRate::new(30).unwrap(),
             0,
         );
         audio.speed(Some(speed)).unwrap();
@@ -150,7 +150,7 @@ fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
         Intent::Cast(AbilitySlot(0), Target::None),
     ));
     let mut commit = None;
-    for _ in 0..rate.hz() {
+    for _ in 0..rate.per_second() {
         Client::step_observing(&mut player, &mut other, |context| {
             for fact in context.facts() {
                 if matches!(fact.event(),EventKind::AbilityCast{caster,ability:AbilityId::BERSERKERS_CALL,..} if *caster==id)
@@ -159,7 +159,7 @@ fn live_cast_commit_uses_the_typed_registry_and_a_projected_emitter() {
                     // independently of the presentation and audio time maps.
                     let tick = fact.tick().index();
                     commit = Some((
-                        Sample((u64::from(tick) - 1) * 48_000 / u64::from(rate.hz())),
+                        Sample((u64::from(tick) - 1) * 48_000 / u64::from(rate.per_second())),
                         (u64::from(tick) << 32) | u64::from(fact.ordinal()),
                     ));
                 }
@@ -218,7 +218,7 @@ fn the_committed_voice_controls_the_installed_face_and_loses_it_on_revocation() 
             match_id: 1,
             perspective: 0,
         },
-        TickRate::synthetic(20).unwrap(),
+        TickRate::new(20).unwrap(),
         0,
     );
     let subject = Subject {
@@ -325,7 +325,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
             )
             .unwrap();
     }
-    let rate = TickRate::synthetic(60).unwrap();
+    let rate = TickRate::new(60).unwrap();
     let mut audio = Soundtrack::new(
         catalog.clone(),
         Epoch::default(),
@@ -557,7 +557,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
         }
     }
     let mut releases = Vec::new();
-    for _ in 0..rate.hz() {
+    for _ in 0..rate.per_second() {
         Client::step_observing(&mut player, &mut other, |tick| {
             for cast in tick
                 .casts()
@@ -571,7 +571,7 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
         });
     }
     expect(releases.len(), Expected::contract("one successful cast", 1));
-    let onset = Sample(u64::from(releases[0] - 1) * 48_000 / u64::from(rate.hz()));
+    let onset = Sample(u64::from(releases[0] - 1) * 48_000 / u64::from(rate.per_second()));
     verify_pcm(&mut track, &catalog, &media, onset);
 }
 
@@ -619,10 +619,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
         .expect("attach stereo audio reader");
     let mut t = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
     presenter
-        .input(
-            t,
-            Input::Transport(Control::Seek(Tick::from_record(seek_start))),
-        )
+        .input(t, Input::Transport(Control::Seek(Tick::new(seek_start))))
         .expect("seek before cast");
     presenter
         .input(t, Input::Focus(Some(SlotId(0))))
@@ -768,7 +765,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
             match_id: 1,
             perspective: 200,
         },
-        TickRate::synthetic(30).unwrap(),
+        TickRate::new(30).unwrap(),
         0,
     );
     track_b
@@ -786,7 +783,7 @@ fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
 
     let mut tb = base_b.after(Duration::from_nanos(1_000_000_000)).unwrap();
     presenter_b
-        .input(tb, Input::Transport(Control::Seek(Tick::from_record(1))))
+        .input(tb, Input::Transport(Control::Seek(Tick::new(1))))
         .expect("seek tick 1");
     presenter_b
         .input(tb, Input::Focus(Some(SlotId(1))))

@@ -9,7 +9,7 @@ fn request(at: u64, n: u64) -> Request {
             occurrence: n,
             ..Default::default()
         },
-        at: Time::Game(GameTime::micros(at as i64)),
+        at: Time::Game(AudioTime::micros(at as i64)),
         audience: Audience::Public,
         source: Some(Source::Listener),
     }
@@ -41,7 +41,7 @@ fn fixture(talker: &str, voice: &str) -> (AudioEngine, Arc<Catalog>, Arc<Book>, 
             perspective: 1,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let id = e.register_book(book.clone()).unwrap();
     (e, bank, book, id)
@@ -342,7 +342,7 @@ fn a_stop_marker_can_only_end_its_own_projected_source() {
             perspective: 0,
         },
         Sample(0),
-        GameTime::default(),
+        AudioTime::default(),
     );
     let mut r = request(0, 1);
     r.source = Some(Source::WorldPoint(Point::default()));

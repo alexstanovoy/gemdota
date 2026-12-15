@@ -2,7 +2,7 @@
 //! Internally a tick has 10^9 parts, so multiplying nanoseconds by Hz is exact.
 use crate::clock::{Duration, Instant};
 use alloc::{collections::VecDeque, vec::Vec};
-use core::num::NonZeroU16;
+pub use dotaoss_proto::{Tick, TickRate};
 
 const TICK: i64 = 1_000_000_000;
 const MS: i64 = TICK / 1000;
@@ -16,52 +16,22 @@ pub enum TimingError {
     Exhausted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TickRate(NonZeroU16);
-
-impl TickRate {
-    pub fn announced(info: &dotaoss_proto::MatchInfo) -> Result<Self, TimingError> {
-        Self::checked(info.tick_rate)
-    }
-
-    #[cfg(feature = "snapshot")]
-    pub fn synthetic(hz: u16) -> Result<Self, TimingError> {
-        Self::checked(hz)
-    }
-
-    fn checked(hz: u16) -> Result<Self, TimingError> {
-        NonZeroU16::new(hz)
-            .filter(|n| (10..=240).contains(&n.get()))
-            .map(Self)
-            .ok_or(TimingError::UnsupportedRate(hz))
-    }
-
-    pub fn hz(self) -> u16 {
-        self.0.get()
-    }
-
-    fn scale(self, nanos: i64) -> i64 {
-        i64::from(self.hz()) * nanos
-    }
-
-    pub fn time_of(self, tick: Tick) -> Duration {
-        Duration::from_nanos((tick.units() / i64::from(self.hz())) as u64)
+impl From<dotaoss_proto::TickRateError> for TimingError {
+    fn from(err: dotaoss_proto::TickRateError) -> Self {
+        match err {
+            dotaoss_proto::TickRateError::TooLow(hz)
+            | dotaoss_proto::TickRateError::TooHigh(hz) => Self::UnsupportedRate(hz),
+            _ => Self::UnsupportedRate(0),
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Tick(u32);
+fn tick_units(tick: Tick) -> i64 {
+    i64::from(tick.index()) * TICK
+}
 
-impl Tick {
-    pub const fn from_record(tick: u32) -> Self {
-        Self(tick)
-    }
-    pub fn index(self) -> u32 {
-        self.0
-    }
-    fn units(self) -> i64 {
-        i64::from(self.0) * TICK
-    }
+fn scale_nanos(rate: TickRate, nanos: i64) -> i64 {
+    i64::from(rate.per_second()) * nanos
 }
 
 /// A nominal location in the delivered stream. Has no knowledge of the horn or pauses.
@@ -83,7 +53,7 @@ impl StreamTime {
     }
 
     pub fn tick(self) -> Tick {
-        Tick((self.units / TICK) as u32)
+        Tick::new((self.units / TICK) as u32)
     }
     pub(crate) fn phase(self) -> i64 {
         self.units % TICK
@@ -92,7 +62,7 @@ impl StreamTime {
         ((self.phase() << 16) / TICK) as u16
     }
     pub fn nanos_since_start(self) -> u64 {
-        (self.units / i64::from(self.rate.hz())) as u64
+        (self.units / i64::from(self.rate.per_second())) as u64
     }
 }
 
@@ -110,7 +80,7 @@ impl Segment {
         let elapsed = at.since(self.at).map_err(|_| TimingError::Late)?.nanos();
         // Even the slowest slew has reached the cap after twice this distance.
         let distance = self.cap - self.start;
-        let elapsed = elapsed.saturating_mul(u64::from(rate.hz()));
+        let elapsed = elapsed.saturating_mul(u64::from(rate.per_second()));
         if elapsed >= 2 * distance as u64 {
             return Ok(self.cap);
         }
@@ -137,13 +107,13 @@ pub struct Live {
 
 impl Live {
     pub fn new(rate: TickRate) -> Self {
-        let window = usize::from(rate.hz()) * 3;
+        let window = usize::from(rate.per_second()) * 3;
         Self {
             rate,
             last: None,
             offsets: VecDeque::with_capacity(window),
             sorted: Vec::with_capacity(window),
-            delay: TICK + rate.scale(MS),
+            delay: TICK + scale_nanos(rate, MS),
             reconnecting: false,
             resync: None,
         }
@@ -157,7 +127,7 @@ impl Live {
         if *last != tick {
             return Err(TimingError::OutOfOrder);
         }
-        segment.cap = tick.units();
+        segment.cap = tick_units(tick);
         self.offsets.clear();
         Ok(())
     }
@@ -167,16 +137,18 @@ impl Live {
         self.resync = None;
         self.offsets.clear();
         self.reconnecting = true;
-        self.delay = TICK + self.rate.scale(50 * MS);
+        self.delay = TICK + scale_nanos(self.rate, 50 * MS);
     }
 
     pub fn delay(&self) -> Duration {
-        Duration::from_nanos((self.delay / i64::from(self.rate.hz())) as u64)
+        Duration::from_nanos((self.delay / i64::from(self.rate.per_second())) as u64)
     }
 
     fn target(&mut self, at: Instant, tick: Tick) -> i64 {
-        let offset = i128::from(at.nanos()) * i128::from(self.rate.hz()) - i128::from(tick.units());
-        if self.offsets.len() == usize::from(self.rate.hz()) * 3 {
+        let rate_hz = i128::from(self.rate.per_second());
+        let units = i128::from(tick_units(tick));
+        let offset = i128::from(at.nanos()) * rate_hz - units;
+        if self.offsets.len() == usize::from(self.rate.per_second()) * 3 {
             self.offsets.pop_front();
         }
         self.offsets.push_back(offset);
@@ -186,17 +158,17 @@ impl Live {
         let min = self.sorted[0];
         let spread = self.sorted[(self.sorted.len() * 95).div_ceil(100) - 1] - min;
         // Rounding a rational packet timestamp to a nanosecond is not network jitter.
-        let jitter = if spread < i128::from(self.rate.hz()) {
+        let jitter = if spread < rate_hz {
             0
         } else {
-            spread.min(i128::from(self.rate.scale(199 * MS))) as i64
+            spread.min(i128::from(scale_nanos(self.rate, 199 * MS))) as i64
         };
-        self.reconnecting &= self.offsets.len() < usize::from(self.rate.hz());
+        self.reconnecting &= self.offsets.len() < usize::from(self.rate.per_second());
         if !self.reconnecting {
-            self.delay = TICK + self.rate.scale(MS) + jitter;
+            self.delay = TICK + scale_nanos(self.rate, MS) + jitter;
         }
-        let target = i128::from(tick.units()) + offset - min - i128::from(self.delay);
-        target.min(i128::from(tick.units())) as i64
+        let target = units + offset - min - i128::from(self.delay);
+        target.min(units) as i64
     }
 
     /// Returns whether the caller must replace its history with a new baseline.
@@ -212,7 +184,7 @@ impl Live {
         let mut start = previous.unwrap_or(target);
         // Multiple records can be delivered at the same instant. Once lag
         // requires a cut, the whole batch belongs to that one new epoch.
-        let reset = self.resync != Some(at) && target - start > self.rate.scale(3 * TICK);
+        let reset = self.resync != Some(at) && target - start > scale_nanos(self.rate, 3 * TICK);
         if reset || self.resync == Some(at) {
             self.resync = Some(at);
             start = target;
@@ -228,7 +200,7 @@ impl Live {
                 start,
                 correction: target - start,
                 catching_up,
-                cap: tick.units() + TICK.min(self.rate.scale(250 * MS)),
+                cap: tick_units(tick) + TICK.min(scale_nanos(self.rate, 250 * MS)),
             },
         ));
         Ok(reset)
@@ -376,7 +348,7 @@ impl Playback {
         Self {
             rate,
             at,
-            origin: tick.units(),
+            origin: tick_units(tick),
             remainder: 0,
             speed: Speed::Normal,
             paused: false,
@@ -388,7 +360,7 @@ impl Playback {
         let velocity = if self.paused {
             0
         } else {
-            u64::from(self.speed.quarters()) * u64::from(self.rate.hz())
+            u64::from(self.speed.quarters()) * u64::from(self.rate.per_second())
         };
         let advance = elapsed
             .checked_mul(velocity)
@@ -422,7 +394,7 @@ impl Playback {
             Control::Resume => self.paused = false,
             Control::Rate(speed) => self.speed = speed,
             Control::Seek(tick) => {
-                self.origin = tick.units();
+                self.origin = tick_units(tick);
                 self.remainder = 0;
             }
         }

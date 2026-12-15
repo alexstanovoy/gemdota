@@ -1,4 +1,5 @@
 //! Decode on an asset worker. Voices retain immutable metadata and either PCM or a stream handle.
+use crate::AudioError;
 use heatel::{
     Budget,
     sound::{Lipsync, Sound, SoundFormat},
@@ -49,26 +50,38 @@ impl Clip {
     }
 
     /// Decode the original compiled VSND, honoring the source format and gapless trim.
-    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, AudioError> {
         if bytes.len() > MAX_ENCODED_BYTES {
-            return Err("encoded clip too large".into());
+            return Err(AudioError::LimitExceeded("encoded clip too large"));
         }
         let mut budget = Budget::new(64 << 20);
-        let sound = Sound::parse(bytes, &mut budget).map_err(|e| e.to_string())?;
+        let sound =
+            Sound::parse(bytes, &mut budget).map_err(|e| AudioError::Resource(e.to_string()))?;
         let data = match sound.format() {
-            SoundFormat::Wav => wav(&sound.file(), sound.bits_per_sample())?,
-            SoundFormat::Mp3 => mp3(&sound.file(), sound.channels(), sound.sample_rate())?,
-            SoundFormat::Container => return Err("VSND contains a graph program".into()),
-            _ => return Err("unsupported VSND encoding".into()),
+            SoundFormat::Wav => {
+                wav(&sound.file(), sound.bits_per_sample()).map_err(AudioError::InvalidFormat)?
+            }
+            SoundFormat::Mp3 => mp3(&sound.file(), sound.channels(), sound.sample_rate())
+                .map_err(AudioError::InvalidFormat)?,
+            SoundFormat::Container => {
+                return Err(AudioError::UnsupportedFormat(
+                    "VSND contains a graph program",
+                ));
+            }
+            _ => {
+                return Err(AudioError::UnsupportedFormat("unsupported VSND encoding"));
+            }
         };
-        Self::pcm(sound.sample_rate(), sound.channels(), data)?.metadata(bytes, &sound, &mut budget)
+        Self::pcm(sound.sample_rate(), sound.channels(), data)
+            .map_err(AudioError::InvalidFormat)?
+            .metadata(bytes, &sound, &mut budget)
     }
     pub(crate) fn stream_header(
         bytes: &[u8],
         sound: &Sound<'_>,
         frames: u32,
         budget: &mut Budget,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AudioError> {
         Self {
             data: Arc::default(),
             frames,
@@ -85,16 +98,21 @@ impl Clip {
         bytes: &[u8],
         sound: &Sound<'_>,
         budget: &mut Budget,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AudioError> {
         let mut clip = self;
         if let Some(start) = sound.loop_start() {
             let end = match sound.loop_end() {
-                Some(end) => end.checked_add(1).ok_or("loop end overflow")?,
+                Some(end) => end
+                    .checked_add(1)
+                    .ok_or(AudioError::InvalidFormat("loop end overflow"))?,
                 None => clip.frames(),
             };
-            clip = clip.with_loop(start..end)?;
+            clip = clip
+                .with_loop(start..end)
+                .map_err(AudioError::InvalidFormat)?;
         }
-        let lips = Lipsync::parse(bytes, budget).map_err(|e| e.to_string())?;
+        let lips =
+            Lipsync::parse(bytes, budget).map_err(|e| AudioError::Resource(e.to_string()))?;
         if !lips.is_empty() {
             clip.lips = Some(Arc::new(lips));
         }

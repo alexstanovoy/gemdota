@@ -766,7 +766,7 @@ impl MatchHud {
         let tip = self.resolve_tooltip(frame, player, unit);
         let mut shop = self.shop.view();
         let tick = frame.header().tick;
-        let hz = u32::from(frame.rate().hz()).max(1);
+        let hz = u32::from(frame.rate().per_second()).max(1);
         shop.quickbuy.buyback = player.and_then(|p| {
             let bb = buyback_state(p, tick, hz)?;
             Some(hud::QuickBuyBuyback {
@@ -865,7 +865,7 @@ impl MatchHud {
         self.transport.paused = snap.playback.is_some_and(|p| p.paused);
         self.transport.tick = tick;
         self.transport.range = range;
-        self.transport.rate_hz = frame.rate().hz();
+        self.transport.rate_hz = frame.rate().per_second();
         if !visible {
             self.transport.scrubbing = false;
             return hud::TransportView::default();
@@ -948,7 +948,7 @@ impl MatchHud {
         let (lo, hi) = self.transport.range?;
         let span = u64::from(hi.saturating_sub(lo));
         let delta = ((frac.raw().clamp(0, 65536) as u64 * span + 32768) >> 16) as u32;
-        Some(Input::Transport(Control::Seek(Tick::from_record(
+        Some(Input::Transport(Control::Seek(Tick::new(
             lo.saturating_add(delta).min(hi),
         ))))
     }
@@ -1551,7 +1551,7 @@ impl MatchHud {
                         _ => self.transport.tick.saturating_add(hz * 60).min(hi),
                     };
                     return Ok(Some(HudPress::Command(Input::Transport(Control::Seek(
-                        Tick::from_record(target_tick),
+                        Tick::new(target_tick),
                     )))));
                 }
                 return Ok(None);
@@ -1706,7 +1706,7 @@ fn cooldown(ticks: u32, rate: TickRate) -> Result<Option<hud::Cooldown>, Error> 
     if ticks == 0 {
         return Ok(None);
     }
-    let micros = (u64::from(ticks) * 1_000_000).div_ceil(u64::from(rate.hz()));
+    let micros = (u64::from(ticks) * 1_000_000).div_ceil(u64::from(rate.per_second()));
     // The pin discloses remaining time alone. Zero denominator leaves the
     // radial fill unbound while retaining the independently known digits.
     Ok(Some(hud::Cooldown {
@@ -1901,7 +1901,7 @@ fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hu
 pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
     let seconds = frame.game_time().micros().div_euclid(1_000_000);
     let tick = frame.header().tick;
-    let hz = u32::from(frame.rate().hz()).max(1);
+    let hz = u32::from(frame.rate().per_second()).max(1);
     let viewer = match frame.perspective() {
         Perspective::Team(team) => Some(team),
         Perspective::Spectator => None,
@@ -1967,7 +1967,7 @@ fn score_rows(
         Perspective::Spectator => None,
     };
     let tick = frame.header().tick;
-    let hz = u32::from(frame.rate().hz());
+    let hz = u32::from(frame.rate().per_second());
     for (side, rows) in [
         (Team::Radiant, &mut board.radiant),
         (Team::Dire, &mut board.dire),
