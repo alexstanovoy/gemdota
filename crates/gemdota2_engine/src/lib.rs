@@ -16,6 +16,7 @@ mod playout;
 mod queue;
 mod router;
 mod selection;
+mod sight;
 mod sound;
 mod ui;
 mod world;
@@ -41,6 +42,7 @@ pub mod api {
     pub use super::queue::{Event, Queue, QueueError, Source};
     pub use super::router::{Gesture, Hover, InputRouter, KeyRoute, PointerError, PointerInput};
     pub use super::selection::{HeroMeta, SelectionAction, SelectionScreen};
+    pub use super::sight::{SightEvaluator, spot_visible};
     pub use super::sound::{Marker, Soundtrack};
     pub use super::ui::{
         AbilityPress, ChatLine, HudPress, MatchHud, MinimapSprites, Purchase, PurchaseAvailability,

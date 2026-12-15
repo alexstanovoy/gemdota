@@ -185,6 +185,8 @@ pub struct MatchHud {
     minimap: Option<Image>,
     map_bounds: Option<[i32; 4]>,
     minimap_frustum: Option<[[Ratio; 2]; 4]>,
+    minimap_fog: Option<Option<hud::MinimapFog>>,
+    sight: crate::sight::SightEvaluator,
     pings: Vec<TimedPing>,
     transport: TransportState,
     keys: Option<crate::keys::Keys>,
@@ -246,6 +248,8 @@ impl MatchHud {
             minimap: None,
             map_bounds: None,
             minimap_frustum: None,
+            minimap_fog: None,
+            sight: crate::sight::SightEvaluator::new(),
             pings: Vec::new(),
             transport: TransportState {
                 revision: 1,
@@ -326,6 +330,13 @@ impl MatchHud {
     /// minimap space for the current frame.
     pub fn set_minimap_frustum(&mut self, frustum: Option<[[Ratio; 2]; 4]>) {
         self.minimap_frustum = frustum;
+    }
+
+    /// Supply the downsampled minimap Fog-of-War overlay computed directly from the 3D FoW mask
+    /// (`Some(None)` clears fog in Spectator / all-vision views; `None` falls back to evaluating
+    /// `dotaoss_core::SightBlock` directly for standalone HUD hosts).
+    pub fn set_minimap_fog(&mut self, fog: Option<hud::MinimapFog>) {
+        self.minimap_fog = Some(fog);
     }
 
     /// Add a timed ping on the minimap at `world` stamped with `at`.
@@ -1119,30 +1130,30 @@ impl MatchHud {
                 ])
             };
             let snap_view = frame.shop_view();
-            // Unified FoW overlay using the exact same `collect_team_sight`, `perspective`,
-            // and `all_vision` source of truth as the 3D world Fog-of-War grid.
-            if let Perspective::Team(viewer) = frame.perspective()
+            // Single sight mask shared with the 3D world Fog-of-War grid (or evaluated directly
+            // via `dotaoss_core::SightBlock` when `MatchHud` runs standalone without `PureClient`).
+            if let Some(shared_fog) = &self.minimap_fog {
+                fog = shared_fog.clone();
+            } else if let Perspective::Team(viewer) = frame.perspective()
                 && !frame.all_vision()
             {
                 const GRID: u8 = 16;
                 let mut alpha = alloc::vec![135u8; usize::from(GRID) * usize::from(GRID)];
                 let sources = crate::api::collect_team_sight(frame, viewer);
-                for src in sources {
-                    let radius = i64::from(src.radius.to_int());
-                    let ux = i64::from(src.pos.x.to_int());
-                    let uy = i64::from(src.pos.y.to_int());
-                    let r2 = radius * radius;
-                    for row in 0..i64::from(GRID) {
-                        let cy = i64::from(min_y) + span_y_i64
-                            - ((row * 2 + 1) * span_y_i64) / (2 * i64::from(GRID));
-                        let dy = cy - uy;
-                        for col in 0..i64::from(GRID) {
-                            let cx = i64::from(min_x)
-                                + ((col * 2 + 1) * span_x_i64) / (2 * i64::from(GRID));
-                            let dx = cx - ux;
-                            if dx * dx + dy * dy <= r2 {
-                                alpha[(row * i64::from(GRID) + col) as usize] = 0;
-                            }
+                let (terrain, pits, forest) = self.sight.sync(
+                    frame.map_id(),
+                    frame.felled_trees(),
+                    frame.planted_trees(),
+                );
+                for row in 0..i64::from(GRID) {
+                    let cy = i64::from(min_y) + span_y_i64
+                        - ((row * 2 + 1) * span_y_i64) / (2 * i64::from(GRID));
+                    for col in 0..i64::from(GRID) {
+                        let cx = i64::from(min_x)
+                            + ((col * 2 + 1) * span_x_i64) / (2 * i64::from(GRID));
+                        let at = Vec2::from_ints(cx as i32, cy as i32);
+                        if crate::sight::spot_visible(terrain, pits, forest, &sources, at) {
+                            alpha[(row * i64::from(GRID) + col) as usize] = 0;
                         }
                     }
                 }

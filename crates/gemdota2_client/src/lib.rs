@@ -704,19 +704,6 @@ impl Client {
                 match TerrainGrid::from_heightfield(hf) {
                     Ok(grid) => {
                         self.terrain = grid;
-                        if let (Some(world), Some(frame)) = (
-                            hydrate::ready_world(pack, assets, desc),
-                            hydrate::ready_map_frame(pack, assets, desc),
-                        ) {
-                            self.fog.set_occluders(fog::FogOccluders::from_world(
-                                self.fog.dimensions()[0],
-                                frame.fog_bounds_f32(),
-                                &self.terrain,
-                                &world.trees,
-                                &world.fow_blockers,
-                                frame.sim_offset_f32(),
-                            ));
-                        }
                         self.hydrated.terrain_hydrated = true;
                     }
                     Err(_) => {
@@ -2795,6 +2782,20 @@ impl Client {
             self.last_active_surface = target_surface;
         }
 
+        let map_frame = {
+            let app = self.session.app();
+            app.pack()
+                .zip(app.assets())
+                .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()))
+        };
+        let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
+        let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
+        let minimap_fog = map_frame.and_then(|mf| {
+            self.fog
+                .minimap_fog(snap.frame.as_ref(), mf.minimap_bounds, mf.fog_bounds_f32())
+        });
+        self.hud.set_minimap_fog(minimap_fog);
+
         if phase == Phase::Selecting {
             self.menu.sync_selection_chat(snap.chat)?;
         }
@@ -3166,10 +3167,6 @@ impl Client {
         }
 
         let app = self.session.app();
-        let map_frame = app
-            .pack()
-            .zip(app.assets())
-            .and_then(|(pack, assets)| hydrate::ready_map_frame(pack, assets, app.descriptor()));
         let sim_offset_q16 = map_frame.map_or([0, 0], gemdota2_assets::MapFrame::sim_offset_q16);
         let world_key = app
             .pack()
@@ -3190,8 +3187,6 @@ impl Client {
             &self.hydrated.particle_textures,
         );
 
-        let fog_bounds_opt = map_frame.map(gemdota2_assets::MapFrame::fog_bounds_f32);
-        let fog_patch = self.fog.update(snap.frame.as_ref(), fog_bounds_opt);
         let fog_size = self.fog.dimensions();
         let fog_visibility = self.fog.texels().to_vec();
 

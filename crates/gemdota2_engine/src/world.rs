@@ -674,6 +674,16 @@ impl<'a> WorldFrame<'a> {
         self.earlier.cheats.is_some_and(|cheats| cheats.all_vision)
     }
 
+    /// Indices into the map's rooted tree list that are currently felled in this view.
+    pub fn felled_trees(&self) -> &'a [u32] {
+        &self.earlier.felled_trees
+    }
+
+    /// Positions of temporary planted trees currently standing in this view.
+    pub fn planted_trees(&self) -> &'a [dotaoss_proto::Vec2] {
+        &self.earlier.planted_trees
+    }
+
     /// Disclosed in-flight spell and attack projectiles for this sampled frame.
     pub fn projectiles(&self) -> &'a [dotaoss_proto::ProjectileView] {
         &self.earlier.projectiles
@@ -934,36 +944,31 @@ impl World {
 pub struct SightCircle {
     pub pos: dotaoss_proto::Vec2,
     pub radius: dotaoss_proto::Fixed,
+    pub flying: bool,
 }
 
-/// Collect sight circles strictly authorized for `team` from `frame`.
+/// Collect sight circles strictly authorized for `team` from `frame` via `dotaoss_core::PointSight`.
 /// Shared by both 3D world Fog-of-War rasterization and the Minimap FoW overlay.
-/// Excludes dead units (`hp <= 0`), honors `vision_radius`, and honors `vision_grant`.
+/// Excludes dead units (`hp <= 0`), honors `vision_radius`, `FLYING_VISION`, `pit_vision`, and `vision_grant`.
 #[must_use]
 pub fn collect_team_sight(frame: &WorldFrame<'_>, team: Team) -> Vec<SightCircle> {
+    let map = dotaoss_core::map_of(frame.map_id());
+    let terrain = dotaoss_core::terrain_of(map);
     let mut out = Vec::new();
     for unit in frame.units() {
         let obs = unit.observation();
         if obs.hp <= 0 {
             continue;
         }
-        if obs.team == team
-            && let Some(radius) = obs.vision_radius
-            && radius.raw > 0
-        {
-            out.push(SightCircle {
-                pos: obs.pos,
-                radius,
-            });
-        }
-        if let Some((granted_team, radius)) = obs.vision_grant
-            && granted_team == team
-            && radius.raw > 0
-        {
-            out.push(SightCircle {
-                pos: obs.pos,
-                radius,
-            });
+        let tier = terrain.tier(obs.pos);
+        for (sight_team, eye) in dotaoss_core::PointSight::from_unit(obs, map, tier) {
+            if sight_team == team {
+                out.push(SightCircle {
+                    pos: eye.pos,
+                    radius: eye.radius,
+                    flying: eye.flying,
+                });
+            }
         }
     }
     out

@@ -307,6 +307,12 @@ impl HudStage {
         }
     }
 
+    pub fn set_minimap_fog(&mut self, fog: Option<gemdota2_ui::hud::MinimapFog>) {
+        if let Some((hud, _)) = &mut self.hud {
+            hud.set_minimap_fog(fog);
+        }
+    }
+
     pub fn match_hud_mut(&mut self) -> Option<&mut MatchHud> {
         self.hud.as_mut().map(|(h, _)| h)
     }
