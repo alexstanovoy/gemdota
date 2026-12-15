@@ -17,7 +17,7 @@ use crate::{
         pack_material_meta, pack_vertex,
     },
     gpu::*,
-    pipeline::{AtmospherePass, BloomPass, Composite, SurfacePass, Targets},
+    pipeline::{AtmospherePass, BloomPass, Composite, SkyPass, SurfacePass, Targets},
     texture,
 };
 use std::{collections::BTreeMap, ops::Range};
@@ -344,8 +344,7 @@ impl MaterialTable {
             "material table",
         )?;
         let gpu_mat = pack_material_meta(material, page_metas)?;
-        let bind_group =
-            SurfacePass::bind_material(rd.device(), &rd.surface_page_layout, page_views, &material);
+        let bind_group = SurfacePass::bind_material(rd, page_views, &material);
         let id = MaterialId::new(self.materials.len() as u32);
         if material
             .terrain
@@ -402,10 +401,12 @@ impl MaterialTable {
 /// and world-scoped LUT/cloud views decoupled from `RenderDevice` and `Resident`.
 pub(crate) struct ViewState {
     pub targets: Targets,
+    pub sky: SkyPass,
     pub atmosphere: AtmospherePass,
     pub bloom: BloomPass,
     pub composite: Composite,
     pub has_water: bool,
+    pub sky_cube: TextureView,
     pub fow_clouds0: TextureView,
     pub fow_clouds1: TextureView,
     pub fog_opacity: TextureView,
@@ -417,16 +418,19 @@ impl ViewState {
     pub fn new(
         rd: &RenderDevice,
         frame: &Buffer,
+        reflect_frame: &Buffer,
         fog: &wgpu::Texture,
         config: Config,
         has_water: bool,
     ) -> Self {
         let targets = Targets::new(rd.device(), config, has_water);
         let sight = fog.create_view(&Default::default());
+        let sky_cube = rd.white_cube.clone();
         let fow_clouds0 = rd.white_2d_array.clone();
         let fow_clouds1 = rd.white_2d_array.clone();
         let fog_opacity = rd.white_2d_array.clone();
         let color_lut = rd.identity_lut.clone();
+        let sky = SkyPass::new(rd, reflect_frame, &sky_cube);
         let atmosphere = AtmospherePass::new(
             rd,
             frame,
@@ -442,10 +446,12 @@ impl ViewState {
         let composite = Composite::new(rd, frame, &targets, &color_lut, config);
         Self {
             targets,
+            sky,
             atmosphere,
             bloom,
             composite,
             has_water,
+            sky_cube,
             fow_clouds0,
             fow_clouds1,
             fog_opacity,
@@ -454,8 +460,15 @@ impl ViewState {
         }
     }
 
-    pub fn rebind_passes(&mut self, device: &Device, frame: &Buffer, fog: &wgpu::Texture) {
+    pub fn rebind_passes(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        reflect_frame: &Buffer,
+        fog: &wgpu::Texture,
+    ) {
         let sight = fog.create_view(&Default::default());
+        self.sky.rebind(device, reflect_frame, &self.sky_cube);
         self.atmosphere.rebind(
             device,
             frame,
@@ -476,19 +489,21 @@ impl ViewState {
         &mut self,
         device: &Device,
         frame: &Buffer,
+        reflect_frame: &Buffer,
         fog: &wgpu::Texture,
         config: Config,
         has_water: bool,
     ) {
         self.has_water = has_water;
         self.targets.resize(device, config, has_water);
-        self.rebind_passes(device, frame, fog);
+        self.rebind_passes(device, frame, reflect_frame, fog);
     }
 
     pub fn enable_water(
         &mut self,
         device: &Device,
         frame: &Buffer,
+        reflect_frame: &Buffer,
         fog: &wgpu::Texture,
         config: Config,
     ) {
@@ -497,7 +512,7 @@ impl ViewState {
         }
         self.has_water = true;
         self.targets.resize(device, config, true);
-        self.rebind_passes(device, frame, fog);
+        self.rebind_passes(device, frame, reflect_frame, fog);
     }
 }
 

@@ -236,3 +236,42 @@ struct GpuPortraitBg {
     tint_bl: vec4f,
     flags: vec4f,
 }
+
+fn rotate(q: vec4f, p: vec3f) -> vec3f {
+    return p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);
+}
+
+fn decode_normal(value: vec4f, packing: u32) -> vec3f {
+    if packing == 1u { return value.xyz * 2.0 - 1.0; }
+    if packing == 4u {
+        let h = vec2f(value.r + value.g - 256.0 / 255.0, value.r - value.g);
+        return vec3f(h, 1.0 - abs(h.x) - abs(h.y));
+    }
+    let xy = select(value.rg, value.ag, packing == 3u) * 2.0 - 1.0;
+    return vec3f(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+
+fn decode_oct(p: vec2f) -> vec3f {
+    var v = vec3f(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
+    if v.z < 0.0 {
+        let folded = (1.0 - abs(v.yx)) * select(vec2f(-1.0), vec2f(1.0), v.xy >= vec2f(0.0));
+        v = vec3f(folded.x, folded.y, v.z);
+    }
+    return normalize(v);
+}
+
+fn decode_tangent_oct(packed: vec2i) -> vec4f {
+    let sign_bit = (packed.x & 1) != 0;
+    let qx = packed.x >> 1u;
+    let p = vec2f(f32(qx) / 16383.0, f32(packed.y) / 32767.0);
+    return vec4f(decode_oct(p), select(1.0, -1.0, sign_bit));
+}
+
+fn srgb_to_linear_rgb(c: vec3f) -> vec3f {
+    let s = clamp(c, vec3f(0.0), vec3f(1.0));
+    return select(
+        pow(max((s + 0.055) / 1.055, vec3f(1e-6)), vec3f(2.4)),
+        s / 12.92,
+        s <= vec3f(0.04045),
+    );
+}

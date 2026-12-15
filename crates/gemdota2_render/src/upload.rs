@@ -5,7 +5,7 @@ use crate::{
     Vertex, VertexFamily,
     geometry::{GpuStaticVertex, GpuTerrainVertex},
     gpu::{GpuBone, GpuMaterial, GpuSlot, GpuVertex},
-    material::{Surfaces, texture_page},
+    material::{Surfaces, cube_texture_page, texture_page},
     resident::WorldPartInput,
 };
 use gemdota2_assets::{
@@ -310,6 +310,19 @@ impl<'a> Upload<'a> {
             let fow1 = admit_env_tex(lighting.height_fog_texture1)?;
             let op = admit_env_tex(lighting.height_fog_opacity_map)?;
             renderer.set_world_atmosphere_textures(fow0, fow1, op)?;
+        }
+        if !offscreen
+            && let Some(sky_link) = world.sky
+            && let Some(sky_key) = pack.key(sky_link)
+            && let AssetState::Ready(sky_mat) = assets.get(sky_key)
+            && let Some(tex_link) = sky_mat.texture("g_tSkyTexture")
+            && let Ok(owned) = cube_texture_page(pack, assets, tex_link)
+        {
+            let mut buf = [0u8; 48];
+            buf[..32].copy_from_slice(&graph);
+            buf[32..].copy_from_slice(&tex_link.digest());
+            let key = ResidencyKey::from_tagged(b"render.sky_cube.", &buf);
+            renderer.set_world_sky_cubemap(Some(key), &owned.as_page())?;
         }
 
         stats.uploaded_materials = all_mats.len();

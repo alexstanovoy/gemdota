@@ -267,13 +267,20 @@ pub(crate) fn pack_material_meta(
         }
     }
     let mut water = [[0.; 4]; 8];
+    let mut water_force_override = 0.0_f32;
+    let mut water_override_range = [0.0_f32; 2];
     if material.water.is_some() != (material.surface == Surface::Water) {
         return Err(Error::Invalid("water family"));
     }
     if let Some(w) = material.water {
         water = [
             [w.normal_scale, w.interval, w.scroll, w.bump],
-            [w.noise_scale, w.noise_strength, w.reflectance, 0.],
+            [
+                w.noise_scale,
+                w.noise_strength,
+                w.reflectance,
+                f32::from(w.fresnel),
+            ],
             w.reflection,
             w.refraction,
             w.fog,
@@ -286,7 +293,13 @@ pub(crate) fn pack_material_meta(
             w.glint,
             with_w(w.reflection_tint, f32::from(w.shade_fog)),
         ];
-        if water.iter().flatten().any(|v| !v.is_finite())
+        water_force_override = f32::from(w.force_fog_override);
+        water_override_range = [w.fog_override_min, w.fog_override_max];
+        if water
+            .iter()
+            .flatten()
+            .chain(&water_override_range)
+            .any(|v| !v.is_finite())
             || w.interval <= 0.
             || w.normal_scale <= 0.
             || w.fog[3] <= 0.
@@ -327,10 +340,15 @@ pub(crate) fn pack_material_meta(
         tint: material.tint,
         secondary_cutoff: with_w(material.secondary_tint, material.cutoff),
         specular_exponent: with_w(material.specular, material.exponent),
-        rim: with_w(material.rim, 0.),
+        rim: with_w(material.rim, water_force_override),
         emission: with_w(material.emission, 0.),
         floors: [metal, glow, specular, exponent],
-        factors: [warp, material.ambient_scale, 0., 0.],
+        factors: [
+            warp,
+            material.ambient_scale,
+            water_override_range[0],
+            water_override_range[1],
+        ],
         uv_main: pair(0),
         uv_masks: pair(2),
         uv_warps: pair(4),

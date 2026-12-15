@@ -554,6 +554,10 @@ pub struct Water {
     pub flow_exponent: f32,
     pub glint: [f32; 4],
     pub reflection_tint: [f32; 3],
+    pub fresnel: bool,
+    pub force_fog_override: bool,
+    pub fog_override_min: f32,
+    pub fog_override_max: f32,
 }
 
 /// Cooked linear parameters. None means the VMAT has no such input. A missing

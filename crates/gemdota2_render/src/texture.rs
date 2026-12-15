@@ -144,6 +144,17 @@ pub(crate) fn validate_overlay_page(
     validate_with(page, device, limits, |msg| Error::OverlayPage(id, msg))
 }
 
+pub(crate) fn validate_cube_page(
+    page: &Page<'_>,
+    device: &wgpu::Device,
+    limits: &Limits,
+) -> Result<(), Error> {
+    if page.layers != 6 || page.size[0] != page.size[1] {
+        return Err(Error::Invalid("cubemap must be square with 6 faces"));
+    }
+    validate_with(page, device, limits, Error::Invalid)
+}
+
 fn validate_with(
     page: &Page<'_>,
     device: &wgpu::Device,
@@ -200,7 +211,29 @@ pub(crate) fn upload_page(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> wgpu::TextureView {
-    upload_labeled(page, device, queue, "material page", Usage::TEXTURE_BINDING)
+    upload_labeled(
+        page,
+        device,
+        queue,
+        "material page",
+        Usage::TEXTURE_BINDING,
+        wgpu::TextureViewDimension::D2Array,
+    )
+}
+
+pub(crate) fn upload_cube_page(
+    page: &Page<'_>,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> wgpu::TextureView {
+    upload_labeled(
+        page,
+        device,
+        queue,
+        "cubemap page",
+        Usage::TEXTURE_BINDING,
+        wgpu::TextureViewDimension::Cube,
+    )
 }
 
 pub(crate) fn upload_overlay_page(
@@ -219,7 +252,14 @@ pub(crate) fn upload_overlay_page(
     } else {
         "overlay page"
     };
-    upload_labeled(page, device, queue, label, usage)
+    upload_labeled(
+        page,
+        device,
+        queue,
+        label,
+        usage,
+        wgpu::TextureViewDimension::D2Array,
+    )
 }
 
 fn upload_labeled(
@@ -228,6 +268,7 @@ fn upload_labeled(
     queue: &wgpu::Queue,
     label: &'static str,
     usage: Usage,
+    dimension: wgpu::TextureViewDimension,
 ) -> wgpu::TextureView {
     let texture = device.create_texture_with_data(
         queue,
@@ -245,7 +286,7 @@ fn upload_labeled(
         page.data,
     );
     texture.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        dimension: Some(dimension),
         ..Default::default()
     })
 }

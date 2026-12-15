@@ -91,6 +91,49 @@ pub(crate) fn invert_mat4(m: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
     inv
 }
 
+/// Exact `f64` 4×4 column-major matrix multiplication (`a * b`).
+fn mul_mat4_f64(a: [[f32; 4]; 4], b: [[f64; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0_f32; 4]; 4];
+    for c in 0..4 {
+        for r in 0..4 {
+            let mut sum = 0.0_f64;
+            for k in 0..4 {
+                sum += f64::from(a[k][r]) * b[c][k];
+            }
+            out[c][r] = sum as f32;
+        }
+    }
+    out
+}
+
+/// Build the mirrored planar-reflection `GpuFrame` reflecting world Z across `water_z`.
+pub(crate) fn reflect_view_uniform(
+    main: &GpuFrame,
+    view: View,
+    reflection_size: [u32; 2],
+) -> GpuFrame {
+    let wz = f64::from(main.time[1]);
+    let mirror = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [0.0, 0.0, 2.0 * wz, 1.0],
+    ];
+    let reflect_camera = mul_mat4_f64(view.view_projection, mirror);
+    let reflect_inv_camera = invert_mat4(reflect_camera);
+    let eye_z_world = f64::from(view.eye[2]) / 65536.0;
+    let mirrored_eye_z = ((2.0 * wz - eye_z_world) * 65536.0)
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
+    let mut reflect = *main;
+    reflect.camera = reflect_camera;
+    reflect.inv_camera = reflect_inv_camera;
+    reflect.eye[2] = mirrored_eye_z;
+    reflect.viewport = [reflection_size[0] as f32, reflection_size[1] as f32];
+    reflect.time[2] = 1.0;
+    reflect
+}
+
 pub(crate) fn view_uniform(
     view: View,
     viewport: [u32; 2],

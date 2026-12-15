@@ -78,6 +78,7 @@ enum Input<'a> {
 
 /// One material table and deduplicated mip chains per loaded asset graph.
 /// IDs are local to this table. Upload one page per compatible input.
+/// Convert one cooked 2D texture asset into a CPU-ready `OwnedPage`.
 pub fn texture_page(
     pack: &assets::Pack,
     assets: &assets::Assets,
@@ -91,6 +92,31 @@ pub fn texture_page(
     };
     if t.cube() || t.volume() {
         return Err(Error::Invalid("expected a 2D texture"));
+    }
+    Ok(crate::OwnedPage {
+        size: t.storage(),
+        display: t.display(),
+        layers: u32::from(t.layers()),
+        mips: t.levels().len() as u32,
+        format: format(t),
+        data: t.levels().concat(),
+    })
+}
+
+/// Convert one cooked 6-face cubemap texture asset into a CPU-ready `OwnedPage`.
+pub fn cube_texture_page(
+    pack: &assets::Pack,
+    assets: &assets::Assets,
+    link: Link<Texture>,
+) -> Result<crate::OwnedPage, Error> {
+    let key = pack
+        .key(link)
+        .ok_or(Error::Invalid("unknown texture link"))?;
+    let AssetState::Ready(t) = assets.get(key) else {
+        return Err(Error::Invalid("texture unavailable"));
+    };
+    if !t.cube() || t.volume() || t.layers() != 6 {
+        return Err(Error::Invalid("expected a 6-face cubemap texture"));
     }
     Ok(crate::OwnedPage {
         size: t.storage(),
@@ -499,6 +525,10 @@ impl<'a> Surfaces<'a> {
                         p.rgb("g_vWaterFogColor", [0.; 3]).map(linear),
                         p.scalar("g_flWaterDepth", 35.),
                     ),
+                    fresnel: p.enabled("F_FRESNEL"),
+                    force_fog_override: p.enabled("F_FORCE_FOG_OVERRIDE"),
+                    fog_override_min: p.scalar("g_flForceFogOverrideMin", 0.),
+                    fog_override_max: p.scalar("g_flForceFogOverrideMax", 0.),
                 });
             }
             Surface::Unlit => unreachable!(),

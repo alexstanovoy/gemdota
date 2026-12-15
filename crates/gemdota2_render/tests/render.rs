@@ -4357,6 +4357,10 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
             reflection: [0.0; 4],
             refraction: [1.0, 1.0, 1.0, 0.0],
             fog: [0.0, 0.0, 0.0, 1000.0],
+            fresnel: false,
+            force_fog_override: false,
+            fog_override_min: 0.0,
+            fog_override_max: 0.0,
         }),
         ..unlit(0)
     };
@@ -4854,5 +4858,510 @@ fn quarter_res_bloom_and_cc_lut_and_particle_overbright_work_deterministically()
         boosted_p.color[center_idx],
         red_count(&base_p.color),
         red_count(&boosted_p.color)
+    );
+}
+
+#[test]
+fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint_leak() {
+    use glam::Vec3;
+
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([32, 32], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let flat_normal = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[128, 128, 255, 128],
+    };
+    let pages = [white(), flat_normal];
+    // Material 0: bright red riverbed BELOW water (z = -60) — must be clipped out of reflection!
+    let bed_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [1.0, 0.0, 0.0, 1.0],
+        ..unlit(0)
+    };
+    // Material 1: bright green overhanging tree canopy ABOVE water (z = +80, left side only).
+    let canopy_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [0.0, 0.9, 0.0, 1.0],
+        double_sided: true,
+        ..unlit(0)
+    };
+    // Material 2: planar-reflecting water at z = 0 (opaque water fog = black so reflection dominates).
+    let water_mat = Material {
+        surface: Surface::Water,
+        blend: Blend::Opaque,
+        casts_shadow: false,
+        color: Image {
+            page: PageId::new(1),
+            layer: 0,
+        },
+        normal: Some((
+            Image {
+                page: PageId::new(1),
+                layer: 0,
+            },
+            NormalPacking::AlphaGreen,
+        )),
+        masks: [
+            Some(Image {
+                page: PageId::new(1),
+                layer: 0,
+            }),
+            None,
+        ],
+        water: Some(Water {
+            shade_fog: true,
+            shadow_factor: 0.0,
+            time_scale: 0.0,
+            flow_exponent: 1.0,
+            world_scale: 1.0,
+            reflection_tint: [1.0, 1.0, 1.0],
+            glint: [0.0, 0.0, -1.0, 1.0],
+            normal_scale: 500.0,
+            interval: 1.0,
+            scroll: 0.0,
+            bump: 0.0,
+            noise_scale: 0.001,
+            noise_strength: 0.0,
+            reflectance: 1.0,
+            reflection: [0.0, 0.0, 0.0, 0.2],
+            refraction: [0.0, 0.0, 0.0, 0.0],
+            fog: [0.0, 0.0, 0.0, 35.0],
+            fresnel: false,
+            force_fog_override: false,
+            fog_override_min: 0.0,
+            fog_override_max: 0.0,
+        }),
+        ..unlit(0)
+    };
+
+    let bed_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, -60.0);
+    // Vertical green riverbank wall/cliff strictly ABOVE water (z in [0, 120]) on the LEFT half
+    // (x in [-160, -10], y = 40), facing the camera (-Y) so both direct and mirrored views are sunlit.
+    let wall_vertex = |x: f32, z: f32| {
+        let q = |v: f32| (v * UNIT as f32).round() as i32;
+        Vertex {
+            position: [q(x), q(40.0), q(z)],
+            normal: [0.0, -1.0, 0.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+            uv: [0.5, 0.5],
+            joints: [0; 8],
+            weights: [4096; 8],
+            blend: [1.0, 0.0, 0.0, 0.0],
+            softness: [0.5; 4],
+            paint: [1.0; 4],
+        }
+    };
+    let canopy_verts = [
+        wall_vertex(-160.0, 0.0),
+        wall_vertex(-10.0, 0.0),
+        wall_vertex(-10.0, 120.0),
+        wall_vertex(-160.0, 120.0),
+    ];
+    let water_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
+    let indices = [0u32, 1, 2, 0, 2, 3];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(0),
+                vertices: &bed_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(1),
+                vertices: &canopy_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(2),
+                vertices: &water_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+    ];
+    let materials = [bed_mat, canopy_mat, water_mat];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &pages,
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // Non-uniform 6-face sky cubemap: +X/+Y/+Z faces are blue sky, -Z is dark ground.
+    let sky_bytes: [u8; 6 * 4] = [
+        40, 120, 240, 255, // +X
+        40, 120, 240, 255, // -X
+        40, 140, 250, 255, // +Y (horizon north)
+        40, 120, 240, 255, // -Y
+        20, 90, 255, 255, // +Z (sky zenith)
+        5, 5, 5, 255, // -Z (ground nadir)
+    ];
+    let sky_page = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 6,
+        mips: 1,
+        format: PageFormat::Rgba8UnormSrgb,
+        data: &sky_bytes,
+    };
+    renderer.set_world_sky_cubemap(None, &sky_page).unwrap();
+
+    let mid = |m: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: 1,
+    };
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+
+    let view_mat = glam::camera::rh::view::look_at_mat4(
+        Vec3::new(0.0, -300.0, 240.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+    );
+    let proj_mat =
+        glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 10.0, 2000.0);
+    let vp = (proj_mat * view_mat).to_cols_array_2d();
+    let mut view = camera();
+    view.view_projection = vp;
+    view.light_projection = vp;
+    view.eye = [0, -300 * UNIT, 240 * UNIT];
+    view.light_direction = [0.0, -0.6, 0.8];
+    view.fog_bounds = [-300.0, -300.0, 600.0, 600.0];
+    view.sun = [1.0, 1.0, 1.0];
+    let base_env = Environment {
+        sky_tint: [1.0, 1.0, 1.0],
+        distance_fog: [0.9, 0.9, 0.9],
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        fog_exponent: 2.0,
+        water_z: 0.0,
+        ..Environment::default()
+    };
+    view.environment = Some(base_env);
+    renderer.draw(view, &target).unwrap();
+    let neutral = pollster::block_on(renderer.snapshot(&output)).unwrap();
+
+    // Sample lower half of image (rows 18..28, strictly on water below the wall's direct projection).
+    // Pick the strongest interior mirrored-wall pixel (maximizing G - max(R, B)) to avoid half-res
+    // reflection bilinear edge mixing with the surrounding skybox.
+    let mut reflected_green_coords: Option<(usize, usize, [u8; 3], i32)> = None;
+    let mut reflected_sky_coords: Option<(usize, usize, [u8; 3])> = None;
+    for y in 18..28 {
+        for x in 2..14 {
+            let p = &neutral.color[4 * (y * 32 + x)..][..3];
+            let score = i32::from(p[1]) - i32::from(p[0].max(p[2]));
+            if score > 40
+                && reflected_green_coords.is_none_or(|(_, _, _, best)| score > best)
+            {
+                reflected_green_coords = Some((x, y, [p[0], p[1], p[2]], score));
+            }
+        }
+        for x in 18..30 {
+            let p = &neutral.color[4 * (y * 32 + x)..][..3];
+            if p[2] > p[0].saturating_add(40) && p[2] > p[1].saturating_add(20) {
+                reflected_sky_coords = Some((x, y, [p[0], p[1], p[2]]));
+            }
+        }
+    }
+    let (gx, gy, g_px, _) = reflected_green_coords.expect(
+        "left river must reflect green overhanging canopy silhouette above water_z=0",
+    );
+    let (_sx, _sy, s_px) =
+        reflected_sky_coords.expect("right river must reflect blue sky cubemap");
+    assert_eq!(
+        g_px[0], 0,
+        "submerged red riverbed (z=-60 < water_z) must be clipped out of reflection: {g_px:?}"
+    );
+    assert!(
+        s_px[0] < 80,
+        "open-sky reflection must not leak submerged red riverbed: {s_px:?}"
+    );
+
+    // Switching sky_tint to Dire pink [1.0, 0.2, 0.2] must NOT tint the mirrored green canopy silhouette!
+    view.environment = Some(Environment {
+        sky_tint: [1.0, 0.2, 0.2],
+        ..base_env
+    });
+    renderer.draw(view, &target).unwrap();
+    let dire_tinted = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let g_dire = &dire_tinted.color[4 * (gy * 32 + gx)..][..3];
+    assert!(
+        g_dire
+            .iter()
+            .zip(g_px)
+            .all(|(a, b)| a.abs_diff(b) <= 1),
+        "mirrored scene reflection must not track Dire sky_tint (no bogus water*sky_tint): neutral={g_px:?} dire={g_dire:?}"
+    );
+}
+
+#[test]
+fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
+    use glam::Vec3;
+
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let flat_normal = Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format: PageFormat::Rgba8Unorm,
+        data: &[128, 128, 255, 128],
+    };
+    let pages = [white(), flat_normal];
+    let bed_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [0.9, 0.9, 0.9, 1.0],
+        ..unlit(0)
+    };
+    let make_water_mat = |fresnel: bool, force_override: bool, override_val: f32, glint_power: f32| {
+        Material {
+            surface: Surface::Water,
+            blend: Blend::Opaque,
+            casts_shadow: false,
+            color: Image {
+                page: PageId::new(1),
+                layer: 0,
+            },
+            normal: Some((
+                Image {
+                    page: PageId::new(1),
+                    layer: 0,
+                },
+                NormalPacking::AlphaGreen,
+            )),
+            masks: [
+                Some(Image {
+                    page: PageId::new(1),
+                    layer: 0,
+                }),
+                None,
+            ],
+            water: Some(Water {
+                shade_fog: false,
+                shadow_factor: 0.0,
+                time_scale: 0.0,
+                flow_exponent: 1.0,
+                world_scale: 1.0,
+                reflection_tint: [1.0, 1.0, 1.0],
+                glint: [0.0, -0.98, -0.2, glint_power],
+                normal_scale: 500.0,
+                interval: 1.0,
+                scroll: 0.0,
+                bump: 0.0,
+                noise_scale: 0.001,
+                noise_strength: 0.0,
+                reflectance: 0.15,
+                reflection: [0.0, 0.0, 0.0, 0.0],
+                refraction: [1.0, 1.0, 1.0, 0.0],
+                fog: [0.0, 0.0, 0.0, 100.0],
+                fresnel,
+                force_fog_override: force_override,
+                fog_override_min: override_val,
+                fog_override_max: override_val,
+            }),
+            ..unlit(0)
+        }
+    };
+    let bed_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, -1.0);
+    let water_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
+    let indices = [0u32, 1, 2, 0, 2, 3];
+    // Models: 0 = bed, 1 = water (no override, no fresnel), 2 = water (override=0.6, no fresnel),
+    //         3 = water (override=0.6, fresnel=true)
+    let materials = [
+        bed_mat,
+        make_water_mat(false, false, 0.0, 1.0),
+        make_water_mat(false, true, 0.6, 1.0),
+        make_water_mat(true, true, 0.6, 1.0),
+    ];
+    let models = [
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(0),
+                vertices: &bed_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(1),
+                vertices: &water_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(2),
+                vertices: &water_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+        Model {
+            capacity: 1,
+            bones: 1,
+            parts: &[Part {
+                material: MaterialId::new(3),
+                vertices: &water_verts,
+                indices: &indices,
+                near: 0,
+                far: None,
+            }],
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages: &pages,
+        materials: &materials,
+        models: &models,
+        fog_size: [1, 1],
+        overlay: None,
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    // Bright cyan skybox cubemap so Fresnel reflection boost is unmistakable at grazing angle!
+    let cyan_sky = [0u8, 220, 255, 255].repeat(6);
+    renderer
+        .set_world_sky_cubemap(
+            None,
+            &Page {
+                size: [1, 1],
+                display: [1, 1],
+                layers: 6,
+                mips: 1,
+                format: PageFormat::Rgba8UnormSrgb,
+                data: &cyan_sky,
+            },
+        )
+        .unwrap();
+
+    // Grazing camera angle: dot(N, V) ≈ 0.2 -> Schlick Fresnel ≈ 0.43 vs flat F_FRESNEL=0 reflectance 0.15!
+    let view_mat = glam::camera::rh::view::look_at_mat4(
+        Vec3::new(0.0, -250.0, 50.0),
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+    );
+    let proj_mat =
+        glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 5.0, 1000.0);
+    let vp = (proj_mat * view_mat).to_cols_array_2d();
+    let mut view = camera();
+    view.view_projection = vp;
+    view.light_projection = vp;
+    view.eye = [0, -250 * UNIT, 50 * UNIT];
+    view.fog_bounds = [-300.0, -300.0, 600.0, 600.0];
+    view.environment = Some(Environment {
+        sky_tint: [1.0, 1.0, 1.0],
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        fog_exponent: 2.0,
+        water_z: 0.0,
+        ..Environment::default()
+    });
+
+    let mid = |m: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: 1,
+    };
+    let center = 4 * (8 * 16 + 8);
+    // 1. Shallow water WITHOUT F_FORCE_FOG_OVERRIDE -> bright white bed shows through.
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let shallow = pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+
+    // 2. Shallow water WITH F_FORCE_FOG_OVERRIDE=0.6 (F_FRESNEL=0) -> darker body + 0.15 cyan reflection.
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(mid(1)),
+            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let override_no_fresnel =
+        pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+
+    // 3. Same WITH F_FRESNEL=1 -> stronger grazing cyan reflection (higher B/G, lower red body).
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(mid(2)),
+            Delta::Spawn(mid(3), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let override_fresnel =
+        pollster::block_on(renderer.snapshot(&output)).unwrap().color[center..center + 3].to_vec();
+
+    assert!(
+        shallow[0] > override_no_fresnel[0] + 40,
+        "F_FORCE_FOG_OVERRIDE=0.6 must darken shallow water bed toward water_fog: shallow={shallow:?} override={override_no_fresnel:?}"
+    );
+    assert!(
+        override_fresnel[2] > override_no_fresnel[2] + 10
+            && override_fresnel[0] + 20 < override_no_fresnel[0],
+        "F_FRESNEL=1 at grazing angle must boost cyan sky reflection and attenuate body vs F_FRESNEL=0: no_fresnel={override_no_fresnel:?} fresnel={override_fresnel:?}"
     );
 }

@@ -1,10 +1,11 @@
 //! Single centralized WebGPU adapter/device limits bridge (G28) and reusable
 //! device-scoped shader, pipeline, sampler, and immutable texture cache (`RenderDevice`).
 use crate::{
-    Batching, Error, Material, Page, PageFormat, ResidencyKey, VertexFamily,
+    Batching, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
         Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0,
-        Overlay1, PortraitBg0, Post0, Surface0, Surface1, Surface2, WearableMerge0,
+        Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2, Water0, Water1, Water2,
+        WearableMerge0,
     },
     offscreen, overlay,
     particles::ParticlePipelines,
@@ -192,7 +193,8 @@ impl TextureCacheKey {
 
 #[derive(Default)]
 struct DeviceCaches {
-    surface: BTreeMap<(bool, u8, bool, bool, u8), wgpu::RenderPipeline>,
+    surface: BTreeMap<(bool, u8, bool, bool, u8, bool), wgpu::RenderPipeline>,
+    water: BTreeMap<(bool, bool, u8), wgpu::RenderPipeline>,
     composite: BTreeMap<u8, wgpu::RenderPipeline>,
     overlay: BTreeMap<
         u8,
@@ -247,6 +249,13 @@ pub struct RenderDevice {
     pub(crate) surface_light_layout: wgpu::BindGroupLayout,
     pub(crate) surface_main_layout: wgpu::PipelineLayout,
     pub(crate) surface_depth_layout: wgpu::PipelineLayout,
+    pub(crate) water_module: wgpu::ShaderModule,
+    pub(crate) water_scene_layout: wgpu::BindGroupLayout,
+    pub(crate) water_page_layout: wgpu::BindGroupLayout,
+    pub(crate) water_light_layout: wgpu::BindGroupLayout,
+    pub(crate) water_main_layout: wgpu::PipelineLayout,
+    pub(crate) sky_layout: wgpu::BindGroupLayout,
+    pub(crate) sky_pipeline: wgpu::RenderPipeline,
     pub(crate) repeat_sampler: wgpu::Sampler,
     pub(crate) clamp_sampler: wgpu::Sampler,
     pub(crate) compare_sampler: wgpu::Sampler,
@@ -260,6 +269,7 @@ pub struct RenderDevice {
     pub(crate) bloom_blur_h_pipeline: wgpu::RenderPipeline,
     pub(crate) bloom_blur_v_pipeline: wgpu::RenderPipeline,
     pub(crate) white_2d_array: wgpu::TextureView,
+    pub(crate) white_cube: wgpu::TextureView,
     pub(crate) identity_lut: wgpu::TextureView,
     pub(crate) cull_layout: wgpu::BindGroupLayout,
     pub(crate) animation_layout: wgpu::BindGroupLayout,
@@ -305,6 +315,30 @@ impl RenderDevice {
             &device,
             &[Some(&surface_scene_layout), Some(&surface_page_layout)],
         );
+        let water_module = pipeline::shader(
+            &device,
+            "water",
+            include_str!(concat!(env!("OUT_DIR"), "/water.wgsl")),
+        );
+        let water_scene_layout = Water0::layout(&device);
+        let water_page_layout = Water1::layout(&device);
+        let water_light_layout = Water2::layout(&device);
+        let water_main_layout = pipeline::layout(
+            &device,
+            &[
+                Some(&water_scene_layout),
+                Some(&water_page_layout),
+                Some(&water_light_layout),
+            ],
+        );
+        let sky_module = pipeline::shader(
+            &device,
+            "sky",
+            include_str!(concat!(env!("OUT_DIR"), "/sky.wgsl")),
+        );
+        let sky_layout = Sky0::layout(&device);
+        let sky_pipeline_layout = pipeline::layout(&device, &[Some(&sky_layout)]);
+        let sky_pipeline = pipeline::create_sky_pipeline(&device, &sky_module, &sky_pipeline_layout);
         let repeat_sampler = pipeline::sampler(&device, true, false);
         let clamp_sampler = pipeline::sampler(&device, false, false);
         let compare_sampler = pipeline::sampler(&device, false, true);
@@ -385,6 +419,30 @@ impl RenderDevice {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
+        let white_cube_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fallback-white-cube"),
+            size: texture::extent([1, 1], 6),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            white_cube_tex.as_image_copy(),
+            &[255u8; 4 * 6],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            texture::extent([1, 1], 6),
+        );
+        let white_cube = white_cube_tex.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        });
         let identity_lut = upload_lut_3d(&device, &queue, &identity_lut_bytes());
 
         let cull_layout = Cull0::layout(&device);
@@ -455,20 +513,10 @@ impl RenderDevice {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         )
         .create_view(&Default::default());
-        let dummy_hdr = texture::texture(
-            &device,
-            "offscreen-dummy-hdr",
-            [1, 1],
-            texture::HDR,
-            wgpu::TextureUsages::TEXTURE_BINDING,
-        )
-        .create_view(&Default::default());
         let offscreen_lighting = Surface2 {
             sight: &unfogged_sight,
             clamp_sampler: &clamp_sampler,
             shadow: &dummy_depth,
-            background: &dummy_hdr,
-            bed: &dummy_depth,
             compare: &compare_sampler,
         }
         .bind(&device, &surface_light_layout);
@@ -483,6 +531,13 @@ impl RenderDevice {
             surface_light_layout,
             surface_main_layout,
             surface_depth_layout,
+            water_module,
+            water_scene_layout,
+            water_page_layout,
+            water_light_layout,
+            water_main_layout,
+            sky_layout,
+            sky_pipeline,
             repeat_sampler,
             clamp_sampler,
             compare_sampler,
@@ -496,6 +551,7 @@ impl RenderDevice {
             bloom_blur_h_pipeline,
             bloom_blur_v_pipeline,
             white_2d_array,
+            white_cube,
             identity_lut,
             cull_layout,
             animation_layout,
@@ -550,13 +606,18 @@ impl RenderDevice {
         shadow: bool,
         fixed: bool,
         family: VertexFamily,
+        mirrored: bool,
     ) -> wgpu::RenderPipeline {
+        if material.surface == Surface::Water {
+            return self.water_pipeline(material, fixed, family);
+        }
         let key = (
             shadow,
             material.blend as u8,
             material.double_sided,
             fixed && family == VertexFamily::Skinned,
             family as u8,
+            mirrored,
         );
         if let Some(p) = self
             .caches
@@ -574,16 +635,51 @@ impl RenderDevice {
             &self.device,
             &self.surface_module,
             pipe_layout,
-            material,
-            shadow,
-            fixed,
-            family,
+            pipeline::SurfacePipelineSpec {
+                material,
+                shadow,
+                fixed,
+                family,
+                mirrored,
+            },
         );
         self.caches.with_mut(|caches| {
             caches
                 .surface
                 .entry(key)
                 .or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn water_pipeline(
+        &self,
+        material: Material,
+        fixed: bool,
+        family: VertexFamily,
+    ) -> wgpu::RenderPipeline {
+        let key = (
+            material.double_sided,
+            fixed && family == VertexFamily::Skinned,
+            family as u8,
+        );
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.water.get(&key).cloned())
+            .flatten()
+        {
+            return p;
+        }
+        let compiled = pipeline::create_water_pipeline(
+            &self.device,
+            &self.water_module,
+            &self.water_main_layout,
+            material,
+            fixed,
+            family,
+        );
+        self.caches.with_mut(|caches| {
+            caches.water.entry(key).or_insert_with(|| compiled.clone());
         });
         compiled
     }
@@ -769,6 +865,31 @@ impl RenderDevice {
             view
         } else {
             texture::upload_page(page, &self.device, &self.queue)
+        }
+    }
+
+    pub(crate) fn upload_cached_cube_page(
+        &self,
+        key: Option<ResidencyKey>,
+        page: &Page<'_>,
+    ) -> wgpu::TextureView {
+        if let Some(k) = key {
+            let cache_key = TextureCacheKey::from_page(k, 2, page);
+            if let Some((view, _)) = self
+                .caches
+                .with(|caches| caches.textures.get(&cache_key).cloned())
+                .flatten()
+            {
+                return view;
+            }
+            let view = texture::upload_cube_page(page, &self.device, &self.queue);
+            let bytes = page.data.len() as u64;
+            self.caches.with_mut(|caches| {
+                caches.insert_texture(cache_key, view.clone(), bytes);
+            });
+            view
+        } else {
+            texture::upload_cube_page(page, &self.device, &self.queue)
         }
     }
 

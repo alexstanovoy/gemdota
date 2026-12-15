@@ -48,6 +48,7 @@ pub struct Renderer {
 
 pub(crate) struct Buffers {
     pub frame: Buffer,
+    pub reflect_frame: Buffer,
     pub slots: Buffer,
     pub slots_cap: u32,
     pub bones: Buffer,
@@ -131,6 +132,12 @@ impl Buffers {
             frame: storage(
                 device,
                 "view",
+                size_of::<GpuFrame>() as u64,
+                U::UNIFORM | U::COPY_DST,
+            ),
+            reflect_frame: storage(
+                device,
+                "reflection view",
                 size_of::<GpuFrame>() as u64,
                 U::UNIFORM | U::COPY_DST,
             ),
@@ -418,12 +425,14 @@ impl Renderer {
         let view_state = ViewState::new(
             rd,
             &buffers.frame,
+            &buffers.reflect_frame,
             &fog,
             config,
             resident.water.is_some(),
         );
         let inputs = Bindings {
             frame: &buffers.frame,
+            reflect_frame: &buffers.reflect_frame,
             slots: &buffers.slots,
             bones: &buffers.bones,
             parameters: &resident.materials.buffer,
@@ -779,6 +788,7 @@ impl Renderer {
                 self.view_state.enable_water(
                     &self.device,
                     &self.buffers.frame,
+                    &self.buffers.reflect_frame,
                     &self.state.fog,
                     self.config,
                 );
@@ -809,6 +819,7 @@ impl Renderer {
             self.surface.rebind_scene(
                 &self.device,
                 &self.buffers.frame,
+                &self.buffers.reflect_frame,
                 &self.buffers.slots,
                 &self.buffers.bones,
                 &self.resident.materials.buffer,
@@ -867,8 +878,32 @@ impl Renderer {
     pub fn set_world_color_lut(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let view = self.render_device.create_color_lut_3d(bytes)?;
         self.view_state.color_lut = view;
-        self.view_state
-            .rebind_passes(&self.device, &self.buffers.frame, &self.state.fog);
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
+        self.previous = None;
+        Ok(())
+    }
+
+    /// Install a cooked 6-face skybox cubemap (`sky_dota_000.vmat`) for planar water reflections.
+    pub fn set_world_sky_cubemap(
+        &mut self,
+        key: Option<ResidencyKey>,
+        page: &Page<'_>,
+    ) -> Result<(), Error> {
+        let limits = Limits::portable();
+        texture::validate_cube_page(page, &self.device, &limits)?;
+        let view = self.render_device.upload_cached_cube_page(key, page);
+        self.view_state.sky_cube = view;
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
         self.previous = None;
         Ok(())
     }
@@ -896,8 +931,12 @@ impl Renderer {
         self.view_state.fow_clouds1 = resolve(fow_clouds1)?;
         self.view_state.fog_opacity = resolve(fog_opacity)?;
         self.view_state.has_fow_clouds = fow_clouds0.is_some() || fow_clouds1.is_some();
-        self.view_state
-            .rebind_passes(&self.device, &self.buffers.frame, &self.state.fog);
+        self.view_state.rebind_passes(
+            &self.device,
+            &self.buffers.frame,
+            &self.buffers.reflect_frame,
+            &self.state.fog,
+        );
         self.previous = None;
         Ok(())
     }
@@ -1090,6 +1129,7 @@ impl Renderer {
         self.view_state.resize(
             &self.device,
             &self.buffers.frame,
+            &self.buffers.reflect_frame,
             &self.state.fog,
             self.config,
             has_water,
@@ -1343,6 +1383,19 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.buffers.frame, 0, bytemuck::bytes_of(&frame));
             uploaded_bytes += size_of::<GpuFrame>() as u64;
+            if self.resident.water.is_some() {
+                let refl_frame = cull::reflect_view_uniform(
+                    &frame,
+                    view,
+                    crate::pipeline::reflection_size(self.config.size),
+                );
+                self.queue.write_buffer(
+                    &self.buffers.reflect_frame,
+                    0,
+                    bytemuck::bytes_of(&refl_frame),
+                );
+                uploaded_bytes += size_of::<GpuFrame>() as u64;
+            }
             self.previous = Some(frame);
         }
         if animated {
@@ -1406,6 +1459,7 @@ impl Renderer {
                     texture::extent(self.config.size, 1),
                 );
             }
+            main += self.reflection(&mut encoder);
             main += self.geometry(
                 &mut encoder,
                 GeometryPass::Water,
@@ -1568,9 +1622,19 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &self.surface.scene, &[]);
+        let group0 = if stage == GeometryPass::Water {
+            &self.surface.water_scene
+        } else {
+            &self.surface.scene
+        };
+        pass.set_bind_group(0, group0, &[]);
         if !shadow {
-            pass.set_bind_group(2, &self.surface.lighting, &[]);
+            let group2 = if stage == GeometryPass::Water {
+                &self.surface.water_lighting
+            } else {
+                &self.surface.lighting
+            };
+            pass.set_bind_group(2, group2, &[]);
         }
         let mut calls = 0;
         let mut bound_chunk: Option<(VertexFamily, u16)> = None;
@@ -1626,6 +1690,79 @@ impl Renderer {
             && let Some(particles) = &self.particles
         {
             calls += particles.draw(&self.particle_pipelines, &mut pass);
+        }
+        calls
+    }
+
+    fn reflection(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("reflection"),
+            color_attachments: &[Some(color_attachment(&self.view_state.targets.reflection))],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.view_state.targets.reflection_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.view_state.sky.pipeline);
+        pass.set_bind_group(0, &self.view_state.sky.bind, &[]);
+        pass.draw(0..3, 0..1);
+        let mut calls = 1u32;
+
+        pass.set_bind_group(0, &self.surface.scene_reflect, &[]);
+        pass.set_bind_group(2, &self.surface.lighting, &[]);
+        let mut bound_chunk: Option<(VertexFamily, u16)> = None;
+        let mut pipeline = None;
+        let mut material = None;
+        for i in self.resident.shadows..self.resident.opaque_end {
+            let Some(variant) = self.surface.reflect_per_draw[i] else {
+                continue;
+            };
+            let entry = self.resident.entries[i];
+            let bucket = self.resident.buckets[i];
+            let draw = self.resident.draws[i];
+            if self.config.batching == Batching::Direct && draw.instance_count == 0 {
+                continue;
+            }
+            let chunk_key = (entry.vertex_family, entry.chunk_index);
+            if bound_chunk != Some(chunk_key) {
+                let (vb, ib) = self
+                    .resident
+                    .buffers_for(entry.vertex_family, entry.chunk_index);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound_chunk = Some(chunk_key);
+            }
+            if pipeline != Some(variant) {
+                pass.set_pipeline(&self.surface.reflect_variants[variant]);
+                pipeline = Some(variant);
+            }
+            if material != Some(bucket.material) {
+                pass.set_bind_group(
+                    1,
+                    &self.resident.materials.bind_groups[bucket.material as usize],
+                    &[],
+                );
+                material = Some(bucket.material);
+            }
+            pass.set_vertex_buffer(
+                1,
+                self.buffers.visible.slice(u64::from(bucket.output) * 8..),
+            );
+            match self.config.batching {
+                Batching::Indirect => pass
+                    .draw_indexed_indirect(&self.buffers.draws, (i * size_of::<GpuDraw>()) as u64),
+                Batching::Direct => pass.draw_indexed(
+                    draw.first_index..draw.first_index + draw.index_count,
+                    0,
+                    0..draw.instance_count,
+                ),
+            }
+            calls += 1;
         }
         calls
     }
@@ -1728,7 +1865,9 @@ fn viewport_bytes(size: [u32; 2], water: bool) -> u64 {
     let area = u64::from(size[0]) * u64::from(size[1]);
     let b = crate::pipeline::bloom_size(size);
     let bloom_area = u64::from(b[0]) * u64::from(b[1]);
-    area * 24 + bloom_area * 16 + if water { area * 12 } else { 12 }
+    let r = crate::pipeline::reflection_size(size);
+    let refl_area = u64::from(r[0]) * u64::from(r[1]);
+    area * 24 + bloom_area * 16 + if water { area * 12 + refl_area * 12 } else { 24 }
 }
 
 fn payload_base(config: Config, scene: &Scene<'_>) -> u64 {

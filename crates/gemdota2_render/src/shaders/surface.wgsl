@@ -12,8 +12,6 @@
 @group(1) @binding(6) var layer_one:texture_2d_array<f32>;
 @group(1) @binding(7) var layer_two:texture_2d_array<f32>;
 @group(1) @binding(8) var layer_three:texture_2d_array<f32>;
-@group(2) @binding(4) var background:texture_2d<f32>;
-@group(2) @binding(5) var bed:texture_depth_2d;
 @group(2) @binding(0) var sight: texture_2d<f32>;
 @group(2) @binding(1) var clamp_sampler: sampler;
 @group(2) @binding(2) var shadow: texture_depth_2d;
@@ -45,10 +43,6 @@ struct Interpolants {
     @location(6) @interpolate(flat) material: u32,
     @location(7) @interpolate(flat) owner: u32,
     @location(8) softness:vec4f,
-}
-
-fn rotate(q: vec4f, p: vec3f) -> vec3f {
-    return p + 2.0 * cross(q.xyz, cross(q.xyz, p) + q.w * p);
 }
 
 fn vertex(v: Vertex, projection: mat4x4f) -> Interpolants {
@@ -98,31 +92,6 @@ struct TerrainVertexIn {
     @location(5) blend: vec4f,
     @location(6) softness: vec4f,
     @location(7) instance: vec2u,
-}
-
-fn decode_oct(p: vec2f) -> vec3f {
-    var v = vec3f(p.x, p.y, 1.0 - abs(p.x) - abs(p.y));
-    if v.z < 0.0 {
-        let folded = (1.0 - abs(v.yx)) * select(vec2f(-1.0), vec2f(1.0), v.xy >= vec2f(0.0));
-        v = vec3f(folded.x, folded.y, v.z);
-    }
-    return normalize(v);
-}
-
-fn decode_tangent_oct(packed: vec2i) -> vec4f {
-    let sign_bit = (packed.x & 1) != 0;
-    let qx = packed.x >> 1u;
-    let p = vec2f(f32(qx) / 16383.0, f32(packed.y) / 32767.0);
-    return vec4f(decode_oct(p), select(1.0, -1.0, sign_bit));
-}
-
-fn srgb_to_linear_rgb(c: vec3f) -> vec3f {
-    let s = clamp(c, vec3f(0.0), vec3f(1.0));
-    return select(
-        pow(max((s + 0.055) / 1.055, vec3f(1e-6)), vec3f(2.4)),
-        s / 12.92,
-        s <= vec3f(0.04045),
-    );
 }
 
 fn static_vertex_common(
@@ -287,16 +256,6 @@ fn coverage(i: Interpolants, m: GpuMaterial, ts:ptr<function,vec3f>) -> vec4f {
     if slot.response.x == 1.0 && slot.status.a == 1.0 { discard; }
 }
 
-fn decode_normal(value: vec4f, packing: u32) -> vec3f {
-    if packing == 1u { return value.xyz * 2.0 - 1.0; }
-    if packing == 4u {
-        let h = vec2f(value.r + value.g - 256.0 / 255.0, value.r - value.g);
-        return vec3f(h, 1.0 - abs(h.x) - abs(h.y));
-    }
-    let xy = select(value.rg, value.ag, packing == 3u) * 2.0 - 1.0;
-    return vec3f(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
-}
-
 struct Surface {
     color: vec3f,
     normal: vec3f,
@@ -400,57 +359,6 @@ fn fow_visibility(uv: vec2f) -> f32 {
     return mix(center, filtered, saturate(filtered * 1000.0));
 }
 
-// Two half-cycles of the authored world flow. The stock restart stride
-// and still-water slope keep successive phase resets out of lockstep.
-fn water_normal(world:vec2f,m:GpuMaterial)->vec3f {
-    let bounds=(world-frame.fog_bounds.xy)/frame.fog_bounds.zw;
-    let flow=textureSampleLevel(colors,clamp_sampler,vec2f(bounds.x,1.-bounds.y)*m.uv_main.xy,m.layers.x,0.).rg*2.-1.;
-    let plane=world*vec2f(1.,-1.)*m.water[5].x;
-    let uv=plane/m.water[0].x;
-    let noise=textureSampleLevel(mask_one,repeat_sampler,plane*m.water[1].x,m.layers.z,0.).g;
-    let cycle=frame.time.x*m.water[5].y/(2.*m.water[0].y)+noise*m.water[1].y;
-    let phases=cycle+vec2f(0.,0.5);
-    let shift=floor(phases)*0.311+vec2f(0.,0.5);
-    let slide=flow*m.water[0].z;
-    let n0=textureSampleLevel(normals,repeat_sampler,uv+shift.x+slide*fract(phases.x),m.layers.y,0.);
-    let n1=textureSampleLevel(normals,repeat_sampler,uv+shift.y+slide*fract(phases.y),m.layers.y,0.);
-    let w=pow(max(abs(fract(phases.yx)*2.-1.),vec2f(1e-6)),vec2f(m.water[5].z));
-    let slope=(decode_normal(n0,m.flags.y).xy+1.)*w.x+(decode_normal(n1,m.flags.y).xy+1.)*w.y-1.;
-    let xy=slope*(dot(flow,flow)+0.1)*m.water[0].w;
-    return normalize(vec3f(xy,sqrt(max(0.,1.-dot(xy,xy)))));
-}
-
-fn water(i:Interpolants,m:GpuMaterial,v:vec3f)->vec3f {
-    let n=water_normal(i.world.xy,m);
-    let refraction=m.water[3];
-    let reflection=m.water[2];
-    let floor_z=textureLoad(bed,vec2i(i.clip.xy),0);
-    // Perspective depth is affine in 1/w. Project the view-ray segment
-    // onto world Z to get the water column, independent of camera pitch.
-    let camera=vec3f(frame.eye.xyz)/65536.;
-    let coefficient=(frame.camera*vec4f(camera,1.)).z;
-    let inverse_depth=i.clip.w+(floor_z-i.clip.z)/select(-1.,coefficient,coefficient!=0.);
-    let column=(camera.z-i.world.z)*(i.clip.w/max(0.000001,inverse_depth)-1.);
-    let depth=saturate(column/m.water[4].w);
-    let st=i.clip.xy/frame.viewport;
-    let bend=n.xy*(70.*16.*depth/max(1.,distance(camera,i.world)));
-    let refract_uv=st-bend*refraction.a;
-    let pixel=vec2i(clamp(refract_uv*frame.viewport,vec2f(0.),frame.viewport-1.));
-    let uv=select(st,refract_uv,textureLoad(bed,pixel,0)>=i.clip.z);
-    let src=textureSampleLevel(background,clamp_sampler,uv,0.).rgb;
-    let bottom=src*mix(vec3f(1.),refraction.rgb,saturate(depth*3.5));
-    let shaded=m.water[7].w>0. && frame.shade.w>0.;
-    let fog_light=select(vec3f(1.),mix(frame.sun_exposure.rgb,frame.shade.rgb,m.water[5].w),shaded);
-    let body=mix(bottom,m.water[4].rgb*fog_light,depth);
-    let f0=m.water[1].z;
-    let fresnel=f0+(1.-f0)*pow(max(1.-saturate(dot(n,v)),1e-6),5.);
-    let mirror=fresnel*saturate(2.*depth)*saturate((depth-0.05)*20.);
-    let sky=select(frame.ambient_fog.rgb,frame.sky.rgb,frame.shade.w>0.)*m.water[7].rgb*select(vec3f(1.),frame.fog.rgb,shaded);
-    let glint_dot=saturate(dot(m.water[6].xyz,reflect(v,n)));
-    let glint=select(0.0,pow(max(glint_dot,1e-6),m.water[6].w),glint_dot>0.0);
-    return body+sky*mirror+reflection.rgb*select(vec3f(1.),frame.specular.rgb,shaded)*glint;
-}
-
 struct Pixel {
     @location(0) color:vec4f,
     @location(1) selection:vec4f,
@@ -478,7 +386,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     return mix(color,vec4f(rgb,color.a*opacity),slot.status.a);
 }
 
-@fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
+fn shade_surface(i: Interpolants, front: bool) -> Pixel {
     let m = materials[i.material];
     var ts=vec3f(0.,0.,1.);
     let base = coverage(i, m, &ts);
@@ -489,7 +397,7 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let shadow_factor = shadow_visibility(i.world);
     let s=evaluate(i,m,base.rgb,front,eye,ts,shadow_factor);
     var color = s.color;
-    if m.flags.x == 4u {color=water(i,m,eye);} else if m.flags.x == 1u {
+    if m.flags.x == 1u {
         let reach=shadow_factor*s.diffuse;
         let direct=frame.sun_exposure.rgb*reach;
         var indirect=frame.ambient_fog.rgb;
@@ -520,8 +428,9 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         let lit=s.color*(indirect*m.factors.y+direct)+spec_light*spec*s.specular+s.rim;
         color=mix(lit,s.emission,s.self_illum);
     }
+    if frame.time.z > 0.5 && i.world.z < frame.time.y { discard; }
     if base.a < m.secondary_cutoff.w { discard; }
-    let is_opaque = m.lookups.w == 1u || m.flags.x == 4u;
+    let is_opaque = m.lookups.w == 1u;
     let is_additive = m.lookups.w == 2u;
     // Cutout rejects a sample. Every surviving opaque sample fully covers it.
     var alpha = select(base.a, 1.0, is_opaque);
@@ -531,8 +440,9 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
     let owner=slots[i.owner];
     let pixel=finish(owner,vec4f(color,alpha),s.normal,eye,frame.light.xyz);
     if pixel.a <= 0.0 {discard;}
-    // Opaque & water surfaces write un-fogged, un-FoW'd linear HDR so the single post-water
-    // `atmosphere` pass applies Height Fog, FoW, and Distance Fog exactly once (zero double-FoW).
+    // Opaque surfaces write un-fogged, un-FoW'd linear HDR so the single post-water
+    // `atmosphere` pass applies Height Fog, FoW, and Distance Fog exactly once (and reflection
+    // draws automatically honor `no_reflection_fog = 1`).
     if is_opaque {
         return Pixel(pixel,owner.outline);
     }
@@ -566,4 +476,12 @@ fn finish(slot:GpuSlot, color:vec4f, n:vec3f, eye:vec3f, light:vec3f) -> vec4f {
         lit=mix(lit,frame.fog.rgb,fog_f);
     }
     return Pixel(vec4f(lit,pixel.a),owner.outline);
+}
+
+@fragment fn world_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> Pixel {
+    return shade_surface(i, front);
+}
+
+@fragment fn reflect_fragment(i: Interpolants, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade_surface(i, front).color;
 }
