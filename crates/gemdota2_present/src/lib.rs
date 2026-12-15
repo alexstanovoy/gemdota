@@ -38,10 +38,11 @@ use gemdota2_engine::api::{
 use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
-    Batching, Body, Config, Delta, Epoch, FrameStats, Instance, ModelId, OffscreenParticleBatch,
-    OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg, OffscreenScenePanel, Page, PageId,
-    PreparedWorld, Projection, RenderDevice, Renderer, Scene, Transform as GpuTransform, Upload,
-    WorldInstance, WorldUploadStats, from_wgpu_format, texture_page,
+    Animator, Batching, Body, Config, Delta, Epoch, FrameStats, Instance, InstanceId,
+    MAX_ANIM_BONES, ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
+    OffscreenPortraitBg, OffscreenScenePanel, Page, PageId, PreparedWorld, Projection,
+    RenderDevice, Renderer, Scene, Transform as GpuTransform, Upload, WearableMerge, WorldInstance,
+    WorldUploadStats, from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -63,6 +64,8 @@ const WORLD_INSTANCE_KEY: InstanceKey = InstanceKey {
 const DEFAULT_GPU_MAX_BYTES: u64 = 1024 << 20;
 /// Maximum host staging bytes per incremental `Upload` batch.
 const UPLOAD_STAGING_BYTES: usize = 768 << 20;
+/// Shared static identity bone palette passed only when spawning a new animated body.
+static IDENTITY_PALETTE: [Bone; MAX_ANIM_BONES] = [Bone::IDENTITY; MAX_ANIM_BONES];
 /// Draw-bucket allocation reserved for static/instanced world geometry (leaves 2048 buckets
 /// inside `MAX_DRAWS = 4096` for actors, wearables, isolated portraits, and scene panels).
 const WORLD_BUCKET_BUDGET: usize = 2048;
@@ -164,6 +167,7 @@ pub(crate) struct GpuScene {
     failed_portrait_bgs: BTreeSet<Link<Texture>>,
     particle_pages: BTreeMap<Link<Texture>, PageId>,
     failed_particles: BTreeSet<Link<Texture>>,
+    last_anim_program_key: Option<ResidencyKey>,
     has_overlay: bool,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
@@ -716,7 +720,7 @@ impl Presenter {
     }
 
     #[must_use]
-    pub fn actor_pose_palette(&self, id: dotaoss_proto::EntityId) -> Option<&[Bone]> {
+    pub fn actor_pose_palette(&self, id: dotaoss_proto::EntityId) -> Option<Vec<Bone>> {
         self.client.actor_pose_palette(id)
     }
 
@@ -925,6 +929,7 @@ impl Presenter {
                     .rebase(Epoch::new(cut.epoch), cut.sequence);
                 cached.epoch = cut.epoch;
                 cached.size = gpu.size;
+                cached.last_anim_program_key = None;
                 cached.uploaded_overlay_pages = cached.base_overlay_pages;
                 cached.last_synced_revision = self.client.scene_revision();
                 cached.last_synced_assets = self
@@ -1013,6 +1018,7 @@ impl Presenter {
                 scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
                 scene.projection.rebase(Epoch::new(cut.epoch), cut.sequence);
                 scene.epoch = cut.epoch;
+                scene.last_anim_program_key = None;
                 self.scene_rebases = self.scene_rebases.saturating_add(1);
                 self.client.invalidate_fog();
             }
@@ -1125,6 +1131,42 @@ impl Presenter {
             });
         }
         let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
+        let mut overflow_palettes: Vec<Vec<Bone>> = Vec::new();
+        let mut pending_bodies: Vec<(Body<'_>, Option<usize>)> =
+            Vec::with_capacity(prepared.draw.actors.len() + offscreen_actor_count);
+        let mut push_actor = |actor: &gemdota2_draw::ActorDraw,
+                              model: ModelId,
+                              offscreen_flag: bool,
+                              projection: &Projection| {
+            let already_live = projection.has_live_part(
+                offscreen_flag,
+                actor.draw_key.instance_key,
+                actor.draw_key.part,
+                model,
+            );
+            let bone_count = usize::from(actor.bone_count);
+            let (palette, overflow_idx) = if already_live || bone_count == 0 {
+                (&[][..], None)
+            } else if bone_count <= MAX_ANIM_BONES {
+                (&IDENTITY_PALETTE[..bone_count], None)
+            } else {
+                let idx = overflow_palettes.len();
+                overflow_palettes.push(vec![Bone::IDENTITY; bone_count]);
+                (&[][..], Some(idx))
+            };
+            pending_bodies.push((
+                Body {
+                    key: actor.draw_key.instance_key,
+                    part: actor.draw_key.part,
+                    model,
+                    offscreen: offscreen_flag,
+                    bracket: actor.bracket,
+                    instance: actor.instance,
+                    palette,
+                },
+                overflow_idx,
+            ));
+        };
         for actor in &prepared.draw.actors {
             let Some(&model) = scene.actor_models.get(&(actor.model, actor.skin)) else {
                 continue;
@@ -1141,15 +1183,7 @@ impl Presenter {
                 continue;
             }
             *count += 1;
-            bodies.push(Body {
-                key: actor.draw_key.instance_key,
-                part: actor.draw_key.part,
-                model,
-                offscreen: actor.offscreen,
-                bracket: actor.bracket,
-                instance: actor.instance,
-                palette: &actor.palette,
-            });
+            push_actor(actor, model, actor.offscreen, &scene.projection);
         }
 
         // Stage isolated offscreen portrait actors and `<DOTAScenePanel map="...">` background worlds.
@@ -1167,15 +1201,7 @@ impl Presenter {
                     continue;
                 }
                 *count += 1;
-                bodies.push(Body {
-                    key: actor.draw_key.instance_key,
-                    part: actor.draw_key.part,
-                    model,
-                    offscreen: true,
-                    bracket: actor.bracket,
-                    instance: actor.instance,
-                    palette: &actor.palette,
-                });
+                push_actor(actor, model, true, &scene.projection);
             }
             let world_key = if let Some(wlink) = sp.world_link {
                 if let Some(&existing) = staged_scene_worlds.get(&wlink) {
@@ -1238,6 +1264,12 @@ impl Presenter {
             };
             panel_world_keys.push(world_key);
         }
+        for (mut body, overflow_idx) in pending_bodies {
+            if let Some(idx) = overflow_idx {
+                body.palette = &overflow_palettes[idx];
+            }
+            bodies.push(body);
+        }
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
@@ -1295,6 +1327,99 @@ impl Presenter {
                 .publish_with(prepared.cut, &bodies, extra, &mut deltas, |batch| {
                     renderer.apply(batch)
                 })?;
+
+        // Synchronize GPU animation + wearable bone-merge compute program across all
+        // live world actors and isolated offscreen portrait actors.
+        let anim_time = prepared.draw.game_micros;
+        let mut animated_actors: Vec<(InstanceId, &Animator<'static>)> = Vec::new();
+        let mut wearable_merges: Vec<WearableMerge<'_>> = Vec::new();
+        for live in self.client.live_animated_actors() {
+            let bones = live.animator.graph().bind_pose().len();
+            if !(1..=MAX_ANIM_BONES).contains(&bones)
+                || live.animator.latest_time().0 > anim_time.get()
+            {
+                continue;
+            }
+            let Some(base_id) = scene
+                .projection
+                .instance_id_for_part(false, live.instance_key, 0)
+            else {
+                continue;
+            };
+            animated_actors.push((base_id, live.animator));
+            for &(part, wear_idx) in live.staged_wearables {
+                if let Some(w_id) =
+                    scene
+                        .projection
+                        .instance_id_for_part(false, live.instance_key, part)
+                    && let Some(w_spec) = live.rig.wearables.get(wear_idx)
+                {
+                    wearable_merges.push(WearableMerge {
+                        wearable: w_id,
+                        parent: base_id,
+                        bone_merge: &w_spec.bone_merge,
+                    });
+                }
+            }
+        }
+        for portrait in self.client.portrait_animators() {
+            let bones = portrait.animator.graph().bind_pose().len();
+            if !(1..=MAX_ANIM_BONES).contains(&bones)
+                || portrait.animator.latest_time().0 > anim_time.get()
+            {
+                continue;
+            }
+            let Some(base_id) =
+                scene
+                    .projection
+                    .instance_id_for_part(true, portrait.instance_key, 0)
+            else {
+                continue;
+            };
+            animated_actors.push((base_id, &portrait.animator));
+            for (part, merge) in &portrait.wearables {
+                if let Some(w_id) =
+                    scene
+                        .projection
+                        .instance_id_for_part(true, portrait.instance_key, *part)
+                {
+                    wearable_merges.push(WearableMerge {
+                        wearable: w_id,
+                        parent: base_id,
+                        bone_merge: merge,
+                    });
+                }
+            }
+        }
+        if animated_actors.is_empty() {
+            if scene.renderer.has_animation() {
+                scene
+                    .renderer
+                    .set_animation(Epoch::new(prepared.cut.epoch), anim_time, &[])?;
+            }
+            scene.last_anim_program_key = None;
+        } else {
+            let anim_key = animation_program_key(&animated_actors, &wearable_merges);
+            if scene.last_anim_program_key != Some(anim_key)
+                || !scene.renderer.animation_accepts(anim_time)
+            {
+                match scene.renderer.set_animation_with_wearables(
+                    Epoch::new(prepared.cut.epoch),
+                    anim_time,
+                    &animated_actors,
+                    &wearable_merges,
+                ) {
+                    Ok(()) => {
+                        scene.last_anim_program_key = Some(anim_key);
+                    }
+                    Err(err) if is_recoverable_residency_error(&err) => {
+                        self.residency_failures = self.residency_failures.saturating_add(1);
+                        scene.last_anim_program_key = None;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        }
 
         let mut offscreen_backgrounds = Vec::with_capacity(offscreen.scene_panels.len());
         let plan = OffscreenPlan {
@@ -1576,6 +1701,7 @@ impl GpuScene {
             failed_portrait_bgs: BTreeSet::new(),
             particle_pages: BTreeMap::new(),
             failed_particles: BTreeSet::new(),
+            last_anim_program_key: None,
             has_overlay: false,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
@@ -2075,4 +2201,42 @@ impl GpuScene {
         }
         Ok(mutated_buckets)
     }
+}
+
+fn animation_program_key(
+    actors: &[(InstanceId, &Animator<'static>)],
+    wearables: &[WearableMerge<'_>],
+) -> ResidencyKey {
+    let mut bytes = Vec::with_capacity(actors.len() * 40 + wearables.len() * 32 + 16);
+    bytes.extend_from_slice(&(actors.len() as u64).to_le_bytes());
+    for &(id, animator) in actors {
+        bytes.extend_from_slice(&id.model.get().to_le_bytes());
+        bytes.extend_from_slice(&id.slot.to_le_bytes());
+        bytes.extend_from_slice(&id.generation.to_le_bytes());
+        bytes.extend_from_slice(&animator.generation().to_le_bytes());
+        bytes.extend_from_slice(&animator.latest_time().0.to_le_bytes());
+        match animator.suspended_at() {
+            Some(at) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&at.0.to_le_bytes());
+            }
+            None => bytes.push(0),
+        }
+        let drivers = animator.drivers().values();
+        bytes.extend_from_slice(&(drivers.len() as u32).to_le_bytes());
+        for val in drivers {
+            bytes.extend_from_slice(&val.0.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&(wearables.len() as u64).to_le_bytes());
+    for link in wearables {
+        bytes.extend_from_slice(&link.wearable.model.get().to_le_bytes());
+        bytes.extend_from_slice(&link.wearable.slot.to_le_bytes());
+        bytes.extend_from_slice(&link.wearable.generation.to_le_bytes());
+        bytes.extend_from_slice(&link.parent.model.get().to_le_bytes());
+        bytes.extend_from_slice(&link.parent.slot.to_le_bytes());
+        bytes.extend_from_slice(&link.parent.generation.to_le_bytes());
+        bytes.extend_from_slice(&(link.bone_merge.len() as u32).to_le_bytes());
+    }
+    ResidencyKey::from_bytes(&bytes)
 }

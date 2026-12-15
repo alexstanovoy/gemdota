@@ -3,7 +3,7 @@
 mod morph;
 pub use morph::{Contribution, MORPH_SHADER, MorphDelta, MorphPage};
 mod palette;
-use crate::{Animator, BoneTrack, Clip, ClipId, Key, SequenceGraph};
+use crate::{Animator, BoneTrack, Clip, ClipId, GraphRef, Key};
 pub use palette::{Bone, Palette};
 
 pub const VERSION: u32 = 1;
@@ -51,7 +51,7 @@ pub struct Instance<'a, 'rig> {
 }
 
 struct Rig<'a> {
-    graph: &'a SequenceGraph,
+    graph: GraphRef<'a>,
     bones: u32,
     masks: Vec<u32>,
     clips: Vec<Option<u32>>,
@@ -65,7 +65,7 @@ fn offset(words: &[u32]) -> Result<u32, Error> {
 }
 
 impl<'a> Rig<'a> {
-    fn pack(graph: &'a SequenceGraph, words: &mut Vec<u32>) -> Result<Self, Error> {
+    fn pack(graph: GraphRef<'a>, words: &mut Vec<u32>) -> Result<Self, Error> {
         let count = graph.bind_pose().len();
         if !(1..=MAX_BONES).contains(&count) {
             return Err(Error::BoneCount);
@@ -105,11 +105,12 @@ impl<'a> Rig<'a> {
             words.extend(mask.weights.iter().map(|w| w.bits()));
         }
         offset(words)?;
+        let clip_count = graph.clip_count();
         Ok(Self {
             graph,
             bones,
             masks,
-            clips: vec![None; graph.clip_count()],
+            clips: vec![None; clip_count],
         })
     }
 
@@ -243,12 +244,12 @@ impl<'a> Batch<'a> {
             let rig = match self
                 .rigs
                 .iter()
-                .position(|rig| std::ptr::eq(rig.graph, graph))
+                .position(|rig| std::ptr::eq(&*rig.graph, graph))
             {
                 Some(index) => &mut self.rigs[index],
                 None => {
                     let start = self.assets.len();
-                    let rig = Rig::pack(graph, &mut self.assets)
+                    let rig = Rig::pack(instance.animator.graph_ref(), &mut self.assets)
                         .inspect_err(|_| self.assets.truncate(start))?;
                     self.rigs.push(rig);
                     self.rigs.last_mut().ok_or(Error::Empty)?

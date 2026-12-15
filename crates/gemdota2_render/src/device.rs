@@ -3,8 +3,8 @@
 use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey,
     gpu::{
-        Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0,
-        Surface0, Surface1, Surface2,
+        Animation0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuVertex, Overlay0, Overlay1,
+        PortraitBg0, Post0, Surface0, Surface1, Surface2, WearableMerge0,
     },
     offscreen, overlay,
     particles::ParticlePipelines,
@@ -203,6 +203,8 @@ struct DeviceCaches {
         ),
     >,
     cull_pipeline: Option<wgpu::ComputePipeline>,
+    animation_pipeline: Option<wgpu::ComputePipeline>,
+    wearable_merge_pipeline: Option<wgpu::ComputePipeline>,
     textures: BTreeMap<TextureCacheKey, (wgpu::TextureView, u64)>,
     texture_order: VecDeque<TextureCacheKey>,
     texture_bytes: u64,
@@ -250,6 +252,8 @@ pub struct RenderDevice {
     pub(crate) post_layout: wgpu::BindGroupLayout,
     pub(crate) post_pipeline_layout: wgpu::PipelineLayout,
     pub(crate) cull_layout: wgpu::BindGroupLayout,
+    pub(crate) animation_layout: wgpu::BindGroupLayout,
+    pub(crate) wearable_merge_layout: wgpu::BindGroupLayout,
     pub(crate) overlay_module: wgpu::ShaderModule,
     pub(crate) overlay_group0_layout: wgpu::BindGroupLayout,
     pub(crate) overlay_group1_layout: wgpu::BindGroupLayout,
@@ -304,6 +308,8 @@ impl RenderDevice {
         let post_pipeline_layout = pipeline::layout(&device, &[Some(&post_layout)]);
 
         let cull_layout = Cull0::layout(&device);
+        let animation_layout = Animation0::layout(&device);
+        let wearable_merge_layout = WearableMerge0::layout(&device);
 
         let overlay_module = pipeline::shader(
             &device,
@@ -404,6 +410,8 @@ impl RenderDevice {
             post_layout,
             post_pipeline_layout,
             cull_layout,
+            animation_layout,
+            wearable_merge_layout,
             overlay_module,
             overlay_group0_layout,
             overlay_group1_layout,
@@ -557,6 +565,74 @@ impl RenderDevice {
             });
         self.caches.with_mut(|caches| {
             caches.cull_pipeline.get_or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn animation_pipeline(&self) -> wgpu::ComputePipeline {
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.animation_pipeline.clone())
+            .flatten()
+        {
+            return p;
+        }
+        let module = pipeline::shader(
+            &self.device,
+            "animation",
+            include_str!(concat!(env!("OUT_DIR"), "/animation.wgsl")),
+        );
+        let compiled = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("sample authored pose"),
+                layout: Some(&pipeline::layout(
+                    &self.device,
+                    &[Some(&self.animation_layout)],
+                )),
+                module: &module,
+                entry_point: Some("animate"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        self.caches.with_mut(|caches| {
+            caches
+                .animation_pipeline
+                .get_or_insert_with(|| compiled.clone());
+        });
+        compiled
+    }
+
+    pub(crate) fn wearable_merge_pipeline(&self) -> wgpu::ComputePipeline {
+        if let Some(p) = self
+            .caches
+            .with(|caches| caches.wearable_merge_pipeline.clone())
+            .flatten()
+        {
+            return p;
+        }
+        let module = pipeline::shader(
+            &self.device,
+            "wearable-merge",
+            include_str!(concat!(env!("OUT_DIR"), "/wearablemerge.wgsl")),
+        );
+        let compiled = self
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("wearable bone merge"),
+                layout: Some(&pipeline::layout(
+                    &self.device,
+                    &[Some(&self.wearable_merge_layout)],
+                )),
+                module: &module,
+                entry_point: Some("merge_wearables"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        self.caches.with_mut(|caches| {
+            caches
+                .wearable_merge_pipeline
+                .get_or_insert_with(|| compiled.clone());
         });
         compiled
     }

@@ -182,6 +182,7 @@ pub(crate) struct ParticleSceneContext<'a> {
     pub pipelines: &'a ParticlePipelines,
     pub fog_view: &'a TextureView,
     pub page_views: &'a [TextureView],
+    pub time_secs: f32,
 }
 
 pub(crate) fn create_portrait_bg_pipeline(
@@ -913,7 +914,8 @@ impl Offscreen {
             {
                 continue;
             }
-            let frame = cull::view_uniform(scene.view, [rw, rh], false)?;
+            let mut frame = cull::view_uniform(scene.view, [rw, rh], false)?;
+            frame.time[0] = ctx.time_secs;
             ctx.queue
                 .write_buffer(&self.particle_frames[idx], 0, bytemuck::bytes_of(&frame));
             uploaded += size_of::<GpuFrame>() as u64;

@@ -778,7 +778,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                     .map_err(|_| Error::Invalid("ability KV depth limit"))?;
             }
         }
-        if options.include_audio || options.include_particles {
+        if options.include_audio || options.include_particles || !selected_heroes.is_empty() {
             plan.sound_file(&script_path)?;
             hero_scripts.push(NamedPath {
                 name: hero_name.clone(),
@@ -810,7 +810,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    if options.include_audio || options.include_particles {
+    if options.include_audio
+        || options.include_particles
+        || !selected_heroes.is_empty()
+        || unit_count > 0
+    {
         for script_root in [
             "scripts/npc/npc_heroes.txt",
             "scripts/npc/npc_units.txt",

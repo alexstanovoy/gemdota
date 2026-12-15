@@ -87,7 +87,7 @@ impl Rate {
         game: NonZeroU32::MIN,
     };
 
-    pub(crate) fn ratio(clip: u64, game: u64) -> Option<Self> {
+    pub fn ratio(clip: u64, game: u64) -> Option<Self> {
         if game == 0 {
             return None;
         }

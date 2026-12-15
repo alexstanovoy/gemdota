@@ -169,7 +169,7 @@ impl Lower<'_, '_> {
         clock: usize,
     ) -> Result<(), Error> {
         let out = [APPLY, dst as u32, temp as u32, clock as u32];
-        let graph = self.rig.graph;
+        let graph = self.rig.graph.clone();
         let id = match source {
             Source::Sequence(id) => id,
             Source::Clip(id) => {

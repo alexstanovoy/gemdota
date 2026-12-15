@@ -153,6 +153,35 @@ impl Projection {
         found
     }
 
+    /// Return whether `(offscreen, key, part)` is already resident on `model` in `live`.
+    #[must_use]
+    pub fn has_live_part(
+        &self,
+        offscreen: bool,
+        key: InstanceKey,
+        part: u32,
+        model: ModelId,
+    ) -> bool {
+        self.instance_id_for_part(offscreen, key, part)
+            .is_some_and(|id| id.model == model)
+    }
+
+    /// Look up the currently live `InstanceId` for `(offscreen, key, part)`.
+    #[must_use]
+    pub fn instance_id_for_part(
+        &self,
+        offscreen: bool,
+        key: InstanceKey,
+        part: u32,
+    ) -> Option<InstanceId> {
+        let idx = self
+            .live_by_key
+            .binary_search_by_key(&(offscreen, key, part), |&(k, _)| k)
+            .ok()?;
+        let slot = self.live_by_key[idx].1;
+        self.live[slot].map(|r| r.id)
+    }
+
     /// Supply all currently visible parts in `(offscreen, entity, part)` order and the
     /// scratch delta vector. Advance slot generations only after acceptance.
     pub fn publish<'a>(

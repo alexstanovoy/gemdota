@@ -2,10 +2,11 @@
 //! supplies the action lifetime, movement facts and visible form/equipment tags.
 //! Nothing here detects a release, channel, attack or cancellation from samples.
 use crate::{
-    ActionProgress, ActivityId, AnimError, AnimIntent, Animator, DrawKey, GameTime, Handle,
-    ModifierId, Phase, Selection, SequenceGraph, Slot, Span, Timing, attack_point,
+    ActionProgress, ActivityId, AnimError, AnimIntent, Animator, DrawKey, GameTime, GraphRef,
+    Handle, ModifierId, Phase, Selection, SequenceGraph, Slot, Span, Timing, attack_point,
 };
 use heatel::keyvalues::Kv;
+use std::sync::Arc;
 
 /// Actual distance to the disclosed aim at swing start in Q16.16 world units.
 /// A reach stat cannot stand in for the distance to a specific target.
@@ -141,7 +142,7 @@ impl Tiers {
 }
 
 pub struct AttackBinding<'a> {
-    graph: &'a SequenceGraph,
+    graph: GraphRef<'a>,
     activity: ActivityId,
     point: Option<Span>,
     distance: Tiers,
@@ -157,16 +158,58 @@ impl<'a> AttackBinding<'a> {
         base: Option<&Kv>,
         activity: ActivityId,
     ) -> Result<Self, String> {
+        Self::read_ref(GraphRef::Borrowed(graph), unit, base, activity)
+    }
+
+    pub fn read_shared(
+        graph: Arc<SequenceGraph>,
+        unit: &Kv,
+        base: Option<&Kv>,
+        activity: ActivityId,
+    ) -> Result<AttackBinding<'static>, String> {
+        AttackBinding::read_ref(GraphRef::Shared(graph), unit, base, activity)
+    }
+
+    /// Bind an attack activity without unit KV thresholds (used when a pack has no unit script).
+    pub fn default_shared(
+        graph: Arc<SequenceGraph>,
+        activity: ActivityId,
+    ) -> Result<AttackBinding<'static>, String> {
         if graph.variants(activity).is_none() {
             return Err("attack activity outside model".into());
         }
+        Ok(AttackBinding {
+            graph: GraphRef::Shared(graph),
+            activity,
+            point: None,
+            distance: Tiers(Vec::new()),
+            speed: Tiers(Vec::new()),
+        })
+    }
+
+    fn read_ref(
+        graph: GraphRef<'a>,
+        unit: &Kv,
+        base: Option<&Kv>,
+        activity: ActivityId,
+    ) -> Result<Self, String> {
+        if graph.variants(activity).is_none() {
+            return Err("attack activity outside model".into());
+        }
+        let point = attack_point(unit, base)?;
+        let distance = Tiers::read(&graph, unit, base, "AttackRangeActivityModifiers")?;
+        let speed = Tiers::read(&graph, unit, base, "AttackSpeedActivityModifiers")?;
         Ok(Self {
             graph,
             activity,
-            point: attack_point(unit, base)?,
-            distance: Tiers::read(graph, unit, base, "AttackRangeActivityModifiers")?,
-            speed: Tiers::read(graph, unit, base, "AttackSpeedActivityModifiers")?,
+            point,
+            distance,
+            speed,
         })
+    }
+
+    pub fn point(&self) -> Option<Span> {
+        self.point
     }
 
     pub fn start(
@@ -177,7 +220,7 @@ impl<'a> AttackBinding<'a> {
         key: DrawKey,
         time: ActionTime,
     ) -> Result<ActiveAction, ActionError> {
-        if !std::ptr::eq(self.graph, actor.graph()) {
+        if !std::ptr::eq(&*self.graph, actor.graph()) {
             return Err(AnimError::WrongGraph.into());
         }
         let distance = self
@@ -315,7 +358,7 @@ impl BoundAbility {
 /// Client-owned per-rig table. The same binding operation accepts a unit's own
 /// definitions, shared abilities or an explicitly disclosed alternate form.
 pub struct CastBindings<'a> {
-    graph: &'a SequenceGraph,
+    graph: GraphRef<'a>,
     slots: crate::GestureSlots,
     entries: std::collections::BTreeMap<AbilityKey, BoundAbility>,
 }
@@ -323,11 +366,23 @@ pub struct CastBindings<'a> {
 impl<'a> CastBindings<'a> {
     pub fn new(graph: &'a SequenceGraph, slots: crate::GestureSlots) -> Self {
         Self {
-            graph,
+            graph: GraphRef::Borrowed(graph),
             slots,
             entries: Default::default(),
         }
     }
+
+    pub fn new_shared(
+        graph: Arc<SequenceGraph>,
+        slots: crate::GestureSlots,
+    ) -> CastBindings<'static> {
+        CastBindings {
+            graph: GraphRef::Shared(graph),
+            slots,
+            entries: Default::default(),
+        }
+    }
+
     pub fn bind(
         &mut self,
         id: AbilityKey,
@@ -343,8 +398,8 @@ impl<'a> CastBindings<'a> {
         self.entries.insert(
             id,
             BoundAbility {
-                cast: ActivityLink::cast(self.graph, &row),
-                channel: ActivityLink::read(self.graph, row.channel),
+                cast: ActivityLink::cast(&self.graph, &row),
+                channel: ActivityLink::read(&self.graph, row.channel),
                 gesture: row.gesture,
                 playback: row.playback,
                 ignores_model_scale: row.ignores_model_scale,
@@ -365,7 +420,7 @@ impl<'a> CastBindings<'a> {
         actor: &mut Animator<'_>,
         fact: CastFact<'_>,
     ) -> Result<ActiveAction, ActionError> {
-        if !std::ptr::eq(self.graph, actor.graph()) {
+        if !std::ptr::eq(&*self.graph, actor.graph()) {
             return Err(AnimError::WrongGraph.into());
         }
         let id = fact.ability.ok_or(ActionError::InflictorWithheld)?;

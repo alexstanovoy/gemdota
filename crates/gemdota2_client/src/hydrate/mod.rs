@@ -5,7 +5,7 @@
 //! `read_layout`, or `SequenceGraph::read` inside `client`/`present`/`render`/`draw`/`native`/`web` (G26).
 use crate::overlay_pages::OverlayPageRegistry;
 use dotaoss_proto::{AbilityId, HeroId, ItemId, UnitTemplateId};
-use gemdota2_anim::SequenceGraph;
+use gemdota2_anim::{AttackBinding, CastBindings, GestureSlots, SequenceGraph};
 use gemdota2_assets::{
     AssetState, Assets, Descriptor, HeightField, Link, MapFrame, Model, Pack, SourceModel,
     SourcePanorama, SourceParticle, SourceSound, Texture, World,
@@ -105,6 +105,14 @@ pub struct CompiledParticles {
     pub textures: BTreeSet<Link<Texture>>,
 }
 
+/// Parsed NPC KV scripts cached per pack graph for `CastBindings` and `AttackBinding`.
+pub struct NpcScripts {
+    abilities: Option<heatel::keyvalues::Kv>,
+    heroes: BTreeMap<String, heatel::keyvalues::Kv>,
+    units: Vec<heatel::keyvalues::Kv>,
+    base_hero: Option<heatel::keyvalues::Kv>,
+}
+
 type PickMeshKey = (UnitTemplateId, Link<Model>, i32);
 
 #[derive(Default)]
@@ -112,6 +120,7 @@ struct HydrationCacheState {
     panorama: Option<Result<Arc<PanoramaShared>, HydrationErrors>>,
     audio: Option<(Option<Arc<CompiledAudio>>, HydrationErrors)>,
     particles: Option<Arc<CompiledParticles>>,
+    npc_scripts: Option<Arc<NpcScripts>>,
     sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pick_meshes: BTreeMap<PickMeshKey, Option<PickMesh>>,
 }
@@ -162,6 +171,7 @@ pub struct Hydrated {
     pub errors: HydrationErrors,
     pub shared_cache: Option<Arc<HydrationCache>>,
     pub panorama_shared: Option<Arc<PanoramaShared>>,
+    pub npc_scripts: Option<(u64, Arc<NpcScripts>)>,
     pub sequence_graphs: BTreeMap<Link<SourceModel>, Option<Arc<SequenceGraph>>>,
     pub hud_image_links: BTreeMap<String, Link<Texture>>,
     pub hud_texture_links: Vec<Link<Texture>>,
@@ -216,6 +226,247 @@ pub fn sequence_graph(
     }
     hydrated.sequence_graphs.insert(source, parsed.clone());
     parsed
+}
+
+fn read_kv_file_checked(
+    pack: &Pack,
+    assets: &Assets,
+    path: &str,
+    saw_pending: &Cell<bool>,
+) -> Option<heatel::keyvalues::Kv> {
+    let bytes = read_sound_entry_checked(pack, assets, path, saw_pending).ok()?;
+    let raw = heatel::keyvalues::text(&bytes).ok()?;
+    heatel::keyvalues::parse_kv(raw).ok()
+}
+
+fn load_kv_tree_files(
+    pack: &Pack,
+    assets: &Assets,
+    root: &str,
+    saw_pending: &Cell<bool>,
+) -> Vec<heatel::keyvalues::Kv> {
+    let mut visited = BTreeSet::new();
+    let mut pending = vec![root.to_owned()];
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) || visited.len() > 256 {
+            continue;
+        }
+        let Ok(bytes) = read_sound_entry_checked(pack, assets, &path, saw_pending) else {
+            continue;
+        };
+        let Ok(raw) = heatel::keyvalues::text(&bytes) else {
+            continue;
+        };
+        if let Ok(ordered) = heatel::keyvalues::parse_ordered(raw) {
+            let parent_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+            for (key, value) in ordered.children() {
+                if key == "#base"
+                    && let Some(inc) = value.as_str()
+                {
+                    let child = if parent_dir.is_empty() {
+                        inc.to_owned()
+                    } else {
+                        format!("{parent_dir}/{inc}")
+                    };
+                    if !visited.contains(&child) {
+                        pending.push(child);
+                    }
+                }
+            }
+        }
+        if let Ok(kv) = heatel::keyvalues::parse_kv(raw) {
+            out.push(kv);
+        }
+    }
+    out
+}
+
+fn load_npc_scripts(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    desc: Option<&Descriptor>,
+    residency_version: u64,
+) -> Option<Arc<NpcScripts>> {
+    if let Some((ver, cached)) = &hydrated.npc_scripts
+        && *ver == residency_version
+    {
+        return Some(Arc::clone(cached));
+    }
+    let cached_hit = (assets.census().pending == 0)
+        .then(|| hydrated.cache_for(pack))
+        .flatten()
+        .and_then(|cache| cache.state.lock().ok()?.npc_scripts.clone());
+    if let Some(cached) = cached_hit {
+        hydrated.npc_scripts = Some((residency_version, Arc::clone(&cached)));
+        return Some(cached);
+    }
+    let saw_pending = Cell::new(false);
+    let abilities =
+        read_kv_file_checked(pack, assets, "scripts/npc/npc_abilities.txt", &saw_pending);
+    let base_hero = read_kv_file_checked(pack, assets, "scripts/npc/npc_heroes.txt", &saw_pending);
+    let units = load_kv_tree_files(pack, assets, "scripts/npc/npc_units.txt", &saw_pending);
+    let mut heroes = BTreeMap::new();
+    if let Some(desc) = desc {
+        for entry in &desc.hero_scripts {
+            if let Some(kv) = read_kv_file_checked(pack, assets, &entry.path, &saw_pending) {
+                heroes.insert(entry.name.clone(), kv);
+            }
+        }
+    }
+    if saw_pending.get() {
+        return None;
+    }
+    let scripts = Arc::new(NpcScripts {
+        abilities,
+        heroes,
+        units,
+        base_hero,
+    });
+    if assets.census().pending == 0
+        && let Some(cache) = hydrated.cache_for(pack)
+        && let Ok(mut state) = cache.state.lock()
+    {
+        state.npc_scripts = Some(Arc::clone(&scripts));
+    }
+    hydrated.npc_scripts = Some((residency_version, Arc::clone(&scripts)));
+    Some(scripts)
+}
+
+/// Resolve `CastBindings<'static>` and `AttackBinding<'static>` for one actor rig from
+/// cooked NPC KV scripts in the pack. Returns `None` only while required scripts are pending.
+pub fn rig_bindings(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    desc: Option<&Descriptor>,
+    residency_version: u64,
+    template: UnitTemplateId,
+    graph: &Arc<SequenceGraph>,
+) -> Option<(CastBindings<'static>, Option<AttackBinding<'static>>)> {
+    let scripts = load_npc_scripts(hydrated, pack, assets, desc, residency_version)?;
+    let slots = GestureSlots::new(0, 1, 2).expect("three distinct gesture overlay slots");
+    let mut cast_bindings = CastBindings::new_shared(Arc::clone(graph), slots);
+
+    let key = template.key();
+    let saw_pending = Cell::new(false);
+    let adhoc_hero_kv = key.and_then(|name| {
+        if scripts.heroes.contains_key(name) {
+            return None;
+        }
+        let path = format!("scripts/npc/heroes/{name}.txt");
+        read_kv_file_checked(pack, assets, &path, &saw_pending)
+    });
+    if saw_pending.get() {
+        return None;
+    }
+
+    let unit_kv: Option<&heatel::keyvalues::Kv> = key.and_then(|name| {
+        scripts
+            .heroes
+            .get(name)
+            .and_then(|doc| doc.get("DOTAHeroes")?.get(name))
+            .or_else(|| {
+                adhoc_hero_kv
+                    .as_ref()
+                    .and_then(|doc| doc.get("DOTAHeroes")?.get(name))
+            })
+            .or_else(|| {
+                scripts
+                    .base_hero
+                    .as_ref()
+                    .and_then(|doc| doc.get("DOTAHeroes")?.get(name))
+            })
+            .or_else(|| {
+                scripts
+                    .units
+                    .iter()
+                    .find_map(|doc| doc.get("DOTAUnits")?.get(name))
+            })
+    });
+    let base_kv: Option<&heatel::keyvalues::Kv> = unit_kv
+        .and_then(|u| u.get("BaseClass").and_then(heatel::keyvalues::Kv::as_str))
+        .and_then(|base_name| {
+            scripts
+                .base_hero
+                .as_ref()
+                .and_then(|doc| doc.get("DOTAHeroes")?.get(base_name))
+                .or_else(|| {
+                    scripts
+                        .units
+                        .iter()
+                        .find_map(|doc| doc.get("DOTAUnits")?.get(base_name))
+                })
+        })
+        .or_else(|| {
+            scripts.base_hero.as_ref().and_then(|doc| {
+                doc.get("DOTAHeroes")?
+                    .block()?
+                    .iter()
+                    .find(|(k, _)| k.ends_with("_hero_base"))
+                    .map(|(_, v)| v)
+            })
+        });
+
+    if let Some(global) = scripts
+        .abilities
+        .as_ref()
+        .and_then(|doc| doc.get("DOTAAbilities"))
+    {
+        let fallback_unit = global;
+        let owner_kv = unit_kv.unwrap_or(fallback_unit);
+        let mut try_bind = |ab_id: AbilityId, ab_key: &str| {
+            let key = gemdota2_engine::api::ability_key(ab_id);
+            if cast_bindings.get(key).is_none() {
+                cast_bindings.bind(key, global, owner_kv, ab_key).ok();
+            }
+        };
+        if let Some(hero_id) = key.and_then(dotaoss_core::hero_by_key)
+            && let Some(def) = dotaoss_core::hero_def(hero_id)
+        {
+            for &ab_id in def.abilities.iter().chain(&def.innate) {
+                if let Some(ab_def) = dotaoss_core::ability_def(ab_id) {
+                    try_bind(ab_id, ab_def.key);
+                }
+            }
+        }
+        if let Some(unit) = unit_kv {
+            let find_ability = |name: &str| {
+                dotaoss_core::ABILITIES
+                    .iter()
+                    .find(|def| !def.key.is_empty() && def.key.eq_ignore_ascii_case(name))
+                    .map(|def| def.id)
+            };
+            for slot_idx in 1..=24 {
+                let field = format!("Ability{slot_idx}");
+                if let Some(ab_name) = unit
+                    .get(&field)
+                    .and_then(heatel::keyvalues::Kv::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && let Some(ab_id) = find_ability(ab_name)
+                {
+                    try_bind(ab_id, ab_name);
+                }
+            }
+            for (ab_name, _) in unit.children_of("AbilityDefinitions") {
+                if let Some(ab_id) = find_ability(ab_name) {
+                    try_bind(ab_id, ab_name);
+                }
+            }
+        }
+    }
+
+    let attack_binding = graph.activity("ACT_DOTA_ATTACK").and_then(|attack_act| {
+        unit_kv
+            .and_then(|unit| {
+                AttackBinding::read_shared(Arc::clone(graph), unit, base_kv, attack_act).ok()
+            })
+            .or_else(|| AttackBinding::default_shared(Arc::clone(graph), attack_act).ok())
+    });
+
+    Some((cast_bindings, attack_binding))
 }
 
 /// Build or fetch a cached `PickMesh` for `(template, appearance.base.model, scale_q16)`.

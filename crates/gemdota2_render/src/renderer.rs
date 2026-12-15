@@ -18,7 +18,7 @@ use wgpu::{
 /// One device, resident 3D arena, and resize-only viewport state for an active viewer epoch.
 /// Assets admit incrementally into `Resident` without rebuilding pipelines or dropping GPU state.
 pub struct Renderer {
-    render_device: RenderDevice,
+    pub(crate) render_device: RenderDevice,
     pub(crate) device: Device,
     pub(crate) queue: Queue,
     pub(crate) config: Config,
@@ -735,6 +735,9 @@ impl Renderer {
                     &self.surface,
                 );
             }
+            if bones_grew && let Some(animation) = &mut self.animation {
+                animation.rebind_bones(&self.device, &self.render_device, &self.buffers.bones);
+            }
         }
         if rebind_cull {
             self.visibility = Visibility::new(
@@ -1143,6 +1146,7 @@ impl Renderer {
         let mut offscreen_draws = 0u32;
         let mut offscreen_dispatches = 0u32;
         if let Some(offscreen) = &mut self.offscreen {
+            let offscreen_time_secs = time.get() as f32 / 1_000_000.;
             // Run 3D scene-panel & UI particle passes BEFORE per-panel blur so blurred
             // portrait layers (e.g. `.UnitSilenced #portraitHUD`, `.UnitDead #portraitHUDOverlay`)
             // sample the current frame's portrait deterministically.
@@ -1161,7 +1165,7 @@ impl Renderer {
                     buckets: &self.resident.buckets,
                     draws_table: &self.resident.draws,
                     shadows: self.resident.shadows,
-                    time_secs: frame.time[0],
+                    time_secs: offscreen_time_secs,
                 };
                 let (d, b) = offscreen.execute_scene_panels(
                     &self.queue,
@@ -1180,6 +1184,7 @@ impl Renderer {
                     pipelines: &self.particle_pipelines,
                     fog_view: &self.render_device.unfogged_sight,
                     page_views: &self.resident.page_views,
+                    time_secs: offscreen_time_secs,
                 };
                 let (d, b, disp) = offscreen.execute_particle_scenes(
                     &mut encoder,

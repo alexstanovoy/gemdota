@@ -2,7 +2,7 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    Blend, Bone, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
+    Blend, ClipRegion, DrawError, Environment, GameMicros, Gradient, Instance, OverlayPageId,
     ParticleRow, Quad, View,
 };
 use gemdota2_assets::{Asset, Link, Model, Texture, World};
@@ -87,7 +87,10 @@ pub struct ActorDraw {
     pub offscreen: bool,
     pub bracket: [BracketTransform; 2],
     pub instance: Instance,
-    pub palette: Vec<Bone>,
+    /// Number of skeleton joints on this mesh (used to size identity spawn palette).
+    pub bone_count: u16,
+    /// Canonical BLAKE3 digest of this actor's deterministic GPU animation program state.
+    pub anim_digest: ResidencyKey,
 }
 
 /// One GPU-independent particle sprite draw span keyed by pack texture `Link<Texture>`.
@@ -394,14 +397,8 @@ impl CanonicalHasher {
         self.transform("actor.instance.to", &actor.instance.to)?;
         self.u16(actor.instance.radius);
         self.f32_slice("actor.instance.tint", &actor.instance.tint)?;
-        self.u64(actor.palette.len() as u64);
-        for bone in &actor.palette {
-            for row in bone.0 {
-                for v in row {
-                    self.i32(v);
-                }
-            }
-        }
+        self.u16(actor.bone_count);
+        self.residency_key(actor.anim_digest);
         Ok(())
     }
 
@@ -867,7 +864,8 @@ mod tests {
                     radius: 256,
                     tint: [1.0, 1.0, 1.0, 1.0],
                 },
-                palette: vec![Bone::IDENTITY],
+                bone_count: 1,
+                anim_digest: ResidencyKey::from_bytes(b"axe.idle"),
             }],
             fog_size: [2, 2],
             fog_visibility: vec![255, 128, 64, 0],

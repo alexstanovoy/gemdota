@@ -24,7 +24,12 @@ pub use menu::{
 };
 
 use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
-use gemdota2_anim::{Age, BoneMatrices, PoseInputs, PoseSampler, SequenceGraph};
+use gemdota2_anim::{
+    Age, AnimIntent, Animator, DrawKey as AnimDrawKey, GameTime as AnimGameTime,
+    InstanceId as AnimInstanceId, MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId,
+    Perspective as AnimPerspective, Phase as AnimPhase, Rate as AnimRate, Selection, SequenceGraph,
+    SequenceId, Slot as AnimSlot, Timing as AnimTiming,
+};
 use gemdota2_assets::{
     Appearance, AssetKey, AssetState, Assets, Census, Completion, Descriptor, Epoch as AssetEpoch,
     Link, Model, Pack, ParticleSet, Request, SceneCamera, SourceMap, SourcePanorama, SourceSound,
@@ -160,6 +165,15 @@ impl ActiveSurface {
     }
 }
 
+/// Persistent per-panel GPU `Animator` for an isolated `<DOTAPortrait>` / `<DOTAScenePanel>` actor.
+pub struct PortraitAnim {
+    pub instance_key: InstanceKey,
+    pub model: Link<Model>,
+    pub sequence: SequenceId,
+    pub animator: Animator<'static>,
+    pub wearables: Vec<(u32, Vec<Option<u16>>)>,
+}
+
 /// Pure-CPU Dota 2 client coordinator owning match session, input routing, camera,
 /// pack hydration, animation rigs/poses, particle sims, FoW grid, Panorama HUD, and audio.
 pub struct Client {
@@ -184,6 +198,7 @@ pub struct Client {
     overlay_pages: overlay_pages::OverlayPageRegistry,
     requested_templates: BTreeSet<String>,
     portrait_graphs: BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
+    portrait_animators: BTreeMap<u32, PortraitAnim>,
     ui_particle_defs: BTreeMap<Link<ParticleSet>, Option<Arc<SystemDefinition>>>,
     ui_particle_sims: BTreeMap<(u32, Link<ParticleSet>, u32), (CpuParticleSim, ControlPoints)>,
     viewport: [u32; 2],
@@ -226,6 +241,7 @@ impl Client {
             overlay_pages: overlay_pages::OverlayPageRegistry::new(),
             requested_templates: BTreeSet::new(),
             portrait_graphs: BTreeMap::new(),
+            portrait_animators: BTreeMap::new(),
             ui_particle_defs: BTreeMap::new(),
             ui_particle_sims: BTreeMap::new(),
             viewport: clamped,
@@ -282,6 +298,7 @@ impl Client {
         self.overlay_pages.reset();
         self.requested_templates.clear();
         self.portrait_graphs.clear();
+        self.portrait_animators.clear();
         self.ui_particle_defs.clear();
         self.ui_particle_sims.clear();
         self.cast.reset();
@@ -1259,6 +1276,7 @@ impl Client {
         self.overlay_pages.reset();
         self.requested_templates.clear();
         self.portrait_graphs.clear();
+        self.portrait_animators.clear();
         self.ui_particle_defs.clear();
         self.ui_particle_sims.clear();
         self.cast.reset();
@@ -1467,8 +1485,18 @@ impl Client {
     }
 
     #[must_use]
-    pub fn actor_pose_palette(&self, id: EntityId) -> Option<&[Bone]> {
+    pub fn actor_pose_palette(&self, id: EntityId) -> Option<Vec<Bone>> {
         self.cast.pose_palette(id)
+    }
+
+    /// Iterate all currently staged live actors with their persistent GPU `Animator<'static>`.
+    pub fn live_animated_actors(&self) -> impl Iterator<Item = cast::LiveAnimatedActor<'_>> {
+        self.cast.animated_actors()
+    }
+
+    /// Iterate all currently active isolated `<DOTAPortrait>` / `<DOTAScenePanel>` GPU animators.
+    pub fn portrait_animators(&self) -> impl Iterator<Item = &PortraitAnim> {
+        self.portrait_animators.values()
     }
 
     #[must_use]
@@ -2549,7 +2577,7 @@ impl Client {
                     tick: 0,
                     fraction: 0,
                 },
-                0,
+                (at.nanos() / 1_000).min(i64::MAX as u64) as i64,
                 None,
             ),
         };
@@ -2794,16 +2822,13 @@ impl Client {
                 hud::DetectedOffscreen::default(),
             ),
         };
+        let mut active_portrait_panels = BTreeSet::new();
         if ui_ready {
             let app = self.session.app();
             let (pack_opt, assets_opt, desc_opt) = (app.pack(), app.assets(), app.descriptor());
             let default_portrait = desc_opt.and_then(|d| d.default_portrait.as_ref());
+            let anim_time = AnimGameTime(game_micros);
             const PRE_HORN_BIAS_MICROS: i64 = 3_600_000_000;
-            let portrait_age_micros = if snap.frame.is_some() {
-                game_micros.saturating_add(PRE_HORN_BIAS_MICROS).max(0) as u64
-            } else {
-                at.nanos() / 1_000
-            };
             let ui_fx_micros = if snap.frame.is_some() {
                 game_micros.saturating_add(PRE_HORN_BIAS_MICROS).max(0)
             } else {
@@ -2906,14 +2931,19 @@ impl Client {
                         pack,
                         assets,
                         PortraitRigRequest {
+                            panel_id: panel.panel_id,
                             appearance,
                             instance_key: isolated_key,
                             preferred_activity: activity,
                             fallback_activity,
-                            age_micros: portrait_age_micros,
+                            anim_time,
                         },
                         &mut self.portrait_graphs,
+                        &mut self.portrait_animators,
                     );
+                    if !isolated_actors.is_empty() {
+                        active_portrait_panels.insert(panel.panel_id);
+                    }
                     overlay.offscreen.scene_panels.push(ScenePanelPass {
                         panel_id: panel.panel_id,
                         target_page: OverlayPageId::SCENE_PORTRAIT,
@@ -3000,6 +3030,8 @@ impl Client {
             self.ui_particle_sims
                 .retain(|key, _| active_ui_fx.contains(key));
         }
+        self.portrait_animators
+            .retain(|id, _| active_portrait_panels.contains(id));
 
         if let Some(frame) = &snap.frame {
             self.audio.project_frame(frame, &self.terrain)?;
@@ -3367,29 +3399,32 @@ fn pick_portrait_activity(
 }
 
 struct PortraitRigRequest<'a> {
+    panel_id: u32,
     appearance: &'a Appearance,
     instance_key: InstanceKey,
     preferred_activity: &'a str,
     fallback_activity: &'a str,
-    age_micros: u64,
+    anim_time: AnimGameTime,
 }
 
 /// Stage an isolated portrait rig at origin `(0, 0, 0)`, `facing = 0`, `scale = 1.0`,
-/// playing the cooked `portraits.txt` activity (or first sequence in the model graph),
-/// including all default bone-merged wearables.
+/// driven by a persistent GPU `Animator` playing the cooked `portraits.txt` activity
+/// (or first sequence in the model graph), including all default bone-merged wearables.
 fn stage_isolated_portrait_actors(
     hydrated: &mut hydrate::Hydrated,
     pack: &Pack,
     assets: &Assets,
     req: PortraitRigRequest<'_>,
     graph_cache: &mut BTreeMap<Link<Model>, Option<Arc<SequenceGraph>>>,
+    animators: &mut BTreeMap<u32, PortraitAnim>,
 ) -> Vec<ActorDraw> {
     let PortraitRigRequest {
+        panel_id,
         appearance,
         instance_key,
         preferred_activity,
         fallback_activity,
-        age_micros,
+        anim_time,
     } = req;
     let base_link = appearance.base.model;
     let Some(model_key) = pack.key(base_link) else {
@@ -3398,7 +3433,7 @@ fn stage_isolated_portrait_actors(
     let AssetState::Ready(model) = assets.get(model_key) else {
         return Vec::new();
     };
-    let bone_count = model.bones.len();
+    let bone_count = u16::try_from(model.bones.len()).unwrap_or(u16::MAX);
     let graph = if let Some(cached) = graph_cache.get(&base_link) {
         cached.clone()
     } else {
@@ -3411,30 +3446,92 @@ fn stage_isolated_portrait_actors(
         resolved
     };
 
-    let mut base_palette = vec![Bone::IDENTITY; bone_count];
-    if let Some(graph) = &graph {
-        let mut sampler = PoseSampler::new(graph);
-        let inputs = PoseInputs::new(graph);
-        if let Some(seq) = pick_portrait_activity(graph, preferred_activity, fallback_activity)
-            && let Some(duration) = graph.duration(seq, &inputs)
-            && let Some(age) = Age::from_micros(age_micros)
-        {
-            let cycle = age.cycle(duration, true);
-            if sampler
-                .layer(seq, cycle, gemdota2_anim::Weight::ONE, &inputs)
+    let mut base_digest = ResidencyKey::from_link(base_link);
+    let mut wearable_merges: Vec<(u32, Vec<Option<u16>>, ResidencyKey)> = Vec::new();
+    let mut part_idx = 1_u32;
+    for equip in &appearance.equipment {
+        for part in equip.wearable.iter().chain(&equip.additional) {
+            let merge = if part.bone_merge.is_empty() {
+                let bones = pack
+                    .key(part.model)
+                    .and_then(|k| match assets.get(k) {
+                        AssetState::Ready(m) => Some(m.bones.len()),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                vec![None; bones]
+            } else {
+                part.bone_merge.clone()
+            };
+            let merge_digest = cast::bone_merge_digest(&merge);
+            wearable_merges.push((part_idx, merge, merge_digest));
+            part_idx += 1;
+        }
+    }
+
+    if let Some(graph) = &graph
+        && let Some(seq) = pick_portrait_activity(graph, preferred_activity, fallback_activity)
+    {
+        let needs_init = animators.get(&panel_id).is_none_or(|existing| {
+            existing.model != base_link
+                || existing.sequence != seq
+                || existing.instance_key != instance_key
+                || anim_time < existing.animator.latest_time()
+        });
+        if needs_init {
+            let mut animator = Animator::new_shared(Arc::clone(graph));
+            let key = AnimDrawKey {
+                match_id: AnimMatchId(0),
+                perspective: AnimPerspective(0),
+                instance: AnimInstanceId(u64::from(panel_id)),
+                occurrence: AnimOccurrenceId(1),
+                role: 0,
+                path: 0,
+                ordinal: 0,
+            };
+            if animator
+                .start(
+                    AnimSlot::Base,
+                    AnimIntent {
+                        selection: Selection::Named(seq),
+                        phase: AnimPhase::Rest,
+                        key,
+                        timing: AnimTiming {
+                            at: anim_time,
+                            age: Age::ZERO,
+                            rate: AnimRate::NORMAL,
+                        },
+                    },
+                )
                 .is_ok()
             {
-                let mut matrices = BoneMatrices::new(graph);
-                if matrices.solve(graph, sampler.local()).is_ok() {
-                    base_palette.clear();
-                    for m in matrices.palette() {
-                        base_palette.push(
-                            Bone::from_columns(m.to_cols_array_2d()).unwrap_or(Bone::IDENTITY),
-                        );
-                    }
-                }
+                animators.insert(
+                    panel_id,
+                    PortraitAnim {
+                        instance_key,
+                        model: base_link,
+                        sequence: seq,
+                        animator,
+                        wearables: wearable_merges
+                            .iter()
+                            .map(|(part, merge, _)| (*part, merge.clone()))
+                            .collect(),
+                    },
+                );
             }
+        } else if let Some(existing) = animators.get_mut(&panel_id) {
+            existing.wearables.clear();
+            existing.wearables.extend(
+                wearable_merges
+                    .iter()
+                    .map(|(part, merge, _)| (*part, merge.clone())),
+            );
         }
+        if let Some(entry) = animators.get(&panel_id) {
+            base_digest = cast::animator_digest(base_link, bone_count, &entry.animator, anim_time);
+        }
+    } else {
+        animators.remove(&panel_id);
     }
 
     let origin_pose = BracketTransform {
@@ -3464,30 +3561,17 @@ fn stage_isolated_portrait_actors(
         offscreen: true,
         bracket: [origin_pose, origin_pose],
         instance,
-        palette: base_palette.clone(),
+        bone_count,
+        anim_digest: base_digest,
     });
-    let mut part_idx = 1_u32;
+    let mut merge_iter = wearable_merges.into_iter();
     for equip in &appearance.equipment {
         for part in equip.wearable.iter().chain(&equip.additional) {
-            let palette: Vec<Bone> = if part.bone_merge.is_empty() {
-                let bones = pack
-                    .key(part.model)
-                    .and_then(|k| match assets.get(k) {
-                        AssetState::Ready(m) => Some(m.bones.len()),
-                        _ => None,
-                    })
-                    .unwrap_or(0);
-                vec![Bone::IDENTITY; bones]
-            } else {
-                part.bone_merge
-                    .iter()
-                    .map(|mapped| {
-                        mapped
-                            .and_then(|idx| base_palette.get(usize::from(idx)).copied())
-                            .unwrap_or(Bone::IDENTITY)
-                    })
-                    .collect()
+            let Some((part_idx, merge, merge_digest)) = merge_iter.next() else {
+                break;
             };
+            let w_bones = u16::try_from(merge.len()).unwrap_or(u16::MAX);
+            let w_digest = cast::wearable_anim_digest(base_digest, part.model, merge_digest);
             actors.push(ActorDraw {
                 draw_key: DrawKey {
                     pass: DrawPass::Opaque,
@@ -3503,9 +3587,9 @@ fn stage_isolated_portrait_actors(
                 offscreen: true,
                 bracket: [origin_pose, origin_pose],
                 instance,
-                palette,
+                bone_count: w_bones,
+                anim_digest: w_digest,
             });
-            part_idx += 1;
         }
     }
     actors

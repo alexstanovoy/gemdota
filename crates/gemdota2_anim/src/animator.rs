@@ -4,6 +4,24 @@ use crate::{
     ActivityId, Age, Cycle, DrawKey, GameTime, GestureSlot, ModifierId, PoseInputs, SequenceGraph,
     SequenceId, Span, Timing, Weight,
 };
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) enum GraphRef<'a> {
+    Borrowed(&'a SequenceGraph),
+    Shared(Arc<SequenceGraph>),
+}
+
+impl std::ops::Deref for GraphRef<'_> {
+    type Target = SequenceGraph;
+
+    fn deref(&self) -> &SequenceGraph {
+        match self {
+            Self::Borrowed(graph) => graph,
+            Self::Shared(graph) => graph,
+        }
+    }
+}
 
 mod marker;
 pub use marker::{Deadline, Edge, Variation};
@@ -248,7 +266,7 @@ impl Track {
 
 #[derive(Clone)]
 pub struct Animator<'a> {
-    graph: &'a SequenceGraph,
+    graph: GraphRef<'a>,
     drivers: PoseInputs,
     tracks: [Track; TRACKS],
     generation: u64,
@@ -260,16 +278,34 @@ pub struct Animator<'a> {
 }
 
 impl<'a> Animator<'a> {
-    pub(crate) fn graph(&self) -> &'a SequenceGraph {
-        self.graph
+    pub fn graph(&self) -> &SequenceGraph {
+        &self.graph
+    }
+    pub(crate) fn graph_ref(&self) -> GraphRef<'a> {
+        self.graph.clone()
     }
     pub(crate) fn latest(&self) -> GameTime {
         self.latest
     }
+    pub fn latest_time(&self) -> GameTime {
+        self.latest
+    }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
     pub fn new(graph: &'a SequenceGraph) -> Self {
+        Self::from_ref(GraphRef::Borrowed(graph))
+    }
+
+    pub fn new_shared(graph: Arc<SequenceGraph>) -> Animator<'static> {
+        Animator::from_ref(GraphRef::Shared(graph))
+    }
+
+    fn from_ref(graph: GraphRef<'a>) -> Self {
+        let drivers = PoseInputs::new(&graph);
         Self {
             graph,
-            drivers: PoseInputs::new(graph),
+            drivers,
             tracks: std::array::from_fn(|_| Track::default()),
             generation: 0,
             latest: GameTime(i64::MIN),
@@ -329,7 +365,7 @@ impl<'a> Animator<'a> {
 
     pub fn set_drivers(&mut self, at: GameTime, drivers: &PoseInputs) -> Result<(), AnimError> {
         self.check_time(at)?;
-        if !drivers.fits(self.graph) {
+        if !drivers.fits(&self.graph) {
             return Err(AnimError::WrongGraph);
         }
         if self.drivers != *drivers {
@@ -368,7 +404,7 @@ impl<'a> Animator<'a> {
                         segment.timing = anchor;
                     }
                     track.schedule.rebuild(
-                        self.graph,
+                        &self.graph,
                         drivers,
                         &Segment {
                             timing: anchor,
@@ -471,7 +507,7 @@ impl<'a> Animator<'a> {
             fade_out: seq.fade_out.unwrap_or_default(),
         };
         track.schedule.rebuild(
-            self.graph,
+            &self.graph,
             &self.drivers,
             &segment,
             intent.timing.age == Age::ZERO,
@@ -546,7 +582,7 @@ impl<'a> AnimState<'a> {
     }
 
     pub fn graph(self) -> &'a SequenceGraph {
-        self.animator.graph
+        &self.animator.graph
     }
     pub fn drivers(self) -> &'a PoseInputs {
         self.animator.drivers()

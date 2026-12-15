@@ -105,6 +105,9 @@ impl PoseInputs {
     pub fn get(&self, parameter: ParameterId) -> Option<PoseValue> {
         self.0.get(parameter.index()).copied()
     }
+    pub fn values(&self) -> &[PoseValue] {
+        &self.0
+    }
 }
 
 pub struct Axis {

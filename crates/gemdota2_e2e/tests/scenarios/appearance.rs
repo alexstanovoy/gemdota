@@ -152,6 +152,20 @@ impl ActorPack {
                 .assemble(&install, template, &[], &mut plan)
                 .unwrap();
             links.push((actor, plan.appearance(appearance).unwrap(), template.id));
+            if let Some(key) = actor.key() {
+                let hero_script = format!("scripts/npc/heroes/{key}.txt");
+                if install.contains(&hero_script) {
+                    plan.sound_file(&hero_script).unwrap();
+                }
+            }
+        }
+        for script in [
+            "scripts/npc/npc_abilities.txt",
+            "scripts/npc/npc_heroes.txt",
+        ] {
+            if install.contains(script) {
+                plan.sound_file(script).unwrap();
+            }
         }
         // Memory-only fixture. No synthetic identity reaches the shared cache.
         let cooked = plan.cook(&install, [0; 32]).unwrap();

@@ -226,7 +226,7 @@ impl<'a> Animator<'a> {
     }
 
     /// Advances exactly one deadline. A stale or out-of-order token is inert.
-    pub fn fire(&mut self, deadline: Deadline) -> Option<&'a Marker> {
+    pub fn fire(&mut self, deadline: Deadline) -> Option<&Marker> {
         if self.next_marker() != Some(deadline) {
             return None;
         }

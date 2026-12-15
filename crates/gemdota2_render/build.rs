@@ -20,6 +20,7 @@ fn main() {
         "Sprite",
         "Blur",
         "PortraitBg",
+        "WearableMerge",
     ] {
         if name == "Probe" && !cfg!(feature = "snapshot") {
             continue;
