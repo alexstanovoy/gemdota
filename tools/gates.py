@@ -79,6 +79,53 @@ FRAME_PROBES = {
 }
 ESCAPES = ROOT / "tools/gates/escapes.json"
 
+# G39: Every WGSL shader under crates/gemdota2_render/src/shaders/ must trace to a
+# reviewed Dota 2 7.42a (build 7029) .vcs shader or core render-pipeline stage.
+ALLOWED_SHADERS = {
+    "atmosphere.wgsl": "deferred_post_process_vulkan_50_ps.vcs + height_fog + FoW (pre-fog bloom, height fog, 5-tap FoW, distance fog)",
+    "bloom.wgsl": "bloom_vulkan_50_ps.vcs (quarter-res HDR bloom downsample and separable Gaussian blur)",
+    "blur.wgsl": "Panorama UI gaussian_blur offscreen panel backdrop blur pass",
+    "cull.wgsl": "Render pipeline stage: GPU frustum/distance visibility cull compute",
+    "motion.wgsl": "Render pipeline stage: GPU particle bracket motion sample compute",
+    "overlay.wgsl": "Panorama UI textured/SDF quad and glyph compositor pass",
+    "portraitbg.wgsl": "DOTAScenePanel portrait 4-corner gradient/texture backdrop pass",
+    "post.wgsl": "deferred_post_process_vulkan_50_ps.vcs (Dota 7029 filmic tonemap, 3D .vcc LUT, selection outline, opaque fog void)",
+    "probe.wgsl": "Render pipeline stage: deterministic GPU skinned-vertex probe compute",
+    "skin.wgsl": "Render pipeline stage: GPU skeletal bone-palette skinning compute",
+    "sky.wgsl": "sky_vulkan_50_ps.vcs (6-face dota_reflection_skybox cubemap pass)",
+    "sprite.wgsl": "spritecard_vulkan_50_ps.vcs + projected_vulkan_50_ps.vcs (billboard and ground-projected .vpcf particles)",
+    "surface.wgsl": "hero_vulkan_50_ps.vcs + global_lit_simple_vulkan_50_ps.vcs + crystal_vulkan_50_ps.vcs",
+    "terrain.wgsl": "multiblend_vulkan_50_ps.vcs (4-layer F_WORLDSPACE_UVS triplanar terrain blend)",
+    "types.wgsl": "Shared WGSL structs and deferred_global_light_vulkan_50_ps.vcs / dota_filmic functions",
+    "water.wgsl": "water_dota_vulkan_50_ps.vcs (dual-flow planar reflection and refraction water)",
+    "wearablemerge.wgsl": "Render pipeline stage: Q16.16 hero wearable bone-palette merge compute",
+}
+
+# G41: Every custom Panorama asset under crates/gemdota2_ui/assets/ must be explicitly
+# reviewed. Stock VPK layouts/styles are preferred everywhere.
+ALLOWED_CUSTOM_UI_ASSETS = {
+    "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, tooltips, replay transport, courier)",
+    "crates/gemdota2_ui/assets/menu/dock.css": "Declarative TopBar right-rail fill, Exit slot mask, and Active Match dock layout",
+    "crates/gemdota2_ui/assets/menu/heroes.xml": "TEMPORARY (HeroShowcasePane pending playable-2 replacement by stock DOTAHeroPageV2)",
+    "crates/gemdota2_ui/assets/menu/ladder.xml": "Radovid Glicko-2 leaderboard page shell (reuses stock dotastyles + battle stats CSS)",
+    "crates/gemdota2_ui/assets/menu/local_lobbies.xml": "Local replays & demo/practice launcher page shell (reuses stock dotastyles + battle stats CSS)",
+    "crates/gemdota2_ui/assets/menu/pages.css": "Shared dashboard sub-page geometry and modal backdrop CSS",
+    "crates/gemdota2_ui/assets/menu/pregame.css": "Declarative Hero Pick / PreGame overlay rules for planar 2D Panorama rendering",
+    "crates/gemdota2_ui/assets/menu/profile.xml": "Radovid account profile page shell (reuses stock dotastyles + battle stats CSS)",
+    "crates/gemdota2_ui/assets/menu/queue.css": "Home matchmaking queue card layout CSS",
+    "crates/gemdota2_ui/assets/menu/queue.xml": "Home matchmaking & Play queue card shell (uses stock Play button & dotastyles)",
+    "crates/gemdota2_ui/assets/menu/queue_controls.css": "Stock dotastyles ButtonPrimary Green/Red gradient rules for queue controls",
+    "crates/gemdota2_ui/assets/menu/settings.css": "Declarative PopupSettingsReborn overlay rules",
+}
+
+# G42: Universal game-rule ItemId constants permitted in product runtime code.
+ALLOWED_ITEM_ID_RULES = {
+    "AEGIS",
+    "TOWN_PORTAL_SCROLL",
+}
+
+CONSTANTS_PATH = "crates/gemdota2_assets/src/dota_7029_constants.rs"
+
 
 def exceptions(path, text):
     forbid(path, text, "G19 hidden exemption",
@@ -448,6 +495,133 @@ def no_runtime_world_placements(name, path, text):
         )
 
 
+def strip_cfg_test(text):
+    """Return only non-test production source preceding an inline `#[cfg(test)]` module."""
+    return re.split(r"(?m)^\s*#\[cfg\(test\)\]", text, maxsplit=1)[0]
+
+
+def shader_provenance(shader_files):
+    """G39: every `.wgsl` under crates/gemdota2_render/src/shaders/ must be in ALLOWED_SHADERS."""
+    actual = set(shader_files)
+    allowed = set(ALLOWED_SHADERS)
+    extra = sorted(actual - allowed)
+    if extra:
+        raise SystemExit(f"G39 unreviewed WGSL shader(s) not in ALLOWED_SHADERS: {extra}")
+    stale = sorted(allowed - actual)
+    if stale:
+        raise SystemExit(f"G39 stale ALLOWED_SHADERS entries missing on disk: {stale}")
+
+
+def no_raw_ui_painters(name, path, text):
+    """G40: forbid raw UI painters, raw RGBA color literals, and Rust inline-style injection in UI/client/engine/present."""
+    if "/src/" not in path or path == CONSTANTS_PATH:
+        return
+    in_scope = name in ("client", "engine", "present") or (
+        name == "ui"
+        and (
+            path in ("crates/gemdota2_ui/src/hud.rs", "crates/gemdota2_ui/src/menu.rs")
+            or path.startswith("crates/gemdota2_ui/src/hud/")
+            or path.startswith("crates/gemdota2_ui/src/menu/")
+        )
+    )
+    if not in_scope:
+        return
+    prod = strip_cfg_test(text)
+    forbid(
+        path,
+        prod,
+        "G40 raw UI painter or inline-style injection",
+        r'\bOverlayBuilder\b|\bpush_rect\b|\bset_inline_style\b|\bstyle\s*=\s*\\?"',
+    )
+    forbid(
+        path,
+        prod,
+        "G40 raw RGBA/color literal in product UI/client/engine/present",
+        r"\b[A-Z0-9_]*(?:RGBA|COLOR|SCRIM)[A-Z0-9_]*\s*:\s*\[(?:u8|f32)\s*;\s*[34]\]"
+        r"|\b(?:rgba|color|tint|bg|fg|fill|border_color)\s*:\s*\[\s*(?:\d+(?:\.\d+)?(?:u8|f32)?\s*,\s*){3}\d+(?:\.\d+)?(?:u8|f32)?\s*\]"
+        r"|\bColor\s*::\s*(?:rgba|rgb|from_rgba)\b",
+    )
+
+
+def custom_ui_assets(asset_files):
+    """G41: every custom asset under crates/gemdota2_ui/assets/ must be in ALLOWED_CUSTOM_UI_ASSETS."""
+    actual = set(asset_files)
+    allowed = set(ALLOWED_CUSTOM_UI_ASSETS)
+    extra = sorted(actual - allowed)
+    if extra:
+        raise SystemExit(f"G41 unreviewed custom Panorama asset(s) not in ALLOWED_CUSTOM_UI_ASSETS: {extra}")
+    stale = sorted(allowed - actual)
+    if stale:
+        raise SystemExit(f"G41 stale ALLOWED_CUSTOM_UI_ASSETS entries missing on disk: {stale}")
+
+
+def no_per_entity_literals(name, path, text):
+    """G42: forbid per-hero/ability/item/modifier/hero-particle literals in non-test production code."""
+    if name in ("testkit", "e2e") or "/src/" not in path or path.startswith("crates/gemdota2_assets/src/cook/"):
+        return
+    prod = strip_cfg_test(text)
+    if path == "crates/gemdota2_audio/src/bindings.rs":
+        for edge, role in (("add", "Applied"), ("remove", "Removed")):
+            prod = prod.replace(f'Some("modifier_{edge}") => Trigger::Modifier{role},', "", 1)
+    forbid(
+        path,
+        prod,
+        "G42 per-entity literal in production code",
+        r'"(?:npc_dota_hero_[^"]*|modifier_[^"]*|particles/units/heroes/[^"]*)"'
+        r'|\b(?:HeroId|AbilityId|EffectId)\s*::\s*[A-Z]\w*',
+    )
+    for match in re.finditer(r"\bItemId\s*::\s*([A-Z]\w*)", prod):
+        if match.group(1) not in ALLOWED_ITEM_ID_RULES:
+            line = prod.count("\n", 0, match.start()) + 1
+            raise SystemExit(f"{path}:{line}: G42 unreviewed ItemId constant: {match[0]}")
+
+
+def parse_dota_7029_constants(text):
+    """Parse every `pub const` in dota_7029_constants.rs along with its `///` provenance citation."""
+    entries = []
+    lines = text.splitlines()
+    docs = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("///"):
+            docs.append(stripped.removeprefix("///").strip())
+            i += 1
+            continue
+        if stripped.startswith("pub const "):
+            decl = stripped
+            while ";" not in decl and i + 1 < len(lines):
+                i += 1
+                decl += " " + lines[i].strip()
+            match = re.match(r"pub\s+const\s+([A-Z0-9_]+)\s*:\s*([^=]+?)\s*=\s*(.+?);", decl)
+            if match:
+                name, ty, val = match.group(1), match.group(2).strip(), match.group(3).strip()
+                citation = " ".join(docs).strip()
+                if not citation:
+                    raise SystemExit(f"{CONSTANTS_PATH}:{i + 1}: G42 constant {name} missing /// provenance citation")
+                entries.append((name, ty, val, citation))
+            docs = []
+            i += 1
+            continue
+        if stripped and not stripped.startswith("#["):
+            docs = []
+        i += 1
+    return entries
+
+
+def print_provenance():
+    """Print complete provenance audit table for all non-VPK shaders, custom UI assets, and binary constants."""
+    print("=== G39 Shaders (crates/gemdota2_render/src/shaders/*.wgsl) ===")
+    for name, source in sorted(ALLOWED_SHADERS.items()):
+        print(f"  {name:22s} | {source}")
+    print("\n=== G41 Custom Panorama Assets (crates/gemdota2_ui/assets/**) ===")
+    for rel, reason in sorted(ALLOWED_CUSTOM_UI_ASSETS.items()):
+        print(f"  {rel:48s} | {reason}")
+    print(f"\n=== G42 Binary-Verified Dota 7029 Constants ({CONSTANTS_PATH}) ===")
+    for name, ty, val, citation in parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text()):
+        print(f"  {name:36s} | {ty:10s} = {val:36s} | {citation}")
+
+
 def portable_math(root_deps, clippy_cfg):
     glam = root_deps.get("glam")
     glam_features = glam.get("features", []) if isinstance(glam, dict) else []
@@ -502,6 +676,12 @@ def sources():
         if filename.startswith("crates/gemdota2_ui/assets/menu/"):
             dashboard_scope(filename, (ROOT / filename).read_text())
 
+    shader_dir = ROOT / "crates/gemdota2_render/src/shaders"
+    shader_provenance([p.name for p in sorted(shader_dir.glob("*.wgsl"))])
+    ui_assets_dir = ROOT / "crates/gemdota2_ui/assets"
+    custom_ui_assets([p.relative_to(ROOT).as_posix() for p in sorted(ui_assets_dir.rglob("*")) if p.is_file()])
+    parse_dota_7029_constants((ROOT / CONSTANTS_PATH).read_text())
+
     actual = collections.Counter()
     for manifest in sorted(CRATES.glob("*/Cargo.toml")):
         package = tomllib.loads(manifest.read_text())
@@ -541,6 +721,8 @@ def sources():
             incremental_residency(name, path, text)
             no_sentinel_world_keys(name, path, text)
             no_runtime_world_placements(name, path, text)
+            no_raw_ui_painters(name, path, text)
+            no_per_entity_literals(name, path, text)
             if name != "feed":
                 forbid(path, text, "session adapter", r'\bimpl\b[^{};]*\bSessionPort\s+for\b')
             if name in ("engine", "gpu_types"):
@@ -704,5 +886,7 @@ def graphs():
 
 if __name__ == "__main__":
     sources()
-    if "--source-only" not in sys.argv:
+    if "--provenance" in sys.argv:
+        print_provenance()
+    elif "--source-only" not in sys.argv:
         graphs()

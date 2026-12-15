@@ -614,6 +614,23 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn world_overlay_quad_count(&self) -> usize {
+        self.client
+            .world_overlay_publication()
+            .map_or(0, |p| p.length as usize)
+    }
+
+    #[must_use]
+    pub fn active_selection_effect_count(&self) -> usize {
+        self.client.active_selection_effect_count()
+    }
+
+    #[must_use]
+    pub fn active_projectile_effect_count(&self) -> usize {
+        self.client.active_projectile_effect_count()
+    }
+
+    #[must_use]
     pub fn hud_image_paths(&self) -> &[String] {
         self.client.hud_image_paths()
     }

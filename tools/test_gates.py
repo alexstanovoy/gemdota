@@ -608,6 +608,87 @@ class Gates(unittest.TestCase):
                 with self.subTest(crate=crate, bad=bad), self.assertRaisesRegex(SystemExit, "G38"):
                     gates.no_runtime_world_placements(crate, f"crates/gemdota2_{crate}/src/lib.rs", bad)
 
+    def test_g39_enforces_shader_provenance_allowlist(self):
+        allowed = sorted(gates.ALLOWED_SHADERS)
+        gates.shader_provenance(allowed)
+        self.assertNotIn("groundring.wgsl", gates.ALLOWED_SHADERS)
+        with self.assertRaisesRegex(SystemExit, "G39.*groundring.wgsl"):
+            gates.shader_provenance(allowed + ["groundring.wgsl"])
+        with self.assertRaisesRegex(SystemExit, "G39.*stale"):
+            gates.shader_provenance(allowed[:-1])
+
+    def test_g40_forbids_raw_ui_painters_rgba_literals_and_inline_styles(self):
+        good = "let _ = ui.toggle(panel, \"Visible\", true);\n#[cfg(test)]\nmod tests { const TEST_RGBA: [u8; 4] = [1, 2, 3, 4]; }"
+        for crate, path in (
+            ("client", "crates/gemdota2_client/src/lib.rs"),
+            ("engine", "crates/gemdota2_engine/src/ui.rs"),
+            ("present", "crates/gemdota2_present/src/lib.rs"),
+            ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
+            ("ui", "crates/gemdota2_ui/src/menu/dashboard.rs"),
+        ):
+            gates.no_raw_ui_painters(crate, path, good)
+        # Panorama engine internals and canonical constants stay outside G40.
+        gates.no_raw_ui_painters("ui", "crates/gemdota2_ui/src/draw.rs", "const BG_RGBA: [u8; 4] = [0, 0, 0, 255];")
+        gates.no_raw_ui_painters("assets", gates.CONSTANTS_PATH, "pub const HEALTHBAR_LOCAL_RGB: [u8; 3] = [64, 128, 64];")
+        for bad in (
+            "let mut b = OverlayBuilder::new();",
+            "builder.push_rect(r, c);",
+            'ui.set_inline_style(p, "background-color: red;");',
+            'let xml = "<Panel style=\\"width: 10px;\\"/>";',
+            "const MODAL_SCRIM_RGBA: [u8; 4] = [0, 0, 0, 180];",
+            "let q = Quad { rgba: [255, 0, 0, 255] };",
+            "let c = Color::rgba(1.0, 0.0, 0.0, 1.0);",
+        ):
+            for crate, path in (
+                ("client", "crates/gemdota2_client/src/world_overlay.rs"),
+                ("engine", "crates/gemdota2_engine/src/ui.rs"),
+                ("present", "crates/gemdota2_present/src/lib.rs"),
+                ("ui", "crates/gemdota2_ui/src/hud/shop.rs"),
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G40"):
+                    gates.no_raw_ui_painters(crate, path, bad)
+
+    def test_g41_enforces_custom_panorama_asset_allowlist(self):
+        allowed = sorted(gates.ALLOWED_CUSTOM_UI_ASSETS)
+        gates.custom_ui_assets(allowed)
+        self.assertIn("TEMPORARY", gates.ALLOWED_CUSTOM_UI_ASSETS["crates/gemdota2_ui/assets/menu/heroes.xml"])
+        with self.assertRaisesRegex(SystemExit, "G41.*unreviewed"):
+            gates.custom_ui_assets(allowed + ["crates/gemdota2_ui/assets/hud/custom_bars.xml"])
+        with self.assertRaisesRegex(SystemExit, "G41.*stale"):
+            gates.custom_ui_assets(allowed[:-1])
+
+    def test_g42_forbids_per_entity_literals_and_validates_constants_citations(self):
+        good = (
+            "let aegis = ItemId::AEGIS;\n"
+            "let tp = ItemId::TOWN_PORTAL_SCROLL;\n"
+            "let h = hud::HeroId::new(1);\n"
+            "#[cfg(test)]\nmod tests { const X: &str = \"npc_dota_hero_nevermore\"; }"
+        )
+        gates.no_per_entity_literals("engine", "crates/gemdota2_engine/src/ui.rs", good)
+        gates.no_per_entity_literals("assets", "crates/gemdota2_assets/src/cook/scoped.rs", 'let k = "npc_dota_hero_nevermore";')
+        gates.no_per_entity_literals("testkit", "crates/gemdota2_testkit/src/capture/cases.rs", "let h = HeroId::SHADOW_FIEND;")
+        for bad in (
+            'let h = "npc_dota_hero_nevermore";',
+            'let m = "modifier_black_king_bar_immune";',
+            'let p = "particles/units/heroes/hero_nevermore/nevermore_base_attack.vpcf";',
+            "let h = HeroId::SHADOW_FIEND;",
+            "let a = AbilityId::SHADOWRAZE1;",
+            "let e = EffectId::STUNNED;",
+            "let i = ItemId::BLINK;",
+        ):
+            for crate, path in (
+                ("client", "crates/gemdota2_client/src/effects.rs"),
+                ("engine", "crates/gemdota2_engine/src/ui.rs"),
+                ("render", "crates/gemdota2_render/src/material.rs"),
+                ("ui", "crates/gemdota2_ui/src/hud.rs"),
+            ):
+                with self.subTest(path=path, bad=bad), self.assertRaisesRegex(SystemExit, "G42"):
+                    gates.no_per_entity_literals(crate, path, bad)
+        parsed = gates.parse_dota_7029_constants("/// `dota_camera_speed = 3000.0` (`libclient.so`).\npub const SPEED: i64 = 3000;\n")
+        self.assertEqual(len(parsed), 1)
+        with self.assertRaisesRegex(SystemExit, "G42.*missing /// provenance citation"):
+            gates.parse_dota_7029_constants("pub const UNDOCUMENTED: i64 = 42;\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -450,10 +450,7 @@ impl EffectStage {
                 let src_tpl = projectile_template_key(proj, frame);
                 let z_lift = src_tpl
                     .and_then(|k| combat_meta.get(k))
-                    .and_then(|m| {
-                        m.attack_attach_z
-                            .or_else(|| m.bounds_height.map(|h| h / 2))
-                    })
+                    .and_then(|m| m.attack_attach_z.or_else(|| m.bounds_height.map(|h| h / 2)))
                     .map_or(0.0, f32::from);
                 let next_info = frame.projectile_next(proj.id);
                 let interp_xy = match next_info {
@@ -665,10 +662,7 @@ impl EffectStage {
                     continue;
                 }
                 let candidates: [&'static str; 2] = if is_hover {
-                    [
-                        SELECTION_UNIT_HIGHLIGHT_PARTICLE,
-                        SELECTION_UNIT_PARTICLE,
-                    ]
+                    [SELECTION_UNIT_HIGHLIGHT_PARTICLE, SELECTION_UNIT_PARTICLE]
                 } else {
                     [SELECTION_UNIT_PARTICLE, SELECTION_HERO_ACTIVE_PARTICLE]
                 };

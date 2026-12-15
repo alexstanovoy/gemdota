@@ -90,7 +90,7 @@ impl WorldOverlayStage {
             return Ok(OverlayFrame::default());
         };
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
-        let _ = bars.present(ui_time);
+        bars.present(ui_time)?;
 
         let plates = build_world_plates(ctx);
         let marquee_q6 = ctx.marquee.and_then(|[p0, p1]| {
@@ -124,10 +124,7 @@ pub fn interpolated_unit_xy(unit: &UnitSample<'_>) -> Vec2 {
 /// Resolved world-space Z height above ground for a unit's overhead bar from cooked Dota KV
 /// (`HealthBarOffset`) or cooked `.vmdl_c` hitbox height (zero hardcoded fallback constants).
 #[must_use]
-pub fn health_bar_z_offset(
-    unit: &UnitView,
-    combat_meta: &BTreeMap<String, UnitCombatMeta>,
-) -> i32 {
+pub fn health_bar_z_offset(unit: &UnitView, combat_meta: &BTreeMap<String, UnitCombatMeta>) -> i32 {
     if let Some(meta) = unit
         .template
         .and_then(|t| t.key())
@@ -146,10 +143,7 @@ pub fn health_bar_z_offset(
 /// Resolved world-space selection ring radius from cooked Dota KV `RingRadius`, falling back
 /// to the authoritative unit hull radius (`bound.max(collision)`).
 #[must_use]
-pub fn unit_ring_radius(
-    unit: &UnitView,
-    combat_meta: &BTreeMap<String, UnitCombatMeta>,
-) -> f32 {
+pub fn unit_ring_radius(unit: &UnitView, combat_meta: &BTreeMap<String, UnitCombatMeta>) -> f32 {
     if let Some(rr) = unit
         .template
         .and_then(|t| t.key())
@@ -222,8 +216,7 @@ fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {
     }
     let clamped = i64::from(cur.clamp(0, max));
     let raw = ((clamped << 16) + i64::from(max) / 2) / i64::from(max);
-    Ratio::ONE
-        .min(Ratio::ZERO.max(Ratio::from_raw(raw.clamp(0, 65536) as i32)))
+    Ratio::ONE.min(Ratio::ZERO.max(Ratio::from_raw(raw.clamp(0, 65536) as i32)))
 }
 
 fn plate_affiliation(
@@ -282,8 +275,12 @@ pub fn build_world_plates(ctx: &WorldOverlayContext<'_>) -> Vec<WorldPlate> {
         ..
     } = *ctx;
     let margin = (viewport[1].max(1) as i32 / 6).saturating_mul(64);
-    let max_x = (viewport[0] as i32).saturating_mul(64).saturating_add(margin);
-    let max_y = (viewport[1] as i32).saturating_mul(64).saturating_add(margin);
+    let max_x = (viewport[0] as i32)
+        .saturating_mul(64)
+        .saturating_add(margin);
+    let max_y = (viewport[1] as i32)
+        .saturating_mul(64)
+        .saturating_add(margin);
 
     let mut projected: Vec<(i64, [i32; 2], &UnitView)> = Vec::new();
     for unit in frame.units() {
@@ -338,8 +335,8 @@ pub fn build_world_plates(ctx: &WorldOverlayContext<'_>) -> Vec<WorldPlate> {
                     major_step: HEALTH_MAJOR_VERTICAL_MARKER,
                 }
             });
-            let mana_ratio = (obs.max_mana > 0 && is_hero)
-                .then(|| ratio_from_fraction(obs.mana, obs.max_mana));
+            let mana_ratio =
+                (obs.max_mana > 0 && is_hero).then(|| ratio_from_fraction(obs.mana, obs.max_mana));
             let status = status_label_for(obs).map(|label| (label, Ratio::ONE));
             let name = is_hero
                 .then(|| {

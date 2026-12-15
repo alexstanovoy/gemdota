@@ -705,7 +705,7 @@ impl Renderer {
         &mut self,
         changes: impl Iterator<Item = crate::Delta<'a>> + Clone,
     ) -> Result<(), Error> {
-        let available = self.resident.page_views.len();
+        let available = self.overlay_budget();
         self.state.apply_underlay(&self.queue, changes, available)
     }
 

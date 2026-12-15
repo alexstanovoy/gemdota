@@ -4,8 +4,8 @@ use crate::{
     Batching, Error, Material, Page, PageFormat, ResidencyKey, Surface, VertexFamily,
     gpu::{
         Animation0, Atmosphere0, Bloom0, Blur0, Cull0, GpuFrame, GpuMaterial, GpuPointLight,
-        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1,
-        Surface2, Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
+        GpuVertex, Overlay0, Overlay1, PortraitBg0, Post0, Sky0, Surface0, Surface1, Surface2,
+        Terrain0, Terrain1, Terrain2, Water0, Water1, Water2, WearableMerge0,
     },
     offscreen, overlay,
     particles::ParticlePipelines,

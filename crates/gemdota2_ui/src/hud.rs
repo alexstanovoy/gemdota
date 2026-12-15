@@ -26,10 +26,10 @@ mod tooltip;
 mod transport;
 mod world_bars;
 pub use crate::SpecialValue;
-pub use world_bars::{MAX_WORLD_PLATES, PlateAffiliation, WorldBars, WorldOverlayView, WorldPlate};
 use crate::{Document, Error, LayoutUnit, PanelId, Ratio, Stock, Ui, UiTime, Work, stock::root};
 use heatel::panorama::StyleInclude;
 use slots::Slots;
+pub use world_bars::{MAX_WORLD_PLATES, PlateAffiliation, WorldBars, WorldOverlayView, WorldPlate};
 
 const HUD_CSS: &str = include_str!("../assets/hud/hud.css");
 pub(super) const HUD_CSS_INCLUDE: &str = "s2r://panorama/styles/gemdota/hud.css";

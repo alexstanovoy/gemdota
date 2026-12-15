@@ -388,22 +388,24 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         let night =
             dotaoss_core::time_of_day(frame.day_tick(), dotaoss_core::rules::Schedule::of(pregame))
                 .night;
-        let side = Some(if let Some([day_chasm, night_chasm]) = map.tormentor_chasms {
-            let (chasm, other) = if night {
-                (night_chasm, day_chasm)
-            } else {
-                (day_chasm, night_chasm)
-            };
-            if chasm.y > other.y {
+        let side = Some(
+            if let Some([day_chasm, night_chasm]) = map.tormentor_chasms {
+                let (chasm, other) = if night {
+                    (night_chasm, day_chasm)
+                } else {
+                    (day_chasm, night_chasm)
+                };
+                if chasm.y > other.y {
+                    hud::TormentorSide::Top
+                } else {
+                    hud::TormentorSide::Bottom
+                }
+            } else if night {
                 hud::TormentorSide::Top
             } else {
                 hud::TormentorSide::Bottom
-            }
-        } else if night {
-            hud::TormentorSide::Top
-        } else {
-            hud::TormentorSide::Bottom
-        });
+            },
+        );
         let spawn_ticks =
             ((u64::from(dotaoss_core::TORMENTOR_SPAWN.millis()) * u64::from(hz)) / 1000) as u32;
         let respawn_ticks =

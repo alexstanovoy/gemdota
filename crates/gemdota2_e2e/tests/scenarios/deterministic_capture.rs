@@ -2169,19 +2169,30 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
         cases::auto_attack_projectiles_live_case(),
     ];
     let mut failures = Vec::new();
+    let mut proj_frac0_hashes: Option<(String, String)> = None;
     for tc in review_cases {
         let spec = tc.build_spec(&fx.replay_path, pack_playable);
         let cap = assert_repeat_deterministic(native, &spec)
             .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", tc.id));
         eprintln!(
-            "PLAYABLE_CAPTURE {}: units={} drawn={} particles={} quads={} clamped={}",
+            "PLAYABLE_CAPTURE {}: units={} drawn={} particles={} sel_fx={} proj_fx={} proj_src={:?} hud_quads={} overlay_quads={} clamped={}",
             tc.id,
             cap.world.units.len(),
             cap.world.units.iter().filter(|u| u.drawn).count(),
             cap.gpu.particle_count,
+            cap.gpu.active_selection_effects,
+            cap.gpu.active_projectile_effects,
+            cap.world.auto_attack_projectile_sources,
             cap.ui.quad_count,
+            cap.ui.world_overlay_quad_count,
             cap.ui.clamped_frames
         );
+        if tc.id == "auto_attack_projectiles_live" {
+            proj_frac0_hashes = Some((
+                cap.gpu.particles_blake3.clone(),
+                cap.image.rgba_blake3.clone(),
+            ));
+        }
         if let Some(out) = capture_out_dir() {
             save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
         }
@@ -2189,10 +2200,35 @@ fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
             failures.push(format!("{}: {err}", tc.id));
         }
     }
+    // Verify non-zero sub-tick interpolation (`fraction_q16 = 32768` = 0.5) advances GPU
+    // projectile, unit, ring, and overhead bar positions smoothly and repeat-deterministically.
+    let proj_tc = cases::auto_attack_projectiles_live_case();
+    let mut mid_spec = proj_tc.build_spec(&fx.replay_path, pack_playable);
+    mid_spec.id = "auto_attack_projectiles_live_half_tick".to_owned();
+    mid_spec.fraction_q16 = 32768;
+    let cap_half = assert_repeat_deterministic(native, &mid_spec)
+        .unwrap_or_else(|e| panic!("auto_attack_projectiles_live_half_tick failed: {e}"));
+    for err in proj_tc.verify(&cap_half) {
+        failures.push(format!("auto_attack_projectiles_live_half_tick: {err}"));
+    }
+    if let Some((p0, r0)) = proj_frac0_hashes {
+        if cap_half.gpu.particles_blake3 == p0 {
+            failures.push(
+                "fraction_q16=32768 must interpolate auto-attack projectile particle positions on GPU"
+                    .into(),
+            );
+        }
+        if cap_half.image.rgba_blake3 == r0 {
+            failures.push(
+                "fraction_q16=32768 must produce distinct interpolated frame pixels vs fraction_q16=0"
+                    .into(),
+            );
+        }
+    }
     expect(
         failures,
         Expected::contract(
-            "demo_hero_sf_spawn, selection_rings_and_bars, and auto_attack_projectiles_live pass all structural, visual, and bitwise repeat-determinism checks",
+            "demo_hero_sf_spawn, selection_rings_and_bars, auto_attack_projectiles_live, and half-tick interpolation pass all structural, visual, and bitwise repeat-determinism checks",
             Vec::new(),
         ),
     );

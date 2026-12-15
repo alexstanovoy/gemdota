@@ -368,7 +368,11 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
                 .resolve(ui.root(), &format!("Ability{idx}"))
                 .expect("ability slot panel");
             let btn_size = ui.resolve(slot_id, "ButtonSize").expect("ButtonSize");
-            let b = ui.panel(btn_size).expect("ButtonSize panel").geometry.bounds();
+            let b = ui
+                .panel(btn_size)
+                .expect("ButtonSize panel")
+                .geometry
+                .bounds();
             slot_sizes.push((b.size[0].raw(), b.size[1].raw()));
             let classes = &ui.panel(slot_id).expect("slot panel").classes;
             if idx == 4 {
@@ -462,7 +466,9 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         .launch_demo(t_b, invoker)
         .expect("launch Demo Hero B");
     client.advance_frame(t_b).expect("advance demo B");
-    let _ = client.prepare_frame(t_b).expect("prepare Demo Hero B frame");
+    let _ = client
+        .prepare_frame(t_b)
+        .expect("prepare Demo Hero B frame");
     let hero_b = {
         let snap = client.session().snapshot(t_b);
         snap.frame

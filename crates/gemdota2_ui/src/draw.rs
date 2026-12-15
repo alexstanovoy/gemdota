@@ -1404,8 +1404,8 @@ fn emit(
             let mut drawn = 0u32;
             while mark < ticks.max_hp && drawn < 40 {
                 let major = ticks.major_step > 0 && mark % ticks.major_step == 0;
-                let tx = box_rect.origin[0]
-                    + box_rect.size[0].scaled(mark as i32, ticks.max_hp as i32);
+                let tx =
+                    box_rect.origin[0] + box_rect.size[0].scaled(mark as i32, ticks.max_hp as i32);
                 let tw = if major { U::px(2) } else { U::px(1) };
                 let th = if major {
                     box_rect.size[1]

@@ -30,7 +30,7 @@ fn derive_local_seed(cfg: &LocalConfig, at: Instant) -> (u64, [u8; 32], u64) {
     let match_id = base.max(1);
     let stream = splitmix64(base ^ 0xA5A5_5A5A_F0F0_0F0F).max(1);
     let mut master_key = [0u8; 32];
-    for (i, chunk) in master_key.chunks_exact_mut(8).enumerate() {
+    for (i, chunk) in master_key.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let word =
             splitmix64(base.wrapping_add((i as u64 + 1).wrapping_mul(0x517C_C1B7_2722_0A95)));
         chunk.copy_from_slice(&word.to_le_bytes());

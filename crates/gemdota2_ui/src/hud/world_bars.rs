@@ -222,7 +222,8 @@ impl WorldBars {
             self.ui
                 .toggle(slot.root, "FriendlyTeam", is_friendly || is_local)?;
             self.ui.toggle(slot.root, "EnemyTeam", is_enemy)?;
-            self.ui.toggle(slot.root, "Highlighted", plate.highlighted)?;
+            self.ui
+                .toggle(slot.root, "Highlighted", plate.highlighted)?;
             self.ui
                 .toggle(slot.root, "HideNameLabel", !plate.show_name || is_local)?;
 

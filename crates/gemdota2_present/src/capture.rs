@@ -639,6 +639,8 @@ pub struct WorldSnapshot {
     pub tick: u32,
     pub viewer: Option<String>,
     pub units: Vec<UnitSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_attack_projectile_sources: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -721,6 +723,8 @@ pub struct ScenePanelRegionSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiSnapshot {
     pub quad_count: usize,
+    #[serde(default)]
+    pub world_overlay_quad_count: usize,
     pub text_count: usize,
     pub clip_count: usize,
     pub draw_list_blake3: String,
@@ -762,6 +766,10 @@ pub struct GpuSnapshot {
     #[serde(default)]
     pub non_identity_bones: usize,
     pub particle_count: usize,
+    #[serde(default)]
+    pub active_selection_effects: usize,
+    #[serde(default)]
+    pub active_projectile_effects: usize,
     pub frame_stats: FrameStatsSnapshot,
     pub draws_blake3: String,
     #[serde(default)]
@@ -1663,16 +1671,38 @@ async fn execute_capture_from_prepared(
         .filter(|d| !d.shadow)
         .flat_map(|d| d.visible.iter().map(|v| v[0]))
         .collect();
+    let match_snap = presenter.match_snapshot(at);
+    let auto_attack_projectile_sources: Vec<String> = match_snap
+        .frame
+        .as_ref()
+        .map(|f| {
+            let mut kinds = BTreeSet::new();
+            for proj in f.projectiles() {
+                if proj.inflictor.is_none()
+                    && let Some(src_id) = proj.source
+                    && let Some(src) = f.unit(src_id)
+                {
+                    kinds.insert(format!("{:?}", src.observation().kind));
+                }
+            }
+            kinds.into_iter().collect()
+        })
+        .unwrap_or_default();
     let world = match presenter.world_view(at) {
-        Some(view) => snapshot_world(&view, |key| {
-            presenter
-                .drawn_instance_slot(key)
-                .is_some_and(|slot| drawn_visible_slots.contains(&slot))
-        }),
+        Some(view) => snapshot_world(
+            &view,
+            |key| {
+                presenter
+                    .drawn_instance_slot(key)
+                    .is_some_and(|slot| drawn_visible_slots.contains(&slot))
+            },
+            auto_attack_projectile_sources,
+        ),
         None if !spec.scene.has_world() => WorldSnapshot {
             tick: 0,
             viewer: None,
             units: Vec::new(),
+            auto_attack_projectile_sources: Vec::new(),
         },
         None => {
             return Err(PresentError::Capture(
@@ -1690,6 +1720,7 @@ async fn execute_capture_from_prepared(
             )
         })
         .unwrap_or_else(empty_ui_snapshot);
+    ui_snapshot.world_overlay_quad_count = presenter.world_overlay_quad_count();
     ui_snapshot.clamped_frames = presenter.clamped_frames();
     ui_snapshot.complex_clips = presenter.complex_clips();
     ui_snapshot.complex_clip_fallbacks = presenter.complex_clip_fallbacks();
@@ -1733,7 +1764,9 @@ async fn execute_capture_from_prepared(
         CapturePerspective::from_engine(presenter.match_snapshot(at).viewpoint.perspective);
 
     let depth_blake3 = Some(hash_depth(&snap.depth));
-    let gpu = snapshot_gpu(&snap, last.frame_stats);
+    let mut gpu = snapshot_gpu(&snap, last.frame_stats);
+    gpu.active_selection_effects = presenter.active_selection_effect_count();
+    gpu.active_projectile_effects = presenter.active_projectile_effect_count();
     let rgba8 = normalize_rgba8(snap.color, format);
     let rgba_blake3 = blake3::hash(&rgba8).to_hex().to_string();
 
@@ -1834,6 +1867,7 @@ fn hash_depth(depth: &[u32]) -> String {
 fn snapshot_world(
     view: &WorldView,
     is_drawn: impl Fn(gemdota2_engine::api::InstanceKey) -> bool,
+    auto_attack_projectile_sources: Vec<String>,
 ) -> WorldSnapshot {
     let mut player_gold: BTreeMap<SlotId, Option<i32>> = BTreeMap::new();
     for p in &view.players {
@@ -1926,12 +1960,14 @@ fn snapshot_world(
         tick: view.tick,
         viewer: view.viewer.map(|t| format!("{t:?}")),
         units,
+        auto_attack_projectile_sources,
     }
 }
 
 fn empty_ui_snapshot() -> UiSnapshot {
     UiSnapshot {
         quad_count: 0,
+        world_overlay_quad_count: 0,
         text_count: 0,
         clip_count: 0,
         draw_list_blake3: blake3::hash(&[]).to_hex().to_string(),
@@ -2129,6 +2165,7 @@ fn snapshot_ui(
     let active_tooltip = snapshot_tooltip(ui, &list);
     UiSnapshot {
         quad_count: list.quads().len(),
+        world_overlay_quad_count: 0,
         text_count: list.text().len(),
         clip_count: list.clips().len(),
         draw_list_blake3,
@@ -2261,6 +2298,8 @@ fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot
         palette_count: snap.palettes.len(),
         non_identity_bones,
         particle_count: snap.particles.len(),
+        active_selection_effects: 0,
+        active_projectile_effects: 0,
         frame_stats,
         draws_blake3: hash_draws(&snap.draws),
         palettes_blake3: hash_palettes(&snap.palettes),

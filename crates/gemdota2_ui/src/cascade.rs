@@ -8,7 +8,9 @@ use heatel::panorama::{
     Selector, Stylesheet,
 };
 
-use crate::{Error, LayoutUnit, Length, Panel, Style, Transform, geometry::div_round, motion::Sequence};
+use crate::{
+    Error, LayoutUnit, Length, Panel, Style, Transform, geometry::div_round, motion::Sequence,
+};
 
 /// Typed per-panel layout placement overrides applied cleanly in the CSS cascade without
 /// runtime CSS string formatting or parsing (used for combine-tree links, world healthbar

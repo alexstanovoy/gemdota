@@ -953,10 +953,11 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                     .or_insert_with(|| extract_model_combat_geom(&install, &norm))
             })
             .unwrap_or_default();
-        let scale_f = template.scale.q16() as f32 / 65536.0;
+        const INV_Q16: f64 = 1.0 / 65536.0;
+        let scale_f = super::math::fmul(f64::from(template.scale.q16()), INV_Q16);
         let scaled_i16 = |opt: Option<f32>| -> Option<i16> {
-            let v = (opt? * scale_f).round();
-            (v.is_finite() && v >= 1.0 && v <= f32::from(i16::MAX)).then_some(v as i16)
+            let v = libm::round(super::math::fmul(f64::from(opt?), scale_f));
+            (v.is_finite() && v >= 1.0 && v <= f64::from(i16::MAX)).then_some(v as i16)
         };
         let attack_attach_z = scaled_i16(geom.attack_attach_z);
         let hitloc_z = scaled_i16(geom.hitloc_z);
@@ -1943,18 +1944,21 @@ struct ModelCombatGeom {
 }
 
 fn rotate_quat_vec3(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
-    let [x, y, z, w] = q;
-    let tx = 2.0 * (y * v[2] - z * v[1]);
-    let ty = 2.0 * (z * v[0] - x * v[2]);
-    let tz = 2.0 * (x * v[1] - y * v[0]);
+    use super::math::{fadd, fmul, fsub};
+    let [x, y, z, w] = q.map(f64::from);
+    let [vx, vy, vz] = v.map(f64::from);
+    let tx = fmul(2.0, fsub(fmul(y, vz), fmul(z, vy)));
+    let ty = fmul(2.0, fsub(fmul(z, vx), fmul(x, vz)));
+    let tz = fmul(2.0, fsub(fmul(x, vy), fmul(y, vx)));
     [
-        v[0] + w * tx + (y * tz - z * ty),
-        v[1] + w * ty + (z * tx - x * tz),
-        v[2] + w * tz + (x * ty - y * tx),
+        fadd(fadd(vx, fmul(w, tx)), fsub(fmul(y, tz), fmul(z, ty))) as f32,
+        fadd(fadd(vy, fmul(w, ty)), fsub(fmul(z, tx), fmul(x, tz))) as f32,
+        fadd(fadd(vz, fmul(w, tz)), fsub(fmul(x, ty), fmul(y, tx))) as f32,
     ]
 }
 
 fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
+    use super::math::{fadd, fmul};
     let att = rig
         .attachments
         .iter()
@@ -1970,16 +1974,17 @@ fn rig_attachment_z(rig: &heatel::model::ModelRig, name: &str) -> Option<f32> {
             break;
         };
         let bone = rig.bones.get(idx)?;
+        let bs = f64::from(bone.scale);
         let scaled = [
-            pos[0] * bone.scale,
-            pos[1] * bone.scale,
-            pos[2] * bone.scale,
+            fmul(f64::from(pos[0]), bs) as f32,
+            fmul(f64::from(pos[1]), bs) as f32,
+            fmul(f64::from(pos[2]), bs) as f32,
         ];
         let rot = rotate_quat_vec3(bone.rotation, scaled);
         pos = [
-            rot[0] + bone.position[0],
-            rot[1] + bone.position[1],
-            rot[2] + bone.position[2],
+            fadd(f64::from(rot[0]), f64::from(bone.position[0])) as f32,
+            fadd(f64::from(rot[1]), f64::from(bone.position[1])) as f32,
+            fadd(f64::from(rot[2]), f64::from(bone.position[2])) as f32,
         ];
         cursor = bone.parent;
     }
@@ -1996,8 +2001,8 @@ fn extract_model_combat_geom(install: &Install, raw_model_path: &str) -> ModelCo
     };
     let mut out = ModelCombatGeom::default();
     if let Ok(rig) = heatel::model::ModelRig::read(&resource) {
-        out.attack_attach_z =
-            rig_attachment_z(&rig, "attach_attack1").or_else(|| rig_attachment_z(&rig, "attach_attack2"));
+        out.attack_attach_z = rig_attachment_z(&rig, "attach_attack1")
+            .or_else(|| rig_attachment_z(&rig, "attach_attack2"));
         out.hitloc_z = rig_attachment_z(&rig, "attach_hitloc");
     }
     if let Ok(Some([min, max])) = heatel::model::Model::hitbox_bounds(&resource) {

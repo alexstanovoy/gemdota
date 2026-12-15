@@ -714,7 +714,9 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
     );
     let bars = WorldBars::mount(stock).expect("mount stock Dota 7029 WorldBars");
     let mut overlay_stage = WorldOverlayStage::default();
-    overlay_stage.mount(bars).expect("mount world overlay stage");
+    overlay_stage
+        .mount(bars)
+        .expect("mount world overlay stage");
     let snap = client.session().snapshot(t_box);
     let frame = snap.frame.as_ref().expect("frame");
     let cam = client
@@ -1056,6 +1058,227 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         Expected::contract(
             "Selection ring .vpcf and SF auto-attack projectile .vpcf both spawn live GPU particle effects",
             (true, true, true, true),
+        ),
+    );
+
+    // 3. Hover highlight particle, enemy selection ring, RTS marquee box, and Roshan overhead bar.
+    //    Reuses the cached Demo HUD pack for live Client interaction + `Server::demo()` (MapId::Dota
+    //    with cheats enabled) for live Roshan overhead bar rendering via `WorldOverlayStage`.
+    let mut hud_opts = CookOptions::for_map(
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR")),
+        MapChoice::Demo,
+        HeroSelection::List(vec!["npc_dota_hero_nevermore".to_owned()]),
+    );
+    hud_opts.include_world = false;
+    hud_opts.include_audio = false;
+    hud_opts.include_all_units = false;
+    hud_opts
+        .extra_templates
+        .insert("npc_dota_roshan".to_owned());
+    hud_opts.skip_mips = 1;
+    let (_r_dir, r_cache, r_desc, r_pack) = super::pack_cache::open_cached_pack(&hud_opts);
+    let roshan_meta_ok = r_desc
+        .unit_combat_meta
+        .iter()
+        .any(|m| m.name == "npc_dota_roshan" && m.health_bar_offset.is_some_and(|v| v > 200));
+
+    let mut r_clock = Clock::new(Manual::default());
+    let rt0 = r_clock.now().expect("rt0");
+    let mut r_client = Client::new(Match::network(), rt0, [1280, 720]);
+    r_client
+        .mount_pack(rt0, std::sync::Arc::clone(&r_pack), Some(r_desc.clone()))
+        .expect("mount demo HUD pack");
+    r_client
+        .launch_demo(rt0, HeroId::SHADOW_FIEND)
+        .expect("launch SF demo");
+    for req in r_client.desired_shard_requests() {
+        if let Ok(comp) = r_cache.load(&r_pack, req) {
+            r_client.on_pack_ready(rt0, comp).expect("shard ready");
+        }
+    }
+    r_client.hydrate_pack(rt0);
+    r_client.advance_frame(rt0).expect("advance initial");
+    let (sf_pos_r, stamp_r0) = {
+        let snap = r_client.session().snapshot(rt0);
+        let f = snap.frame.as_ref().expect("frame");
+        (
+            f.hero(SlotId(0)).expect("SF").observation().pos,
+            f.presented(),
+        )
+    };
+    let enemy_pos = Vec2 {
+        x: dotaoss_proto::Fixed {
+            raw: sf_pos_r.x.raw + (260 << 16),
+        },
+        y: sf_pos_r.y,
+    };
+    r_clock.port_mut().nanos += 16_000_000;
+    let rt1 = r_clock.now().expect("rt1");
+    r_client
+        .input(
+            rt1,
+            Input::Play(
+                stamp_r0,
+                Action::Setup(Cheat::CreateHero {
+                    hero: HeroId::AXE,
+                    enemy: true,
+                    at: enemy_pos,
+                }),
+            ),
+        )
+        .expect("spawn enemy Axe");
+    for _ in 0..4 {
+        r_clock.port_mut().nanos += 33_333_334;
+        let t = r_clock.now().expect("step");
+        r_client.advance_frame(t).expect("advance");
+    }
+    let rt2 = r_clock.now().expect("rt2");
+    let _ = r_client.prepare_frame(rt2).expect("prepare base frame");
+    let base_overlay_quads = r_client.world_overlay_publication().map_or(0, |p| p.length);
+    let (enemy_id, enemy_px) = {
+        let snap = r_client.session().snapshot(rt2);
+        let f = snap.frame.as_ref().expect("frame");
+        let enemy = f
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::AXE))
+            .expect("enemy Axe");
+        let px = project_unit_px(&r_client, rt2, enemy.observation().pos, 48);
+        (enemy.observation().id, px)
+    };
+    // Hover enemy hero -> spawns second selection/hover effect (SF selected + enemy hovered).
+    r_clock.port_mut().nanos += 16_000_000;
+    let rt3 = r_clock.now().expect("rt3");
+    r_client
+        .on_event(
+            rt3,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Move,
+                pixel: enemy_px,
+                shift: false,
+            },
+        )
+        .expect("hover enemy");
+    let _ = r_client.prepare_frame(rt3).expect("prepare hover frame");
+    let hover_fx_count = r_client.active_selection_effect_count();
+    // Click enemy hero -> inspects enemy with live enemy selection ring effect.
+    for gesture in [Gesture::Down, Gesture::Up] {
+        r_clock.port_mut().nanos += 16_000_000;
+        let t = r_clock.now().expect("click enemy");
+        r_client
+            .on_event(
+                t,
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel: enemy_px,
+                    shift: false,
+                },
+            )
+            .expect("select enemy");
+    }
+    let rt4 = r_clock.now().expect("rt4");
+    let _ = r_client
+        .prepare_frame(rt4)
+        .expect("prepare enemy ring frame");
+    let inspected_enemy = r_client.session().snapshot(rt4).selected_unit == Some(enemy_id);
+    let enemy_ring_fx = r_client.active_selection_effect_count();
+    // Begin an RTS marquee drag -> dedicated world_overlay adds marquee box quad(s).
+    for (gesture, pixel) in [
+        (Gesture::Move, [300, 200]),
+        (Gesture::Down, [300, 200]),
+        (Gesture::Move, [720, 480]),
+    ] {
+        r_clock.port_mut().nanos += 16_000_000;
+        let t = r_clock.now().expect("marquee step");
+        r_client
+            .on_event(
+                t,
+                HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture,
+                    pixel,
+                    shift: false,
+                },
+            )
+            .expect("marquee drag");
+    }
+    let rt5 = r_clock.now().expect("rt5");
+    let _ = r_client.prepare_frame(rt5).expect("prepare marquee frame");
+    let marquee_overlay_quads = r_client.world_overlay_publication().map_or(0, |p| p.length);
+
+    // Verify live Roshan overhead healthbar on `Server::demo()` + `WorldOverlayStage`.
+    let server = gemdota2_testkit::Server::demo();
+    let [mut rad, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::AXE]);
+    let st0 = rad.frame().presented();
+    rad.act(Input::Play(st0, Action::Setup(Cheat::StartGame)));
+    rad.act(Input::Play(
+        st0,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(5888, 9472),
+        }),
+    ));
+    for _ in 0..5 {
+        gemdota2_testkit::Client::step(&mut rad, &mut dire);
+    }
+    let now_rosh = rad.now();
+    let rosh_frame = rad.app().sample(now_rosh).expect("sample dota frame");
+    let rosh_pos = rosh_frame
+        .units()
+        .find(|u| u.observation().kind == dotaoss_proto::UnitKind::Roshan)
+        .expect("live Roshan on dota map")
+        .observation()
+        .pos;
+    let terrain = gemdota2_engine::api::TerrainGrid::flat(dotaoss_proto::Fixed { raw: 0 });
+    let rosh_rig = gemdota2_engine::api::CameraRig::new(now_rosh, rosh_pos);
+    let rosh_cam = rosh_rig
+        .camera(now_rosh, [1280, 720], &terrain, Some(rosh_pos))
+        .expect("build Roshan camera");
+    let mut rosh_stage = gemdota2_client::world_overlay::WorldOverlayStage::default();
+    let stock_rosh = gemdota2_testkit::panorama::install().mount(
+        gemdota2_ui::DocumentId::new(901).expect("doc id"),
+        gemdota2_ui::Viewport::new(1280, 720).expect("vp"),
+        gemdota2_ui::UiTime::ZERO,
+    );
+    rosh_stage
+        .mount(gemdota2_ui::hud::WorldBars::mount(stock_rosh).expect("mount WorldBars"))
+        .expect("mount WorldOverlayStage");
+    let combat_map: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = r_desc
+        .unit_combat_meta
+        .into_iter()
+        .map(|m| (m.name.clone(), m))
+        .collect();
+    let _ = rosh_stage
+        .refresh(
+            &gemdota2_client::world_overlay::WorldOverlayContext {
+                frame: &rosh_frame,
+                camera: &rosh_cam,
+                terrain: &terrain,
+                viewport: [1280, 720],
+                viewer_team: Some(dotaoss_proto::Team::Radiant),
+                seat: Some(SlotId(0)),
+                hovered_unit: None,
+                active_unit: None,
+                marquee: None,
+                combat_meta: &combat_map,
+            },
+            now_rosh,
+        )
+        .expect("refresh Roshan world overlay");
+    let roshan_overlay_quads = rosh_stage.publication().map_or(0, |p| p.length);
+
+    expect(
+        (
+            roshan_meta_ok,
+            roshan_overlay_quads > 0,
+            base_overlay_quads >= 12,
+            hover_fx_count >= 2,
+            inspected_enemy && enemy_ring_fx >= 1,
+            marquee_overlay_quads > base_overlay_quads,
+        ),
+        Expected::contract(
+            "Roshan overhead bar, hover highlight particle, enemy selection ring, and RTS marquee box all render through stock world overlay & selection .vpcf pipelines",
+            (true, true, true, true, true, true),
         ),
     );
 }

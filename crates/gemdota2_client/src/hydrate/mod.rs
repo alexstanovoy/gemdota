@@ -2048,7 +2048,8 @@ pub fn compile_selection_particles(
         if compiled.contains_key(&key) {
             continue;
         }
-        let (def, pending) = compile_particle_set(pack, assets, &entry.path, entry.set, textures_out);
+        let (def, pending) =
+            compile_particle_set(pack, assets, &entry.path, entry.set, textures_out);
         if pending {
             any_pending = true;
             continue;

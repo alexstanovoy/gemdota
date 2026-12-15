@@ -4566,15 +4566,93 @@ fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
             cap.world.units.len()
         ));
     }
+    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count == 0 {
+        errs.push(format!(
+            "expected stock Dota 7029 selection ring particle active on Shadow Fiend (selection_effects={}, particles={})",
+            cap.gpu.active_selection_effects, cap.gpu.particle_count
+        ));
+    }
+    if cap.ui.world_overlay_quad_count == 0 {
+        errs.push(
+            "expected real Panorama overhead healthbar quads in dedicated world overlay".into(),
+        );
+    }
+    if cap.ui.clamped_frames != 0 {
+        errs.push(format!(
+            "expected zero clamped UI frames in demo_hero_sf_spawn, got {}",
+            cap.ui.clamped_frames
+        ));
+    }
+    let mut slot_widths = Vec::new();
+    let mut slot_heights = Vec::new();
     for idx in 0..6 {
         let id = format!("Ability{idx}");
-        let visible = find_panel(&cap.ui.panels, &id).is_some_and(|p| p.visible);
-        if !visible {
-            errs.push(format!("expected Shadow Fiend HUD slot #{id} visible"));
+        match find_panel(&cap.ui.panels, &id) {
+            Some(p) if p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0 => {
+                slot_widths.push(p.rect_q6[2]);
+                slot_heights.push(p.rect_q6[3]);
+            }
+            _ => errs.push(format!(
+                "expected Shadow Fiend HUD slot #{id} visible with non-zero rect"
+            )),
         }
     }
-    if !find_panel(&cap.ui.panels, "minimap_block").is_some_and(|p| p.visible) {
-        errs.push("expected #minimap_block visible with cooked demo minimap".into());
+    if slot_widths.len() == 6 {
+        let w_spread = slot_widths.iter().max().unwrap() - slot_widths.iter().min().unwrap();
+        let h_spread = slot_heights.iter().max().unwrap() - slot_heights.iter().min().unwrap();
+        if w_spread > 64 || h_spread > 64 {
+            errs.push(format!(
+                "expected uniform Shadow Fiend ability slot bounds (<= 1px spread), got widths={slot_widths:?} heights={slot_heights:?}"
+            ));
+        }
+    }
+    let visible_hotkeys: Vec<&str> = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.id == "HotkeyText" && p.visible)
+        .filter_map(|p| p.text.as_deref())
+        .collect();
+    for expected_hk in ["Q", "W", "E", "D", "R"] {
+        if !visible_hotkeys.contains(&expected_hk) {
+            errs.push(format!(
+                "expected active Shadow Fiend hotkey {expected_hk:?} visible, got {visible_hotkeys:?}"
+            ));
+        }
+    }
+    if find_panel(&cap.ui.panels, "StatBranchHotkey").is_some_and(|p| p.visible) {
+        errs.push("expected #StatBranchHotkey hidden (no stray [U] above Talent Tree)".into());
+    }
+    for id in [
+        "MenuButtons",
+        "DashboardButton",
+        "SettingsButton",
+        "ToggleScoreboardButton",
+        "RoshanTimer",
+        "TormentorTimer",
+    ] {
+        let ok = find_panel(&cap.ui.panels, id)
+            .is_some_and(|p| p.visible && p.rect_q6[2] > 0 && p.rect_q6[3] > 0);
+        if !ok {
+            errs.push(format!(
+                "expected #{id} visible with non-zero rect in demo HUD"
+            ));
+        }
+    }
+    if !find_panel(&cap.ui.panels, "minimap").is_some_and(|p| p.visible && p.has_image) {
+        errs.push("expected #minimap visible with cooked demo minimap texture".into());
+    }
+    let alpha0 = cap
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] < 255)
+        .count();
+    if alpha0 > 0 {
+        errs.push(format!(
+            "expected opaque fog-filled world corners (zero alpha<255 pixels), found {alpha0}"
+        ));
     }
     let center = mean_rgb_center(cap);
     if luma_rgb(center) < 12.0 {
@@ -4652,10 +4730,34 @@ fn verify_selection_rings_and_bars(cap: &FrameCapture) -> Vec<String> {
     if drawn_creeps < 2 {
         errs.push(format!("expected >= 2 drawn creeps, got {drawn_creeps}"));
     }
-    if cap.ui.quad_count < 40 {
+    if cap.gpu.active_selection_effects == 0 || cap.gpu.particle_count == 0 {
         errs.push(format!(
-            "expected HUD + overhead HP/MP bar quads >= 40, got {}",
-            cap.ui.quad_count
+            "expected live stock selection ring .vpcf particles (selection_effects={}, particles={})",
+            cap.gpu.active_selection_effects, cap.gpu.particle_count
+        ));
+    }
+    if cap.ui.world_overlay_quad_count < 16 {
+        errs.push(format!(
+            "expected dedicated Panorama overhead HP/MP bar quads >= 16 across heroes/tower/creeps, got {}",
+            cap.ui.world_overlay_quad_count
+        ));
+    }
+    if cap.ui.clamped_frames != 0 {
+        errs.push(format!(
+            "expected zero clamped UI frames in selection_rings_and_bars, got {}",
+            cap.ui.clamped_frames
+        ));
+    }
+    let alpha0 = cap
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] < 255)
+        .count();
+    if alpha0 > 0 {
+        errs.push(format!(
+            "expected opaque selection_rings_and_bars frame (zero alpha<255 pixels), found {alpha0}"
         ));
     }
     let center = mean_rgb_center(cap);
@@ -4702,11 +4804,44 @@ fn build_auto_attack_projectiles_live(_replay: &Path, pack: &Path) -> FrameSpec 
 
 fn verify_auto_attack_projectiles_live(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    if cap.gpu.particle_count == 0 {
-        errs.push(
-            "expected live GPU auto-attack .vpcf particle_count > 0 for ranged hero, ranged creep, and tower"
-                .into(),
-        );
+    if cap.gpu.active_projectile_effects < 3 || cap.gpu.particle_count < 10 {
+        errs.push(format!(
+            "expected live GPU auto-attack .vpcf effects for hero, creep, and tower (projectile_effects={}, particles={})",
+            cap.gpu.active_projectile_effects, cap.gpu.particle_count
+        ));
+    }
+    let sources = &cap.world.auto_attack_projectile_sources;
+    let has_hero = sources.iter().any(|s| s == "Hero");
+    let has_creep = sources.iter().any(|s| s.contains("Creep"));
+    let has_tower = sources.iter().any(|s| s == "Tower");
+    if !(has_hero && has_creep && has_tower) {
+        errs.push(format!(
+            "expected simultaneous Hero, Creep, and Tower auto-attack projectiles in flight, got sources={sources:?}"
+        ));
+    }
+    if cap.ui.world_overlay_quad_count < 16 {
+        errs.push(format!(
+            "expected dedicated Panorama overhead bar quads >= 16, got {}",
+            cap.ui.world_overlay_quad_count
+        ));
+    }
+    if cap.ui.clamped_frames != 0 {
+        errs.push(format!(
+            "expected zero clamped UI frames in auto_attack_projectiles_live, got {}",
+            cap.ui.clamped_frames
+        ));
+    }
+    let alpha0 = cap
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] < 255)
+        .count();
+    if alpha0 > 0 {
+        errs.push(format!(
+            "expected opaque auto_attack_projectiles_live frame (zero alpha<255 pixels), found {alpha0}"
+        ));
     }
     let drawn_heroes = cap
         .world

@@ -899,8 +899,9 @@ impl Client {
             && let Some(shared) = &panorama_shared
             && let Some(Some(bars)) =
                 hydrate::build_world_bars_with_shared(pack, assets, shared, self.viewport, at)
+            && self.world_overlay.mount(bars).is_err()
         {
-            let _ = self.world_overlay.mount(bars);
+            self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
         }
 
         // 2b. Stock Panorama Menu screens (mounted on demand: Dashboard, Settings, SelectionScreen).
@@ -1512,8 +1513,8 @@ impl Client {
     /// Leave the active match (sending `ClientMsg::LeaveGame` when seated in a live match)
     /// and cleanly reset the session back to the Main Menu Dashboard (`Phase::Offline`).
     pub fn leave_to_dashboard(&mut self, at: Instant) {
-        if self.phase() == Phase::Playing {
-            let _ = self.input(at, Input::Leave);
+        if self.phase() == Phase::Playing && self.input(at, Input::Leave).is_err() {
+            self.input_errors = self.input_errors.saturating_add(1);
         }
         self.reset_network(at);
     }
@@ -1524,9 +1525,13 @@ impl Client {
             self.hydrate_pack(at);
         }
         if self.menu.has_settings() {
-            let _ = self
+            if self
                 .menu
-                .sync_settings_values(&self.camera, &self.audio, self.router.keys());
+                .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+                .is_err()
+            {
+                self.input_errors = self.input_errors.saturating_add(1);
+            }
             self.menu.open_settings(true);
         }
     }
@@ -1584,10 +1589,13 @@ impl Client {
 
     pub fn set_display_fullscreen(&mut self, fullscreen: bool) {
         self.menu.set_display_fullscreen(fullscreen);
-        if self.menu.settings_open() {
-            let _ = self
+        if self.menu.settings_open()
+            && self
                 .menu
-                .sync_settings_values(&self.camera, &self.audio, self.router.keys());
+                .sync_settings_values(&self.camera, &self.audio, self.router.keys())
+                .is_err()
+        {
+            self.input_errors = self.input_errors.saturating_add(1);
         }
     }
 
@@ -2491,12 +2499,8 @@ impl Client {
         let depth = self.terrain.ray_depth(&cam, self.cursor).ok()?;
         let mut picker = frame.picker(&cam, self.cursor, depth).ok()?;
         picker.set_active_unit(snap.selected_unit);
-        self.cast.consider_posed_units(
-            &mut picker,
-            &frame,
-            &self.terrain,
-            &self.unit_combat_meta,
-        );
+        self.cast
+            .consider_posed_units(&mut picker, &frame, &self.terrain, &self.unit_combat_meta);
         self.router.release(&picker).ok().flatten()
     }
 

@@ -34,8 +34,8 @@ pub use uifont::{PackageFace, UiFontPackage};
 pub use dialog::{DialogVar, LocKey, Locale, PlayerText, SpecialValue, TextRun, UiText};
 use std::{num::NonZeroU32, sync::Arc};
 
-use cascade::{Block, Cascade};
 pub use cascade::PanelPlacement;
+use cascade::{Block, Cascade};
 use heatel::panorama::{self, Stylesheet};
 use layout::Cache;
 pub use layout::Geometry;

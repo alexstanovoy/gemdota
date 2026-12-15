@@ -1089,7 +1089,8 @@ impl MatchHud {
                     .map(|c| c.display())
             })
             .flatten();
-        let any_learnable = attr_avail || tiers.iter().any(|t| t.left.learnable || t.right.learnable);
+        let any_learnable =
+            attr_avail || tiers.iter().any(|t| t.left.learnable || t.right.learnable);
         hud::TalentTreeView {
             has_tree: true,
             open: self.talent_open,
@@ -1191,11 +1192,16 @@ impl MatchHud {
                 });
             }
 
+            use gemdota2_assets::dota_7029_constants::{
+                MINIMAP_DIRE_RGBA, MINIMAP_NEUTRAL_RGBA, MINIMAP_OBSERVER_WARD_RGBA,
+                MINIMAP_RADAR_CLEAR_RGBA, MINIMAP_RADAR_FOUND_RGBA, MINIMAP_RADIANT_RGBA,
+                MINIMAP_RUNE_RGBA, MINIMAP_SENTRY_WARD_RGBA, MINIMAP_TELEPORT_RGBA,
+            };
             let team_tint = |team: Team| -> [u8; 4] {
                 match team {
-                    Team::Radiant => [102, 230, 102, 255],
-                    Team::Dire => [238, 76, 66, 255],
-                    Team::Neutral | Team::Demo => [230, 210, 120, 255],
+                    Team::Radiant => MINIMAP_RADIANT_RGBA,
+                    Team::Dire => MINIMAP_DIRE_RGBA,
+                    Team::Neutral | Team::Demo => MINIMAP_NEUTRAL_RGBA,
                 }
             };
 
@@ -1234,12 +1240,12 @@ impl MatchHud {
                     UnitKind::Ward => (
                         self.minimap_sprites.ward_obs.as_ref(),
                         [12, 12],
-                        [255, 224, 96, 255],
+                        MINIMAP_OBSERVER_WARD_RGBA,
                     ),
                     UnitKind::WardSentry => (
                         self.minimap_sprites.ward_sentry.as_ref(),
                         [12, 12],
-                        [96, 188, 255, 255],
+                        MINIMAP_SENTRY_WARD_RGBA,
                     ),
                     UnitKind::Courier => (
                         self.minimap_sprites.courier.as_ref(),
@@ -1266,7 +1272,7 @@ impl MatchHud {
                         markers.push(hud::Marker {
                             center,
                             image: rune_img.clone(),
-                            tint: [255, 215, 64, 255],
+                            tint: MINIMAP_RUNE_RGBA,
                             size_px: Some([9, 9]),
                             action: None,
                         });
@@ -1313,9 +1319,9 @@ impl MatchHud {
             for radar in frame.radars() {
                 if let Some(center) = project(radar.at) {
                     let color = if radar.found {
-                        [255, 64, 64, 255]
+                        MINIMAP_RADAR_FOUND_RGBA
                     } else {
-                        [96, 235, 128, 255]
+                        MINIMAP_RADAR_CLEAR_RGBA
                     };
                     let phase = ((at.nanos() / 1_000_000) % 1000) as u32;
                     pings.push(hud::MinimapPing {
@@ -1332,7 +1338,7 @@ impl MatchHud {
                     pings.push(hud::MinimapPing {
                         center,
                         icon: self.minimap_sprites.ping.clone(),
-                        color: [160, 210, 255, 255],
+                        color: MINIMAP_TELEPORT_RGBA,
                         progress: Ratio::fraction(phase, 1000).unwrap_or(Ratio::ZERO),
                     });
                 }
@@ -1553,7 +1559,11 @@ impl MatchHud {
             let _ = self.hud.ui.pointer(ui_time(at), source, event)?;
             if matches!(event, PointerEvent::Down(_)) {
                 if alt || self.alt_held {
-                    self.add_minimap_ping(at, world, [255, 224, 64, 255]);
+                    self.add_minimap_ping(
+                        at,
+                        world,
+                        gemdota2_assets::dota_7029_constants::MINIMAP_PING_RGBA,
+                    );
                     return Ok(Some(HudPress::MinimapPing(world)));
                 }
                 return Ok(Some(HudPress::FocusWorld(world)));
