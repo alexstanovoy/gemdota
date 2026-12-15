@@ -554,11 +554,9 @@ fn apply_operator(rgb: [f64; 3], op: &Operator) -> [f64; 3] {
             let use_h = (selection_method & 1) != 0;
             let use_s = (selection_method & 2) != 0;
             let use_v = (selection_method & 4) != 0;
-            let bits = usize::from(use_h) + usize::from(use_s) + usize::from(use_v);
-            if bits == 0 {
+            if !(use_h || use_s || use_v) {
                 return rgb;
             }
-            let inv_bits = fdiv(1.0, bits as f64);
             let mut min_dist = f64::INFINITY;
             for &[sh, ss, sv] in selected_hsvs {
                 let mut sum_sq = 0.0_f64;
@@ -575,7 +573,7 @@ fn apply_operator(rgb: [f64; 3], op: &Operator) -> [f64; 3] {
                     let dv = libm::fabs(fsub(v, sv));
                     sum_sq = fadd(sum_sq, fmul(dv, dv));
                 }
-                let dist = libm::sqrt(fmul(sum_sq, inv_bits));
+                let dist = libm::sqrt(sum_sq);
                 if dist < min_dist {
                     min_dist = dist;
                 }
@@ -731,5 +729,26 @@ mod tests {
         let mid = ((8 * 16 + 8) * 16 + 8) * 4;
         assert!(first[mid] < first[mid + 1]);
         assert!(first[mid + 1] < 136);
+    }
+
+    #[test]
+    fn selected_hsv_uses_euclidean_distance_without_bleeding_into_neutral_dire_ground() {
+        let op = Operator::SelectedHsv {
+            blend: 1.0,
+            colorize: false,
+            invert: false,
+            delta_hsv: [6.0, 0.2235, 0.0353],
+            fuzziness: 0.0275,
+            tolerance: 0.20,
+            selection_method: 7,
+            selected_hsvs: vec![[201.724, 0.8529, 0.2667]],
+        };
+        // Low-saturation cool slate (HSV ≈ 201°, 0.52, 0.32; dist ≈ 0.34 > 0.2275) stays unchanged.
+        let dire_slate = [39.0 / 255.0, 66.0 / 255.0, 81.0 / 255.0];
+        assert_eq!(apply_operator(dire_slate, &op), dire_slate);
+        // Deep saturated teal inside tolerance (HSV ≈ 201.7°, 0.85, 0.27) receives the boost.
+        let water_teal = [0.0392, 0.1843, 0.2667];
+        let shifted = apply_operator(water_teal, &op);
+        assert!(shifted[2] > water_teal[2] + 0.02 && shifted[0] < water_teal[0]);
     }
 }
