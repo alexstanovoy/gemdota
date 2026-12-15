@@ -185,6 +185,7 @@ pub enum Hotkey {
     Scan,
     SelectCourier,
     SelectHero,
+    CycleSelected,
     Courier(crate::api::CourierCommand),
     TeamChat,
     AllChat,
@@ -203,6 +204,7 @@ fn action(name: &str) -> Option<Hotkey> {
     match name {
         "HeroSelect" => Some(SelectHero),
         "CourierSelect" => Some(SelectCourier),
+        "ControlGroupCycle" | "ControlGroupCyclePrev" => Some(CycleSelected),
         "CourierDeliver" => Some(Courier(crate::api::CourierCommand::Deliver)),
         "CourierBurst" | "CourierHaste" => Some(Courier(crate::api::CourierCommand::SpeedBurst)),
         "CourierShield" => Some(Courier(crate::api::CourierCommand::Shield)),
@@ -325,6 +327,7 @@ impl Keys {
             }
         };
         bind("TAB", Hotkey::Scoreboard);
+        bind("`", Hotkey::Scoreboard);
         bind("ESCAPE", Hotkey::Cancel);
         bind("HOME", Hotkey::Playback(PlaybackKey::CenterHero));
         bind("SPACE", Hotkey::Playback(PlaybackKey::TogglePause));
@@ -336,14 +339,8 @@ impl Keys {
         bind("LEFTARROW", Hotkey::Playback(PlaybackKey::SeekBack));
         bind("RIGHT", Hotkey::Playback(PlaybackKey::SeekForward));
         bind("RIGHTARROW", Hotkey::Playback(PlaybackKey::SeekForward));
-        bind(
-            "F1",
-            Hotkey::Playback(PlaybackKey::Perspective(Perspective::Team(Team::Radiant))),
-        );
-        bind(
-            "F2",
-            Hotkey::Playback(PlaybackKey::Perspective(Perspective::Team(Team::Dire))),
-        );
+        bind("F1", Hotkey::SelectHero);
+        bind("F2", Hotkey::SelectCourier);
         bind(
             "F3",
             Hotkey::Playback(PlaybackKey::Perspective(Perspective::Spectator)),
@@ -361,6 +358,20 @@ impl Keys {
             ("0", 9),
         ] {
             bind(name, Hotkey::Playback(PlaybackKey::FocusSeat(seat)));
+        }
+        for (name, pb) in [
+            (
+                "F1",
+                PlaybackKey::Perspective(Perspective::Team(Team::Radiant)),
+            ),
+            (
+                "F2",
+                PlaybackKey::Perspective(Perspective::Team(Team::Dire)),
+            ),
+        ] {
+            if let Ok(chord) = name.parse::<Chord>() {
+                self.playback.entry(chord).or_insert(pb);
+            }
         }
         self.default_bindings = self.bindings.clone();
         self.default_playback = self.playback.clone();

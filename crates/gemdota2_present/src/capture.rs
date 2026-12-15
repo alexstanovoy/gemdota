@@ -69,6 +69,7 @@ impl CapturePerspective {
 pub enum CameraTarget {
     FocusSeat(u8),
     FocusPoint([i32; 2]),
+    KeepInitial,
 }
 
 /// Deterministic pointer gesture applied in `PointerStep`.
@@ -263,12 +264,22 @@ pub enum CaptureScene {
         #[serde(default)]
         captains_mode: bool,
     },
+    HeroDemo {
+        hero_id: u16,
+        #[serde(default)]
+        steps: u32,
+    },
 }
 
 impl CaptureScene {
     #[must_use]
     pub const fn is_match(&self) -> bool {
         matches!(self, Self::Match | Self::Settings { over_hud: true, .. })
+    }
+
+    #[must_use]
+    pub const fn has_world(&self) -> bool {
+        self.is_match() || matches!(self, Self::HeroDemo { .. })
     }
 }
 
@@ -1457,9 +1468,24 @@ fn prepare_capture_scene_cpu(
             presenter.hydrate_pack(t4);
             t4
         }
+        CaptureScene::HeroDemo { hero_id, steps } => {
+            let mut t = if base.nanos() == 0 {
+                advance_ns(base, BASE_NANOS)?
+            } else {
+                base
+            };
+            presenter.launch_demo(t, dotaoss_proto::HeroId(*hero_id))?;
+            presenter.hydrate_pack(t);
+            let tick_span_ns = 33_333_334_u64;
+            for _ in 0..*steps {
+                t = advance_ns(t, tick_span_ns)?;
+                presenter.step_headless(t)?;
+            }
+            t
+        }
     };
 
-    if spec.scene.is_match() {
+    if spec.scene.has_world() {
         match spec.camera {
             CameraTarget::FocusSeat(seat) => {
                 presenter.input(at, Input::Focus(Some(SlotId(seat))))?;
@@ -1468,6 +1494,7 @@ fn prepare_capture_scene_cpu(
             CameraTarget::FocusPoint([x, y]) => {
                 presenter.focus_point(at, Vec2::from_ints(x, y));
             }
+            CameraTarget::KeepInitial => {}
         }
         if spec.zoom_steps != 0 {
             presenter.on_wheel(at, spec.zoom_steps);
@@ -1504,7 +1531,10 @@ async fn execute_capture_from_prepared(
     };
 
     let mut resolved_pointer_pixels = Vec::with_capacity(spec.pointer_steps.len());
-    if !matches!(spec.scene, CaptureScene::Match) {
+    if !matches!(
+        spec.scene,
+        CaptureScene::Match | CaptureScene::HeroDemo { .. }
+    ) {
         let initial = present_once(presenter, at, target_view)?;
         if initial.is_none() {
             return Err(PresentError::Capture(
@@ -1639,7 +1669,7 @@ async fn execute_capture_from_prepared(
                 .drawn_instance_slot(key)
                 .is_some_and(|slot| drawn_visible_slots.contains(&slot))
         }),
-        None if !spec.scene.is_match() => WorldSnapshot {
+        None if !spec.scene.has_world() => WorldSnapshot {
             tick: 0,
             viewer: None,
             units: Vec::new(),

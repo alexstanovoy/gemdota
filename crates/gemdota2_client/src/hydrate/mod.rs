@@ -1900,3 +1900,32 @@ pub fn compile_ability_particles_cached(
     }
     any_pending
 }
+
+/// Compile cooked per-template auto-attack `ProjectileModel` `.vpcf` particle sets from
+/// `Descriptor::unit_combat_meta` keyed by template name (zero per-hero hardcoding).
+pub fn compile_unit_projectiles(
+    pack: &Pack,
+    assets: &Assets,
+    desc: &Descriptor,
+    compiled: &mut BTreeMap<String, Arc<SystemDefinition>>,
+    textures_out: &mut BTreeSet<Link<Texture>>,
+) -> bool {
+    let mut any_pending = false;
+    for meta in &desc.unit_combat_meta {
+        let (Some(path), Some(set)) = (meta.projectile_path.as_deref(), meta.projectile_set) else {
+            continue;
+        };
+        if compiled.contains_key(&meta.name) {
+            continue;
+        }
+        let (def, pending) = compile_particle_set(pack, assets, path, set, textures_out);
+        if pending {
+            any_pending = true;
+            continue;
+        }
+        if let Some(def) = def {
+            compiled.insert(meta.name.clone(), def);
+        }
+    }
+    any_pending
+}

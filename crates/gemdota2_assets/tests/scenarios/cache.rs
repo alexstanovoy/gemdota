@@ -129,6 +129,7 @@ fn descriptor_round_trips_and_rejects_tampering_or_mismatched_graph() {
         ability_particles: vec![],
         ability_fx_params: vec![],
         appearances: vec![],
+        unit_combat_meta: vec![],
         default_portrait: None,
         scene_worlds: vec![],
         ui_particles: vec![],

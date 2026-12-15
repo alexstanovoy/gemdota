@@ -55,6 +55,27 @@ pub(super) fn five_v_five_pack_dir(native: &NativeHarness) -> &'static PathBuf {
     })
 }
 
+pub(super) fn playable_showcase_pack_dir(native: &NativeHarness) -> &'static PathBuf {
+    static PACK_PLAYABLE: OnceLock<PathBuf> = OnceLock::new();
+    PACK_PLAYABLE.get_or_init(|| {
+        let rec = cases::playable_combat_replay();
+        let tmp = env::temp_dir().join(format!(
+            "gemdota2_playable_inspect_{}.drp",
+            std::process::id()
+        ));
+        fs::write(&tmp, &rec.bytes).expect("write temp playable replay for inspect");
+        let summary = inspect_replay(&tmp).expect("inspect playable replay");
+        super::remove_if_exists(&tmp);
+        let dota_dir = gemdota2_testkit::resolve_dota_dir();
+        let mut options = options_from_replay(dota_dir, &summary);
+        options.tier = native.asset_tier();
+        options.skip_mips = 0;
+        options.include_all_units = false;
+        options.include_demo_map = true;
+        super::pack_cache::ensure_dual_pack(&options)
+    })
+}
+
 pub(super) fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
     FIXTURE.get_or_init(|| {
         let workspace_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -493,14 +514,24 @@ fn native_vs_web_deterministic_parity() {
     let fx = fixture(native);
 
     let pack_5v5 = five_v_five_pack_dir(native);
+    let pack_playable = playable_showcase_pack_dir(native);
     let mut all: Vec<cases::TestCase> = cases::all_cases().to_vec();
     let showcase_5v5 = cases::five_v_five_showcase_case();
+    let playable_cases = [
+        cases::demo_hero_sf_spawn_case(),
+        cases::selection_rings_and_bars_case(),
+        cases::auto_attack_projectiles_live_case(),
+    ];
     let mut specs: Vec<_> = all
         .iter()
         .map(|tc| tc.build_spec(&fx.replay_path, &fx.pack_dir))
         .collect();
     specs.push(showcase_5v5.build_spec(&fx.replay_path, pack_5v5));
     all.push(showcase_5v5);
+    for tc in playable_cases {
+        specs.push(tc.build_spec(&fx.replay_path, pack_playable));
+        all.push(tc);
+    }
 
     let native_caps = native
         .capture_batch(&specs)
@@ -1320,6 +1351,7 @@ fn panorama_motion_colors_shadows_keyframes() {
             fog_size: [1, 1],
             fog_visibility: vec![255],
             point_lights: Vec::new(),
+            ground_rings: Vec::new(),
             particles: ParticleFrame::default(),
             overlay,
         };
@@ -2121,6 +2153,46 @@ fn warm_cached_capture_matches_cold_single_frame_bit_exact_any_order() {
         mismatches,
         Expected::contract(
             "cached/reused Native Vulkan and Chromium WebGPU captures produce 100.0000% bitwise identical rgba8, frame_digest_blake3, and JSON snapshots to completely cold single-frame captures in any order (forward, reversed, interleaved)",
+            Vec::new(),
+        ),
+    );
+}
+
+#[test]
+fn playable_demo_selection_rings_bars_and_auto_attack_projectiles() {
+    let native = native_harness();
+    let fx = fixture(native);
+    let pack_playable = playable_showcase_pack_dir(native);
+    let review_cases = [
+        cases::demo_hero_sf_spawn_case(),
+        cases::selection_rings_and_bars_case(),
+        cases::auto_attack_projectiles_live_case(),
+    ];
+    let mut failures = Vec::new();
+    for tc in review_cases {
+        let spec = tc.build_spec(&fx.replay_path, pack_playable);
+        let cap = assert_repeat_deterministic(native, &spec)
+            .unwrap_or_else(|e| panic!("{} repeat determinism failed: {e}", tc.id));
+        eprintln!(
+            "PLAYABLE_CAPTURE {}: units={} drawn={} particles={} quads={} clamped={}",
+            tc.id,
+            cap.world.units.len(),
+            cap.world.units.iter().filter(|u| u.drawn).count(),
+            cap.gpu.particle_count,
+            cap.ui.quad_count,
+            cap.ui.clamped_frames
+        );
+        if let Some(out) = capture_out_dir() {
+            save_capture_pair(&out.join("single"), tc.id, &cap).expect("save capture pair");
+        }
+        for err in tc.verify(&cap) {
+            failures.push(format!("{}: {err}", tc.id));
+        }
+    }
+    expect(
+        failures,
+        Expected::contract(
+            "demo_hero_sf_spawn, selection_rings_and_bars, and auto_attack_projectiles_live pass all structural, visual, and bitwise repeat-determinism checks",
             Vec::new(),
         ),
     );

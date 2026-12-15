@@ -192,6 +192,190 @@ pub struct DrawList {
     stack: Vec<usize>,
 }
 
+/// Lightweight deterministic builder for world-space overlays (overhead HP/MP bars, level badges,
+/// RTS marquee box) that composes underneath Panorama HUD via `DrawList::composite_over`.
+/// Batches all solid rects first and all glyph quads second to minimize GPU overlay draw runs.
+pub struct OverlayBuilder {
+    document: DocumentId,
+    viewport: Viewport,
+    fonts: Arc<Fonts>,
+    clip: [i32; 4],
+    solids: Vec<Quad>,
+    glyphs: Vec<Quad>,
+}
+
+impl OverlayBuilder {
+    #[must_use]
+    pub fn new(document: DocumentId, viewport: Viewport, fonts: Arc<Fonts>) -> Self {
+        let ([ox, oy], [sw, sh]) = viewport.physical_bounds();
+        let clip = [
+            ox.saturating_mul(64),
+            oy.saturating_mul(64),
+            ox.saturating_add(sw).saturating_mul(64),
+            oy.saturating_add(sh).saturating_mul(64),
+        ];
+        Self {
+            document,
+            viewport,
+            fonts,
+            clip,
+            solids: Vec::new(),
+            glyphs: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.solids.is_empty() && self.glyphs.is_empty()
+    }
+
+    pub fn push_rect(
+        &mut self,
+        rect_q6: [i32; 4],
+        tint: Color,
+        radius_q6: i32,
+        border_q6: [i32; 4],
+    ) {
+        let [x0, y0, x1, y1] = rect_q6;
+        if tint[3] == 0
+            || x1 <= x0
+            || y1 <= y0
+            || x1 <= self.clip[0]
+            || x0 >= self.clip[2]
+            || y1 <= self.clip[1]
+            || y0 >= self.clip[3]
+        {
+            return;
+        }
+        self.solids.push(Quad {
+            panel: PanelId {
+                document: self.document,
+                slot: 0,
+            },
+            source: Source::Solid,
+            corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+            clip: self.clip,
+            uv_q16: PaintRegion::FULL_UV,
+            tint,
+            brightness: Ratio::ONE,
+            saturation: Ratio::ONE,
+            contrast: Ratio::ONE,
+            hue_turn: 0,
+            radius: radius_q6,
+            radii: [radius_q6; 4],
+            border: border_q6,
+            progress: None,
+            radial_clip: None,
+            shadow_blur: 0,
+            shadow_mode: ShadowMode::None,
+            silhouette: false,
+            blend: BlendMode::Normal,
+            gradient: None,
+            opacity_mask: None,
+            opacity_brush: None,
+        });
+    }
+
+    pub fn push_centered_text(
+        &mut self,
+        cx_q6: i32,
+        cy_q6: i32,
+        em_q6: i32,
+        text: &str,
+        color: Color,
+    ) {
+        if color[3] == 0 || text.is_empty() || self.fonts.is_empty() {
+            return;
+        }
+        let mut shaped = Vec::with_capacity(text.len());
+        let mut total_w = 0i32;
+        let mut max_h = 0i32;
+        for (i, ch) in text.chars().enumerate() {
+            let Some((key, adv_q6)) = self.fonts.ascii_glyph(ch, em_q6) else {
+                continue;
+            };
+            if let Ok(mask) = self.fonts.rasterize(key) {
+                let h_q6 = (mask.size[1] as i32).saturating_mul(64);
+                max_h = max_h.max(h_q6);
+                shaped.push((i as u32, key, adv_q6, mask.bearing, mask.size));
+                total_w = total_w.saturating_add(adv_q6);
+            }
+        }
+        if shaped.is_empty() {
+            return;
+        }
+        let mut pen_x = cx_q6.saturating_sub(total_w / 2);
+        let baseline_y = cy_q6.saturating_add(max_h / 2);
+        for (cluster, key, adv_q6, bearing, size) in shaped {
+            if size[0] > 0 && size[1] > 0 {
+                let x0 = pen_x.saturating_add(bearing[0].saturating_mul(64));
+                let y0 = baseline_y.saturating_add(bearing[1].saturating_mul(64));
+                let x1 = x0.saturating_add((size[0] as i32).saturating_mul(64));
+                let y1 = y0.saturating_add((size[1] as i32).saturating_mul(64));
+                if x1 > self.clip[0] && x0 < self.clip[2] && y1 > self.clip[1] && y0 < self.clip[3]
+                {
+                    self.glyphs.push(Quad {
+                        panel: PanelId {
+                            document: self.document,
+                            slot: 0,
+                        },
+                        source: Source::Glyph { key, cluster },
+                        corners: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+                        clip: self.clip,
+                        uv_q16: PaintRegion::FULL_UV,
+                        tint: color,
+                        brightness: Ratio::ONE,
+                        saturation: Ratio::ONE,
+                        contrast: Ratio::ONE,
+                        hue_turn: 0,
+                        radius: 0,
+                        radii: [0; 4],
+                        border: [0; 4],
+                        progress: None,
+                        radial_clip: None,
+                        shadow_blur: 0,
+                        shadow_mode: ShadowMode::None,
+                        silhouette: false,
+                        blend: BlendMode::Normal,
+                        gradient: None,
+                        opacity_mask: None,
+                        opacity_brush: None,
+                    });
+                }
+            }
+            pen_x = pen_x.saturating_add(adv_q6);
+        }
+    }
+
+    #[must_use]
+    pub fn finish(self) -> DrawList {
+        let total = self.solids.len() + self.glyphs.len();
+        let mut quads = Vec::with_capacity(total);
+        quads.extend(self.solids);
+        quads.extend(self.glyphs);
+        let ops = (0..quads.len() as u32).map(Op::Quad).collect();
+        DrawList {
+            document: self.document,
+            viewport: self.viewport,
+            revision: 0,
+            order_revision: 0,
+            fonts: self.fonts,
+            data: Stream {
+                ops,
+                quads,
+                text: Vec::new(),
+                clips: Vec::new(),
+            },
+            blur_layers: Vec::new(),
+            in_blur: Vec::new(),
+            ranges: Vec::new(),
+            updates: Vec::new(),
+            scratch: Stream::default(),
+            stack: Vec::new(),
+        }
+    }
+}
+
 impl Ui {
     pub fn draw_list(&self) -> DrawList {
         let mut list = DrawList {

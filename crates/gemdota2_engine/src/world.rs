@@ -834,6 +834,34 @@ impl World {
         self.visible_since.contains_key(&id)
     }
 
+    pub fn is_unit_controllable(&self, id: EntityId, seat: SlotId) -> bool {
+        self.records
+            .back()
+            .and_then(|r| r.view.unit(id))
+            .is_some_and(|u| unit_controllable_by(u, seat))
+    }
+
+    pub fn sort_selection_group(&self, ids: &mut alloc::vec::Vec<EntityId>, seat: SlotId) {
+        let Some(latest) = self.records.back().map(|r| &r.view) else {
+            return;
+        };
+        let own_hero = latest.player(seat).and_then(|p| p.unit);
+        ids.sort_by_key(|&id| {
+            let u = latest.unit(id);
+            let rank = if Some(id) == own_hero {
+                0_u8
+            } else if u.is_some_and(|u| u.hero.is_some()) {
+                1
+            } else if u.is_some_and(|u| u.kind != dotaoss_proto::UnitKind::Courier) {
+                2
+            } else {
+                3
+            };
+            (rank, id)
+        });
+        ids.dedup();
+    }
+
     pub fn confirm_target(&self, stamp: Presented, id: EntityId) -> Result<(), InputError> {
         self.displayed(stamp)?;
         if self
@@ -876,6 +904,16 @@ impl World {
         slot: SlotId,
         action: Action,
     ) -> Result<RoutedOrder, InputError> {
+        self.route_for(stamp, slot, None, action)
+    }
+
+    pub fn route_for(
+        &self,
+        stamp: Presented,
+        slot: SlotId,
+        explicit_unit: Option<EntityId>,
+        action: Action,
+    ) -> Result<RoutedOrder, InputError> {
         let index = self.displayed(stamp)?;
         let observed = &self.records[index].view;
         let latest = &self.records.back().ok_or(InputError::StaleFrame)?.view;
@@ -906,11 +944,32 @@ impl World {
                 order: action.order(),
             });
         }
-        let hero = observed
-            .player(slot)
-            .and_then(|p| p.unit)
-            .ok_or(InputError::NoHero)?;
-        self.confirm_target(stamp, hero)?;
+        let own_hero = observed.player(slot).and_then(|p| p.unit);
+        let latest_hero = latest.player(slot).and_then(|p| p.unit);
+        let (actor, wire_unit) = match explicit_unit {
+            Some(id) => {
+                self.confirm_target(stamp, id)?;
+                let obs_unit = observed.unit(id).ok_or(InputError::ChangedBinding)?;
+                let lat_unit = latest.unit(id).ok_or(InputError::ChangedBinding)?;
+                if !unit_controllable_by(obs_unit, slot) || !unit_controllable_by(lat_unit, slot) {
+                    return Err(InputError::ChangedBinding);
+                }
+                let wire = if Some(id) == own_hero && Some(id) == latest_hero {
+                    None
+                } else {
+                    Some(id)
+                };
+                (id, wire)
+            }
+            None => {
+                let hero = own_hero.ok_or(InputError::NoHero)?;
+                self.confirm_target(stamp, hero)?;
+                if latest_hero != Some(hero) {
+                    return Err(InputError::ChangedBinding);
+                }
+                (hero, None)
+            }
+        };
         if let Some(id) = action.target() {
             self.confirm_target(stamp, id)?;
         }
@@ -919,23 +978,32 @@ impl World {
             Action::Learn(s) | Action::Cast(s, _) | Action::ToggleAuto(s) => Some(s),
             _ => None,
         };
-        if latest.player(slot).and_then(|p| p.unit) != Some(hero) {
-            return Err(InputError::ChangedBinding);
-        }
         if let Some(index) = ability {
             let binding =
-                |view: &WorldView| crate::input::Binding::at(view.unit(hero)?, slot, index);
+                |view: &WorldView| crate::input::Binding::at(view.unit(actor)?, slot, index);
             let displayed = binding(observed).ok_or(InputError::InvalidSlot)?;
             if binding(latest) != Some(displayed) {
                 return Err(InputError::ChangedBinding);
             }
         }
         Ok(RoutedOrder {
-            unit: None,
+            unit: wire_unit,
             seen: stamp.tick,
             queued: false,
             order: action.order(),
         })
+    }
+}
+
+/// Whether `seat` is authorized to issue gameplay orders to `unit` under `dotaoss` control rules.
+#[must_use]
+pub fn unit_controllable_by(unit: &dotaoss_proto::UnitView, seat: SlotId) -> bool {
+    if unit.hp <= 0 {
+        return false;
+    }
+    match unit.controllable_by {
+        Some(mask) => (mask & (1_u16 << seat.0)) != 0,
+        None => unit.owner == Some(seat),
     }
 }
 

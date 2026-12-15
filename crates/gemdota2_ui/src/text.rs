@@ -474,6 +474,9 @@ impl Ui {
     pub fn fonts(&self) -> &Fonts {
         &self.fonts
     }
+    pub fn font_set(&self) -> &Arc<Fonts> {
+        &self.fonts
+    }
     pub fn set_fonts(&mut self, fonts: Arc<Fonts>) {
         if Arc::ptr_eq(&fonts, &self.fonts) {
             return;
@@ -612,6 +615,57 @@ impl Fonts {
     pub fn covers(&self, text: &str) -> bool {
         text.graphemes(true)
             .all(|cluster| self.0.iter().any(|face| face.supports(cluster)))
+    }
+
+    /// Resolve a single ASCII glyph (`0-9`, etc.) and horizontal advance in Q26.6 physical pixels
+    /// using the best loaded bold/regular UI face (zero system fonts).
+    #[must_use]
+    pub fn ascii_glyph(&self, ch: char, em_q6: i32) -> Option<(crate::RasterKey, i32)> {
+        if !(1..=4096 * 64).contains(&em_q6) {
+            return None;
+        }
+        let (idx, face) = self
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                !f.italic
+                    && f.font()
+                        .cmap()
+                        .ok()
+                        .and_then(|c| c.map_codepoint(ch))
+                        .is_some_and(|g| g.to_u32() != 0)
+            })
+            .min_by_key(|(_, f)| f.weight.abs_diff(700))
+            .or_else(|| {
+                self.0.iter().enumerate().find(|(_, f)| {
+                    f.font()
+                        .cmap()
+                        .ok()
+                        .and_then(|c| c.map_codepoint(ch))
+                        .is_some_and(|g| g.to_u32() != 0)
+                })
+            })?;
+        let font = face.font();
+        let gid = font.cmap().ok()?.map_codepoint(ch)?;
+        let adv_units = font
+            .hmtx()
+            .ok()
+            .and_then(|h| h.advance(gid))
+            .map(i32::from)
+            .unwrap_or(face.em / 2);
+        let adv_q6 = crate::geometry::div_round(
+            i64::from(em_q6) * i64::from(adv_units),
+            i64::from(face.em.max(1)),
+        );
+        Some((
+            crate::RasterKey {
+                font: FontId(u16::try_from(idx).ok()?),
+                glyph: gid.to_u32(),
+                em: [em_q6, em_q6],
+            },
+            adv_q6,
+        ))
     }
 }
 

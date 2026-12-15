@@ -10,7 +10,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 8] = b"GD2DESC\0";
-pub const DESCRIPTOR_VERSION: u16 = 9;
+pub const DESCRIPTOR_VERSION: u16 = 10;
 pub const MAX_DESCRIPTOR: usize = 8 << 20;
 const MAX_TABLE: usize = 32_768;
 
@@ -265,6 +265,25 @@ pub struct AppearanceBinding {
 }
 wire!(AppearanceBinding { name, appearance });
 
+/// Cooked per-template combat presentation metadata from Dota NPC KV scripts
+/// (`HealthBarOffset` and `ProjectileModel`), zero per-hero hardcoding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnitCombatMeta {
+    pub name: String,
+    /// Positive world-space Z height above ground (`HealthBarOffset` KV; `None` if auto/`-1`).
+    pub health_bar_offset: Option<i16>,
+    /// Compiled auto-attack projectile `.vpcf_c` path (`ProjectileModel` KV).
+    pub projectile_path: Option<String>,
+    /// Cooked auto-attack projectile `ParticleSet` shard link.
+    pub projectile_set: Option<Link<ParticleSet>>,
+}
+wire!(UnitCombatMeta {
+    name,
+    health_bar_offset,
+    projectile_path,
+    projectile_set
+});
+
 /// Cooked `point_camera` entity from a `<DOTAScenePanel map=...>` world archive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneCamera {
@@ -368,6 +387,8 @@ pub struct Descriptor {
     pub ability_fx_params: Vec<AbilityFxParams>,
     /// Template-key (`npc_dota_*`) to cooked `Appearance` link index for on-demand shard fetching.
     pub appearances: Vec<AppearanceBinding>,
+    /// Per-template `HealthBarOffset` and auto-attack `ProjectileModel` metadata from Dota NPC KV.
+    pub unit_combat_meta: Vec<UnitCombatMeta>,
     /// Stock `"default"` framing cooked directly from `scripts/npc/portraits.txt`.
     pub default_portrait: Option<Portrait>,
     /// Standalone `<DOTAScenePanel map=...>` worlds, cameras, and map particle emitters.
@@ -396,6 +417,7 @@ wire!(Descriptor {
     ability_particles,
     ability_fx_params,
     appearances,
+    unit_combat_meta,
     default_portrait,
     scene_worlds,
     ui_particles,
@@ -470,6 +492,7 @@ impl Descriptor {
             self.ability_particles.len(),
             self.ability_fx_params.len(),
             self.appearances.len(),
+            self.unit_combat_meta.len(),
             self.scene_worlds.len(),
             self.ui_particles.len(),
         ];
@@ -489,6 +512,11 @@ impl Descriptor {
         }
         if let Some(portrait) = &self.default_portrait {
             let _ = portrait.validate()?;
+        }
+        for meta in &self.unit_combat_meta {
+            if let Some(path) = &meta.projectile_path {
+                validate_path(path)?;
+            }
         }
         for sw in &self.scene_worlds {
             validate_path(&sw.name)?;

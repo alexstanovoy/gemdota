@@ -1288,13 +1288,14 @@ impl Cast {
         actors
     }
 
-    /// Feed posed pick meshes for all visible units into `picker` (read-only sample of
-    /// existing `Animator`s so pointer/picking cadence never mutates animation state).
+    /// Feed posed pick meshes (and bounding-box fallbacks for towers, buildings, wards, and
+    /// unhydrated rigs) for all visible alive units into `picker` without mutating animation state.
     pub fn consider_posed_units(
         &mut self,
         picker: &mut Picker<'_, '_>,
         frame: &WorldFrame<'_>,
         terrain: &TerrainGrid,
+        health_bar_offsets: &BTreeMap<String, i16>,
     ) {
         let rigs = &mut self.rigs;
         let anims = &self.anims;
@@ -1303,13 +1304,15 @@ impl Cast {
         let at = frame.game_time();
         for unit in frame.units() {
             let obs = unit.observation();
-            let Some(template) = obs.template else {
+            if obs.hp <= 0 {
                 continue;
-            };
-            let Some(rig) = rigs.get_mut(&template) else {
-                continue;
-            };
-            if let Some(mesh) = &mut rig.pick_mesh {
+            }
+            let z: Fixed = terrain.height_at(obs.pos);
+            let mut picked_with_mesh = false;
+            if let Some(template) = obs.template
+                && let Some(rig) = rigs.get_mut(&template)
+                && let Some(mesh) = &mut rig.pick_mesh
+            {
                 let mut sampler = PoseSampler::new(&rig.graph);
                 if let Some(anim) = anims.get(&obs.id)
                     && anim.template == template
@@ -1318,13 +1321,30 @@ impl Cast {
                 {
                     *pose_errors = pose_errors.saturating_add(1);
                 }
-                let z: Fixed = terrain.height_at(obs.pos);
                 if picker
                     .consider(obs.id, mesh, sampler.local(), z, 0)
                     .is_err()
                 {
                     *pick_errors = pick_errors.saturating_add(1);
+                } else {
+                    picked_with_mesh = true;
                 }
+            }
+            if !picked_with_mesh {
+                let radius = obs.bound.max(obs.collision).max(Fixed::from_int(32));
+                let default_h = if dotaoss_core::kind_def(obs.kind).structure {
+                    260
+                } else {
+                    160
+                };
+                let cooked_h = obs
+                    .template
+                    .and_then(|t| t.key())
+                    .and_then(|k| health_bar_offsets.get(k).copied())
+                    .map(i32::from)
+                    .unwrap_or(default_h)
+                    .max(96);
+                picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h), 0);
             }
         }
     }

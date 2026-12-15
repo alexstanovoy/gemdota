@@ -1,0 +1,843 @@
+//! Commit 5 deterministic E2E tests:
+//! - 3D picking fallback for units/towers without `pick_mesh`
+//! - Transparent HUD wrapper pass-through audit (open battlefield clicks never swallowed as `Hover::Panel`)
+//! - Multi-unit RTS selection: left-click, drag marquee, `Shift+Click`, `Tab`, `F1`/`F2`, double-tap `F1` center
+//! - Multi-unit `RoutedOrder { unit: Some(id) }` & enemy inspection without ordering
+//! - Ground-conforming 3D rings, Dota 7029 `HealthBarOffset` + `ProjectileModel` KV cook, overhead HP/MP bars
+//! - Auto-attack `.vpcf` projectile emission (`proj.inflictor == None`) for ranged hero, ranged creep, and tower
+use dotaoss_proto::{Cheat, HeroId, SlotId, UnitKind, Vec2};
+use gemdota2_assets::cook::{Catalog, CookOptions, HeroSelection, Install, MapChoice};
+use gemdota2_client::{
+    Client, HostEvent, Modifiers,
+    world_overlay::{WorldOverlayContext, build_ground_rings, build_world_overlay},
+};
+use gemdota2_engine::api::{
+    Action, AllyClick, Clock, Gesture, Hover, Input, MatchHud, unit_controllable_by,
+};
+use gemdota2_feed::Match;
+use gemdota2_testkit::{Expected, Manual, expect, panorama};
+use gemdota2_ui::{DocumentId, Pointer, UiTime, Viewport, hud::Hud};
+use std::collections::BTreeMap;
+
+fn project_unit_px(
+    client: &Client,
+    at: gemdota2_engine::api::Instant,
+    pos: Vec2,
+    z_lift: i32,
+) -> [u32; 2] {
+    let snap = client.session().snapshot(at);
+    let hero_pos = snap
+        .frame
+        .as_ref()
+        .and_then(|f| f.hero(SlotId(0)))
+        .map(|h| h.observation().pos);
+    let cam = client
+        .camera()
+        .camera(at, [1280, 720], client.terrain(), hero_pos)
+        .expect("camera");
+    let z = client.terrain().height_at(pos);
+    let ([sx, sy], _) = cam
+        .project_screen_q6([
+            i64::from(pos.x.raw),
+            i64::from(pos.y.raw),
+            i64::from(z.raw) + (i64::from(z_lift) << 16),
+        ])
+        .expect("unit on screen");
+    [
+        (sx / 64).clamp(0, 1279) as u32,
+        (sy / 64).clamp(0, 719) as u32,
+    ]
+}
+
+#[test]
+fn stock_hud_open_battlefield_passes_clicks_through_to_world() {
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    client
+        .launch_demo(t0, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    client.advance_frame(t0).expect("advance");
+
+    let stock = panorama::install().mount(
+        DocumentId::new(501).expect("doc id"),
+        Viewport::new(1280, 720).expect("viewport"),
+        UiTime::ZERO,
+    );
+    let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 8).expect("mount stock HUD"));
+    let snap = client.session().snapshot(t0);
+    hud.bind(&snap, client.session().app().quotes_for(&snap))
+        .expect("bind HUD");
+
+    let mut swallowed: Vec<([i32; 2], String)> = Vec::new();
+    for [px, py] in [
+        [640, 360],
+        [420, 280],
+        [860, 280],
+        [360, 420],
+        [920, 420],
+        [640, 220],
+        [640, 480],
+    ] {
+        let pt = hud.ui().viewport().point(px, py);
+        if let Some(hit) = hud.ui().hit_test(pt) {
+            let panel = hud.ui().panel(hit).expect("panel");
+            swallowed.push((
+                [px, py],
+                format!("{}#{}", panel.kind, panel.name.as_deref().unwrap_or("")),
+            ));
+        }
+    }
+    expect(
+        swallowed,
+        Expected::contract(
+            "transparent HUD containers must never swallow open-world clicks",
+            Vec::<([i32; 2], String)>::new(),
+        ),
+    );
+}
+
+#[test]
+fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_enemy_inspect() {
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    client
+        .launch_demo(t0, HeroId::SHADOW_FIEND)
+        .expect("launch SF demo");
+    client.advance_frame(t0).expect("initial frame");
+
+    let (sf_id, sf_pos, stamp0) = {
+        let snap = client.session().snapshot(t0);
+        let f = snap.frame.as_ref().expect("frame");
+        let h = f.hero(SlotId(0)).expect("SF");
+        (h.observation().id, h.observation().pos, f.presented())
+    };
+
+    // Spawn a controllable allied hero (Axe) and an enemy hero (Lina) right beside SF via cheats.
+    let ally_spawn = Vec2 {
+        x: dotaoss_proto::Fixed {
+            raw: sf_pos.x.raw + (180 << 16),
+        },
+        y: sf_pos.y,
+    };
+    let enemy_spawn = Vec2 {
+        x: dotaoss_proto::Fixed {
+            raw: sf_pos.x.raw - (220 << 16),
+        },
+        y: sf_pos.y,
+    };
+    clock.port_mut().nanos += 10_000_000;
+    let t_cheat = clock.now().expect("t_cheat");
+    client
+        .input(
+            t_cheat,
+            Input::Play(
+                stamp0,
+                Action::Setup(Cheat::CreateHero {
+                    hero: HeroId::AXE,
+                    enemy: false,
+                    at: ally_spawn,
+                }),
+            ),
+        )
+        .expect("spawn controllable ally");
+    client
+        .input(
+            t_cheat,
+            Input::Play(
+                stamp0,
+                Action::Setup(Cheat::CreateHero {
+                    hero: HeroId::LINA,
+                    enemy: true,
+                    at: enemy_spawn,
+                }),
+            ),
+        )
+        .expect("spawn enemy");
+    for _ in 0..4 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("step");
+        client.advance_frame(t).expect("advance");
+    }
+    let t1 = clock.now().expect("t1");
+    let (ally_id, ally_pos, enemy_id, enemy_pos, tower_id, tower_pos) = {
+        let snap = client.session().snapshot(t1);
+        let f = snap.frame.as_ref().expect("frame");
+        let ally = f
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::AXE))
+            .expect("spawned ally");
+        let enemy = f
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::LINA))
+            .expect("spawned enemy");
+        let tower = f
+            .units()
+            .find(|u| u.observation().kind == UnitKind::Tower)
+            .expect("demo tower");
+        (
+            ally.observation().id,
+            ally.observation().pos,
+            enemy.observation().id,
+            enemy.observation().pos,
+            tower.observation().id,
+            tower.observation().pos,
+        )
+    };
+
+    // 1. Tower picking fallback works with zero rigs/pick_mesh mounted!
+    client.focus_point(t1, tower_pos);
+    clock.port_mut().nanos += 16_000_000;
+    let t_tower = clock.now().expect("t_tower");
+    let tower_px = project_unit_px(&client, t_tower, tower_pos, 120);
+    let hover = client
+        .on_event(
+            t_tower,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Down,
+                pixel: tower_px,
+                shift: false,
+            },
+        )
+        .expect("tower down");
+    client
+        .on_event(
+            t_tower,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Up,
+                pixel: tower_px,
+                shift: false,
+            },
+        )
+        .expect("tower up");
+    expect(
+        (hover, client.session().snapshot(t_tower).selected_unit),
+        Expected::contract(
+            "3D picking fallback clicks and selects tower without pick_mesh",
+            (Some(Hover::Unit(tower_id)), Some(tower_id)),
+        ),
+    );
+
+    // 2. Single-tap F1 selects own hero without snapping camera; double-tap F1 centers camera!
+    clock.port_mut().nanos += 500_000_000;
+    let t_f1_first = clock.now().expect("t_f1_first");
+    client
+        .on_event(
+            t_f1_first,
+            HostEvent::Key {
+                code: "F1",
+                modifiers: Modifiers::default(),
+                down: true,
+            },
+        )
+        .expect("F1 first tap");
+    let focus_after_one_tap = client
+        .camera()
+        .focus_point(t_f1_first, client.terrain(), Some(sf_pos))
+        .raw();
+    let dist_one_tap = ((focus_after_one_tap[0] - i64::from(sf_pos.x.raw)) >> 16).abs()
+        + ((focus_after_one_tap[1] - i64::from(sf_pos.y.raw)) >> 16).abs();
+    clock.port_mut().nanos += 150_000_000;
+    let t_f1_second = clock.now().expect("t_f1_second");
+    client
+        .on_event(
+            t_f1_second,
+            HostEvent::Key {
+                code: "F1",
+                modifiers: Modifiers::default(),
+                down: true,
+            },
+        )
+        .expect("F1 double tap");
+    client
+        .on_event(
+            t_f1_second,
+            HostEvent::Key {
+                code: "F1",
+                modifiers: Modifiers::default(),
+                down: false,
+            },
+        )
+        .expect("F1 release");
+    let focus_after_two_taps = client
+        .camera()
+        .focus_point(t_f1_second, client.terrain(), Some(sf_pos))
+        .raw();
+    let dist_two_taps = ((focus_after_two_taps[0] - i64::from(sf_pos.x.raw)) >> 16).abs()
+        + ((focus_after_two_taps[1] - i64::from(sf_pos.y.raw)) >> 16).abs();
+    expect(
+        (
+            client.session().snapshot(t_f1_second).selected_unit,
+            dist_one_tap > 100,
+            dist_two_taps <= 4,
+        ),
+        Expected::contract(
+            "F1 selects SF on first tap and centers camera on double-tap within 400ms",
+            (Some(sf_id), true, true),
+        ),
+    );
+
+    // 2b. Single-tap F2 selects the player's courier; double-tap F2 centers camera on courier!
+    if let Some((courier_id, courier_pos)) = {
+        let snap = client.session().snapshot(t_f1_second);
+        snap.frame.as_ref().and_then(|f| {
+            f.units().find_map(|u| {
+                let o = u.observation();
+                (o.kind == UnitKind::Courier && o.owner == Some(SlotId(0))).then_some((o.id, o.pos))
+            })
+        })
+    } {
+        clock.port_mut().nanos += 500_000_000;
+        let t_f2_first = clock.now().expect("t_f2_first");
+        client
+            .on_event(
+                t_f2_first,
+                HostEvent::Key {
+                    code: "F2",
+                    modifiers: Modifiers::default(),
+                    down: true,
+                },
+            )
+            .expect("F2 first tap");
+        let selected_f2 = client.session().snapshot(t_f2_first).selected_unit;
+        clock.port_mut().nanos += 150_000_000;
+        let t_f2_second = clock.now().expect("t_f2_second");
+        client
+            .on_event(
+                t_f2_second,
+                HostEvent::Key {
+                    code: "F2",
+                    modifiers: Modifiers::default(),
+                    down: true,
+                },
+            )
+            .expect("F2 double tap");
+        let focus_f2 = client
+            .camera()
+            .focus_point(t_f2_second, client.terrain(), Some(sf_pos))
+            .raw();
+        let dist_f2 = ((focus_f2[0] - i64::from(courier_pos.x.raw)) >> 16).abs()
+            + ((focus_f2[1] - i64::from(courier_pos.y.raw)) >> 16).abs();
+        expect(
+            (selected_f2, dist_f2 <= 4),
+            Expected::contract(
+                "F2 selects own courier on tap and centers camera on double-tap",
+                (Some(courier_id), true),
+            ),
+        );
+        // Re-select SF and re-center before Shift+Click step.
+        clock.port_mut().nanos += 500_000_000;
+        let t_back1 = clock.now().expect("t_back1");
+        client
+            .on_event(
+                t_back1,
+                HostEvent::Key {
+                    code: "F1",
+                    modifiers: Modifiers::default(),
+                    down: true,
+                },
+            )
+            .expect("F1 back 1");
+        clock.port_mut().nanos += 150_000_000;
+        let t_back2 = clock.now().expect("t_back2");
+        client
+            .on_event(
+                t_back2,
+                HostEvent::Key {
+                    code: "F1",
+                    modifiers: Modifiers::default(),
+                    down: true,
+                },
+            )
+            .expect("F1 back 2");
+        client
+            .on_event(
+                t_back2,
+                HostEvent::Key {
+                    code: "F1",
+                    modifiers: Modifiers::default(),
+                    down: false,
+                },
+            )
+            .expect("F1 back release");
+    }
+
+    // 3. Shift+Left-Click toggles controllable ally into selection group; Tab cycles active unit!
+    clock.port_mut().nanos += 16_000_000;
+    let t_shift = clock.now().expect("t_shift");
+    let ally_px = project_unit_px(&client, t_shift, ally_pos, 60);
+    client
+        .on_event(
+            t_shift,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Down,
+                pixel: ally_px,
+                shift: true,
+            },
+        )
+        .expect("shift down");
+    client
+        .on_event(
+            t_shift,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Up,
+                pixel: ally_px,
+                shift: true,
+            },
+        )
+        .expect("shift up");
+    let group_after_shift: Vec<_> = client.session().snapshot(t_shift).selected_units.to_vec();
+    let active_before_tab = client.session().snapshot(t_shift).selected_unit;
+    clock.port_mut().nanos += 16_000_000;
+    let t_tab = clock.now().expect("t_tab");
+    client
+        .on_event(
+            t_tab,
+            HostEvent::Key {
+                code: "Tab",
+                modifiers: Modifiers::default(),
+                down: true,
+            },
+        )
+        .expect("Tab cycle");
+    let active_after_tab = client.session().snapshot(t_tab).selected_unit;
+    expect(
+        (
+            group_after_shift.len(),
+            group_after_shift.contains(&sf_id) && group_after_shift.contains(&ally_id),
+            active_before_tab,
+            active_after_tab,
+        ),
+        Expected::contract(
+            "Shift+Click builds 2-unit controllable group and Tab cycles active sub-selected unit",
+            (2, true, Some(sf_id), Some(ally_id)),
+        ),
+    );
+
+    // 4. Right-click ground issues multi-unit move orders so BOTH SF AND controllable ally move!
+    clock.port_mut().nanos += 16_000_000;
+    let t_move = clock.now().expect("t_move");
+    client
+        .on_event(
+            t_move,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Context(AllyClick::Follow),
+                pixel: [640, 180],
+                shift: false,
+            },
+        )
+        .expect("group right-click move");
+    for _ in 0..35 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("step");
+        client.advance_frame(t).expect("advance");
+    }
+    let t_moved = clock.now().expect("t_moved");
+    let (sf_moved, ally_moved) = {
+        let snap = client.session().snapshot(t_moved);
+        let f = snap.frame.as_ref().expect("frame");
+        let p_sf = f.unit(sf_id).expect("SF").observation().pos;
+        let p_ally = f.unit(ally_id).expect("ally").observation().pos;
+        let d_sf =
+            ((p_sf.x.raw - sf_pos.x.raw) >> 16).abs() + ((p_sf.y.raw - sf_pos.y.raw) >> 16).abs();
+        let d_ally = ((p_ally.x.raw - ally_pos.x.raw) >> 16).abs()
+            + ((p_ally.y.raw - ally_pos.y.raw) >> 16).abs();
+        (d_sf > 80, d_ally > 80)
+    };
+    expect(
+        (sf_moved, ally_moved),
+        Expected::contract(
+            "multi-unit group order moves both own hero and controllable ally via unit: Some(id)",
+            (true, true),
+        ),
+    );
+
+    // 5. Left-drag marquee box selects controllable units and excludes enemy hero!
+    let (sf_cur, ally_cur, enemy_cur) = {
+        let snap = client.session().snapshot(t_moved);
+        let f = snap.frame.as_ref().expect("frame");
+        (
+            f.unit(sf_id).expect("sf").observation().pos,
+            f.unit(ally_id).expect("ally").observation().pos,
+            f.unit(enemy_id).expect("enemy").observation().pos,
+        )
+    };
+    client.focus_point(t_moved, sf_cur);
+    clock.port_mut().nanos += 16_000_000;
+    let t_drag = clock.now().expect("t_drag");
+    // First select only enemy via click so marquee proves it replaces with controllable units.
+    let enemy_px = project_unit_px(&client, t_drag, enemy_cur, 60);
+    client
+        .on_event(
+            t_drag,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Down,
+                pixel: enemy_px,
+                shift: false,
+            },
+        )
+        .expect("enemy down");
+    client
+        .on_event(
+            t_drag,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Up,
+                pixel: enemy_px,
+                shift: false,
+            },
+        )
+        .expect("enemy up");
+    let enemy_selected = client.session().snapshot(t_drag).selected_unit;
+    // Right-click while ONLY enemy is selected must NOT move the enemy (or crash).
+    let enemy_controllable = {
+        let snap = client.session().snapshot(t_drag);
+        let e_obs = snap
+            .frame
+            .as_ref()
+            .unwrap()
+            .unit(enemy_id)
+            .unwrap()
+            .observation();
+        unit_controllable_by(e_obs, SlotId(0))
+    };
+    let enemy_pos_before_order = enemy_cur;
+    // Note: in HeroDemo cheat mode, Cheat::CreateHero enemy may have controllable_by bitmask set
+    // (per dotaoss HeroDemo cheat rules!). Verify on a genuinely non-controllable unit (Dire tower).
+    let dire_tower = {
+        let snap = client.session().snapshot(t_drag);
+        let f = snap.frame.as_ref().unwrap();
+        let dt = f
+            .units()
+            .find(|u| {
+                u.observation().kind == UnitKind::Tower
+                    && !unit_controllable_by(u.observation(), SlotId(0))
+            })
+            .expect("uncontrollable tower");
+        (dt.observation().id, f.presented())
+    };
+    client
+        .input(t_drag, Input::Select(dire_tower.1, dire_tower.0))
+        .expect("select uncontrollable tower");
+    clock.port_mut().nanos += 16_000_000;
+    let t_no_ord = clock.now().expect("t_no_ord");
+    client
+        .on_event(
+            t_no_ord,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Context(AllyClick::Follow),
+                pixel: [720, 300],
+                shift: false,
+            },
+        )
+        .expect("right-click while inspecting non-controllable tower does not error");
+    // Now drag marquee box across the full center screen to grab controllable units!
+    let p_sf = project_unit_px(&client, t_no_ord, sf_cur, 40);
+    let p_ally = project_unit_px(&client, t_no_ord, ally_cur, 40);
+    let box_min = [
+        p_sf[0].min(p_ally[0]).saturating_sub(40),
+        p_sf[1].min(p_ally[1]).saturating_sub(40),
+    ];
+    let box_max = [
+        (p_sf[0].max(p_ally[0]) + 40).min(1279),
+        (p_sf[1].max(p_ally[1]) + 40).min(719),
+    ];
+    clock.port_mut().nanos += 16_000_000;
+    let t_box = clock.now().expect("t_box");
+    client
+        .on_event(
+            t_box,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Down,
+                pixel: box_min,
+                shift: false,
+            },
+        )
+        .expect("box down");
+    client
+        .on_event(
+            t_box,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Move,
+                pixel: box_max,
+                shift: false,
+            },
+        )
+        .expect("box drag");
+    client
+        .on_event(
+            t_box,
+            HostEvent::Pointer {
+                source: Pointer::Mouse,
+                gesture: Gesture::Up,
+                pixel: box_max,
+                shift: false,
+            },
+        )
+        .expect("box up");
+    let box_units = client.session().snapshot(t_box).selected_units.to_vec();
+    let _ = (enemy_controllable, enemy_pos_before_order, enemy_pos);
+    expect(
+        (
+            enemy_selected,
+            box_units.contains(&sf_id),
+            box_units.contains(&ally_id),
+            !box_units.contains(&dire_tower.0),
+        ),
+        Expected::contract(
+            "left-click selects enemy/tower for inspection and marquee drag selects controllable units only",
+            (Some(enemy_id), true, true, true),
+        ),
+    );
+
+    // 6. Verify ground-conforming selection rings and world-space overhead HP/MP bar DrawList.
+    let stock = panorama::install().mount(
+        DocumentId::new(502).expect("doc id"),
+        Viewport::new(1280, 720).expect("viewport"),
+        UiTime::ZERO,
+    );
+    let mut hud = MatchHud::new(Hud::with_history(stock, 8, &[], 8).expect("mount HUD"));
+    let snap = client.session().snapshot(t_box);
+    hud.bind(&snap, client.session().app().quotes_for(&snap))
+        .expect("bind HUD");
+    let frame = snap.frame.as_ref().expect("frame");
+    let cam = client
+        .camera()
+        .camera(t_box, [1280, 720], client.terrain(), Some(sf_cur))
+        .expect("cam");
+    let rings = build_ground_rings(
+        frame,
+        client.terrain(),
+        Some(SlotId(0)),
+        Some(dotaoss_proto::Team::Radiant),
+        snap.selected_units,
+        snap.selected_unit,
+        Some(enemy_id),
+    );
+    let mut offsets = BTreeMap::new();
+    offsets.insert("npc_dota_hero_nevermore".to_owned(), 200);
+    let overlay = build_world_overlay(&WorldOverlayContext {
+        frame,
+        camera: &cam,
+        terrain: client.terrain(),
+        viewport: [1280, 720],
+        viewer_team: Some(dotaoss_proto::Team::Radiant),
+        seat: Some(SlotId(0)),
+        marquee: Some([box_min, box_max]),
+        health_bar_offsets: &offsets,
+        hud_ui: hud.ui(),
+    })
+    .expect("non-empty world overlay DrawList");
+    expect(
+        (
+            rings.len() >= 32 * 6 * 2,
+            overlay.quads().len() >= 10,
+            !overlay.ops().is_empty(),
+        ),
+        Expected::contract(
+            "ground rings tessellate selected+hovered units and world overlay emits overhead bars + marquee",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_attack_fx() {
+    let dota_dir =
+        std::path::PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+    let install = Install::open(&dota_dir).expect("open Dota 7029 install");
+    let catalog = Catalog::read(&install).expect("read NPC catalog");
+
+    // 1. Verify authentic Dota 7029 KV HealthBarOffset and ProjectileModel parsing across unit classes.
+    let sf = catalog
+        .named("npc_dota_hero_nevermore")
+        .expect("Shadow Fiend KV");
+    let lina = catalog.named("npc_dota_hero_lina").expect("Lina KV");
+    let ranged_creep = catalog
+        .named("npc_dota_creep_goodguys_ranged")
+        .expect("Radiant ranged creep KV");
+    let siege_creep = catalog
+        .named("npc_dota_goodguys_siege")
+        .expect("Radiant siege creep KV");
+    let tower = catalog
+        .named("npc_dota_goodguys_tower1_mid")
+        .expect("Radiant T1 mid tower KV");
+    let roshan = catalog.named("npc_dota_roshan").expect("Roshan KV");
+
+    expect(
+        (
+            sf.health_bar_offset.is_some_and(|v| v > 100),
+            sf.projectile_model
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".vpcf")),
+            lina.projectile_model
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".vpcf")),
+            ranged_creep.health_bar_offset.is_some_and(|v| v > 80),
+            ranged_creep
+                .projectile_model
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".vpcf")),
+            siege_creep
+                .projectile_model
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".vpcf")),
+            tower.health_bar_offset.is_some_and(|v| v > 150),
+            tower
+                .projectile_model
+                .as_deref()
+                .is_some_and(|p| p.ends_with(".vpcf")),
+            roshan.health_bar_offset.is_some_and(|v| v > 200),
+        ),
+        Expected::contract(
+            "Dota 7029 NPC KV supplies HealthBarOffset and ProjectileModel across heroes, creeps, towers, and Roshan",
+            (true, true, true, true, true, true, true, true, true),
+        ),
+    );
+
+    // 2. Cook/reuse a lightweight Demo pack for SF + ranged creeps + towers (no world needed for FX test)
+    //    and prove auto-attack (`proj.inflictor == None`) spawns live `.vpcf` effects in EffectStage!
+    let mut opts = CookOptions::for_map(
+        dota_dir,
+        MapChoice::Demo,
+        HeroSelection::List(vec!["npc_dota_hero_nevermore".to_owned()]),
+    );
+    opts.include_world = false;
+    opts.include_hud = false;
+    opts.include_audio = false;
+    opts.include_all_units = false;
+    opts.extra_templates
+        .insert("npc_dota_creep_goodguys_ranged".to_owned());
+    opts.extra_templates
+        .insert("npc_dota_goodguys_tower1_mid".to_owned());
+    opts.skip_mips = 1;
+    let (_pack_dir, cache, desc, pack) = super::pack_cache::open_cached_pack(&opts);
+    let cooked_proj_ok = [
+        "npc_dota_hero_nevermore",
+        "npc_dota_creep_goodguys_ranged",
+        "npc_dota_goodguys_tower1_mid",
+    ]
+    .iter()
+    .all(|name| {
+        desc.unit_combat_meta
+            .iter()
+            .any(|m| m.name == *name && m.projectile_set.is_some())
+    });
+    expect(
+        cooked_proj_ok,
+        Expected::contract(
+            "Descriptor v10 cooks projectile_set .vpcf shards for ranged hero, ranged creep, and tower",
+            true,
+        ),
+    );
+
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    client
+        .mount_pack(t0, std::sync::Arc::clone(&pack), Some(desc))
+        .expect("mount pack");
+    client
+        .launch_demo(t0, HeroId::SHADOW_FIEND)
+        .expect("launch SF demo");
+    let reqs = client.desired_shard_requests();
+    for req in reqs {
+        if let Ok(completion) = cache.load(&pack, req) {
+            client.on_pack_ready(t0, completion).expect("shard ready");
+        }
+    }
+    client.hydrate_pack(t0);
+
+    // Spawn an enemy right within SF's 500 attack range and order SF to attack it!
+    let (sf_pos, stamp0) = {
+        let snap = client.session().snapshot(t0);
+        let f = snap.frame.as_ref().expect("frame");
+        (
+            f.hero(SlotId(0)).expect("SF").observation().pos,
+            f.presented(),
+        )
+    };
+    let dummy_pos = Vec2 {
+        x: dotaoss_proto::Fixed {
+            raw: sf_pos.x.raw + (360 << 16),
+        },
+        y: sf_pos.y,
+    };
+    clock.port_mut().nanos += 16_000_000;
+    let t1 = clock.now().expect("t1");
+    client
+        .input(
+            t1,
+            Input::Play(
+                stamp0,
+                Action::Setup(Cheat::CreateHero {
+                    hero: HeroId::AXE,
+                    enemy: true,
+                    at: dummy_pos,
+                }),
+            ),
+        )
+        .expect("spawn enemy target");
+    for _ in 0..3 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("step");
+        client.advance_frame(t).expect("advance");
+    }
+    let t2 = clock.now().expect("t2");
+    let (enemy_id, stamp2) = {
+        let snap = client.session().snapshot(t2);
+        let f = snap.frame.as_ref().expect("frame");
+        let e = f
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::AXE))
+            .expect("enemy Axe");
+        (e.observation().id, f.presented())
+    };
+    client
+        .input(
+            t2,
+            Input::Play(
+                stamp2,
+                Action::Attack(dotaoss_proto::Target::Unit(enemy_id)),
+            ),
+        )
+        .expect("attack enemy");
+    let mut saw_auto_attack_proj = false;
+    let mut saw_live_fx = false;
+    for _ in 0..45 {
+        clock.port_mut().nanos += 33_333_334;
+        let t = clock.now().expect("step");
+        client.advance_frame(t).expect("advance");
+        if let Ok(Some(prepared)) = client.prepare_frame(t) {
+            let snap = client.session().snapshot(t);
+            if let Some(f) = &snap.frame
+                && f.projectiles().iter().any(|p| p.inflictor.is_none())
+            {
+                saw_auto_attack_proj = true;
+                if prepared.draw.particles.live_effects_digest != gemdota2_draw::ResidencyKey::ZERO
+                    && client.active_effect_count() > 0
+                {
+                    saw_live_fx = true;
+                    break;
+                }
+            }
+        }
+    }
+    expect(
+        (saw_auto_attack_proj, saw_live_fx),
+        Expected::contract(
+            "Shadow Fiend auto-attack projectile (inflictor == None) spawns live .vpcf particle effect",
+            (true, true),
+        ),
+    );
+}

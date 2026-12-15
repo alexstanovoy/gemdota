@@ -52,6 +52,7 @@ pub mod api {
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
         Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,
         Windup, World, WorldError, WorldFrame, ability_key, collect_team_sight,
+        unit_controllable_by,
     };
     pub use dotaoss_core::ShopAccess;
     pub const PRODUCT_SAFE: bool =

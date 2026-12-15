@@ -915,6 +915,34 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         )?;
     }
 
+    let mut unit_combat_meta: Vec<crate::UnitCombatMeta> = Vec::new();
+    for template in catalog.iter() {
+        let mut projectile_path = None;
+        let mut projectile_set = None;
+        if options.include_particles
+            && cooked_appearances.contains(&template.name)
+            && let Some(raw_proj) = template.projectile_model.as_deref()
+        {
+            let norm = normalize_asset_path(raw_proj);
+            if install.contains_resource(&norm) {
+                let link = plan.particle(&norm, Class::Hero)?;
+                projectile_path = Some(compiled(&norm));
+                projectile_set = Some(link);
+                particle_count += 1;
+            }
+        }
+        if template.health_bar_offset.is_some() || projectile_set.is_some() {
+            unit_combat_meta.push(crate::UnitCombatMeta {
+                name: template.name.clone(),
+                health_bar_offset: template.health_bar_offset,
+                projectile_path,
+                projectile_set,
+            });
+        }
+    }
+    unit_combat_meta.sort_by(|a, b| a.name.cmp(&b.name));
+    unit_combat_meta.dedup_by(|a, b| a.name == b.name);
+
     if options.include_audio {
         sound_bank = cook_sound_bank(
             &install,
@@ -967,6 +995,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         ability_particles,
         ability_fx_params,
         appearances,
+        unit_combat_meta,
         default_portrait,
         scene_worlds,
         ui_particles,

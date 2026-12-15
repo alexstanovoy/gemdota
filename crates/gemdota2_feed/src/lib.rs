@@ -552,13 +552,11 @@ impl SessionPort for Session {
             .and_then(Seat::session_mut)
             .ok_or(Fault::NotSeated)?;
         let mut ready = session.seated().map_err(Fault::from_issue)?;
-        let mut request = match order.unit() {
-            Some(unit) => IssuedOrder::courier(unit, order.order()),
-            None => IssuedOrder::hero(order.order()),
+        let request = IssuedOrder {
+            unit: order.unit(),
+            order: order.order(),
+            queue: order.queued(),
         };
-        if order.queued() {
-            request = request.queued();
-        }
         match ready.issue(
             request,
             dotaoss_proto::Tick::new(order.seen()),

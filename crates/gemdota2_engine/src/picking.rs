@@ -132,6 +132,23 @@ impl Camera {
         Ok(add(self.eye.0, world(self.axes, ray)))
     }
 
+    /// Project a Q16.16 world-space point into top-left physical screen Q26.6 pixel coordinates
+    /// plus forward depth in Q16.16 world units (`None` if behind the camera plane).
+    #[must_use]
+    pub fn project_screen_q6(&self, point: [i64; 3]) -> Option<([i32; 2], i64)> {
+        let [x, y, depth] = local(self.axes, sub(point, self.eye.0));
+        if depth <= 0 {
+            return None;
+        }
+        let px = i64::try_from(i128::from(x) * i128::from(self.focal) / i128::from(depth)).ok()?
+            + i64::from(self.size[0]) * 32;
+        let py = i64::try_from(i128::from(-y) * i128::from(self.focal) / i128::from(depth)).ok()?
+            + i64::from(self.size[1]) * 32;
+        let sx = i32::try_from(px).ok()?;
+        let sy = i32::try_from(py).ok()?;
+        Some(([sx, sy], depth))
+    }
+
     fn project(&self, point: Vector) -> Option<[i64; 2]> {
         let [x, y, depth] = local(self.axes, sub(point, self.eye.0));
         if depth <= 0 {
@@ -344,6 +361,7 @@ pub struct Picker<'f, 'w> {
     end: Vector,
     body: Option<(BodyRank, u64)>,
     building: Option<(u64, EntityId)>,
+    active_unit: Option<EntityId>,
 }
 
 impl<'w> WorldFrame<'w> {
@@ -372,6 +390,7 @@ impl<'w> WorldFrame<'w> {
             end,
             body: None,
             building: None,
+            active_unit: None,
         })
     }
 }
@@ -424,17 +443,31 @@ impl Picker<'_, '_> {
         ))
     }
 
+    pub fn set_active_unit(&mut self, unit: Option<EntityId>) {
+        self.active_unit = unit;
+    }
+
     pub fn context(
         &self,
         seat: dotaoss_proto::SlotId,
         allies: AllyClick,
     ) -> Result<Input, PickError> {
-        let actor = self
-            .frame
-            .hero(seat)
-            .ok_or(PickError::NoHero)?
-            .observation();
-        if let Some(hit) = self.hit()
+        self.context_for(seat, allies, self.active_unit)
+    }
+
+    pub fn context_for(
+        &self,
+        seat: dotaoss_proto::SlotId,
+        allies: AllyClick,
+        active_unit: Option<EntityId>,
+    ) -> Result<Input, PickError> {
+        let actor = active_unit
+            .and_then(|id| self.frame.unit(id))
+            .map(|u| u.observation())
+            .filter(|u| crate::world::unit_controllable_by(u, seat))
+            .or_else(|| self.frame.hero(seat).map(|h| h.observation()));
+        if let Some(actor) = actor
+            && let Some(hit) = self.hit()
             && hit.id != actor.id
         {
             let target = self
@@ -447,6 +480,8 @@ impl Picker<'_, '_> {
             if allies == AllyClick::Follow {
                 return Ok(Input::Play(hit.stamp, Action::Follow(hit.id)));
             }
+        } else if actor.is_none() {
+            return Err(PickError::NoHero);
         }
         Ok(Input::Play(
             self.frame.presented(),
@@ -507,6 +542,58 @@ impl Picker<'_, '_> {
             }
         }
         let Some(depth) = best else { return Ok(()) };
+        self.record_hit(unit, id, depth, screen, preference);
+        Ok(())
+    }
+
+    /// World-space bounding cylinder/box picking fallback for visible units without a
+    /// skinned `PickMesh` (towers, barracks, ancient, wards, buildings, unhydrated rigs).
+    pub fn consider_bounds(
+        &mut self,
+        id: EntityId,
+        height: Fixed,
+        radius: Fixed,
+        vertical_extent: Fixed,
+        preference: u8,
+    ) {
+        let Some(sample) = self.frame.unit(id) else {
+            return;
+        };
+        let unit = sample.observation();
+        if unit.hp <= 0 {
+            return;
+        }
+        let transform = sample.transform();
+        let origin = [transform.xy[0], transform.xy[1], height.raw].map(i64::from);
+        let r = i64::from(radius.raw.max(32 << 16));
+        let h = i64::from(vertical_extent.raw.max(64 << 16));
+        let corners = [[-r, -r, 0], [r, r, h]];
+        let local_eye = sub(self.camera.eye.0, origin);
+        let local_end = sub(self.end, origin);
+        let Some(depth) = entry(local_eye, local_end, corners) else {
+            return;
+        };
+        let mut screen = Bounds {
+            min: [i64::MAX; 2],
+            max: [i64::MIN; 2],
+        };
+        for bits in 0usize..8 {
+            let vertex = from_fn(|i| corners[(bits >> i) & 1][i]);
+            if let Some(p) = self.camera.project(add(origin, vertex)) {
+                screen.include(p);
+            }
+        }
+        self.record_hit(unit, id, depth, screen, preference);
+    }
+
+    fn record_hit(
+        &mut self,
+        unit: &dotaoss_proto::UnitView,
+        id: EntityId,
+        depth: u64,
+        screen: Bounds,
+        preference: u8,
+    ) {
         if dotaoss_core::kind_def(unit.kind).structure {
             let rank = (depth, id);
             if self.building.is_none_or(|prior| rank < prior) {
@@ -523,7 +610,6 @@ impl Picker<'_, '_> {
                 self.body = Some((rank, depth));
             }
         }
-        Ok(())
     }
 
     pub fn hit(&self) -> Option<Picked> {
@@ -550,6 +636,9 @@ impl Picked {
     }
     pub fn select(self) -> Input {
         Input::Select(self.stamp, self.id)
+    }
+    pub fn toggle_select(self) -> Input {
+        Input::ToggleSelect(self.stamp, self.id)
     }
     pub fn cast(self, slot: dotaoss_proto::AbilitySlot) -> Input {
         Input::Play(

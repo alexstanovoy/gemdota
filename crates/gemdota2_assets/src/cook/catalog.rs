@@ -25,6 +25,10 @@ pub struct UnitTemplate {
     pub placement: Option<Placement>,
     pub anim: AnimBindings,
     pub hero_meta: Option<HeroScriptMeta>,
+    /// Positive world-space Z height above ground from Dota KV `HealthBarOffset` (`-1` = auto).
+    pub health_bar_offset: Option<i16>,
+    /// Auto-attack `.vpcf` projectile path from Dota KV `ProjectileModel`.
+    pub projectile_model: Option<String>,
 }
 
 #[derive(Default)]
@@ -63,6 +67,12 @@ impl Catalog {
                 }
             }
         }
+        let hero_base_key = definitions
+            .iter()
+            .find_map(|(&k, &(h, _))| (h && k.ends_with("_base")).then_some(k));
+        let unit_base_key = definitions
+            .iter()
+            .find_map(|(&k, &(h, _))| (!h && k.ends_with("_base")).then_some(k));
         let mut catalog = Self::default();
         for (&name, &(is_hero, entry)) in &definitions {
             let hero = if is_hero {
@@ -87,6 +97,25 @@ impl Catalog {
             let scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
             let anim = extract_anim_bindings(&definitions, name, entry, global_abilities)?;
             let hero_meta = hero.map(|id| extract_hero_meta(name, id.value(), entry));
+            let base_key = if is_hero {
+                hero_base_key
+            } else {
+                unit_base_key
+            };
+            let health_bar_offset = inherit(&definitions, name, "HealthBarOffset")?
+                .or_else(|| {
+                    base_key.and_then(|bk| {
+                        definitions
+                            .get(bk)
+                            .and_then(|(_, kv)| kv.trimmed("HealthBarOffset"))
+                    })
+                })
+                .and_then(|s| s.trim().parse::<i16>().ok())
+                .filter(|&v| v > 0);
+            let projectile_model = inherit(&definitions, name, "ProjectileModel")?
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "0")
+                .map(str::to_owned);
             catalog.templates.push(UnitTemplate {
                 id: TemplateId::named(name),
                 name: name.to_owned(),
@@ -97,6 +126,8 @@ impl Catalog {
                 placement: None,
                 anim,
                 hero_meta,
+                health_bar_offset,
+                projectile_model,
             });
         }
         Ok(catalog)
@@ -151,6 +182,8 @@ impl Catalog {
                     placement: Some(placement),
                     anim: AnimBindings::default(),
                     hero_meta: None,
+                    health_bar_offset: None,
+                    projectile_model: None,
                 });
             }
         }

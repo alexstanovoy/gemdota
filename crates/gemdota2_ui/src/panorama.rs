@@ -406,6 +406,17 @@ impl Panorama {
         force_full: bool,
         mut resolve: impl FnMut(&Source) -> Option<PaintRegion>,
     ) -> Result<(), PanoramaError> {
+        // Pack primary document glyphs before any composited underlay document (e.g., world-space
+        // overhead badges) so primary HUD glyph atlas coordinates stay invariant across
+        // camera/terrain/invalidation history.
+        let primary_doc = list.document();
+        for q in list.quads() {
+            if q.panel.document == primary_doc
+                && let Source::Glyph { key, .. } = &q.source
+            {
+                let _ = self.glyph_into(*key, &mut cut.masks)?;
+            }
+        }
         let has_fallback = self.fallback_layers.iter().any(Option::is_some);
         if has_fallback {
             cut.quads.clear();

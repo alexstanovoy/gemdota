@@ -40,6 +40,8 @@ mod scenarios {
     mod residency;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod roster_sweep;
+    #[cfg(feature = "cook")]
+    mod rts_playability;
     mod scene;
     mod shop;
     mod team;

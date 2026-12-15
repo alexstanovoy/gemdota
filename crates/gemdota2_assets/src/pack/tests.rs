@@ -152,7 +152,7 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         );
     }
 
-    for old_ver in 1_u16..=8_u16 {
+    for old_ver in 1_u16..=9_u16 {
         let mut desc_old = b"GD2DESC\0".to_vec();
         old_ver.write(&mut desc_old);
         desc_old.extend(blake3::hash(&desc_old).as_bytes());
@@ -160,7 +160,7 @@ fn older_pack_and_descriptor_versions_rejected_with_specific_error() {
         assert!(matches!(desc_err, Error::DescriptorVersion(v) if v == old_ver));
         assert_eq!(
             desc_err.to_string(),
-            format!("descriptor schema {old_ver}, expected 9")
+            format!("descriptor schema {old_ver}, expected 10")
         );
     }
 }
@@ -433,6 +433,12 @@ fn pack_v8_wire_schema_roundtrip() {
         ability_particles: Vec::new(),
         ability_fx_params: Vec::new(),
         appearances: Vec::new(),
+        unit_combat_meta: vec![crate::UnitCombatMeta {
+            name: "sample_unit".into(),
+            health_bar_offset: Some(190),
+            projectile_path: Some("particles/base_attacks/ranged_goodguy.vpcf_c".into()),
+            projectile_set: Some(Link::<crate::ParticleSet>::from_digest([21; 16])),
+        }],
         default_portrait: None,
         scene_worlds: Vec::new(),
         ui_particles: Vec::new(),

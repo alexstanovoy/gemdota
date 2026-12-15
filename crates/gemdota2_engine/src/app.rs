@@ -183,6 +183,9 @@ pub enum Input {
     Draft(DraftAction),
     LockIn(HeroId),
     Select(Presented, EntityId),
+    ToggleSelect(Presented, EntityId),
+    SelectGroup(Presented, Vec<EntityId>),
+    CycleSelected,
     Play(Presented, Action),
     QueueOrder(Presented, Action),
     Courier(Presented, crate::api::CourierCommand),
@@ -278,6 +281,7 @@ pub struct MatchSnapshot<'a> {
     pub lobby: LobbyView<'a>,
     pub frame: Option<WorldFrame<'a>>,
     pub selected_unit: Option<EntityId>,
+    pub selected_units: &'a [EntityId],
     pub chat: &'a VecDeque<ChatLine>,
     pub kills: &'a VecDeque<KillRecord>,
     pub playback: Option<PlaybackStatus>,
@@ -372,7 +376,8 @@ pub struct ClientApp<S> {
     multikills: BTreeMap<SlotId, (GameTime, u8)>,
     reposition_target: Option<Tick>,
     world: Option<World>,
-    selected: Option<EntityId>,
+    selected_group: Vec<EntityId>,
+    selected_active: usize,
     rejection: Option<(u32, RejectReason)>,
     receipt: Option<(u32, Tick)>,
     last_consumed_raw: Option<Instant>,
@@ -398,7 +403,8 @@ impl<S: SessionPort> ClientApp<S> {
             multikills: BTreeMap::new(),
             reposition_target: None,
             world: None,
-            selected: None,
+            selected_group: Vec::new(),
+            selected_active: 0,
             rejection: None,
             receipt: None,
             last_consumed_raw: None,
@@ -424,7 +430,8 @@ impl<S: SessionPort> ClientApp<S> {
         self.multikills.clear();
         self.reposition_target = None;
         self.world = None;
-        self.selected = None;
+        self.selected_group.clear();
+        self.selected_active = 0;
         self.rejection = None;
         self.receipt = None;
         self.last_consumed_raw = None;
@@ -439,7 +446,8 @@ impl<S: SessionPort> ClientApp<S> {
         }
         self.phase = Phase::Disconnected;
         self.world = None;
-        self.selected = None;
+        self.selected_group.clear();
+        self.selected_active = 0;
         self.outbox.clear();
         self.reposition = None;
     }
@@ -635,7 +643,22 @@ impl<S: SessionPort> ClientApp<S> {
     }
 
     pub fn selected(&self) -> Option<EntityId> {
-        self.selected
+        self.selected_group.get(self.selected_active).copied()
+    }
+
+    pub fn selected_units(&self) -> &[EntityId] {
+        &self.selected_group
+    }
+
+    fn clear_selection(&mut self) {
+        self.selected_group.clear();
+        self.selected_active = 0;
+    }
+
+    fn set_single_selection(&mut self, id: EntityId) {
+        self.selected_group.clear();
+        self.selected_group.push(id);
+        self.selected_active = 0;
     }
 
     pub fn pause(&self) -> Option<dotaoss_proto::PauseView> {
@@ -699,7 +722,8 @@ impl<S: SessionPort> ClientApp<S> {
             viewpoint: self.viewpoint,
             lobby: self.session.lobby(),
             frame,
-            selected_unit: self.selected,
+            selected_unit: self.selected(),
+            selected_units: &self.selected_group,
             chat: &self.chat,
             kills: &self.kills,
             playback,
@@ -728,7 +752,7 @@ impl<S: SessionPort> ClientApp<S> {
                     if let Err(error) = self.receive(at, *message, &mut on_tick) {
                         self.phase = Phase::Disconnected;
                         self.world = None;
-                        self.selected = None;
+                        self.clear_selection();
                         self.outbox.clear();
                         self.reposition = None;
                         return Err(error);
@@ -806,17 +830,30 @@ impl<S: SessionPort> ClientApp<S> {
                     .map_err(AppError::World)?;
                 self.viewpoint.perspective = world.perspective();
                 if world.epoch() != prev_epoch {
-                    self.selected = None;
+                    self.selected_group.clear();
+                    self.selected_active = 0;
                     self.kills.clear();
                     self.multikills.clear();
                     self.known_heroes.clear();
                 } else {
-                    self.selected = self.selected.filter(|id| world.still_visible(*id));
+                    let prev_active = self.selected_group.get(self.selected_active).copied();
+                    self.selected_group.retain(|id| world.still_visible(*id));
+                    if self.selected_group.is_empty() {
+                        self.selected_active = 0;
+                    } else if let Some(prev) = prev_active
+                        && let Some(pos) = self.selected_group.iter().position(|&id| id == prev)
+                    {
+                        self.selected_active = pos;
+                    } else {
+                        self.selected_active = 0;
+                    }
                 }
-                if self.selected.is_none()
+                if self.selected_group.is_empty()
                     && let Some(seat) = self.session.authority().seat
+                    && let Some(hero) = world.hero_entity(seat)
                 {
-                    self.selected = world.hero_entity(seat);
+                    self.selected_group.push(hero);
+                    self.selected_active = 0;
                 }
                 for record in new_kills {
                     if self.kills.len() == KILL_FEED_HISTORY {
@@ -842,7 +879,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .ok_or(InputError::WrongPhase)?
                     .reconnect()
                     .map_err(AppError::World)?;
-                self.selected = None;
+                self.clear_selection();
                 self.outbox.clear();
                 self.phase = Phase::Starting;
             }
@@ -938,31 +975,126 @@ impl<S: SessionPort> ClientApp<S> {
                     .as_ref()
                     .ok_or(InputError::WrongPhase)?
                     .confirm_target(stamp, id)?;
-                self.selected = Some(id);
+                self.set_single_selection(id);
+                return Ok(());
+            }
+            Input::ToggleSelect(stamp, id) if playing => {
+                let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
+                world.confirm_target(stamp, id)?;
+                let Some(seat) = auth.seat else {
+                    self.set_single_selection(id);
+                    return Ok(());
+                };
+                if !world.is_unit_controllable(id, seat) {
+                    self.set_single_selection(id);
+                    return Ok(());
+                }
+                self.selected_group
+                    .retain(|&u| world.is_unit_controllable(u, seat));
+                if let Some(pos) = self.selected_group.iter().position(|&u| u == id) {
+                    if self.selected_group.len() > 1 {
+                        self.selected_group.remove(pos);
+                        if self.selected_active >= self.selected_group.len() {
+                            self.selected_active = 0;
+                        }
+                    }
+                } else if self.selected_group.len() < 64 {
+                    self.selected_group.push(id);
+                    world.sort_selection_group(&mut self.selected_group, seat);
+                    if self.selected_active >= self.selected_group.len() {
+                        self.selected_active = 0;
+                    }
+                }
+                return Ok(());
+            }
+            Input::SelectGroup(stamp, ids) if playing => {
+                let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
+                let Some(seat) = auth.seat else {
+                    return Ok(());
+                };
+                let mut valid = Vec::new();
+                for id in ids {
+                    if valid.len() >= 64 {
+                        break;
+                    }
+                    if world.confirm_target(stamp, id).is_ok()
+                        && world.is_unit_controllable(id, seat)
+                    {
+                        valid.push(id);
+                    }
+                }
+                if !valid.is_empty() {
+                    world.sort_selection_group(&mut valid, seat);
+                    self.selected_group = valid;
+                    self.selected_active = 0;
+                }
+                return Ok(());
+            }
+            Input::CycleSelected if playing => {
+                if self.selected_group.len() > 1 {
+                    self.selected_active = (self.selected_active + 1) % self.selected_group.len();
+                }
                 return Ok(());
             }
             Input::Play(stamp, action) | Input::QueueOrder(stamp, action) if playing => {
                 let slot = auth.seat.ok_or(InputError::Unauthorized)?;
-                let mut routed = self
-                    .world
-                    .as_ref()
-                    .ok_or(InputError::WrongPhase)?
-                    .route(stamp, slot, action)?;
-                routed.queued = matches!(input, Input::QueueOrder(..))
-                    && dotaoss_core::order_queues(routed.order());
-                let outbox = &mut self.outbox;
-                self.session
-                    .issue(routed, |outgoing| {
-                        if outbox.len() >= OUTBOX {
-                            return Err(AppError::Backpressure);
+                let queued = matches!(input, Input::QueueOrder(..));
+                let world = self.world.as_ref().ok_or(InputError::WrongPhase)?;
+                let is_global = matches!(action, Action::Glyph | Action::Scan(_) | Action::Buyback);
+                let is_group_order = matches!(
+                    action,
+                    Action::Move(_)
+                        | Action::Attack(_)
+                        | Action::Follow(_)
+                        | Action::Stop
+                        | Action::Hold
+                );
+                let targets: Vec<Option<EntityId>> = if is_global {
+                    alloc::vec![None]
+                } else if is_group_order {
+                    if self.selected_group.is_empty() {
+                        alloc::vec![None]
+                    } else {
+                        let owned: Vec<Option<EntityId>> = self
+                            .selected_group
+                            .iter()
+                            .copied()
+                            .filter(|&id| world.is_unit_controllable(id, slot))
+                            .map(Some)
+                            .collect();
+                        if owned.is_empty() {
+                            return Ok(());
                         }
-                        outbox.push_back(Transmission {
-                            at,
-                            message: outgoing.message(),
-                        });
-                        Ok(())
-                    })
-                    .map_err(AppError::Session)??;
+                        owned
+                    }
+                } else {
+                    match self.selected() {
+                        Some(id) if world.is_unit_controllable(id, slot) => alloc::vec![Some(id)],
+                        Some(_) => return Ok(()),
+                        None => alloc::vec![None],
+                    }
+                };
+                let mut routed_orders = Vec::with_capacity(targets.len());
+                for unit in targets {
+                    let mut routed = world.route_for(stamp, slot, unit, action)?;
+                    routed.queued = queued && dotaoss_core::order_queues(routed.order());
+                    routed_orders.push(routed);
+                }
+                let outbox = &mut self.outbox;
+                for routed in routed_orders {
+                    self.session
+                        .issue(routed, |outgoing| {
+                            if outbox.len() >= OUTBOX {
+                                return Err(AppError::Backpressure);
+                            }
+                            outbox.push_back(Transmission {
+                                at,
+                                message: outgoing.message(),
+                            });
+                            Ok(())
+                        })
+                        .map_err(AppError::Session)??;
+                }
                 return Ok(());
             }
             Input::Buy(purchase) if playing => {
@@ -1088,7 +1220,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .control(at, Control::Seek(clamped))
                     .map_err(AppError::World)?;
                 let perspective = world.perspective();
-                self.selected = None;
+                self.clear_selection();
                 self.chat.clear();
                 self.kills.clear();
                 self.multikills.clear();
@@ -1129,7 +1261,7 @@ impl<S: SessionPort> ClientApp<S> {
                 .set_perspective(perspective)
                 .map_err(AppError::World)?;
             self.viewpoint.perspective = perspective;
-            self.selected = None;
+            self.clear_selection();
             self.chat.clear();
             self.kills.clear();
             self.multikills.clear();

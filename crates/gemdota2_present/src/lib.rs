@@ -1572,6 +1572,9 @@ impl Presenter {
         scene
             .renderer
             .set_point_lights(&prepared.draw.point_lights)?;
+        scene
+            .renderer
+            .set_ground_rings(&prepared.draw.ground_rings)?;
         let drops_before = scene.renderer.particle_budget_drops();
         let stats = if dispatch_outcome.has_drawable
             && let Some(live_frame) = scene.live_particles.live_frame(epoch)

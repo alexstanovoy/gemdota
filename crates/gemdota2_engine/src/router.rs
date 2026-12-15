@@ -69,6 +69,11 @@ impl InputRouter {
     }
 
     #[must_use]
+    pub fn has_pending_or_learn(&self) -> bool {
+        self.pending.is_some() || self.learn
+    }
+
+    #[must_use]
     pub fn keys(&self) -> &Keys {
         &self.keys
     }
@@ -87,7 +92,25 @@ impl InputRouter {
             return Ok(KeyRoute::Ignored);
         };
         match key {
-            Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
+            Hotkey::Scoreboard => {
+                if snap.authority.seat.is_some()
+                    && snap.selected_units.len() > 1
+                    && chord == "TAB".parse::<Chord>().expect("TAB chord")
+                {
+                    return Ok(KeyRoute::Issue(Input::CycleSelected));
+                }
+                return Ok(KeyRoute::Scoreboard(true));
+            }
+            Hotkey::CycleSelected => {
+                if snap.authority.seat.is_some() {
+                    return if snap.selected_units.len() > 1 {
+                        Ok(KeyRoute::Issue(Input::CycleSelected))
+                    } else {
+                        Ok(KeyRoute::Ignored)
+                    };
+                }
+                return Ok(KeyRoute::Scoreboard(true));
+            }
             Hotkey::ShopToggle => return Ok(KeyRoute::ShopToggle),
             Hotkey::TalentTree => return Ok(KeyRoute::TalentTree),
             Hotkey::TeamChat | Hotkey::AllChat if snap.authority.seek.is_none() => {
@@ -119,7 +142,7 @@ impl InputRouter {
         let Some(frame) = snap.frame.as_ref() else {
             return Ok(KeyRoute::Ignored);
         };
-        self.route_seated_key(key, shift, frame, seat)
+        self.route_seated_key(key, shift, frame, seat, snap.selected_unit)
     }
 
     fn route_playback(&mut self, key: PlaybackKey, snap: &MatchSnapshot<'_>) -> KeyRoute {
@@ -182,7 +205,7 @@ impl InputRouter {
         let Some((key, shift)) = self.keys.command(chord) else {
             return Ok(KeyRoute::Ignored);
         };
-        self.route_seated_key(key, shift, frame, seat)
+        self.route_seated_key(key, shift, frame, seat, None)
     }
 
     fn route_seated_key(
@@ -191,6 +214,7 @@ impl InputRouter {
         shift: bool,
         frame: &WorldFrame<'_>,
         seat: SlotId,
+        selected_unit: Option<EntityId>,
     ) -> Result<KeyRoute, InputError> {
         match key {
             Hotkey::Scoreboard => return Ok(KeyRoute::Scoreboard(true)),
@@ -235,6 +259,10 @@ impl InputRouter {
                     unit.observation().id,
                 )));
             }
+            Hotkey::CycleSelected => {
+                self.cancel();
+                return Ok(KeyRoute::Issue(Input::CycleSelected));
+            }
             Hotkey::Learn => {
                 self.cancel();
                 self.learn = true;
@@ -243,8 +271,12 @@ impl InputRouter {
             _ => {}
         }
         self.pending = None;
-        let hero = frame.hero(seat).ok_or(InputError::NoHero)?;
-        let actor = hero.observation();
+        let actor_sample = selected_unit
+            .and_then(|id| frame.unit(id))
+            .filter(|u| crate::world::unit_controllable_by(u.observation(), seat))
+            .or_else(|| frame.hero(seat))
+            .ok_or(InputError::NoHero)?;
+        let actor = actor_sample.observation();
         let stamp = frame.presented();
         let intent = match key {
             Hotkey::Move => Intent::Move,
@@ -295,7 +327,10 @@ impl InputRouter {
     }
 
     pub fn key_up(&self, chord: Chord) -> KeyRoute {
-        if self.keys.lookup(chord) == Some(Hotkey::Scoreboard) {
+        if matches!(
+            self.keys.lookup(chord),
+            Some(Hotkey::Scoreboard | Hotkey::CycleSelected)
+        ) {
             KeyRoute::Scoreboard(false)
         } else {
             KeyRoute::Ignored
@@ -363,8 +398,11 @@ impl InputRouter {
         if matches!(pending.intent, Intent::Scan) {
             return Ok(Some(Input::Play(stamp, Action::Scan(ground()?))));
         }
-        let actor = frame
-            .hero(pending.seat)
+        let actor = pending
+            .actor
+            .and_then(|id| frame.unit(id))
+            .filter(|u| crate::world::unit_controllable_by(u.observation(), pending.seat))
+            .or_else(|| frame.hero(pending.seat))
             .ok_or(InputError::NoHero)?
             .observation();
         if Some(actor.id) != pending.actor {

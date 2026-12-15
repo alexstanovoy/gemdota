@@ -131,9 +131,13 @@ impl InputRouter {
                 Some((_, origin)) if !matches!(hover, Hover::Panel(_)) => {
                     match self.release(ray).map_err(PointerError::Order)? {
                         Some(command) => KeyRoute::Issue(shift(command)),
-                        None if origin == hover => ray
-                            .hit()
-                            .map_or(KeyRoute::Ignored, |hit| KeyRoute::Issue(hit.select())),
+                        None if origin == hover => ray.hit().map_or(KeyRoute::Ignored, |hit| {
+                            if input.shift {
+                                KeyRoute::Issue(hit.toggle_select())
+                            } else {
+                                KeyRoute::Issue(hit.select())
+                            }
+                        }),
                         None => KeyRoute::Ignored,
                     }
                 }

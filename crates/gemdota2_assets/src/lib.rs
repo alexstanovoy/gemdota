@@ -32,6 +32,7 @@ pub use cache::Cache;
 pub use descriptor::{
     AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, HeroScriptMeta, MapAssets,
     NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
+    UnitCombatMeta,
 };
 pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,

@@ -212,6 +212,17 @@ pub struct OverlayFrame {
     pub offscreen: OffscreenPasses,
 }
 
+/// Maximum vertices in the depth-tested 3D ground-conforming selection/hover ring batch.
+pub const MAX_GROUND_RING_VERTICES: usize = 16_384;
+
+/// One world-space vertex in a ground-conforming 3D selection or hover ring strip.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GroundRingVertex {
+    pub pos: [f32; 3],
+    pub color: [f32; 4],
+}
+
 /// Complete, deterministic, GPU-independent CPU→GPU frame description.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawFrame {
@@ -222,6 +233,8 @@ pub struct DrawFrame {
     pub sim_offset_q16: [i32; 2],
     /// Visible local deferred point lights sorted canonically by `PointLightDraw::id`.
     pub point_lights: Vec<PointLightDraw>,
+    /// Depth-tested world-space ground-conforming selection & hover ring triangles.
+    pub ground_rings: Vec<GroundRingVertex>,
     /// Sorted strictly by `ActorDraw::draw_key`.
     pub actors: Vec<ActorDraw>,
     pub fog_size: [u32; 2],
@@ -653,6 +666,11 @@ impl CanonicalHasher {
             self.f32("point_light.radius", *radius)?;
             self.f32("point_light.start_falloff", *start_falloff)?;
         }
+        self.u64(frame.ground_rings.len() as u64);
+        for v in &frame.ground_rings {
+            self.f32_slice("ground_ring.pos", &v.pos)?;
+            self.f32_slice("ground_ring.color", &v.color)?;
+        }
         Ok(())
     }
 
@@ -940,6 +958,7 @@ mod tests {
             world_key: Some(ResidencyKey::from_bytes(b"dota_world")),
             sim_offset_q16: [9216 << 16, 9216 << 16],
             point_lights: Vec::new(),
+            ground_rings: Vec::new(),
             actors: vec![ActorDraw {
                 draw_key: DrawKey {
                     pass: DrawPass::Opaque,

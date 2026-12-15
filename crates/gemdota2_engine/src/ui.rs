@@ -511,14 +511,17 @@ impl MatchHud {
         if now < self.hud.ui.time() {
             return Err(Error::TimeRegression);
         }
-        let inspected_seat = snap
+        let selected_obs = snap
+            .selected_unit
+            .and_then(|id| frame.unit(id))
+            .map(|u| u.observation());
+        let local_seat = snap
             .viewpoint
             .focus
             .or(snap.authority.seat)
             .or_else(|| frame.players().first().map(|p| p.slot));
-        let player =
-            inspected_seat.and_then(|slot| frame.players().iter().find(|p| p.slot == slot));
-        if snap.authority.seat.is_some() && snap.authority.seat == inspected_seat {
+        let player = local_seat.and_then(|slot| frame.players().iter().find(|p| p.slot == slot));
+        if snap.authority.seat.is_some() && snap.authority.seat == local_seat {
             let local = player.ok_or(Error::InvalidBinding("unknown local seat"))?;
             if local.gold.is_none() {
                 return Err(Error::InvalidBinding("withheld local gold"));
@@ -526,17 +529,28 @@ impl MatchHud {
         }
         let can_command = snap.phase == Phase::Playing
             && snap.authority.seat.is_some()
-            && snap.authority.seat == inspected_seat;
+            && snap.authority.seat == local_seat;
         let gold = player.and_then(|p| p.gold).unwrap_or(0);
-        let unit = inspected_seat
-            .and_then(|slot| frame.hero(slot))
-            .map(|hero| hero.observation());
+        let unit = selected_obs.or_else(|| {
+            local_seat
+                .and_then(|slot| frame.hero(slot))
+                .map(|hero| hero.observation())
+        });
+        let unit_player = unit
+            .and_then(|u| u.owner)
+            .and_then(|slot| frame.players().iter().find(|p| p.slot == slot))
+            .or_else(|| selected_obs.is_none().then_some(player).flatten());
+        let inspected_seat = unit_player.map(|p| p.slot).or(local_seat);
+        let unit_can_command = snap.phase == Phase::Playing
+            && snap.authority.seat.is_some_and(|seat| {
+                unit.is_some_and(|u| crate::world::unit_controllable_by(u, seat))
+            });
         if let Some(seat) = inspected_seat {
             let dead_kit = unit
                 .is_none()
                 .then(|| player.and_then(|p| p.kit.as_ref()))
                 .flatten();
-            self.slots(frame, seat, unit, dead_kit, can_command)?;
+            self.slots(frame, seat, unit, dead_kit, unit_can_command)?;
         } else {
             self.controls.clear();
             self.abilities.clear();
@@ -695,7 +709,7 @@ impl MatchHud {
                     can_command,
                     hero_icon,
                     self.keys.as_ref(),
-                    self.transport.paused,
+                    can_command && self.transport.paused,
                 )?
             }
             None => None,
@@ -732,19 +746,22 @@ impl MatchHud {
         top.alt_pressed = self.alt_held;
         self.bind_topbar_slots(&mut top, frame, inspected_seat)?;
         self.collect_buffs(unit);
-        let portrait = player.and_then(|p| {
+        let displayed_hero = unit
+            .and_then(|u| u.hero)
+            .or_else(|| unit_player.map(|p| p.hero));
+        let portrait = displayed_hero.and_then(|hero| {
             self.hud_portraits
-                .get(&p.hero)
-                .or_else(|| self.hero_portraits.get(&p.hero))
+                .get(&hero)
+                .or_else(|| self.hero_portraits.get(&hero))
                 .cloned()
         });
-        let hero_def = player.and_then(|p| dotaoss_core::hero_def(p.hero));
+        let hero_def = displayed_hero.and_then(dotaoss_core::hero_def);
         let hero_class = hero_def.map(|d| d.key);
         let has_innate = hero_def.is_some_and(|d| d.innate.is_some());
-        let scepter = player.is_some_and(|p| {
+        let scepter = unit_player.is_some_and(|p| {
             p.scepter_active.unwrap_or(false) || p.upgrades.is_some_and(|u| u.scepter_blessing)
         });
-        let shard = player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
+        let shard = unit_player.is_some_and(|p| p.upgrades.is_some_and(|u| u.shard));
         let map = self.build_minimap(frame, snap.at);
         let shop_seat = snap.authority.seat.or(inspected_seat);
         self.shop
@@ -826,8 +843,9 @@ impl MatchHud {
             } else {
                 hud::Inventory::default()
             },
-            hero: match (player, unit) {
-                (Some(p), Some(actor)) => Some(stats(actor, p)),
+            hero: match (unit_player, unit) {
+                (Some(p), Some(actor)) if p.unit == Some(actor.id) => Some(stats(actor, p)),
+                (_, Some(actor)) => Some(unit_stats(actor)),
                 (Some(p), None) if p.respawn_left > 0 => Some(dead_stats(p)),
                 _ => None,
             },
@@ -1844,6 +1862,37 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
         level: u16::from(unit.level),
         experience: experience(player),
         dead: false,
+        stats,
+    }
+}
+
+fn unit_stats(unit: &UnitView) -> hud::HeroStats {
+    let stats = hud::Stats {
+        damage: unit.attack_damage,
+        armor: unit.armor.to_int(),
+        movement: unit.move_speed.to_int(),
+        attack_speed: unit.attack_speed,
+        strength: unit.attributes.strength.to_int(),
+        agility: unit.attributes.agility.to_int(),
+        intelligence: unit.attributes.intelligence.to_int(),
+        magic_resistance: dotaoss_core::magic_resist_bp(unit.magic_resist) / 100,
+        physical_resistance: (10000
+            - dotaoss_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
+            / 100,
+        primary: primary(unit.primary, unit.hero.is_some()),
+        ..Default::default()
+    };
+    let hero = unit
+        .hero
+        .map(crate::selection::hero_key)
+        .unwrap_or_else(|| crate::selection::hero_key(dotaoss_proto::HeroId(0)));
+    hud::HeroStats {
+        hero,
+        health: (unit.max_hp > 0).then(|| resource(unit.hp, unit.max_hp, unit.hp_regen)),
+        mana: (unit.max_mana > 0).then(|| resource(unit.mana, unit.max_mana, unit.mana_regen)),
+        level: u16::from(unit.level),
+        experience: None,
+        dead: unit.hp <= 0,
         stats,
     }
 }

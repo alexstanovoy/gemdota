@@ -4320,3 +4320,416 @@ fn verify_heroes_5v5_showcase(cap: &FrameCapture) -> Vec<String> {
     }
     errs
 }
+
+/// Deterministic recorded combat replay + frame markers for Commit 5 visual captures.
+pub struct PlayableCombatReplay {
+    pub bytes: Vec<u8>,
+    pub focus_xy: [i32; 2],
+    pub selection_tick: u32,
+    pub attack_start_tick: u32,
+    pub projectiles_tick: u32,
+}
+
+pub fn playable_combat_replay() -> &'static PlayableCombatReplay {
+    static PLAYABLE_REPLAY: OnceLock<PlayableCombatReplay> = OnceLock::new();
+    PLAYABLE_REPLAY.get_or_init(|| {
+        let path = env::temp_dir().join(format!(
+            "gemdota2_playable_combat_capture_{}.drp",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&path).ok();
+        let focus_xy;
+        let selection_tick;
+        let attack_start_tick;
+        let mut projectiles_tick;
+        {
+            let server = crate::Server::solo_cheats_recording(path.clone());
+            let [mut radiant, mut dire] = server.playing([HeroId::SHADOW_FIEND, HeroId::LINA]);
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::StartGame)));
+            crate::Client::step(&mut radiant, &mut dire);
+
+            // Locate Radiant Mid T1 Tower directly from authoritative WorldView.
+            let (tower_id, t1_x, t1_y) = radiant
+                .frame()
+                .snapshot()
+                .units
+                .iter()
+                .filter(|u| u.team == Team::Radiant && u.kind == UnitKind::Tower)
+                .min_by_key(|u| {
+                    let dx = (u.pos.x.raw >> 16) - MID_CENTER;
+                    let dy = (u.pos.y.raw >> 16) - MID_CENTER;
+                    i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
+                })
+                .map(|u| (u.id, u.pos.x.raw >> 16, u.pos.y.raw >> 16))
+                .expect("Radiant Mid T1 tower");
+
+            let sf_pos = Vec2::from_ints(t1_x + 40, t1_y - 180);
+            let lina_pos = Vec2::from_ints(t1_x + 210, t1_y + 160);
+            focus_xy = [t1_x + 110, t1_y + 20];
+
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Setup(Cheat::Levels { count: 7 })));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::Teleport { at: sf_pos }),
+            ));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Setup(Cheat::Levels { count: 14 })));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(
+                ds,
+                Action::Setup(Cheat::Teleport { at: lina_pos }),
+            ));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: false,
+                    at: Vec2::from_ints(t1_x - 60, t1_y + 100),
+                }),
+            ));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::CreateCreeps {
+                    enemy: true,
+                    at: Vec2::from_ints(t1_x + 270, t1_y + 230),
+                }),
+            ));
+            for _ in 0..3 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            for slot in 0u8..6 {
+                let rs = radiant.frame().presented();
+                drop(radiant.try_act(Input::Play(rs, Action::Learn(AbilitySlot(slot)))));
+            }
+
+            let (sf_id, lina_id) = {
+                let snap = radiant.frame().snapshot();
+                let sf = snap
+                    .units
+                    .iter()
+                    .find(|u| u.hero == Some(HeroId::SHADOW_FIEND))
+                    .expect("SF unit")
+                    .id;
+                let lina = snap
+                    .units
+                    .iter()
+                    .find(|u| u.hero == Some(HeroId::LINA))
+                    .expect("Lina unit")
+                    .id;
+                (sf, lina)
+            };
+            // Partial HP/MP on heroes and T1 tower so overhead HP/MP bars and 250-HP ticks read clearly.
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::SetVitals {
+                    target: Target::Unit(sf_id),
+                    hp: Some(720),
+                    mana: Some(260),
+                }),
+            ));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::SetVitals {
+                    target: Target::Unit(lina_id),
+                    hp: Some(1350),
+                    mana: Some(420),
+                }),
+            ));
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(
+                rs,
+                Action::Setup(Cheat::SetVitals {
+                    target: Target::Unit(tower_id),
+                    hp: Some(1400),
+                    mana: None,
+                }),
+            ));
+            for _ in 0..6 {
+                crate::Client::step(&mut radiant, &mut dire);
+            }
+            selection_tick = radiant.frame().header().tick;
+            attack_start_tick = selection_tick;
+
+            // Issue mutual ranged hero auto-attacks while ranged creeps and T1 tower also fire!
+            let rs = radiant.frame().presented();
+            radiant.act(Input::Play(rs, Action::Attack(Target::Unit(lina_id))));
+            let ds = dire.frame().presented();
+            dire.act(Input::Play(ds, Action::Attack(Target::Unit(sf_id))));
+
+            projectiles_tick = selection_tick + 15;
+            let mut best_score = 0usize;
+            for _ in 0..55 {
+                crate::Client::step(&mut radiant, &mut dire);
+                let snap = radiant.frame().snapshot();
+                let auto_projs: Vec<_> = snap
+                    .projectiles
+                    .iter()
+                    .filter(|p| p.inflictor.is_none())
+                    .collect();
+                let mut distinct_models = std::collections::BTreeSet::new();
+                for p in &auto_projs {
+                    let tag = match p.model {
+                        Some(dotaoss_proto::ProjectileModel::Hero(_)) => 1u8,
+                        Some(dotaoss_proto::ProjectileModel::RangedCreep) => 2,
+                        Some(dotaoss_proto::ProjectileModel::Tower) => 3,
+                        Some(dotaoss_proto::ProjectileModel::SiegeCreep) => 4,
+                        Some(dotaoss_proto::ProjectileModel::Neutral(_)) => 5,
+                        Some(dotaoss_proto::ProjectileModel::Fountain) => 6,
+                        None => 0,
+                    };
+                    distinct_models.insert(tag);
+                }
+                let score = distinct_models.len() * 16 + auto_projs.len();
+                if score > best_score {
+                    best_score = score;
+                    projectiles_tick = radiant.frame().header().tick;
+                }
+            }
+
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        }
+        let bytes = fs::read(&path).expect("read playable combat replay");
+        let _ = fs::remove_file(&path).ok();
+        PlayableCombatReplay {
+            bytes,
+            focus_xy,
+            selection_tick,
+            attack_start_tick,
+            projectiles_tick,
+        }
+    })
+}
+
+/// Embedded Hero Demo (`Link::Local(dotaoss_world::LocalMatch)`) showcase: Shadow Fiend on `demo`
+/// map with automatic camera framing, 6 HUD abilities, cooked `demo` minimap, ground ring, and HP/MP bar.
+#[must_use]
+pub fn demo_hero_sf_spawn_case() -> TestCase {
+    TestCase {
+        id: "demo_hero_sf_spawn",
+        description: "Embedded in-client Hero Demo (Link::Local) on demo map: Shadow Fiend drawn, 6 abilities on HUD, cooked demo minimap, auto-centered camera, selection ring, and overhead HP/MP bar",
+        build: build_demo_hero_sf_spawn,
+        verify: verify_demo_hero_sf_spawn,
+    }
+}
+
+fn build_demo_hero_sf_spawn(_replay: &Path, pack: &Path) -> FrameSpec {
+    FrameSpec {
+        id: "demo_hero_sf_spawn".to_owned(),
+        scene: CaptureScene::HeroDemo {
+            hero_id: HeroId::SHADOW_FIEND.0,
+            steps: 6,
+        },
+        replay_path: None,
+        replay_bytes: None,
+        pack_dir: pack.to_path_buf(),
+        tick: 0,
+        play_from_tick: None,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::KeepInitial,
+        zoom_steps: 0,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_demo_hero_sf_spawn(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let sf_key = dotaoss_core::hero_def(HeroId::SHADOW_FIEND)
+        .map(|h| h.key)
+        .unwrap_or_default();
+    let sf_drawn = cap
+        .world
+        .units
+        .iter()
+        .any(|u| u.kind == "Hero" && u.template.as_deref() == Some(sf_key) && u.drawn);
+    if !sf_drawn {
+        errs.push(format!(
+            "expected Shadow Fiend ({sf_key}) alive and drawn in embedded Hero Demo (units={})",
+            cap.world.units.len()
+        ));
+    }
+    if cap.world.units.len() >= 30 {
+        errs.push(format!(
+            "expected authentic MapId::Demo world (< 30 units), got {} units (fell back to full dota map?)",
+            cap.world.units.len()
+        ));
+    }
+    for idx in 0..6 {
+        let id = format!("Ability{idx}");
+        let visible = find_panel(&cap.ui.panels, &id).is_some_and(|p| p.visible);
+        if !visible {
+            errs.push(format!("expected Shadow Fiend HUD slot #{id} visible"));
+        }
+    }
+    if !find_panel(&cap.ui.panels, "minimap_block").is_some_and(|p| p.visible) {
+        errs.push("expected #minimap_block visible with cooked demo minimap".into());
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected lit demo map frame around Shadow Fiend, got {center:?}"
+        ));
+    }
+    errs
+}
+
+/// RTS unit selection & hover ground rings + Dota 7029 `HealthBarOffset` overhead HP/MP bars
+/// across heroes, lane creeps, and tower.
+#[must_use]
+pub fn selection_rings_and_bars_case() -> TestCase {
+    TestCase {
+        id: "selection_rings_and_bars",
+        description: "Depth-tested ground-conforming selection/hover rings and Dota 7029 KV HealthBarOffset overhead HP/MP bars for heroes, lane creeps, and tower",
+        build: build_selection_rings_and_bars,
+        verify: verify_selection_rings_and_bars,
+    }
+}
+
+fn build_selection_rings_and_bars(_replay: &Path, pack: &Path) -> FrameSpec {
+    let rec = playable_combat_replay();
+    // Focus directly on Shadow Fiend (center pixel [640, 360]) so clicking [640, 360] reliably
+    // selects SF for a crisp selection ring while Radiant T1 tower, creeps, and Lina share the frame.
+    FrameSpec {
+        id: "selection_rings_and_bars".to_owned(),
+        scene: CaptureScene::Match,
+        replay_path: None,
+        replay_bytes: Some(rec.bytes.clone()),
+        pack_dir: pack.to_path_buf(),
+        tick: rec.selection_tick,
+        play_from_tick: None,
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::FocusSeat(0),
+        zoom_steps: -1,
+        key_steps: Vec::new(),
+        pointer_steps: vec![
+            PointerStep::pixel_gesture([640, 360], PointerGesture::Down, 0),
+            PointerStep::pixel_gesture([640, 360], PointerGesture::Up, 0),
+        ],
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_selection_rings_and_bars(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    let drawn_heroes = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Hero" && u.drawn)
+        .count();
+    let drawn_towers = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Tower" && u.drawn)
+        .count();
+    let drawn_creeps = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind.contains("Creep") && u.drawn)
+        .count();
+    if drawn_heroes < 2 {
+        errs.push(format!("expected >= 2 drawn heroes, got {drawn_heroes}"));
+    }
+    if drawn_towers < 1 {
+        errs.push(format!("expected >= 1 drawn tower, got {drawn_towers}"));
+    }
+    if drawn_creeps < 2 {
+        errs.push(format!("expected >= 2 drawn creeps, got {drawn_creeps}"));
+    }
+    if cap.ui.quad_count < 40 {
+        errs.push(format!(
+            "expected HUD + overhead HP/MP bar quads >= 40, got {}",
+            cap.ui.quad_count
+        ));
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected lit mid-lane combat frame, got {center:?}"
+        ));
+    }
+    errs
+}
+
+/// Live Dota 7029 `.vpcf` auto-attack projectiles (`proj.inflictor == None`) from ranged hero
+/// (Shadow Fiend), ranged creep, and Radiant Mid T1 tower simultaneously mid-flight on GPU.
+#[must_use]
+pub fn auto_attack_projectiles_live_case() -> TestCase {
+    TestCase {
+        id: "auto_attack_projectiles_live",
+        description: "Live Dota 7029 .vpcf auto-attack projectiles for ranged hero, ranged creep, and tower simultaneously rendered on GPU",
+        build: build_auto_attack_projectiles_live,
+        verify: verify_auto_attack_projectiles_live,
+    }
+}
+
+fn build_auto_attack_projectiles_live(_replay: &Path, pack: &Path) -> FrameSpec {
+    let rec = playable_combat_replay();
+    FrameSpec {
+        id: "auto_attack_projectiles_live".to_owned(),
+        scene: CaptureScene::Match,
+        replay_path: None,
+        replay_bytes: Some(rec.bytes.clone()),
+        pack_dir: pack.to_path_buf(),
+        tick: rec.projectiles_tick,
+        play_from_tick: Some(rec.attack_start_tick.saturating_sub(1)),
+        fraction_q16: 0,
+        perspective: CapturePerspective::Radiant,
+        viewport: DEFAULT_VIEWPORT,
+        camera: CameraTarget::FocusPoint(rec.focus_xy),
+        zoom_steps: -1,
+        key_steps: Vec::new(),
+        pointer_steps: Vec::new(),
+        batching: CaptureBatching::Indirect,
+    }
+}
+
+fn verify_auto_attack_projectiles_live(cap: &FrameCapture) -> Vec<String> {
+    let mut errs = Vec::new();
+    if cap.gpu.particle_count == 0 {
+        errs.push(
+            "expected live GPU auto-attack .vpcf particle_count > 0 for ranged hero, ranged creep, and tower"
+                .into(),
+        );
+    }
+    let drawn_heroes = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Hero" && u.drawn)
+        .count();
+    let drawn_towers = cap
+        .world
+        .units
+        .iter()
+        .filter(|u| u.kind == "Tower" && u.drawn)
+        .count();
+    if drawn_heroes < 2 || drawn_towers < 1 {
+        errs.push(format!(
+            "expected heroes >= 2 and tower >= 1 drawn in auto-attack frame (heroes={drawn_heroes}, towers={drawn_towers})"
+        ));
+    }
+    let center = mean_rgb_center(cap);
+    if luma_rgb(center) < 12.0 {
+        errs.push(format!(
+            "expected lit auto-attack projectiles frame, got {center:?}"
+        ));
+    }
+    errs
+}
