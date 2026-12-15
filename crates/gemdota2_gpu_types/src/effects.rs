@@ -37,3 +37,21 @@ pub struct Start {
     /// Keep the root until explicitly released even if empty.
     pub held: bool,
 }
+
+/// Particle quad orientation (`ParticleOrientationChoiceList_t`).
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub enum SpriteOrientation {
+    /// Facing the camera in clip space.
+    #[default]
+    Screen = 0,
+    /// Facing the camera, rotated around world Z.
+    ScreenZ = 1,
+    /// Lying flat in the world XY plane (normal = +Z).
+    WorldZ = 2,
+    /// Oriented perpendicular to each particle's authored normal vector.
+    ParticleNormal = 3,
+    /// Facing the camera, rotated around each particle's authored normal vector.
+    ScreenToNormal = 4,
+}

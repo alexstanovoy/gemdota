@@ -3643,6 +3643,19 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
         vertical_normal_row,
         SpriteOrientation::ParticleNormal,
     );
+    let mut horizontal_axis_row = row;
+    horizontal_axis_row.normal = [1.0, 0.0, 0.0];
+    let screen_to_normal_x_img = render_mode(
+        &mut renderer,
+        horizontal_axis_row,
+        SpriteOrientation::ScreenToNormal,
+    );
+    let normal_x_img = render_mode(
+        &mut renderer,
+        horizontal_axis_row,
+        SpriteOrientation::ParticleNormal,
+    );
+    let screen_to_normal_z_img = render_mode(&mut renderer, row, SpriteOrientation::ScreenToNormal);
 
     // Under `Screen` (constant center depth), the lower half (y >= 34, closer to camera) clips behind the floor!
     let screen_upper = red_pixels(&screen_img, 4..30);
@@ -3675,6 +3688,18 @@ fn sprite_orientation_world_z_lies_flat_above_floor_without_clipping() {
     assert!(
         screen_z_upper > 100 && screen_z_lower < world_z_lower / 2,
         "ScreenZ upright billboard should stand vertically above floor and clip below z=0: upper={screen_z_upper} lower={screen_z_lower} world_z_lower={world_z_lower}"
+    );
+    // `ScreenToNormal` with normal=(0,0,1) matches `ScreenZ`, while with normal=(1,0,0) it rotates
+    // around +X to face the camera (broad visible area) instead of turning edge-on like ParticleNormal.
+    assert_eq!(
+        screen_to_normal_z_img, screen_z_img,
+        "ScreenToNormal with normal=(0,0,1) must match ScreenZ bit-for-bit"
+    );
+    let stn_x_total = red_pixels(&screen_to_normal_x_img, 4..60);
+    let pn_x_total = red_pixels(&normal_x_img, 4..60);
+    assert!(
+        stn_x_total > 200 && stn_x_total > pn_x_total * 2,
+        "ScreenToNormal around horizontal axis=(1,0,0) must face the camera rather than edge-on: stn={stn_x_total} pn={pn_x_total}"
     );
 }
 
@@ -3729,7 +3754,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     // Two distinct LiveParticleEngines sharing one RenderDevice compile evaluate.wgsl ONCE.
     let mut engine_a = LiveParticleEngine::default();
     engine_a
-        .dispatch(&rd, GameMicros::new(100_000), &[input], &[])
+        .dispatch(&rd, GameMicros::new(100_000), &[input], &[], u64::MAX)
         .unwrap();
     assert_eq!(rd.particle_eval_pipeline_compiles(), 1);
     assert!(engine_a.storage_bytes() > 0);
@@ -3747,7 +3772,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     };
     let mut engine_b = LiveParticleEngine::default();
     engine_b
-        .dispatch(&rd, GameMicros::new(100_000), &[input_b], &[])
+        .dispatch(&rd, GameMicros::new(100_000), &[input_b], &[], u64::MAX)
         .unwrap();
     assert_eq!(
         rd.particle_eval_pipeline_compiles(),
@@ -3757,7 +3782,6 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
 
     // Budget enforcement on LiveParticleEngine: tiny ceiling rejects initial allocation cleanly.
     let mut tight_engine = LiveParticleEngine::default();
-    tight_engine.set_max_bytes(1024);
     let input_tight = LiveEffectInput {
         start: Start {
             at: FxTime::from_micros(0),
@@ -3771,7 +3795,7 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
     };
     assert_eq!(
         tight_engine
-            .dispatch(&rd, GameMicros::new(100_000), &[input_tight], &[])
+            .dispatch(&rd, GameMicros::new(100_000), &[input_tight], &[], 1024)
             .err(),
         Some(Error::Limit("GPU particle storage"))
     );
@@ -3883,8 +3907,9 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
         renderer.set_external_particle_bytes(64 * 1024),
         Err(Error::Limit("GPU particle storage"))
     );
-    // Growing OffscreenParticlePool beyond max_bytes must fail cleanly without allocating past budget.
-    renderer.set_offscreen(plan);
+    // Growing OffscreenParticlePool beyond max_bytes must skip ONLY the over-budget panel,
+    // increment particle_budget_drops, keep resident_bytes within max_bytes, and still render the frame!
+    renderer.set_offscreen(plan.clone());
     renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
         rows: vec![make_row(); 1024],
         draws: vec![SpriteDraw {
@@ -3895,10 +3920,32 @@ fn particle_eval_pipeline_is_cached_on_render_device_and_particle_pools_respect_
             uv: [0.0, 0.0, 1.0, 1.0],
         }],
     }]);
-    assert_eq!(
-        renderer.draw(camera(), &target).err(),
-        Some(Error::Limit("GPU particle storage"))
+    renderer
+        .draw(camera(), &target)
+        .expect("over-budget offscreen particle panel must drop cleanly without losing the frame");
+    assert_eq!(renderer.particle_budget_drops(), 1);
+    assert!(
+        renderer.resident_bytes() <= renderer.max_bytes(),
+        "resident_bytes {} must never exceed max_bytes {}",
+        renderer.resident_bytes(),
+        renderer.max_bytes()
     );
+    // Subsequent affordable batch renders cleanly without additional budget drops.
+    renderer.set_offscreen(plan);
+    renderer.set_offscreen_particles(vec![OffscreenParticleBatch {
+        rows: vec![make_row()],
+        draws: vec![SpriteDraw {
+            page: PageId::new(0),
+            count: 1,
+            blend: Blend::Alpha,
+            orientation: SpriteOrientation::Screen,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }],
+    }]);
+    renderer
+        .draw(camera(), &target)
+        .expect("recovery frame after particle budget drop must render cleanly");
+    assert_eq!(renderer.particle_budget_drops(), 1);
 }
 
 #[test]
@@ -4045,11 +4092,177 @@ fn transparent_scene_portrait_preserves_single_alpha_without_double_premultiplic
         &[0, 0, 255, 255],
         "transparent SCENE_PORTRAIT margin must not glow under contrast filter, got {margin:?}"
     );
-    // Center pixel (16, 16) composites 50%-alpha red over solid blue in sRGB:
-    // linear_out = premul_red + 0.5 * blue => sRGB(0.5) ~= 188 (double-premul 0.25 would be ~137!).
+    // Center pixel (16, 16) composites 50%-alpha red (with contrast=1.4 around mid=0.25) over solid
+    // blue in linear-blended Rgba8UnormSrgb: linear blue = 0.5 => sRGB 188 (double-premul alpha^2
+    // would give blue ~224 / red ~137), contrasted premul red => sRGB ~213.
     let center = &snap.color[4 * (16 * 32 + 16)..][..4];
     assert!(
-        center[0] >= 175 && center[2] <= 195 && center[2] >= 175,
-        "50%-alpha transparent SCENE_PORTRAIT must composite with single alpha (~188 red / ~188 blue in sRGB), not alpha^2: got {center:?}"
+        (208..=218).contains(&center[0]) && (185..=191).contains(&center[2]),
+        "50%-alpha transparent SCENE_PORTRAIT must composite with single alpha (~213 red / ~188 blue in sRGB), not alpha^2: got {center:?}"
+    );
+}
+
+#[test]
+fn opaque_faded_scene_portrait_contrast_preserves_midpoint_from_base_alpha() {
+    use gemdota2_draw::SCENE_PANEL_ATLAS_SIZE;
+
+    let (device, queue) = device_and_queue();
+    let size = [32, 32];
+    let config = gpu::config(size, Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+    let epoch = Epoch::new(10);
+
+    let v = |x: i32, y: i32| Vertex {
+        position: [x * UNIT, y * UNIT, UNIT / 2],
+        normal: [0., 0., 1.],
+        tangent: [1., 0., 0., 1.],
+        uv: [0.5; 2],
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [1., 0., 0., 0.],
+        softness: [0.5; 4],
+        paint: [1.; 4],
+    };
+    let vertices = [v(-1, -1), v(1, -1), v(1, 1), v(-1, 1)];
+    let part = Part {
+        vertices: &vertices,
+        indices: &[0, 1, 2, 0, 2, 3],
+        material: MaterialId::new(0),
+        near: 0,
+        far: None,
+    };
+    let model = Model {
+        capacity: 1,
+        bones: 0,
+        parts: &[part],
+    };
+    // Opaque mid-dark gray (below 0.5 linear) so contrast=1.4 pulls brightness DOWN around mid=0.5,
+    // whereas buggy `0.5 * color.a` at tint.a=0.5 would collapse mid to 0.25 and brighten the portrait.
+    let mut mat = unlit(0);
+    mat.tint = [0.25, 0.25, 0.25, 1.0];
+    mat.double_sided = true;
+
+    let atlas_data = [255u8; 1];
+    let dummy_rgba = [0u8; 4];
+    let overlay_pages = [
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::R8Unorm,
+            data: &atlas_data,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+        Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: PageFormat::Rgba8UnormSrgb,
+            data: &dummy_rgba,
+        },
+    ];
+    let scene = Scene {
+        first_sequence: 0,
+        epoch,
+        pages: &[white()],
+        materials: &[mat],
+        models: &[model],
+        fog_size: [1, 1],
+        overlay: Some(Overlay {
+            pages: &overlay_pages,
+            capacity: 4,
+        }),
+    };
+    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let q6 = |px: i32| px * 64;
+    let corners = [
+        [0, 0],
+        [q6(size[0] as i32), 0],
+        [q6(size[0] as i32), q6(size[1] as i32)],
+        [0, q6(size[1] as i32)],
+    ];
+    let clip = [0, 0, q6(size[0] as i32), q6(size[1] as i32)];
+    let atlas = SCENE_PANEL_ATLAS_SIZE;
+    let bg_quad = Quad {
+        corners,
+        clip,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [0.0, 0.0, 0.0, 1.0],
+        mask: true,
+        ..Quad::default()
+    };
+    let off_id = id(0, 1);
+    let mut render_with_tint_alpha = |seq: u64, tint_a: f32| -> [u8; 4] {
+        let portrait_quad = Quad {
+            corners,
+            clip,
+            uv: [0.0, 0.0, 32.0 / atlas[0] as f32, 32.0 / atlas[1] as f32],
+            tint: [1.0, 1.0, 1.0, tint_a],
+            filters: [1.0, 1.0, 1.4],
+            page: Some(OverlayPageId::SCENE_PORTRAIT),
+            ..Quad::default()
+        };
+        let mut deltas = Vec::new();
+        if seq == 0 {
+            deltas.push(fog(&[255]));
+            deltas.push(Delta::Spawn(off_id, instance(0), &[]));
+            deltas.push(Delta::Offscreen(off_id, true));
+        }
+        let items = [bg_quad, portrait_quad];
+        deltas.push(Delta::Quads {
+            first: QuadIndex::new(0),
+            items: &items,
+        });
+        apply(&mut renderer, seq, &deltas).unwrap();
+        renderer.set_offscreen(OffscreenPlan {
+            blur: None,
+            scene_panels: vec![OffscreenScenePanel {
+                atlas_rect: [0, 0, 32, 32],
+                view: camera(),
+                instances: vec![off_id],
+                clear_color: [0.0, 0.0, 0.0, 0.0],
+            }],
+            particle_scenes: Vec::new(),
+        });
+        renderer.draw(camera(), &target).unwrap();
+        let snap = pollster::block_on(renderer.snapshot(&output)).unwrap();
+        snap.color[4 * (16 * 32 + 16)..][..4].try_into().unwrap()
+    };
+
+    let unfaded = render_with_tint_alpha(0, 1.0);
+    let faded = render_with_tint_alpha(1, 0.5);
+    // In linear-blended Rgba8UnormSrgb over black, 50% fade of an opaque portrait must halve the
+    // LINEAR channel value: sRGB_to_linear(unfaded) * 0.5 -> linear_to_sRGB (~73 for unfaded=102).
+    // Buggy `mid = 0.5 * color.a` collapses mid to 0.25 at tint.a=0.5, brightening faded to ~99!
+    let srgb_to_linear = |v: u8| -> f32 {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let linear_to_srgb = |l: f32| -> u8 {
+        let s = if l <= 0.0031308 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    let expected_faded = linear_to_srgb(srgb_to_linear(unfaded[0]) * 0.5);
+    assert!(
+        faded[0].abs_diff(expected_faded) <= 1,
+        "faded opaque portrait contrast must keep mid=0.5*base_color.a (unfaded={unfaded:?}, faded={faded:?}, expected~{expected_faded})"
     );
 }

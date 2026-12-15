@@ -249,7 +249,7 @@ fn eval_gradient(idx: u32, p: vec2f) -> vec4f {
     var rgb = color.rgb;
     if any(q.filters.xyz != vec3f(1.0)) {
         let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
-        let mid = select(0.5, 0.5 * color.a, premul_src);
+        let mid = select(0.5, 0.5 * base_color.a, premul_src);
         rgb = (mix(vec3f(luma), rgb, q.filters.y) - mid) * q.filters.z + mid;
         rgb = saturate(rgb * q.filters.x);
     }

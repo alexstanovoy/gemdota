@@ -1028,6 +1028,9 @@ dependencies = [
 [[package]]
 name = "gemdota2_gpu_types"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "gemdota2_native"

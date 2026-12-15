@@ -37,8 +37,8 @@ impl ParityPolicy {
         Self {
             require_exact_structure: true,
             require_exact_draws: true,
-            min_equal_ratio: 0.99,
-            max_channel_diff: 2,
+            min_equal_ratio: 0.99999,
+            max_channel_diff: 1,
             min_ssim: 0.999,
             max_delta_e2000_mean: 0.1,
             max_delta_e2000_p95: 0.5,

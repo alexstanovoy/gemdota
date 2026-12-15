@@ -90,18 +90,9 @@ pub struct LiveParticleEngine {
     evaluator: Option<Evaluator>,
     last_time: Option<i64>,
     sprites: Vec<LiveSprite>,
-    max_bytes: Option<u64>,
 }
 
 impl LiveParticleEngine {
-    /// Set a strict byte ceiling for the underlying GPU `Evaluator`'s storage buffers.
-    pub fn set_max_bytes(&mut self, max_bytes: u64) {
-        self.max_bytes = Some(max_bytes);
-        if let Some(eval) = &mut self.evaluator {
-            eval.set_max_bytes(max_bytes);
-        }
-    }
-
     #[must_use]
     pub fn storage_bytes(&self) -> u64 {
         self.evaluator.as_ref().map_or(0, Evaluator::storage_bytes)
@@ -123,14 +114,15 @@ impl LiveParticleEngine {
         self.sprites.clear();
     }
 
-    /// Synchronize active effects, dispatch GPU particle evaluation at `time`, and collect
-    /// drawable `LiveSprite` spans for `Renderer::draw_evaluated`.
+    /// Synchronize active effects, dispatch GPU particle evaluation at `time` within `max_bytes`,
+    /// and collect drawable `LiveSprite` spans for `Renderer::draw_evaluated`.
     pub fn dispatch(
         &mut self,
         rd: &RenderDevice,
         time: GameMicros,
         effects: &[LiveEffectInput<'_>],
         actions: &[(ParticleEffectId, ParticleAction)],
+        max_bytes: u64,
     ) -> Result<LiveDispatchOutcome, Error> {
         self.sprites.clear();
         let mut outcome = LiveDispatchOutcome::default();
@@ -150,29 +142,19 @@ impl LiveParticleEngine {
             eval.clear();
         }
         let eval = match &mut self.evaluator {
-            Some(eval) => {
-                if let Some(limit) = self.max_bytes {
-                    eval.set_max_bytes(limit);
-                }
-                eval
-            }
+            Some(eval) => eval,
             slot @ None => {
-                if let Some(limit) = self.max_bytes {
-                    let initial = Evaluator::initial_empty_bytes(rd.device())
-                        .map_err(|_| Error::Limit("GPU particle evaluator"))?;
-                    if initial > limit {
-                        return Err(Error::Limit("GPU particle storage"));
-                    }
+                let initial = Evaluator::initial_empty_bytes(rd.device())
+                    .map_err(|_| Error::Limit("GPU particle evaluator"))?;
+                if initial > max_bytes {
+                    return Err(Error::Limit("GPU particle storage"));
                 }
-                let mut created = Evaluator::empty_with_pipeline(
+                let created = Evaluator::empty_with_pipeline(
                     rd.device(),
                     rd.queue(),
                     rd.particle_eval_pipeline(),
                 )
                 .map_err(|_| Error::Limit("GPU particle evaluator"))?;
-                if let Some(limit) = self.max_bytes {
-                    created.set_max_bytes(limit);
-                }
                 slot.insert(created)
             }
         };
@@ -190,11 +172,14 @@ impl LiveParticleEngine {
         for item in effects {
             if !eval.effect_ids().any(|id| id == item.start.id)
                 && eval
-                    .spawn(Launch {
-                        definition: Arc::clone(&item.definition),
-                        start: item.start,
-                        points: item.points,
-                    })
+                    .spawn(
+                        Launch {
+                            definition: Arc::clone(&item.definition),
+                            start: item.start,
+                            points: item.points,
+                        },
+                        max_bytes,
+                    )
                     .is_err()
             {
                 outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
@@ -204,7 +189,8 @@ impl LiveParticleEngine {
             }
         }
 
-        // 3. Dispatch with per-effect isolation on `Reversed(id)` / `IntervalTooLong(id)`.
+        // 3. Dispatch with per-effect isolation on `Reversed(id)`, `IntervalTooLong(id)`,
+        //    and command-buffer budget `Capacity` (retire newest effect, never wipe older live FX).
         let max_attempts = effects.len().max(1);
         let mut dispatched = false;
         for _ in 0..=max_attempts {
@@ -225,11 +211,13 @@ impl LiveParticleEngine {
                 .copied()
                 .filter(|(id, _)| valid_ids.contains(id))
                 .collect();
-            match eval.dispatch(
+            match eval.dispatch_bounded(
                 ParticleGameTime::from_micros(now),
                 &ordered_points,
                 &filtered_actions,
                 None,
+                max_bytes,
+                |_| {},
             ) {
                 Ok(_) => {
                     dispatched = true;
@@ -242,6 +230,17 @@ impl LiveParticleEngine {
                     eval.retire(bad_id);
                     if !outcome.finished.contains(&bad_id) {
                         outcome.finished.push(bad_id);
+                    }
+                }
+                Err(gemdota2_particles::gpu::compute::Error::Capacity) => {
+                    if let Some(&newest) = valid_ids.last() {
+                        eval.retire(newest);
+                        outcome.spawn_failures = outcome.spawn_failures.saturating_add(1);
+                        if !outcome.finished.contains(&newest) {
+                            outcome.finished.push(newest);
+                        }
+                    } else {
+                        break;
                     }
                 }
                 Err(_) => {
@@ -352,6 +351,12 @@ impl OffscreenParticlePool {
         let sampled_bytes = self.sampled.as_ref().map_or(0, wgpu::Buffer::size);
         let slot_bytes = (self.slots.len() * size_of::<GpuSpriteStyle>()) as u64;
         input_bytes + sampled_bytes + slot_bytes
+    }
+
+    pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
+        let input_bytes = self.input.as_ref().map_or(0, wgpu::Buffer::size);
+        let sampled_bytes = self.sampled.as_ref().map_or(0, wgpu::Buffer::size);
+        input_bytes.max(sampled_bytes)
     }
 
     pub(crate) fn clear_active(&mut self) {
@@ -663,6 +668,13 @@ pub(crate) struct Particles {
     pub bytes: u64,
     count: u32,
     pub dirty: bool,
+}
+
+impl Particles {
+    pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
+        let sampled_bytes = u64::from(self.count) * size_of::<GpuSprite>() as u64;
+        self.input.size().max(sampled_bytes)
+    }
 }
 
 fn particle_from_row(r: &ParticleRow) -> Particle {

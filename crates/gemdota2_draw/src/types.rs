@@ -763,21 +763,7 @@ pub struct Environment {
     pub veil_tint: [f32; 3],
 }
 
-/// Particle quad orientation (`ParticleOrientationChoiceList_t`).
-#[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[repr(u8)]
-pub enum SpriteOrientation {
-    /// Facing the camera in clip space.
-    #[default]
-    Screen = 0,
-    /// Facing the camera, rotated around world Z.
-    ScreenZ = 1,
-    /// Lying flat in the world XY plane (normal = +Z).
-    WorldZ = 2,
-    /// Oriented perpendicular to each particle's authored normal vector.
-    ParticleNormal = 3,
-}
+pub use gemdota2_gpu_types::effects::SpriteOrientation;
 
 /// A contiguous span of sprite particles in renderer declaration order.
 #[cfg_attr(feature = "fixture", derive(serde::Serialize, serde::Deserialize))]

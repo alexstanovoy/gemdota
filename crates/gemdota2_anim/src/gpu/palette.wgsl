@@ -58,28 +58,19 @@ fn animate(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) l
     if lane==0u {prepare(base,clocks,first+ops*4u);}
     workgroupBarrier();
     let poses=evaluate(first,ops,rig,dest,lane,count);
-    let wide=count>256u;
-    let lane1=lane+256u;
-    if lane<count{
-        palette[dest+lane]=local_matrix(poses[0]);
-    }
-    if wide && lane1<count{
-        palette[dest+lane1]=local_matrix(poses[1]);
+    for(var h=0u;h<2u;h++){
+        let j=lane+h*256u;
+        if j<count{palette[dest+j]=local_matrix(poses[h]);}
     }
     storageBarrier();
-    var out0=Bone(vec4i(0),vec4i(0),vec4i(0));
-    if lane<count{
-        out0=solve_bone(rig,dest,lane);
-    }
-    var out1=Bone(vec4i(0),vec4i(0),vec4i(0));
-    if wide && lane1<count{
-        out1=solve_bone(rig,dest,lane1);
+    var out:array<Bone,2>;
+    for(var h=0u;h<2u;h++){
+        let j=lane+h*256u;
+        if j<count{out[h]=solve_bone(rig,dest,j);}
     }
     storageBarrier();
-    if lane<count{
-        palette[dest+lane]=out0;
-    }
-    if wide && lane1<count{
-        palette[dest+lane1]=out1;
+    for(var h=0u;h<2u;h++){
+        let j=lane+h*256u;
+        if j<count{palette[dest+j]=out[h];}
     }
 }

@@ -8,8 +8,21 @@ use crate::{
     CpIndex, CpMask, ParticlePool, SystemInstance,
     bridge::{AssetId, AssetKind, Resources, stages::cp},
 };
+pub use gemdota2_gpu_types::effects::SpriteOrientation;
 use heatel::particle as source;
 use std::collections::BTreeMap;
+
+/// Map Source 2 `ParticleOrientationChoiceList_t` into the renderer's `SpriteOrientation`.
+#[must_use]
+pub const fn sprite_orientation(orientation: source::Orientation) -> SpriteOrientation {
+    match orientation {
+        source::Orientation::ScreenZ => SpriteOrientation::ScreenZ,
+        source::Orientation::WorldZ => SpriteOrientation::WorldZ,
+        source::Orientation::ParticleNormal => SpriteOrientation::ParticleNormal,
+        source::Orientation::ScreenToNormal => SpriteOrientation::ScreenToNormal,
+        _ => SpriteOrientation::Screen,
+    }
+}
 
 /// Authored scales for camera motion. The host applies falloff and combines
 /// simultaneous influences after choosing the authorized camera.

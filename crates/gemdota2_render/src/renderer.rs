@@ -39,6 +39,7 @@ pub struct Renderer {
     frame: u64,
     pub(crate) resident_bytes: u64,
     external_particle_bytes: u64,
+    particle_budget_drops: u64,
     pub(crate) animation: Option<crate::animation::Animation>,
     timer: Option<Timer>,
 }
@@ -495,6 +496,7 @@ impl Renderer {
             frame: 0,
             resident_bytes,
             external_particle_bytes: 0,
+            particle_budget_drops: 0,
             animation: None,
             timer: if config.timestamps {
                 Timer::new(device, queue)
@@ -1023,6 +1025,39 @@ impl Renderer {
         self.config.max_bytes
     }
 
+    /// Remaining resident GPU byte headroom under `config.max_bytes`.
+    #[must_use]
+    pub fn resident_remaining_bytes(&self) -> u64 {
+        self.config.max_bytes.saturating_sub(self.resident_bytes)
+    }
+
+    /// Count of particle passes (live spells or offscreen HUD panels) gracefully skipped because
+    /// growing their GPU buffers would exceed `config.max_bytes`.
+    #[must_use]
+    pub fn particle_budget_drops(&self) -> u64 {
+        self.particle_budget_drops
+    }
+
+    /// Currently allocated bytes in the renderer's live/copied particle draw buffers.
+    #[must_use]
+    pub fn particle_draw_bytes(&self) -> u64 {
+        self.particles.as_ref().map_or(0, |p| p.bytes)
+    }
+
+    /// Actual geometry vertex bytes currently uploaded into `resident.vertex_buffer`.
+    #[must_use]
+    pub fn vertex_used_bytes(&self) -> u64 {
+        (self.resident.vertices.len() * size_of::<GpuVertex>()) as u64
+    }
+
+    /// Remaining vertex payload bytes before reaching the portable 256 MiB single-buffer cap.
+    #[must_use]
+    pub fn vertex_remaining_bytes(&self) -> u64 {
+        Limits::portable()
+            .buffer_cap()
+            .saturating_sub(self.vertex_used_bytes())
+    }
+
     /// Charge external GPU particle evaluator buffer bytes against `config.max_bytes`.
     pub fn set_external_particle_bytes(&mut self, bytes: u64) -> Result<(), Error> {
         let base = self
@@ -1050,16 +1085,36 @@ impl Renderer {
         .unwrap_or(0)
     }
 
-    /// Largest single GPU storage-buffer binding allocated by this `Renderer` (for WebGPU 128 MiB limit checks).
+    /// Largest single GPU storage-buffer binding allocated by this `Renderer` across world,
+    /// animation, culling, particles, offscreen pools, and overlay buffers (WebGPU 128 MiB limit).
     #[must_use]
     pub fn max_storage_binding_bytes(&self) -> u64 {
+        let cull_buckets = match self.visibility {
+            Visibility::Indirect(_, _) => {
+                (self.resident.buckets.len().max(1) * size_of::<GpuBucket>()) as u64
+            }
+            Visibility::Direct(_) => 0,
+        };
         [
             self.buffers.slots.size(),
             self.buffers.bones.size(),
             self.buffers.visible.size(),
             self.buffers.draws.size(),
             self.resident.materials.buffer.size(),
-            self.particles.as_ref().map_or(0, |p| p.input.size()),
+            cull_buckets,
+            self.particles
+                .as_ref()
+                .map_or(0, crate::particles::Particles::max_storage_binding_bytes),
+            self.animation
+                .as_ref()
+                .map_or(0, crate::animation::Animation::max_storage_binding_bytes),
+            self.offscreen
+                .as_ref()
+                .map_or(0, Offscreen::max_storage_binding_bytes),
+            self.state
+                .paint
+                .as_ref()
+                .map_or(0, Paint::max_storage_binding_bytes),
         ]
         .into_iter()
         .max()
@@ -1128,7 +1183,16 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if let Some(live) = live {
-            self.copy_live(live, &mut encoder)?;
+            match self.copy_live(live, &mut encoder) {
+                Ok(()) => {}
+                Err(Error::Limit(_)) => {
+                    if let Some(old) = self.particles.take() {
+                        self.resident_bytes = self.resident_bytes.saturating_sub(old.bytes);
+                    }
+                    self.particle_budget_drops = self.particle_budget_drops.saturating_add(1);
+                }
+                Err(err) => return Err(err),
+            }
         } else if self.particles.as_ref().is_some_and(|p| p.live) {
             return Err(Error::Invalid("current particle spans required"));
         }
@@ -1266,13 +1330,16 @@ impl Renderer {
                     time_secs: offscreen_time_secs,
                     max_additional_bytes: self.config.max_bytes.saturating_sub(self.resident_bytes),
                 };
-                let (d, b, disp, added_pool_bytes) = offscreen.execute_particle_scenes(
-                    &mut encoder,
-                    &self.offscreen_plan.particle_scenes,
-                    &self.offscreen_particles,
-                    &pctx,
-                )?;
+                let (d, b, disp, added_pool_bytes, dropped_panels) = offscreen
+                    .execute_particle_scenes(
+                        &mut encoder,
+                        &self.offscreen_plan.particle_scenes,
+                        &self.offscreen_particles,
+                        &pctx,
+                    )?;
                 self.resident_bytes = self.resident_bytes.saturating_add(added_pool_bytes);
+                self.particle_budget_drops =
+                    self.particle_budget_drops.saturating_add(dropped_panels);
                 offscreen_draws += d;
                 uploaded_bytes += b;
                 offscreen_dispatches += disp;
@@ -1432,8 +1499,8 @@ impl Renderer {
 }
 
 fn wrapped_time_secs(time: crate::GameMicros) -> f32 {
-    const PERIOD_MICROS: i64 = 3_600_000_000;
-    time.get().rem_euclid(PERIOD_MICROS) as f32 / 1_000_000.0
+    const PERIOD_MICROS: i64 = 4 * 3_600_000_000;
+    (time.get() % PERIOD_MICROS) as f32 / 1_000_000.0
 }
 
 fn color_attachment(view: &TextureView) -> wgpu::RenderPassColorAttachment<'_> {
@@ -1501,13 +1568,18 @@ mod tests {
     fn wrapped_time_secs_preserves_short_times_and_wraps_long_uptimes() {
         assert_eq!(wrapped_time_secs(GameMicros::new(0)), 0.0);
         assert_eq!(wrapped_time_secs(GameMicros::new(12_500_000)), 12.5);
-        // 100 hours + 42.125 seconds wraps cleanly modulo 3600s without f32 mantissa degradation.
+        // 100 hours + 42.125 seconds wraps cleanly modulo 4 hours without f32 mantissa degradation.
         let long_us = 100 * 3_600_000_000 + 42_125_000;
         let wrapped = wrapped_time_secs(GameMicros::new(long_us));
-        assert!((0.0..3600.0).contains(&wrapped));
+        assert!((-14_400.0..14_400.0).contains(&wrapped));
         assert!((wrapped - 42.125).abs() < 1e-4, "got {wrapped}");
-        // Negative timestamps wrap cleanly into [0, 3600).
-        let neg = wrapped_time_secs(GameMicros::new(-500_000));
-        assert!((neg - 3599.5).abs() < 1e-3, "got {neg}");
+        // Negative pre-horn timestamps preserve sign and stay continuous across 0:00.
+        assert_eq!(wrapped_time_secs(GameMicros::new(-500_000)), -0.5);
+        let pre_horn = wrapped_time_secs(GameMicros::new(-29_033_333));
+        assert!((pre_horn - (-29.033_333)).abs() < 1e-4, "got {pre_horn}");
+        let just_before = wrapped_time_secs(GameMicros::new(-1_000));
+        let just_after = wrapped_time_secs(GameMicros::new(1_000));
+        assert!(just_before < 0.0 && just_after > 0.0);
+        assert!((just_after - just_before - 0.002).abs() < 1e-6);
     }
 }

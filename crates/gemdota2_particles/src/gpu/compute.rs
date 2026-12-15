@@ -16,7 +16,7 @@ use crate::{
     bridge::SystemDefinition,
 };
 use bytemuck::{Pod, Zeroable};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 use wgpu::{Buffer, BufferUsages as U, Device, Queue};
 
 mod record;
@@ -185,7 +185,6 @@ pub struct Evaluator {
     row_capacity: usize,
     max_rows: usize,
     command_budget: usize,
-    max_bytes: Option<u64>,
     per_step: Vec<(usize, usize)>,
     pending_launch: Vec<bool>,
 }
@@ -287,91 +286,34 @@ impl Evaluator {
             row_capacity: rows,
             max_rows,
             command_budget,
-            max_bytes: None,
             per_step: Vec::new(),
             pending_launch: Vec::new(),
             frame,
         })
     }
 
-    /// Allocate an empty persistent GPU particle evaluator that compiles `evaluate.wgsl`
-    /// once and supports dynamic `spawn`/`retire` without rebuilding pipelines.
-    pub fn empty(device: &Device, queue: &Queue) -> Result<Self, Error> {
-        let pipeline = create_pipeline(device);
-        Self::empty_with_pipeline(device, queue, pipeline)
-    }
-
-    /// Set a strict byte ceiling for this evaluator's GPU storage buffers.
-    pub fn set_max_bytes(&mut self, limit: u64) {
-        self.max_bytes = Some(limit);
-    }
-
     pub fn new(device: &Device, queue: &Queue, launches: &[Launch<'_>]) -> Result<Self, Error> {
-        let (max_rows, command_budget) = device_caps(device)?;
-        let mut ids = BTreeSet::new();
-        let mut rows = 0usize;
-        for launch in launches {
-            if !ids.insert(launch.start.id) {
-                return Err(Error::Duplicate(launch.start.id));
-            }
-            rows = rows.saturating_add(capacity(&launch.definition));
-        }
-        if rows == 0 {
+        let _ = device_caps(device)?;
+        if launches.is_empty() {
             return Err(Error::EmptyScene);
         }
-        if rows > max_rows {
-            return Err(Error::Capacity);
+        let mut evaluator = Self::empty_with_pipeline(device, queue, create_pipeline(device))?;
+        for launch in launches {
+            evaluator.spawn(
+                Launch {
+                    definition: Arc::clone(&launch.definition),
+                    start: launch.start,
+                    points: launch.points,
+                },
+                u64::MAX,
+            )?;
         }
-        let per_step: Vec<_> = launches
-            .iter()
-            .map(|l| Deferred::max_commands(&l.definition))
-            .collect();
-        let reserve = per_step.iter().fold(0usize, |sum, (a, b)| {
-            sum.saturating_add(*a).saturating_add(*b)
-        });
-        if reserve > command_budget {
-            return Err(Error::Capacity);
-        }
-        let effects = launches
-            .iter()
-            .map(|launch| {
-                CpuParticleSim::start(
-                    launch.definition.clone(),
-                    launch.start,
-                    launch.points,
-                    Deferred::configure,
-                )
-            })
-            .collect();
-        let pipeline = create_pipeline(device);
-        let buffers = Buffers::new(device, rows, reserve.max(1));
-        let bind = buffers.bind(device, &pipeline);
-        let frame = Frame {
-            work: Vec::with_capacity(rows),
-            seeds: Vec::with_capacity(rows),
-            commands: Vec::with_capacity(reserve),
-            ..Frame::default()
-        };
-        Ok(Self {
-            device: device.clone(),
-            queue: queue.clone(),
-            buffers,
-            pipeline,
-            bind,
-            effects,
-            current: 0,
-            row_capacity: rows,
-            max_rows,
-            command_budget,
-            max_bytes: None,
-            per_step,
-            pending_launch: vec![true; launches.len()],
-            frame,
-        })
+        Ok(evaluator)
     }
 
-    /// Dynamically launch a new effect without discarding already-running GPU particle state.
-    pub fn spawn(&mut self, launch: Launch<'_>) -> Result<(), Error> {
+    /// Dynamically launch a new effect without discarding already-running GPU particle state,
+    /// enforcing `max_bytes` on total evaluator GPU buffer storage.
+    pub fn spawn(&mut self, launch: Launch<'_>, max_bytes: u64) -> Result<(), Error> {
         if self.effects.iter().any(|e| e.id() == launch.start.id) {
             return Err(Error::Duplicate(launch.start.id));
         }
@@ -397,17 +339,14 @@ impl Evaluator {
         if total_reserve > self.command_budget {
             return Err(Error::Capacity);
         }
+        let cmd_cap = (self.buffers.commands.size() / size_of::<Command>() as u64) as usize;
+        let new_cmds = total_reserve.max(cmd_cap).max(1).min(self.command_budget);
         if needed_rows > self.row_capacity {
             let new_rows = needed_rows
                 .next_power_of_two()
                 .min(self.max_rows)
                 .max(needed_rows);
-            let cmd_cap = (self.buffers.commands.size() / size_of::<Command>() as u64) as usize;
-            let new_cmds = total_reserve.max(cmd_cap).max(1).min(self.command_budget);
-            if self
-                .max_bytes
-                .is_some_and(|cap| projected_buffer_bytes(new_rows, new_cmds) > cap)
-            {
+            if projected_buffer_bytes(new_rows, new_cmds) > max_bytes {
                 return Err(Error::Capacity);
             }
             let new_buffers = Buffers::new(&self.device, new_rows, new_cmds);
@@ -437,6 +376,8 @@ impl Evaluator {
             self.buffers = new_buffers;
             self.bind = self.buffers.bind(&self.device, &self.pipeline);
             self.row_capacity = new_rows;
+        } else if new_cmds > cmd_cap && projected_buffer_bytes(self.row_capacity, new_cmds) > max_bytes {
+            return Err(Error::Capacity);
         }
         self.effects.push(CpuParticleSim::start(
             launch.definition,
@@ -509,7 +450,7 @@ impl Evaluator {
         actions: &[(EffectId, Action)],
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> Result<Stats, Error> {
-        self.dispatch_profiled(at, points, actions, timestamps, |_| {})
+        self.dispatch_bounded(at, points, actions, timestamps, u64::MAX, |_| {})
     }
 
     /// Same command stream as dispatch, with one marker after each host phase.
@@ -519,9 +460,22 @@ impl Evaluator {
         points: &[ControlPoints],
         actions: &[(EffectId, Action)],
         timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        mark: impl FnMut(Phase),
+    ) -> Result<Stats, Error> {
+        self.dispatch_bounded(at, points, actions, timestamps, u64::MAX, mark)
+    }
+
+    /// Dispatch while strictly enforcing `max_bytes` on command-buffer growth before any effect mutates.
+    pub fn dispatch_bounded(
+        &mut self,
+        at: GameTime,
+        points: &[ControlPoints],
+        actions: &[(EffectId, Action)],
+        timestamps: Option<wgpu::ComputePassTimestampWrites<'_>>,
+        max_bytes: u64,
         mut mark: impl FnMut(Phase),
     ) -> Result<Stats, Error> {
-        self.validate(at, points, actions)?;
+        let effective_cmd_cap = self.validate(at, points, actions, max_bytes)?;
         self.pending_launch.fill(false);
         if self.effects.is_empty() {
             self.frame.clear();
@@ -552,17 +506,9 @@ impl Evaluator {
         // current half of the parallel unfaded-alpha array.
         self.frame.work[0].total = stats.rows | ((self.current as u32) << 31);
         let count = self.frame.commands.len();
-        assert!(count <= self.command_budget, "validated command budget");
+        assert!(count <= effective_cmd_cap, "validated command budget");
         if count as u64 * size_of::<Command>() as u64 > self.buffers.commands.size() {
-            let capacity = count.next_power_of_two().min(self.command_budget);
-            let next_bytes = self
-                .buffers
-                .bytes()
-                .saturating_sub(self.buffers.commands.size())
-                .saturating_add((capacity as u64).saturating_mul(size_of::<Command>() as u64));
-            if self.max_bytes.is_some_and(|cap| next_bytes > cap) {
-                return Err(Error::Capacity);
-            }
+            let capacity = count.next_power_of_two().min(effective_cmd_cap).max(count);
             self.buffers.commands =
                 allocate::<Command>(&self.device, "particle commands", capacity);
             self.bind = self.buffers.bind(&self.device, &self.pipeline);
@@ -594,11 +540,21 @@ impl Evaluator {
         at: GameTime,
         points: &[ControlPoints],
         actions: &[(EffectId, Action)],
-    ) -> Result<(), Error> {
+        max_bytes: u64,
+    ) -> Result<usize, Error> {
         if points.len() != self.effects.len() {
             return Err(Error::InputCount);
         }
+        let current_cmd_cap = (self.buffers.commands.size() / size_of::<Command>() as u64) as usize;
+        let non_cmd_bytes = self
+            .buffers
+            .bytes()
+            .saturating_sub(self.buffers.commands.size());
+        let affordable_cmds =
+            (max_bytes.saturating_sub(non_cmd_bytes) / size_of::<Command>() as u64) as usize;
+        let effective_cmd_cap = self.command_budget.min(affordable_cmds.max(current_cmd_cap));
         let mut available = self.command_budget;
+        let mut required_total = 0usize;
         for ((effect, limit), &pending) in self
             .effects
             .iter()
@@ -623,13 +579,17 @@ impl Evaluator {
             available = available
                 .checked_sub(required)
                 .ok_or(Error::IntervalTooLong(effect.id()))?;
+            required_total = required_total.saturating_add(required);
+        }
+        if required_total > effective_cmd_cap {
+            return Err(Error::Capacity);
         }
         for &(id, _) in actions {
             if !self.effects.iter().any(|e| e.id() == id) {
                 return Err(Error::Unknown(id));
             }
         }
-        Ok(())
+        Ok(effective_cmd_cap)
     }
 }
 

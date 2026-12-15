@@ -280,15 +280,7 @@ pub fn sprite_renderer_info(
         heatel::particle::Blend::Add | heatel::particle::Blend::BlendAdd => Blend::Additive,
         _ => Blend::Alpha,
     };
-    let orientation = match sprite.look.orientation {
-        heatel::particle::Orientation::ScreenZ => gemdota2_draw::SpriteOrientation::ScreenZ,
-        heatel::particle::Orientation::WorldZ => gemdota2_draw::SpriteOrientation::WorldZ,
-        heatel::particle::Orientation::ParticleNormal
-        | heatel::particle::Orientation::ScreenToNormal => {
-            gemdota2_draw::SpriteOrientation::ParticleNormal
-        }
-        _ => gemdota2_draw::SpriteOrientation::Screen,
-    };
+    let orientation = gemdota2_particles::sprite_orientation(sprite.look.orientation);
     Some((path, blend, orientation))
 }
 

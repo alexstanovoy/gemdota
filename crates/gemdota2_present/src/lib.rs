@@ -205,7 +205,6 @@ pub struct Presenter {
     live_particle_dropped_spans: u64,
     live_particle_global_wipes: u64,
     anim_program_rebuilds: u64,
-    anim_bone_overflows: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
@@ -235,7 +234,6 @@ impl Presenter {
             live_particle_dropped_spans: 0,
             live_particle_global_wipes: 0,
             anim_program_rebuilds: 0,
-            anim_bone_overflows: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
@@ -770,6 +768,28 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn gpu_resident_remaining_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(self.gpu_max_bytes, |s| s.renderer.resident_remaining_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_vertex_used_bytes(&self) -> u64 {
+        self.scene
+            .as_ref()
+            .map_or(0, |s| s.renderer.vertex_used_bytes())
+    }
+
+    #[must_use]
+    pub fn gpu_vertex_remaining_bytes(&self) -> u64 {
+        self.scene.as_ref().map_or(
+            gemdota2_draw::PORTABLE_MAX_BUFFER_BYTES,
+            |s| s.renderer.vertex_remaining_bytes(),
+        )
+    }
+
+    #[must_use]
     pub fn gpu_max_buffer_bytes(&self) -> u64 {
         self.scene.as_ref().map_or(0, |s| {
             s.renderer
@@ -797,11 +817,6 @@ impl Presenter {
     #[must_use]
     pub fn anim_program_rebuild_count(&self) -> u64 {
         self.anim_program_rebuilds
-    }
-
-    #[must_use]
-    pub fn anim_bone_overflow_count(&self) -> u64 {
-        self.anim_bone_overflows
     }
 
     #[cfg(feature = "snapshot")]
@@ -1225,9 +1240,6 @@ impl Presenter {
             });
         }
         let mut used_per_model: BTreeMap<ModelId, usize> = BTreeMap::new();
-        let mut overflow_palettes: Vec<Vec<Bone>> = Vec::new();
-        let mut pending_bodies: Vec<(Body<'_>, Option<usize>)> =
-            Vec::with_capacity(prepared.draw.actors.len() + offscreen_actor_count);
         let mut push_actor = |actor: &gemdota2_draw::ActorDraw,
                               model: ModelId,
                               offscreen_flag: bool,
@@ -1239,27 +1251,23 @@ impl Presenter {
                 model,
             );
             let bone_count = usize::from(actor.bone_count);
-            let (palette, overflow_idx) = if already_live || bone_count == 0 {
-                (&[][..], None)
-            } else if bone_count <= MAX_ANIM_BONES {
-                (&IDENTITY_PALETTE[..bone_count], None)
+            if bone_count > MAX_ANIM_BONES {
+                return;
+            }
+            let palette = if already_live || bone_count == 0 {
+                &[][..]
             } else {
-                let idx = overflow_palettes.len();
-                overflow_palettes.push(vec![Bone::IDENTITY; bone_count]);
-                (&[][..], Some(idx))
+                &IDENTITY_PALETTE[..bone_count]
             };
-            pending_bodies.push((
-                Body {
-                    key: actor.draw_key.instance_key,
-                    part: actor.draw_key.part,
-                    model,
-                    offscreen: offscreen_flag,
-                    bracket: actor.bracket,
-                    instance: actor.instance,
-                    palette,
-                },
-                overflow_idx,
-            ));
+            bodies.push(Body {
+                key: actor.draw_key.instance_key,
+                part: actor.draw_key.part,
+                model,
+                offscreen: offscreen_flag,
+                bracket: actor.bracket,
+                instance: actor.instance,
+                palette,
+            });
         };
         for actor in &prepared.draw.actors {
             let Some(&model) = scene.actor_models.get(&(actor.model, actor.skin)) else {
@@ -1358,12 +1366,6 @@ impl Presenter {
             };
             panel_world_keys.push(world_key);
         }
-        for (mut body, overflow_idx) in pending_bodies {
-            if let Some(idx) = overflow_idx {
-                body.palette = &overflow_palettes[idx];
-            }
-            bodies.push(body);
-        }
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
@@ -1395,10 +1397,6 @@ impl Presenter {
         let mut wearable_merges: Vec<WearableMerge<'_>> = Vec::new();
         for live in self.client.live_animated_actors() {
             let bones = live.animator.graph().bind_pose().len();
-            if bones > MAX_ANIM_BONES {
-                self.anim_bone_overflows = self.anim_bone_overflows.saturating_add(1);
-                continue;
-            }
             if bones == 0 || live.animator.latest_time().0 > anim_time.get() {
                 continue;
             }
@@ -1427,10 +1425,6 @@ impl Presenter {
         }
         for portrait in self.client.portrait_animators() {
             let bones = portrait.animator.graph().bind_pose().len();
-            if bones > MAX_ANIM_BONES {
-                self.anim_bone_overflows = self.anim_bone_overflows.saturating_add(1);
-                continue;
-            }
             if bones == 0 || portrait.animator.latest_time().0 > anim_time.get() {
                 continue;
             }
@@ -1618,18 +1612,27 @@ impl Presenter {
                 sprites,
             })
             .collect();
-        let eval_headroom = scene.renderer.max_bytes().saturating_sub(
+        let eval_bytes = scene.live_particles.storage_bytes();
+        let draw_copy_bytes = scene.renderer.particle_draw_bytes();
+        let free_for_live = scene.renderer.max_bytes().saturating_sub(
             scene
                 .renderer
                 .resident_bytes()
-                .saturating_sub(scene.live_particles.storage_bytes()),
+                .saturating_sub(eval_bytes)
+                .saturating_sub(draw_copy_bytes),
         );
-        scene.live_particles.set_max_bytes(eval_headroom);
+        // Reserve 25% of live particle headroom for `copy_live` draw buffers (never below
+        // already-allocated evaluator bytes) so evaluator growth cannot starve draw copies.
+        let copy_reserve = (free_for_live / 4)
+            .max(draw_copy_bytes)
+            .min(free_for_live.saturating_sub(eval_bytes));
+        let eval_headroom = free_for_live.saturating_sub(copy_reserve);
         let dispatch_outcome = match scene.live_particles.dispatch(
             &render_device,
             prepared.draw.game_micros,
             &live_inputs,
             &actions,
+            eval_headroom,
         ) {
             Ok(outcome) => outcome,
             Err(err) if is_recoverable_residency_error(&err) => {
@@ -1658,6 +1661,7 @@ impl Presenter {
             .live_particle_global_wipes
             .saturating_add(dispatch_outcome.global_wipes);
         let epoch = Epoch::new(prepared.cut.epoch);
+        let drops_before = scene.renderer.particle_budget_drops();
         let stats = if dispatch_outcome.has_drawable
             && let Some(live_frame) = scene.live_particles.live_frame(epoch)
         {
@@ -1677,6 +1681,13 @@ impl Presenter {
                 .renderer
                 .draw_at(prepared.draw.view, prepared.draw.game_micros, output)?
         };
+        let new_drops = scene
+            .renderer
+            .particle_budget_drops()
+            .saturating_sub(drops_before);
+        if new_drops > 0 {
+            self.particle_upload_failures = self.particle_upload_failures.saturating_add(new_drops);
+        }
         if !dispatch_outcome.finished.is_empty() {
             self.client
                 .retire_finished_effects(&dispatch_outcome.finished);

@@ -810,6 +810,20 @@ impl Paint {
         Ok(())
     }
 
+    pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
+        [
+            self.buffer.size(),
+            self.clips_buffer.size(),
+            self.gradients_buffer.size(),
+            self.blur_quads_buffer.size(),
+            self.blur_clips_buffer.size(),
+            self.blur_gradients_buffer.size(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0)
+    }
+
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
         let mut active_blend: Option<PaintBlend> = None;
         for run in &self.runs {

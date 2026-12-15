@@ -640,15 +640,7 @@ fn effects(install: &Install, plan: &mut Plan) -> Vec<Run> {
                     }
                     _ => Blend::Alpha,
                 };
-                let orientation = match sprite.look.orientation {
-                    heatel::particle::Orientation::ScreenZ => SpriteOrientation::ScreenZ,
-                    heatel::particle::Orientation::WorldZ => SpriteOrientation::WorldZ,
-                    heatel::particle::Orientation::ParticleNormal
-                    | heatel::particle::Orientation::ScreenToNormal => {
-                        SpriteOrientation::ParticleNormal
-                    }
-                    _ => SpriteOrientation::Screen,
-                };
+                let orientation = gemdota2_particles::sprite_orientation(sprite.look.orientation);
                 runs.push(Run {
                     image: plan.texture(path, Class::Hero, Role::Colour).unwrap(),
                     data: rows,

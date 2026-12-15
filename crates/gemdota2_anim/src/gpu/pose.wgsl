@@ -159,22 +159,16 @@ fn eval_op(op:u32, dst_pose:Pose, src_pose:Pose, joint:u32, stamp:vec4u, arg:u32
 }
 
 fn evaluate(first:u32,count:u32,rig:u32,dest:u32,lane:u32,bones:u32)->array<Pose,2>{
-    let bind0=rig+min(lane,bones-1u)*22u;
-    var regs0:array<Pose,12>;
-    regs0[0]=Pose(load4(bind0),load4(bind0+4u));
-    regs0[1]=regs0[0];
-    regs0[2]=identity_pose();
-
-    let wide=bones>256u;
-    let lane1=lane+256u;
-    var regs1:array<Pose,12>;
-    if wide{
-        let bind1=rig+min(lane1,bones-1u)*22u;
-        regs1[0]=Pose(load4(bind1),load4(bind1+4u));
-        regs1[1]=regs1[0];
-        regs1[2]=identity_pose();
+    var regs:array<array<Pose,12>,2>;
+    for(var h=0u;h<2u;h++){
+        let j=lane+h*256u;
+        if j<bones{
+            let bind=rig+j*22u;
+            regs[h][0]=Pose(load4(bind),load4(bind+4u));
+            regs[h][1]=regs[h][0];
+            regs[h][2]=identity_pose();
+        }
     }
-
     for(var i=0u;i<count;i++){
         let address=first+i*4u;
         let instruction=state[address];
@@ -185,32 +179,32 @@ fn evaluate(first:u32,count:u32,rig:u32,dest:u32,lane:u32,bones:u32)->array<Pose
         let arg=state[address+1u];
         let mode=state[address+2u];
         if op==4u{
-            var w0=stamp.z;
-            if lane<bones{
-                if arg!=0u{w0=mul_weight(w0,data[arg+lane]);}
-                palette[dest+lane]=Bone(regs0[dst].q,regs0[src].q,vec4i(i32(w0),0,0,0));
-            }
-            var w1=stamp.z;
-            if wide && lane1<bones{
-                if arg!=0u{w1=mul_weight(w1,data[arg+lane1]);}
-                palette[dest+lane1]=Bone(regs1[dst].q,regs1[src].q,vec4i(i32(w1),0,0,0));
+            var weights=array<u32,2>(0u,0u);
+            for(var h=0u;h<2u;h++){
+                let j=lane+h*256u;
+                if j<bones{
+                    var w=stamp.z;
+                    if arg!=0u{w=mul_weight(w,data[arg+j]);}
+                    weights[h]=w;
+                    palette[dest+j]=Bone(regs[h][dst].q,regs[h][src].q,vec4i(i32(w),0,0,0));
+                }
             }
             storageBarrier();
-            if lane<bones && w0!=0u{
-                regs0[dst]=world_blend_solve(rig,dest,lane,regs0[dst],regs0[src],w0);
-            }
-            if wide && lane1<bones && w1!=0u{
-                regs1[dst]=world_blend_solve(rig,dest,lane1,regs1[dst],regs1[src],w1);
+            for(var h=0u;h<2u;h++){
+                let j=lane+h*256u;
+                if j<bones && weights[h]!=0u{
+                    regs[h][dst]=world_blend_solve(rig,dest,j,regs[h][dst],regs[h][src],weights[h]);
+                }
             }
             storageBarrier();
         }else{
-            if lane<bones{
-                regs0[dst]=eval_op(op,regs0[dst],regs0[src],lane,stamp,arg,mode);
-            }
-            if wide && lane1<bones{
-                regs1[dst]=eval_op(op,regs1[dst],regs1[src],lane1,stamp,arg,mode);
+            for(var h=0u;h<2u;h++){
+                let j=lane+h*256u;
+                if j<bones{
+                    regs[h][dst]=eval_op(op,regs[h][dst],regs[h][src],j,stamp,arg,mode);
+                }
             }
         }
     }
-    return array<Pose,2>(regs0[0],regs1[0]);
+    return array<Pose,2>(regs[0][0],regs[1][0]);
 }

@@ -12,7 +12,7 @@ workspace = true
 default = []
 snapshot = []
 deterministic-render = []
-fixture = ["dep:serde"]
+fixture = ["dep:serde", "gemdota2_gpu_types/serde"]
 
 [dependencies]
 blake3 = { workspace = true, features = ["std"] }

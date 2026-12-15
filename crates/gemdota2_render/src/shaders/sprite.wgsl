@@ -26,13 +26,23 @@ struct SpriteOut {
         // WorldZ: flat horizontal card in world XY (normal = +Z).
         let world = p.xyz + vec3f(offset.x, offset.y, 0.0) * p.w;
         clip = frame.camera * vec4f(world, 1.0);
-    } else if orientation == 1u {
-        // ScreenZ: faces camera while remaining upright around world +Z.
+    } else if orientation == 1u || orientation == 4u {
+        // ScreenZ (axis = +Z) / ScreenToNormal (axis = particle normal):
+        // card stays aligned with `axis` and rotates around it to face the camera.
+        var axis = vec3f(0.0, 0.0, 1.0);
+        if orientation == 4u {
+            let n_raw = particle.normal_alpha2.xyz;
+            let n_len = length(n_raw);
+            axis = select(vec3f(0.0, 0.0, 1.0), n_raw / n_len, n_len > 1e-6);
+        }
         let camera = transpose(frame.camera);
-        let h = camera[0].xy;
-        let h_len = length(h);
-        let right = select(vec3f(1.0, 0.0, 0.0), vec3f(h / h_len, 0.0), h_len > 1e-6);
-        let world = p.xyz + (right * offset.x + vec3f(0.0, 0.0, 1.0) * offset.y) * p.w;
+        let cam_to_eye = cross(camera[0].xyz, camera[1].xyz);
+        let r_raw = cross(axis, cam_to_eye);
+        let r_len = length(r_raw);
+        let fallback_ref = select(vec3f(0.0, 0.0, 1.0), vec3f(0.0, 1.0, 0.0), abs(axis.z) > 0.99);
+        let fallback_r = cross(fallback_ref, axis);
+        let right = select(fallback_r / length(fallback_r), r_raw / r_len, r_len > 1e-6);
+        let world = p.xyz + (right * offset.x + axis * offset.y) * p.w;
         clip = frame.camera * vec4f(world, 1.0);
     } else if orientation == 3u {
         // ParticleNormal: orthonormal card perpendicular to particle.normal.

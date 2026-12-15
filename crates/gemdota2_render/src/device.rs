@@ -542,119 +542,101 @@ impl RenderDevice {
         compiled
     }
 
-    pub(crate) fn cull_pipeline(&self) -> wgpu::ComputePipeline {
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.cull_pipeline.clone())
-            .flatten()
-        {
+    fn cached_compute(
+        &self,
+        get: impl Fn(&DeviceCaches) -> Option<wgpu::ComputePipeline>,
+        set: impl FnOnce(&mut DeviceCaches, wgpu::ComputePipeline),
+        build: impl FnOnce() -> wgpu::ComputePipeline,
+    ) -> wgpu::ComputePipeline {
+        if let Some(p) = self.caches.with(&get).flatten() {
             return p;
         }
-        let module = pipeline::shader(
-            &self.device,
-            "cull",
-            include_str!(concat!(env!("OUT_DIR"), "/cull.wgsl")),
-        );
-        let compiled = self
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("compact"),
-                layout: Some(&pipeline::layout(&self.device, &[Some(&self.cull_layout)])),
-                module: &module,
-                entry_point: Some("cull"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let compiled = build();
         self.caches.with_mut(|caches| {
-            caches.cull_pipeline.get_or_insert_with(|| compiled.clone());
-        });
-        compiled
-    }
-
-    pub(crate) fn animation_pipeline(&self) -> wgpu::ComputePipeline {
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.animation_pipeline.clone())
-            .flatten()
-        {
-            return p;
-        }
-        let module = pipeline::shader(
-            &self.device,
-            "animation",
-            include_str!(concat!(env!("OUT_DIR"), "/animation.wgsl")),
-        );
-        let compiled = self
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("sample authored pose"),
-                layout: Some(&pipeline::layout(
-                    &self.device,
-                    &[Some(&self.animation_layout)],
-                )),
-                module: &module,
-                entry_point: Some("animate"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-        self.caches.with_mut(|caches| {
-            caches
-                .animation_pipeline
-                .get_or_insert_with(|| compiled.clone());
-        });
-        compiled
-    }
-
-    pub(crate) fn wearable_merge_pipeline(&self) -> wgpu::ComputePipeline {
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.wearable_merge_pipeline.clone())
-            .flatten()
-        {
-            return p;
-        }
-        let module = pipeline::shader(
-            &self.device,
-            "wearable-merge",
-            include_str!(concat!(env!("OUT_DIR"), "/wearablemerge.wgsl")),
-        );
-        let compiled = self
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("wearable bone merge"),
-                layout: Some(&pipeline::layout(
-                    &self.device,
-                    &[Some(&self.wearable_merge_layout)],
-                )),
-                module: &module,
-                entry_point: Some("merge_wearables"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-        self.caches.with_mut(|caches| {
-            caches
-                .wearable_merge_pipeline
-                .get_or_insert_with(|| compiled.clone());
-        });
-        compiled
-    }
-
-    pub(crate) fn particle_eval_pipeline(&self) -> wgpu::ComputePipeline {
-        if let Some(p) = self
-            .caches
-            .with(|caches| caches.particle_eval_pipeline.clone())
-            .flatten()
-        {
-            return p;
-        }
-        let compiled = gemdota2_particles::gpu::compute::create_pipeline(&self.device);
-        self.caches.with_mut(|caches| {
-            if caches.particle_eval_pipeline.is_none() {
-                caches.particle_eval_pipeline = Some(compiled.clone());
-                caches.particle_eval_compiles = caches.particle_eval_compiles.saturating_add(1);
+            if get(caches).is_none() {
+                set(caches, compiled.clone());
             }
         });
         compiled
+    }
+
+    fn build_compute(
+        &self,
+        shader_name: &'static str,
+        wgsl: &'static str,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        entry_point: &str,
+    ) -> wgpu::ComputePipeline {
+        let module = pipeline::shader(&self.device, shader_name, wgsl);
+        self.device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline::layout(&self.device, &[Some(layout)])),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+    }
+
+    pub(crate) fn cull_pipeline(&self) -> wgpu::ComputePipeline {
+        self.cached_compute(
+            |c| c.cull_pipeline.clone(),
+            |c, p| c.cull_pipeline = Some(p),
+            || {
+                self.build_compute(
+                    "cull",
+                    include_str!(concat!(env!("OUT_DIR"), "/cull.wgsl")),
+                    "compact",
+                    &self.cull_layout,
+                    "cull",
+                )
+            },
+        )
+    }
+
+    pub(crate) fn animation_pipeline(&self) -> wgpu::ComputePipeline {
+        self.cached_compute(
+            |c| c.animation_pipeline.clone(),
+            |c, p| c.animation_pipeline = Some(p),
+            || {
+                self.build_compute(
+                    "animation",
+                    include_str!(concat!(env!("OUT_DIR"), "/animation.wgsl")),
+                    "sample authored pose",
+                    &self.animation_layout,
+                    "animate",
+                )
+            },
+        )
+    }
+
+    pub(crate) fn wearable_merge_pipeline(&self) -> wgpu::ComputePipeline {
+        self.cached_compute(
+            |c| c.wearable_merge_pipeline.clone(),
+            |c, p| c.wearable_merge_pipeline = Some(p),
+            || {
+                self.build_compute(
+                    "wearable-merge",
+                    include_str!(concat!(env!("OUT_DIR"), "/wearablemerge.wgsl")),
+                    "wearable bone merge",
+                    &self.wearable_merge_layout,
+                    "merge_wearables",
+                )
+            },
+        )
+    }
+
+    pub(crate) fn particle_eval_pipeline(&self) -> wgpu::ComputePipeline {
+        self.cached_compute(
+            |c| c.particle_eval_pipeline.clone(),
+            |c, p| {
+                c.particle_eval_pipeline = Some(p);
+                c.particle_eval_compiles = c.particle_eval_compiles.saturating_add(1);
+            },
+            || gemdota2_particles::gpu::compute::create_pipeline(&self.device),
+        )
     }
 
     #[must_use]

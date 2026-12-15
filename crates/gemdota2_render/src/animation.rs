@@ -289,4 +289,9 @@ impl Animation {
         self.previous = Some(time);
         Ok(true)
     }
+
+    pub(crate) fn max_storage_binding_bytes(&self) -> u64 {
+        let wearable_bytes = self.wearable.as_ref().map_or(0, |w| w.links.size());
+        self.data.size().max(self.state.size()).max(wearable_bytes)
+    }
 }
