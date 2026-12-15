@@ -50,10 +50,6 @@ pub const DYNAMIC_ROOT_PATHS: &[(&str, &str)] = &[
         "HUD StatBranchDrawer child",
     ),
     (
-        "panorama/layout/hud/dota_hud_hero_healthbars.vxml_c",
-        "world-space unit overhead healthbars",
-    ),
-    (
         "panorama/layout/selection_box.vxml_c",
         "RTS drag-selection marquee box",
     ),
@@ -296,6 +292,14 @@ pub const CUSTOM_MENU_IMAGE_PATHS: &[&str] = &[
     "panorama/images/textures/miniprofile_rock_psd.vtex_c",
     "panorama/images/textures/miniprofile_rock_darker_psd.vtex_c",
     "panorama/images/custom_game/empty_slot_avatar_png.vtex_c",
+];
+
+/// Stock Dota 7029 world-space overhead healthbar art used natively by
+/// `CDotaHealthBarsLayerRenderer` (`healthbar_sheet.vtex_c` + notched creep SVGs).
+pub const WORLD_HEALTHBAR_IMAGE_PATHS: &[(&str, Option<[u32; 2]>)] = &[
+    (crate::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH, Some([84, 14])),
+    (crate::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH, Some([84, 14])),
+    (crate::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH, None),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -576,11 +580,19 @@ impl PanoramaClosure {
             }
         }
 
-        // Include custom gemdota menu images and fail loudly on ANY missing image.
+        // Include custom gemdota menu images and native world healthbar art, failing loudly on ANY missing image.
         for &path in CUSTOM_MENU_IMAGE_PATHS {
             image_origins
                 .entry(path.to_owned())
                 .or_insert_with(|| "CUSTOM_MENU_IMAGE_PATHS".into());
+        }
+        for &(path, svg_dims) in WORLD_HEALTHBAR_IMAGE_PATHS {
+            image_origins
+                .entry(path.to_owned())
+                .or_insert_with(|| "WORLD_HEALTHBAR_IMAGE_PATHS".into());
+            if let Some(dims) = svg_dims {
+                record_svg_size(&mut svg_sizes, path, dims);
+            }
         }
 
         let mut images = BTreeMap::new();

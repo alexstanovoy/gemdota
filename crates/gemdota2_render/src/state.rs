@@ -215,7 +215,12 @@ impl State {
         rd.zero_r8_texture(&self.fog);
         let mut removed = 0u64;
         if let Some(underlay) = &mut self.underlay {
-            removed = removed.saturating_add(underlay.reset_for_capture(rd, encoder, frame, 1));
+            removed = removed.saturating_add(underlay.reset_for_capture(
+                rd,
+                encoder,
+                frame,
+                base_overlay_pages,
+            ));
         }
         if let Some(paint) = &mut self.paint {
             removed = removed.saturating_add(paint.reset_for_capture(

@@ -98,6 +98,20 @@ pub const HEALTHBAR_ALLY_RGB: [u8; 3] = [48, 80, 48];
 /// `dota_hud_new_healthbar_enemy` default RGB `(96, 48, 48)` (`libclient.so`).
 pub const HEALTHBAR_ENEMY_RGB: [u8; 3] = [96, 48, 48];
 
+/// Stock Dota 7029 overhead healthbar sprite sheet (`pak01_dir.vpk`, `CDotaHealthBarsLayerRenderer`).
+pub const WORLD_HEALTHBAR_SHEET_PATH: &str = "materials/vgui/hud/health_sheet/healthbar_sheet.vtex_c";
+
+/// Stock Dota 7029 notched creep healthbar background SVG (`pak01_dir.vpk`).
+pub const CREEP_HEALTHBAR_BG_PATH: &str =
+    "panorama/images/hud/health_bars/creep_health_bar_background.vsvg_c";
+
+/// Stock Dota 7029 notched creep healthbar foreground SVG (`pak01_dir.vpk`).
+pub const CREEP_HEALTHBAR_FG_PATH: &str =
+    "panorama/images/hud/health_bars/creep_health_bar_foreground.vsvg_c";
+
+/// Named sequence inside `healthbar_sheet.vtex_c` used for opaque vertical HP ticks (`pak01_dir.vpk`).
+pub const WORLD_HEALTHBAR_TICK_SEQUENCE: &str = "hbuv_black";
+
 /// Stock persistent unit selection & hover ground ring particle (`libclient.so`, `pak01_dir.vpk`).
 pub const SELECTION_SELECTED_RING_PARTICLE: &str = "particles/ui_mouseactions/selected_ring.vpcf";
 

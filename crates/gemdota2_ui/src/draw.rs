@@ -1392,7 +1392,8 @@ fn emit(
             );
         }
 
-        // 5. Native `DOTAHeroHealthBarTicks` vertical HP-segment dividers.
+        // 5. Native `DOTAHeroHealthBarTicks` vertical HP-segment dividers (driven by CSS color +
+        //    optional stock `healthbar_sheet.vtex` `hbuv_black` UV swatch).
         if let Some(ticks) = panel.health_ticks
             && ticks.minor_step > 0
             && ticks.max_hp > ticks.minor_step
@@ -1400,6 +1401,7 @@ fn emit(
             && g.content_box.size[1] > U::ZERO
         {
             let box_rect = g.content_box;
+            let tick_color = style.text.color;
             let mut mark = ticks.minor_step;
             let mut drawn = 0u32;
             while mark < ticks.max_hp && drawn < 40 {
@@ -1412,15 +1414,33 @@ fn emit(
                 } else {
                     box_rect.size[1].scaled(3, 5)
                 };
-                w.rect(
-                    Rect {
-                        origin: [tx, box_rect.origin[1]],
-                        size: [tw, th],
-                    },
-                    Source::Solid,
-                    [0, 0, 0, 210],
-                    [0; 4],
-                );
+                let tick_rect = Rect {
+                    origin: [tx, box_rect.origin[1]],
+                    size: [tw, th],
+                };
+                if let Some(sheet) = ticks.pip_sheet {
+                    w.emit_rect(
+                        tick_rect,
+                        Source::Image(ImageSource::Texture(sheet.texture)),
+                        tick_color,
+                        QuadSpec {
+                            uv_q16: if major {
+                                sheet.major_uv_q16
+                            } else {
+                                sheet.minor_uv_q16
+                            },
+                            radii: [0; 4],
+                            border: [0; 4],
+                            shadow_blur: 0,
+                            shadow_mode: ShadowMode::None,
+                            silhouette: false,
+                            gradient: None,
+                            mask_rect: tick_rect,
+                        },
+                    );
+                } else {
+                    w.rect(tick_rect, Source::Solid, tick_color, [0; 4]);
+                }
                 mark = mark.saturating_add(ticks.minor_step);
                 drawn += 1;
             }

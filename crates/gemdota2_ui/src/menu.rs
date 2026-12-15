@@ -1,7 +1,7 @@
 //! Stock screen composition and Rust commands. State changes are supplied by
 //! the engine. Activations carry the revision of the displayed controls.
 mod dashboard;
-mod markup;
+pub(crate) mod markup;
 mod pick;
 mod settings;
 use crate::{ActionId, Error, PanelId, Target, Ui};

@@ -1,36 +1,99 @@
-//! Stock Panorama world-space overhead healthbar pool (`dota_hud_hero_healthbars.vxml_c`
-//! `HeroHealthBarRoot` snippet) and RTS drag-selection marquee (`selection_box.vcss_c`
-//! `#DragSelectionBox`). Mounted on its own underlay `Ui` document so `MatchHud` remains
-//! strictly incremental.
+//! Native Dota 7029 world-space overhead healthbar pool (`CDotaHealthBarsLayerRenderer`
+//! measured 1080p geometry & palette + stock creep SVGs + `healthbar_sheet.vtex` ticks)
+//! and RTS drag-selection marquee (`selection_box.vcss_c` `#DragSelectionBox`).
+//!
+//! Mounted on its own dedicated underlay `Ui` document so `MatchHud` remains strictly incremental.
 use crate::{
-    Document, Error, HealthTicks, LayoutUnit, PanelId, PanelPlacement, Ratio, Stock, Ui, UiText,
-    UiTime, Viewport, Work, stock::root,
+    Document, Error, HealthTicks, Image, LayoutUnit, PanelId, PanelPlacement, PlayerText, Ratio,
+    Stock, Ui, UiText, UiTime, Viewport, Work, menu::markup::parse_layout_xml, stock::root,
 };
 use heatel::panorama::{Attribute, Panel as Xml, StyleInclude};
 
 /// Maximum simultaneously displayed world-space unit overhead healthbars.
 pub const MAX_WORLD_PLATES: usize = 64;
 
-const HEALTHBARS_LAYOUT: &str = "panorama/layout/hud/dota_hud_hero_healthbars.vxml_c";
-const HEALTHBARS_SNIPPET: &str = "HeroHealthBarRoot";
+const WORLD_BARS_XML: &str = include_str!("../../assets/hud/world_bars.xml");
+const WORLD_BARS_CSS: &str = include_str!("../../assets/hud/world_bars.css");
+const WORLD_BARS_CSS_PATH: &str = "panorama/styles/gemdota/world_bars.vcss_c";
 const SELECTION_BOX_CSS: &str = "s2r://panorama/styles/selection_box.css";
 const SELECTION_BOX_CSS_COMPILED: &str = "panorama/styles/selection_box.vcss_c";
 
-/// Team/ownership styling class mapped directly onto stock `dota_hud_hero_healthbars.vcss_c`.
+/// Native Dota 7029 overhead healthbar plate variant matching `CDotaHealthBarsLayerRenderer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlateAffiliation {
-    LocalPlayer,
-    Friendly,
-    Enemy,
+pub enum PlateKind {
+    OwnHero = 0,
+    AllyHero = 1,
+    EnemyHero = 2,
+    CreepAlly = 3,
+    CreepEnemy = 4,
+    CreepNeutral = 5,
+    TowerAlly = 6,
+    TowerEnemy = 7,
+    Roshan = 8,
+    CourierAlly = 9,
+    CourierEnemy = 10,
 }
 
-/// One projected world-space unit plate bound into a pooled `HeroHealthBarRoot` instance.
+impl PlateKind {
+    pub const ALL: [Self; 11] = [
+        Self::OwnHero,
+        Self::AllyHero,
+        Self::EnemyHero,
+        Self::CreepAlly,
+        Self::CreepEnemy,
+        Self::CreepNeutral,
+        Self::TowerAlly,
+        Self::TowerEnemy,
+        Self::Roshan,
+        Self::CourierAlly,
+        Self::CourierEnemy,
+    ];
+
+    #[must_use]
+    pub const fn class(self) -> &'static str {
+        match self {
+            Self::OwnHero => "PlateOwnHero",
+            Self::AllyHero => "PlateAllyHero",
+            Self::EnemyHero => "PlateEnemyHero",
+            Self::CreepAlly => "PlateCreepAlly",
+            Self::CreepEnemy => "PlateCreepEnemy",
+            Self::CreepNeutral => "PlateCreepNeutral",
+            Self::TowerAlly => "PlateTowerAlly",
+            Self::TowerEnemy => "PlateTowerEnemy",
+            Self::Roshan => "PlateRoshan",
+            Self::CourierAlly => "PlateCourierAlly",
+            Self::CourierEnemy => "PlateCourierEnemy",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_hero(self) -> bool {
+        matches!(self, Self::OwnHero | Self::AllyHero | Self::EnemyHero)
+    }
+
+    #[must_use]
+    pub const fn is_enemy(self) -> bool {
+        matches!(
+            self,
+            Self::EnemyHero
+                | Self::CreepEnemy
+                | Self::CreepNeutral
+                | Self::TowerEnemy
+                | Self::Roshan
+                | Self::CourierEnemy
+        )
+    }
+}
+
+/// One projected world-space unit plate bound into a pooled native Dota 7029 healthbar slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorldPlate {
     /// Projected anchor point in physical Q26.6 screen coordinates (`[x_q6, y_q6]`).
     pub anchor_q6: [i32; 2],
-    pub affiliation: PlateAffiliation,
+    pub kind: PlateKind,
     pub highlighted: bool,
+    pub hero_icon: Option<Image>,
+    pub level: Option<u16>,
     pub show_name: bool,
     pub name: Option<UiText>,
     pub hp_ratio: Ratio,
@@ -47,51 +110,51 @@ pub struct WorldOverlayView<'a> {
     pub marquee_q6: Option<[i32; 4]>,
 }
 
-struct PlateSlot {
-    root: PanelId,
-    name_label: Option<PanelId>,
-    status_label: Option<PanelId>,
-    status_progress: Option<PanelId>,
-    hp_damage_bar: Option<PanelId>,
-    hp_bar: Option<PanelId>,
-    ticks: Option<PanelId>,
-    mana_bar: Option<PanelId>,
+#[derive(Clone, Copy, Default)]
+struct PlateMetrics {
+    anchor_x: LayoutUnit,
+    bar_bottom_plain: LayoutUnit,
+    bar_bottom_named: LayoutUnit,
+    status_extra_y: LayoutUnit,
 }
 
-/// Retained stock Panorama document hosting world-space unit healthbars and the drag-selection box.
+struct PlateSlot {
+    root: PanelId,
+    name_label: PanelId,
+    status_label: PanelId,
+    status_progress: PanelId,
+    hero_icon: PanelId,
+    hp_bar: PanelId,
+    ticks: PanelId,
+    mana_bar: PanelId,
+    level_label: PanelId,
+    active_kind: Option<PlateKind>,
+}
+
+/// Retained Panorama document hosting native Dota 7029 world-space unit healthbars and
+/// the stock `#DragSelectionBox` marquee.
 pub struct WorldBars {
     ui: Ui,
     plates: Vec<PlateSlot>,
     marquee: PanelId,
-    plate_half_w: LayoutUnit,
-    bar_bottom_local: LayoutUnit,
-    bar_bottom_default: LayoutUnit,
+    metrics: [PlateMetrics; 11],
 }
 
 impl WorldBars {
-    /// Mount Dota 7029's stock `dota_hud_hero_healthbars.vxml_c` + `selection_box.vcss_c`
-    /// into a dedicated underlay `Ui`. Returns `Err(Error::MissingLayout)` on packs cooked
-    /// without HUD layouts.
+    /// Mount the native Dota 7029 world-space overhead healthbar overlay + stock
+    /// `selection_box.vcss_c` into a dedicated underlay `Ui`. Returns `Err(Error::MissingLayout)`
+    /// on minimal non-HUD packs that omit `selection_box.vcss_c`.
     pub fn mount(mut stock: Stock<'_>) -> Result<Self, Error> {
-        let mut layout = stock.layout_path(HEALTHBARS_LAYOUT)?;
-        let snippet = layout
-            .snippets
-            .iter()
-            .find(|s| s.name == HEALTHBARS_SNIPPET)
-            .ok_or_else(|| Error::MissingSnippet(HEALTHBARS_SNIPPET.into()))?
-            .panel
-            .clone();
-        if stock.has_asset(SELECTION_BOX_CSS_COMPILED) {
-            layout.styles.push(StyleInclude {
-                path: SELECTION_BOX_CSS.into(),
-            });
+        if !stock.has_asset(SELECTION_BOX_CSS_COMPILED) {
+            return Err(Error::MissingLayout(SELECTION_BOX_CSS_COMPILED.into()));
         }
+        let mut layout = parse_layout_xml(WORLD_BARS_XML)?;
+        layout.styles.push(StyleInclude {
+            path: SELECTION_BOX_CSS.into(),
+        });
         let tree = root(&mut layout)?;
         for idx in 0..MAX_WORLD_PLATES {
-            let mut plate = snippet.clone();
-            plate.id = Some(format!("WorldPlate{idx}"));
-            set_no_hit(&mut plate);
-            tree.children.push(plate);
+            tree.children.push(plate_xml(idx));
         }
         tree.children.push(Xml {
             kind: "Panel".into(),
@@ -104,85 +167,107 @@ impl WorldBars {
         });
 
         let doc = Document::from(layout);
-        let mut ui = stock.mount(doc)?;
+        let mut ui = stock.mount_with_styles(doc, |path| {
+            (path == WORLD_BARS_CSS_PATH).then_some(WORLD_BARS_CSS)
+        })?;
 
         let mut plates = Vec::with_capacity(MAX_WORLD_PLATES);
         for idx in 0..MAX_WORLD_PLATES {
             let root_id = ui.named(&format!("WorldPlate{idx}"))?;
-            let name_label = ui.resolve(root_id, "NameLabel").ok();
-            let status_label = ui.resolve(root_id, "StatusLabel").ok();
-            let status_progress = ui.resolve(root_id, "StatusProgress").ok();
-            let hp_damage_bar = ui.resolve(root_id, "HPDamageBar").ok();
-            let hp_bar = ui.resolve(root_id, "HPBar").ok();
-            let mana_bar = ui.resolve(root_id, "ManaBar").ok();
-            let ticks = ui
-                .descendants(root_id)?
-                .iter()
-                .find(|p| p.kind == "DOTAHeroHealthBarTicks")
-                .map(|p| p.id);
-            if let Some(dmg) = hp_damage_bar {
-                ui.set_progress(dmg, Some(Ratio::ZERO))?;
-            }
-            if let Some(lbl) = name_label {
-                ui.set_synth_native_text(lbl, None)?;
-            }
-            if let Some(lbl) = status_label {
-                ui.set_synth_native_text(lbl, None)?;
-            }
+            let name_label = ui.resolve(root_id, "NameLabel")?;
+            let status_label = ui.resolve(root_id, "StatusLabel")?;
+            let status_progress = ui.resolve(root_id, "StatusProgress")?;
+            let hero_icon = ui.resolve(root_id, "HeroIcon")?;
+            let hp_bar = ui.resolve(root_id, "HPBar")?;
+            let ticks = ui.resolve(root_id, "HPTicks")?;
+            let mana_bar = ui.resolve(root_id, "ManaBar")?;
+            let level_label = ui.resolve(root_id, "LevelLabel")?;
+            ui.set_synth_native_text(name_label, None)?;
+            ui.set_synth_native_text(status_label, None)?;
+            ui.set_synth_native_text(level_label, None)?;
             plates.push(PlateSlot {
                 root: root_id,
                 name_label,
                 status_label,
                 status_progress,
-                hp_damage_bar,
+                hero_icon,
                 hp_bar,
                 ticks,
                 mana_bar,
+                level_label,
+                active_kind: None,
             });
         }
         let marquee = ui.named("DragSelectionBox")?;
 
-        // Measure stock CSS anchor geometry from slot 0 (default and `.LocalPlayer` states)
-        // so placement centering has zero hardcoded pixel offsets.
+        // Measure per-kind anchor geometry once from slot 0 so placement centering has zero
+        // hardcoded pixel offsets.
         ui.set_visible(marquee, false)?;
         for slot in plates.iter().skip(1) {
             ui.set_visible(slot.root, false)?;
         }
-        let probe = plates[0].root;
-        let probe_fg = ui.resolve(probe, "HealthBarFG").ok();
-        ui.set_visible(probe, true)?;
-        ui.toggle(probe, "LocalPlayer", false)?;
-        ui.toggle(probe, "FriendlyTeam", true)?;
-        ui.flush();
-        let probe_rect = ui.panel(probe)?.geometry.rect;
-        let plate_half_w = probe_rect.size[0].scaled(1, 2);
-        let bar_bottom_default = probe_fg
-            .and_then(|fg| ui.panel(fg).ok())
-            .map_or(probe_rect.size[1], |p| {
-                p.geometry.rect.end(1) - probe_rect.origin[1]
-            });
+        let probe = &plates[0];
+        let probe_fg = ui.resolve(probe.root, "HealthBarFG")?;
+        let dummy_text = PlayerText::new("X").ok().map(UiText::Player);
+        let mut metrics = [PlateMetrics::default(); 11];
+        ui.set_visible(probe.root, true)?;
+        for kind in PlateKind::ALL {
+            for other in PlateKind::ALL {
+                ui.toggle(probe.root, other.class(), other == kind)?;
+            }
+            ui.toggle(probe.root, "EnemyTeam", kind.is_enemy())?;
+            ui.toggle(probe.root, "ShowName", false)?;
+            ui.toggle(probe.root, "StatusShown", false)?;
+            ui.set_synth_native_text(probe.name_label, None)?;
+            ui.set_synth_native_text(probe.status_label, None)?;
+            ui.flush();
+            let root_rect = ui.panel(probe.root)?.geometry.rect;
+            let fg_rect = ui.panel(probe_fg)?.geometry.rect;
+            let anchor_x = (fg_rect.origin[0] - root_rect.origin[0]) + fg_rect.size[0].scaled(1, 2);
+            let bar_bottom_plain = fg_rect.end(1) - root_rect.origin[1];
 
-        ui.toggle(probe, "LocalPlayer", true)?;
-        ui.flush();
-        let probe_rect_local = ui.panel(probe)?.geometry.rect;
-        let bar_bottom_local = probe_fg
-            .and_then(|fg| ui.panel(fg).ok())
-            .map_or(probe_rect_local.size[1], |p| {
-                p.geometry.rect.end(1) - probe_rect_local.origin[1]
-            });
+            let bar_bottom_named = if kind.is_hero() {
+                ui.toggle(probe.root, "ShowName", true)?;
+                ui.set_synth_native_text(probe.name_label, dummy_text.clone())?;
+                ui.flush();
+                let r_named = ui.panel(probe.root)?.geometry.rect;
+                let fg_named = ui.panel(probe_fg)?.geometry.rect;
+                let b = fg_named.end(1) - r_named.origin[1];
+                ui.toggle(probe.root, "ShowName", false)?;
+                ui.set_synth_native_text(probe.name_label, None)?;
+                b
+            } else {
+                bar_bottom_plain
+            };
 
-        ui.toggle(probe, "LocalPlayer", false)?;
-        ui.toggle(probe, "FriendlyTeam", false)?;
-        ui.set_visible(probe, false)?;
+            ui.toggle(probe.root, "StatusShown", true)?;
+            ui.set_synth_native_text(probe.status_label, dummy_text.clone())?;
+            ui.flush();
+            let r_st = ui.panel(probe.root)?.geometry.rect;
+            let fg_st = ui.panel(probe_fg)?.geometry.rect;
+            let status_extra_y = (fg_st.end(1) - r_st.origin[1]) - bar_bottom_plain;
+            ui.toggle(probe.root, "StatusShown", false)?;
+            ui.set_synth_native_text(probe.status_label, None)?;
+
+            metrics[kind as usize] = PlateMetrics {
+                anchor_x,
+                bar_bottom_plain,
+                bar_bottom_named,
+                status_extra_y,
+            };
+        }
+        for kind in PlateKind::ALL {
+            ui.toggle(probe.root, kind.class(), false)?;
+        }
+        ui.toggle(probe.root, "EnemyTeam", false)?;
+        ui.set_visible(probe.root, false)?;
         ui.flush();
 
         Ok(Self {
             ui,
             plates,
             marquee,
-            plate_half_w,
-            bar_bottom_local,
-            bar_bottom_default,
+            metrics,
         })
     }
 
@@ -192,6 +277,10 @@ impl WorldBars {
 
     pub fn ui_mut(&mut self) -> &mut Ui {
         &mut self.ui
+    }
+
+    pub fn plate_root(&self, index: usize) -> Option<PanelId> {
+        self.plates.get(index).map(|p| p.root)
     }
 
     pub fn resize(&mut self, viewport: Viewport) {
@@ -208,80 +297,78 @@ impl WorldBars {
         let count = view.plates.len().min(self.plates.len());
 
         for idx in 0..self.plates.len() {
-            let slot = &self.plates[idx];
+            let slot = &mut self.plates[idx];
             let Some(plate) = (idx < count).then(|| &view.plates[idx]) else {
                 self.ui.set_visible(slot.root, false)?;
                 continue;
             };
             self.ui.set_visible(slot.root, true)?;
 
-            let is_local = plate.affiliation == PlateAffiliation::LocalPlayer;
-            let is_friendly = plate.affiliation == PlateAffiliation::Friendly;
-            let is_enemy = plate.affiliation == PlateAffiliation::Enemy;
-            self.ui.toggle(slot.root, "LocalPlayer", is_local)?;
-            self.ui
-                .toggle(slot.root, "FriendlyTeam", is_friendly || is_local)?;
-            self.ui.toggle(slot.root, "EnemyTeam", is_enemy)?;
-            self.ui
-                .toggle(slot.root, "Highlighted", plate.highlighted)?;
-            self.ui
-                .toggle(slot.root, "HideNameLabel", !plate.show_name || is_local)?;
+            if slot.active_kind != Some(plate.kind) {
+                if let Some(prev) = slot.active_kind {
+                    self.ui.toggle(slot.root, prev.class(), false)?;
+                }
+                self.ui.toggle(slot.root, plate.kind.class(), true)?;
+                self.ui
+                    .toggle(slot.root, "EnemyTeam", plate.kind.is_enemy())?;
+                slot.active_kind = Some(plate.kind);
+            }
 
-            let [ax, ay] = viewport.point_q6(plate.anchor_q6[0], plate.anchor_q6[1]);
-            let bottom = if is_local {
-                self.bar_bottom_local
+            let show_name = plate.show_name && plate.name.is_some();
+            self.ui.toggle(slot.root, "ShowName", show_name)?;
+            let name_text = if show_name { plate.name.clone() } else { None };
+            self.ui.set_synth_native_text(slot.name_label, name_text)?;
+
+            let has_status = plate.status.is_some();
+            self.ui.toggle(slot.root, "StatusShown", has_status)?;
+            if let Some((ref label_text, progress)) = plate.status {
+                self.ui
+                    .set_synth_native_text(slot.status_label, Some(label_text.clone()))?;
+                self.ui.set_progress(slot.status_progress, Some(progress))?;
             } else {
-                self.bar_bottom_default
+                self.ui.set_synth_native_text(slot.status_label, None)?;
+            }
+
+            let m = self.metrics[plate.kind as usize];
+            let [ax, ay] = viewport.point_q6(plate.anchor_q6[0], plate.anchor_q6[1]);
+            let base_y = if show_name {
+                m.bar_bottom_named
+            } else {
+                m.bar_bottom_plain
+            };
+            let bottom = if has_status {
+                base_y + m.status_extra_y
+            } else {
+                base_y
             };
             self.ui.set_panel_placement(
                 slot.root,
                 PanelPlacement {
-                    margin_left: Some(ax - self.plate_half_w),
+                    margin_left: Some(ax - m.anchor_x),
                     margin_top: Some(ay - bottom),
                     ..PanelPlacement::default()
                 },
             )?;
 
-            if let Some(name_panel) = slot.name_label {
-                let text = if plate.show_name && !is_local {
-                    plate.name.clone()
-                } else {
-                    None
-                };
-                self.ui.set_synth_native_text(name_panel, text)?;
+            if plate.kind.is_hero() {
+                self.ui.bind_image(slot.hero_icon, plate.hero_icon.clone())?;
+                self.ui.set_synth_native_text(
+                    slot.level_label,
+                    plate.level.map(|lvl| UiText::Unsigned(u32::from(lvl))),
+                )?;
+            } else {
+                self.ui.bind_image(slot.hero_icon, None)?;
+                self.ui.set_synth_native_text(slot.level_label, None)?;
             }
 
-            let has_status = plate.status.is_some();
-            self.ui.toggle(slot.root, "StatusShown", has_status)?;
-            if let Some((ref label_text, progress)) = plate.status {
-                if let Some(st_label) = slot.status_label {
-                    self.ui
-                        .set_synth_native_text(st_label, Some(label_text.clone()))?;
-                }
-                if let Some(st_bar) = slot.status_progress {
-                    self.ui.set_progress(st_bar, Some(progress))?;
-                    self.ui.toggle(st_bar, "Hidden", false)?;
-                }
-            }
+            self.ui.set_progress(slot.hp_bar, Some(plate.hp_ratio))?;
+            self.ui.set_health_ticks(slot.ticks, plate.ticks)?;
 
-            if let Some(hp) = slot.hp_bar {
-                self.ui.set_progress(hp, Some(plate.hp_ratio))?;
-            }
-            if let Some(dmg) = slot.hp_damage_bar {
-                self.ui.set_progress(dmg, Some(Ratio::ZERO))?;
-            }
-            if let Some(ticks_panel) = slot.ticks {
-                self.ui.set_health_ticks(ticks_panel, plate.ticks)?;
-            }
-            if let Some(mp) = slot.mana_bar {
-                if let Some(ratio) = plate.mana_ratio
-                    && !is_enemy
-                {
-                    self.ui.set_visible(mp, true)?;
-                    self.ui.set_progress(mp, Some(ratio))?;
-                } else {
-                    self.ui.set_visible(mp, false)?;
-                }
+            if let Some(ratio) = plate.mana_ratio {
+                self.ui.set_visible(slot.mana_bar, true)?;
+                self.ui.set_progress(slot.mana_bar, Some(ratio))?;
+            } else {
+                self.ui.set_visible(slot.mana_bar, false)?;
             }
         }
 
@@ -310,18 +397,65 @@ impl WorldBars {
     }
 }
 
-fn set_no_hit(node: &mut Xml) {
-    if !node
-        .attributes
-        .iter()
-        .any(|a| a.name.eq_ignore_ascii_case("hittest"))
-    {
-        node.attributes.push(Attribute {
-            name: "hittest".into(),
-            value: "false".into(),
-        });
+fn no_hit() -> Vec<Attribute> {
+    vec![Attribute {
+        name: "hittest".into(),
+        value: "false".into(),
+    }]
+}
+
+fn node(kind: &str, id: &str, classes: &[&str], children: Vec<Xml>) -> Xml {
+    Xml {
+        kind: kind.into(),
+        id: Some(id.into()),
+        classes: classes.iter().map(|&c| c.to_owned()).collect(),
+        attributes: no_hit(),
+        children,
     }
-    for child in &mut node.children {
-        set_no_hit(child);
-    }
+}
+
+fn plate_xml(idx: usize) -> Xml {
+    let mut icon = node("Image", "HeroIcon", &[], Vec::new());
+    icon.attributes.push(Attribute {
+        name: "scaling".into(),
+        value: "stretch-to-fit-preserve-aspect".into(),
+    });
+    let hp_container = node(
+        "Panel",
+        "HPBarContainer",
+        &[],
+        vec![
+            node("ProgressBar", "HPBar", &[], Vec::new()),
+            node("DOTAHeroHealthBarTicks", "HPTicks", &[], Vec::new()),
+        ],
+    );
+    let fg = node(
+        "Panel",
+        "HealthBarFG",
+        &[],
+        vec![hp_container, node("ProgressBar", "ManaBar", &[], Vec::new())],
+    );
+    let level_badge = node(
+        "Panel",
+        "LevelBadge",
+        &[],
+        vec![node("Label", "LevelLabel", &[], Vec::new())],
+    );
+    let body = node("Panel", "PlateBody", &[], vec![fg, level_badge]);
+    let row = node("Panel", "PlateRow", &[], vec![icon, body]);
+    let status = node(
+        "Panel",
+        "StatusContainer",
+        &[],
+        vec![
+            node("Label", "StatusLabel", &[], Vec::new()),
+            node("ProgressBar", "StatusProgress", &[], Vec::new()),
+        ],
+    );
+    node(
+        "Panel",
+        &format!("WorldPlate{idx}"),
+        &["WorldPlate"],
+        vec![node("Label", "NameLabel", &[], Vec::new()), status, row],
+    )
 }

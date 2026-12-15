@@ -1126,19 +1126,81 @@ pub fn build_dashboard_with_shared(
     }))
 }
 
-/// Mount Dota 7029's stock world-space overhead healthbar + marquee box document
-/// (`dota_hud_hero_healthbars.vxml_c` + `selection_box.vcss_c`), reusing `PanoramaShared`.
-/// Returns `None` while any required layout/style shard is still pending; returns `Some(None)`
-/// if the pack omits the world healthbar layout (e.g. minimal non-HUD test packs).
+/// Mounted native Dota 7029 world-space overhead healthbars plus resolved hero icons,
+/// `healthbar_sheet.vtex` tick UV swatch, and stock creep SVG links.
+pub struct BuiltWorldBars {
+    pub bars: gemdota2_ui::hud::WorldBars,
+    pub hero_icons: BTreeMap<HeroId, UiImage>,
+    pub tick_sheet: Option<gemdota2_ui::HealthTickSheet>,
+    pub texture_links: Vec<Link<Texture>>,
+    pub image_links: BTreeMap<String, Link<Texture>>,
+}
+
+/// Mount Dota 7029's native world-space overhead healthbar + marquee box document
+/// (`world_bars.xml`/`world_bars.css` + stock `selection_box.vcss_c` + `healthbar_sheet.vtex`
+/// + creep SVGs + hero mini-icons), reusing `PanoramaShared`.
+/// Returns `None` while any required shard is still pending; returns `Some(None)` if the pack
+/// omits HUD layouts (e.g. minimal non-HUD test packs).
 pub fn build_world_bars_with_shared(
     pack: &Pack,
     assets: &Assets,
+    desc: &Descriptor,
     shared: &PanoramaShared,
     viewport: [u32; 2],
     at: Instant,
-) -> Option<Option<gemdota2_ui::hud::WorldBars>> {
+) -> Option<Option<BuiltWorldBars>> {
     let vp = Viewport::new(viewport[0].max(1) as i32, viewport[1].max(1) as i32)?;
     let ui_time = UiTime::from_micros(at.nanos() / 1000);
+    let mut texture_links: Vec<Link<Texture>> = Vec::new();
+    let mut seen_links: BTreeMap<Link<Texture>, (TextureId, [u16; 2])> = BTreeMap::new();
+    let mut register_texture = |link: Link<Texture>| {
+        register_ui_texture(pack, assets, &mut texture_links, &mut seen_links, link)
+    };
+
+    let mut hero_icons: BTreeMap<HeroId, UiImage> = BTreeMap::new();
+    for entry in &desc.hud_art.heroes {
+        if let Some(link) = entry.minimap_icon
+            && let Some(img) = register_texture(link).ok()?
+        {
+            hero_icons.insert(HeroId(entry.hero_id), img);
+        }
+    }
+
+    let mut tick_sheet = None;
+    if let Ok(sheet_link) = Link::<Texture>::interface_texture(
+        gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
+    ) && let Some(sheet_key) = pack.key(sheet_link)
+    {
+        match assets.get(sheet_key) {
+            AssetState::Pending => return None,
+            AssetState::Ready(tex) => {
+                if let Some(img) = register_texture(sheet_link).ok()?
+                    && let gemdota2_ui::ImageSource::Texture(tex_id) = *img.source()
+                    && let Some(seq) = tex.sequences().iter().find(|s| {
+                        s.name
+                            == gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_TICK_SEQUENCE
+                    })
+                    && let Some(frame) = seq.frames.first()
+                    && let Some(sub) = frame.images.first()
+                {
+                    // Sample the interior midpoint of `hbuv_black` so bilinear filtering never
+                    // bleeds neighboring sprites on the 2048x2048 healthbar sheet.
+                    let mid_u = ((sub.cropped[0] + sub.cropped[2]) * 0.5).clamp(0.0, 1.0);
+                    let mid_v = ((sub.cropped[1] + sub.cropped[3]) * 0.5).clamp(0.0, 1.0);
+                    let u_q16 = (mid_u * 65536.0 + 0.5) as u32;
+                    let v_q16 = (mid_v * 65536.0 + 0.5) as u32;
+                    let uv = [u_q16, v_q16, u_q16, v_q16];
+                    tick_sheet = Some(gemdota2_ui::HealthTickSheet {
+                        texture: tex_id,
+                        minor_uv_q16: uv,
+                        major_uv_q16: uv,
+                    });
+                }
+            }
+            AssetState::Missing(_) => {}
+        }
+    }
+
     let saw_pending = Cell::new(false);
     let stock = Stock::new(
         DocumentId::new(9001).expect("nonzero doc id"),
@@ -1149,22 +1211,43 @@ pub fn build_world_bars_with_shared(
         Arc::clone(&shared.locale),
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     );
-    match gemdota2_ui::hud::WorldBars::mount(stock) {
+    let mut bars = match gemdota2_ui::hud::WorldBars::mount(stock) {
         Ok(bars) => {
             if saw_pending.get() {
-                None
-            } else {
-                Some(Some(bars))
+                return None;
             }
+            bars
         }
         Err(_) => {
-            if saw_pending.get() {
+            return if saw_pending.get() {
                 None
             } else {
                 Some(None)
-            }
+            };
         }
+    };
+
+    let stock_paths = bars.ui().stock_image_paths();
+    if stock_paths
+        .iter()
+        .any(|raw| stock_texture_is_pending(pack, assets, raw))
+    {
+        return None;
     }
+    if register_ui_stock_image_sizes(pack, assets, bars.ui_mut(), Some(shared)) {
+        bars.ui_mut().flush();
+    }
+    let mut image_links = BTreeMap::new();
+    for raw in &stock_paths {
+        register_stock_image_link(pack, assets, raw, &mut image_links, bars.ui_mut());
+    }
+    Some(Some(BuiltWorldBars {
+        bars,
+        hero_icons,
+        tick_sheet,
+        texture_links,
+        image_links,
+    }))
 }
 
 /// Mount stock `Settings` reusing pre-parsed `PanoramaShared`.

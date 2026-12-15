@@ -105,6 +105,8 @@ ALLOWED_SHADERS = {
 # reviewed. Stock VPK layouts/styles are preferred everywhere.
 ALLOWED_CUSTOM_UI_ASSETS = {
     "crates/gemdota2_ui/assets/hud/hud.css": "Declarative DOTAHud overlay rules (shop tabs/combines layout, tooltips, replay transport, courier)",
+    "crates/gemdota2_ui/assets/hud/world_bars.css": "Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette (plate_6997.tsv + dota_hud_new_healthbar_* + stock creep SVGs)",
+    "crates/gemdota2_ui/assets/hud/world_bars.xml": "World-space overhead healthbar overlay root shell hosting pooled native Dota 7029 healthbar plates & stock selection_box marquee",
     "crates/gemdota2_ui/assets/menu/dock.css": "Declarative TopBar right-rail fill, Exit slot mask, and Active Match dock layout",
     "crates/gemdota2_ui/assets/menu/heroes.xml": "TEMPORARY (HeroShowcasePane pending playable-2 replacement by stock DOTAHeroPageV2)",
     "crates/gemdota2_ui/assets/menu/ladder.xml": "Radovid Glicko-2 leaderboard page shell (reuses stock dotastyles + battle stats CSS)",

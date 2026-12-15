@@ -1,0 +1,346 @@
+/* Native Dota 7029 CDotaHealthBarsLayerRenderer overhead healthbar geometry & palette.
+   Measured 1080p dimensions/gradients (plate_6997.tsv + dota_hud_new_healthbar_{local,ally,enemy}
+   + stock creep_health_bar_{background,foreground}.vsvg + healthbar_sheet.vtex hbuv_black ticks). */
+
+.WorldOverlayRoot {
+    width: 100%;
+    height: 100%;
+    overflow: noclip;
+}
+
+.WorldPlate {
+    flow-children: down;
+    overflow: noclip;
+}
+
+#NameLabel {
+    horizontal-align: center;
+    text-align: center;
+    font-family: Radiance, "Radiance", sans-serif;
+    font-size: 13px;
+    font-weight: semi-bold;
+    color: #e8f0e8;
+    text-shadow: 0px 1px 2px 1.5 #000000;
+    margin-bottom: 1px;
+    visibility: collapse;
+}
+
+.ShowName #NameLabel {
+    visibility: visible;
+}
+
+.PlateEnemyHero #NameLabel {
+    color: #ffdad4;
+}
+
+#StatusContainer {
+    horizontal-align: center;
+    flow-children: down;
+    margin-bottom: 2px;
+    visibility: collapse;
+}
+
+.StatusShown #StatusContainer {
+    visibility: visible;
+}
+
+#StatusLabel {
+    horizontal-align: center;
+    text-align: center;
+    font-family: Radiance, "Radiance", sans-serif;
+    font-size: 13px;
+    font-weight: bold;
+    text-transform: uppercase;
+    color: #ffffff;
+    text-shadow: 0px 1px 2px 1.5 #000000;
+    margin-bottom: 1px;
+}
+
+#StatusProgress {
+    horizontal-align: center;
+    width: 102px;
+    height: 4px;
+    border: 1px solid #000000;
+    background-color: #000000c0;
+}
+
+#StatusProgress .ProgressBarLeft {
+    background-color: #ffffff;
+}
+
+#StatusProgress .ProgressBarRight {
+    background-color: #00000000;
+}
+
+#PlateRow {
+    horizontal-align: center;
+    flow-children: right;
+    overflow: noclip;
+}
+
+#HeroIcon {
+    width: 26px;
+    height: 25.5px;
+    vertical-align: center;
+    visibility: collapse;
+}
+
+#PlateBody {
+    flow-children: right;
+    vertical-align: center;
+    background-color: #00000000;
+}
+
+#HealthBarFG {
+    flow-children: down;
+    vertical-align: center;
+    border: 1.5px solid #000000;
+    background-color: #000000;
+}
+
+#HPBarContainer {
+    width: 100%;
+    height: 100%;
+}
+
+#HPBar {
+    width: 100%;
+    height: 100%;
+}
+
+#HPBar .ProgressBarRight {
+    background-color: #0d160d;
+}
+
+.EnemyTeam #HPBar .ProgressBarRight,
+.PlateRoshan #HPBar .ProgressBarRight {
+    background-color: #1c0c0c;
+}
+
+#HPTicks {
+    width: 100%;
+    height: 100%;
+    color: #000000d2;
+    visibility: collapse;
+}
+
+#ManaBar {
+    width: 100%;
+    height: 5px;
+    border-top: 1px solid #000000;
+    visibility: collapse;
+}
+
+#ManaBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #5389f5 ), to( #2f55b9 ) );
+}
+
+#ManaBar .ProgressBarRight {
+    background-color: #0b1629;
+}
+
+#LevelBadge {
+    width: 19px;
+    height: 100%;
+    visibility: collapse;
+}
+
+#LevelLabel {
+    width: 100%;
+    vertical-align: center;
+    text-align: center;
+    font-family: Radiance, "Radiance", sans-serif;
+    font-size: 13px;
+    font-weight: bold;
+    color: #d6f5a3;
+    text-shadow: 0px 1px 2px 1.2 #000000;
+}
+
+/* --- Own Hero: 108.5 x 18.5 (HP 10, mana 4), backing #204520 -> #408040 --- */
+.PlateOwnHero #HeroIcon,
+.PlateOwnHero #LevelBadge,
+.PlateOwnHero #ManaBar,
+.PlateOwnHero #HPTicks {
+    visibility: visible;
+}
+
+.PlateOwnHero #PlateBody {
+    height: 22px;
+    margin-left: 4px;
+    padding-left: 2px;
+    background-color: gradient( linear, 0% 0%, 100% 0%, from( #204520 ), to( #408040 ) );
+}
+
+.PlateOwnHero #HealthBarFG {
+    width: 108.5px;
+    height: 18.5px;
+    border: 1.5px solid #000000;
+}
+
+.PlateOwnHero #HPBarContainer {
+    height: 10px;
+}
+
+.PlateOwnHero #ManaBar {
+    height: 5.5px;
+    border-top: 1.5px solid #000000;
+}
+
+.PlateOwnHero #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #b0f864 ), to( #a2e55c ) );
+}
+
+/* --- Ally Hero: 102 x 17.5 (HP 8, mana 3.5), backing #172a17 -> #305030 --- */
+.PlateAllyHero #HeroIcon,
+.PlateAllyHero #LevelBadge,
+.PlateAllyHero #ManaBar,
+.PlateAllyHero #HPTicks {
+    visibility: visible;
+}
+
+.PlateAllyHero #PlateBody {
+    height: 18.5px;
+    margin-left: 4px;
+    padding-left: 1px;
+    background-color: gradient( linear, 0% 0%, 100% 0%, from( #172a17 ), to( #305030 ) );
+}
+
+.PlateAllyHero #HealthBarFG {
+    width: 102px;
+    height: 17.5px;
+    border: 2px solid #000000;
+}
+
+.PlateAllyHero #HPBarContainer {
+    height: 8px;
+}
+
+.PlateAllyHero #ManaBar {
+    height: 5.5px;
+    border-top: 2px solid #000000;
+}
+
+.PlateAllyHero #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
+}
+
+/* --- Enemy Hero: 102 x 16 (HP 8, mana 3.5), backing #331717 -> #5f2f30 --- */
+.PlateEnemyHero #HeroIcon,
+.PlateEnemyHero #LevelBadge,
+.PlateEnemyHero #ManaBar,
+.PlateEnemyHero #HPTicks {
+    visibility: visible;
+}
+
+.PlateEnemyHero #PlateBody {
+    height: 18px;
+    margin-left: 4px;
+    padding-left: 1px;
+    background-color: gradient( linear, 0% 0%, 100% 0%, from( #331717 ), to( #5f2f30 ) );
+}
+
+.PlateEnemyHero #HealthBarFG {
+    width: 102px;
+    height: 16px;
+    border: 1.5px solid #000000;
+}
+
+.PlateEnemyHero #HPBarContainer {
+    height: 8px;
+}
+
+.PlateEnemyHero #ManaBar {
+    height: 5px;
+    border-top: 1.5px solid #000000;
+}
+
+.PlateEnemyHero #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+}
+
+.PlateEnemyHero #LevelLabel {
+    color: #ffcac2;
+}
+
+/* --- Creeps: stock 84x14 notched SVG art (79x7 frame, 5px fill), no mana/ticks --- */
+.PlateCreepAlly #HealthBarFG,
+.PlateCreepEnemy #HealthBarFG,
+.PlateCreepNeutral #HealthBarFG {
+    width: 84px;
+    height: 14px;
+    border-width: 0px;
+    background-color: #00000000;
+    background-image: url("s2r://panorama/images/hud/health_bars/creep_health_bar_background.vsvg");
+    background-size: 84px 14px;
+}
+
+.PlateCreepAlly #HPBar .ProgressBarLeft,
+.PlateCreepEnemy #HPBar .ProgressBarLeft,
+.PlateCreepNeutral #HPBar .ProgressBarLeft {
+    background-image: url("s2r://panorama/images/hud/health_bars/creep_health_bar_foreground.vsvg");
+    background-size: 84px 14px;
+    background-position: 0px 0px;
+    background-color: #00000000;
+}
+
+.PlateCreepAlly #HPBar .ProgressBarRight,
+.PlateCreepEnemy #HPBar .ProgressBarRight,
+.PlateCreepNeutral #HPBar .ProgressBarRight {
+    background-color: #00000000;
+}
+
+.PlateCreepAlly #HPBar .ProgressBarLeft {
+    wash-color: #8fff67;
+}
+
+.PlateCreepEnemy #HPBar .ProgressBarLeft,
+.PlateCreepNeutral #HPBar .ProgressBarLeft {
+    wash-color: #e67f5f;
+}
+
+/* --- Towers / Structures: 102x10 bar, zero tick marks --- */
+.PlateTowerAlly #HealthBarFG,
+.PlateTowerEnemy #HealthBarFG {
+    width: 102px;
+    height: 10px;
+    border: 1.5px solid #000000;
+}
+
+.PlateTowerAlly #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
+}
+
+.PlateTowerEnemy #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+}
+
+/* --- Roshan: 120x12 bar with 250/1000 HP ticks --- */
+.PlateRoshan #HPTicks {
+    visibility: visible;
+}
+
+.PlateRoshan #HealthBarFG {
+    width: 120px;
+    height: 12px;
+    border: 1.5px solid #000000;
+}
+
+.PlateRoshan #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+}
+
+/* --- Courier: 27.5 x 6 compact bar, no mana/ticks --- */
+.PlateCourierAlly #HealthBarFG,
+.PlateCourierEnemy #HealthBarFG {
+    width: 27.5px;
+    height: 6px;
+    border: 1px solid #000000;
+}
+
+.PlateCourierAlly #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #75e538 ), to( #5eba2c ) );
+}
+
+.PlateCourierEnemy #HPBar .ProgressBarLeft {
+    background-color: gradient( linear, 0% 0%, 0% 100%, from( #e13800 ), to( #b82b00 ) );
+}

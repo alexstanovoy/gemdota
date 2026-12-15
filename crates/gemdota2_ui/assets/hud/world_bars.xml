@@ -1,0 +1,6 @@
+<root>
+    <styles>
+        <include src="s2r://panorama/styles/gemdota/world_bars.css" />
+    </styles>
+    <Panel class="WorldOverlayRoot" hittest="false" hittestchildren="false" />
+</root>

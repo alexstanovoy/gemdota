@@ -676,8 +676,22 @@ impl Renderer {
         if self.state.underlay.is_some() {
             return Ok(());
         }
-        let pages = [*atlas];
-        let keys = [None];
+        let dummy = [0u8; 4];
+        let placeholder = Page {
+            size: [1, 1],
+            display: [1, 1],
+            layers: 1,
+            mips: 1,
+            format: crate::PageFormat::Rgba8UnormSrgb,
+            data: &dummy,
+        };
+        let static_base = gemdota2_draw::OVERLAY_STATIC_PAGE_BASE as usize;
+        let mut pages = Vec::with_capacity(static_base);
+        pages.push(*atlas);
+        while pages.len() < static_base {
+            pages.push(placeholder);
+        }
+        let keys = vec![None; pages.len()];
         let overlay = Overlay {
             pages: &pages,
             capacity,
@@ -688,14 +702,21 @@ impl Renderer {
         if self.resident_bytes.saturating_add(bytes) > self.config.max_bytes {
             return Err(Error::Limit("GPU payload"));
         }
-        let paint = Paint::new(
+        let mut underlay = Paint::new(
             &self.render_device,
             self.config,
             &self.buffers.frame,
             overlay,
             &keys,
         );
-        self.state.underlay = Some(paint);
+        if let Some(paint) = &self.state.paint {
+            for idx in static_base..paint.page_count() {
+                if let Some((sheet, view)) = paint.page_entry(idx) {
+                    underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+                }
+            }
+        }
+        self.state.underlay = Some(underlay);
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(())
     }
@@ -1352,6 +1373,10 @@ impl Renderer {
             .as_mut()
             .expect("validated overlay present");
         let id = paint.add_page(&self.render_device, &self.buffers.frame, key, page);
+        let shared = paint.page_entry(id.get() as usize);
+        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
+            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+        }
         self.resident_bytes = self.resident_bytes.saturating_add(bytes);
         Ok(id)
     }
@@ -1374,7 +1399,12 @@ impl Renderer {
             .paint
             .as_mut()
             .ok_or(Error::Invalid("no overlay"))?;
-        Ok(paint.add_page(&self.render_device, &self.buffers.frame, key, &page))
+        let id = paint.add_page(&self.render_device, &self.buffers.frame, key, &page);
+        let shared = paint.page_entry(id.get() as usize);
+        if let (Some(underlay), Some((sheet, view))) = (&mut self.state.underlay, shared) {
+            underlay.add_shared_page_view(&self.device, &self.buffers.frame, sheet, view);
+        }
+        Ok(id)
     }
 
     /// Publish a UI-only cut without collecting borrowed deltas. Mixed

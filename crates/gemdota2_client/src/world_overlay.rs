@@ -1,27 +1,29 @@
-//! Stock Dota 7029 world-space overhead healthbars (`dota_hud_hero_healthbars.vxml_c`),
+//! Native Dota 7029 world-space overhead healthbars (`CDotaHealthBarsLayerRenderer`
+//! 1080p geometry & palette + stock creep SVGs + `healthbar_sheet.vtex` ticks),
 //! RTS marquee selection box (`selection_box.vcss_c`), and unit ring/anchor queries.
 //!
 //! Mounted on its OWN dedicated Panorama underlay surface (`WorldOverlayStage`) composited
-//! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame. Zero custom
-//! shaders, zero hand-painted Rust RGBA rectangles, zero per-hero hardcoding.
+//! underneath `MatchHud` so `MatchHud` stays strictly incremental every frame.
 use crate::{ClientError, hud};
-use dotaoss_proto::{EntityId, Fixed, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2};
+use dotaoss_proto::{EntityId, Fixed, HeroId, SlotId, StatusFlags, Team, UnitKind, UnitView, Vec2};
 use gemdota2_assets::{
-    UnitCombatMeta,
+    Link, Texture, UnitCombatMeta,
     dota_7029_constants::{HEALTH_MAJOR_VERTICAL_MARKER, HEALTH_PER_VERTICAL_MARKER},
 };
 use gemdota2_draw::{OverlayFrame, ResidencyKey};
-use gemdota2_engine::api::{Camera, Instant, TerrainGrid, UnitSample, WorldFrame};
+use gemdota2_engine::api::{Camera, Instant, PaintRegion, TerrainGrid, UnitSample, WorldFrame};
 use gemdota2_ui::{
-    HealthTicks, PlayerText, Ratio, UiText, UiTime, Viewport,
-    hud::{MAX_WORLD_PLATES, PlateAffiliation, WorldBars, WorldOverlayView, WorldPlate},
+    HealthTickSheet, HealthTicks, Image as UiImage, Locale, Ratio, UiText, UiTime, Viewport,
+    hud::{MAX_WORLD_PLATES, PlateKind, WorldBars, WorldOverlayView, WorldPlate},
 };
 use std::collections::BTreeMap;
 
-/// Dedicated stock Panorama underlay stage for world-space overhead healthbars & RTS marquee.
+/// Dedicated Panorama underlay stage for world-space overhead healthbars & RTS marquee.
 #[derive(Default)]
 pub struct WorldOverlayStage {
     surface: Option<(WorldBars, hud::UiSurface)>,
+    hero_icons: BTreeMap<HeroId, UiImage>,
+    tick_sheet: Option<HealthTickSheet>,
 }
 
 /// Frame inputs for updating the world-space Panorama underlay.
@@ -39,19 +41,38 @@ pub struct WorldOverlayContext<'a> {
 }
 
 impl WorldOverlayStage {
-    pub fn mount(&mut self, bars: WorldBars) -> Result<(), ClientError> {
-        let surface = hud::UiSurface::new(bars.ui(), Vec::new(), BTreeMap::new())?;
+    pub fn mount(
+        &mut self,
+        bars: WorldBars,
+        hero_icons: BTreeMap<HeroId, UiImage>,
+        tick_sheet: Option<HealthTickSheet>,
+        texture_links: Vec<Link<Texture>>,
+        texture_regions: Vec<Option<PaintRegion>>,
+        regions: BTreeMap<String, PaintRegion>,
+    ) -> Result<(), ClientError> {
+        let mut surface = hud::UiSurface::new(bars.ui(), Vec::new(), regions)?;
+        surface.texture_links = texture_links;
+        surface.texture_regions = texture_regions;
+        self.hero_icons = hero_icons;
+        self.tick_sheet = tick_sheet;
         self.surface = Some((bars, surface));
         Ok(())
     }
 
     pub fn clear(&mut self) {
         self.surface = None;
+        self.hero_icons.clear();
+        self.tick_sheet = None;
     }
 
     #[must_use]
     pub fn is_mounted(&self) -> bool {
         self.surface.is_some()
+    }
+
+    #[must_use]
+    pub fn bars(&self) -> Option<&WorldBars> {
+        self.surface.as_ref().map(|(b, _)| b)
     }
 
     pub fn resize(&mut self, viewport: [u32; 2]) {
@@ -79,11 +100,12 @@ impl WorldOverlayStage {
         self.surface.as_ref().map_or(0, |(_, s)| s.clamped_frames)
     }
 
-    /// Bind interpolated world-space unit plates and marquee into the stock Panorama underlay,
+    /// Bind interpolated world-space unit plates and marquee into the native Panorama underlay,
     /// returning its canonical `OverlayFrame` for `DrawFrame::world_overlay`.
     pub fn refresh(
         &mut self,
         ctx: &WorldOverlayContext<'_>,
+        page_keys: &[ResidencyKey],
         at: Instant,
     ) -> Result<OverlayFrame, ClientError> {
         let Some((bars, surface)) = &mut self.surface else {
@@ -92,7 +114,7 @@ impl WorldOverlayStage {
         let ui_time = UiTime::from_micros(at.nanos() / 1000);
         bars.present(ui_time)?;
 
-        let plates = build_world_plates(ctx);
+        let plates = build_world_plates(ctx, bars.ui().locale(), &self.hero_icons, self.tick_sheet);
         let marquee_q6 = ctx.marquee.and_then(|[p0, p1]| {
             let x0 = (p0[0].min(p1[0]) as i32).saturating_mul(64);
             let y0 = (p0[1].min(p1[1]) as i32).saturating_mul(64);
@@ -106,8 +128,12 @@ impl WorldOverlayStage {
         };
         bars.bind(&view)?;
         let _ = surface.refresh_with_offscreen(bars.ui(), hud::OffscreenAvailability::default())?;
-        let atlas_keys = [ResidencyKey::from_bytes(b"world_overlay.glyph_atlas")];
-        Ok(surface.overlay_frame(&atlas_keys))
+        if page_keys.is_empty() {
+            let fallback_keys = [ResidencyKey::from_bytes(b"world_overlay.glyph_atlas")];
+            Ok(surface.overlay_frame(&fallback_keys))
+        } else {
+            Ok(surface.overlay_frame(page_keys))
+        }
     }
 }
 
@@ -219,50 +245,132 @@ fn ratio_from_fraction(cur: i32, max: i32) -> Ratio {
     Ratio::ONE.min(Ratio::ZERO.max(Ratio::from_raw(raw.clamp(0, 65536) as i32)))
 }
 
-fn plate_affiliation(
+fn is_friendly_team(unit: &UnitView, viewer_team: Option<Team>) -> bool {
+    if unit.team == Team::Neutral || unit.kind == UnitKind::Roshan {
+        return false;
+    }
+    match viewer_team {
+        Some(vt) => unit.team == vt,
+        None => unit.team == Team::Radiant,
+    }
+}
+
+fn classify_plate_kind(
     frame: &WorldFrame<'_>,
     unit: &UnitView,
     seat: Option<SlotId>,
     viewer_team: Option<Team>,
-) -> PlateAffiliation {
-    let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
-    if controllable && unit.kind == UnitKind::Hero {
-        return PlateAffiliation::LocalPlayer;
-    }
-    if unit.team == Team::Neutral || unit.kind == UnitKind::Roshan {
-        return PlateAffiliation::Enemy;
-    }
-    let friendly = match viewer_team {
-        Some(vt) => unit.team == vt,
-        None => unit.team == Team::Radiant,
-    };
-    if friendly {
-        PlateAffiliation::Friendly
-    } else {
-        PlateAffiliation::Enemy
+) -> PlateKind {
+    let friendly = is_friendly_team(unit, viewer_team);
+    match unit.kind {
+        UnitKind::Hero => {
+            let controllable = seat.is_some_and(|s| frame.unit_controllable_by(unit, s));
+            if controllable {
+                PlateKind::OwnHero
+            } else if friendly {
+                PlateKind::AllyHero
+            } else {
+                PlateKind::EnemyHero
+            }
+        }
+        UnitKind::Roshan => PlateKind::Roshan,
+        UnitKind::Courier => {
+            if friendly {
+                PlateKind::CourierAlly
+            } else {
+                PlateKind::CourierEnemy
+            }
+        }
+        kind if dotaoss_core::kind_def(kind).structure => {
+            if friendly {
+                PlateKind::TowerAlly
+            } else {
+                PlateKind::TowerEnemy
+            }
+        }
+        _ => {
+            if unit.team == Team::Neutral {
+                PlateKind::CreepNeutral
+            } else if friendly {
+                PlateKind::CreepAlly
+            } else {
+                PlateKind::CreepEnemy
+            }
+        }
     }
 }
 
-fn status_label_for(obs: &UnitView) -> Option<UiText> {
-    let text = if obs.channel.is_some() {
-        "CHANNELING"
-    } else if (obs.statuses.bits & StatusFlags::STUNNED) != 0 {
-        "STUNNED"
-    } else if (obs.statuses.bits & StatusFlags::HEXED) != 0 {
-        "HEXED"
-    } else if (obs.statuses.bits & StatusFlags::SILENCED) != 0 {
-        "SILENCED"
-    } else if (obs.statuses.bits & StatusFlags::ROOTED) != 0 {
-        "ROOTED"
-    } else {
-        return None;
-    };
-    PlayerText::new(text).ok().map(UiText::Player)
+/// Priority-ordered `(StatusFlags bit, Dota 7029 resource/localization/dota_english.txt token)` table.
+const STATUS_TOKENS: &[(u32, &str)] = &[
+    (StatusFlags::HEXED, "DOTA_HealthBar_Status_Hexed"),
+    (StatusFlags::STUNNED, "DOTA_HealthBar_Status_Stunned"),
+    (StatusFlags::TAUNTED, "DOTA_HealthBar_Status_Taunted"),
+    (StatusFlags::FEARED, "DOTA_HealthBar_Status_Fear"),
+    (StatusFlags::ROOTED, "DOTA_HealthBar_Status_Rooted"),
+    (StatusFlags::SILENCED, "DOTA_HealthBar_Status_Silenced"),
+    (StatusFlags::DISARMED, "DOTA_HealthBar_Status_Disarmed"),
+    (StatusFlags::MUTED, "DOTA_HealthBar_Status_Muted"),
+    (StatusFlags::BROKEN, "DOTA_HealthBar_Status_Break"),
+    (StatusFlags::LEASHED, "DOTA_HealthBar_Status_Tethered"),
+    (StatusFlags::ETHEREAL, "DOTA_HealthBar_Status_Ethereal"),
+];
+
+fn status_for_unit(obs: &UnitView, locale: &Locale) -> Option<(UiText, Ratio)> {
+    if let Some(ch) = obs.channel {
+        let def = dotaoss_core::ability_def(ch.ability);
+        let token_name = if def.is_some_and(|d| d.teleport) {
+            "DOTA_HealthBar_Status_Teleporting"
+        } else {
+            "DOTA_HealthBar_Status_Channeling"
+        };
+        let key = locale.token(token_name).ok()?;
+        let total = def.map_or(0, |d| d.duration);
+        let progress = if total > 0 {
+            ratio_from_fraction(total.saturating_sub(ch.elapsed) as i32, total as i32)
+        } else {
+            Ratio::ONE
+        };
+        return Some((UiText::Token(key), progress));
+    }
+
+    let mut active_controls = obs.statuses.bits;
+    for eff in &obs.effects {
+        active_controls |= eff.effective_controls;
+    }
+    for &(bit, token_name) in STATUS_TOKENS {
+        if (active_controls & bit) == 0 {
+            continue;
+        }
+        let key = locale.token(token_name).ok()?;
+        let mut best: Option<(u32, u32)> = None;
+        for eff in &obs.effects {
+            if (eff.effective_controls & bit) == 0 {
+                continue;
+            }
+            if let (Some(left), Some(total)) = (eff.ticks_left, eff.ticks_total)
+                && total > 0
+                && best.is_none_or(|(b_left, _)| left > b_left)
+            {
+                best = Some((left, total));
+            }
+        }
+        let progress = match best {
+            Some((left, total)) => ratio_from_fraction(left as i32, total as i32),
+            None => Ratio::ONE,
+        };
+        return Some((UiText::Token(key), progress));
+    }
+    None
 }
 
-/// Project all visible alive units into back-to-front sorted stock `WorldPlate` entries.
+/// Project all visible alive units into back-to-front sorted native Dota 7029 `WorldPlate` entries.
 #[must_use]
-pub fn build_world_plates(ctx: &WorldOverlayContext<'_>) -> Vec<WorldPlate> {
+pub fn build_world_plates(
+    ctx: &WorldOverlayContext<'_>,
+    locale: &Locale,
+    hero_icons: &BTreeMap<HeroId, UiImage>,
+    tick_sheet: Option<HealthTickSheet>,
+) -> Vec<WorldPlate> {
     let WorldOverlayContext {
         frame,
         camera,
@@ -318,39 +426,40 @@ pub fn build_world_plates(ctx: &WorldOverlayContext<'_>) -> Vec<WorldPlate> {
     projected
         .into_iter()
         .map(|(_, anchor_q6, obs)| {
-            let is_hero = obs.kind == UnitKind::Hero;
-            let is_roshan = obs.kind == UnitKind::Roshan;
-            let is_structure = dotaoss_core::kind_def(obs.kind).structure;
-            let affiliation = plate_affiliation(frame, obs, seat, viewer_team);
-            let show_ticks = is_hero || is_roshan || is_structure;
-            let ticks = (show_ticks && obs.max_hp as u32 > HEALTH_PER_VERTICAL_MARKER).then(|| {
-                let minor = if is_roshan || obs.max_hp as u32 > HEALTH_MAJOR_VERTICAL_MARKER * 8 {
-                    HEALTH_MAJOR_VERTICAL_MARKER
-                } else {
-                    HEALTH_PER_VERTICAL_MARKER
-                };
+            let kind = classify_plate_kind(frame, obs, seat, viewer_team);
+            let is_hero = kind.is_hero();
+            let show_ticks = is_hero || kind == PlateKind::Roshan;
+            let ticks = (show_ticks && obs.max_hp as u32 > HEALTH_PER_VERTICAL_MARKER).then_some(
                 HealthTicks {
                     max_hp: obs.max_hp as u32,
-                    minor_step: minor,
+                    minor_step: HEALTH_PER_VERTICAL_MARKER,
                     major_step: HEALTH_MAJOR_VERTICAL_MARKER,
-                }
-            });
+                    pip_sheet: tick_sheet,
+                },
+            );
             let mana_ratio =
-                (obs.max_mana > 0 && is_hero).then(|| ratio_from_fraction(obs.mana, obs.max_mana));
-            let status = status_label_for(obs).map(|label| (label, Ratio::ONE));
-            let name = is_hero
+                (is_hero && obs.max_mana > 0).then(|| ratio_from_fraction(obs.mana, obs.max_mana));
+            let status = status_for_unit(obs, locale);
+            let show_name = matches!(kind, PlateKind::AllyHero | PlateKind::EnemyHero);
+            let name = show_name
                 .then(|| {
                     obs.hero
                         .and_then(dotaoss_core::hero_def)
-                        .and_then(|d| PlayerText::new(d.key).ok())
-                        .map(UiText::Player)
+                        .and_then(|d| locale.token(d.key).ok())
+                        .map(UiText::Token)
                 })
                 .flatten();
+            let hero_icon = is_hero
+                .then(|| obs.hero.and_then(|id| hero_icons.get(&id).cloned()))
+                .flatten();
+            let level = is_hero.then(|| u16::from(obs.level.max(1)));
             WorldPlate {
                 anchor_q6,
-                affiliation,
+                kind,
                 highlighted: hovered_unit == Some(obs.id),
-                show_name: false,
+                hero_icon,
+                level,
+                show_name,
                 name,
                 hp_ratio: ratio_from_fraction(obs.hp, obs.max_hp),
                 mana_ratio,

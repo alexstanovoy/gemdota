@@ -721,10 +721,17 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
         Viewport::new(1280, 720).expect("viewport"),
         UiTime::ZERO,
     );
-    let bars = WorldBars::mount(stock).expect("mount stock Dota 7029 WorldBars");
+    let bars = WorldBars::mount(stock).expect("mount native Dota 7029 WorldBars");
     let mut overlay_stage = WorldOverlayStage::default();
     overlay_stage
-        .mount(bars)
+        .mount(
+            bars,
+            BTreeMap::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        )
         .expect("mount world overlay stage");
     let snap = client.session().snapshot(t_box);
     let frame = snap.frame.as_ref().expect("frame");
@@ -758,6 +765,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 marquee: Some([box_min, box_max]),
                 combat_meta: &combat_meta,
             },
+            &[],
             t_box,
         )
         .expect("refresh stock WorldOverlayStage");
@@ -1313,7 +1321,14 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         gemdota2_ui::UiTime::ZERO,
     );
     rosh_stage
-        .mount(gemdota2_ui::hud::WorldBars::mount(stock_rosh).expect("mount WorldBars"))
+        .mount(
+            gemdota2_ui::hud::WorldBars::mount(stock_rosh).expect("mount WorldBars"),
+            BTreeMap::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        )
         .expect("mount WorldOverlayStage");
     let combat_map: BTreeMap<String, gemdota2_assets::UnitCombatMeta> = r_desc
         .unit_combat_meta
@@ -1334,6 +1349,7 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
                 marquee: None,
                 combat_meta: &combat_map,
             },
+            &[],
             now_rosh,
         )
         .expect("refresh Roshan world overlay");
@@ -1351,6 +1367,332 @@ fn dota_7029_kv_cooks_health_bar_offset_and_projectile_models_and_emits_auto_att
         Expected::contract(
             "Roshan overhead bar, hover highlight particle, enemy selection ring, and RTS marquee box all render through stock world overlay & selection .vpcf pipelines",
             (true, true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
+    use gemdota2_client::world_overlay::build_world_plates;
+    use gemdota2_ui::{
+        HealthTicks, Image, Ratio, TextureId, UiText,
+        hud::{PlateKind, WorldOverlayView, WorldPlate},
+    };
+
+    // 1. Mount WorldBars at 1920x1080 (1:1 design pixels) and assert exact measured 1080p
+    //    geometry per PlateKind, hero icons, level badge, enemy mana, zero tower ticks, and
+    //    localized #DOTA_HealthBar_Status_* status text.
+    let stock = panorama::install().mount(
+        DocumentId::new(905).expect("doc id"),
+        Viewport::new(1920, 1080).expect("1080p viewport"),
+        UiTime::ZERO,
+    );
+    let mut bars = WorldBars::mount(stock).expect("mount native Dota 7029 WorldBars");
+    let sf_name = bars
+        .ui()
+        .locale()
+        .token("npc_dota_hero_nevermore")
+        .expect("Shadow Fiend locale token");
+    let axe_name = bars
+        .ui()
+        .locale()
+        .token("npc_dota_hero_axe")
+        .expect("Axe locale token");
+    let stunned_tok = bars
+        .ui()
+        .locale()
+        .token("DOTA_HealthBar_Status_Stunned")
+        .expect("DOTA_HealthBar_Status_Stunned locale token");
+    expect(
+        bars.ui().locale().get(&stunned_tok),
+        Expected::contract("stock DOTA_HealthBar_Status_Stunned token resolves", Some("Stunned")),
+    );
+
+    let half = Ratio::from_raw(32768);
+    let fake_icon = Image::loaded(TextureId::new(1).expect("tex id"), [32, 32]).expect("icon");
+    let hero_ticks = Some(HealthTicks {
+        max_hp: 1250,
+        minor_step: 250,
+        major_step: 1000,
+        pip_sheet: None,
+    });
+    let plates = vec![
+        WorldPlate {
+            anchor_q6: [300 * 64, 300 * 64],
+            kind: PlateKind::OwnHero,
+            highlighted: false,
+            hero_icon: Some(fake_icon.clone()),
+            level: Some(7),
+            show_name: false,
+            name: None,
+            hp_ratio: Ratio::ONE,
+            mana_ratio: Some(half),
+            status: None,
+            ticks: hero_ticks,
+        },
+        WorldPlate {
+            anchor_q6: [600 * 64, 300 * 64],
+            kind: PlateKind::AllyHero,
+            highlighted: false,
+            hero_icon: Some(fake_icon.clone()),
+            level: Some(4),
+            show_name: true,
+            name: Some(UiText::Token(sf_name)),
+            hp_ratio: Ratio::ONE,
+            mana_ratio: Some(Ratio::ONE),
+            status: None,
+            ticks: hero_ticks,
+        },
+        WorldPlate {
+            anchor_q6: [900 * 64, 300 * 64],
+            kind: PlateKind::EnemyHero,
+            highlighted: false,
+            hero_icon: Some(fake_icon.clone()),
+            level: Some(6),
+            show_name: true,
+            name: Some(UiText::Token(axe_name)),
+            hp_ratio: half,
+            mana_ratio: Some(half),
+            status: Some((UiText::Token(stunned_tok), half)),
+            ticks: hero_ticks,
+        },
+        WorldPlate {
+            anchor_q6: [1200 * 64, 300 * 64],
+            kind: PlateKind::CreepAlly,
+            highlighted: false,
+            hero_icon: None,
+            level: None,
+            show_name: false,
+            name: None,
+            hp_ratio: Ratio::ONE,
+            mana_ratio: None,
+            status: None,
+            ticks: None,
+        },
+        WorldPlate {
+            anchor_q6: [1400 * 64, 300 * 64],
+            kind: PlateKind::TowerAlly,
+            highlighted: false,
+            hero_icon: None,
+            level: None,
+            show_name: false,
+            name: None,
+            hp_ratio: Ratio::ONE,
+            mana_ratio: None,
+            status: None,
+            ticks: None,
+        },
+        WorldPlate {
+            anchor_q6: [1600 * 64, 300 * 64],
+            kind: PlateKind::CourierAlly,
+            highlighted: false,
+            hero_icon: None,
+            level: None,
+            show_name: false,
+            name: None,
+            hp_ratio: Ratio::ONE,
+            mana_ratio: None,
+            status: None,
+            ticks: None,
+        },
+    ];
+    bars.bind(&WorldOverlayView {
+        plates: &plates,
+        marquee_q6: None,
+    })
+    .expect("bind native plates");
+
+    let px_size = |idx: usize, child: &str| -> [f32; 2] {
+        let root = bars.plate_root(idx).expect("plate root");
+        let id = bars.ui().resolve(root, child).expect(child);
+        let r = bars.ui().panel(id).expect("panel").geometry.rect;
+        [r.size[0].raw() as f32 / 64.0, r.size[1].raw() as f32 / 64.0]
+    };
+    let panel_of = |idx: usize, child: &str| {
+        let root = bars.plate_root(idx).expect("plate root");
+        let id = bars.ui().resolve(root, child).expect(child);
+        bars.ui().panel(id).expect("panel")
+    };
+
+    expect(
+        (
+            px_size(0, "HealthBarFG"),
+            px_size(0, "HPBarContainer")[1],
+            px_size(0, "ManaBar")[1],
+            px_size(0, "HeroIcon"),
+            px_size(0, "LevelBadge")[0],
+            panel_of(0, "HeroIcon").image.is_some(),
+            panel_of(0, "LevelLabel").text.as_deref(),
+            px_size(0, "NameLabel")[1] == 0.0,
+        ),
+        Expected::contract(
+            "own hero 1080p bar matches 108.5x18.5 (HP 10, mana 4+1.5), 26x25.5 icon, 19 badge, hidden name",
+            ([108.5, 18.5], 10.0, 5.5, [26.0, 25.5], 19.0, true, Some("7"), true),
+        ),
+    );
+    expect(
+        (
+            px_size(1, "HealthBarFG"),
+            px_size(1, "HPBarContainer")[1],
+            px_size(1, "ManaBar")[1] > 0.0,
+            panel_of(1, "LevelLabel").text.as_deref(),
+            panel_of(1, "NameLabel").text.as_deref(),
+            px_size(1, "NameLabel")[1] > 0.0,
+        ),
+        Expected::contract(
+            "ally hero 1080p bar matches 102x17.5 (HP 8, mana visible, level badge, localized name)",
+            ([102.0, 17.5], 8.0, true, Some("4"), Some("Shadow Fiend"), true),
+        ),
+    );
+    expect(
+        (
+            px_size(2, "HealthBarFG"),
+            px_size(2, "HPBarContainer")[1],
+            px_size(2, "ManaBar")[1],
+            panel_of(2, "LevelLabel").text.as_deref(),
+            panel_of(2, "NameLabel").text.as_deref(),
+            panel_of(2, "StatusLabel").text.as_deref(),
+            panel_of(2, "StatusProgress").value,
+        ),
+        Expected::contract(
+            "enemy hero 1080p bar matches 102x16 with visible mana bar, localized name, and localized STUNNED status",
+            ([102.0, 16.0], 8.0, 5.0, Some("6"), Some("Axe"), Some("STUNNED"), Some(half)),
+        ),
+    );
+    expect(
+        (
+            px_size(3, "HealthBarFG"),
+            px_size(3, "ManaBar")[1] == 0.0,
+            px_size(3, "HeroIcon")[0] == 0.0,
+            px_size(3, "HPTicks")[1] == 0.0,
+            px_size(4, "HealthBarFG"),
+            px_size(4, "HPTicks")[1] == 0.0,
+            panel_of(4, "HPTicks").health_ticks.is_none(),
+            px_size(5, "HealthBarFG"),
+            px_size(5, "ManaBar")[1] == 0.0,
+        ),
+        Expected::contract(
+            "creep (84x14 SVG), tower (102x10, zero ticks), and courier (27.5x6) bars match Dota 7029 measurements",
+            ([84.0, 14.0], true, true, true, [102.0, 10.0], true, true, [27.5, 6.0], true),
+        ),
+    );
+
+    // 2. Verify live simulation projection via `build_world_plates` (towers get NO ticks,
+    //    enemy hero gets mana + localized name, stunned enemy gets localized token + fractional duration).
+    let server = gemdota2_testkit::Server::demo();
+    let [mut rad, mut dire] = server.playing([HeroId::SVEN, HeroId::AXE]);
+    let st0 = rad.frame().presented();
+    rad.act(Input::Play(st0, Action::Setup(Cheat::StartGame)));
+    let mid_pos = Vec2::from_ints(7600, 7600);
+    rad.act(Input::Play(st0, Action::Setup(Cheat::Teleport { at: mid_pos })));
+    let dire_st0 = dire.frame().presented();
+    dire.act(Input::Play(
+        dire_st0,
+        Action::Setup(Cheat::Teleport {
+            at: Vec2::from_ints(7800, 7600),
+        }),
+    ));
+    rad.act(Input::Play(st0, Action::Learn(dotaoss_proto::AbilitySlot(0))));
+    for _ in 0..4 {
+        gemdota2_testkit::Client::step(&mut rad, &mut dire);
+    }
+    let axe_id = rad
+        .frame()
+        .units()
+        .find(|u| u.observation().hero == Some(HeroId::AXE))
+        .expect("Axe visible")
+        .observation()
+        .id;
+    let st_cast = rad.frame().presented();
+    rad.act(Input::Play(
+        st_cast,
+        Action::Cast(
+            dotaoss_proto::AbilitySlot(0),
+            dotaoss_proto::Target::Unit(axe_id),
+        ),
+    ));
+    let mut enemy_has_mana_and_name = false;
+    let mut saw_stun_ratio = false;
+    for _ in 0..45 {
+        gemdota2_testkit::Client::step(&mut rad, &mut dire);
+        let now = rad.now();
+        let frame = rad.app().sample(now).expect("frame");
+        let terrain = gemdota2_engine::api::TerrainGrid::flat(dotaoss_proto::Fixed { raw: 0 });
+        let rig = gemdota2_engine::api::CameraRig::new(now, mid_pos);
+        let cam = rig
+            .camera(now, [1920, 1080], &terrain, Some(mid_pos))
+            .expect("cam");
+        let built = build_world_plates(
+            &WorldOverlayContext {
+                frame: &frame,
+                camera: &cam,
+                terrain: &terrain,
+                viewport: [1920, 1080],
+                viewer_team: Some(dotaoss_proto::Team::Radiant),
+                seat: Some(SlotId(0)),
+                hovered_unit: None,
+                active_unit: None,
+                marquee: None,
+                combat_meta: &BTreeMap::new(),
+            },
+            bars.ui().locale(),
+            &BTreeMap::new(),
+            None,
+        );
+        if let Some(enemy_plate) = built.iter().find(|p| p.kind == PlateKind::EnemyHero) {
+            enemy_has_mana_and_name =
+                enemy_plate.mana_ratio.is_some() && enemy_plate.show_name && enemy_plate.level == Some(1);
+            if let Some((UiText::Token(tok), ratio)) = &enemy_plate.status
+                && bars.ui().locale().get(tok) == Some("Stunned")
+                && *ratio > Ratio::ZERO
+                && *ratio < Ratio::ONE
+            {
+                saw_stun_ratio = true;
+                break;
+            }
+        }
+    }
+
+    let now_t = rad.now();
+    let frame_t = rad.app().sample(now_t).expect("frame");
+    let tower_pos = frame_t
+        .units()
+        .find(|u| u.observation().kind == UnitKind::Tower)
+        .expect("live tower")
+        .observation()
+        .pos;
+    let terrain = gemdota2_engine::api::TerrainGrid::flat(dotaoss_proto::Fixed { raw: 0 });
+    let rig_t = gemdota2_engine::api::CameraRig::new(now_t, tower_pos);
+    let cam_t = rig_t
+        .camera(now_t, [1920, 1080], &terrain, Some(tower_pos))
+        .expect("tower cam");
+    let tower_plates = build_world_plates(
+        &WorldOverlayContext {
+            frame: &frame_t,
+            camera: &cam_t,
+            terrain: &terrain,
+            viewport: [1920, 1080],
+            viewer_team: Some(dotaoss_proto::Team::Radiant),
+            seat: Some(SlotId(0)),
+            hovered_unit: None,
+            active_unit: None,
+            marquee: None,
+            combat_meta: &BTreeMap::new(),
+        },
+        bars.ui().locale(),
+        &BTreeMap::new(),
+        None,
+    );
+    let tower_has_no_ticks = tower_plates
+        .iter()
+        .find(|p| matches!(p.kind, PlateKind::TowerAlly | PlateKind::TowerEnemy))
+        .is_some_and(|p| p.ticks.is_none());
+
+    expect(
+        (enemy_has_mana_and_name, saw_stun_ratio, tower_has_no_ticks),
+        Expected::contract(
+            "live enemy hero shows mana+name, Sven stun shows localized Stunned with fractional duration, and towers have zero ticks",
+            (true, true, true),
         ),
     );
 }

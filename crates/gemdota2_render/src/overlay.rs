@@ -18,7 +18,8 @@ const MAX_BLUR_QUADS: usize = gemdota2_draw::MAX_BLUR_QUADS;
 const MAX_BLUR_CLIPS: usize = gemdota2_draw::MAX_BLUR_CLIPS;
 const MAX_BLUR_GRADIENTS: usize = gemdota2_draw::MAX_BLUR_GRADIENTS;
 
-struct Sheet {
+#[derive(Clone, Copy)]
+pub(crate) struct Sheet {
     scale: [f32; 2],
     layers: u32,
 }
@@ -438,6 +439,31 @@ impl Paint {
             clip_scratch: Vec::with_capacity(MAX_CLIPS),
             gradient_scratch: Vec::with_capacity(MAX_GRADIENTS),
         }
+    }
+
+    pub fn page_entry(&self, index: usize) -> Option<(Sheet, wgpu::TextureView)> {
+        Some((*self.pages.get(index)?, self.views.get(index)?.clone()))
+    }
+
+    /// Mirror an already-uploaded static overlay `TextureView` into this surface without
+    /// duplicating GPU memory or double-counting `page_bytes`.
+    pub fn add_shared_page_view(
+        &mut self,
+        device: &Device,
+        frame: &Buffer,
+        sheet: Sheet,
+        view: wgpu::TextureView,
+    ) -> OverlayPageId {
+        let id = OverlayPageId::new(self.pages.len() as u32);
+        self.pages.push(sheet);
+        self.page_bytes.push(0);
+        let mask_group = Overlay1 { mask_page: &view }.bind(device, &self.group1_layout);
+        self.mask_groups.push(mask_group);
+        self.views.push(view);
+
+        let chunk_index = (self.views.len() - 1) / GROUP;
+        self.rebind_chunk(device, frame, chunk_index);
+        id
     }
 
     pub fn add_page(

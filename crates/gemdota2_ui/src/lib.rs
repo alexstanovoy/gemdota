@@ -140,6 +140,14 @@ pub struct State {
     pub parent_disabled: bool,
 }
 
+/// Stock `healthbar_sheet.vtex` texture + cropped Q16 UV rects for vertical HP tick dividers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealthTickSheet {
+    pub texture: TextureId,
+    pub minor_uv_q16: [u32; 4],
+    pub major_uv_q16: [u32; 4],
+}
+
 /// Vertical HP-bar tick divider spec for native `DOTAHeroHealthBarTicks` widgets
 /// (driven by Dota 7029 `dota_health_per_vertical_marker`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +155,7 @@ pub struct HealthTicks {
     pub max_hp: u32,
     pub minor_step: u32,
     pub major_step: u32,
+    pub pip_sheet: Option<HealthTickSheet>,
 }
 
 /// Stable document order. Repeated anonymous panels are identified by

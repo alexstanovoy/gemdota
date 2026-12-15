@@ -576,6 +576,15 @@ impl Client {
             {
                 push_link_closure(pack, assets, epoch, tex, &mut out);
             }
+            for path in [
+                gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_BG_PATH,
+                gemdota2_assets::dota_7029_constants::CREEP_HEALTHBAR_FG_PATH,
+                gemdota2_assets::dota_7029_constants::WORLD_HEALTHBAR_SHEET_PATH,
+            ] {
+                if let Ok(link) = Link::<Texture>::interface_texture(path) {
+                    push_link_closure(pack, assets, epoch, link, &mut out);
+                }
+            }
             for h in &desc.hud_art.heroes {
                 for tex in [h.portrait, h.selection_portrait, h.minimap_icon]
                     .into_iter()
@@ -898,12 +907,35 @@ impl Client {
             }
         }
         if !self.world_overlay.is_mounted()
+            && let Some(desc) = desc
             && let Some(shared) = &panorama_shared
-            && let Some(Some(bars)) =
-                hydrate::build_world_bars_with_shared(pack, assets, shared, self.viewport, at)
-            && self.world_overlay.mount(bars).is_err()
+            && let Some(Some(built)) =
+                hydrate::build_world_bars_with_shared(pack, assets, desc, shared, self.viewport, at)
         {
-            self.hydrated.errors.hud_layout = self.hydrated.errors.hud_layout.saturating_add(1);
+            self.hydrated.hud_image_links.extend(built.image_links.clone());
+            self.hydrated.bump_hud_links_rev();
+            let (texture_regions, regions) = hydrate::register_overlay_textures(
+                &mut self.overlay_pages,
+                pack,
+                assets,
+                &built.texture_links,
+                &built.image_links,
+            );
+            if self
+                .world_overlay
+                .mount(
+                    built.bars,
+                    built.hero_icons,
+                    built.tick_sheet,
+                    built.texture_links,
+                    texture_regions,
+                    regions,
+                )
+                .is_err()
+            {
+                self.hydrated.errors.hud_layout =
+                    self.hydrated.errors.hud_layout.saturating_add(1);
+            }
         }
 
         // 2b. Stock Panorama Menu screens (mounted on demand: Dashboard, Settings, SelectionScreen).
@@ -3613,6 +3645,7 @@ impl Client {
         ) && self.world_overlay.is_mounted()
             && let Some(frame) = snap.frame.as_ref()
         {
+            let page_keys = self.overlay_pages.keys();
             let wo = self.world_overlay.refresh(
                 &world_overlay::WorldOverlayContext {
                     frame,
@@ -3626,6 +3659,7 @@ impl Client {
                     marquee: active_marquee,
                     combat_meta: &self.unit_combat_meta,
                 },
+                page_keys,
                 at,
             )?;
             (true, wo)
