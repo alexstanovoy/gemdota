@@ -125,6 +125,9 @@ impl InputRouter {
                         }
                         crate::api::HudPress::FocusWorld(pos) => KeyRoute::FocusWorld(pos),
                         crate::api::HudPress::MinimapPing(pos) => KeyRoute::MinimapPing(pos),
+                        crate::api::HudPress::LeaveMatch => KeyRoute::LeaveMatch,
+                        crate::api::HudPress::OpenSettings => KeyRoute::OpenSettings,
+                        crate::api::HudPress::ToggleScoreboard => KeyRoute::ToggleScoreboard,
                         crate::api::HudPress::HudStateChanged => KeyRoute::HudStateChanged,
                     })
                 }

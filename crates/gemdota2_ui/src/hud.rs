@@ -151,7 +151,7 @@ impl Hud {
             stock.mount_with_styles(doc, |path| (path == HUD_CSS_PATH).then_some(HUD_CSS))?;
         let tooltips = tooltip::Tooltips::new(&mut ui)?;
         let chat = chat::Chat::new(&mut ui, chat_capacity)?;
-        let buttons = controls::Controls::new(&ui)?;
+        let buttons = controls::Controls::new(&mut ui)?;
         let scores = scoreboard::Scores::new(&ui)?;
         let shop = shop::Shop::new(&mut ui, catalog)?;
         let feed = feed::Feed::new(&mut ui)?;

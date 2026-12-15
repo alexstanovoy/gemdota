@@ -412,12 +412,19 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
         nav_items.push(sub_box);
     }
     element(tree, "SettingsNavigationButtonsContainer")?.children = nav_items;
-    if stock.has_asset("panorama/styles/popups/popup_manager.vcss_c") {
-        layout.styles.push(StyleInclude {
+    layout.styles.push(StyleInclude {
+        path: "s2r://panorama/styles/gemdota/settings.css".into(),
+    });
+    let mut doc = if stock.has_asset("panorama/styles/popups/popup_manager.vcss_c") {
+        let mut host_styles = vec![StyleInclude {
             path: "s2r://panorama/styles/popups/popup_manager.css".into(),
-        });
-        if let Some(settings_root) = layout.root.take() {
-            layout.root = Some(Xml {
+        }];
+        host_styles.append(&mut layout.styles);
+        let host = heatel::panorama::Layout {
+            styles: host_styles,
+            scripts: Vec::new(),
+            snippets: Vec::new(),
+            root: Some(Xml {
                 kind: "PopupManager".into(),
                 id: Some("SettingsPopupHost".into()),
                 children: vec![
@@ -430,16 +437,21 @@ fn prepare(stock: &mut Stock<'_>, accept: impl Fn(&str) -> bool) -> Result<Docum
                         }],
                         ..Xml::default()
                     },
-                    settings_root,
+                    Xml {
+                        kind: "PopupSettingsReborn".into(),
+                        id: Some("PopupSettingsReborn".into()),
+                        ..Xml::default()
+                    },
                 ],
                 ..Xml::default()
-            });
-        }
-    }
-    layout.styles.push(StyleInclude {
-        path: "s2r://panorama/styles/gemdota/settings.css".into(),
-    });
-    let mut doc = Document::from(layout);
+            }),
+        };
+        let mut d = Document::from(host);
+        d.register(layout)?;
+        d
+    } else {
+        Document::from(layout)
+    };
     doc.register(stock.layout("DOTASettingsSlider")?)?;
     doc.register(stock.layout("DOTASettingsEnum")?)?;
     doc.register(stock.layout("DOTASettingsKeyBinder")?)?;

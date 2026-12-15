@@ -190,6 +190,7 @@ impl<T: Clone + Eq> Cell<T> {
         } else {
             ui.resolve(id, "HotkeyContainer")?
         };
+        ui.toggle(id, "no_hotkey", value.hotkey.is_none())?;
         ui.set_visible(key_host, value.hotkey.is_some())?;
         if let Some(key) = &value.hotkey {
             ui.string(key_host, "hotkey", key.clone())?;
@@ -200,7 +201,6 @@ impl<T: Clone + Eq> Cell<T> {
 }
 
 pub(super) struct Slots {
-    bar: PanelId,
     abilities: Vec<Cell<AbilityId>>,
     items: Vec<Cell<ItemId>>,
     count: Option<usize>,
@@ -231,7 +231,6 @@ impl Slots {
             items.push(cell);
         }
         Ok(Self {
-            bar,
             abilities,
             items,
             count: None,
@@ -251,9 +250,14 @@ impl Slots {
             for (n, cell) in self.abilities.iter().enumerate() {
                 ui.set_visible(cell.host, n < abilities.len())?;
             }
-            ui.toggle(self.bar, "FiveAbilities", abilities.len() == 5)?;
-            ui.toggle(self.bar, "SixAbilities", abilities.len() >= 6)?;
-            self.count = Some(abilities.len());
+            let root = ui.root();
+            let n = abilities.len();
+            ui.toggle(root, "FiveAbilities", n == 5)?;
+            ui.toggle(root, "SixAbilities", n >= 6)?;
+            ui.toggle(root, "SevenAbilities", n >= 7)?;
+            ui.toggle(root, "EightAbilities", n >= 8)?;
+            ui.toggle(root, "NineAbilities", n >= 9)?;
+            self.count = Some(n);
         }
         for (cell, fact) in self.abilities.iter_mut().zip(abilities) {
             cell.bind(ui, fact)?;

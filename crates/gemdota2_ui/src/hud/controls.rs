@@ -140,6 +140,9 @@ pub struct HudControls {
     pub death: Option<Death>,
     pub end: Option<GameEnd>,
     pub shop: Option<ActionId>,
+    pub dashboard: Option<ActionId>,
+    pub settings: Option<ActionId>,
+    pub scoreboard: Option<ActionId>,
 }
 
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
@@ -174,10 +177,13 @@ pub(super) struct Controls {
     death: PanelId,
     end: PanelId,
     shop: PanelId,
+    dashboard_btn: Option<PanelId>,
+    settings_btn: Option<PanelId>,
+    scoreboard_btn: Option<PanelId>,
 }
 
 impl Controls {
-    pub fn new(ui: &Ui) -> Result<Self, Error> {
+    pub fn new(ui: &mut Ui) -> Result<Self, Error> {
         let quick = ui.named("quickbuy")?;
         let courier = ui.resolve(quick, "courier")?;
         let courier_select = ui.resolve(courier, "SelectCourierButton")?;
@@ -189,6 +195,20 @@ impl Controls {
         let roshan_timer = ui.named("RoshanTimer").ok();
         let tormentor_container = ui.named("TormentorTimerContainer").ok();
         let tormentor_timer = ui.named("TormentorTimer").ok();
+        let menu_bar = ui.named("MenuButtons").ok();
+        let dashboard_btn = menu_bar.and_then(|m| ui.resolve(m, "DashboardButton").ok());
+        let settings_btn = menu_bar.and_then(|m| ui.resolve(m, "SettingsButton").ok());
+        let scoreboard_btn = menu_bar.and_then(|m| ui.resolve(m, "ToggleScoreboardButton").ok());
+        if let Some(btn) = settings_btn {
+            ui.toggle(btn, "ActiveSettingsButton", true)?;
+        }
+        if let Some(reborn_btn) = menu_bar.and_then(|m| ui.resolve(m, "SettingsRebornButton").ok())
+        {
+            ui.set_visible(reborn_btn, false)?;
+        }
+        if let Some(log_btn) = menu_bar.and_then(|m| ui.resolve(m, "ToggleCombatLogButton").ok()) {
+            ui.set_visible(log_btn, false)?;
+        }
         Ok(Self {
             last: None,
             center: ui.named("center_block")?,
@@ -204,6 +224,9 @@ impl Controls {
             death: ui.named("death_panel_buyback")?,
             end: ui.named("GameEnd")?,
             shop: ui.resolve(quick, "ShopButton")?,
+            dashboard_btn,
+            settings_btn,
+            scoreboard_btn,
         })
     }
 
@@ -235,6 +258,15 @@ impl Controls {
         self.death(ui, state.death)?;
         self.end(ui, state.end)?;
         ui.bind_action(self.shop, state.shop)?;
+        if let Some(btn) = self.dashboard_btn {
+            command(ui, btn, state.dashboard)?;
+        }
+        if let Some(btn) = self.settings_btn {
+            command(ui, btn, state.settings)?;
+        }
+        if let Some(btn) = self.scoreboard_btn {
+            command(ui, btn, state.scoreboard)?;
+        }
         self.last = Some(state.clone());
         Ok(())
     }

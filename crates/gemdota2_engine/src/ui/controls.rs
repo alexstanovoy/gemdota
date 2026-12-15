@@ -384,16 +384,22 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         None
     };
 
-    let tormentor = if let Some([day_chasm, night_chasm]) = map.tormentor_chasms {
+    let tormentor = if map.tormentor_chasms.is_some() || roshan.is_some() {
         let night =
             dotaoss_core::time_of_day(frame.day_tick(), dotaoss_core::rules::Schedule::of(pregame))
                 .night;
-        let (chasm, other) = if night {
-            (night_chasm, day_chasm)
-        } else {
-            (day_chasm, night_chasm)
-        };
-        let side = Some(if chasm.y > other.y {
+        let side = Some(if let Some([day_chasm, night_chasm]) = map.tormentor_chasms {
+            let (chasm, other) = if night {
+                (night_chasm, day_chasm)
+            } else {
+                (day_chasm, night_chasm)
+            };
+            if chasm.y > other.y {
+                hud::TormentorSide::Top
+            } else {
+                hud::TormentorSide::Bottom
+            }
+        } else if night {
             hud::TormentorSide::Top
         } else {
             hud::TormentorSide::Bottom

@@ -866,7 +866,7 @@ pub fn build_hud_with_shared(
         )
     };
     let mut match_hud = if !desc.shop_catalog.categories.is_empty() {
-        match MatchHud::with_shop(make_stock(), 8, 8, &desc.shop_catalog, |id| {
+        match MatchHud::with_shop(make_stock(), 9, 8, &desc.shop_catalog, |id| {
             item_icons.get(&id).cloned()
         }) {
             Ok(hud) => hud,
@@ -880,7 +880,7 @@ pub fn build_hud_with_shared(
             }
         }
     } else {
-        match Hud::with_history(make_stock(), 8, &[], 8) {
+        match Hud::with_history(make_stock(), 9, &[], 8) {
             Ok(hud) => MatchHud::new(hud),
             Err(_) => {
                 if saw_pending.get() {

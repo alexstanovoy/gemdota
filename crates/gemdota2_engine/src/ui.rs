@@ -41,6 +41,9 @@ const TRANSPORT_COLLAPSE_KEY: u32 = (1 << 19) + 10;
 const TRANSPORT_SPEED_LESS_KEY: u32 = (1 << 19) + 11;
 const TRANSPORT_SPEED_MORE_KEY: u32 = (1 << 19) + 12;
 const TRANSPORT_SPEED_BASE: u32 = (1 << 19) + 16;
+const MENU_DASHBOARD_KEY: u32 = (1 << 20) + 1;
+const MENU_SETTINGS_KEY: u32 = (1 << 20) + 2;
+const MENU_SCOREBOARD_KEY: u32 = (1 << 20) + 3;
 const CHAT_EXPIRE_NANOS: u64 = 10_000_000_000;
 const PING_DURATION_NANOS: u64 = 2_500_000_000;
 const MAX_MINIMAP_PINGS: usize = 8;
@@ -90,6 +93,9 @@ pub enum HudPress {
     Command(Input),
     FocusWorld(Vec2),
     MinimapPing(Vec2),
+    LeaveMatch,
+    OpenSettings,
+    ToggleScoreboard,
     HudStateChanged,
 }
 
@@ -815,10 +821,13 @@ impl MatchHud {
                 bosses,
                 end: winner.map(|winner| hud::GameEnd {
                     winner,
-                    continue_action: None,
+                    continue_action: Some(ActionId::new(MENU_DASHBOARD_KEY, 1)),
                     signout_delayed: false,
                 }),
                 shop: shop_toggle,
+                dashboard: Some(ActionId::new(MENU_DASHBOARD_KEY, 1)),
+                settings: Some(ActionId::new(MENU_SETTINGS_KEY, 1)),
+                scoreboard: Some(ActionId::new(MENU_SCOREBOARD_KEY, 1)),
             },
             gold,
             flipped: self.flipped,
@@ -1080,6 +1089,7 @@ impl MatchHud {
                     .map(|c| c.display())
             })
             .flatten();
+        let any_learnable = attr_avail || tiers.iter().any(|t| t.left.learnable || t.right.learnable);
         hud::TalentTreeView {
             has_tree: true,
             open: self.talent_open,
@@ -1091,7 +1101,7 @@ impl MatchHud {
             attribute_bonus_available: attr_avail,
             attribute_bonus_action: (can_command && attr_avail)
                 .then(|| ActionId::new(TALENT_ATTR_KEY, self.talent_revision)),
-            show_hotkey: hotkey.is_some(),
+            show_hotkey: any_learnable && hotkey.is_some(),
             hotkey,
         }
     }
@@ -1379,8 +1389,29 @@ impl MatchHud {
                     .ok_or(Error::Limit("ability binding revision"))?;
                 button.binding = binding;
             }
-            if let Some((_, a)) = visible {
+            if let Some((slot, a)) = visible {
                 let cost = a.mana_cost.unwrap_or(0);
+                let hotkey = if can_command && actor.is_some() && !a.passive {
+                    let is_ult = dotaoss_core::ability_def(a.id).is_some_and(|def| def.ultimate);
+                    let action_name = if is_ult {
+                        Some("AbilityUltimate")
+                    } else {
+                        match slot {
+                            0 => Some("AbilityPrimary1"),
+                            1 => Some("AbilityPrimary2"),
+                            2 => Some("AbilityPrimary3"),
+                            3 => Some("AbilitySecondary1"),
+                            4 => Some("AbilitySecondary2"),
+                            _ => None,
+                        }
+                    };
+                    action_name
+                        .and_then(|name| self.keys.as_ref()?.chord_for_action(name))
+                        .and_then(|chord| PlayerText::new(&chord.display()).ok())
+                        .map(UiText::Player)
+                } else {
+                    None
+                };
                 self.abilities.push(hud::AbilitySlot {
                     content: hud::AbilityId::new(u32::from(a.id.0) + 1),
                     enabled: actor.is_some() && !a.passive && a.enabled != Some(false),
@@ -1396,8 +1427,8 @@ impl MatchHud {
                     icon: self.ability_icons.get(&a.id).cloned(),
                     action: (can_command && actor.is_some())
                         .then(|| ActionId::new(index as u32, button.revision)),
+                    hotkey,
                     selected: a.on,
-                    ..Default::default()
                 });
             }
         }
@@ -1535,6 +1566,15 @@ impl MatchHud {
         if let Some(action) = target.action {
             if !self.hud.ui.is_current(target) {
                 return Ok(None);
+            }
+            if action.key() == MENU_DASHBOARD_KEY {
+                return Ok(Some(HudPress::LeaveMatch));
+            }
+            if action.key() == MENU_SETTINGS_KEY {
+                return Ok(Some(HudPress::OpenSettings));
+            }
+            if action.key() == MENU_SCOREBOARD_KEY {
+                return Ok(Some(HudPress::ToggleScoreboard));
             }
             if action.key() == TRANSPORT_COLLAPSE_KEY {
                 self.transport.collapsed = !self.transport.collapsed;

@@ -1509,6 +1509,28 @@ impl Client {
         }
     }
 
+    /// Leave the active match (sending `ClientMsg::LeaveGame` when seated in a live match)
+    /// and cleanly reset the session back to the Main Menu Dashboard (`Phase::Offline`).
+    pub fn leave_to_dashboard(&mut self, at: Instant) {
+        if self.phase() == Phase::Playing {
+            let _ = self.input(at, Input::Leave);
+        }
+        self.reset_network(at);
+    }
+
+    fn open_settings_over_hud(&mut self, at: Instant) {
+        self.settings_requested = true;
+        if !self.menu.has_settings() || self.menu.settings_needs_remount() {
+            self.hydrate_pack(at);
+        }
+        if self.menu.has_settings() {
+            let _ = self
+                .menu
+                .sync_settings_values(&self.camera, &self.audio, self.router.keys());
+            self.menu.open_settings(true);
+        }
+    }
+
     /// Reset the active network session back to a fresh `Phase::Offline` state while
     /// preserving mounted pack assets and hydrated menu UI.
     pub fn reset_network(&mut self, at: Instant) {
@@ -2284,6 +2306,7 @@ impl Client {
             }
         }
 
+        let had_pending = self.router.has_pending_or_learn();
         let (auth, hero_pos, route) = {
             let snap = self.session.snapshot(at);
             let auth = snap.authority;
@@ -2377,11 +2400,31 @@ impl Client {
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
             }
             KeyRoute::Cancelled => {
+                let mut closed_overlay = had_pending;
+                if self.hud.scores_open() {
+                    self.hud.show_scores(false);
+                    closed_overlay = true;
+                }
                 if let Some(hud) = self.hud.match_hud_mut() {
+                    if hud.chat_active() || hud.shop_open() || hud.talents_open() {
+                        closed_overlay = true;
+                    }
                     hud.close_chat();
                     hud.close_shop();
                     hud.set_talents_open(false);
                 }
+                if !closed_overlay && matches!(self.phase(), Phase::Playing | Phase::Ended(_)) {
+                    self.open_settings_over_hud(at);
+                } else {
+                    let snap = self.session.snapshot(at);
+                    self.hud.bind_snapshot(self.session.app(), &snap)?;
+                }
+            }
+            KeyRoute::LeaveMatch => self.leave_to_dashboard(at),
+            KeyRoute::OpenSettings => self.open_settings_over_hud(at),
+            KeyRoute::ToggleScoreboard => {
+                let open = !self.hud.scores_open();
+                self.hud.show_scores(open);
                 let snap = self.session.snapshot(at);
                 self.hud.bind_snapshot(self.session.app(), &snap)?;
             }
@@ -2551,7 +2594,7 @@ impl Client {
             }
             return Ok(None);
         }
-        if phase != Phase::Playing {
+        if !matches!(phase, Phase::Playing | Phase::Ended(_)) {
             return Ok(None);
         }
         let gesture = match gesture {
@@ -2788,6 +2831,30 @@ impl Client {
                         self.flush_pending_scrub_seek(at)?;
                     }
                     self.focus_point(at, pos);
+                    return Ok(hover);
+                }
+                KeyRoute::LeaveMatch => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
+                    self.leave_to_dashboard(at);
+                    return Ok(hover);
+                }
+                KeyRoute::OpenSettings => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
+                    self.open_settings_over_hud(at);
+                    return Ok(hover);
+                }
+                KeyRoute::ToggleScoreboard => {
+                    if !matches!(gesture, Gesture::Move) {
+                        self.flush_pending_scrub_seek(at)?;
+                    }
+                    let open = !self.hud.scores_open();
+                    self.hud.show_scores(open);
+                    let next_snap = self.session.snapshot(at);
+                    self.hud.bind_snapshot(self.session.app(), &next_snap)?;
                     return Ok(hover);
                 }
                 KeyRoute::MinimapPing(_) | KeyRoute::HudStateChanged => {
