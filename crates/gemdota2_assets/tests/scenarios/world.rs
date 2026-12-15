@@ -79,8 +79,15 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     )
     .unwrap();
     let link = gemdota2_assets::Link::<gemdota2_assets::World>::world(path).unwrap();
-    // Insert only the world lighting, map frame, and heightfield in a minimal synthetic World to verify wire round-trip
+    // Insert only the world lighting, point lights, blockers, trees, map frame, and heightfield in a minimal synthetic World to verify wire round-trip
     // without needing to insert all 17k model dependencies.
+    let mut probe_lighting = world.lighting.clone();
+    if let Some(ref mut l) = probe_lighting {
+        l.cloud_texture = None;
+        l.height_fog_texture0 = None;
+        l.height_fog_texture1 = None;
+        l.height_fog_opacity_map = None;
+    }
     let probe = gemdota2_assets::World {
         placements: Vec::new(),
         chunks: Vec::new(),
@@ -90,7 +97,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
         grass: Vec::new(),
         particles: Vec::new(),
         sky: None,
-        lighting: world.lighting.clone(),
+        lighting: probe_lighting.clone(),
+        point_lights: world.point_lights.clone(),
+        fow_blockers: world.fow_blockers.clone(),
+        trees: world.trees.clone(),
         map_frame: world.map_frame,
         heightfield: world.heightfield.clone(),
     };
@@ -110,7 +120,10 @@ fn world_reaches_map_models_material_overrides_and_grass() {
     let gemdota2_assets::AssetState::Ready(decoded) = assets.get(key) else {
         panic!("decoded world missing");
     };
-    assert_eq!(decoded.lighting, world.lighting);
+    assert_eq!(decoded.lighting, probe_lighting);
+    assert_eq!(decoded.point_lights, world.point_lights);
+    assert_eq!(decoded.fow_blockers, world.fow_blockers);
+    assert_eq!(decoded.trees, world.trees);
     assert_eq!(decoded.map_frame, world.map_frame);
     assert_eq!(decoded.heightfield, world.heightfield);
 }
@@ -416,6 +429,153 @@ fn pack_v8_cooked_fields_roundtrip() {
     }
     assert_eq!(hero_base_checked, 2);
     assert!(wearable_checked > 0);
+
+    // 9. V2.1 Dota 7029 environment, LUT, bloom, clouds, height fog, skybox, point lights,
+    //    FoW blockers, trees, multiblend speculars, and water_generic_000_slope fog override.
+    assert!(
+        (lighting.bloom_scale - 20.0).abs() < 1e-4,
+        "expected bloom_scale=20.0 from materials/dev/bloom.vmat_c, got {}",
+        lighting.bloom_scale
+    );
+    assert!((lighting.fog_max_density - 1.0).abs() < 1e-4);
+    assert!(lighting.no_reflection_fog);
+    assert!((lighting.specular_power - 28.0).abs() < 1e-4);
+    assert!((lighting.cloud_scale - 6500.0).abs() < 1e-4);
+    assert!((lighting.cloud1_speed - 120.0).abs() < 1e-4);
+    assert!((lighting.cloud2_speed - 80.0).abs() < 1e-4);
+    assert!((lighting.height_fog_max_z - 512.0).abs() < 1e-4);
+    assert!((lighting.height_fog_falloff - 0.125).abs() < 1e-4);
+    assert!((lighting.height_fog_exclusion_inner_radius - 1024.0).abs() < 1e-4);
+    assert!((lighting.height_fog_exclusion_height_bias - 128.0).abs() < 1e-4);
+    assert!((lighting.zones[0].day.height_fog_density - 0.0).abs() < 1e-5);
+    assert!((lighting.zones[0].night.height_fog_density - 0.1).abs() < 1e-4);
+    // Unscaled ambient_unscaled differs by ambient_scale_day (5.0) from scaled ambient.
+    for zone in &lighting.zones {
+        for c in 0..3 {
+            assert!(
+                (zone.day.ambient[c] - zone.day.ambient_unscaled[c] * 5.0).abs() < 1e-3,
+                "zone day ambient {} vs 5 * unscaled {}",
+                zone.day.ambient[c],
+                zone.day.ambient_unscaled[c]
+            );
+        }
+    }
+    let lut = lighting
+        .color_lut
+        .as_ref()
+        .expect("cc_global.vcc 16^3 LUT cooked");
+    assert_eq!(lut.len(), gemdota2_assets::COLOR_LUT_BYTES);
+    let mut non_identity = 0usize;
+    for b in 0..16usize {
+        for g in 0..16usize {
+            for r in 0..16usize {
+                let idx = ((b * 16 + g) * 16 + r) * 4;
+                if lut[idx] != (r * 17) as u8
+                    || lut[idx + 1] != (g * 17) as u8
+                    || lut[idx + 2] != (b * 17) as u8
+                {
+                    non_identity += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        non_identity > 1000,
+        "cc_global.vcc LUT must be meaningfully non-identity, changed={non_identity}"
+    );
+    for link in [
+        lighting.cloud_texture.expect("light_clouds_00.vtex"),
+        lighting.height_fog_texture0.expect("fow_clouds_01.vtex"),
+        lighting.height_fog_texture1.expect("fow_clouds_01.vtex"),
+        lighting
+            .height_fog_opacity_map
+            .expect("fog_opacity_map.vtex"),
+    ] {
+        let AssetState::Ready(tex) = assets.get(pack.key(link).expect("env tex key")) else {
+            panic!("environment texture not resident");
+        };
+        assert!(!tex.srgb(), "environment mask texture must be linear data");
+    }
+    let sky_link = world.sky.expect("world.sky resolved to sky_dota_000.vmat");
+    let AssetState::Ready(sky_mat) = assets.get(pack.key(sky_link).expect("sky mat key")) else {
+        panic!("sky material not resident");
+    };
+    assert!(sky_mat.shader.contains("sky"));
+    let sky_tex_link = sky_mat
+        .parameters
+        .iter()
+        .find_map(|p| match (&*p.name, &p.value) {
+            ("g_tSkyTexture", gemdota2_assets::material::Value::Texture(t)) => Some(*t),
+            _ => None,
+        })
+        .expect("g_tSkyTexture on sky_dota_000.vmat");
+    let AssetState::Ready(sky_tex) = assets.get(pack.key(sky_tex_link).expect("sky tex key"))
+    else {
+        panic!("sky cubemap texture not resident");
+    };
+    assert!(sky_tex.cube(), "sky_dota_000 must cook as a 6-face cubemap");
+    assert_eq!(sky_tex.layers(), 6);
+    assert!(sky_tex.srgb(), "g_tSkyTexture must be sRGB colour");
+
+    // Entities: 333 active point lights (incl. Dire mid brazier), 393 FoW blockers, 2405 trees.
+    assert_eq!(world.point_lights.len(), 333);
+    assert!(
+        world.point_lights.iter().any(|l| {
+            (l.origin[0] - 1130.95).abs() < 2.0
+                && (l.origin[1] - 289.04).abs() < 2.0
+                && (l.origin[2] - 256.0).abs() < 2.0
+                && (l.radius - 360.0).abs() < 1.0
+                && l.color[0] > l.color[1]
+        }),
+        "Dire mid brazier point light missing"
+    );
+    assert_eq!(world.fow_blockers.len(), 393);
+    assert_eq!(world.trees.len(), 2405);
+
+    // Cooked multiblend specular maps and water_generic_000_slope fog override parameters.
+    let mut multiblend_total = 0usize;
+    let mut multiblend_with_spec = 0usize;
+    let mut found_slope_water = false;
+    for key in pack.keys::<gemdota2_assets::Material>() {
+        let AssetState::Ready(mat) = assets.get(key) else {
+            continue;
+        };
+        let shader = mat.shader.trim_end_matches(".vfx");
+        if shader == "multiblend" {
+            multiblend_total += 1;
+            let has_spec = mat.parameters.iter().any(|p| {
+                p.name.starts_with("g_tSpecular")
+                    && matches!(p.value, gemdota2_assets::material::Value::Texture(_))
+            });
+            if has_spec {
+                multiblend_with_spec += 1;
+            }
+        } else if shader == "water_dota" {
+            let force_override = mat.parameters.iter().any(|p| {
+                p.name == "F_FORCE_FOG_OVERRIDE"
+                    && matches!(p.value, gemdota2_assets::material::Value::Int(1))
+            });
+            if force_override {
+                let min_v = mat.parameters.iter().find_map(|p| match (&*p.name, &p.value) {
+                    ("g_flForceFogOverrideMin", gemdota2_assets::material::Value::Float(v)) => {
+                        Some(*v)
+                    }
+                    _ => None,
+                });
+                let max_v = mat.parameters.iter().find_map(|p| match (&*p.name, &p.value) {
+                    ("g_flForceFogOverrideMax", gemdota2_assets::material::Value::Float(v)) => {
+                        Some(*v)
+                    }
+                    _ => None,
+                });
+                assert!(min_v.is_some_and(|v| (v - 0.275).abs() < 1e-4));
+                assert!(max_v.is_some_and(|v| (v - 0.30).abs() < 1e-4));
+                found_slope_water = true;
+            }
+        }
+    }
+    assert!(multiblend_total >= 11 && multiblend_with_spec == multiblend_total);
+    assert!(found_slope_water, "water_generic_000_slope fog override missing");
 
     std::fs::remove_dir_all(&dir).expect("cleanup temp pack dir");
 }

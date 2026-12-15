@@ -304,13 +304,13 @@ pub(super) fn cook_world_chunks(
             .map(|(_, (_, _, s))| f64::from(*s))
             .fold(0.0_f64, f64::max);
 
-        let mut local_parts: Vec<(
-            String,
-            Link<Material>,
-            [f32; 4],
-            Vec<StaticVertex>,
-            Vec<u32>,
-        )> = Vec::new();
+        struct LocalPart {
+            mat_path: String,
+            tint: [f32; 4],
+            verts: Vec<StaticVertex>,
+            indices: Vec<u32>,
+        }
+        let mut local_parts: Vec<LocalPart> = Vec::new();
         let mut local_verts = 0usize;
         let mut max_local_radius = 0.0_f64;
         let mut eligible = true;
@@ -356,7 +356,12 @@ pub(super) fn cook_world_chunks(
                 }
                 local_verts = local_verts.saturating_add(verts.len());
                 max_local_radius = max_local_radius.max(radius);
-                local_parts.push((mat_path, mat_link, primitive.tint, verts, indices));
+                local_parts.push(LocalPart {
+                    mat_path,
+                    tint: primitive.tint,
+                    verts,
+                    indices,
+                });
             }
             if !eligible {
                 break;
@@ -372,16 +377,16 @@ pub(super) fn cook_world_chunks(
         let local_radius_u16 = libm::ceil(max_local_radius).clamp(1.0, 32_767.0) as u16;
         let mut part_links = Vec::with_capacity(local_parts.len());
         let mut part_ok = true;
-        for (mat_path, _old_link, prim_tint, verts, indices) in local_parts {
-            let mat_link = plan.material(&mat_path, Class::World)?;
+        for part in local_parts {
+            let mat_link = plan.material(&part.mat_path, Class::World)?;
             let chunk = WorldChunk {
                 priority: MaterialClass::Static.priority(),
                 material: mat_link,
-                tint: prim_tint,
+                tint: part.tint,
                 origin_q16: [0, 0, 0],
                 radius: local_radius_u16,
-                vertices: WorldChunkVertices::Static(verts),
-                indices,
+                vertices: WorldChunkVertices::Static(part.verts),
+                indices: part.indices,
             };
             if chunk.byte_len() > MAX_WORLD_CHUNK_BYTES {
                 part_ok = false;

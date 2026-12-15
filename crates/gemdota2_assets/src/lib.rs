@@ -48,9 +48,9 @@ pub use schema::{
 pub use template::{HeroId, Placement, Scale, TemplateId};
 pub use texture::Texture;
 pub use world::{
-    HeightField, LightZone, MAX_WORLD_CHUNK_BYTES, MapFrame, StaticPropGroup, StaticPropInstance,
-    StaticVertex, TerrainVertex, WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting,
-    ZoneShade,
+    COLOR_LUT_BYTES, COLOR_LUT_SIZE, FowBlocker, HeightField, LightZone, MAX_WORLD_CHUNK_BYTES,
+    MapFrame, PointLight, StaticPropGroup, StaticPropInstance, StaticVertex, TerrainVertex,
+    WorldChunk, WorldChunkVertices, WorldCookStats, WorldLighting, ZoneShade,
 };
 
 /// BLAKE3 fingerprint of the cooker sources, dependency closure and toolchain.

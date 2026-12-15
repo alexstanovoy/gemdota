@@ -1,12 +1,17 @@
 //! Author order and placement-specific draw selection survive batching.
 //! The active world is chosen by the mounted map, never by model filenames.
 use crate::{
-    Error, Link, Material, Model, ParticleSet, Result, SourceMap, Tier,
+    Error, Link, Material, Model, ParticleSet, Result, SourceMap, Texture, Tier,
     schema::Id,
     wire::{Reader, Wire, wire},
 };
 
 pub const MAX_LIGHT_ZONES: usize = 16;
+/// Dimension per axis of the cooked `cc_global.vcc` 3D color-correction LUT (`16x16x16`).
+pub const COLOR_LUT_SIZE: u32 = 16;
+/// Byte length of the cooked `16x16x16` RGBA8 3D color-correction LUT.
+pub const COLOR_LUT_BYTES: usize =
+    (COLOR_LUT_SIZE as usize) * (COLOR_LUT_SIZE as usize) * (COLOR_LUT_SIZE as usize) * 4;
 /// Maximum raw geometry payload per cooked `WorldChunk` (16 MiB), well below
 /// the 64 MiB shard and GPU chunk ceilings.
 pub const MAX_WORLD_CHUNK_BYTES: usize = 16 << 20;
@@ -402,6 +407,36 @@ impl MapFrame {
     }
 }
 
+/// Cooked local deferred point light (`env_deferred_light_client_only`) in Source 2
+/// centered world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointLight {
+    /// Deterministic canonical light identifier assigned at cook time.
+    pub id: u32,
+    /// Source-space 3D position.
+    pub origin: [f32; 3],
+    /// Pre-linearized RGB multiplied by authored `intensity`.
+    pub color: [f32; 3],
+    /// Falloff radius in world units (`> 0`).
+    pub radius: f32,
+}
+wire!(PointLight {
+    id,
+    origin,
+    color,
+    radius
+});
+
+/// Cooked fog-of-war occlusion node (`ent_fow_blocker_node`) in Source 2
+/// centered world coordinates. When `next` is `Some(i)`, the segment from
+/// `self.origin` to `fow_blockers[i].origin` blocks sight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FowBlocker {
+    pub origin: [f32; 2],
+    pub next: Option<u32>,
+}
+wire!(FowBlocker { origin, next });
+
 #[derive(Debug)]
 pub struct World {
     pub placements: Vec<Placement>,
@@ -413,6 +448,9 @@ pub struct World {
     pub particles: Vec<Emitter>,
     pub sky: Option<Link<Material>>,
     pub lighting: Option<WorldLighting>,
+    pub point_lights: Vec<PointLight>,
+    pub fow_blockers: Vec<FowBlocker>,
+    pub trees: Vec<[f32; 2]>,
     pub map_frame: Option<MapFrame>,
     pub heightfield: Option<HeightField>,
 }
@@ -426,27 +464,80 @@ wire!(World {
     particles,
     sky,
     lighting,
+    point_lights,
+    fow_blockers,
+    trees,
     map_frame,
     heightfield
 });
 
 /// Map-authored regional day/night pre-linearized lighting zones, distance fog curve,
-/// day/night transition duration, and fixed tonemap exposure.
+/// height fog, cloud shadows, bloom scale, 3D color-correction LUT, and fixed tonemap exposure.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorldLighting {
     pub zones: Vec<LightZone>,
     /// Distance fog curve exponent from `env_fog_controller`.
     pub fog_exponent: f32,
+    /// Maximum distance fog opacity from `env_fog_controller` (`fogmaxdensity`).
+    pub fog_max_density: f32,
+    /// Suppress distance fog in planar reflection renders (`no_reflection_fog`).
+    pub no_reflection_fog: bool,
     /// Seconds taken to transition between day and night (`foglerptime`).
     pub turn_secs: f32,
     /// Authored tonemap exposure from `env_tonemap_controller` (`MinExposure`).
     pub exposure: f32,
+    /// Map global specular exponent from `env_global_light` (`specularpower`).
+    pub specular_power: f32,
+    /// Shadow modulation weight applied to primary sky ambient (`ambient_shadow_amount`).
+    pub ambient_shadow_amount: f32,
+    /// Quarter-resolution HDR bloom scale from `materials/dev/bloom.vmat_c` (`g_flBloomScale`).
+    pub bloom_scale: f32,
+    /// Baked `16x16x16` RGBA8 3D color-correction LUT from `materials/correction/cc_global.vcc`.
+    pub color_lut: Option<Vec<u8>>,
+    /// Scrolling cloud-shadow mask texture (`env_global_light.texturename`).
+    pub cloud_texture: Option<Link<Texture>>,
+    pub cloud_scale: f32,
+    pub cloud1_dir: [f32; 2],
+    pub cloud1_speed: f32,
+    pub cloud2_dir: [f32; 2],
+    pub cloud2_speed: f32,
+    /// Night/regional height-fog envelope & scrolling cloud parameters from `ent_dota_lightinfo`.
+    pub height_fog_max_z: f32,
+    pub height_fog_falloff: f32,
+    pub height_fog_exclusion_inner_radius: f32,
+    pub height_fog_exclusion_height_bias: f32,
+    pub height_fog_scale: [f32; 2],
+    pub height_fog_rotation: [f32; 2],
+    pub height_fog_texture0: Option<Link<Texture>>,
+    pub height_fog_texture1: Option<Link<Texture>>,
+    pub height_fog_opacity_map: Option<Link<Texture>>,
 }
 wire!(WorldLighting {
     zones,
     fog_exponent,
+    fog_max_density,
+    no_reflection_fog,
     turn_secs,
-    exposure
+    exposure,
+    specular_power,
+    ambient_shadow_amount,
+    bloom_scale,
+    color_lut,
+    cloud_texture,
+    cloud_scale,
+    cloud1_dir,
+    cloud1_speed,
+    cloud2_dir,
+    cloud2_speed,
+    height_fog_max_z,
+    height_fog_falloff,
+    height_fog_exclusion_inner_radius,
+    height_fog_exclusion_height_bias,
+    height_fog_scale,
+    height_fog_rotation,
+    height_fog_texture0,
+    height_fog_texture1,
+    height_fog_opacity_map
 });
 
 /// One regional `ent_dota_lightinfo` volume with pre-linearized day/night shading.
@@ -466,7 +557,7 @@ wire!(LightZone {
     night
 });
 
-/// Pre-linearized shading, unit light directions, distance fog, and FoW veil parameters
+/// Pre-linearized shading, unit light directions, distance fog, height fog, and FoW veil parameters
 /// for day or night in one regional zone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoneShade {
@@ -480,9 +571,11 @@ pub struct ZoneShade {
     pub sun: [f32; 3],
     /// Hemisphere sky ambient linear RGB (pre-multiplied by `sky_scale`).
     pub ambient: [f32; 3],
+    /// Unscaled linear `ambient_color_day/night` (`g_vGlobalLightAmbientColor1` for hero rim tint).
+    pub ambient_unscaled: [f32; 3],
     /// Hemisphere shade linear RGB (pre-multiplied by `shade_scale`).
     pub shade: [f32; 3],
-    /// Hemisphere ground linear RGB (pre-multiplied by `ground_scale`).
+    /// Hemisphere ground linear RGB (pre-multiplied by `ground_scale`, from `shadow_secondary_color_*`).
     pub ground: [f32; 3],
     /// Specular highlight linear RGB.
     pub specular: [f32; 3],
@@ -490,6 +583,14 @@ pub struct ZoneShade {
     pub fog: [f32; 3],
     pub fog_start: f32,
     pub fog_end: f32,
+    /// Height fog linear RGB (`height_fog_color_day/night`).
+    pub height_fog_color: [f32; 3],
+    /// Height fog density (`height_fog_density_day/night`).
+    pub height_fog_density: f32,
+    /// Layer-0 height-fog UV scroll velocity `[u, v]`.
+    pub height_fog_scroll0: [f32; 2],
+    /// Layer-1 height-fog UV scroll velocity `[u, v]`.
+    pub height_fog_scroll1: [f32; 2],
     /// Fog-of-war darkness divisor (`fog_light = 1 / veil_darkness`).
     pub veil_darkness: f32,
     /// Normalized fog-of-war veil RGB cast weights (`veil_cast / 255`).
@@ -503,12 +604,17 @@ wire!(ZoneShade {
     specular_direction,
     sun,
     ambient,
+    ambient_unscaled,
     shade,
     ground,
     specular,
     fog,
     fog_start,
     fog_end,
+    height_fog_color,
+    height_fog_density,
+    height_fog_scroll0,
+    height_fog_scroll1,
     veil_darkness,
     veil_tint,
     sky_tint
@@ -598,11 +704,35 @@ impl World {
             || self.prop_groups.len() > 16384
             || self.particles.len() > 1 << 16
             || self.grass.len() > 4096
+            || self.point_lights.len() > 4096
+            || self.fow_blockers.len() > 4096
+            || self.trees.len() > 16384
         {
             return Err(Error::Limit("world records"));
         }
         if self.water_z.is_some_and(|z| !z.is_finite()) {
             return Err(Error::Invalid("world water_z"));
+        }
+        for light in &self.point_lights {
+            if !finite(&light.origin)
+                || !light.color.iter().all(|&v| v.is_finite() && v >= 0.0)
+                || !light.radius.is_finite()
+                || light.radius <= 0.0
+            {
+                return Err(Error::Invalid("world point light"));
+            }
+        }
+        for blocker in &self.fow_blockers {
+            if !finite(&blocker.origin)
+                || blocker
+                    .next
+                    .is_some_and(|i| i as usize >= self.fow_blockers.len())
+            {
+                return Err(Error::Invalid("world fow blocker"));
+            }
+        }
+        if self.trees.iter().any(|t| !finite(t)) {
+            return Err(Error::Invalid("world tree position"));
         }
         if let Some(lighting) = &self.lighting {
             lighting.validate()?;
@@ -615,6 +745,12 @@ impl World {
         }
         let mut refs = Vec::new();
         refs.extend(self.sky.map(Link::id));
+        if let Some(lighting) = &self.lighting {
+            refs.extend(lighting.cloud_texture.map(Link::id));
+            refs.extend(lighting.height_fog_texture0.map(Link::id));
+            refs.extend(lighting.height_fog_texture1.map(Link::id));
+            refs.extend(lighting.height_fog_opacity_map.map(Link::id));
+        }
         refs.extend(self.chunks.iter().map(|c| c.id()));
         for group in &self.prop_groups {
             if group.parts.is_empty()
@@ -672,10 +808,37 @@ impl WorldLighting {
         }
         if !self.fog_exponent.is_finite()
             || self.fog_exponent <= 0.0
+            || !self.fog_max_density.is_finite()
+            || !(0.0..=1.0).contains(&self.fog_max_density)
             || !self.turn_secs.is_finite()
             || self.turn_secs < 0.0
             || !self.exposure.is_finite()
             || self.exposure <= 0.0
+            || !self.specular_power.is_finite()
+            || self.specular_power <= 0.0
+            || !self.ambient_shadow_amount.is_finite()
+            || !(0.0..=1.0).contains(&self.ambient_shadow_amount)
+            || !self.bloom_scale.is_finite()
+            || self.bloom_scale < 0.0
+            || self
+                .color_lut
+                .as_ref()
+                .is_some_and(|lut| lut.len() != COLOR_LUT_BYTES)
+            || !self.cloud_scale.is_finite()
+            || self.cloud_scale < 0.0
+            || !finite(&self.cloud1_dir)
+            || !self.cloud1_speed.is_finite()
+            || !finite(&self.cloud2_dir)
+            || !self.cloud2_speed.is_finite()
+            || !self.height_fog_max_z.is_finite()
+            || !self.height_fog_falloff.is_finite()
+            || self.height_fog_falloff < 0.0
+            || !self.height_fog_exclusion_inner_radius.is_finite()
+            || self.height_fog_exclusion_inner_radius < 0.0
+            || !self.height_fog_exclusion_height_bias.is_finite()
+            || !finite(&self.height_fog_scale)
+            || self.height_fog_scale.iter().any(|&v| v < 0.0)
+            || !finite(&self.height_fog_rotation)
         {
             return Err(Error::Invalid("world lighting header"));
         }
@@ -710,15 +873,21 @@ impl ZoneShade {
             || !valid_dir(&self.specular_direction)
             || !non_neg(&self.sun)
             || !non_neg(&self.ambient)
+            || !non_neg(&self.ambient_unscaled)
             || !non_neg(&self.shade)
             || !non_neg(&self.ground)
             || !non_neg(&self.specular)
             || !non_neg(&self.fog)
+            || !non_neg(&self.height_fog_color)
             || !non_neg(&self.veil_tint)
             || !non_neg(&self.sky_tint)
             || !self.fog_start.is_finite()
             || !self.fog_end.is_finite()
             || self.fog_end <= self.fog_start
+            || !self.height_fog_density.is_finite()
+            || self.height_fog_density < 0.0
+            || !finite(&self.height_fog_scroll0)
+            || !finite(&self.height_fog_scroll1)
             || !self.veil_darkness.is_finite()
             || self.veil_darkness <= 0.0
         {
