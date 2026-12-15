@@ -82,6 +82,11 @@ impl ActionTime {
 }
 
 impl ActiveAction {
+    #[must_use]
+    pub const fn point(self) -> Option<Span> {
+        self.point
+    }
+
     pub fn reanchor(
         self,
         actor: &mut Animator<'_>,
@@ -98,6 +103,55 @@ impl ActiveAction {
             .scaled(self.playback)
             .ok_or(ActionError::InvalidTiming)?;
         Ok(actor.reanchor(self.handle, phase, timing)?)
+    }
+
+    /// Continue an active windup or cast sequence seamlessly into `Phase::Recovery` without
+    /// rewinding clip playback. Starts at `authored_point + backswing_elapsed * rate` (clamped
+    /// to never move behind the clip's current age at `at`), scaling rate across the remaining
+    /// clip tail when `backswing_duration` is provided.
+    pub fn enter_recovery(
+        self,
+        actor: &mut Animator<'_>,
+        at: GameTime,
+        backswing_elapsed: Span,
+        backswing_duration: Option<Span>,
+    ) -> Result<(), ActionError> {
+        let current = actor
+            .current(self.handle.slot())
+            .filter(|seg| seg.handle == self.handle)
+            .ok_or(AnimError::StaleHandle)?;
+        let prev_age = current
+            .timing
+            .age_at(at)
+            .ok_or(ActionError::InvalidTiming)?;
+        let authored_point_us = self.point.and_then(|p| {
+            let scaled = (u128::from(p.0) * u128::from(self.playback.clip))
+                / u128::from(self.playback.game.get());
+            u32::try_from(scaled).ok().filter(|&v| v > 0)
+        });
+        let clip_dur_us = current.duration.0;
+        let point_us = authored_point_us.map_or_else(
+            || u32::try_from(prev_age.micros()).unwrap_or(u32::MAX),
+            |p| p.min(clip_dur_us),
+        );
+        let tail_us = clip_dur_us.saturating_sub(point_us);
+        let rate = match (tail_us, backswing_duration.filter(|d| d.0 > 0)) {
+            (tail, Some(dur)) if tail > 0 => {
+                crate::Rate::fit(Span(tail), dur).unwrap_or(current.timing.rate)
+            }
+            _ => current.timing.rate,
+        };
+        let point_age =
+            crate::Age::from_micros(u64::from(point_us)).ok_or(ActionError::InvalidTiming)?;
+        let target_age = Timing {
+            at: GameTime(0),
+            age: point_age,
+            rate,
+        }
+        .age_at(GameTime(i64::from(backswing_elapsed.0)))
+        .ok_or(ActionError::InvalidTiming)?;
+        let age = target_age.max(prev_age);
+        Ok(actor.reanchor(self.handle, Phase::Recovery, Timing { at, age, rate })?)
     }
 }
 

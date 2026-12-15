@@ -273,8 +273,9 @@ impl<'window> SurfaceState<'window> {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Acquire the next swapchain texture, render into it via `draw`, and present.
-    /// Reconfigures automatically on `Outdated` / `Lost` without failing the frame.
+    /// Acquire the next swapchain texture, render into it via `draw`, and present ONLY
+    /// when `draw` returns `Ok(true)`. Drops unrendered/errored frames unpresented to prevent
+    /// swapchain flicker. Reconfigures automatically on `Outdated` / `Lost` without failing.
     pub fn present_with<E>(
         &self,
         draw: impl FnOnce(&wgpu::TextureView) -> Result<bool, E>,
@@ -288,19 +289,35 @@ impl<'window> SurfaceState<'window> {
             }
             _ => return Ok(false),
         };
-        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.format),
-            ..Default::default()
-        });
-        let result = draw(&target);
-        self.queue.present(frame);
-        result
+        present_acquired_frame(
+            frame,
+            |frame| {
+                let target = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.format),
+                    ..Default::default()
+                });
+                draw(&target)
+            },
+            |frame| self.queue.present(frame),
+        )
     }
+}
+
+fn present_acquired_frame<F, E>(
+    frame: F,
+    draw: impl FnOnce(&F) -> Result<bool, E>,
+    present: impl FnOnce(F),
+) -> Result<bool, E> {
+    let result = draw(&frame);
+    if matches!(result, Ok(true)) {
+        present(frame);
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
-    use super::select_surface_format;
+    use super::{present_acquired_frame, select_surface_format};
     use wgpu::TextureFormat;
 
     #[test]
@@ -321,5 +338,32 @@ mod tests {
             select_surface_format(&[TextureFormat::Rgb10a2Unorm, TextureFormat::Rgba16Float]),
             None
         );
+    }
+
+    #[test]
+    fn present_with_presents_only_rendered_frames() {
+        let mut presented = false;
+        let ok_true: Result<bool, &str> = present_acquired_frame(
+            42u32,
+            |_| Ok(true),
+            |frame| {
+                assert_eq!(frame, 42);
+                presented = true;
+            },
+        );
+        assert_eq!(ok_true, Ok(true));
+        assert!(presented);
+
+        let mut presented = false;
+        let ok_false: Result<bool, &str> =
+            present_acquired_frame(7u32, |_| Ok(false), |_| presented = true);
+        assert_eq!(ok_false, Ok(false));
+        assert!(!presented);
+
+        let mut presented = false;
+        let err: Result<bool, &str> =
+            present_acquired_frame(9u32, |_| Err("late"), |_| presented = true);
+        assert_eq!(err, Err("late"));
+        assert!(!presented);
     }
 }

@@ -382,10 +382,21 @@ impl ActorAnim {
         rig: &ActorRig,
         obs: &dotaoss_proto::UnitView,
         mods: &[ModifierId],
-        timing: Timing,
-        recovery: bool,
+        step: ActionStep,
         pose_errors: &mut u64,
     ) -> bool {
+        let ActionStep {
+            at,
+            rate,
+            elapsed_beats,
+            beats_per_second,
+            recovery,
+            ..
+        } = step;
+        let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
+        let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
+        let timing = Timing { at, age, rate };
+        let backswing_elapsed = Span(u32::try_from(elapsed_micros).unwrap_or(u32::MAX));
         let ability = obs.cast.and_then(|c| c.ability);
         match (ability, self.action) {
             (
@@ -397,17 +408,21 @@ impl ActorAnim {
                     },
                     active,
                 )),
-            ) if prev == ab => {
-                if recovery != prev_rec {
-                    match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), recovery)
-                    {
+            ) if prev == ab && (recovery || !prev_rec) => {
+                if recovery && !prev_rec {
+                    match active.enter_recovery(
+                        &mut self.animator,
+                        at,
+                        backswing_elapsed,
+                        cast_backswing_span(ab),
+                    ) {
                         Ok(()) => self.bump_program(),
                         Err(_) => *pose_errors = pose_errors.saturating_add(1),
                     }
                     self.action = Some((
                         ActionKind::Cast {
                             ability: ab,
-                            recovery,
+                            recovery: true,
                         },
                         active,
                     ));
@@ -460,7 +475,12 @@ impl ActorAnim {
                 )),
             ) if recovery => {
                 if !prev_rec {
-                    match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), true) {
+                    match active.enter_recovery(
+                        &mut self.animator,
+                        at,
+                        backswing_elapsed,
+                        cast_backswing_span(prev),
+                    ) {
                         Ok(()) => self.bump_program(),
                         Err(_) => *pose_errors = pose_errors.saturating_add(1),
                     }
@@ -550,11 +570,16 @@ impl ActorAnim {
             at,
             rate,
             elapsed_beats,
-            beats_per_second,
+            tick_rate_hz,
+            map_id,
             recovery,
+            ..
         } = step;
-        let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
-        let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
+        let exact_as = dotaoss_core::exact_attack_speed(obs);
+        let gain = u64::from(dotaoss_core::attack_gain(exact_as)).max(1);
+        let elapsed_game_us =
+            u128::from(elapsed_beats) * 1_000_000 / (u128::from(gain) * u128::from(tick_rate_hz));
+        let elapsed_game_us = u64::try_from(elapsed_game_us).unwrap_or(u64::MAX);
         let attack_rate = rig
             .attack_binding
             .as_ref()
@@ -562,9 +587,16 @@ impl ActorAnim {
             .filter(|p| p.0 > 0 && obs.attack_point > 0)
             .and_then(|authored| Rate::fit(authored, Span(obs.attack_point.saturating_mul(1_000))))
             .unwrap_or(rate);
+        let windup_clip_age = Timing {
+            at: GameTime(0),
+            age: Age::ZERO,
+            rate: attack_rate,
+        }
+        .age_at(GameTime(i64::try_from(elapsed_game_us).unwrap_or(i64::MAX)))
+        .unwrap_or(Age::ZERO);
         let timing = Timing {
             at,
-            age,
+            age: windup_clip_age,
             rate: attack_rate,
         };
         let restart_swing = match self.action {
@@ -617,7 +649,27 @@ impl ActorAnim {
         )) = self.action
         {
             if recovery && !prev_rec {
-                match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), true) {
+                let backswing_elapsed = Span(u32::try_from(elapsed_game_us).unwrap_or(u32::MAX));
+                match active.enter_recovery(
+                    &mut self.animator,
+                    at,
+                    backswing_elapsed,
+                    attack_backswing_span(map_id, obs),
+                ) {
+                    Ok(()) => self.bump_program(),
+                    Err(_) => *pose_errors = pose_errors.saturating_add(1),
+                }
+            } else if !recovery
+                && !prev_rec
+                && let Some(current) = self.animator.current(active.handle.slot())
+                && current.handle == active.handle
+                && current.timing.rate != attack_rate
+                && let Some(retimed) = current.timing.retime(at, attack_rate)
+            {
+                match self
+                    .animator
+                    .reanchor(active.handle, current.phase, retimed)
+                {
                     Ok(()) => self.bump_program(),
                     Err(_) => *pose_errors = pose_errors.saturating_add(1),
                 }
@@ -767,25 +819,29 @@ impl ActorAnim {
             return;
         }
 
-        let beats_per_second =
-            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(frame.rate().per_second());
+        let tick_rate_hz = u64::from(frame.rate().per_second());
+        let beats_per_second = u64::from(dotaoss_core::BEATS_PER_TICK) * tick_rate_hz;
+        let map_id = frame.map_id();
         let phase_view = obs.action_phase;
         let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
         let elapsed_beats = phase_view.map_or(0, |p| p.elapsed);
 
         let action_owns_base = match phase {
-            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => {
-                let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
-                let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
-                self.drive_cast_phase(
-                    rig,
-                    obs,
-                    mods,
-                    Timing { at, age, rate },
-                    phase == UnitActionPhase::CastBackswing,
-                    pose_errors,
-                )
-            }
+            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => self.drive_cast_phase(
+                rig,
+                obs,
+                mods,
+                ActionStep {
+                    at,
+                    rate,
+                    elapsed_beats,
+                    beats_per_second,
+                    tick_rate_hz,
+                    map_id,
+                    recovery: phase == UnitActionPhase::CastBackswing,
+                },
+                pose_errors,
+            ),
             UnitActionPhase::Channel => self.drive_channel_phase(
                 rig,
                 obs,
@@ -795,6 +851,8 @@ impl ActorAnim {
                     rate,
                     elapsed_beats,
                     beats_per_second,
+                    tick_rate_hz,
+                    map_id,
                     recovery: false,
                 },
                 pose_errors,
@@ -809,6 +867,8 @@ impl ActorAnim {
                         rate,
                         elapsed_beats,
                         beats_per_second,
+                        tick_rate_hz,
+                        map_id,
                         recovery: phase == UnitActionPhase::AttackBackswing,
                     },
                     pose_errors,
@@ -842,7 +902,32 @@ struct ActionStep {
     rate: Rate,
     elapsed_beats: u32,
     beats_per_second: u64,
+    tick_rate_hz: u64,
+    map_id: dotaoss_proto::MapId,
     recovery: bool,
+}
+
+fn attack_backswing_span(
+    map_id: dotaoss_proto::MapId,
+    obs: &dotaoss_proto::UnitView,
+) -> Option<Span> {
+    let exact_as = dotaoss_core::exact_attack_speed(obs);
+    let raw_ms = dotaoss_core::unit_definition_of_view(dotaoss_core::map_of(map_id), obs)
+        .map(|def| dotaoss_core::attack_duration(def.attack_backswing, exact_as))
+        .unwrap_or(0);
+    let remaining_ms = obs.attack_time.saturating_sub(obs.attack_point);
+    let ms = match (raw_ms, remaining_ms) {
+        (0, 0) => return None,
+        (0, rem) => rem,
+        (raw, 0) => raw,
+        (raw, rem) => raw.min(rem),
+    };
+    Some(Span(ms.saturating_mul(1_000)))
+}
+
+fn cast_backswing_span(ab: AbilityId) -> Option<Span> {
+    let ms = dotaoss_core::ability_def(ab)?.backswing;
+    (ms > 0).then(|| Span(ms.saturating_mul(1_000)))
 }
 
 /// Deterministic canonical digest of an `Animator`'s sampled layers at `at`.

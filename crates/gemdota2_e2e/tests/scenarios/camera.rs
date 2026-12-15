@@ -241,3 +241,60 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
         )
         .unwrap();
 }
+
+#[test]
+fn interleaved_host_steps_with_fresh_monotonic_timestamps_never_yield_queue_late() {
+    let mut nanos = 1_000_000_u64;
+    let mut clock = Clock::new(Manual { nanos });
+    let mut next_at = || {
+        nanos += 1_000;
+        clock.port_mut().nanos = nanos;
+        clock.now().expect("monotonic test clock")
+    };
+    let mut presenter = Presenter::new(Match::network(), next_at(), [1280, 720]);
+
+    for frame in 0..8_u32 {
+        // Mirror gemdota2_native RedrawRequested ordering:
+        // sync_net -> process_host_commands -> pump_needed_shards -> present.
+        let t_net = next_at();
+        presenter
+            .on_event(
+                t_net,
+                gemdota2_present::HostEvent::Pointer {
+                    source: Pointer::Mouse,
+                    gesture: Gesture::Move,
+                    pixel: [100 + frame, 200],
+                    shift: false,
+                },
+            )
+            .expect("fresh timestamp before net/input must succeed");
+        let _ = presenter.drain_host_commands();
+        let t_resize = next_at();
+        presenter
+            .on_event(
+                t_resize,
+                gemdota2_present::HostEvent::Resize { size: [1280, 720] },
+            )
+            .expect("fresh timestamp after host commands must succeed");
+        let t_present = next_at();
+        presenter
+            .client_mut()
+            .step_headless(t_present)
+            .expect("fresh timestamp at present must never yield Queue(Late)");
+    }
+
+    // Control: threading a stale timestamp captured before an inner advance reproduces Queue(Late).
+    let stale_at = next_at();
+    let inner_at = next_at();
+    presenter
+        .client_mut()
+        .step_headless(inner_at)
+        .expect("inner step advances last_consumed_raw");
+    let err = presenter
+        .input(stale_at, Input::Leave)
+        .expect_err("stale timestamp behind consumed time must fail with Queue(Late)");
+    expect(
+        err.to_string().contains("Late"),
+        Expected::contract("stale timestamp yields Queue(Late)", true),
+    );
+}

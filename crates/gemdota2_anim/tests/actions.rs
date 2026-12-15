@@ -682,3 +682,209 @@ fn ambiguous_foreign_declarations_cannot_bind_by_picking_the_first_hero() {
     );
     assert!(book.get(AbilityKey(1)).is_none());
 }
+
+fn drain_due_markers(actor: &mut Animator<'_>, at: GameTime) {
+    while let Some(due) = actor.next_marker() {
+        if due.at >= at {
+            break;
+        }
+        actor.fire(due).expect("marker fires cleanly");
+    }
+}
+
+#[test]
+fn attack_recovery_continues_without_rewind_for_lane_creeps_and_heroes() {
+    let units = install().script("scripts/npc/npc_units.txt");
+    let dota_units = units.get("DOTAUnits").unwrap();
+    let base_unit = dota_units.get("npc_dota_units_base");
+    let creep_cases = [
+        ("npc_dota_creep_goodguys_melee", 533_000u32),
+        ("npc_dota_creep_badguys_melee", 533_000),
+        ("npc_dota_creep_goodguys_ranged", 300_000),
+        ("npc_dota_creep_badguys_ranged", 300_000),
+        ("npc_dota_goodguys_siege", 1_300_000),
+        ("npc_dota_badguys_siege", 1_300_000),
+    ];
+    for (name, backswing_us) in creep_cases {
+        let unit = dota_units.get(name).unwrap();
+        let g = graph(unit);
+        let binding =
+            AttackBinding::read(&g, unit, base_unit, g.activity("ACT_DOTA_ATTACK").unwrap())
+                .unwrap();
+        let point = binding.point().unwrap();
+        let mut actor = Animator::new(&g);
+        let active = binding
+            .start(
+                &mut actor,
+                attack(Some(150), Some(100 << 16)),
+                &[],
+                occurrence(),
+                ActionTime::Elapsed(Timing {
+                    at: GameTime(0),
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                }),
+            )
+            .unwrap();
+        let at_impact = GameTime(i64::from(point.0));
+        drain_due_markers(&mut actor, at_impact);
+        let before = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(at_impact)
+            .unwrap()
+            .cycle;
+        assert!(
+            before > Cycle::ZERO,
+            "{name}: clip must advance past frame 0 during windup"
+        );
+        // Backswing starts with per-phase elapsed reset to 0 (matching dotaoss ActionPhaseView).
+        active
+            .enter_recovery(&mut actor, at_impact, Span(0), Some(Span(backswing_us)))
+            .unwrap();
+        let at_start_recovery = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(at_impact)
+            .unwrap()
+            .cycle;
+        assert!(
+            at_start_recovery >= before,
+            "{name}: recovery rewound clip from {before:?} to {at_start_recovery:?}"
+        );
+        let mid_recovery = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(GameTime(at_impact.0 + i64::from(backswing_us / 2)))
+            .unwrap()
+            .cycle;
+        assert!(
+            mid_recovery > at_start_recovery,
+            "{name}: recovery did not progress monotonically ({at_start_recovery:?} -> {mid_recovery:?})"
+        );
+    }
+
+    for (hero_name, backswing_us) in [
+        ("nevermore", 540_000u32),
+        ("axe", 500_000),
+        ("lina", 780_000),
+        ("pudge", 1_170_000),
+    ] {
+        let file = install().hero(hero_name);
+        let unit = hero(&file, hero_name);
+        let g = graph(unit);
+        let binding =
+            AttackBinding::read(&g, unit, None, g.activity("ACT_DOTA_ATTACK").unwrap()).unwrap();
+        let point = binding.point().unwrap();
+        // Fast attack speed (2x): windup completes in half the authored point.
+        let fast_windup_us = point.0 / 2;
+        let fast_rate = Rate::fit(point, Span(fast_windup_us)).unwrap();
+        let mut actor = Animator::new(&g);
+        let active = binding
+            .start(
+                &mut actor,
+                attack(Some(150), Some(200 << 16)),
+                &[],
+                occurrence(),
+                ActionTime::Elapsed(Timing {
+                    at: GameTime(1_000_000),
+                    age: Age::ZERO,
+                    rate: fast_rate,
+                }),
+            )
+            .unwrap();
+        let at_impact = GameTime(1_000_000 + i64::from(fast_windup_us));
+        drain_due_markers(&mut actor, at_impact);
+        let before = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(at_impact)
+            .unwrap()
+            .cycle;
+        active
+            .enter_recovery(
+                &mut actor,
+                at_impact,
+                Span(16_000),
+                Some(Span(backswing_us / 2)),
+            )
+            .unwrap();
+        let after = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(at_impact)
+            .unwrap()
+            .cycle;
+        assert!(
+            after >= before,
+            "{hero_name}: recovery rewound clip from {before:?} to {after:?}"
+        );
+        let end_recovery = actor
+            .current(active.handle.slot())
+            .unwrap()
+            .sample(GameTime(at_impact.0 + i64::from(backswing_us / 4)))
+            .unwrap()
+            .cycle;
+        assert!(
+            end_recovery >= after,
+            "{hero_name}: recovery regressed ({after:?} -> {end_recovery:?})"
+        );
+    }
+}
+
+#[test]
+fn cast_recovery_continues_without_rewind() {
+    let file = install().hero("lina");
+    let unit = hero(&file, "lina");
+    let g = graph(unit);
+    let mut bindings = CastBindings::new(&g, GestureSlots::new(0, 1, 2).unwrap());
+    let owners = AbilitySources::new(global(), [unit]);
+    bindings.bind_slot(AbilityKey(1), &owners, unit, 1).unwrap();
+    let mut actor = Animator::new(&g);
+    let active = bindings
+        .start(
+            &mut actor,
+            CastFact {
+                ability: Some(AbilityKey(1)),
+                stage: CastStage::Windup(1),
+                modifiers: &[],
+                key: occurrence(),
+                time: ActionTime::Elapsed(Timing {
+                    at: GameTime(0),
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                }),
+            },
+        )
+        .unwrap();
+    let point = active.point().unwrap();
+    let at_release = GameTime(i64::from(point.0));
+    drain_due_markers(&mut actor, at_release);
+    let before = actor
+        .current(active.handle.slot())
+        .unwrap()
+        .sample(at_release)
+        .unwrap()
+        .cycle;
+    assert!(before > Cycle::ZERO);
+    active
+        .enter_recovery(&mut actor, at_release, Span(0), Some(Span(500_000)))
+        .unwrap();
+    let at_recovery = actor
+        .current(active.handle.slot())
+        .unwrap()
+        .sample(at_release)
+        .unwrap()
+        .cycle;
+    assert!(
+        at_recovery >= before,
+        "cast recovery rewound clip from {before:?} to {at_recovery:?}"
+    );
+    let later = actor
+        .current(active.handle.slot())
+        .unwrap()
+        .sample(GameTime(at_release.0 + 250_000))
+        .unwrap()
+        .cycle;
+    assert!(later > at_recovery);
+}

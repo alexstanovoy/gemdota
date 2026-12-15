@@ -326,10 +326,11 @@ impl WindowHost {
         self.flush_net();
     }
 
-    fn pump_needed_shards(&mut self, at: EngineInstant) {
+    fn pump_needed_shards(&mut self) {
         let Some((cache, pack)) = &self.pack_source else {
             return;
         };
+        let at = engine_now(self.origin, &mut self.clock);
         if let Err(err) = self
             .presenter
             .feed_needed_shards(at, pack, |p, req| cache.load(p, req))
@@ -549,9 +550,9 @@ impl ApplicationHandler for WindowHost {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let at = self.now();
         match event {
             WindowEvent::CloseRequested => {
+                let at = self.now();
                 if let Err(err) = self.presenter.input(at, Input::Leave) {
                     tracing::warn!(error = %err, "leave error");
                 }
@@ -563,6 +564,7 @@ impl ApplicationHandler for WindowHost {
                 if let Some(surface) = &mut self.surface {
                     surface.resize(dims);
                 }
+                let at = self.now();
                 if let Err(err) = self
                     .presenter
                     .on_event(at, HostEvent::Resize { size: dims })
@@ -573,6 +575,7 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::ModifiersChanged(mods) => self.modifiers = mods.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x.max(0.0) as u32, position.y.max(0.0) as u32];
+                let at = self.now();
                 if let Err(err) = self.presenter.on_event(
                     at,
                     HostEvent::Pointer {
@@ -586,6 +589,7 @@ impl ApplicationHandler for WindowHost {
                 }
             }
             WindowEvent::CursorLeft { .. } => {
+                let at = self.now();
                 if let Err(err) = self.presenter.on_event(
                     at,
                     HostEvent::PointerLost {
@@ -605,6 +609,7 @@ impl ApplicationHandler for WindowHost {
                     _ => None,
                 };
                 if let Some(gesture) = gesture {
+                    let at = self.now();
                     if let Err(err) = self.presenter.on_event(
                         at,
                         HostEvent::Pointer {
@@ -625,15 +630,17 @@ impl ApplicationHandler for WindowHost {
                     MouseScrollDelta::LineDelta(_, y) => y.round() as i32,
                     MouseScrollDelta::PixelDelta(p) => (p.y / 32.0).round() as i32,
                 };
-                if steps != 0
-                    && let Err(err) = self.presenter.on_event(at, HostEvent::Wheel { steps })
-                {
-                    tracing::warn!(error = %err, "wheel error");
+                if steps != 0 {
+                    let at = self.now();
+                    if let Err(err) = self.presenter.on_event(at, HostEvent::Wheel { steps }) {
+                        tracing::warn!(error = %err, "wheel error");
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     let w3c_code = format!("{code:?}");
+                    let at = self.now();
                     if let Err(err) = self.presenter.on_event(
                         at,
                         HostEvent::Key {
@@ -655,9 +662,10 @@ impl ApplicationHandler for WindowHost {
             WindowEvent::RedrawRequested => {
                 self.sync_net();
                 self.process_host_commands(event_loop);
-                self.pump_needed_shards(at);
+                self.pump_needed_shards();
                 if let Some(surface) = &self.surface
                     && let Err(err) = surface.present_with(|view| {
+                        let at = engine_now(self.origin, &mut self.clock);
                         self.presenter
                             .present(at, view)
                             .map(|stats| stats.is_some())
