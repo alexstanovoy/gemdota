@@ -705,10 +705,7 @@ pub fn select_visible_point_lights(
         })
         .collect();
     if ranked.len() > MAX_VISIBLE_POINT_LIGHTS {
-        ranked.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| a.1.id.cmp(&b.1.id))
-        });
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
         ranked.truncate(MAX_VISIBLE_POINT_LIGHTS);
     }
     let mut visible: Vec<PointLightDraw> = ranked.into_iter().map(|(_, draw)| draw).collect();
@@ -1592,5 +1589,61 @@ mod tests {
         assert_eq!(a.len(), 2);
         assert_eq!(a[0].id, 2);
         assert_eq!(a[1].id, 10);
+    }
+
+    #[test]
+    fn visible_point_lights_rank_by_contribution_above_64_with_canonical_id_tiebreak() {
+        let cam = Camera::new(
+            WorldPoint::at(Vec2::from_ints(0, -600), Fixed::from_int(1167)),
+            Angle { brads: 16384 },
+            Angle { brads: 54613 },
+            [1280, 720],
+            686,
+        )
+        .unwrap();
+        // Build 80 visible lights:
+        // - IDs 1..=20: dim, small radius near the far edge of the frustum (low contribution).
+        // - IDs 21..=80: bright, large radius near the camera focus (high contribution).
+        // Also place 8 equal-contribution lights at IDs 1..=8 to exercise canonical ID tie-break.
+        let mut lights = Vec::with_capacity(80);
+        for id in 1..=20u32 {
+            lights.push(PointLight {
+                id,
+                origin: [280.0, 260.0, 128.0],
+                color: [0.1, 0.1, 0.1],
+                radius: 80.0,
+                start_falloff: 0.5,
+            });
+        }
+        for id in 21..=80u32 {
+            lights.push(PointLight {
+                id,
+                origin: [((id as i32 - 50) * 4) as f32, 0.0, 128.0],
+                color: [3.0, 1.5, 0.5],
+                radius: 400.0,
+                start_falloff: 0.5,
+            });
+        }
+        let mut reversed = lights.clone();
+        reversed.reverse();
+        let selected = select_visible_point_lights(&cam, &lights, [0.0, 0.0]);
+        let selected_rev = select_visible_point_lights(&cam, &reversed, [0.0, 0.0]);
+        assert_eq!(selected.len(), gemdota2_draw::MAX_VISIBLE_POINT_LIGHTS);
+        assert_eq!(
+            selected, selected_rev,
+            "ranking >64 point lights must be strictly shuffle-invariant"
+        );
+        assert!(
+            selected.windows(2).all(|w| w[0].id < w[1].id),
+            "selected lights must remain in canonical ascending ID order"
+        );
+        // All 60 bright high-ID lights (21..=80) beat the 20 dim low-ID lights; the 4 remaining slots
+        // break ties deterministically by lowest canonical ID (1, 2, 3, 4).
+        let ids: Vec<u32> = selected.iter().map(|l| l.id).collect();
+        assert_eq!(&ids[..4], &[1, 2, 3, 4]);
+        assert!(
+            (21..=80).all(|id| ids.contains(&id)),
+            "all 60 high-contribution lights must survive over dim lower-ID lights"
+        );
     }
 }

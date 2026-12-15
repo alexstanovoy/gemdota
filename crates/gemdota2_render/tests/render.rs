@@ -2393,7 +2393,7 @@ fn hero_vfx_half_lambert_phong_rim_nz_mask_and_mix_self_illum() {
 }
 
 #[test]
-fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
+fn multiblend_softness_and_global_lit_self_illum_green_channel_and_blue_bloom_mask() {
     let (device, queue) = device_and_queue();
     let config = gpu::config([4, 4], Batching::Direct);
     let output = gpu::output(&device, config);
@@ -2416,21 +2416,21 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
         format: PageFormat::Rgba8UnormSrgb,
         data: &[255, 255, 255, 128],
     };
-    let spec_green_only = Page {
+    let spec_blue_bloom_only = Page {
         size: [1, 1],
         display: [1, 1],
         layers: 1,
         mips: 1,
         format: PageFormat::Rgba8Unorm,
-        data: &[0, 255, 0, 255], // G = bloom, B = 0 (no self-illum)
+        data: &[0, 0, 255, 255], // B = bloom mask, G = 0 (no self-illum)
     };
-    let spec_blue_self_illum = Page {
+    let spec_green_self_illum = Page {
         size: [1, 1],
         display: [1, 1],
         layers: 1,
         mips: 1,
         format: PageFormat::Rgba8Unorm,
-        data: &[0, 0, 255, 255], // B = 1.0 (full self-illum)
+        data: &[0, 255, 0, 255], // G = 1.0 (Dota 7029 TextureSelfIllumMask)
     };
     let layer = |page_idx: u32| Layer {
         color: Image {
@@ -2457,6 +2457,7 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     };
     let gl_bloom_only = Material {
         surface: Surface::GlobalLit,
+        specular_bloom: 1.0,
         masks: [
             None,
             Some(Image {
@@ -2527,8 +2528,8 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
         pages: &[
             black_layer,
             white_half_alpha,
-            spec_green_only,
-            spec_blue_self_illum,
+            spec_blue_bloom_only,
+            spec_green_self_illum,
         ],
         materials: &[multiblend, gl_bloom_only, gl_self_illum],
         models: &models,
@@ -2565,7 +2566,7 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
         "multiblend softness without 0.5* factor must produce partial blend ~195, got {mb_px}"
     );
 
-    // 2. GlobalLit self-illum reads b.b (TextureSelfIllumMask), NOT b.g (bloom).
+    // 2. GlobalLit self-illum reads g_tSpecular.g (TextureSelfIllumMask), NOT .b (bloom mask).
     v.sun = [0.0; 3];
     v.ambient = [0.0; 3];
     apply(
@@ -2584,9 +2585,31 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     assert_eq!(
         &bloom_px[0..3],
         &[0, 0, 0],
-        "GlobalLit g_tSpecular.g (bloom) must not trigger self-illum"
+        "GlobalLit g_tSpecular.b (bloom mask) must not trigger self-illum"
     );
 
+    // 3. Blue bloom_mask (g_tSpecular.b * specular_bloom) desaturates colored ambient toward luma.
+    v.ambient = [0.0, 0.0, 1.0];
+    v.environment = Some(Environment {
+        ambient_direction: [0.0, 0.0, 1.0],
+        shade: [0.0; 3],
+        ground: [0.0; 3],
+        fog_start: 100.0,
+        fog_end: 200.0,
+        ..Environment::default()
+    });
+    renderer.draw(v, &target).unwrap();
+    let desat_px = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+    assert!(
+        desat_px[0] > 40 && desat_px[0].abs_diff(desat_px[2]) <= 1,
+        "bloom_mask = 1.0 must desaturate pure-blue ambient into neutral luma: {:?}",
+        &desat_px[0..3]
+    );
+
+    v.ambient = [0.0; 3];
+    v.environment = None;
     apply(
         &mut renderer,
         2,
@@ -2603,7 +2626,7 @@ fn multiblend_softness_and_global_lit_self_illum_blue_channel() {
     assert_eq!(
         &si_px[0..3],
         &[255, 255, 255],
-        "GlobalLit g_tSpecular.b == 1.0 must mix() to full unlit albedo"
+        "GlobalLit g_tSpecular.g == 1.0 must mix() to full unlit albedo"
     );
 }
 
@@ -4297,6 +4320,114 @@ fn flat_quad(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [Vertex; 4] {
     [mk(x0, y0), mk(x1, y0), mk(x1, y1), mk(x0, y1)]
 }
 
+const QUAD_INDICES: [u32; 6] = [0, 1, 2, 0, 2, 3];
+
+fn pixel_page(format: PageFormat, data: &'static [u8]) -> Page<'static> {
+    Page {
+        size: [1, 1],
+        display: [1, 1],
+        layers: 1,
+        mips: 1,
+        format,
+        data,
+    }
+}
+
+fn flat_normal_page() -> Page<'static> {
+    pixel_page(PageFormat::Rgba8Unorm, &[128, 128, 255, 128])
+}
+
+fn quad_part<'a>(material: u32, vertices: &'a [Vertex]) -> [Part<'a>; 1] {
+    [Part {
+        material: MaterialId::new(material),
+        vertices,
+        indices: &QUAD_INDICES,
+        near: 0,
+        far: None,
+    }]
+}
+
+fn static_model<'a>(parts: &'a [Part<'a>]) -> Model<'a> {
+    Model {
+        capacity: 1,
+        bones: 1,
+        parts,
+    }
+}
+
+fn simple_scene<'a>(
+    pages: &'a [Page<'a>],
+    materials: &'a [Material],
+    models: &'a [Model<'a>],
+) -> Scene<'a> {
+    Scene {
+        first_sequence: 0,
+        epoch: Epoch::new(10),
+        pages,
+        materials,
+        models,
+        fog_size: [1, 1],
+        overlay: None,
+    }
+}
+
+fn base_water() -> Water {
+    Water {
+        shade_fog: false,
+        shadow_factor: 0.0,
+        time_scale: 0.0,
+        flow_exponent: 1.0,
+        world_scale: 1.0,
+        reflection_tint: [1.0, 1.0, 1.0],
+        glint: [0.0, 0.0, -1.0, 1.0],
+        normal_scale: 500.0,
+        interval: 1.0,
+        scroll: 0.0,
+        bump: 0.0,
+        noise_scale: 0.001,
+        noise_strength: 0.0,
+        reflectance: 0.0,
+        reflection: [0.0; 4],
+        refraction: [1.0, 1.0, 1.0, 0.0],
+        fog: [0.0, 0.0, 0.0, 1000.0],
+        fresnel: false,
+        force_fog_override: false,
+        fog_override_min: 0.0,
+        fog_override_max: 0.0,
+    }
+}
+
+fn water_material(page: u32, water: Water) -> Material {
+    let img = Image {
+        page: PageId::new(page),
+        layer: 0,
+    };
+    Material {
+        surface: Surface::Water,
+        blend: Blend::Opaque,
+        casts_shadow: false,
+        color: img,
+        normal: Some((img, NormalPacking::AlphaGreen)),
+        masks: [Some(img), None],
+        water: Some(water),
+        ..unlit(0)
+    }
+}
+
+fn uv_vertex(x: i32, y: i32, uv: [f32; 2]) -> Vertex {
+    Vertex {
+        position: [x * UNIT, y * UNIT, 0],
+        normal: [0.0, 0.0, 1.0],
+        tangent: [1.0, 0.0, 0.0, 1.0],
+        uv,
+        joints: [0; 8],
+        weights: [0; 8],
+        blend: [0.0, 0.0, 0.0, 0.0],
+        softness: [0.5; 4],
+        paint: [1.0; 4],
+    }
+}
+
 #[test]
 fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
     let (device, queue) = device_and_queue();
@@ -4304,104 +4435,26 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let flat_normal = Page {
-        size: [1, 1],
-        display: [1, 1],
-        layers: 1,
-        mips: 1,
-        format: PageFormat::Rgba8Unorm,
-        data: &[128, 128, 255, 128],
-    };
-    let pages = [white(), flat_normal];
+    let pages = [white(), flat_normal_page()];
     let bed_mat = Material {
         surface: Surface::GlobalLit,
         tint: [0.8, 0.6, 0.4, 1.0],
         ..unlit(0)
     };
-    let water_mat = Material {
-        surface: Surface::Water,
-        blend: Blend::Opaque,
-        casts_shadow: false,
-        color: Image {
-            page: PageId::new(1),
-            layer: 0,
-        },
-        normal: Some((
-            Image {
-                page: PageId::new(1),
-                layer: 0,
-            },
-            NormalPacking::AlphaGreen,
-        )),
-        masks: [
-            Some(Image {
-                page: PageId::new(1),
-                layer: 0,
-            }),
-            None,
-        ],
-        water: Some(Water {
-            shade_fog: false,
-            shadow_factor: 0.0,
-            time_scale: 0.0,
-            flow_exponent: 1.0,
-            world_scale: 1.0,
+    let water_mat = water_material(
+        1,
+        Water {
             reflection_tint: [0.0; 3],
-            glint: [0.0, 0.0, -1.0, 1.0],
-            normal_scale: 500.0,
-            interval: 1.0,
-            scroll: 0.0,
-            bump: 0.0,
-            noise_scale: 0.001,
-            noise_strength: 0.0,
-            reflectance: 0.0,
-            reflection: [0.0; 4],
-            refraction: [1.0, 1.0, 1.0, 0.0],
-            fog: [0.0, 0.0, 0.0, 1000.0],
-            fresnel: false,
-            force_fog_override: false,
-            fog_override_min: 0.0,
-            fog_override_max: 0.0,
-        }),
-        ..unlit(0)
-    };
+            ..base_water()
+        },
+    );
     let bed_verts = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.6);
     let water_verts = flat_quad(-1.0, 0.0, -1.0, 1.0, 0.4);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &bed_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(1),
-                vertices: &water_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-    ];
+    let p0 = quad_part(0, &bed_verts);
+    let p1 = quad_part(1, &water_verts);
+    let models = [static_model(&p0), static_model(&p1)];
     let materials = [bed_mat, water_mat];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let bed_id = InstanceId {
         model: ModelId::new(0),
@@ -4463,56 +4516,39 @@ fn water_riverbed_and_dry_bank_share_single_fow_ratio_without_double_fow() {
 }
 
 #[test]
-fn night_height_fog_creates_low_z_vs_high_z_blue_gradient() {
+fn night_height_fog_uses_exclusion_circle_and_patterned_mist() {
     let (device, queue) = device_and_queue();
-    let config = gpu::config([16, 16], Batching::Direct);
+    let config = gpu::config([32, 8], Batching::Direct);
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let pages = [white()];
+    let pages = [
+        white(),
+        pixel_page(PageFormat::Rgba8Unorm, &[128, 128, 128, 255]),
+        pixel_page(PageFormat::Rgba8Unorm, &[0, 0, 0, 255]),
+    ];
     let mat = Material {
         surface: Surface::GlobalLit,
         tint: [0.15, 0.15, 0.15, 1.0],
         ..unlit(0)
     };
-    let low_verts = flat_quad(-100.0, 0.0, -100.0, 100.0, 0.0);
-    let high_verts = flat_quad(0.0, 100.0, -100.0, 100.0, 480.0);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &low_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &high_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-    ];
+    // Left edge (x in [-2400,-1200], z=0), center inside 1024 exclusion circle (x in [-1200,1200], z=0),
+    // and right high cliff edge (x in [1200,2400], z=480).
+    let low_verts = flat_quad(-2400.0, 1200.0, -200.0, 200.0, 0.0);
+    let high_verts = flat_quad(1200.0, 2400.0, -200.0, 200.0, 480.0);
+    let p0 = quad_part(0, &low_verts);
+    let p1 = quad_part(0, &high_verts);
+    let models = [static_model(&p0), static_model(&p1)];
     let materials = [mat];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    renderer
+        .set_world_atmosphere_textures(Some(PageId::new(1)), None, None, None, None)
+        .unwrap();
+    let wide_inst = Instance {
+        radius: 4000,
+        ..instance(0)
+    };
     let low_id = InstanceId {
         model: ModelId::new(0),
         slot: 0,
@@ -4527,25 +4563,26 @@ fn night_height_fog_creates_low_z_vs_high_z_blue_gradient() {
         &mut renderer,
         0,
         &[
-            Delta::Spawn(low_id, instance(0), &[Bone::IDENTITY]),
-            Delta::Spawn(high_id, instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(low_id, wide_inst, &[Bone::IDENTITY]),
+            Delta::Spawn(high_id, wide_inst, &[Bone::IDENTITY]),
             fog(&[255]),
         ],
     )
     .unwrap();
 
-    // Orthographic projection mapping x,y in [-100,100] -> [-1,1], z in [-100,900] -> ndc.z = (900 - z)/1000.
+    // Ortho mapping x in [-2400,2400] -> [-1,1], y in [-200,200] -> [-1,1], z in [-100,900] -> [1,0].
     let ortho = [
-        [0.01, 0.0, 0.0, 0.0],
-        [0.0, 0.01, 0.0, 0.0],
+        [1.0 / 2400.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0 / 200.0, 0.0, 0.0],
         [0.0, 0.0, -0.001, 0.0],
         [0.0, 0.0, 0.9, 1.0],
     ];
     let mut view = camera();
     view.view_projection = ortho;
     view.light_projection = ortho;
-    view.eye = [0, 0, 1200 * UNIT];
-    view.fog_bounds = [-100.0, -100.0, 200.0, 200.0];
+    view.eye = [0, 0, 800 * UNIT];
+    view.fog_bounds = [-2400.0, -2400.0, 4800.0, 4800.0];
+    // Real authored maps/dota night parameters: density=0.10, max_z=512, falloff=0.125, excl_inner=1024.
     view.environment = Some(Environment {
         fog_start: 10_000.0,
         fog_end: 20_000.0,
@@ -4554,24 +4591,57 @@ fn night_height_fog_creates_low_z_vs_high_z_blue_gradient() {
         height_fog_density: 0.0,
         height_fog_max_z: 512.0,
         height_fog_falloff: 0.125,
-        height_fog_exclusion_inner_radius: 0.0,
-        height_fog_exclusion_height_bias: 0.0,
+        height_fog_exclusion_inner_radius: 1024.0,
+        height_fog_exclusion_height_bias: 128.0,
+        height_fog_scale: [1024.0, 1024.0],
         ..Environment::default()
     });
+    let sample_at = |buf: &[u8], x: usize| {
+        [
+            buf[4 * (4 * 32 + x)],
+            buf[4 * (4 * 32 + x) + 1],
+            buf[4 * (4 * 32 + x) + 2],
+        ]
+    };
     renderer.draw(view, &target).unwrap();
     let dry = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    let dry_low = &dry.color[4 * (8 * 16 + 4)..][..3];
-    let dry_high = &dry.color[4 * (8 * 16 + 12)..][..3];
-    assert_eq!(dry_low, dry_high, "without height fog both Z planes match");
+    let dry_left = sample_at(&dry.color, 2); // x ≈ -2025, dist ≈ 2177
+    let dry_center = sample_at(&dry.color, 16); // x ≈ 75, dist ≈ 804 (< 1024 exclusion!)
+    let dry_right = sample_at(&dry.color, 29); // x ≈ +2025, z=480, dist ≈ 2050
+    assert_eq!(
+        dry_left, dry_right,
+        "without height fog both Z planes match"
+    );
 
-    view.environment.as_mut().unwrap().height_fog_density = 0.35;
+    view.environment.as_mut().unwrap().height_fog_density = 0.10;
     renderer.draw(view, &target).unwrap();
     let foggy = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    let fog_low = &foggy.color[4 * (8 * 16 + 4)..][..3];
-    let fog_high = &foggy.color[4 * (8 * 16 + 12)..][..3];
+    let fog_left = sample_at(&foggy.color, 2);
+    let fog_center = sample_at(&foggy.color, 16);
+    let fog_right = sample_at(&foggy.color, 29);
+    assert_eq!(
+        fog_center, dry_center,
+        "1024-unit exclusion circle must keep screen center fog-free: center={fog_center:?} dry={dry_center:?}"
+    );
     assert!(
-        fog_low[2] > fog_high[2] + 30 && fog_low[2] > fog_low[0] + 20,
-        "low-Z river must show strong blue height-fog luminance vs high-Z cliff: low={fog_low:?} high={fog_high:?}"
+        fog_left[2] > dry_left[2] + 60 && fog_left[2] > fog_left[0] + 40,
+        "real authored density=0.10 must add blue mist outside exclusion circle: edge={fog_left:?} dry={dry_left:?}"
+    );
+    assert!(
+        fog_left[2] > fog_right[2] + 30,
+        "low-Z river edge must accumulate more blue height fog than high-Z cliff edge: low={fog_left:?} high={fog_right:?}"
+    );
+
+    // Zeroing height_fog_texture0 clears edge mist completely, verifying texture-modulated mist.
+    renderer
+        .set_world_atmosphere_textures(Some(PageId::new(2)), None, None, None, None)
+        .unwrap();
+    renderer.draw(view, &target).unwrap();
+    let masked = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        sample_at(&masked.color, 2),
+        dry_left,
+        "height_fog_texture0 == 0 must suppress edge mist"
     );
 }
 
@@ -4589,28 +4659,10 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
         ..unlit(0)
     };
     let verts = flat_quad(-100.0, 100.0, -100.0, 100.0, 0.0);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [Model {
-        capacity: 1,
-        bones: 1,
-        parts: &[Part {
-            material: MaterialId::new(0),
-            vertices: &verts,
-            indices: &indices,
-            near: 0,
-            far: None,
-        }],
-    }];
+    let p0 = quad_part(0, &verts);
+    let models = [static_model(&p0)];
     let materials = [mat];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     apply(
         &mut renderer,
@@ -4701,72 +4753,104 @@ fn camera_distance_beyond_1200_offsets_distance_fog_to_preserve_ground_contrast(
 }
 
 #[test]
-fn quarter_res_bloom_and_cc_lut_and_particle_overbright_work_deterministically() {
+fn pre_fog_bloom_srgb_lut_and_particle_overbright_work_deterministically() {
     let (device, queue) = device_and_queue();
-    let config = gpu::config([32, 32], Batching::Direct);
+    let mut config = gpu::config([32, 32], Batching::Direct);
+    config.max_bytes = 512 << 20;
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let pages = [white()];
-    let mat = Material {
+    let pages = [
+        white(),
+        pixel_page(PageFormat::Rgba8Unorm, &[0, 255, 255, 255]),
+    ];
+    let plain_mat = Material {
         surface: Surface::GlobalLit,
         tint: [1.0, 0.8, 0.2, 1.0],
         ..unlit(0)
     };
-    // Small bright square at center covering ~8x8 pixels of the 32x32 viewport.
-    let verts = flat_quad(-0.25, 0.25, -0.25, 0.25, 0.5);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [Model {
-        capacity: 1,
-        bones: 1,
-        parts: &[Part {
-            material: MaterialId::new(0),
-            vertices: &verts,
-            indices: &indices,
-            near: 0,
-            far: None,
-        }],
-    }];
-    let materials = [mat];
-    let epoch = Epoch::new(10);
-    let scene = Scene {
-        first_sequence: 0,
-        epoch,
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
+    let glow_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [1.0, 0.8, 0.2, 1.0],
+        specular_bloom: 1.0,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(1),
+                layer: 0,
+            }),
+        ],
+        ..unlit(0)
     };
+    let dark_floor_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [0.0, 0.0, 0.0, 1.0],
+        ..unlit(0)
+    };
+    // Small bright square at center covering ~8x8 pixels of the 32x32 viewport, plus a dark backdrop.
+    let verts = flat_quad(-0.25, 0.25, -0.25, 0.25, 0.5);
+    let backdrop = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.8);
+    let p0 = quad_part(0, &verts);
+    let p1 = quad_part(1, &verts);
+    let p2 = quad_part(2, &backdrop);
+    let models = [static_model(&p0), static_model(&p1), static_model(&p2)];
+    let materials = [plain_mat, glow_mat, dark_floor_mat];
+    let epoch = Epoch::new(10);
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let mid = |m: u32| InstanceId {
+        model: ModelId::new(m),
+        slot: 0,
+        generation: 1,
+    };
     apply(
         &mut renderer,
         0,
         &[
-            Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
             fog(&[255]),
         ],
     )
     .unwrap();
 
-    // 1. Quarter-res bloom produces smooth halo outside the HDR bright square.
+    // 1. Plain sunlit stone (no bloom_mask / specular_bloom) must emit ZERO bloom even at sun=8.0.
     let mut view = camera();
     view.sun = [8.0, 8.0, 8.0];
     view.environment = Some(Environment {
         fog_start: 100.0,
         fog_end: 200.0,
         fog_exponent: 2.0,
-        bloom_scale: 0.0,
+        bloom_scale: 20.0,
         color_lut_enabled: false,
         ..Environment::default()
     });
     renderer.draw(view, &target).unwrap();
-    let no_bloom = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let plain_stone = pollster::block_on(renderer.snapshot(&output)).unwrap();
     let halo_idx = 4 * (16 * 32 + 9); // pixel just outside center square (x=9 vs square x=12..20)
+    assert_eq!(
+        &plain_stone.color[halo_idx..halo_idx + 3],
+        &[0, 0, 0],
+        "plain sunlit stone without bloom_mask must never bloom"
+    );
+
+    // 2. Authored glowing GlobalLit (self_illum + bloom_mask) casts a pre-fog warm bloom halo.
+    apply(
+        &mut renderer,
+        1,
+        &[
+            Delta::Despawn(mid(0)),
+            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    view.environment.as_mut().unwrap().bloom_scale = 0.0;
+    renderer.draw(view, &target).unwrap();
+    let no_bloom = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert_eq!(
         &no_bloom.color[halo_idx..halo_idx + 3],
         &[0, 0, 0],
-        "black background outside bright square must stay exact 0 without bloom"
+        "bloom_scale == 0 must suppress bloom halo"
     );
 
     view.environment.as_mut().unwrap().bloom_scale = 20.0;
@@ -4774,17 +4858,86 @@ fn quarter_res_bloom_and_cc_lut_and_particle_overbright_work_deterministically()
     let with_bloom = pollster::block_on(renderer.snapshot(&output)).unwrap();
     assert!(
         with_bloom.color[halo_idx] > 10 && with_bloom.color[halo_idx + 1] > 8,
-        "quarter-res bloom (scale=20.0) must cast warm halo onto adjacent pixels: {:?}",
+        "authored glowing material must cast warm bloom halo: {:?}",
         &with_bloom.color[halo_idx..halo_idx + 4]
     );
 
-    // 2. 16^3 3D LUT deterministically shifts graded output when enabled.
+    // 3. Pre-fog bloom order: opaque distance fog extinguishes the bloom halo rather than sitting behind it.
+    let mut fogged_view = view;
+    fogged_view.environment = Some(Environment {
+        distance_fog: [0.0, 0.0, 0.0],
+        fog_start: 0.0,
+        fog_end: 0.01,
+        fog_exponent: 1.0,
+        fog_max_density: 1.0,
+        bloom_scale: 20.0,
+        ..Environment::default()
+    });
+    renderer.draw(fogged_view, &target).unwrap();
+    let fogged_bloom = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    assert_eq!(
+        &fogged_bloom.color[halo_idx..halo_idx + 3],
+        &[0, 0, 0],
+        "pre-fog bloom must be attenuated by opaque distance fog"
+    );
+
+    // 4. Identity 16^3 3D LUT preserves dark tones in exact sRGB space (no gamma-2.2 crush).
+    apply(
+        &mut renderer,
+        2,
+        &[
+            Delta::Despawn(mid(1)),
+            Delta::Despawn(mid(2)),
+            Delta::Spawn(
+                InstanceId {
+                    model: ModelId::new(0),
+                    slot: 0,
+                    generation: 2,
+                },
+                instance(0),
+                &[Bone::IDENTITY],
+            ),
+        ],
+    )
+    .unwrap();
+    let mut id_lut = vec![0u8; 16 * 16 * 16 * 4];
+    for b in 0..16usize {
+        for g in 0..16usize {
+            for r in 0..16usize {
+                let off = ((b * 16 + g) * 16 + r) * 4;
+                id_lut[off] = ((r * 255 + 7) / 15) as u8;
+                id_lut[off + 1] = ((g * 255 + 7) / 15) as u8;
+                id_lut[off + 2] = ((b * 255 + 7) / 15) as u8;
+                id_lut[off + 3] = 255;
+            }
+        }
+    }
+    renderer.set_world_color_lut(&id_lut).unwrap();
+    view.sun = [0.08, 0.08, 0.08];
+    view.environment.as_mut().unwrap().bloom_scale = 0.0;
+    view.environment.as_mut().unwrap().color_lut_enabled = false;
+    renderer.draw(view, &target).unwrap();
+    let dark_raw = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    view.environment.as_mut().unwrap().color_lut_enabled = true;
+    renderer.draw(view, &target).unwrap();
+    let dark_lut = pollster::block_on(renderer.snapshot(&output)).unwrap();
+    let center_idx = 4 * (16 * 32 + 16);
+    assert!(
+        dark_raw.color[center_idx..center_idx + 3]
+            .iter()
+            .zip(&dark_lut.color[center_idx..center_idx + 3])
+            .all(|(a, b)| a.abs_diff(*b) <= 1),
+        "identity sRGB 3D LUT must preserve dark linear tones without dark crush: raw={:?} lut={:?}",
+        &dark_raw.color[center_idx..center_idx + 3],
+        &dark_lut.color[center_idx..center_idx + 3]
+    );
+
+    // 5. Non-identity 16^3 3D LUT deterministically swaps R<->B when enabled.
     let mut lut = vec![0u8; 16 * 16 * 16 * 4];
     for b in 0..16usize {
         for g in 0..16usize {
             for r in 0..16usize {
                 let off = ((b * 16 + g) * 16 + r) * 4;
-                // Swap R and B in gamma space for an unambiguous LUT signature.
                 lut[off] = ((b * 255 + 7) / 15) as u8;
                 lut[off + 1] = ((g * 255 + 7) / 15) as u8;
                 lut[off + 2] = ((r * 255 + 7) / 15) as u8;
@@ -4794,11 +4947,9 @@ fn quarter_res_bloom_and_cc_lut_and_particle_overbright_work_deterministically()
     }
     renderer.set_world_color_lut(&lut).unwrap();
     view.sun = [0.6, 0.6, 0.6];
-    view.environment.as_mut().unwrap().bloom_scale = 0.0;
     view.environment.as_mut().unwrap().color_lut_enabled = false;
     renderer.draw(view, &target).unwrap();
     let ungraded = pollster::block_on(renderer.snapshot(&output)).unwrap();
-    let center_idx = 4 * (16 * 32 + 16);
     let px_raw = &ungraded.color[center_idx..center_idx + 3];
     assert!(
         px_raw[0] > px_raw[2] + 40,
@@ -4814,8 +4965,17 @@ fn quarter_res_bloom_and_cc_lut_and_particle_overbright_work_deterministically()
         "R<->B 3D LUT must swap warm quad to B >> R: raw={px_raw:?} lut={px_lut:?}"
     );
 
-    // 3. Particle overbright, radius_scale, and alpha_scale affect live sprite rendering.
-    apply(&mut renderer, 1, &[Delta::Despawn(id(0, 1))]).unwrap();
+    // 6. Particle overbright, radius_scale, and alpha_scale affect live sprite rendering.
+    apply(
+        &mut renderer,
+        3,
+        &[Delta::Despawn(InstanceId {
+            model: ModelId::new(0),
+            slot: 0,
+            generation: 2,
+        })],
+    )
+    .unwrap();
     view.environment = None;
     let mut row: particles::Particle = bytemuck::Zeroable::zeroed();
     row.id = [1, 0];
@@ -4879,19 +5039,12 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
     use glam::Vec3;
 
     let (device, queue) = device_and_queue();
-    let config = gpu::config([32, 32], Batching::Direct);
+    let mut config = gpu::config([32, 32], Batching::Direct);
+    config.max_bytes = 512 << 20;
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let flat_normal = Page {
-        size: [1, 1],
-        display: [1, 1],
-        layers: 1,
-        mips: 1,
-        format: PageFormat::Rgba8Unorm,
-        data: &[128, 128, 255, 128],
-    };
-    let pages = [white(), flat_normal];
+    let pages = [white(), flat_normal_page()];
     // Material 0: bright red riverbed BELOW water (z = -60) — must be clipped out of reflection!
     let bed_mat = Material {
         surface: Surface::GlobalLit,
@@ -4906,53 +5059,17 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
         ..unlit(0)
     };
     // Material 2: planar-reflecting water at z = 0 (opaque water fog = black so reflection dominates).
-    let water_mat = Material {
-        surface: Surface::Water,
-        blend: Blend::Opaque,
-        casts_shadow: false,
-        color: Image {
-            page: PageId::new(1),
-            layer: 0,
-        },
-        normal: Some((
-            Image {
-                page: PageId::new(1),
-                layer: 0,
-            },
-            NormalPacking::AlphaGreen,
-        )),
-        masks: [
-            Some(Image {
-                page: PageId::new(1),
-                layer: 0,
-            }),
-            None,
-        ],
-        water: Some(Water {
+    let water_mat = water_material(
+        1,
+        Water {
             shade_fog: true,
-            shadow_factor: 0.0,
-            time_scale: 0.0,
-            flow_exponent: 1.0,
-            world_scale: 1.0,
-            reflection_tint: [1.0, 1.0, 1.0],
-            glint: [0.0, 0.0, -1.0, 1.0],
-            normal_scale: 500.0,
-            interval: 1.0,
-            scroll: 0.0,
-            bump: 0.0,
-            noise_scale: 0.001,
-            noise_strength: 0.0,
             reflectance: 1.0,
             reflection: [0.0, 0.0, 0.0, 0.2],
             refraction: [0.0, 0.0, 0.0, 0.0],
             fog: [0.0, 0.0, 0.0, 35.0],
-            fresnel: false,
-            force_fog_override: false,
-            fog_override_min: 0.0,
-            fog_override_max: 0.0,
-        }),
-        ..unlit(0)
-    };
+            ..base_water()
+        },
+    );
 
     let bed_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, -60.0);
     // Vertical green riverbank wall/cliff strictly ABOVE water (z in [0, 120]) on the LEFT half
@@ -4978,52 +5095,12 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
         wall_vertex(-160.0, 120.0),
     ];
     let water_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &bed_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(1),
-                vertices: &canopy_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(2),
-                vertices: &water_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-    ];
+    let p0 = quad_part(0, &bed_verts);
+    let p1 = quad_part(1, &canopy_verts);
+    let p2 = quad_part(2, &water_verts);
+    let models = [static_model(&p0), static_model(&p1), static_model(&p2)];
     let materials = [bed_mat, canopy_mat, water_mat];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     // Non-uniform 6-face sky cubemap: +X/+Y/+Z faces are blue sky, -Z is dark ground.
     let sky_bytes: [u8; 6 * 4] = [
@@ -5136,7 +5213,7 @@ fn planar_water_reflection_shows_mirrored_scene_and_skybox_without_pink_sky_tint
 }
 
 #[test]
-fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
+fn water_fresnel_force_fog_unshadowed_glint_and_distortion_signs_match_7029() {
     use glam::Vec3;
 
     let (device, queue) = device_and_queue();
@@ -5144,134 +5221,135 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let flat_normal = Page {
+    // Page 2: AlphaGreen normal tilted +X (a=255 -> x=+1, g=128 -> y=0) + flow +X (r=255, g=128).
+    let tilted_x = Page {
         size: [1, 1],
         display: [1, 1],
         layers: 1,
         mips: 1,
         format: PageFormat::Rgba8Unorm,
-        data: &[128, 128, 255, 128],
+        data: &[255, 128, 255, 255],
     };
-    let pages = [white(), flat_normal];
+    let pages = [white(), flat_normal_page(), tilted_x];
     let bed_mat = Material {
         surface: Surface::GlobalLit,
         tint: [0.9, 0.9, 0.9, 1.0],
         ..unlit(0)
     };
-    let make_water_mat =
-        |fresnel: bool, force_override: bool, override_val: f32, glint_power: f32| Material {
-            surface: Surface::Water,
-            blend: Blend::Opaque,
-            casts_shadow: false,
-            color: Image {
-                page: PageId::new(1),
-                layer: 0,
-            },
-            normal: Some((
-                Image {
-                    page: PageId::new(1),
-                    layer: 0,
-                },
-                NormalPacking::AlphaGreen,
-            )),
-            masks: [
-                Some(Image {
-                    page: PageId::new(1),
-                    layer: 0,
-                }),
-                None,
-            ],
-            water: Some(Water {
-                shade_fog: false,
-                shadow_factor: 0.0,
-                time_scale: 0.0,
-                flow_exponent: 1.0,
-                world_scale: 1.0,
-                reflection_tint: [1.0, 1.0, 1.0],
-                glint: [0.0, -0.98, -0.2, glint_power],
-                normal_scale: 500.0,
-                interval: 1.0,
-                scroll: 0.0,
-                bump: 0.0,
-                noise_scale: 0.001,
-                noise_strength: 0.0,
+    let red_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [0.9, 0.0, 0.0, 1.0],
+        casts_shadow: true,
+        ..unlit(0)
+    };
+    let blue_mat = Material {
+        surface: Surface::GlobalLit,
+        tint: [0.0, 0.0, 0.9, 1.0],
+        ..unlit(0)
+    };
+    let make_water_mat = |fresnel: bool, force_override: bool, override_val: f32| {
+        water_material(
+            1,
+            Water {
+                glint: [0.0, -0.98, -0.2, 1.0],
                 reflectance: 0.15,
-                reflection: [0.0, 0.0, 0.0, 0.0],
-                refraction: [1.0, 1.0, 1.0, 0.0],
                 fog: [0.0, 0.0, 0.0, 100.0],
                 fresnel,
                 force_fog_override: force_override,
                 fog_override_min: override_val,
                 fog_override_max: override_val,
-            }),
-            ..unlit(0)
-        };
+                ..base_water()
+            },
+        )
+    };
+    // Material 4: shaded glint water aligned with grazing reflect(v, n) ≈ (0, -0.98, -0.2).
+    let glint_water_mat = water_material(
+        1,
+        Water {
+            shade_fog: true,
+            glint: [0.0, -0.98, -0.2, 2.0],
+            reflectance: 0.0,
+            reflection: [0.8, 0.8, 0.8, 0.0],
+            refraction: [0.0, 0.0, 0.0, 0.0],
+            fog: [0.0, 0.0, 0.0, 100.0],
+            force_fog_override: true,
+            fog_override_min: 1.0,
+            fog_override_max: 1.0,
+            ..base_water()
+        },
+    );
+    // Material 5/6: tilted +X normal water testing refraction (-N.x) and reflection (+N.x) signs.
+    let refract_distort_mat = water_material(
+        2,
+        Water {
+            bump: 0.6,
+            reflectance: 0.0,
+            refraction: [1.0, 1.0, 1.0, 0.12],
+            fog: [0.0, 0.0, 0.0, 1000.0],
+            force_fog_override: true,
+            fog_override_min: 0.25,
+            fog_override_max: 0.25,
+            ..base_water()
+        },
+    );
+    let reflect_distort_mat = water_material(
+        2,
+        Water {
+            bump: 0.6,
+            reflectance: 1.0,
+            reflection: [0.0, 0.0, 0.0, 0.12],
+            refraction: [0.0, 0.0, 0.0, 0.0],
+            fog: [0.0, 0.0, 0.0, 10.0],
+            force_fog_override: true,
+            fog_override_min: 1.0,
+            fog_override_max: 1.0,
+            ..base_water()
+        },
+    );
     let bed_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, -1.0);
     let water_verts = flat_quad(-300.0, 300.0, -300.0, 300.0, 0.0);
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    // Models: 0 = bed, 1 = water (no override, no fresnel), 2 = water (override=0.6, no fresnel),
-    //         3 = water (override=0.6, fresnel=true)
+    let left_bed_verts = flat_quad(-300.0, 0.0, -300.0, 300.0, -10.0);
+    let right_bed_verts = flat_quad(0.0, 300.0, -300.0, 300.0, -10.0);
+    let left_wall_verts = flat_quad(-300.0, 0.0, -300.0, 300.0, 40.0);
+    let right_wall_verts = flat_quad(0.0, 300.0, -300.0, 300.0, 40.0);
     let materials = [
-        bed_mat,
-        make_water_mat(false, false, 0.0, 1.0),
-        make_water_mat(false, true, 0.6, 1.0),
-        make_water_mat(true, true, 0.6, 1.0),
+        bed_mat,                           // 0
+        make_water_mat(false, false, 0.0), // 1
+        make_water_mat(false, true, 0.6),  // 2
+        make_water_mat(true, true, 0.6),   // 3
+        glint_water_mat,                   // 4
+        refract_distort_mat,               // 5
+        reflect_distort_mat,               // 6
+        red_mat,                           // 7
+        blue_mat,                          // 8
+    ];
+    let p0 = quad_part(0, &bed_verts);
+    let p1 = quad_part(1, &water_verts);
+    let p2 = quad_part(2, &water_verts);
+    let p3 = quad_part(3, &water_verts);
+    let p4 = quad_part(4, &water_verts);
+    let p5 = quad_part(5, &water_verts);
+    let p6 = quad_part(6, &water_verts);
+    let p7 = [
+        quad_part(7, &left_bed_verts)[0],
+        quad_part(8, &right_bed_verts)[0],
+    ];
+    let p8 = [
+        quad_part(7, &left_wall_verts)[0],
+        quad_part(8, &right_wall_verts)[0],
     ];
     let models = [
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &bed_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(1),
-                vertices: &water_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(2),
-                vertices: &water_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(3),
-                vertices: &water_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
+        static_model(&p0),
+        static_model(&p1),
+        static_model(&p2),
+        static_model(&p3),
+        static_model(&p4),
+        static_model(&p5),
+        static_model(&p6),
+        static_model(&p7),
+        static_model(&p8),
     ];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     // Bright cyan skybox cubemap so Fresnel reflection boost is unmistakable at grazing angle!
     let cyan_sky = [0u8, 220, 255, 255].repeat(6);
@@ -5312,6 +5390,10 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         ..Environment::default()
     });
 
+    let wide = Instance {
+        radius: 600,
+        ..instance(0)
+    };
     let mid = |m: u32| InstanceId {
         model: ModelId::new(m),
         slot: 0,
@@ -5323,8 +5405,8 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         &mut renderer,
         0,
         &[
-            Delta::Spawn(mid(0), instance(0), &[Bone::IDENTITY]),
-            Delta::Spawn(mid(1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(0), wide, &[Bone::IDENTITY]),
+            Delta::Spawn(mid(1), wide, &[Bone::IDENTITY]),
             fog(&[255]),
         ],
     )
@@ -5341,7 +5423,7 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         1,
         &[
             Delta::Despawn(mid(1)),
-            Delta::Spawn(mid(2), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(2), wide, &[Bone::IDENTITY]),
         ],
     )
     .unwrap();
@@ -5357,7 +5439,7 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
         2,
         &[
             Delta::Despawn(mid(2)),
-            Delta::Spawn(mid(3), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(mid(3), wide, &[Bone::IDENTITY]),
         ],
     )
     .unwrap();
@@ -5376,6 +5458,208 @@ fn water_fresnel_flag_and_force_fog_override_and_shadowed_glint_match_7029() {
             && override_fresnel[0] + 20 < override_no_fresnel[0],
         "F_FRESNEL=1 at grazing angle must boost cyan sky reflection and attenuate body vs F_FRESNEL=0: no_fresnel={override_no_fresnel:?} fresnel={override_fresnel:?}"
     );
+
+    // 4. Water glint multiplies by sun color when specular_independence=0, stays independent at 1,
+    //    and is NOT shadowed by overhead casters (stock water binds no shadow map).
+    apply(
+        &mut renderer,
+        3,
+        &[
+            Delta::Despawn(mid(3)),
+            Delta::Spawn(mid(4), wide, &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    let mut glint_view = view;
+    glint_view.light_direction = [0.0, 0.0, 1.0];
+    glint_view.light_projection =
+        (glam::camera::rh::proj::directx::orthographic(-300.0, 300.0, -300.0, 300.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+    glint_view.sun = [1.0, 0.0, 0.0];
+    glint_view.environment = Some(Environment {
+        specular: [1.0, 1.0, 1.0],
+        specular_independence: 0.0,
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        water_z: 0.0,
+        ..Environment::default()
+    });
+    renderer.draw(glint_view, &target).unwrap();
+    let glint_red = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
+
+    // Spawn overhead shadow-casting quad directly between sun and water -> glint must stay identical!
+    apply(
+        &mut renderer,
+        4,
+        &[Delta::Spawn(
+            mid(8),
+            Instance {
+                from: Transform {
+                    origin: [0, 0, 120 * UNIT],
+                    ..Transform::IDENTITY
+                },
+                to: Transform {
+                    origin: [0, 0, 120 * UNIT],
+                    ..Transform::IDENTITY
+                },
+                radius: 600,
+                tint: [1.0; 4],
+            },
+            &[Bone::IDENTITY],
+        )],
+    )
+    .unwrap();
+    renderer.draw(glint_view, &target).unwrap();
+    let glint_red_under_caster = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
+    assert!(
+        glint_red[0] > 140 && glint_red[2] == 0,
+        "specular_independence=0 must multiply water glint by red sun: {glint_red:?}"
+    );
+    assert_eq!(
+        glint_red, glint_red_under_caster,
+        "stock water glint must not be shadowed by overhead shadow casters"
+    );
+
+    glint_view
+        .environment
+        .as_mut()
+        .unwrap()
+        .specular_independence = 1.0;
+    renderer.draw(glint_view, &target).unwrap();
+    let glint_indep = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
+    assert!(
+        glint_indep[0] > 140 && glint_indep[2] > 140,
+        "specular_independence=1 must keep white water glint independent of red sun: {glint_indep:?}"
+    );
+
+    // 5. Stock distortion signs: +X water normal shifts refraction left (st - N.x*k -> red)
+    //    and reflection right (st + N.x*k -> blue) across the x=0 center seam!
+    apply(
+        &mut renderer,
+        5,
+        &[
+            Delta::Despawn(mid(0)),
+            Delta::Despawn(mid(4)),
+            Delta::Despawn(mid(8)),
+            Delta::Spawn(mid(7), wide, &[Bone::IDENTITY]),
+            Delta::Spawn(mid(5), wide, &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    let topdown_vp =
+        (glam::camera::rh::proj::directx::orthographic(-200.0, 200.0, -200.0, 200.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+    let mut dist_view = camera();
+    dist_view.view_projection = topdown_vp;
+    dist_view.light_projection = topdown_vp;
+    dist_view.eye = [0, 0, 200 * UNIT];
+    dist_view.fog_bounds = [-300.0, -300.0, 600.0, 600.0];
+    dist_view.sun = [1.0, 1.0, 1.0];
+    dist_view.environment = Some(Environment {
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        water_z: 0.0,
+        ..Environment::default()
+    });
+    renderer.draw(dist_view, &target).unwrap();
+    let refract_seam = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
+    assert!(
+        refract_seam[0] > refract_seam[2] + 80,
+        "refraction with +X normal must sample st.x - N.x*k (left red half): {refract_seam:?}"
+    );
+
+    // For reflection, replace the split bed with the split blue/red sky cubemap:
+    // +X cubemap face = blue, -X = red; actually even simpler: spawn a split wall at z=+40 and
+    // look from below at a tilted perspective, or use a split cubemap where left (-X) is red and right (+X) is blue!
+    let split_sky_bytes: [u8; 6 * 4] = [
+        0, 0, 255, 255, // +X (right) = blue
+        255, 0, 0, 255, // -X (left) = red
+        128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255, 128, 128, 128, 255,
+    ];
+    renderer
+        .set_world_sky_cubemap(
+            None,
+            &Page {
+                size: [1, 1],
+                display: [1, 1],
+                layers: 6,
+                mips: 1,
+                format: PageFormat::Rgba8UnormSrgb,
+                data: &split_sky_bytes,
+            },
+        )
+        .unwrap();
+    apply(
+        &mut renderer,
+        6,
+        &[
+            Delta::Despawn(mid(5)),
+            Delta::Despawn(mid(7)),
+            Delta::Spawn(mid(6), wide, &[Bone::IDENTITY]),
+            Delta::Spawn(
+                InstanceId {
+                    model: ModelId::new(8),
+                    slot: 0,
+                    generation: 2,
+                },
+                Instance {
+                    from: Transform {
+                        origin: [0, 120 * UNIT, 0],
+                        ..Transform::IDENTITY
+                    },
+                    to: Transform {
+                        origin: [0, 120 * UNIT, 0],
+                        ..Transform::IDENTITY
+                    },
+                    radius: 600,
+                    tint: [1.0; 4],
+                },
+                &[Bone::IDENTITY],
+            ),
+        ],
+    )
+    .unwrap();
+    let refl_vp =
+        (glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 5.0, 1000.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, -200.0, 160.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::Z,
+            ))
+        .to_cols_array_2d();
+    dist_view.view_projection = refl_vp;
+    dist_view.eye = [0, -200 * UNIT, 160 * UNIT];
+    renderer.draw(dist_view, &target).unwrap();
+    let reflect_seam = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color[center..center + 3]
+        .to_vec();
+    assert!(
+        reflect_seam[2] > reflect_seam[0] + 60,
+        "reflection with +X normal must sample st.x + N.x*k (right blue half): {reflect_seam:?}"
+    );
 }
 
 #[test]
@@ -5386,38 +5670,14 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let dark_albedo = [60u8, 60, 60, 255];
-    let spec_zero = [0u8, 0, 0, 255];
-    let spec_full = [255u8, 0, 0, 255];
     // 2x2 stripe texture: left half red, right half blue, to verify F_WORLDSPACE_UVS pivot shift.
     let stripe_bytes = [
         255u8, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255,
     ];
     let pages = [
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8UnormSrgb,
-            data: &dark_albedo,
-        },
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8Unorm,
-            data: &spec_zero,
-        },
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8Unorm,
-            data: &spec_full,
-        },
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[60, 60, 60, 255]),
+        pixel_page(PageFormat::Rgba8Unorm, &[0, 0, 0, 255]),
+        pixel_page(PageFormat::Rgba8Unorm, &[255, 0, 0, 255]),
         Page {
             size: [2, 2],
             display: [2, 2],
@@ -5461,89 +5721,33 @@ fn multiblend_terrain_specular_and_worldspace_uvs_respond_to_specular_maps() {
             layer: 0,
         })
     };
-    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
-        position: [x * UNIT, y * UNIT, 0],
-        normal: [0.0, 0.0, 1.0],
-        tangent: [1.0, 0.0, 0.0, 1.0],
-        uv,
-        joints: [0; 8],
-        weights: [0; 8],
-        blend: [0.0, 0.0, 0.0, 0.0],
-        softness: [0.5; 4],
-        paint: [1.0; 4],
-    };
     let make_quad = |x0: i32, x1: i32| -> [Vertex; 4] {
         [
-            make_v(x0, -100, [0.4, 0.4]),
-            make_v(x1, -100, [0.4, 0.4]),
-            make_v(x1, 100, [0.4, 0.4]),
-            make_v(x0, 100, [0.4, 0.4]),
+            uv_vertex(x0, -100, [0.4, 0.4]),
+            uv_vertex(x1, -100, [0.4, 0.4]),
+            uv_vertex(x1, 100, [0.4, 0.4]),
+            uv_vertex(x0, 100, [0.4, 0.4]),
         ]
     };
     let left_verts = make_quad(-100, 0);
     let right_verts = make_quad(0, 100);
-    let indices = [0u32, 1, 2, 0, 2, 3];
     let materials = [
         make_mb(0, 1, false, 1.0), // 0: spec = 0
         make_mb(0, 2, false, 1.0), // 1: spec = 1
         make_mb(3, 1, false, 1.5), // 2: scaled around (0.5, 0.5) -> u=0.35 (red)
         make_mb(3, 1, true, 1.5),  // 3: scaled around (0.0, 0.0) -> u=0.60 (blue)
     ];
+    let p0 = quad_part(0, &left_verts);
+    let p1 = quad_part(1, &right_verts);
+    let p2 = quad_part(2, &left_verts);
+    let p3 = quad_part(3, &right_verts);
     let models = [
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(0),
-                vertices: &left_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(1),
-                vertices: &right_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(2),
-                vertices: &left_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
-        Model {
-            capacity: 1,
-            bones: 1,
-            parts: &[Part {
-                material: MaterialId::new(3),
-                vertices: &right_verts,
-                indices: &indices,
-                near: 0,
-                far: None,
-            }],
-        },
+        static_model(&p0),
+        static_model(&p1),
+        static_model(&p2),
+        static_model(&p3),
     ];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &materials,
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
+    let scene = simple_scene(&pages, &materials, &models);
     let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
     let mut view = camera();
     view.view_projection =
@@ -5625,20 +5829,12 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let gray = [140u8, 140, 140, 255];
     // 4x1 cloud shadow texture: first 2 texels dark (25), last 2 bright (255).
     let cloud_bytes = [
         25u8, 25, 25, 255, 25, 25, 25, 255, 255, 255, 255, 255, 255, 255, 255, 255,
     ];
     let pages = [
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8UnormSrgb,
-            data: &gray,
-        },
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[140, 140, 140, 255]),
         Page {
             size: [4, 1],
             display: [4, 1],
@@ -5655,45 +5851,21 @@ fn cloud_shadows_local_point_lights_and_game_micros_motion_work_deterministicall
             layer: 0,
         })
     };
-    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
-        position: [x * UNIT, y * UNIT, 0],
-        normal: [0.0, 0.0, 1.0],
-        tangent: [1.0, 0.0, 0.0, 1.0],
-        uv,
-        joints: [0; 8],
-        weights: [0; 8],
-        blend: [1.0, 0.0, 0.0, 0.0],
-        softness: [0.5; 4],
-        paint: [1.0; 4],
-    };
     let verts = [
-        make_v(-200, -100, [0.0, 0.0]),
-        make_v(200, -100, [1.0, 0.0]),
-        make_v(200, 100, [1.0, 1.0]),
-        make_v(-200, 100, [0.0, 1.0]),
+        uv_vertex(-200, -100, [0.0, 0.0]),
+        uv_vertex(200, -100, [1.0, 0.0]),
+        uv_vertex(200, 100, [1.0, 1.0]),
+        uv_vertex(-200, 100, [0.0, 1.0]),
     ];
-    let indices = [0u32, 1, 2, 0, 2, 3];
-    let models = [Model {
-        capacity: 1,
-        bones: 1,
-        parts: &[Part {
-            material: MaterialId::new(0),
-            vertices: &verts,
-            indices: &indices,
-            near: 0,
-            far: None,
-        }],
-    }];
-    let scene = Scene {
-        first_sequence: 0,
-        epoch: Epoch::new(10),
-        pages: &pages,
-        materials: &[floor_mat],
-        models: &models,
-        fog_size: [1, 1],
-        overlay: None,
-    };
-    let mut renderer = Renderer::new(&device, &queue, config, &scene).unwrap();
+    let p0 = quad_part(0, &verts);
+    let models = [static_model(&p0)];
+    let mut renderer = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &simple_scene(&pages, &[floor_mat], &models),
+    )
+    .unwrap();
     renderer
         .set_world_cloud_texture(Some(PageId::new(1)))
         .unwrap();
@@ -5818,50 +5990,13 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
     let output = gpu::output(&device, config);
     let target = output.create_view(&Default::default());
 
-    let mid_gray = [128u8, 128, 128, 255];
-    let green_detail = [0u8, 255, 0, 255];
-    let alpha_quarter = [128u8, 128, 128, 64];
     let pages = [
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8UnormSrgb,
-            data: &mid_gray,
-        },
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8UnormSrgb,
-            data: &green_detail,
-        },
-        Page {
-            size: [1, 1],
-            display: [1, 1],
-            layers: 1,
-            mips: 1,
-            format: PageFormat::Rgba8UnormSrgb,
-            data: &alpha_quarter,
-        },
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[128, 128, 128, 255]),
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[0, 255, 0, 255]),
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[128, 128, 128, 64]),
     ];
-    let mut renderer = Renderer::new(
-        &device,
-        &queue,
-        config,
-        &Scene {
-            first_sequence: 0,
-            epoch: Epoch::new(10),
-            pages: &pages,
-            materials: &[],
-            models: &[],
-            fog_size: [1, 1],
-            overlay: None,
-        },
-    )
-    .unwrap();
+    let mut renderer =
+        Renderer::new(&device, &queue, config, &simple_scene(&pages, &[], &[])).unwrap();
 
     // Admit two distinct cubemaps: exterior orange [255, 80, 0] and interior blue [0, 80, 255].
     let ext_cube_bytes = [255u8, 80, 0, 255].repeat(6);
@@ -5895,22 +6030,11 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
         )
         .unwrap();
 
-    let make_v = |x: i32, y: i32, uv: [f32; 2]| Vertex {
-        position: [x * UNIT, y * UNIT, 0],
-        normal: [0.0, 0.0, 1.0],
-        tangent: [1.0, 0.0, 0.0, 1.0],
-        uv,
-        joints: [0; 8],
-        weights: [0; 8],
-        blend: [1.0, 0.0, 0.0, 0.0],
-        softness: [0.5; 4],
-        paint: [1.0; 4],
-    };
     let quad = [
-        make_v(-100, -100, [0.0, 0.0]),
-        make_v(100, -100, [1.0, 0.0]),
-        make_v(100, 100, [1.0, 1.0]),
-        make_v(-100, 100, [0.0, 1.0]),
+        uv_vertex(-100, -100, [0.0, 0.0]),
+        uv_vertex(100, -100, [1.0, 0.0]),
+        uv_vertex(100, 100, [1.0, 1.0]),
+        uv_vertex(-100, 100, [0.0, 1.0]),
     ];
     let indices = [0u32, 1, 2, 0, 2, 3];
     let page_mat = |p: u32| {
@@ -6129,5 +6253,331 @@ fn hero_unscaled_rim_detail_cubemap_global_lit_modspec_overlay_and_crystal_match
     assert!(
         cryst_head[2] > cryst_head[0] + 50 && cryst_graze[0] > cryst_head[0] + 40,
         "crystal must show blue interior head-on and Fresnel exterior orange at grazing angle: head={cryst_head:?} graze={cryst_graze:?}"
+    );
+}
+
+#[test]
+fn specular_independence_zero_vs_one_matches_7029() {
+    use glam::Vec3;
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let pages = [
+        pixel_page(PageFormat::Rgba8UnormSrgb, &[20, 20, 20, 255]),
+        pixel_page(PageFormat::Rgba8Unorm, &[255, 0, 0, 255]),
+    ];
+    let mat = Material {
+        surface: Surface::GlobalLit,
+        specular: [1.5, 1.5, 1.5],
+        exponent: 8.0,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(1),
+                layer: 0,
+            }),
+        ],
+        ..unlit(0)
+    };
+    let quad = flat_quad(-100.0, 100.0, -100.0, 100.0, 0.0);
+    let p0 = quad_part(0, &quad);
+    let models = [static_model(&p0)];
+    let mut renderer = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &simple_scene(&pages, &[mat], &models),
+    )
+    .unwrap();
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(
+                id(0, 1),
+                Instance {
+                    radius: 300,
+                    ..instance(0)
+                },
+                &[Bone::IDENTITY],
+            ),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+
+    let mut view = camera();
+    view.view_projection =
+        (glam::camera::rh::proj::directx::orthographic(-100.0, 100.0, -100.0, 100.0, 1.0, 400.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, 0.0, 200.0),
+                Vec3::ZERO,
+                Vec3::Y,
+            ))
+        .to_cols_array_2d();
+    view.eye = [0, 0, 200 * UNIT];
+    view.light_direction = [0.0, 0.0, 1.0];
+    // Pure blue ambient, zero sun: specular_independence=0 adds spec to albedo before ambient (blue highlight!),
+    // while specular_independence=1 adds spec*sun_scale independently (white highlight!).
+    view.sun = [0.0, 0.0, 0.0];
+    view.ambient = [0.0, 0.0, 1.0];
+    let base_env = Environment {
+        ambient_direction: [0.0, 0.0, 1.0],
+        shade: [0.0; 3],
+        ground: [0.0; 3],
+        specular: [1.0, 1.0, 1.0],
+        specular_direction: [0.0, 0.0, 1.0],
+        specular_power: 8.0,
+        sun_scale: 2.0,
+        fog_start: 10_000.0,
+        fog_end: 20_000.0,
+        ..Environment::default()
+    };
+    view.environment = Some(Environment {
+        specular_independence: 0.0,
+        ..base_env
+    });
+    renderer.draw(view, &target).unwrap();
+    let dep = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+
+    view.environment = Some(Environment {
+        specular_independence: 1.0,
+        ..base_env
+    });
+    renderer.draw(view, &target).unwrap();
+    let indep = pollster::block_on(renderer.snapshot(&output))
+        .unwrap()
+        .color;
+
+    assert!(
+        dep[2] > 150 && dep[0] < 30,
+        "specular_independence=0 must multiply white specular by blue ambient: {:?}",
+        &dep[0..3]
+    );
+    assert!(
+        indep[0] > 180 && indep[1] > 180 && indep[2] > 180,
+        "specular_independence=1 must add white specular*sun_scale independently of ambient: {:?}",
+        &indep[0..3]
+    );
+}
+
+#[test]
+fn map_without_water_runs_zero_water_or_reflection_passes() {
+    use glam::Vec3;
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([16, 16], Batching::Direct);
+    let output = gpu::output(&device, config);
+    let target = output.create_view(&Default::default());
+
+    let pages = [white(), flat_normal_page()];
+    let dry_mat = Material {
+        surface: Surface::GlobalLit,
+        ..unlit(0)
+    };
+    let w_mat = water_material(1, base_water());
+    let dry_quad = flat_quad(-50.0, 50.0, -50.0, 50.0, 0.0);
+    let water_quad = flat_quad(-50.0, 50.0, -50.0, 50.0, 0.0);
+    let p_dry = quad_part(0, &dry_quad);
+    let p_water = quad_part(1, &water_quad);
+    let dry_model = [static_model(&p_dry)];
+    let mut dry_only = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &simple_scene(&pages, &[dry_mat], &dry_model),
+    )
+    .unwrap();
+    let wide = Instance {
+        radius: 100,
+        ..instance(0)
+    };
+    apply(
+        &mut dry_only,
+        0,
+        &[Delta::Spawn(id(0, 1), wide, &[Bone::IDENTITY]), fog(&[255])],
+    )
+    .unwrap();
+
+    let vp =
+        (glam::camera::rh::proj::directx::perspective(45.0_f32.to_radians(), 1.0, 5.0, 1000.0)
+            * glam::camera::rh::view::look_at_mat4(
+                Vec3::new(0.0, -200.0, 120.0),
+                Vec3::ZERO,
+                Vec3::Z,
+            ))
+        .to_cols_array_2d();
+    let mut view = camera();
+    view.view_projection = vp;
+    view.light_projection = vp;
+    view.eye = [0, -200 * UNIT, 120 * UNIT];
+    let dry_stats = dry_only.draw(view, &target).unwrap();
+    // 1 opaque + 1 atmosphere + 1 composite = 3 draws (zero reflection/water).
+    assert_eq!(dry_stats.draws, 3);
+
+    // Scene WITH water: off-frustum water runs zero reflection/water passes; visible water adds both.
+    let with_water_models = [static_model(&p_dry), static_model(&p_water)];
+    let mut with_water = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &simple_scene(&pages, &[dry_mat, w_mat], &with_water_models),
+    )
+    .unwrap();
+    let water_id = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 1,
+    };
+    let behind_camera = Instance {
+        from: Transform {
+            origin: [0, -1000 * UNIT, 0],
+            ..Transform::IDENTITY
+        },
+        to: Transform {
+            origin: [0, -1000 * UNIT, 0],
+            ..Transform::IDENTITY
+        },
+        radius: 60,
+        tint: [1.0; 4],
+    };
+    apply(
+        &mut with_water,
+        0,
+        &[
+            Delta::Spawn(id(0, 1), wide, &[Bone::IDENTITY]),
+            Delta::Spawn(water_id, behind_camera, &[Bone::IDENTITY]),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    let offscreen_water_stats = with_water.draw(view, &target).unwrap();
+    assert_eq!(
+        offscreen_water_stats.draws, dry_stats.draws,
+        "off-frustum water must skip both reflection and water passes"
+    );
+
+    let water_id_vis = InstanceId {
+        model: ModelId::new(1),
+        slot: 0,
+        generation: 2,
+    };
+    apply(
+        &mut with_water,
+        1,
+        &[
+            Delta::Despawn(water_id),
+            Delta::Spawn(water_id_vis, wide, &[Bone::IDENTITY]),
+        ],
+    )
+    .unwrap();
+    let visible_water_stats = with_water.draw(view, &target).unwrap();
+    assert!(
+        visible_water_stats.draws > dry_stats.draws,
+        "visible water must execute reflection and water passes (dry={} visible={})",
+        dry_stats.draws,
+        visible_water_stats.draws
+    );
+}
+
+#[test]
+fn bloom_and_reflection_targets_resize_cleanly_at_1080p_and_4k() {
+    let (device, queue) = device_and_queue();
+    let mut config = gpu::config([32, 32], Batching::Direct);
+    config.max_bytes = 512 << 20;
+    let pages = [
+        white(),
+        flat_normal_page(),
+        pixel_page(PageFormat::Rgba8Unorm, &[0, 255, 255, 255]),
+    ];
+    let glow_mat = Material {
+        surface: Surface::GlobalLit,
+        specular_bloom: 1.0,
+        masks: [
+            None,
+            Some(Image {
+                page: PageId::new(2),
+                layer: 0,
+            }),
+        ],
+        ..unlit(0)
+    };
+    let w_mat = water_material(1, base_water());
+    let quad = flat_quad(-1.0, 1.0, -1.0, 1.0, 0.5);
+    let p0 = quad_part(0, &quad);
+    let p1 = quad_part(1, &quad);
+    let models = [static_model(&p0), static_model(&p1)];
+    let mut renderer = Renderer::new(
+        &device,
+        &queue,
+        config,
+        &simple_scene(&pages, &[glow_mat, w_mat], &models),
+    )
+    .unwrap();
+    apply(
+        &mut renderer,
+        0,
+        &[
+            Delta::Spawn(id(0, 1), instance(0), &[Bone::IDENTITY]),
+            Delta::Spawn(
+                InstanceId {
+                    model: ModelId::new(1),
+                    slot: 0,
+                    generation: 1,
+                },
+                instance(0),
+                &[Bone::IDENTITY],
+            ),
+            fog(&[255]),
+        ],
+    )
+    .unwrap();
+    let mut view = camera();
+    view.environment = Some(Environment {
+        bloom_scale: 4.0,
+        fog_start: 100.0,
+        fog_end: 200.0,
+        ..Environment::default()
+    });
+    for size in [[1920, 1080], [3840, 2158]] {
+        renderer.resize(size).unwrap();
+        assert_eq!(renderer.size(), size);
+        let resized_cfg = gpu::config(size, Batching::Direct);
+        let out = gpu::output(&device, resized_cfg);
+        let target = out.create_view(&Default::default());
+        let stats = renderer.draw(view, &target).unwrap();
+        assert!(
+            stats.draws >= 6,
+            "water + bloom + atmosphere + composite must run at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn set_point_lights_rejects_above_64_with_draw_budget() {
+    let (device, queue) = device_and_queue();
+    let config = gpu::config([8, 8], Batching::Direct);
+    let mut renderer =
+        Renderer::new(&device, &queue, config, &simple_scene(&[], &[], &[])).unwrap();
+    let lights: Vec<PointLightDraw> = (0..=(MAX_VISIBLE_POINT_LIGHTS as u32))
+        .map(|id| PointLightDraw {
+            id,
+            origin: [0.0, 0.0, 128.0],
+            radius: 300.0,
+            color: [1.0, 0.5, 0.2],
+            start_falloff: 0.5,
+        })
+        .collect();
+    assert_eq!(
+        renderer.set_point_lights(&lights),
+        Err(Error::DrawBudget("visible point lights"))
+    );
+    assert!(
+        renderer
+            .set_point_lights(&lights[..MAX_VISIBLE_POINT_LIGHTS])
+            .is_ok()
     );
 }

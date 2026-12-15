@@ -25,22 +25,21 @@ fn rot2d(p: vec2f, angle: f32) -> vec2f {
     let p = vec2i(position.xy);
     let pixel = textureLoad(hdr, p, 0);
     let depth = textureLoad(depth_tex, p, 0);
-    if depth >= 1.0 || pixel.a <= 0.0 {
-        return pixel;
-    }
-
     let st = position.xy / frame.viewport;
-    let clip = vec4f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0, depth, 1.0);
-    let h = frame.inv_camera * clip;
-    let world = h.xyz / select(h.w, 1.0, abs(h.w) < 1e-6);
-    let eye = vec3f(frame.eye.xyz) / 65536.0;
-    let fog_uv = (world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
-
     // 1. Pre-fog bloom (Dota 2 build 7029 deferred_post_process order).
     var lit = max(pixel.rgb, vec3f(0.0));
     if frame.ambient_unscaled.w > 0.0 {
         lit += max(textureSampleLevel(bloom, clamp_sampler, st, 0.0).rgb, vec3f(0.0));
     }
+    if depth >= 1.0 || pixel.a <= 0.0 {
+        return vec4f(lit, pixel.a);
+    }
+
+    let clip = vec4f(st.x * 2.0 - 1.0, 1.0 - st.y * 2.0, depth, 1.0);
+    let h = frame.inv_camera * clip;
+    let world = h.xyz / select(h.w, 1.0, abs(h.w) < 1e-6);
+    let eye = vec3f(frame.eye.xyz) / 65536.0;
+    let fog_uv = (world.xy - frame.fog_bounds.xy) / frame.fog_bounds.zw;
 
     // 2. Regional / night height fog (`D_CAUSTIC_FOG = 0` volumetric exponential integral
     //    or `D_CAUSTIC_FOG = 1` sun-projected additive caustic fog).

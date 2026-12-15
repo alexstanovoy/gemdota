@@ -614,12 +614,15 @@ fn residency_budget_exhaustion_recovers_and_keeps_rendering() {
             f2.is_some(),
             failures_after_f1 > 0,
             failures_after_f2 == failures_after_f1,
+            presenter.last_world_upload_stats().is_none(),
+            presenter.gpu_vertex_used_bytes() < (10 << 20),
+            presenter.world_page_count() < 100,
             presenter.scene_rebuild_count(),
             non_uniform,
         ),
         Expected::contract(
-            "residency budget exhaustion records failed keys once without retrying, preserves single scene init, and keeps rendering HUD frames",
-            (true, true, true, true, 1_u64, true),
+            "residency budget exhaustion atomically rejects oversized world with zero partial map chunks, records failed keys once without retrying, preserves single scene init, and keeps rendering HUD frames",
+            (true, true, true, true, true, true, true, 1_u64, true),
         ),
     );
 }
