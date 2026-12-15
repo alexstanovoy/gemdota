@@ -1499,6 +1499,21 @@ impl Client {
         self.portrait_animators.values()
     }
 
+    /// Iterate all currently active live GPU-evaluated spell/projectile effects.
+    pub fn live_effects(&self) -> impl Iterator<Item = &effects::LiveEffect> {
+        self.effects.live_effects()
+    }
+
+    /// Drain queued GPU particle lifecycle actions (`EndCap`, `Release`) for dispatch.
+    pub fn take_effect_actions(&mut self) -> Vec<(FxEffectId, gemdota2_particles::Action)> {
+        self.effects.take_pending_actions()
+    }
+
+    /// Retire effects whose GPU `Evaluator` lifecycle has reached `Phase::Dead`.
+    pub fn retire_finished_effects(&mut self, finished: &[FxEffectId]) {
+        self.effects.retire_effects(finished);
+    }
+
     #[must_use]
     pub fn camera(&self) -> &CameraRig {
         &self.camera
@@ -3054,7 +3069,9 @@ impl Client {
             Some(frame) => self.cast.stage_actors(frame, &self.terrain),
             None => Vec::new(),
         };
-        let particles = self.effects.collect(
+        let particles = self.effects.sync_frame(
+            snap.frame.as_ref(),
+            &self.terrain,
             game_micros,
             app.pack(),
             app.assets(),
@@ -3741,7 +3758,14 @@ fn evaluate_ui_particle_scene<'a>(
             },
         );
     }
-    (cam, ParticleFrame { rows, draws })
+    (
+        cam,
+        ParticleFrame {
+            rows,
+            draws,
+            live_effects_digest: ResidencyKey::ZERO,
+        },
+    )
 }
 
 fn observe_tick(

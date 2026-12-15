@@ -1,11 +1,22 @@
 //! GPU rendering of birth-ordered particle-lane records. The caller owns
 //! emission, authored forces and CP history. Only approved rows reach the GPU.
 use crate::{
-    Blend, Epoch, Error, ParticleRow, Renderer, device::Limits, gpu::*, pipeline, texture,
+    Blend, Epoch, Error, GameMicros, PageId, ParticleRow, Renderer,
+    device::{Limits, RenderDevice},
+    gpu::*,
+    pipeline, texture,
 };
 pub use gemdota2_draw::SpriteDraw;
-pub use gemdota2_particles::gpu::Particle;
-use gemdota2_particles::{EffectId, gpu::compute::Evaluator};
+pub use gemdota2_particles::{
+    Action as ParticleAction, ControlPoints as ParticleControlPoints, EffectId as ParticleEffectId,
+    GameTime as ParticleGameTime, Start as ParticleStart,
+    bridge::SystemDefinition as ParticleSystemDefinition, gpu::Particle,
+};
+use gemdota2_particles::{
+    EffectId,
+    gpu::compute::{Evaluator, Launch},
+};
+use std::sync::Arc;
 use wgpu::{BufferUsages as U, util::DeviceExt};
 
 const _: () = {
@@ -43,6 +54,251 @@ pub struct LiveParticles<'a> {
     pub epoch: Epoch,
     pub evaluator: &'a Evaluator,
     pub sprites: &'a [LiveSprite],
+}
+
+/// Pre-resolved sprite texture page, blend mode, and sheet UV for one preorder system node.
+#[derive(Clone, Copy, Debug)]
+pub struct LiveSystemSprite {
+    pub page: PageId,
+    pub blend: Blend,
+    pub uv: [f32; 4],
+}
+
+/// Host description of one active live GPU particle effect synchronized each frame.
+pub struct LiveEffectInput<'a> {
+    pub start: ParticleStart,
+    pub definition: Arc<ParticleSystemDefinition>,
+    pub points: &'a ParticleControlPoints,
+    pub sprites: &'a [Option<LiveSystemSprite>],
+}
+
+/// Persistent GPU compute evaluator wrapper managing dynamic spell/projectile lifetimes
+/// without recompiling `evaluate.wgsl` or discarding active effects between frames.
+#[derive(Default)]
+pub struct LiveParticleEngine {
+    evaluator: Option<Evaluator>,
+    last_time: Option<i64>,
+    sprites: Vec<LiveSprite>,
+}
+
+impl LiveParticleEngine {
+    /// Reset all active live effects while preserving the compiled compute pipeline and buffers.
+    pub fn reset(&mut self) {
+        if let Some(eval) = &mut self.evaluator {
+            eval.clear();
+        }
+        self.last_time = None;
+        self.sprites.clear();
+    }
+
+    /// Synchronize active effects, dispatch GPU particle evaluation at `time`, and collect
+    /// drawable `LiveSprite` spans for `Renderer::draw_evaluated`.
+    /// Returns `(has_drawable_sprites, finished_effect_ids)`.
+    pub fn dispatch(
+        &mut self,
+        rd: &RenderDevice,
+        time: GameMicros,
+        effects: &[LiveEffectInput<'_>],
+        actions: &[(ParticleEffectId, ParticleAction)],
+    ) -> Result<(bool, Vec<ParticleEffectId>), Error> {
+        self.sprites.clear();
+        if effects.is_empty() {
+            if let Some(eval) = &mut self.evaluator
+                && !eval.is_empty()
+            {
+                eval.clear();
+            }
+            self.last_time = None;
+            return Ok((false, Vec::new()));
+        }
+        let now = time.get();
+        if self.last_time.is_some_and(|prev| now < prev)
+            && let Some(eval) = &mut self.evaluator
+        {
+            eval.clear();
+        }
+        let eval = match &mut self.evaluator {
+            Some(eval) => eval,
+            slot @ None => {
+                let created = Evaluator::empty(rd.device(), rd.queue())
+                    .map_err(|_| Error::Limit("GPU particle evaluator"))?;
+                slot.insert(created)
+            }
+        };
+
+        // 1. Retire effects no longer present in `effects`.
+        let stale: Vec<ParticleEffectId> = eval
+            .effect_ids()
+            .filter(|id| !effects.iter().any(|e| e.start.id == *id))
+            .collect();
+        for id in stale {
+            eval.retire(id);
+        }
+
+        // 2. Spawn newly arrived effects without resetting running effects.
+        for item in effects {
+            if !eval.effect_ids().any(|id| id == item.start.id) {
+                eval.spawn(Launch {
+                    definition: Arc::clone(&item.definition),
+                    start: item.start,
+                    points: item.points,
+                })
+                .ok();
+            }
+        }
+
+        // 3. Gather control points in `eval`'s exact effect order and filter valid actions.
+        let mut ordered_points: Vec<ParticleControlPoints> = Vec::new();
+        let mut valid_ids: Vec<ParticleEffectId> = Vec::new();
+        for id in eval.effect_ids() {
+            if let Some(item) = effects.iter().find(|e| e.start.id == id) {
+                ordered_points.push(item.points.clone());
+                valid_ids.push(id);
+            }
+        }
+        let filtered_actions: Vec<(ParticleEffectId, ParticleAction)> = actions
+            .iter()
+            .copied()
+            .filter(|(id, _)| valid_ids.contains(id))
+            .collect();
+
+        if eval
+            .dispatch(
+                ParticleGameTime::from_micros(now),
+                &ordered_points,
+                &filtered_actions,
+                None,
+            )
+            .is_err()
+        {
+            // Recover cleanly on oversized jump or reversed timestamp without aborting rendering.
+            eval.clear();
+            self.last_time = None;
+            return Ok((false, valid_ids));
+        }
+        self.last_time = Some(now);
+
+        for span in eval.spans() {
+            if !span.drawable || span.count == 0 {
+                continue;
+            }
+            if self.sprites.len() >= gemdota2_draw::MAX_PARTICLE_DRAWS {
+                break;
+            }
+            let Some(item) = effects.iter().find(|e| e.start.id == span.effect) else {
+                continue;
+            };
+            let Some(Some(sprite)) = item.sprites.get(span.system as usize) else {
+                continue;
+            };
+            self.sprites.push(LiveSprite {
+                effect: span.effect,
+                system: span.system,
+                draw: SpriteDraw {
+                    page: sprite.page,
+                    count: span.count,
+                    blend: sprite.blend,
+                    uv: sprite.uv,
+                },
+            });
+        }
+        let finished = eval.finished_effects();
+        for &id in &finished {
+            eval.retire(id);
+        }
+        Ok((!self.sprites.is_empty(), finished))
+    }
+
+    /// Borrow the latest dispatched GPU evaluator & sprite spans for `Renderer::draw_evaluated`.
+    #[must_use]
+    pub fn live_frame(&self, epoch: Epoch) -> Option<LiveParticles<'_>> {
+        let evaluator = self.evaluator.as_ref()?;
+        (!self.sprites.is_empty()).then_some(LiveParticles {
+            epoch,
+            evaluator,
+            sprites: &self.sprites,
+        })
+    }
+}
+
+struct PooledSpriteSlot {
+    rect: wgpu::Buffer,
+    last_uv: [f32; 4],
+    cached_page: Option<(PageId, wgpu::BindGroup)>,
+}
+
+/// Reusable per-panel GPU buffers and bind groups for offscreen `<DOTAParticleScenePanel>` passes,
+/// avoiding per-frame buffer and bind-group allocations while strictly clamping to `storage_cap()`.
+#[derive(Default)]
+pub(crate) struct OffscreenParticlePool {
+    capacity: u32,
+    input: Option<wgpu::Buffer>,
+    sampled: Option<wgpu::Buffer>,
+    motion_bind: Option<wgpu::BindGroup>,
+    draw_bind: Option<wgpu::BindGroup>,
+    slots: Vec<PooledSpriteSlot>,
+    active_draws: Vec<SpriteDraw>,
+    active_count: u32,
+}
+
+impl OffscreenParticlePool {
+    pub(crate) fn clear_cached_binds(&mut self) {
+        self.active_draws.clear();
+        self.active_count = 0;
+    }
+
+    pub(crate) fn dispatch(
+        &self,
+        pipelines: &ParticlePipelines,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> bool {
+        let Some(motion_bind) = &self.motion_bind else {
+            return false;
+        };
+        if self.active_count == 0 {
+            return false;
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("offscreen particle motion"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&pipelines.motion);
+        pass.set_bind_group(0, motion_bind, &[]);
+        pass.dispatch_workgroups(self.active_count.div_ceil(64), 1, 1);
+        true
+    }
+
+    pub(crate) fn draw(
+        &self,
+        pipelines: &ParticlePipelines,
+        pass: &mut wgpu::RenderPass<'_>,
+    ) -> u32 {
+        let Some(draw_bind) = &self.draw_bind else {
+            return 0;
+        };
+        if self.active_draws.is_empty() {
+            return 0;
+        }
+        pass.set_bind_group(0, draw_bind, &[]);
+        let mut first = 0u32;
+        let mut calls = 0u32;
+        for (draw, slot) in self.active_draws.iter().zip(&self.slots) {
+            let Some((_, bind)) = &slot.cached_page else {
+                first += draw.count;
+                continue;
+            };
+            pass.set_pipeline(if draw.blend == Blend::Alpha {
+                &pipelines.alpha
+            } else {
+                &pipelines.additive
+            });
+            pass.set_bind_group(1, bind, &[]);
+            pass.draw(0..6, first..first + draw.count);
+            first += draw.count;
+            calls += 1;
+        }
+        calls
+    }
 }
 
 /// Particle compute & sprite render pipelines compiled ONCE at `Renderer` init.
@@ -128,89 +384,135 @@ impl ParticlePipelines {
     pub(crate) fn compiles(&self) -> u64 {
         self.compiles
     }
+}
 
-    /// Build a transient GPU particle batch bound to an offscreen `<DOTAParticleScenePanel>`
-    /// uniform buffer, reusing the shared compiled compute & sprite pipelines (`compiles == 3`).
-    pub(crate) fn prepare_offscreen(
+pub(crate) struct OffscreenParticleTarget<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub frame: &'a wgpu::Buffer,
+    pub fog: &'a wgpu::TextureView,
+    pub page_views: &'a [wgpu::TextureView],
+}
+
+impl ParticlePipelines {
+    /// Upload offscreen `<DOTAParticleScenePanel>` particle rows into a persistent per-panel
+    /// buffer/bind-group pool, growing only when capacity increases and clamping to `storage_cap()`.
+    pub(crate) fn prepare_offscreen_pooled(
         &self,
-        device: &wgpu::Device,
-        frame: &wgpu::Buffer,
-        fog: &wgpu::TextureView,
-        page_views: &[wgpu::TextureView],
+        pool: &mut OffscreenParticlePool,
+        target: OffscreenParticleTarget<'_>,
         rows: &[ParticleRow],
         draws: &[SpriteDraw],
-    ) -> Result<Option<(Particles, u64)>, Error> {
+    ) -> Result<u64, Error> {
+        let OffscreenParticleTarget {
+            device,
+            queue,
+            frame,
+            fog,
+            page_views,
+        } = target;
+        pool.active_draws.clear();
+        pool.active_count = 0;
         if rows.is_empty() || draws.is_empty() {
-            return Ok(None);
+            return Ok(0);
         }
         let count = validate_sprite_groups(draws, page_views.len(), Some(rows.len()))?;
-        let input_bytes = u64::from(count) * size_of::<Particle>() as u64;
-        let output_bytes = u64::from(count) * size_of::<GpuSprite>() as u64;
         let limits = Limits::portable();
-        if count.div_ceil(64) > limits.max_workgroups_per_dim()
-            || input_bytes > limits.storage_cap()
-            || output_bytes > limits.storage_cap()
-        {
+        let max_by_input =
+            (limits.storage_cap() / size_of::<Particle>() as u64).min(u64::from(u32::MAX)) as u32;
+        let max_by_output =
+            (limits.storage_cap() / size_of::<GpuSprite>() as u64).min(u64::from(u32::MAX)) as u32;
+        let max_by_workgroups = limits.max_workgroups_per_dim().saturating_mul(64);
+        let max_cap = max_by_input.min(max_by_output).min(max_by_workgroups);
+        if count > max_cap {
             return Err(Error::Limit("GPU particle storage"));
         }
         let converted: Vec<Particle> = rows.iter().map(particle_from_row).collect();
         validate(&converted)?;
-        let input = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("offscreen particle rows"),
-            contents: bytemuck::cast_slice(&converted),
-            usage: U::STORAGE | U::COPY_DST,
-        });
-        let sampled = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("offscreen particle sprites"),
-            size: output_bytes,
-            mapped_at_creation: false,
-            usage: U::STORAGE,
-        });
-        let motion_bind = Motion0 {
-            frame,
-            rows: &input,
-            sampled: &sampled,
+
+        if count > pool.capacity || pool.input.is_none() {
+            let new_cap = count.next_power_of_two().max(64).min(max_cap).max(count);
+            let input_bytes = u64::from(new_cap) * size_of::<Particle>() as u64;
+            let output_bytes = u64::from(new_cap) * size_of::<GpuSprite>() as u64;
+            let input = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offscreen particle rows"),
+                size: input_bytes,
+                mapped_at_creation: false,
+                usage: U::STORAGE | U::COPY_DST,
+            });
+            let sampled = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("offscreen particle sprites"),
+                size: output_bytes,
+                mapped_at_creation: false,
+                usage: U::STORAGE,
+            });
+            pool.motion_bind = Some(
+                Motion0 {
+                    frame,
+                    rows: &input,
+                    sampled: &sampled,
+                }
+                .bind(device, &self.motion_layout),
+            );
+            pool.draw_bind = Some(
+                Sprite0 {
+                    frame,
+                    rows: &input,
+                    sampled: &sampled,
+                    clamp_sampler: &self.clamp_sampler,
+                    sight: fog,
+                }
+                .bind(device, &self.scene_layout),
+            );
+            pool.input = Some(input);
+            pool.sampled = Some(sampled);
+            pool.capacity = new_cap;
         }
-        .bind(device, &self.motion_layout);
-        let draw_bind = Sprite0 {
-            frame,
-            rows: &input,
-            sampled: &sampled,
-            clamp_sampler: &self.clamp_sampler,
-            sight: fog,
+        let row_bytes = bytemuck::cast_slice(&converted);
+        queue.write_buffer(
+            pool.input.as_ref().expect("pooled particle input"),
+            0,
+            row_bytes,
+        );
+        let mut uploaded = row_bytes.len() as u64;
+
+        if pool.slots.len() < draws.len() {
+            for _ in pool.slots.len()..draws.len() {
+                let rect = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("offscreen sheet rect"),
+                    size: 16,
+                    mapped_at_creation: false,
+                    usage: U::UNIFORM | U::COPY_DST,
+                });
+                pool.slots.push(PooledSpriteSlot {
+                    rect,
+                    last_uv: [f32::NAN; 4],
+                    cached_page: None,
+                });
+            }
         }
-        .bind(device, &self.scene_layout);
-        let groups = draws
-            .iter()
-            .map(|&draw| {
+        for (draw, slot) in draws.iter().zip(&mut pool.slots) {
+            if slot.last_uv != draw.uv {
+                queue.write_buffer(&slot.rect, 0, bytemuck::bytes_of(&draw.uv));
+                slot.last_uv = draw.uv;
+                uploaded += 16;
+            }
+            let page_matches = slot
+                .cached_page
+                .as_ref()
+                .is_some_and(|(page, _)| *page == draw.page);
+            if !page_matches {
                 let bind = Sprite1 {
                     image: &page_views[draw.page.get() as usize],
-                    rect: &device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("offscreen sheet rect"),
-                        contents: bytemuck::bytes_of(&draw.uv),
-                        usage: U::UNIFORM,
-                    }),
+                    rect: &slot.rect,
                 }
                 .bind(device, &self.sheet_layout);
-                (draw, bind)
-            })
-            .collect();
-        let bytes = input_bytes + output_bytes + 16 * draws.len() as u64;
-        Ok(Some((
-            Particles {
-                motion_bind,
-                draw_bind,
-                groups,
-                input,
-                count,
-                bytes,
-                live: false,
-                dirty: true,
-                #[cfg(feature = "snapshot")]
-                sampled,
-            },
-            input_bytes + 16 * draws.len() as u64,
-        )))
+                slot.cached_page = Some((draw.page, bind));
+            }
+        }
+        pool.active_draws.extend_from_slice(draws);
+        pool.active_count = count;
+        Ok(uploaded)
     }
 }
 

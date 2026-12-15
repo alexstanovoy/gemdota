@@ -182,10 +182,15 @@ pub struct Evaluator {
     buffers: Buffers,
     bind: [wgpu::BindGroup; 2],
     current: usize,
+    row_capacity: usize,
+    max_rows: usize,
     command_budget: usize,
     per_step: Vec<(usize, usize)>,
-    pending_launch: bool,
+    pending_launch: Vec<bool>,
 }
+
+const INITIAL_EMPTY_ROWS: usize = 256;
+const INITIAL_EMPTY_COMMANDS: usize = 256;
 
 fn capacity(def: &SystemDefinition) -> usize {
     def.children.iter().fold(def.max_particles, |n, c| {
@@ -193,12 +198,84 @@ fn capacity(def: &SystemDefinition) -> usize {
     })
 }
 
+fn create_pipeline(device: &Device) -> wgpu::ComputePipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("particle operator evaluator"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("compute/evaluate.wgsl").into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("particle operators"),
+        layout: None,
+        module: &module,
+        entry_point: Some("evaluate"),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants: &[(
+                "exact",
+                if cfg!(feature = "deterministic-render") {
+                    1.
+                } else {
+                    0.
+                },
+            )],
+            ..Default::default()
+        },
+        cache: None,
+    })
+}
+
+fn device_caps(device: &Device) -> Result<(usize, usize), Error> {
+    let limits = device.limits();
+    if limits.max_storage_buffers_per_shader_stage < 6 {
+        return Err(Error::InsufficientBindings);
+    }
+    let max_bytes = limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size);
+    let max_rows_by_bytes = (max_bytes / size_of::<Particle>() as u64) as usize;
+    let max_rows_by_workgroups =
+        (limits.max_compute_workgroups_per_dimension as usize).saturating_mul(64);
+    let max_rows = max_rows_by_bytes
+        .min(max_rows_by_workgroups)
+        .min(0x7fff_ffff);
+    let command_budget = (max_bytes / size_of::<Command>() as u64) as usize;
+    Ok((max_rows, command_budget))
+}
+
 impl Evaluator {
+    /// Allocate an empty persistent GPU particle evaluator that compiles `evaluate.wgsl`
+    /// once and supports dynamic `spawn`/`retire` without rebuilding pipelines.
+    pub fn empty(device: &Device, queue: &Queue) -> Result<Self, Error> {
+        let (max_rows, command_budget) = device_caps(device)?;
+        let rows = INITIAL_EMPTY_ROWS.min(max_rows).max(1);
+        let reserve = INITIAL_EMPTY_COMMANDS.min(command_budget).max(1);
+        let pipeline = create_pipeline(device);
+        let buffers = Buffers::new(device, rows, reserve);
+        let bind = buffers.bind(device, &pipeline);
+        let frame = Frame {
+            work: Vec::with_capacity(rows),
+            seeds: Vec::with_capacity(rows),
+            commands: Vec::with_capacity(reserve),
+            ..Frame::default()
+        };
+        Ok(Self {
+            device: device.clone(),
+            queue: queue.clone(),
+            buffers,
+            pipeline,
+            bind,
+            effects: Vec::new(),
+            current: 0,
+            row_capacity: rows,
+            max_rows,
+            command_budget,
+            per_step: Vec::new(),
+            pending_launch: Vec::new(),
+            frame,
+        })
+    }
+
     pub fn new(device: &Device, queue: &Queue, launches: &[Launch<'_>]) -> Result<Self, Error> {
-        let limits = device.limits();
-        if limits.max_storage_buffers_per_shader_stage < 6 {
-            return Err(Error::InsufficientBindings);
-        }
+        let (max_rows, command_budget) = device_caps(device)?;
         let mut ids = BTreeSet::new();
         let mut rows = 0usize;
         for launch in launches {
@@ -210,16 +287,9 @@ impl Evaluator {
         if rows == 0 {
             return Err(Error::EmptyScene);
         }
-        let max_bytes = limits
-            .max_storage_buffer_binding_size
-            .min(limits.max_buffer_size);
-        if rows > 0x7fff_ffff
-            || rows.div_ceil(64) > limits.max_compute_workgroups_per_dimension as usize
-            || rows as u64 * size_of::<Particle>() as u64 > max_bytes
-        {
+        if rows > max_rows {
             return Err(Error::Capacity);
         }
-        let command_budget = (max_bytes / size_of::<Command>() as u64) as usize;
         let per_step: Vec<_> = launches
             .iter()
             .map(|l| Deferred::max_commands(&l.definition))
@@ -241,28 +311,7 @@ impl Evaluator {
                 )
             })
             .collect();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("particle operator evaluator"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("compute/evaluate.wgsl").into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("particle operators"),
-            layout: None,
-            module: &module,
-            entry_point: Some("evaluate"),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[(
-                    "exact",
-                    if cfg!(feature = "deterministic-render") {
-                        1.
-                    } else {
-                        0.
-                    },
-                )],
-                ..Default::default()
-            },
-            cache: None,
-        });
+        let pipeline = create_pipeline(device);
         let buffers = Buffers::new(device, rows, reserve.max(1));
         let bind = buffers.bind(device, &pipeline);
         let frame = Frame {
@@ -279,11 +328,124 @@ impl Evaluator {
             bind,
             effects,
             current: 0,
-            frame,
+            row_capacity: rows,
+            max_rows,
             command_budget,
             per_step,
-            pending_launch: true,
+            pending_launch: vec![true; launches.len()],
+            frame,
         })
+    }
+
+    /// Dynamically launch a new effect without discarding already-running GPU particle state.
+    pub fn spawn(&mut self, launch: Launch<'_>) -> Result<(), Error> {
+        if self.effects.iter().any(|e| e.id() == launch.start.id) {
+            return Err(Error::Duplicate(launch.start.id));
+        }
+        let added_rows = capacity(&launch.definition);
+        if added_rows == 0 {
+            return Err(Error::EmptyScene);
+        }
+        let existing_rows: usize = self.effects.iter().fold(0usize, |sum, e| {
+            sum.saturating_add(capacity(e.root().definition()))
+        });
+        let needed_rows = existing_rows.saturating_add(added_rows);
+        if needed_rows > self.max_rows {
+            return Err(Error::Capacity);
+        }
+        let step_budget = Deferred::max_commands(&launch.definition);
+        let total_reserve = self
+            .per_step
+            .iter()
+            .chain(std::iter::once(&step_budget))
+            .fold(0usize, |sum, (a, b)| {
+                sum.saturating_add(*a).saturating_add(*b)
+            });
+        if total_reserve > self.command_budget {
+            return Err(Error::Capacity);
+        }
+        if needed_rows > self.row_capacity {
+            let new_rows = needed_rows
+                .next_power_of_two()
+                .min(self.max_rows)
+                .max(needed_rows);
+            let cmd_cap = (self.buffers.commands.size() / size_of::<Command>() as u64) as usize;
+            let new_cmds = total_reserve.max(cmd_cap).max(1).min(self.command_budget);
+            let new_buffers = Buffers::new(&self.device, new_rows, new_cmds);
+            if !self.effects.is_empty() {
+                let old_cap = self.row_capacity;
+                let mut encoder =
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("particle evaluator grow"),
+                        });
+                encoder.copy_buffer_to_buffer(
+                    &self.buffers.particles[self.current],
+                    0,
+                    &new_buffers.particles[self.current],
+                    0,
+                    (old_cap * size_of::<Particle>()) as u64,
+                );
+                encoder.copy_buffer_to_buffer(
+                    &self.buffers.raw_alpha,
+                    (self.current * old_cap * size_of::<f32>()) as u64,
+                    &new_buffers.raw_alpha,
+                    (self.current * new_rows * size_of::<f32>()) as u64,
+                    (old_cap * size_of::<f32>()) as u64,
+                );
+                self.queue.submit([encoder.finish()]);
+            }
+            self.buffers = new_buffers;
+            self.bind = self.buffers.bind(&self.device, &self.pipeline);
+            self.row_capacity = new_rows;
+        }
+        self.effects.push(CpuParticleSim::start(
+            launch.definition,
+            launch.start,
+            launch.points,
+            Deferred::configure,
+        ));
+        self.per_step.push(step_budget);
+        self.pending_launch.push(true);
+        Ok(())
+    }
+
+    /// Retire one effect by ID while keeping all remaining effects' live GPU particle slots intact.
+    pub fn retire(&mut self, id: EffectId) -> bool {
+        let Some(pos) = self.effects.iter().position(|e| e.id() == id) else {
+            return false;
+        };
+        self.effects.remove(pos);
+        self.per_step.remove(pos);
+        self.pending_launch.remove(pos);
+        true
+    }
+
+    /// Clear all active effects while retaining compiled pipelines and allocated GPU buffers.
+    pub fn clear(&mut self) {
+        self.effects.clear();
+        self.per_step.clear();
+        self.pending_launch.clear();
+        self.frame.clear();
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.effects.is_empty()
+    }
+
+    pub fn effect_ids(&self) -> impl Iterator<Item = EffectId> + '_ {
+        self.effects.iter().map(CpuParticleSim::id)
+    }
+
+    /// Effect IDs whose authored lifecycle has reached `Phase::Dead`.
+    #[must_use]
+    pub fn finished_effects(&self) -> Vec<EffectId> {
+        self.effects
+            .iter()
+            .filter(|e| !e.is_alive())
+            .map(CpuParticleSim::id)
+            .collect()
     }
 
     pub fn output(&self) -> &Buffer {
@@ -318,7 +480,11 @@ impl Evaluator {
         mut mark: impl FnMut(Phase),
     ) -> Result<Stats, Error> {
         self.validate(at, points, actions)?;
-        self.pending_launch = false;
+        self.pending_launch.fill(false);
+        if self.effects.is_empty() {
+            self.frame.clear();
+            return Ok(Stats::default());
+        }
         for (effect, sample) in self.effects.iter_mut().zip(points) {
             effect.advance(at, sample).expect("validated time interval");
         }
@@ -383,7 +549,12 @@ impl Evaluator {
             return Err(Error::InputCount);
         }
         let mut available = self.command_budget;
-        for (effect, limit) in self.effects.iter().zip(&self.per_step) {
+        for ((effect, limit), &pending) in self
+            .effects
+            .iter()
+            .zip(&self.per_step)
+            .zip(&self.pending_launch)
+        {
             if at < effect.at() {
                 return Err(Error::Reversed(effect.id()));
             }
@@ -394,7 +565,7 @@ impl Evaluator {
             if steps > 4096 {
                 return Err(Error::IntervalTooLong(effect.id()));
             }
-            let n = steps as usize + usize::from(self.pending_launch);
+            let n = steps as usize + usize::from(pending);
             let required = limit
                 .0
                 .saturating_add(limit.1.saturating_mul(n))

@@ -58,6 +58,10 @@ pub use offscreen::{
     OffscreenBlur, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
     OffscreenPortraitBg, OffscreenScenePanel,
 };
+pub use particles::{
+    LiveEffectInput, LiveParticleEngine, LiveSystemSprite, ParticleAction, ParticleControlPoints,
+    ParticleEffectId, ParticleStart, ParticleSystemDefinition,
+};
 pub use projection::{Body, Projection};
 pub use renderer::Renderer;
 pub use resident::ResidencyBudget;

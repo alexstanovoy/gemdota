@@ -7,7 +7,7 @@ use crate::{
     geometry::PageMeta,
     gpu::*,
     overlay::Paint,
-    particles::ParticlePipelines,
+    particles::{OffscreenParticlePool, OffscreenParticleTarget, ParticlePipelines},
     pipeline::{self, SurfacePass},
     state::State,
     texture::{self, DEPTH, HDR},
@@ -127,6 +127,7 @@ pub(crate) struct Offscreen {
     portrait_bg_layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
     portrait_bg_uniforms: Vec<Buffer>,
+    portrait_bg_binds: Vec<Option<(PageId, BindGroup)>>,
     params_table: Buffer,
     blur_src_2d: TextureView,
     blur_tmp_2d: TextureView,
@@ -143,6 +144,7 @@ pub(crate) struct Offscreen {
     portrait_out_2d: TextureView,
     portrait_blit_bind: BindGroup,
     particle_frames: Vec<Buffer>,
+    particle_pools: Vec<OffscreenParticlePool>,
     particle_hdr: TextureView,
     particle_selection: TextureView,
     particle_depth: TextureView,
@@ -430,6 +432,7 @@ impl Offscreen {
             portrait_bg_layout,
             linear_sampler: linear_sampler.clone(),
             portrait_bg_uniforms,
+            portrait_bg_binds: (0..MAX_SCENE_PANELS).map(|_| None).collect(),
             params_table,
             blur_src_2d,
             blur_tmp_2d,
@@ -446,6 +449,9 @@ impl Offscreen {
             portrait_out_2d,
             portrait_blit_bind,
             particle_frames,
+            particle_pools: (0..MAX_PARTICLE_SCENES)
+                .map(|_| OffscreenParticlePool::default())
+                .collect(),
             particle_hdr,
             particle_selection,
             particle_depth,
@@ -470,6 +476,9 @@ impl Offscreen {
         Self::clear_target(encoder, "offscreen-blur-reset", &self.blur_out_2d);
         Self::clear_target(encoder, "offscreen-portrait-reset", &self.portrait_out_2d);
         Self::clear_target(encoder, "offscreen-particle-reset", &self.particle_out_2d);
+        for pool in &mut self.particle_pools {
+            pool.clear_cached_binds();
+        }
     }
 
     fn blit_region_slot(
@@ -770,14 +779,11 @@ impl Offscreen {
                 b: f64::from(panel.clear_color[2]),
                 a: f64::from(panel.clear_color[3]),
             };
-            let bg_bind = backgrounds
-                .get(panel_idx)
-                .copied()
-                .flatten()
-                .and_then(|bg| {
-                    let page_idx = bg.page.get() as usize;
-                    let view = ctx.page_views.get(page_idx)?;
-                    let meta = ctx.page_metas.get(page_idx)?;
+            let has_bg = if let Some(bg) = backgrounds.get(panel_idx).copied().flatten() {
+                let page_idx = bg.page.get() as usize;
+                if let (Some(view), Some(meta)) =
+                    (ctx.page_views.get(page_idx), ctx.page_metas.get(page_idx))
+                {
                     let uniform = GpuPortraitBg {
                         tint_tl: [bg.tints[0][0], bg.tints[0][1], bg.tints[0][2], 1.0],
                         tint_tr: [bg.tints[1][0], bg.tints[1][1], bg.tints[1][2], 1.0],
@@ -793,15 +799,25 @@ impl Offscreen {
                     let bytes = bytemuck::bytes_of(&uniform);
                     queue.write_buffer(&self.portrait_bg_uniforms[panel_idx], 0, bytes);
                     uploaded += bytes.len() as u64;
-                    Some(
-                        PortraitBg0 {
+                    let cached_matches = self.portrait_bg_binds[panel_idx]
+                        .as_ref()
+                        .is_some_and(|(page, _)| *page == bg.page);
+                    if !cached_matches {
+                        let bind = PortraitBg0 {
                             bg: &self.portrait_bg_uniforms[panel_idx],
                             bg_tex: view,
                             bg_sampler: &self.linear_sampler,
                         }
-                        .bind(ctx.device, &self.portrait_bg_layout),
-                    )
-                });
+                        .bind(ctx.device, &self.portrait_bg_layout);
+                        self.portrait_bg_binds[panel_idx] = Some((bg.page, bind));
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("offscreen-scene-panel"),
@@ -837,7 +853,7 @@ impl Offscreen {
                 });
                 pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, rw, rh);
-                if let Some(bg_bind) = &bg_bind {
+                if has_bg && let Some((_, bg_bind)) = &self.portrait_bg_binds[panel_idx] {
                     pass.set_pipeline(&self.portrait_bg_pipeline);
                     pass.set_bind_group(0, bg_bind, &[]);
                     pass.draw(0..3, 0..1);
@@ -889,7 +905,7 @@ impl Offscreen {
     }
 
     pub fn execute_particle_scenes(
-        &self,
+        &mut self,
         encoder: &mut CommandEncoder,
         scenes: &[OffscreenParticleScene],
         batches: &[OffscreenParticleBatch],
@@ -956,27 +972,24 @@ impl Offscreen {
                 b: f64::from(scene.clear_color[2]),
                 a: f64::from(scene.clear_color[3]),
             };
-            let mut prepared_particles = if let Some(batch) = batches.get(scene_idx) {
-                match ctx.pipelines.prepare_offscreen(
-                    ctx.device,
-                    &self.particle_frames[scene_idx],
-                    ctx.fog_view,
-                    ctx.page_views,
+            let pool = &mut self.particle_pools[scene_idx];
+            if let Some(batch) = batches.get(scene_idx) {
+                uploaded += ctx.pipelines.prepare_offscreen_pooled(
+                    pool,
+                    OffscreenParticleTarget {
+                        device: ctx.device,
+                        queue: ctx.queue,
+                        frame: &self.particle_frames[scene_idx],
+                        fog: ctx.fog_view,
+                        page_views: ctx.page_views,
+                    },
                     &batch.rows,
                     &batch.draws,
-                )? {
-                    Some((particles, bytes)) => {
-                        uploaded += bytes;
-                        Some(particles)
-                    }
-                    None => None,
-                }
+                )?;
             } else {
-                None
-            };
-            if let Some(particles) = &mut prepared_particles
-                && particles.dispatch(ctx.pipelines, encoder, true, None)
-            {
+                pool.clear_cached_binds();
+            }
+            if pool.dispatch(ctx.pipelines, encoder) {
                 dispatches += 1;
             }
             {
@@ -1014,9 +1027,7 @@ impl Offscreen {
                 });
                 pass.set_viewport(0.0, 0.0, rw as f32, rh as f32, 0.0, 1.0);
                 pass.set_scissor_rect(0, 0, rw, rh);
-                if let Some(particles) = &prepared_particles {
-                    calls += particles.draw(ctx.pipelines, &mut pass);
-                }
+                calls += pool.draw(ctx.pipelines, &mut pass);
             }
             calls += self.blit_region_slot(
                 encoder,

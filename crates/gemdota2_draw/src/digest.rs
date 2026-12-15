@@ -108,6 +108,8 @@ pub struct ParticleDraw {
 pub struct ParticleFrame {
     pub rows: Vec<ParticleRow>,
     pub draws: Vec<ParticleDraw>,
+    /// Canonical BLAKE3 digest of active GPU-evaluated live spell/projectile effects.
+    pub live_effects_digest: ResidencyKey,
 }
 
 /// One blurred panel layer packed into the bounded offscreen blur atlas (`OverlayPageId::BLUR`).
@@ -582,6 +584,7 @@ impl CanonicalHasher {
             self.u8(draw.blend as u8);
             self.f32_slice("particle.draw.uv", &draw.uv)?;
         }
+        self.residency_key(particles.live_effects_digest);
         Ok(())
     }
 

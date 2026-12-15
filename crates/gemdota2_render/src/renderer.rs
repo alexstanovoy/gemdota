@@ -85,11 +85,36 @@ pub(crate) fn readback() -> U {
 }
 
 impl Buffers {
-    fn new(device: &Device, slots: u32, bones: u32, visible: u32, draws: &[GpuDraw]) -> Self {
+    fn new(
+        device: &Device,
+        slots: u32,
+        bones: u32,
+        visible: u32,
+        draws: &[GpuDraw],
+        limits: &Limits,
+    ) -> Result<Self, Error> {
         let slots_cap = slots.max(1);
         let bones_cap = bones.max(1);
         let visible_cap = visible.max(1);
         let draws_cap = draws.len().max(1);
+        let max_slots =
+            (limits.storage_cap() / size_of::<GpuSlot>() as u64).min(u64::from(u32::MAX)) as u32;
+        let max_bones =
+            (limits.storage_cap() / size_of::<GpuBone>() as u64).min(u64::from(u32::MAX)) as u32;
+        let max_visible = (limits.storage_cap() / 8).min(u64::from(u32::MAX)) as u32;
+        let max_draws = (limits.storage_cap() as usize / size_of::<GpuDraw>()).max(1);
+        if slots_cap > max_slots {
+            return Err(Error::Limit("instance table"));
+        }
+        if bones_cap > max_bones {
+            return Err(Error::Limit("bone table"));
+        }
+        if visible_cap > max_visible {
+            return Err(Error::Limit("visible instances"));
+        }
+        if draws_cap > max_draws {
+            return Err(Error::Limit("indirect draw table"));
+        }
         let table = |name, count: u32, stride| {
             storage(
                 device,
@@ -98,7 +123,7 @@ impl Buffers {
                 U::STORAGE | U::COPY_DST | readback(),
             )
         };
-        Self {
+        Ok(Self {
             frame: storage(
                 device,
                 "view",
@@ -123,7 +148,7 @@ impl Buffers {
                 U::STORAGE | U::INDIRECT | U::COPY_DST | readback(),
             ),
             draws_cap,
-        }
+        })
     }
 
     fn grow_slots(&mut self, device: &Device, needed: u32, limits: &Limits) -> Result<bool, Error> {
@@ -382,7 +407,8 @@ impl Renderer {
             resident.bones_count,
             resident.visible_count,
             &resident.draws,
-        );
+            &limits,
+        )?;
         let view_state = ViewState::new(rd, &buffers.frame, config, resident.water.is_some());
         let inputs = Bindings {
             frame: &buffers.frame,

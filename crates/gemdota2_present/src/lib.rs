@@ -39,10 +39,11 @@ use gemdota2_feed::{Match, MatchError};
 use gemdota2_gpu_types::InstanceKey;
 use gemdota2_render::{
     Animator, Batching, Body, Config, Delta, Epoch, FrameStats, Instance, InstanceId,
-    MAX_ANIM_BONES, ModelId, OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan,
-    OffscreenPortraitBg, OffscreenScenePanel, Page, PageId, PreparedWorld, Projection,
-    RenderDevice, Renderer, Scene, Transform as GpuTransform, Upload, WearableMerge, WorldInstance,
-    WorldUploadStats, from_wgpu_format, texture_page,
+    LiveEffectInput, LiveParticleEngine, LiveSystemSprite, MAX_ANIM_BONES, ModelId,
+    OffscreenParticleBatch, OffscreenParticleScene, OffscreenPlan, OffscreenPortraitBg,
+    OffscreenScenePanel, Page, PageId, PreparedWorld, Projection, RenderDevice, Renderer, Scene,
+    Transform as GpuTransform, Upload, WearableMerge, WorldInstance, WorldUploadStats,
+    from_wgpu_format, texture_page,
 };
 use gemdota2_ui::Pointer;
 use std::{
@@ -167,6 +168,8 @@ pub(crate) struct GpuScene {
     failed_portrait_bgs: BTreeSet<Link<Texture>>,
     particle_pages: BTreeMap<Link<Texture>, PageId>,
     failed_particles: BTreeSet<Link<Texture>>,
+    live_particles: LiveParticleEngine,
+    had_live_particles: bool,
     last_anim_program_key: Option<ResidencyKey>,
     has_overlay: bool,
     #[cfg(feature = "snapshot")]
@@ -191,7 +194,6 @@ pub struct Presenter {
     overlay_upload_fallbacks: u64,
     particle_upload_failures: u64,
     residency_failures: u64,
-    particle_draws_dropped: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
@@ -217,7 +219,6 @@ impl Presenter {
             overlay_upload_fallbacks: 0,
             particle_upload_failures: 0,
             residency_failures: 0,
-            particle_draws_dropped: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
@@ -929,6 +930,8 @@ impl Presenter {
                     .rebase(Epoch::new(cut.epoch), cut.sequence);
                 cached.epoch = cut.epoch;
                 cached.size = gpu.size;
+                cached.live_particles.reset();
+                cached.had_live_particles = false;
                 cached.last_anim_program_key = None;
                 cached.uploaded_overlay_pages = cached.base_overlay_pages;
                 cached.last_synced_revision = self.client.scene_revision();
@@ -984,11 +987,13 @@ impl Presenter {
         cut: FrameHeader,
         output: &wgpu::TextureView,
     ) -> Result<Option<FrameStats>, PresentError> {
-        let gpu_size = self
-            .gpu
-            .as_ref()
-            .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?
-            .size;
+        let (gpu_size, render_device) = {
+            let gpu = self
+                .gpu
+                .as_ref()
+                .ok_or_else(|| PresentError::Capture("missing GPU target".into()))?;
+            (gpu.size, gpu.render_device.clone())
+        };
 
         // Release stale GPU arenas when switching packs or entering a match from menu scene worlds.
         let current_pack_graph = self.client.session().app().pack().map(Pack::graph);
@@ -1018,6 +1023,8 @@ impl Presenter {
                 scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
                 scene.projection.rebase(Epoch::new(cut.epoch), cut.sequence);
                 scene.epoch = cut.epoch;
+                scene.live_particles.reset();
+                scene.had_live_particles = false;
                 scene.last_anim_program_key = None;
                 self.scene_rebases = self.scene_rebases.saturating_add(1);
                 self.client.invalidate_fog();
@@ -1273,41 +1280,6 @@ impl Presenter {
         bodies.sort_by_key(|body| (body.offscreen, body.key, body.part));
         bodies.dedup_by_key(|body| (body.offscreen, body.key, body.part));
 
-        if !scene.particle_pages.is_empty() {
-            let mut rows = Vec::with_capacity(prepared.draw.particles.rows.len());
-            let mut draws =
-                Vec::with_capacity(prepared.draw.particles.draws.len().min(MAX_PARTICLE_DRAWS));
-            let mut cursor = 0usize;
-            for draw in &prepared.draw.particles.draws {
-                let end = cursor.saturating_add(draw.count as usize);
-                if draws.len() >= MAX_PARTICLE_DRAWS {
-                    self.particle_draws_dropped = self.particle_draws_dropped.saturating_add(1);
-                } else if let Some(&page) = scene.particle_pages.get(&draw.texture)
-                    && end <= prepared.draw.particles.rows.len()
-                {
-                    rows.extend_from_slice(&prepared.draw.particles.rows[cursor..end]);
-                    draws.push(SpriteDraw {
-                        page,
-                        count: draw.count,
-                        blend: draw.blend,
-                        uv: draw.uv,
-                    });
-                }
-                cursor = end;
-            }
-            if let Err(err) =
-                scene
-                    .renderer
-                    .set_particle_rows(Epoch::new(prepared.cut.epoch), &rows, &draws)
-            {
-                if is_recoverable_residency_error(&err) {
-                    self.residency_failures = self.residency_failures.saturating_add(1);
-                } else {
-                    return Err(err.into());
-                }
-            }
-        }
-
         let mut deltas = Vec::new();
         let fog_delta = prepared.fog_patch.as_ref().map(|patch| Delta::Fog {
             origin: patch.origin,
@@ -1503,10 +1475,77 @@ impl Presenter {
             .set_offscreen_backgrounds(offscreen_backgrounds);
         scene.renderer.set_offscreen_particles(offscreen_particles);
 
-        let stats =
+        // Dispatch live GPU particle Evaluator and render through `Renderer::draw_evaluated`
+        // whenever any drawable live spell/projectile spans are active.
+        let actions = self.client.take_effect_actions();
+        let resolved_sprites: Vec<Vec<Option<LiveSystemSprite>>> = self
+            .client
+            .live_effects()
+            .map(|effect| {
+                effect
+                    .sprites
+                    .iter()
+                    .map(|opt| {
+                        opt.and_then(|spec| {
+                            scene
+                                .particle_pages
+                                .get(&spec.texture)
+                                .copied()
+                                .map(|page| LiveSystemSprite {
+                                    page,
+                                    blend: spec.blend,
+                                    uv: spec.uv,
+                                })
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        let live_inputs: Vec<LiveEffectInput<'_>> = self
+            .client
+            .live_effects()
+            .zip(&resolved_sprites)
+            .map(|(effect, sprites)| LiveEffectInput {
+                start: effect.start,
+                definition: Arc::clone(&effect.definition),
+                points: &effect.points,
+                sprites,
+            })
+            .collect();
+        let (has_live, finished_effects) = match scene.live_particles.dispatch(
+            &render_device,
+            prepared.draw.game_micros,
+            &live_inputs,
+            &actions,
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) if is_recoverable_residency_error(&err) => {
+                self.residency_failures = self.residency_failures.saturating_add(1);
+                (false, Vec::new())
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let epoch = Epoch::new(prepared.cut.epoch);
+        let stats = if has_live && let Some(live_frame) = scene.live_particles.live_frame(epoch) {
+            scene.had_live_particles = true;
+            scene.renderer.draw_evaluated(
+                prepared.draw.view,
+                prepared.draw.game_micros,
+                output,
+                live_frame,
+            )?
+        } else {
+            if scene.had_live_particles {
+                scene.renderer.set_particle_rows(epoch, &[], &[])?;
+                scene.had_live_particles = false;
+            }
             scene
                 .renderer
-                .draw_at(prepared.draw.view, prepared.draw.game_micros, output)?;
+                .draw_at(prepared.draw.view, prepared.draw.game_micros, output)?
+        };
+        if !finished_effects.is_empty() {
+            self.client.retire_finished_effects(&finished_effects);
+        }
         #[cfg(feature = "snapshot")]
         {
             self.last_capture = Some(capture::LastPresent::from_present(
@@ -1701,6 +1740,8 @@ impl GpuScene {
             failed_portrait_bgs: BTreeSet::new(),
             particle_pages: BTreeMap::new(),
             failed_particles: BTreeSet::new(),
+            live_particles: LiveParticleEngine::default(),
+            had_live_particles: false,
             last_anim_program_key: None,
             has_overlay: false,
             #[cfg(feature = "snapshot")]
