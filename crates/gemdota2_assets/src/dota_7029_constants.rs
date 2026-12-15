@@ -33,14 +33,17 @@ pub const CAMERA_PITCH_MIN_BRADS: u16 = 58618;
 /// Denominator for Hor+ focal-length-to-viewport-height ratios below.
 pub const CAMERA_FOCAL_SCALE: u64 = 1_000_000;
 
-/// `dota_camera_fov_max = 70.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(35 deg)) * 1e6`.
-pub const CAMERA_FOCAL_RATIO_DEFAULT: i64 = 952_099;
+/// Calibrated default focal ratio (`829 / 1080 = 0.767593`, 66.1° vertical FOV matching live
+/// Dota 2 7.42a calibration at `dota_camera_fov_max = 70.0`).
+pub const CAMERA_FOCAL_RATIO_DEFAULT: i64 = 767_593;
 
-/// `dota_camera_fov_min = 45.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(22.5 deg)) * 1e6`.
-pub const CAMERA_FOCAL_RATIO_ZOOM_IN: i64 = 1_609_476;
+/// Calibrated zoom-in focal ratio derived with the same factor as `CAMERA_FOCAL_RATIO_DEFAULT`
+/// from `dota_camera_fov_min = 45.0` (`libclient.so`).
+pub const CAMERA_FOCAL_RATIO_ZOOM_IN: i64 = 1_297_578;
 
-/// `dota_camera_fov_min_teamspec = 55.0` deg (`libclient.so`): `1 / (2 * 0.75 * tan(27.5 deg)) * 1e6`.
-pub const CAMERA_FOCAL_RATIO_TEAMSPEC: i64 = 1_280_673;
+/// Calibrated team-spectator focal ratio derived with the same factor as `CAMERA_FOCAL_RATIO_DEFAULT`
+/// from `dota_camera_fov_min_teamspec = 55.0` (`libclient.so`).
+pub const CAMERA_FOCAL_RATIO_TEAMSPEC: i64 = 1_032_479;
 
 /// `dota_camera_smooth_count = 8` (`libclient.so`, 17x17 sample offsets `-8..=+8`).
 pub const CAMERA_SMOOTH_HALF_EXTENT: i32 = 8;

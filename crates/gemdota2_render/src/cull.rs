@@ -293,6 +293,7 @@ pub(crate) fn view_uniform(
             e.cloud2_dir_speed[1],
         ],
         counts: [0, u32::from(e.height_fog_type), 0, 0],
+        sim_offset: [0.0; 4],
         camera: view.view_projection,
         inv_camera: invert_mat4(view.view_projection),
         light_camera: view.light_projection,
@@ -427,5 +428,49 @@ mod tests {
                 Some(Error::Invalid("environment"))
             );
         }
+    }
+
+    #[test]
+    fn terrain_worldspace_uv_is_invariant_to_simulation_offset() {
+        // Matches `terrain.wgsl:shade_terrain`: `ws = vec3f(i.world.xy - frame.sim_offset.xy, i.world.z) * 0.0078125`.
+        let ws_uv_z = |world: [f32; 3], sim_offset: [f32; 2]| -> [f32; 2] {
+            let ws_x = (world[0] - sim_offset[0]) * 0.0078125;
+            let ws_y = (world[1] - sim_offset[1]) * 0.0078125;
+            [ws_x, -ws_y]
+        };
+        let map_point = [-1234.5_f32, 678.25_f32, 128.0_f32];
+        let offset_a = [0.0_f32, 0.0_f32];
+        let offset_b = [9216.0_f32, 9216.0_f32];
+        let world_a = [
+            map_point[0] + offset_a[0],
+            map_point[1] + offset_a[1],
+            map_point[2],
+        ];
+        let world_b = [
+            map_point[0] + offset_b[0],
+            map_point[1] + offset_b[1],
+            map_point[2],
+        ];
+        assert_eq!(ws_uv_z(world_a, offset_a), ws_uv_z(world_b, offset_b));
+
+        // Verify `reflect_view_uniform` preserves `sim_offset` for water reflection passes.
+        let matrix = std::array::from_fn(|i| std::array::from_fn(|j| f32::from(i == j)));
+        let view = View {
+            sample: Sample::START,
+            view_projection: matrix,
+            light_projection: matrix,
+            eye: [0; 3],
+            light_direction: [0., 0., 1.],
+            sun: [1.; 3],
+            ambient: [0.; 3],
+            fog_bounds: [0., 0., 1., 1.],
+            fog_light: 0.,
+            exposure: 1.,
+            environment: None,
+        };
+        let mut frame = super::view_uniform(view, [64, 64], false).unwrap();
+        frame.sim_offset = [offset_b[0], offset_b[1], 0.0, 0.0];
+        let reflected = super::reflect_view_uniform(&frame, view, [32, 32]);
+        assert_eq!(reflected.sim_offset, frame.sim_offset);
     }
 }

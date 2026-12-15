@@ -492,8 +492,9 @@ impl Presenter {
         code: &str,
         modifiers: Modifiers,
         down: bool,
+        repeat: bool,
     ) -> Result<bool, PresentError> {
-        Ok(self.client.on_key(at, code, modifiers, down)?)
+        Ok(self.client.on_key(at, code, modifiers, down, repeat)?)
     }
 
     #[must_use]

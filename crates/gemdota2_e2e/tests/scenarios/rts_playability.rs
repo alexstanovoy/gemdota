@@ -232,6 +232,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 code: "F1",
                 modifiers: Modifiers::default(),
                 down: true,
+                repeat: false,
             },
         )
         .expect("F1 first tap");
@@ -250,6 +251,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 code: "F1",
                 modifiers: Modifiers::default(),
                 down: true,
+                repeat: false,
             },
         )
         .expect("F1 double tap");
@@ -260,6 +262,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 code: "F1",
                 modifiers: Modifiers::default(),
                 down: false,
+                repeat: false,
             },
         )
         .expect("F1 release");
@@ -300,6 +303,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                     code: "F2",
                     modifiers: Modifiers::default(),
                     down: true,
+                    repeat: false,
                 },
             )
             .expect("F2 first tap");
@@ -313,6 +317,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                     code: "F2",
                     modifiers: Modifiers::default(),
                     down: true,
+                    repeat: false,
                 },
             )
             .expect("F2 double tap");
@@ -339,6 +344,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                     code: "F1",
                     modifiers: Modifiers::default(),
                     down: true,
+                    repeat: false,
                 },
             )
             .expect("F1 back 1");
@@ -351,6 +357,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                     code: "F1",
                     modifiers: Modifiers::default(),
                     down: true,
+                    repeat: false,
                 },
             )
             .expect("F1 back 2");
@@ -361,6 +368,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                     code: "F1",
                     modifiers: Modifiers::default(),
                     down: false,
+                    repeat: false,
                 },
             )
             .expect("F1 back release");
@@ -403,6 +411,7 @@ fn rts_selection_picking_fallback_marquee_shift_tab_f1_f2_multi_unit_orders_and_
                 code: "Tab",
                 modifiers: Modifiers::default(),
                 down: true,
+                repeat: false,
             },
         )
         .expect("Tab cycle");

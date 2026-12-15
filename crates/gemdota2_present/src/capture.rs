@@ -1571,6 +1571,7 @@ async fn execute_capture_from_prepared(
                         shift: step.shift,
                     },
                     down: step.down,
+                    repeat: false,
                 },
             )?;
             let has_more = idx + 1 < spec.key_steps.len() || !spec.pointer_steps.is_empty();
@@ -1598,6 +1599,7 @@ async fn execute_capture_from_prepared(
                             shift: step.shift,
                         },
                         down: true,
+                        repeat: false,
                     },
                 )?;
             }
@@ -1634,6 +1636,7 @@ async fn execute_capture_from_prepared(
                             shift: step.shift,
                         },
                         down: false,
+                        repeat: false,
                     },
                 )?;
             }

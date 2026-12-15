@@ -18,6 +18,7 @@ pub enum HostEvent<'a> {
         code: &'a str,
         modifiers: Modifiers,
         down: bool,
+        repeat: bool,
     },
     Pointer {
         source: Pointer,

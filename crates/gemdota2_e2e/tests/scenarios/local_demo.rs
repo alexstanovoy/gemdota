@@ -56,6 +56,7 @@ fn tap_key(client: &mut Client, clock: &mut Clock<Manual>, code: &str) {
                     code,
                     modifiers: Modifiers::default(),
                     down,
+                    repeat: false,
                 },
             )
             .expect("key edge");
@@ -529,6 +530,204 @@ fn in_match_menu_buttons_escape_settings_hud_parity_and_demo_a_b_practice_cycle(
         Expected::contract(
             "Practice launches Lina cleanly on DOTA map with visible TormentorTimer",
             (Phase::Playing, Some(DOTA_MAP_ID), Some(lina), true),
+        ),
+    );
+}
+
+#[test]
+fn seated_match_space_does_not_pause_f9_toggles_once_on_hold_and_tab_consumed() {
+    let mut clock = Clock::new(Manual::default());
+    let t0 = clock.now().expect("t0");
+    let mut client = Client::new(Match::network(), t0, [1280, 720]);
+    client.mount_keys(super::load_keys("ARROW"));
+    client
+        .launch_demo(t0, HeroId::SHADOW_FIEND)
+        .expect("launch demo");
+    client.advance_frame(t0).expect("advance t0");
+
+    // 1. Space MUST NOT pause a seated match (Space is replay-only playback pause).
+    clock.port_mut().nanos += 16_000_000;
+    let t1 = clock.now().expect("t1");
+    client
+        .on_key(t1, "Space", Modifiers::default(), true, false)
+        .expect("Space down");
+    client
+        .on_key(t1, "Space", Modifiers::default(), false, false)
+        .expect("Space up");
+    client.advance_frame(t1).expect("advance after Space");
+    let paused_after_space = client.session().snapshot(t1).pause.is_some();
+
+    // 2. F9 pauses the seated match, and held F9 (OS key repeat) fires only once.
+    clock.port_mut().nanos += 16_000_000;
+    let t2 = clock.now().expect("t2");
+    let f9_consumed = client
+        .on_key(t2, "F9", Modifiers::default(), true, false)
+        .expect("F9 down");
+    client.advance_frame(t2).expect("advance after F9");
+    let paused_after_f9 = client.session().snapshot(t2).pause.is_some();
+
+    clock.port_mut().nanos += 16_000_000;
+    let t3 = clock.now().expect("t3");
+    let f9_repeat_consumed = client
+        .on_key(t3, "F9", Modifiers::default(), true, true)
+        .expect("F9 repeat");
+    client.advance_frame(t3).expect("advance after F9 repeat");
+    let paused_after_f9_repeat = client.session().snapshot(t3).pause.is_some();
+    client
+        .on_key(t3, "F9", Modifiers::default(), false, false)
+        .expect("F9 up");
+
+    // Second real F9 press unpauses cleanly.
+    clock.port_mut().nanos += 16_000_000;
+    let t4 = clock.now().expect("t4");
+    client
+        .on_key(t4, "F9", Modifiers::default(), true, false)
+        .expect("F9 unpause down");
+    client
+        .on_key(t4, "F9", Modifiers::default(), false, false)
+        .expect("F9 unpause up");
+    client.advance_frame(t4).expect("advance after F9 unpause");
+    let paused_after_unpause = client.session().snapshot(t4).pause.is_some();
+
+    // 3. Bound Tab returns consumed == true even with only 1 unit selected (prevents browser Tab focus).
+    let selected_count = client.session().snapshot(t4).selected_units.len();
+    let tab_consumed = client
+        .on_key(t4, "Tab", Modifiers::default(), true, false)
+        .expect("Tab down");
+    let tab_repeat_consumed = client
+        .on_key(t4, "Tab", Modifiers::default(), true, true)
+        .expect("Tab repeat");
+    client
+        .on_key(t4, "Tab", Modifiers::default(), false, false)
+        .expect("Tab up");
+
+    expect(
+        (
+            paused_after_space,
+            f9_consumed,
+            paused_after_f9,
+            f9_repeat_consumed,
+            paused_after_f9_repeat,
+            paused_after_unpause,
+            selected_count,
+            tab_consumed,
+            tab_repeat_consumed,
+        ),
+        Expected::contract(
+            "seated match ignores Space pause, toggles pause on F9 once per press (not repeat), and consumes bound Tab with 1 unit selected",
+            (false, true, true, true, true, false, 1, true, true),
+        ),
+    );
+}
+
+#[test]
+fn spectator_both_teams_fow_unions_radiant_and_dire_while_fogging_unseen_areas() {
+    use dotaoss_proto::{Cheat, Team, Vec2};
+    use gemdota2_client::fog::{FOG_GRID_SIZE, FogGrid};
+    use gemdota2_engine::api::{Action, Perspective, collect_perspective_sight};
+    use gemdota2_testkit::{Client as TestClient, Server};
+
+    let dota_bounds = [-256.0_f32, -256.0, 18944.0, 18944.0];
+    let sample_at = |buf: &[u8], pos: Vec2| -> u8 {
+        let fx =
+            ((pos.x.raw as f32 / 65536.0 - dota_bounds[0]) / dota_bounds[2]).clamp(0.0, 0.9999);
+        let fy =
+            ((pos.y.raw as f32 / 65536.0 - dota_bounds[1]) / dota_bounds[3]).clamp(0.0, 0.9999);
+        let x = (fx * FOG_GRID_SIZE as f32) as usize;
+        let y = (fy * FOG_GRID_SIZE as f32) as usize;
+        buf[y * FOG_GRID_SIZE as usize + x]
+    };
+
+    let server = Server::solo_cheats_with_spectators();
+    let mut radiant = server.connect("left");
+    radiant.until("left seated", |a| a.lobby().slot == Some(SlotId(0)));
+    let mut spectator = server.connect_spectator("observer");
+    spectator.until("observer lobby", |a| a.phase() == Phase::Lobby);
+    let mut dire = server.connect("right");
+    for (c, h) in [(&mut radiant, HeroId::AXE), (&mut dire, HeroId::PUDGE)] {
+        c.until("selecting", |a| a.phase() == Phase::Selecting);
+        c.act(Input::LockIn(h));
+    }
+    for c in [&mut radiant, &mut dire, &mut spectator] {
+        c.until("playing", |a| a.phase() == Phase::Playing);
+    }
+    for _ in 0..10 {
+        TestClient::step(&mut radiant, &mut dire);
+    }
+    let target = radiant.app().latest_tick().unwrap();
+    spectator.until("spec caught up", |a| {
+        a.latest_tick().is_some_and(|t| t >= target)
+    });
+
+    let t_spec = spectator.now();
+    let snap = spectator.app().snapshot(t_spec);
+    let frame = snap.frame.as_ref().expect("spectator frame");
+    let rad_hero = frame
+        .units()
+        .find(|u| u.observation().team == Team::Radiant && u.observation().hero.is_some())
+        .expect("Radiant hero")
+        .observation()
+        .pos;
+    let dire_hero = frame
+        .units()
+        .find(|u| u.observation().team == Team::Dire && u.observation().hero.is_some())
+        .expect("Dire hero")
+        .observation()
+        .pos;
+    let unseen_corner = Vec2::from_ints(1500, 16500);
+
+    let rad_sources = collect_perspective_sight(frame, Perspective::Team(Team::Radiant));
+    let dire_sources = collect_perspective_sight(frame, Perspective::Team(Team::Dire));
+    let both_sources = collect_perspective_sight(frame, Perspective::Spectator);
+
+    let mut grid = FogGrid::new(FOG_GRID_SIZE);
+    let _ = grid.update(Some(frame), Some(dota_bounds));
+    let sees_rad = sample_at(grid.texels(), rad_hero) == 255;
+    let sees_dire = sample_at(grid.texels(), dire_hero) == 255;
+    let fogs_unseen = sample_at(grid.texels(), unseen_corner) == 0;
+    let has_minimap_fog = grid
+        .minimap_fog(Some(frame), [0, 0, 18432, 18432], dota_bounds)
+        .is_some();
+
+    // Enabling explicit all_vision cheat clears FoW everywhere.
+    let rad_stamp = radiant.frame().presented();
+    radiant.act(Input::Play(
+        rad_stamp,
+        Action::Setup(Cheat::AllVision { on: true }),
+    ));
+    for _ in 0..5 {
+        TestClient::step(&mut radiant, &mut dire);
+    }
+    let target2 = radiant.app().latest_tick().unwrap();
+    spectator.until("spec all_vision", |a| {
+        a.latest_tick().is_some_and(|t| t >= target2)
+    });
+    let t_all = spectator.now();
+    let snap_all = spectator.app().snapshot(t_all);
+    let frame_all = snap_all.frame.as_ref().expect("all_vision frame");
+    let _ = grid.update(Some(frame_all), Some(dota_bounds));
+    let all_vision_clears = sample_at(grid.texels(), unseen_corner) == 255;
+    let all_vision_no_minimap_fog = grid
+        .minimap_fog(Some(frame_all), [0, 0, 18432, 18432], dota_bounds)
+        .is_none();
+
+    radiant.act(Input::Leave);
+    dire.act(Input::EndTurn);
+    radiant.until("ended", |a| matches!(a.phase(), Phase::Ended(_)));
+
+    expect(
+        (
+            both_sources.len() == rad_sources.len() + dire_sources.len(),
+            sees_rad,
+            sees_dire,
+            fogs_unseen,
+            has_minimap_fog,
+            all_vision_clears,
+            all_vision_no_minimap_fog,
+        ),
+        Expected::contract(
+            "Spectator Fog: Both Teams unions Radiant U Dire vision, keeps unseen map corners fogged, and clears only on explicit all_vision",
+            (true, true, true, true, true, true, true),
         ),
     );
 }

@@ -431,6 +431,7 @@ pub(crate) struct ViewState {
     pub fow_clouds: TextureView,
     pub has_fow_clouds: bool,
     pub has_hf_flow: bool,
+    pub sim_offset: [f32; 2],
     pub color_lut: TextureView,
 }
 
@@ -485,6 +486,7 @@ impl ViewState {
             fow_clouds,
             has_fow_clouds: false,
             has_hf_flow: false,
+            sim_offset: [0.0, 0.0],
             color_lut,
         }
     }

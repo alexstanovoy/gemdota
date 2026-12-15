@@ -13,6 +13,7 @@ pub use pointer::{Gesture, Hover, PointerError, PointerInput};
 #[derive(Debug)]
 pub enum KeyRoute {
     Ignored,
+    Consumed,
     Cancelled,
     Chat(Audience),
     Scoreboard(bool),
@@ -86,14 +87,20 @@ impl InputRouter {
     }
 
     /// Mode-blind physical down edge routed through one `Keys` table and `MatchSnapshot`.
+    /// OS key-repeat edges (`repeat == true`) are ignored for all bound hotkeys while still
+    /// reporting `KeyRoute::Consumed` so browser hosts suppress default key actions.
     pub fn press_snapshot(
         &mut self,
         chord: Chord,
+        repeat: bool,
         snap: &MatchSnapshot<'_>,
     ) -> Result<KeyRoute, InputError> {
         let Some((key, shift)) = self.keys.command(chord) else {
             return Ok(KeyRoute::Ignored);
         };
+        if repeat {
+            return Ok(KeyRoute::Consumed);
+        }
         match key {
             Hotkey::Scoreboard => {
                 if snap.authority.seat.is_some()
@@ -114,7 +121,7 @@ impl InputRouter {
                         };
                         Ok(KeyRoute::Issue(input))
                     } else {
-                        Ok(KeyRoute::Ignored)
+                        Ok(KeyRoute::Consumed)
                     };
                 }
                 return Ok(KeyRoute::Scoreboard(true));
@@ -136,6 +143,7 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
+            Hotkey::Pause => return Ok(self.route_pause(snap)),
             Hotkey::Playback(pb) => return Ok(self.route_playback(pb, snap)),
             _ => {}
         }
@@ -153,6 +161,29 @@ impl InputRouter {
         self.route_seated_key(key, shift, frame, seat, snap.selected_unit)
     }
 
+    fn route_pause(&self, snap: &MatchSnapshot<'_>) -> KeyRoute {
+        match snap.authority.pause {
+            PauseRight::Local => {
+                let paused = snap.playback.is_some_and(|p| p.paused);
+                let ctl = if paused {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                };
+                KeyRoute::Issue(Input::Transport(ctl))
+            }
+            PauseRight::Request => {
+                let ctl = if snap.pause.is_some() {
+                    Control::Resume
+                } else {
+                    Control::Pause
+                };
+                KeyRoute::Issue(Input::Transport(ctl))
+            }
+            PauseRight::Denied => KeyRoute::Ignored,
+        }
+    }
+
     fn route_playback(&mut self, key: PlaybackKey, snap: &MatchSnapshot<'_>) -> KeyRoute {
         let auth = snap.authority;
         match key {
@@ -164,14 +195,8 @@ impl InputRouter {
                     KeyRoute::Ignored
                 }
             }
-            PlaybackKey::TogglePause
-                if matches!(auth.pause, PauseRight::Local | PauseRight::Request) =>
-            {
-                let paused = match auth.pause {
-                    PauseRight::Local => snap.playback.is_some_and(|p| p.paused),
-                    PauseRight::Request => snap.pause.is_some(),
-                    PauseRight::Denied => false,
-                };
+            PlaybackKey::TogglePause if auth.pause == PauseRight::Local => {
+                let paused = snap.playback.is_some_and(|p| p.paused);
                 let ctl = if paused {
                     Control::Resume
                 } else {
@@ -240,7 +265,7 @@ impl InputRouter {
                 self.cancel();
                 return Ok(KeyRoute::Cancelled);
             }
-            Hotkey::Playback(_) => return Ok(KeyRoute::Ignored),
+            Hotkey::Pause | Hotkey::Playback(_) => return Ok(KeyRoute::Ignored),
             Hotkey::TeamChat | Hotkey::AllChat => {
                 self.cancel();
                 return Ok(KeyRoute::Chat(if key == Hotkey::TeamChat {

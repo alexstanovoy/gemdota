@@ -1044,11 +1044,16 @@ pub struct SightCircle {
     pub flying: bool,
 }
 
-/// Collect sight circles strictly authorized for `team` from `frame` via `dotaoss_core::PointSight`.
+/// Collect sight circles authorized for `perspective` from `frame` via `dotaoss_core::PointSight`.
+/// `Perspective::Team(team)` collects only that team's sight; `Perspective::Spectator` (`Fog: Both Teams`)
+/// collects the union `Radiant ∪ Dire` so areas seen by neither team remain fogged.
 /// Shared by both 3D world Fog-of-War rasterization and the Minimap FoW overlay.
 /// Excludes dead units (`hp <= 0`), honors `vision_radius`, `FLYING_VISION`, `pit_vision`, and `vision_grant`.
 #[must_use]
-pub fn collect_team_sight(frame: &WorldFrame<'_>, team: Team) -> Vec<SightCircle> {
+pub fn collect_perspective_sight(
+    frame: &WorldFrame<'_>,
+    perspective: Perspective,
+) -> Vec<SightCircle> {
     let map = dotaoss_core::map_of(frame.map_id());
     let terrain = dotaoss_core::terrain_of(map);
     let mut out = Vec::new();
@@ -1059,7 +1064,11 @@ pub fn collect_team_sight(frame: &WorldFrame<'_>, team: Team) -> Vec<SightCircle
         }
         let tier = terrain.tier(obs.pos);
         for (sight_team, eye) in dotaoss_core::PointSight::from_unit(obs, map, tier) {
-            if sight_team == team {
+            let include = match perspective {
+                Perspective::Team(team) => sight_team == team,
+                Perspective::Spectator => matches!(sight_team, Team::Radiant | Team::Dire),
+            };
+            if include {
                 out.push(SightCircle {
                     pos: eye.pos,
                     radius: eye.radius,

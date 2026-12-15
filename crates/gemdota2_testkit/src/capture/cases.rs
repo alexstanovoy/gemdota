@@ -4306,8 +4306,11 @@ fn verify_heroes_5v5_showcase(cap: &FrameCapture) -> Vec<String> {
             "expected non-identity GPU animated bones > 0 across 10-hero 5v5 showcase".into(),
         );
     }
-    if cap.gpu.particle_count == 0 {
-        errs.push("expected active live GPU spell particles > 0 during 5v5 teamfight".into());
+    if cap.gpu.particle_count < 900 {
+        errs.push(format!(
+            "expected ground-placed + spell live GPU particles >= 900 during 5v5 teamfight, got {}",
+            cap.gpu.particle_count
+        ));
     }
     if !cap.ui.offscreen_scene_panel {
         errs.push("expected active 3D portrait scene panel for focused 270-bone hero Bex".into());

@@ -1218,6 +1218,14 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn set_world_sim_offset(&mut self, sim_offset_q16: [i32; 2]) {
+        self.view_state.sim_offset = [
+            sim_offset_q16[0] as f32 / 65536.0,
+            sim_offset_q16[1] as f32 / 65536.0,
+        ];
+        self.previous = None;
+    }
+
     /// Re-anchor epoch/sequence and clear instances, particles, animations, and fog in place
     /// without recompiling pipelines or rebuilding geometry, world textures, or overlay pages.
     pub fn rebase(&mut self, epoch: Epoch, first_sequence: u64) {
@@ -1631,6 +1639,12 @@ impl Renderer {
         frame.light[3] = f32::from(self.view_state.has_fow_clouds);
         frame.spec_sky[3] = f32::from(self.view_state.has_hf_flow);
         frame.counts[0] = self.point_lights.len().min(MAX_VISIBLE_POINT_LIGHTS) as u32;
+        frame.sim_offset = [
+            self.view_state.sim_offset[0],
+            self.view_state.sim_offset[1],
+            0.0,
+            0.0,
+        ];
         let time_secs = wrapped_time_secs(time);
         if self.resident.water.is_some()
             || self.resident.materials.scrolling

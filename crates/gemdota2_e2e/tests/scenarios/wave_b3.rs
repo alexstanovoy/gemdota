@@ -1421,13 +1421,20 @@ fn dashboard_find_cancel_find_and_disconnect_reconnect_emit_fresh_hello_and_live
                 "Backspace",
                 Modifiers::default(),
                 true,
+                false,
             )
             .expect("backspace");
     }
     for code in ["Digit8", "Digit0", "Digit8", "Digit0"] {
         clock.port_mut().nanos += 1_000_000;
         client
-            .on_key(clock.now().unwrap(), code, Modifiers::default(), true)
+            .on_key(
+                clock.now().unwrap(),
+                code,
+                Modifiers::default(),
+                true,
+                false,
+            )
             .expect("type digit");
     }
     refresh_frame(&mut client, &mut clock);

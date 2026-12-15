@@ -1136,7 +1136,7 @@ fn kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_
 #[test]
 fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing() {
     use gemdota2_client::{Client as PureClient, Modifiers};
-    use gemdota2_engine::api::collect_team_sight;
+    use gemdota2_engine::api::collect_perspective_sight;
 
     let replay_path = env::temp_dir().join(format!(
         "gemdota2_wave_b2_fow_scrub_{}.drp",
@@ -1174,17 +1174,19 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
         );
         let enter_chord =
             gemdota2_engine::api::Chord::from_w3c_code("Enter", false, false, false).unwrap();
-        let spec_route = router.press_snapshot(enter_chord, &spec_snap).unwrap();
+        let spec_route = router
+            .press_snapshot(enter_chord, false, &spec_snap)
+            .unwrap();
         let live_spec_chat_ok = matches!(
             spec_route,
             gemdota2_engine::api::KeyRoute::Chat(Audience::Spectators)
         );
 
-        // 2. Minimap FoW uses shared `collect_team_sight` (lit cells exist under Radiant, fog absent under Spectator).
+        // 2. Minimap FoW uses shared `collect_perspective_sight` (Radiant has team FoW; Spectator has Radiant U Dire union FoW with unseen areas still fogged).
         let t_rad = radiant.now();
         let rad_snap = radiant.app().snapshot(t_rad);
         let rad_frame = rad_snap.frame.as_ref().unwrap();
-        let shared = collect_team_sight(rad_frame, Team::Radiant);
+        let shared = collect_perspective_sight(rad_frame, Perspective::Team(Team::Radiant));
         let mut hud = mount_full_hud();
         hud.bind(&rad_snap, MatchHud::NO_QUOTES).unwrap();
         let rad_fog = hud
@@ -1206,12 +1208,16 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
             .and_then(|m| m.fog.as_ref())
             .cloned();
         let minimap_matches_shared_sight = !shared.is_empty()
-            && rad_fog.as_ref().is_some_and(|f| {
-                let clear = f.alpha.iter().filter(|&&a| a == 0).count();
-                let dark = f.alpha.iter().filter(|&&a| a > 0).count();
-                clear > 0 && dark > 0
-            })
-            && spec_fog.is_none();
+            && rad_fog
+                .as_ref()
+                .zip(spec_fog.as_ref())
+                .is_some_and(|(rf, sf)| {
+                    let rad_clear = rf.alpha.iter().filter(|&&a| a == 0).count();
+                    let rad_dark = rf.alpha.iter().filter(|&&a| a > 0).count();
+                    let spec_clear = sf.alpha.iter().filter(|&&a| a == 0).count();
+                    let spec_dark = sf.alpha.iter().filter(|&&a| a > 0).count();
+                    rad_clear > 0 && rad_dark > 0 && spec_clear > rad_clear && spec_dark > 0
+                });
 
         radiant.act(Input::Leave);
         dire.act(Input::EndTurn);
@@ -1236,7 +1242,7 @@ fn minimap_fow_matches_shared_sight_live_spectator_chat_and_scrubber_coalescing(
 
     // Pressing Enter in a recording must NOT open chat.
     client
-        .on_key(t1, "Enter", Modifiers::default(), true)
+        .on_key(t1, "Enter", Modifiers::default(), true, false)
         .unwrap();
     let rec_chat_blocked = !client.match_hud().unwrap().chat_active();
 

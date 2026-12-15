@@ -191,6 +191,7 @@ pub enum Hotkey {
     TeamChat,
     AllChat,
     Cancel,
+    Pause,
     Playback(PlaybackKey),
 }
 
@@ -235,6 +236,7 @@ fn action(name: &str) -> Option<Hotkey> {
             Team::Dire,
         )))),
         "Escape" => Some(Cancel),
+        "Pause" => Some(Pause),
         _ => {
             let name = name
                 .strip_suffix("Alternate2")
@@ -331,6 +333,7 @@ impl Keys {
         bind("TAB", Hotkey::Scoreboard);
         bind("`", Hotkey::Scoreboard);
         bind("ESCAPE", Hotkey::Cancel);
+        bind("F9", Hotkey::Pause);
         bind("HOME", Hotkey::Playback(PlaybackKey::CenterHero));
         bind("SPACE", Hotkey::Playback(PlaybackKey::TogglePause));
         bind("[", Hotkey::Playback(PlaybackKey::Slower));

@@ -243,10 +243,11 @@ impl WebClient {
         ctrl: bool,
         shift: bool,
         down: bool,
+        repeat: bool,
     ) -> Result<bool, String> {
         let at = self.stamp(micros)?;
         self.presenter
-            .on_key(at, code, Modifiers { alt, ctrl, shift }, down)
+            .on_key(at, code, Modifiers { alt, ctrl, shift }, down, repeat)
             .map_err(|e| e.to_string())
     }
 

@@ -420,6 +420,7 @@ impl Client {
             self.menu.clear();
             if !self.custom_terrain {
                 self.terrain = TerrainGrid::default();
+                self.effects.set_terrain(&self.terrain);
                 self.camera.reset_height();
             }
             self.bump_scene_revision();
@@ -797,6 +798,7 @@ impl Client {
                 match TerrainGrid::from_heightfield(hf) {
                     Ok(grid) => {
                         self.terrain = grid;
+                        self.effects.set_terrain(&self.terrain);
                         self.camera.reset_height();
                         self.hydrated.terrain_hydrated = true;
                     }
@@ -1498,6 +1500,7 @@ impl Client {
             self.hydrated.hud_failed = false;
             if !self.custom_terrain && self.hydrated.terrain_hydrated {
                 self.terrain = TerrainGrid::default();
+                self.effects.set_terrain(&self.terrain);
                 self.camera.reset_height();
                 self.hydrated.terrain_hydrated = false;
             }
@@ -1875,6 +1878,7 @@ impl Client {
     pub fn mount_terrain(&mut self, terrain: TerrainGrid) {
         self.custom_terrain = true;
         self.terrain = terrain;
+        self.effects.set_terrain(&self.terrain);
         self.camera.reset_height();
     }
 
@@ -2152,8 +2156,9 @@ impl Client {
                 code,
                 modifiers,
                 down,
+                repeat,
             } => {
-                self.on_key(at, code, modifiers, down)?;
+                self.on_key(at, code, modifiers, down, repeat)?;
                 Ok(None)
             }
             HostEvent::Pointer {
@@ -2186,9 +2191,13 @@ impl Client {
         code: &str,
         modifiers: Modifiers,
         down: bool,
+        repeat: bool,
     ) -> Result<bool, ClientError> {
         if down {
             self.flush_pending_scrub_seek(at)?;
+        }
+        if self.menu.settings_open() && down && repeat && code == "Escape" {
+            return Ok(true);
         }
         if self.menu.on_settings_key(
             code,
@@ -2354,7 +2363,7 @@ impl Client {
                 .seat
                 .and_then(|s| snap.frame.as_ref().and_then(|f| f.hero(s)))
                 .map(|h| h.observation().pos);
-            let route = match self.router.press_snapshot(chord, &snap) {
+            let route = match self.router.press_snapshot(chord, repeat, &snap) {
                 Ok(route) => route,
                 Err(_) => {
                     self.input_errors = self.input_errors.saturating_add(1);
@@ -2478,6 +2487,7 @@ impl Client {
             }
             KeyRoute::Quick(_)
             | KeyRoute::Ignored
+            | KeyRoute::Consumed
             | KeyRoute::Chat(_)
             | KeyRoute::Learn
             | KeyRoute::Aim(_)

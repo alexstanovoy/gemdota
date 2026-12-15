@@ -31,6 +31,7 @@ struct GpuFrame {
     cloud_params: vec4f,
     cloud_dirs: vec4f,
     counts: vec4u,
+    sim_offset: vec4f,
 }
 
 struct GpuPointLight {

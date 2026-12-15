@@ -268,6 +268,7 @@ impl LiveRig {
                         code,
                         modifiers: Modifiers::default(),
                         down: true,
+                        repeat: false,
                     },
                 )
                 .expect("key");

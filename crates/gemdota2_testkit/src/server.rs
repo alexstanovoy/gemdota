@@ -70,6 +70,15 @@ impl Server {
         })
     }
 
+    pub fn solo_cheats_with_spectators() -> Self {
+        Self::start(ServerOpts {
+            cheats: true,
+            spectators: Spectators::Open,
+            max_connections: Some(4),
+            ..solo_options()
+        })
+    }
+
     pub fn solo_with_spectators_recording(replay: std::path::PathBuf) -> Self {
         Self::start(ServerOpts {
             spectators: Spectators::Open,

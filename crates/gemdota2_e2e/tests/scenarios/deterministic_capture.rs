@@ -431,11 +431,39 @@ fn map_mid_day_radiant_fow() {
     let fogged_luma = luma_rgb(mean_rgb_center(&dire_as_rad));
     let spec_luma = luma_rgb(mean_rgb_center(&dire_as_spec));
     let lit_luma = luma_rgb(mean_rgb_center(&dire_as_dire));
+
+    // Probe an unseen map corner (neither Radiant nor Dire has vision): Spectator (Both Teams)
+    // must keep it fogged just like Radiant/Dire, not full all-vision.
+    let unseen_spot = [2000, 14500];
+    let unseen_as_spec = native
+        .capture(&cases::fow_probe_spec(
+            "fow_unseen_spot_spectator",
+            &fx.replay_path,
+            &fx.pack_dir,
+            CapturePerspective::Spectator,
+            unseen_spot,
+        ))
+        .expect("Spectator view of unseen corner");
+    let unseen_as_rad = native
+        .capture(&cases::fow_probe_spec(
+            "fow_unseen_spot_radiant",
+            &fx.replay_path,
+            &fx.pack_dir,
+            CapturePerspective::Radiant,
+            unseen_spot,
+        ))
+        .expect("Radiant view of unseen corner");
+    let unseen_spec_luma = luma_rgb(mean_rgb_center(&unseen_as_spec));
+    let unseen_rad_luma = luma_rgb(mean_rgb_center(&unseen_as_rad));
     expect(
-        (lit_luma > fogged_luma + 8.0, spec_luma > fogged_luma + 8.0),
+        (
+            lit_luma > fogged_luma + 8.0,
+            spec_luma > fogged_luma + 8.0,
+            (unseen_spec_luma - unseen_rad_luma).abs() < 2.0,
+        ),
         Expected::contract(
-            "Dire high ground is strictly darkened under Radiant FoW compared to Dire and Spectator views",
-            (true, true),
+            "Dire high ground is lit under Dire and Spectator (Radiant U Dire) vs Radiant FoW, and an unseen corner stays equally fogged under Spectator and Radiant",
+            (true, true, true),
         ),
     );
     if let Some(out) = capture_out_dir() {

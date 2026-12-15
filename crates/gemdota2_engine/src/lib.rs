@@ -51,7 +51,7 @@ pub mod api {
     pub use super::world::{
         ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, Occurrence,
         Perspective, ScanState, SceneBatch, SceneReader, SightCircle, TickContext, UnitSample,
-        Windup, World, WorldError, WorldFrame, ability_key, collect_team_sight,
+        Windup, World, WorldError, WorldFrame, ability_key, collect_perspective_sight,
         unit_controllable_by,
     };
     pub use dotaoss_core::ShopAccess;

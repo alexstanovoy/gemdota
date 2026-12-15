@@ -700,9 +700,6 @@ impl ApplicationHandler for WindowHost {
                         self.presenter.set_display_fullscreen(self.fullscreen);
                         return;
                     }
-                    if event.repeat && matches!(w3c_code.as_str(), "Tab" | "F1" | "F2" | "Escape") {
-                        return;
-                    }
                     let at = self.now();
                     if let Err(err) = self.presenter.on_event(
                         at,
@@ -714,6 +711,7 @@ impl ApplicationHandler for WindowHost {
                                 shift: self.modifiers.shift_key(),
                             },
                             down: event.state == ElementState::Pressed,
+                            repeat: event.repeat,
                         },
                     ) {
                         tracing::warn!(error = %err, "key input error");

@@ -1164,12 +1164,10 @@ impl MatchHud {
             // via `dotaoss_core::SightBlock` when `MatchHud` runs standalone without `PureClient`).
             if let Some(shared_fog) = &self.minimap_fog {
                 fog = shared_fog.clone();
-            } else if let Perspective::Team(viewer) = frame.perspective()
-                && !frame.all_vision()
-            {
+            } else if !frame.all_vision() {
                 const GRID: u8 = 16;
                 let mut alpha = alloc::vec![135u8; usize::from(GRID) * usize::from(GRID)];
-                let sources = crate::api::collect_team_sight(frame, viewer);
+                let sources = crate::api::collect_perspective_sight(frame, frame.perspective());
                 let (terrain, pits, forest) =
                     self.sight
                         .sync(frame.map_id(), frame.felled_trees(), frame.planted_trees());

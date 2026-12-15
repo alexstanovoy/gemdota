@@ -526,6 +526,7 @@ impl<'a> Upload<'a> {
             }
         }
 
+        renderer.set_world_sim_offset(sim_offset_q16);
         stats.uploaded_materials = all_mats.len();
         stats.terrain_materials = terrain_mats.len();
         stats.water_materials = water_mats.len();

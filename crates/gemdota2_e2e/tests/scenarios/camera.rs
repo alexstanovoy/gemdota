@@ -205,6 +205,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
             "ArrowRight",
             gemdota2_present::Modifiers::default(),
             true,
+            false,
         )
         .unwrap();
     expect(
@@ -219,6 +220,7 @@ fn shared_presenter_routes_live_camera_keyboard_and_pointer_orders() {
             at(1_000_000_000),
             "ArrowRight",
             gemdota2_present::Modifiers::default(),
+            false,
             false,
         )
         .unwrap();
@@ -427,6 +429,74 @@ fn smooth_camera_height_matches_dota_7029_grid_smoothing_and_rate_independence()
         Expected::contract(
             "followed hero tracks direct ground Z at hero position",
             i64::from(Fixed::from_int(384).raw),
+        ),
+    );
+}
+
+#[test]
+fn camera_projection_matches_dota_7029_four_point_calibration() {
+    // 4-ward calibration from live Dota 2 (1920x1080, pitch 60 deg, yaw 90 deg, distance 1134,
+    // eye = (-3900, -4067, 1142.35437), fitted marker height = 116.0).
+    let viewport = [1920_u32, 1080_u32];
+    let terrain = TerrainGrid::flat(Fixed {
+        raw: (160.281_56 * 65536.0) as i32,
+    });
+    let rig = CameraRig::new(at(0), Vec2::from_ints(-3900, -3500));
+    // Verify default focal length projects all 4 calibrated points within 4 px at distance 1134.
+    let default_cam = rig
+        .camera(at(0), viewport, &terrain, None)
+        .expect("default camera");
+    let focal_px = (default_cam.focal_q6() >> 6) as u32;
+    let cam = gemdota2_engine::api::Camera::new(
+        gemdota2_engine::api::WorldPoint::from_raw([
+            (-3900.0 * 65536.0) as i64,
+            (-4067.0 * 65536.0) as i64,
+            (1142.354_37 * 65536.0) as i64,
+        ]),
+        rig.yaw(),
+        rig.pitch(),
+        viewport,
+        focal_px,
+    )
+    .expect("calibrated camera");
+
+    let cases: [(&str, [f64; 3], [f64; 2]); 4] = [
+        (
+            "left",
+            [-4500.0, -3500.0, 160.706 + 116.0],
+            [481.628, 494.865],
+        ),
+        (
+            "right",
+            [-3300.0, -3500.0, 128.0 + 116.0],
+            [1430.941, 506.772],
+        ),
+        (
+            "near",
+            [-3900.0, -3850.0, 128.0 + 116.0],
+            [962.288, 784.575],
+        ),
+        ("far", [-3900.0, -3150.0, 128.0 + 116.0], [961.304, 306.358]),
+    ];
+    let mut max_err = 0.0_f64;
+    for (name, world, expected_px) in cases {
+        let (px_q6, _) = cam
+            .project_screen_q6([
+                (world[0] * 65536.0) as i64,
+                (world[1] * 65536.0) as i64,
+                (world[2] * 65536.0) as i64,
+            ])
+            .unwrap_or_else(|| panic!("project {name}"));
+        let dx = f64::from(px_q6[0]) / 64.0 - expected_px[0];
+        let dy = f64::from(px_q6[1]) / 64.0 - expected_px[1];
+        let err = (dx * dx + dy * dy).sqrt();
+        max_err = max_err.max(err);
+    }
+    expect(
+        (focal_px, max_err <= 4.0),
+        Expected::contract(
+            "default camera focal ratio (767_593 -> 829 px at 1080p) projects all 4 calibration points within 4 px",
+            (829, true),
         ),
     );
 }

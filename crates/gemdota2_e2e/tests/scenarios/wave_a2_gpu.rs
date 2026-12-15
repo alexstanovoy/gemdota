@@ -123,6 +123,7 @@ fn resize_preserves_hud_and_scene() {
                 code: "Tab",
                 modifiers: Modifiers::default(),
                 down: true,
+                repeat: false,
             },
         )
         .unwrap();

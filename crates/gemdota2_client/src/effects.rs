@@ -26,6 +26,7 @@ use gemdota2_particles::{
     Quat, Start as FxStart, Vec3 as FxVec3,
     bridge::{SystemDefinition, Update as FxUpdate},
     emit::Mode as EmitMode,
+    geometry::{Terrain as FxTerrain, Trace as FxTrace},
     gpu::{Particle, State as FxGpuState},
 };
 use std::{
@@ -122,6 +123,100 @@ impl LiveEffect {
     }
 }
 
+/// Heightfield-backed `gemdota2_particles::geometry::Terrain` implementation for ground-placed
+/// and world-colliding stock `.vpcf` particle operators (`C_OP_MovementPlaceOnGround`,
+/// `C_INIT_PositionPlaceOnGround`, `C_OP_WorldTraceConstraint`).
+#[derive(Debug)]
+struct TerrainGridTrace(TerrainGrid);
+
+impl TerrainGridTrace {
+    fn fixed_xy(x: f32, y: f32) -> Vec2 {
+        const MIN_RAW: f32 = i32::MIN as f32;
+        const MAX_RAW: f32 = i32::MAX as f32;
+        Vec2 {
+            x: Fixed {
+                raw: libm::roundf(x * 65536.0).clamp(MIN_RAW, MAX_RAW) as i32,
+            },
+            y: Fixed {
+                raw: libm::roundf(y * 65536.0).clamp(MIN_RAW, MAX_RAW) as i32,
+            },
+        }
+    }
+
+    fn height(&self, x: f32, y: f32) -> f32 {
+        self.0.height_at(Self::fixed_xy(x, y)).raw as f32 / 65536.0
+    }
+
+    fn normal(&self, x: f32, y: f32) -> FxVec3 {
+        const STEP: f32 = 16.0;
+        const INV_2STEP: f32 = 1.0 / (2.0 * STEP);
+        let dz_dx = (self.height(x + STEP, y) - self.height(x - STEP, y)) * INV_2STEP;
+        let dz_dy = (self.height(x, y + STEP) - self.height(x, y - STEP)) * INV_2STEP;
+        let nx = -dz_dx;
+        let ny = -dz_dy;
+        let inv_len = 1.0 / libm::sqrtf(nx * nx + ny * ny + 1.0);
+        FxVec3::new(nx * inv_len, ny * inv_len, inv_len)
+    }
+}
+
+impl FxTerrain for TerrainGridTrace {
+    fn trace(&self, start: FxVec3, end: FxVec3) -> FxTrace {
+        if !start.is_finite() || !end.is_finite() {
+            return FxTrace::Miss;
+        }
+        let delta = end - start;
+        let horiz_sq = delta.x * delta.x + delta.y * delta.y;
+        if horiz_sq < 1e-6 {
+            let z_ground = self.height(start.x, start.y);
+            let z_lo = start.z.min(end.z) - 1e-2;
+            let z_hi = start.z.max(end.z) + 1e-2;
+            if z_ground >= z_lo && z_ground <= z_hi {
+                return FxTrace::Hit {
+                    position: FxVec3::new(start.x, start.y, z_ground),
+                    normal: self.normal(start.x, start.y),
+                };
+            }
+            return FxTrace::Miss;
+        }
+        let steps = (libm::ceilf(libm::sqrtf(horiz_sq) / 32.0) as usize).clamp(1, 64);
+        let mut prev_t = 0.0_f32;
+        let mut prev_diff = start.z - self.height(start.x, start.y);
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let p = start + delta * t;
+            let diff = p.z - self.height(p.x, p.y);
+            let crossed =
+                (prev_diff >= -1e-2 && diff <= 1e-2) || (prev_diff <= 1e-2 && diff >= -1e-2);
+            if crossed {
+                let mut lo = prev_t;
+                let mut hi = t;
+                let mut lo_diff = prev_diff;
+                for _ in 0..6 {
+                    let mid = 0.5 * (lo + hi);
+                    let mp = start + delta * mid;
+                    let mid_diff = mp.z - self.height(mp.x, mp.y);
+                    if (lo_diff >= 0.0 && mid_diff <= 0.0) || (lo_diff <= 0.0 && mid_diff >= 0.0) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                        lo_diff = mid_diff;
+                    }
+                }
+                let hit_t = 0.5 * (lo + hi);
+                let hp = start + delta * hit_t;
+                let z = self.height(hp.x, hp.y);
+                return FxTrace::Hit {
+                    position: FxVec3::new(hp.x, hp.y, z),
+                    normal: self.normal(hp.x, hp.y),
+                };
+            }
+            prev_t = t;
+            prev_diff = diff;
+        }
+        FxTrace::Miss
+    }
+}
+
 /// Pure-CPU effect and particle control-point stage feeding the GPU `Evaluator`.
 #[derive(Default)]
 pub struct EffectStage {
@@ -133,6 +228,7 @@ pub struct EffectStage {
     unit_projectile_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
     selection_defs: BTreeMap<String, Arc<SystemDefinition>>,
     selection_sprites: BTreeMap<String, Vec<Option<SystemSpriteSpec>>>,
+    terrain_handle: Option<Arc<dyn FxTerrain>>,
     active: VecDeque<LiveEffect>,
     next_projectile_id: u64,
     next_selection_id: u64,
@@ -163,6 +259,14 @@ impl EffectStage {
     #[must_use]
     pub fn evicted_effects(&self) -> u64 {
         self.evicted_effects
+    }
+
+    pub fn set_terrain(&mut self, terrain: &TerrainGrid) {
+        let handle: Arc<dyn FxTerrain> = Arc::new(TerrainGridTrace(terrain.clone()));
+        for effect in &mut self.active {
+            effect.points.set_terrain(Arc::clone(&handle));
+        }
+        self.terrain_handle = Some(handle);
     }
 
     pub fn clear_active(&mut self) {
@@ -313,7 +417,10 @@ impl EffectStage {
         saw_pending || proj_pending || sel_pending
     }
 
-    fn push_live_effect(&mut self, effect: LiveEffect) {
+    fn push_live_effect(&mut self, mut effect: LiveEffect) {
+        if let Some(handle) = &self.terrain_handle {
+            effect.points.set_terrain(Arc::clone(handle));
+        }
         let (cap, same_category): (usize, fn(&LiveEffect) -> bool) = match effect.binding {
             EffectBinding::Cast { .. } => (MAX_ACTIVE_CAST_EFFECTS, LiveEffect::is_cast),
             EffectBinding::Projectile { .. } => {
@@ -335,6 +442,9 @@ impl EffectStage {
     }
 
     pub fn observe_tick(&mut self, terrain: &TerrainGrid, ctx: &TickContext<'_>) {
+        if self.terrain_handle.is_none() {
+            self.set_terrain(terrain);
+        }
         if let Some(game_time) = ctx.game_time() {
             self.retire_before(game_time);
         }
@@ -439,6 +549,9 @@ impl EffectStage {
             selection,
         } = ctx;
         let combat_meta = selection.combat_meta;
+        if self.terrain_handle.is_none() {
+            self.set_terrain(terrain);
+        }
 
         // 1. Spawn / update projectile-bound live effects from real `WorldView.projectiles`
         //    (interpolated by `header().fraction`, using cooked `.vmdl_c` attachment heights).
@@ -620,7 +733,7 @@ impl EffectStage {
                 live_selections.insert((uid, is_hover));
                 let xy = world_overlay::interpolated_unit_xy(&unit);
                 let ring_radius = world_overlay::unit_ring_radius(obs, combat_meta);
-                let pos = ring_ground_pos(xy, ring_radius, terrain);
+                let pos = world_pos(xy, terrain);
                 let quat = terrain_normal_quat(xy, terrain);
                 let cp1_rgb = selection_ring_cp1(frame, obs, selection.seat, selection.viewer_team);
                 let apply_sel_cps = |points: &mut ControlPoints| {
@@ -904,40 +1017,6 @@ fn world_pos(xy: Vec2, terrain: &TerrainGrid) -> [f32; 3] {
         xy.y.raw as f32 / 65536.0,
         z.raw as f32 / 65536.0,
     ]
-}
-
-/// Sample the highest terrain elevation across a unit's `RingRadius` footprint so a
-/// ground-projected selection ring clears local cobbles and ramp edges cleanly.
-fn ring_ground_pos(xy: Vec2, ring_radius: f32, terrain: &TerrainGrid) -> [f32; 3] {
-    let mut pos = world_pos(xy, terrain);
-    let r_q16 = (ring_radius * 65536.0) as i32;
-    let d_q16 = (ring_radius * 0.707_106_77 * 65536.0) as i32;
-    for (dx, dy) in [
-        (r_q16, 0),
-        (-r_q16, 0),
-        (0, r_q16),
-        (0, -r_q16),
-        (d_q16, d_q16),
-        (-d_q16, d_q16),
-        (d_q16, -d_q16),
-        (-d_q16, -d_q16),
-    ] {
-        let z = terrain
-            .height_at(Vec2 {
-                x: Fixed {
-                    raw: xy.x.raw.saturating_add(dx),
-                },
-                y: Fixed {
-                    raw: xy.y.raw.saturating_add(dy),
-                },
-            })
-            .raw as f32
-            / 65536.0;
-        if z > pos[2] {
-            pos[2] = z;
-        }
-    }
-    pos
 }
 
 fn facing_quat(angle: Angle) -> Quat {
@@ -1508,5 +1587,49 @@ mod tests {
         assert_eq!(self_pts[CpIndex::ORIGIN].pos, caster);
         assert_eq!(self_pts[cp1].pos, caster);
         assert_eq!(self_pts[cp2].pos, caster + FxVec3::new(315.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn terrain_grid_trace_hits_flat_and_sloped_ground_with_unit_normals() {
+        let flat = TerrainGridTrace(TerrainGrid::flat(Fixed::from_int(128)));
+        match flat.trace(
+            FxVec3::new(100.0, 200.0, 512.0),
+            FxVec3::new(100.0, 200.0, -512.0),
+        ) {
+            FxTrace::Hit { position, normal } => {
+                assert!((position.z - 128.0).abs() < 1e-3);
+                assert!((normal - FxVec3::Z).length() < 1e-4);
+            }
+            other => panic!("expected vertical ground hit, got {other:?}"),
+        }
+        assert_eq!(
+            flat.trace(FxVec3::new(0.0, 0.0, 400.0), FxVec3::new(0.0, 0.0, 200.0)),
+            FxTrace::Miss
+        );
+        // Sloped terrain: z = 128 at x=0, z = 256 at x=256 (slope dz/dx = 0.5).
+        let grid = TerrainGrid::from_heights(
+            Vec2::from_ints(0, 0),
+            Fixed::from_int(256),
+            [2, 2],
+            vec![
+                Fixed::from_int(128).raw,
+                Fixed::from_int(256).raw,
+                Fixed::from_int(128).raw,
+                Fixed::from_int(256).raw,
+            ],
+        )
+        .unwrap();
+        let sloped = TerrainGridTrace(grid);
+        match sloped.trace(
+            FxVec3::new(128.0, 128.0, 400.0),
+            FxVec3::new(128.0, 128.0, 0.0),
+        ) {
+            FxTrace::Hit { position, normal } => {
+                assert!((position.z - 192.0).abs() < 1e-2);
+                assert!(normal.is_normalized());
+                assert!(normal.x < -0.3 && normal.z > 0.8);
+            }
+            other => panic!("expected sloped ground hit, got {other:?}"),
+        }
     }
 }

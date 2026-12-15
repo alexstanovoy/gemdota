@@ -3,9 +3,7 @@
 //! pits, flying vision, felled trees, and planted trees), shared with the Minimap FoW overlay.
 use dotaoss_core::{PitZone, SightBlock, Terrain};
 use dotaoss_proto::{Fixed, MapId, Vec2};
-use gemdota2_engine::api::{
-    Perspective, SightCircle, SightEvaluator, WorldFrame, collect_team_sight,
-};
+use gemdota2_engine::api::{SightCircle, SightEvaluator, WorldFrame, collect_perspective_sight};
 use gemdota2_ui::hud::MinimapFog;
 
 /// Resolution of the R8 visibility mask (`256 x 256` = 64 KiB).
@@ -82,18 +80,13 @@ impl FogGrid {
         fog_bounds: Option<[f32; 4]>,
     ) -> Option<FogPatch> {
         let key = match (frame, fog_bounds) {
-            (Some(f), Some(bounds))
-                if !f.all_vision()
-                    && let Perspective::Team(team) = f.perspective() =>
-            {
-                CacheKey::Team {
-                    map_id: f.map_id(),
-                    bounds_bits: bounds.map(f32::to_bits),
-                    sources: collect_team_sight(f, team),
-                    felled: f.felled_trees().to_vec(),
-                    planted: f.planted_trees().to_vec(),
-                }
-            }
+            (Some(f), Some(bounds)) if !f.all_vision() => CacheKey::Team {
+                map_id: f.map_id(),
+                bounds_bits: bounds.map(f32::to_bits),
+                sources: collect_perspective_sight(f, f.perspective()),
+                felled: f.felled_trees().to_vec(),
+                planted: f.planted_trees().to_vec(),
+            },
             _ => CacheKey::Clear,
         };
         if self.initialized && self.last_key.as_ref() == Some(&key) {
@@ -135,7 +128,7 @@ impl FogGrid {
         fog_bounds: [f32; 4],
     ) -> Option<MinimapFog> {
         let frame = frame?;
-        if frame.all_vision() || !matches!(frame.perspective(), Perspective::Team(_)) {
+        if frame.all_vision() {
             return None;
         }
         let side = self.size as usize;

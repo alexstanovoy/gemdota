@@ -199,7 +199,7 @@ struct TerrainPixel {
 
 fn shade_terrain(i: TerrainInterpolants, front: bool) -> TerrainPixel {
     let m = materials[i.material];
-    let ws = i.world * 0.0078125;
+    let ws = vec3f(i.world.xy - frame.sim_offset.xy, i.world.z) * 0.0078125;
     let uv_x = vec2f(ws.y, -ws.z);
     let uv_y = vec2f(ws.x, -ws.z);
     let uv_z = vec2f(ws.x, -ws.y);
