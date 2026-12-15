@@ -568,9 +568,6 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
             }
         }
         hud_art.heroes = hero_art_map.into_values().collect();
-        if install.contains("scripts/npc/npc_heroes.txt") {
-            schedule_kv_tree(&install, &mut plan, "scripts/npc/npc_heroes.txt")?;
-        }
 
         let ability_ids: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
             .iter()
@@ -706,8 +703,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     // 5. Particles & 6. Audio for participating heroes & abilities.
-    let mut hero_scripts = Vec::new();
-    let mut ability_scripts = Vec::new();
+    let mut cook_hero_scripts = Vec::new();
     let mut ability_particles = Vec::new();
     let mut sound_bank = None;
     let mut sound_count = 0usize;
@@ -787,9 +783,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
                     .map_err(|_| Error::Invalid("ability KV depth limit"))?;
             }
         }
-        if options.include_audio || options.include_particles || !selected_heroes.is_empty() {
-            plan.sound_file(&script_path)?;
-            hero_scripts.push(NamedPath {
+        if options.include_audio {
+            cook_hero_scripts.push(NamedPath {
                 name: hero_name.clone(),
                 path: script_path,
             });
@@ -819,23 +814,16 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         }
     }
 
-    if options.include_audio
-        || options.include_particles
-        || !selected_heroes.is_empty()
-        || unit_count > 0
-    {
-        for script_root in [
-            "scripts/npc/npc_heroes.txt",
-            "scripts/npc/npc_units.txt",
-            "scripts/npc/npc_abilities.txt",
-            "scripts/npc/items.txt",
-        ] {
-            if install.contains(script_root) {
-                schedule_kv_tree(&install, &mut plan, script_root)?;
-                ability_scripts.push(script_root.to_owned());
-            }
-        }
-    }
+    let mut hero_meta: Vec<crate::HeroScriptMeta> = if options.include_hud {
+        catalog
+            .iter()
+            .filter_map(|unit| unit.hero_meta.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    hero_meta.sort_by(|a, b| a.key.cmp(&b.key));
+    hero_meta.dedup_by(|a, b| a.key == b.key);
 
     if options.include_particles {
         let (child_counts, child_refs) = inspect_particle_roots(&install, &precached_particles);
@@ -871,7 +859,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
 
     if options.include_audio {
-        sound_bank = cook_sound_bank(&install, &hero_scripts, &mut plan, &mut sound_count)?;
+        sound_bank = cook_sound_bank(&install, &cook_hero_scripts, &mut plan, &mut sound_count)?;
     }
 
     let digest_refs: Vec<(&str, &Path)> = digest_files
@@ -908,8 +896,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         default_keymap,
         ability_specials,
         sound_bank,
-        ability_scripts,
-        hero_scripts,
+        hero_meta,
         ability_particles,
         ability_fx_params,
         appearances,
@@ -1241,43 +1228,6 @@ fn find_ability_particle(
 /// Count resident `Appearance` entries in a pack index.
 pub fn count_appearances(pack: &Pack) -> usize {
     pack.keys::<Appearance>().count()
-}
-
-fn schedule_kv_tree(install: &Install, plan: &mut Plan, root: &str) -> Result<()> {
-    let mut visited = BTreeSet::new();
-    let mut pending = vec![root.to_owned()];
-    while let Some(path) = pending.pop() {
-        if !visited.insert(path.clone()) || !install.contains(&path) {
-            continue;
-        }
-        if visited.len() > 1024 {
-            return Err(Error::Limit("NPC script includes"));
-        }
-        plan.sound_file(&path)?;
-        let bytes = install.read(&path)?;
-        let Ok(raw) = text(&bytes) else {
-            continue;
-        };
-        let Ok(tree) = parse_ordered(raw) else {
-            continue;
-        };
-        let parent_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        for (key, value) in tree.children() {
-            if key == "#base"
-                && let Some(inc) = value.as_str()
-            {
-                let child = if parent_dir.is_empty() {
-                    inc.to_owned()
-                } else {
-                    format!("{parent_dir}/{inc}")
-                };
-                if !visited.contains(&child) {
-                    pending.push(child);
-                }
-            }
-        }
-    }
-    Ok(())
 }
 
 fn resolve_item_icon_path(install: &Install, item_key: &str) -> Option<String> {

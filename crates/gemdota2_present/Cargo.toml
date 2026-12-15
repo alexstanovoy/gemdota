@@ -15,7 +15,6 @@ snapshot = [
     "gemdota2_draw/snapshot",
     "gemdota2_engine/snapshot",
     "gemdota2_render/snapshot",
-    "dep:blake3",
     "dep:dotaoss_core",
     "dep:libm",
     "dep:serde",
@@ -29,7 +28,7 @@ deterministic-render = [
 ]
 
 [dependencies]
-blake3 = { workspace = true, features = ["std"], optional = true }
+blake3 = { workspace = true, features = ["std"] }
 dotaoss_core = { workspace = true, optional = true }
 dotaoss_proto.workspace = true
 gemdota2_assets.workspace = true

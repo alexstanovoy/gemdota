@@ -317,6 +317,7 @@ impl Cosmetics {
             equipment,
             changes,
             portrait,
+            anim: unit.anim.clone(),
         })
     }
 

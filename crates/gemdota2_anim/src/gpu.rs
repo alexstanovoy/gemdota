@@ -280,6 +280,11 @@ impl<'a> Batch<'a> {
     pub fn workgroups(&self) -> u32 {
         self.count
     }
+    /// Inclusive valid sample time range `[first, last]` for this batch (`None` if empty).
+    #[must_use]
+    pub fn window(&self) -> Option<(crate::GameTime, crate::GameTime)> {
+        (self.count > 0 && self.first <= self.last).then_some((self.first, self.last))
+    }
     /// Four native u32 words for a 16-byte uniform. The host must apply subsequent
     /// events before sampling past their timestamp.
     pub fn sample(&self, at: crate::GameTime) -> Result<[u32; 4], Error> {

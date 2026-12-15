@@ -429,7 +429,7 @@ fn replay_pack_renders_on_vulkan_and_streams_to_web_client() {
     expect(
         (
             summary.heroes.len(),
-            desc.hero_scripts.len() >= 2,
+            desc.appearances.len() >= 2 && !desc.hero_meta.is_empty(),
             !desc.hud_layouts.is_empty(),
             !desc.fonts.is_empty(),
             desc.sound_bank.is_some(),

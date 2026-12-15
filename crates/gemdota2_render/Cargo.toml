@@ -54,6 +54,10 @@ web-sys = { workspace = true, features = ["HtmlCanvasElement"] }
 console_error_panic_hook.workspace = true
 
 [[example]]
+name = "frame_time"
+required-features = ["fixture"]
+
+[[example]]
 name = "web_probe"
 crate-type = ["cdylib"]
 required-features = ["snapshot"]

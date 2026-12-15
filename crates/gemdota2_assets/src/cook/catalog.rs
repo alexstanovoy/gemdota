@@ -3,13 +3,16 @@ use super::{
     Install,
     fields::{Fields, position, wide},
 };
-use crate::{Error, HeroId, Placement, Result, Scale, TemplateId};
+use crate::{
+    AnimBindings, AttackAnimData, CastAnimData, Error, HeroId, HeroScriptMeta, ModifierTier,
+    Placement, Result, Scale, TemplateId,
+};
 use heatel::{
     Budget,
     keyvalues::{Kv, parse_ordered_in, text},
     kv3::Value,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub struct UnitTemplate {
@@ -20,6 +23,8 @@ pub struct UnitTemplate {
     pub base_class: Option<String>,
     pub scale: Scale,
     pub placement: Option<Placement>,
+    pub anim: AnimBindings,
+    pub hero_meta: Option<HeroScriptMeta>,
 }
 
 #[derive(Default)]
@@ -31,23 +36,23 @@ pub struct Catalog {
 impl Catalog {
     pub fn read(install: &Install) -> Result<Self> {
         let mut budget = Budget::with_limit("template scripts", 128 << 20);
-        let mut tree = |path: &str| -> Result<Kv> {
-            let bytes = install.read(path)?;
+        let mut scripts = load_kv_with_includes(install, "scripts/npc/npc_units.txt", &mut budget)?;
+        scripts.extend(load_kv_with_includes(
+            install,
+            "scripts/npc/npc_heroes.txt",
+            &mut budget,
+        )?);
+        let abilities_doc = if install.contains("scripts/npc/npc_abilities.txt") {
+            let bytes = install.read("scripts/npc/npc_abilities.txt")?;
             budget.charge(bytes.len())?;
-            Ok(parse_ordered_in(text(&bytes)?, &mut budget)?)
+            Some(parse_ordered_in(text(&bytes)?, &mut budget)?)
+        } else {
+            None
         };
-        let heroes = tree("scripts/npc/npc_heroes.txt")?;
-        let mut scripts = vec![tree("scripts/npc/npc_units.txt")?];
-        for (_, include) in heroes.children().iter().filter(|(key, _)| key == "#base") {
-            let path = include
-                .as_str()
-                .ok_or(Error::Invalid("hero script include"))?;
-            if scripts.len() > 4096 {
-                return Err(Error::Limit("hero scripts"));
-            }
-            scripts.push(tree(&format!("scripts/npc/{path}"))?);
-        }
-        scripts.push(heroes);
+        let global_abilities = abilities_doc
+            .as_ref()
+            .and_then(|doc| doc.get("DOTAAbilities"));
+
         let mut definitions = BTreeMap::new();
         for script in &scripts {
             for group in ["DOTAUnits", "DOTAHeroes"] {
@@ -80,6 +85,8 @@ impl Catalog {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
             let scale = scale(inherit(&definitions, name, "ModelScale")?.unwrap_or("1"))?;
+            let anim = extract_anim_bindings(&definitions, name, entry, global_abilities)?;
+            let hero_meta = hero.map(|id| extract_hero_meta(name, id.value(), entry));
             catalog.templates.push(UnitTemplate {
                 id: TemplateId::named(name),
                 name: name.to_owned(),
@@ -88,6 +95,8 @@ impl Catalog {
                 model,
                 scale,
                 placement: None,
+                anim,
+                hero_meta,
             });
         }
         Ok(catalog)
@@ -140,12 +149,49 @@ impl Catalog {
                     model: Some(model.to_owned()),
                     scale: Scale { q16: 1 << 16 },
                     placement: Some(placement),
+                    anim: AnimBindings::default(),
+                    hero_meta: None,
                 });
             }
         }
         self.templates.extend(additions);
         Ok(())
     }
+}
+
+fn load_kv_with_includes(install: &Install, root: &str, budget: &mut Budget) -> Result<Vec<Kv>> {
+    let mut visited = BTreeSet::new();
+    let mut order = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        if !visited.insert(path.clone()) || !install.contains(&path) {
+            continue;
+        }
+        if visited.len() > 4096 {
+            return Err(Error::Limit("NPC scripts"));
+        }
+        let bytes = install.read(&path)?;
+        budget.charge(bytes.len())?;
+        let tree = parse_ordered_in(text(&bytes)?, budget)?;
+        let parent_dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        for (_, include) in tree.children().iter().filter(|(k, _)| k == "#base") {
+            let inc = include
+                .as_str()
+                .ok_or(Error::Invalid("NPC script include"))?;
+            let child = if parent_dir.is_empty() {
+                inc.to_owned()
+            } else {
+                format!("{parent_dir}/{inc}")
+            };
+            if !visited.contains(&child) {
+                pending.push(child);
+            }
+        }
+        order.push(tree);
+    }
+    // Included base scripts precede the root so root overrides take precedence in `definitions`.
+    order.reverse();
+    Ok(order)
 }
 
 fn inherit<'a>(
@@ -161,7 +207,10 @@ fn inherit<'a>(
         if let Some(text) = node.trimmed(key) {
             return Ok(Some(text));
         }
-        let Some(parent) = node.nonempty("BaseClass") else {
+        let Some(parent) = node
+            .nonempty("BaseClass")
+            .or_else(|| node.nonempty("include_keys_from"))
+        else {
             return Ok(None);
         };
         if parent == current {
@@ -170,6 +219,237 @@ fn inherit<'a>(
         current = parent;
     }
     Err(Error::Invalid("template inheritance"))
+}
+
+fn inherit_block<'a>(
+    definitions: &BTreeMap<&str, (bool, &'a Kv)>,
+    name: &str,
+    key: &str,
+) -> Result<Option<&'a Kv>> {
+    let mut current = name;
+    for _ in 0..64 {
+        let Some(&(_, node)) = definitions.get(current) else {
+            return Ok(None);
+        };
+        if let Some(block) = node.get(key).filter(|v| v.block().is_some()) {
+            return Ok(Some(block));
+        }
+        let Some(parent) = node
+            .nonempty("BaseClass")
+            .or_else(|| node.nonempty("include_keys_from"))
+        else {
+            return Ok(None);
+        };
+        if parent == current {
+            return Ok(None);
+        }
+        current = parent;
+    }
+    Err(Error::Invalid("template inheritance"))
+}
+
+fn parse_millionths(value: &str) -> Option<u32> {
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    if value.is_empty() || value == "." || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u32>().ok()?
+    };
+    let micros = fraction
+        .bytes()
+        .chain(std::iter::repeat(b'0'))
+        .take(6)
+        .fold(0_u32, |n, b| n * 10 + u32::from(b - b'0'));
+    let round = u32::from(fraction.as_bytes().get(6).is_some_and(|&b| b >= b'5'));
+    whole.checked_mul(1_000_000)?.checked_add(micros + round)
+}
+
+fn extract_tiers(
+    definitions: &BTreeMap<&str, (bool, &Kv)>,
+    name: &str,
+    field: &str,
+) -> Result<Vec<ModifierTier>> {
+    let Some(block) = inherit_block(definitions, name, field)? else {
+        return Ok(Vec::new());
+    };
+    let mut tiers = Vec::new();
+    for (tag, val) in block.children() {
+        if let Some(min) = val.as_str().and_then(|s| s.trim().parse::<u16>().ok()) {
+            tiers.push(ModifierTier {
+                threshold_q16: u32::from(min) << 16,
+                modifier: tag.clone(),
+            });
+        }
+    }
+    tiers.sort_by(|a, b| {
+        a.threshold_q16
+            .cmp(&b.threshold_q16)
+            .then_with(|| a.modifier.cmp(&b.modifier))
+    });
+    tiers.truncate(32);
+    Ok(tiers)
+}
+
+fn lookup_kv_ci<'a>(table: &'a Kv, key: &str) -> Option<&'a Kv> {
+    table.get(key).or_else(|| {
+        table
+            .block()?
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, row)| row)
+    })
+}
+
+fn resolve_cast_anim(global: &Kv, unit: &Kv, key: &str) -> Option<CastAnimData> {
+    let local_defs = unit.get("AbilityDefinitions");
+    let mut cursor = key;
+    let mut rows: [Option<&Kv>; 32] = [None; 32];
+    let mut used = 0usize;
+    while !cursor.is_empty() && used + 2 <= rows.len() {
+        let local = local_defs.and_then(|d| lookup_kv_ci(d, cursor));
+        let shared = lookup_kv_ci(global, cursor);
+        if local.is_none() && shared.is_none() {
+            break;
+        }
+        if [local, shared]
+            .into_iter()
+            .flatten()
+            .any(|row| rows[..used].iter().flatten().any(|&r| std::ptr::eq(r, row)))
+        {
+            break;
+        }
+        rows[used] = local;
+        rows[used + 1] = shared;
+        used += 2;
+        cursor = [local, shared]
+            .into_iter()
+            .flatten()
+            .find_map(|row| {
+                ["_base", "BaseClass"]
+                    .into_iter()
+                    .find_map(|f| row.nonempty(f))
+            })
+            .unwrap_or_default();
+    }
+    if used == 0 {
+        return None;
+    }
+    let field = |name: &str| {
+        rows[..used]
+            .iter()
+            .copied()
+            .flatten()
+            .chain(global.get("ability_base"))
+            .find_map(|row| row.get(name)?.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let gesture = match field("AbilityCastGestureSlot") {
+        None => None,
+        Some("DEFAULT") => Some(0),
+        Some("ABSOLUTE") => Some(1),
+        Some("ATTACK") => Some(2),
+        Some(_) => return None,
+    };
+    let points_us: Vec<u32> = field("AbilityCastPoint")
+        .unwrap_or_default()
+        .split_ascii_whitespace()
+        .filter_map(parse_millionths)
+        .take(32)
+        .collect();
+    let playback_millionths = field("AnimationPlaybackRate")
+        .and_then(parse_millionths)
+        .filter(|&v| v > 0)
+        .unwrap_or(1_000_000);
+    Some(CastAnimData {
+        ability: key.to_owned(),
+        cast: field("AbilityCastAnimation").map(str::to_owned),
+        behavior: field("AbilityBehavior").map(str::to_owned),
+        channel: field("AbilityChannelAnimation").map(str::to_owned),
+        gesture,
+        playback_millionths,
+        ignores_model_scale: field("AnimationIgnoresModelScale") == Some("1"),
+        points_us,
+    })
+}
+
+fn extract_anim_bindings(
+    definitions: &BTreeMap<&str, (bool, &Kv)>,
+    name: &str,
+    entry: &Kv,
+    global_abilities: Option<&Kv>,
+) -> Result<AnimBindings> {
+    let point_us = inherit(definitions, name, "AttackAnimationPoint")?.and_then(parse_millionths);
+    let range_tiers = extract_tiers(definitions, name, "AttackRangeActivityModifiers")?;
+    let speed_tiers = extract_tiers(definitions, name, "AttackSpeedActivityModifiers")?;
+
+    let mut casts = Vec::new();
+    if let Some(global) = global_abilities {
+        let mut ability_keys = BTreeSet::new();
+        for (k, v) in entry.children() {
+            if k.strip_prefix("Ability")
+                .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+                && let Some(ab) = v.as_str().map(str::trim).filter(|s| !s.is_empty())
+            {
+                ability_keys.insert(ab.to_owned());
+            }
+        }
+        for (ab_name, _) in entry.children_of("AbilityDefinitions") {
+            if !ab_name.is_empty() {
+                ability_keys.insert(ab_name.clone());
+            }
+        }
+        for ab_key in ability_keys.into_iter().take(256) {
+            if let Some(row) = resolve_cast_anim(global, entry, &ab_key) {
+                casts.push(row);
+            }
+        }
+    }
+
+    Ok(AnimBindings {
+        attack: AttackAnimData {
+            point_us,
+            range_tiers,
+            speed_tiers,
+        },
+        casts,
+    })
+}
+
+fn extract_hero_meta(key: &str, dota_id: u16, entry: &Kv) -> HeroScriptMeta {
+    let mut complexity = 0u8;
+    let mut role_names = String::new();
+    let mut role_levels = String::new();
+    let mut similar_dota_ids = Vec::new();
+    for (k, v) in entry.children() {
+        let Some(val) = v.as_str() else {
+            continue;
+        };
+        if k.eq_ignore_ascii_case("Complexity") {
+            complexity = val.trim().parse::<u8>().unwrap_or(0);
+        } else if k.eq_ignore_ascii_case("Role") {
+            role_names = val.trim().to_owned();
+        } else if k.eq_ignore_ascii_case("Rolelevels") {
+            role_levels = val.trim().to_owned();
+        } else if k.eq_ignore_ascii_case("SimilarHeroes") {
+            similar_dota_ids = val
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u16>().ok())
+                .take(32)
+                .collect();
+        }
+    }
+    HeroScriptMeta {
+        key: key.to_owned(),
+        dota_id,
+        complexity,
+        role_names,
+        role_levels,
+        similar_dota_ids,
+    }
 }
 
 /// Unit scales are decimal strings. Round exactly once to Q16.16.

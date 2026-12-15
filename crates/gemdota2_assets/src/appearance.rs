@@ -47,6 +47,64 @@ impl Selection {
     }
 }
 
+/// Cooked threshold modifier tier (`AttackRangeActivityModifiers` / `AttackSpeedActivityModifiers`)
+/// stored in Q16.16 fixed-point units so runtime builds `AttackBinding` without KV parsing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModifierTier {
+    pub threshold_q16: u32,
+    pub modifier: String,
+}
+wire!(ModifierTier {
+    threshold_q16,
+    modifier
+});
+
+/// Cooked per-template attack animation point and threshold tiers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttackAnimData {
+    pub point_us: Option<u32>,
+    pub range_tiers: Vec<ModifierTier>,
+    pub speed_tiers: Vec<ModifierTier>,
+}
+wire!(AttackAnimData {
+    point_us,
+    range_tiers,
+    speed_tiers
+});
+
+/// Cooked per-ability cast/channel animation binding resolved from Valve NPC KV scripts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CastAnimData {
+    pub ability: String,
+    pub cast: Option<String>,
+    pub behavior: Option<String>,
+    pub channel: Option<String>,
+    /// `0 = Default`, `1 = Absolute`, `2 = Attack`, `None = Base slot`.
+    pub gesture: Option<u8>,
+    /// `AnimationPlaybackRate` numerator over `1_000_000` (`1_000_000 = Rate::NORMAL`).
+    pub playback_millionths: u32,
+    pub ignores_model_scale: bool,
+    pub points_us: Vec<u32>,
+}
+wire!(CastAnimData {
+    ability,
+    cast,
+    behavior,
+    channel,
+    gesture,
+    playback_millionths,
+    ignores_model_scale,
+    points_us
+});
+
+/// Cooked per-template attack and cast/channel animation bindings (zero runtime KV parsing).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnimBindings {
+    pub attack: AttackAnimData,
+    pub casts: Vec<CastAnimData>,
+}
+wire!(AnimBindings { attack, casts });
+
 #[derive(Debug)]
 pub struct Appearance {
     pub template: TemplateId,
@@ -57,6 +115,7 @@ pub struct Appearance {
     pub equipment: Vec<Equipment>,
     pub changes: Vec<Visual>,
     pub portrait: Option<Portrait>,
+    pub anim: AnimBindings,
 }
 wire!(Appearance {
     template,
@@ -66,7 +125,8 @@ wire!(Appearance {
     base,
     equipment,
     changes,
-    portrait
+    portrait,
+    anim
 });
 
 #[derive(Debug)]
@@ -281,6 +341,22 @@ impl Appearance {
             && let Some(bg_id) = p.validate()?
         {
             refs.push(bg_id);
+        }
+        if self.anim.attack.range_tiers.len() > 32
+            || self.anim.attack.speed_tiers.len() > 32
+            || self.anim.casts.len() > 256
+        {
+            return Err(Error::Invalid("animation bindings"));
+        }
+        for row in &self.anim.casts {
+            if row.ability.is_empty()
+                || row.ability.len() > 256
+                || row.playback_millionths == 0
+                || row.gesture.is_some_and(|g| g > 2)
+                || row.points_us.len() > 32
+            {
+                return Err(Error::Invalid("cast animation binding"));
+            }
         }
         Ok(refs)
     }

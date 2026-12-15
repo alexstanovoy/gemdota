@@ -4,15 +4,20 @@ use crate::hydrate::{self, Hydrated};
 use dotaoss_proto::{
     AbilityId, ActivityFlags, EntityId, Fixed, SlotId, StatusFlags, UnitActionPhase, UnitTemplateId,
 };
+#[cfg(any(test, feature = "snapshot"))]
+use gemdota2_anim::gpu as anim_gpu;
 use gemdota2_anim::{
-    ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator, AttackBinding, AttackDistance,
-    AttackSpeed, CastBindings, CastFact, CastStage, DrawKey as AnimDrawKey, GameTime, InstanceId,
-    MatchId, ModifierId, OccurrenceId, Perspective, Phase, PoseSampler, Rate, Selection,
-    SequenceGraph, Slot, Span, Stop, Swing, Timing, gpu as anim_gpu,
+    AbilityAnimation, ActionTime, ActiveAction, ActivityId, Age, AnimIntent, Animator,
+    AttackBinding, AttackDistance, AttackSpeed, CastBindings, CastFact, CastStage,
+    DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots, InstanceId, MatchId, ModifierId,
+    OccurrenceId, Perspective, Phase, PoseSampler, Rate, Selection, SequenceGraph, Slot, Span,
+    Stop, Swing, Timing,
 };
-use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Descriptor, Link, Model, Pack};
+use gemdota2_assets::{Appearance, AssetKey, AssetState, Assets, Link, Model, Pack};
+#[cfg(any(test, feature = "snapshot"))]
+use gemdota2_draw::Bone;
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
+    ActorDraw, DrawKey, DrawPass, Instance, ResidencyKey, Transform as DrawTransform,
 };
 use gemdota2_engine::api::{
     ClientApp, PickMesh, Picker, TerrainGrid, UnitSample, WorldFrame, ability_key,
@@ -30,7 +35,13 @@ pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
 /// Fixed per-model GPU instance pool capacity for non-hero units (creeps, structures, summons).
 pub const UNIT_MODEL_POOL_CAPACITY: usize = 64;
 
+// Overlay slots 0..=2 belong to CastBindings gestures (Default, Absolute, Attack);
+// slot 3 belongs to ACT_DOTA_CONSTANT_LAYER.
+const GESTURE_SLOT_DEFAULT: u8 = 0;
+const GESTURE_SLOT_ABSOLUTE: u8 = 1;
+const GESTURE_SLOT_ATTACK: u8 = 2;
 const CONSTANT_OVERLAY_SLOT: u8 = 3;
+const _: () = assert!(CONSTANT_OVERLAY_SLOT > GESTURE_SLOT_ATTACK);
 
 /// One bone-merged wearable equipment specification attached to a base `ActorRig`.
 pub struct WearableSpec {
@@ -181,6 +192,7 @@ pub struct ActorAnim {
     pub template: UnitTemplateId,
     pub instance_key: InstanceKey,
     pub animator: Animator<'static>,
+    program_revision: u64,
     base_mode: BaseMode,
     base_rate_bp: u32,
     action: Option<(ActionKind, ActiveAction)>,
@@ -193,6 +205,7 @@ pub struct ActorAnim {
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
 pub struct LiveAnimatedActor<'a> {
     pub instance_key: InstanceKey,
+    pub program_revision: u64,
     pub animator: &'a Animator<'static>,
     pub rig: &'a ActorRig,
     pub staged_wearables: &'a [(u32, usize)],
@@ -205,6 +218,7 @@ impl ActorAnim {
             template,
             instance_key,
             animator: Animator::new_shared(Arc::clone(&rig.graph)),
+            program_revision: 1,
             base_mode: BaseMode::None,
             base_rate_bp: dotaoss_proto::ActivityView::NOMINAL_RATE_BP,
             action: None,
@@ -215,8 +229,13 @@ impl ActorAnim {
         }
     }
 
+    fn bump_program(&mut self) {
+        self.program_revision = self.program_revision.wrapping_add(1);
+    }
+
     fn reset(&mut self, rig: &ActorRig) {
         self.animator = Animator::new_shared(Arc::clone(&rig.graph));
+        self.bump_program();
         self.base_mode = BaseMode::None;
         self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
         self.action = None;
@@ -249,6 +268,7 @@ impl ActorAnim {
             if due.at >= at {
                 return;
             }
+            // Marker fires advance `latest_time()` without changing the compiled GPU program.
             if self.animator.fire(due).is_none() {
                 self.reset(rig);
                 return;
@@ -260,12 +280,11 @@ impl ActorAnim {
     fn stop_active_action(&mut self, at: GameTime, pose_errors: &mut u64) {
         if let Some((_, active)) = self.action.take()
             && active.handle.slot() != Slot::Base
-            && self
-                .animator
-                .stop(active.handle, at, Stop::Authored)
-                .is_err()
         {
-            *pose_errors = pose_errors.saturating_add(1);
+            match self.animator.stop(active.handle, at, Stop::Authored) {
+                Ok(()) => self.bump_program(),
+                Err(_) => *pose_errors = pose_errors.saturating_add(1),
+            }
         }
     }
 
@@ -288,7 +307,10 @@ impl ActorAnim {
                 timing,
             },
         ) {
-            Ok(_) => true,
+            Ok(_) => {
+                self.bump_program();
+                true
+            }
             Err(_) => {
                 *pose_errors = pose_errors.saturating_add(1);
                 false
@@ -296,24 +318,12 @@ impl ActorAnim {
         }
     }
 
-    fn drive(
-        &mut self,
-        rig: &ActorRig,
-        unit: &UnitSample<'_>,
-        frame: &WorldFrame<'_>,
-        pose_errors: &mut u64,
-    ) {
-        let obs = unit.observation();
-        let at = frame.game_time().animation();
-        self.instance_key = unit.key();
-        self.drain_markers(at, rig);
-        self.last_time = at;
-
+    fn ensure_constant_layer(&mut self, entity: EntityId, rig: &ActorRig, at: GameTime) {
         if !self.constant_started
             && let Some(constant) = rig.activities.constant
             && let Some(slot) = Slot::overlay(CONSTANT_OVERLAY_SLOT)
         {
-            let key = self.next_draw_key(obs.id, 99);
+            let key = self.next_draw_key(entity, 99);
             if self
                 .animator
                 .start(
@@ -332,327 +342,309 @@ impl ActorAnim {
                 .is_ok()
             {
                 self.constant_started = true;
+                self.bump_program();
             }
         }
+    }
 
-        let mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
-        let mods = mod_buf.as_slice();
-        let rate_bp = obs.activity.rate_bp.max(1);
-        let rate = rate_from_bp(rate_bp);
-
-        // 1. Death overrides all actions and locomotion.
-        if obs.hp <= 0 {
-            self.stop_active_action(at, pose_errors);
-            if self.base_mode != BaseMode::Dead
-                && let Some(die) = rig.activities.die
-                && self.start_base_activity(
-                    obs.id,
-                    die,
-                    mods,
-                    Phase::Death,
-                    Timing {
-                        at,
-                        age: Age::ZERO,
-                        rate: Rate::NORMAL,
-                    },
-                    pose_errors,
-                )
-            {
-                self.base_mode = BaseMode::Dead;
-                self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
-            }
-            return;
-        }
-
-        // 2. Forced movement / flail overrides actions and locomotion.
-        if obs.forced.is_some()
-            && let Some(flail) = rig.activities.flail
-        {
-            self.stop_active_action(at, pose_errors);
-            if self.base_mode != BaseMode::Flail
-                && self.start_base_activity(
-                    obs.id,
-                    flail,
-                    mods,
-                    Phase::Rest,
-                    Timing {
-                        at,
-                        age: Age::ZERO,
-                        rate: Rate::NORMAL,
-                    },
-                    pose_errors,
-                )
-            {
-                self.base_mode = BaseMode::Flail;
-                self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
-            }
-            return;
-        }
-
-        // 3. Stun / disabled overrides actions and locomotion.
-        if (obs.statuses.bits & StatusFlags::STUNNED) != 0
-            && let Some(disabled) = rig.activities.disabled
-        {
-            self.stop_active_action(at, pose_errors);
-            if self.base_mode != BaseMode::Disabled
-                && self.start_base_activity(
-                    obs.id,
-                    disabled,
-                    mods,
-                    Phase::Rest,
-                    Timing {
-                        at,
-                        age: Age::ZERO,
-                        rate: Rate::NORMAL,
-                    },
-                    pose_errors,
-                )
-            {
-                self.base_mode = BaseMode::Disabled;
-                self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
-            }
-            return;
-        }
-
-        let beats_per_second =
-            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(frame.rate().hz());
-        let phase_view = obs.action_phase;
-        let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
-        let elapsed_beats = phase_view.map_or(0, |p| p.elapsed);
-
-        // 4. Disclosed cast, channel, or attack actions via `CastBindings` / `AttackBinding`.
-        let mut action_owns_base = false;
-        match phase {
-            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => {
-                let recovery = phase == UnitActionPhase::CastBackswing;
-                let ability = obs.cast.and_then(|c| c.ability);
-                let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
-                let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
-                let timing = Timing { at, age, rate };
-                match (ability, self.action) {
-                    (
-                        Some(ab),
-                        Some((
-                            ActionKind::Cast {
-                                ability: prev,
-                                recovery: prev_rec,
-                            },
-                            active,
-                        )),
-                    ) if prev == ab => {
-                        if recovery != prev_rec {
-                            if active
-                                .reanchor(&mut self.animator, ActionTime::Elapsed(timing), recovery)
-                                .is_err()
-                            {
-                                *pose_errors = pose_errors.saturating_add(1);
-                            }
-                            self.action = Some((
-                                ActionKind::Cast {
-                                    ability: ab,
-                                    recovery,
-                                },
-                                active,
-                            ));
-                        }
-                        action_owns_base = active.handle.slot() == Slot::Base;
-                    }
-                    (Some(ab), _) if !recovery => {
-                        self.stop_active_action(at, pose_errors);
-                        let level = obs
-                            .abilities
-                            .iter()
-                            .find(|slot| slot.id == ab)
-                            .map_or(1, |slot| u32::from(slot.level.unwrap_or(1).max(1)));
-                        let key = self.next_draw_key(obs.id, 10);
-                        if let Ok(active) = rig.cast_bindings.start(
-                            &mut self.animator,
-                            CastFact {
-                                ability: Some(ability_key(ab)),
-                                stage: CastStage::Windup(level),
-                                modifiers: mods,
-                                key,
-                                time: ActionTime::Elapsed(timing),
-                            },
-                        ) {
-                            action_owns_base = active.handle.slot() == Slot::Base;
-                            if action_owns_base {
-                                self.base_mode = BaseMode::None;
-                            }
-                            self.action = Some((
-                                ActionKind::Cast {
-                                    ability: ab,
-                                    recovery: false,
-                                },
-                                active,
-                            ));
-                        }
-                    }
-                    (
-                        None,
-                        Some((
-                            ActionKind::Cast {
-                                ability: prev,
-                                recovery: prev_rec,
-                            },
-                            active,
-                        )),
-                    ) if recovery => {
-                        if !prev_rec {
-                            if active
-                                .reanchor(&mut self.animator, ActionTime::Elapsed(timing), true)
-                                .is_err()
-                            {
-                                *pose_errors = pose_errors.saturating_add(1);
-                            }
-                            self.action = Some((
-                                ActionKind::Cast {
-                                    ability: prev,
-                                    recovery: true,
-                                },
-                                active,
-                            ));
-                        }
-                        action_owns_base = active.handle.slot() == Slot::Base;
-                    }
-                    _ => {
-                        self.stop_active_action(at, pose_errors);
-                    }
-                }
-            }
-            UnitActionPhase::Channel => {
-                if let Some(ch) = obs.channel {
-                    let elapsed_micros = u64::from(ch.elapsed) * 1_000_000 / beats_per_second;
-                    let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
-                    let timing = Timing { at, age, rate };
-                    match self.action {
-                        Some((ActionKind::Channel { ability: prev }, active))
-                            if prev == ch.ability =>
-                        {
-                            action_owns_base = active.handle.slot() == Slot::Base;
-                        }
-                        _ => {
-                            self.stop_active_action(at, pose_errors);
-                            let key = self.next_draw_key(obs.id, 11);
-                            if let Ok(active) = rig.cast_bindings.start(
-                                &mut self.animator,
-                                CastFact {
-                                    ability: Some(ability_key(ch.ability)),
-                                    stage: CastStage::Channel,
-                                    modifiers: mods,
-                                    key,
-                                    time: ActionTime::Elapsed(timing),
-                                },
-                            ) {
-                                action_owns_base = active.handle.slot() == Slot::Base;
-                                if action_owns_base {
-                                    self.base_mode = BaseMode::None;
-                                }
-                                self.action = Some((
-                                    ActionKind::Channel {
-                                        ability: ch.ability,
-                                    },
-                                    active,
-                                ));
-                            }
-                        }
-                    }
-                } else {
-                    self.stop_active_action(at, pose_errors);
-                }
-            }
-            UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => {
-                let recovery = phase == UnitActionPhase::AttackBackswing;
-                let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
-                let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
-                let attack_rate = rig
-                    .attack_binding
-                    .as_ref()
-                    .and_then(AttackBinding::point)
-                    .filter(|p| p.0 > 0 && obs.attack_point > 0)
-                    .and_then(|authored| {
-                        Rate::fit(authored, Span(obs.attack_point.saturating_mul(1_000)))
-                    })
-                    .unwrap_or(rate);
-                let timing = Timing {
+    fn force_base(
+        &mut self,
+        entity: EntityId,
+        override_act: (BaseMode, Option<ActivityId>, Phase),
+        mods: &[ModifierId],
+        at: GameTime,
+        pose_errors: &mut u64,
+    ) {
+        let (mode, activity, phase) = override_act;
+        self.stop_active_action(at, pose_errors);
+        if self.base_mode != mode
+            && let Some(act) = activity
+            && self.start_base_activity(
+                entity,
+                act,
+                mods,
+                phase,
+                Timing {
                     at,
-                    age,
-                    rate: attack_rate,
-                };
-                let restart_swing = match self.action {
-                    Some((
-                        ActionKind::Attack {
-                            elapsed_beats: prev_elapsed,
-                            recovery: prev_rec,
-                        },
-                        _,
-                    )) => !recovery && (prev_rec || elapsed_beats < prev_elapsed),
-                    _ => !recovery,
-                };
-                if restart_swing {
-                    self.stop_active_action(at, pose_errors);
-                    if let Some(binding) = &rig.attack_binding {
-                        let swing = Swing {
-                            distance: Some(AttackDistance(obs.attack_range.raw.max(0) as u32)),
-                            speed: Some(AttackSpeed(
-                                ((obs.attack_speed.max(0) as u32) << 16)
-                                    | u32::from(obs.attack_speed_fraction),
-                            )),
-                        };
-                        let key = self.next_draw_key(obs.id, 12);
-                        if let Ok(active) = binding.start(
-                            &mut self.animator,
-                            swing,
-                            mods,
-                            key,
-                            ActionTime::Elapsed(timing),
-                        ) {
-                            self.base_mode = BaseMode::None;
-                            self.action = Some((
-                                ActionKind::Attack {
-                                    elapsed_beats,
-                                    recovery: false,
-                                },
-                                active,
-                            ));
-                            action_owns_base = true;
-                        }
-                    }
-                } else if let Some((
-                    ActionKind::Attack {
-                        recovery: prev_rec, ..
+                    age: Age::ZERO,
+                    rate: Rate::NORMAL,
+                },
+                pose_errors,
+            )
+        {
+            self.base_mode = mode;
+            self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
+        }
+    }
+
+    fn drive_cast_phase(
+        &mut self,
+        rig: &ActorRig,
+        obs: &dotaoss_proto::UnitView,
+        mods: &[ModifierId],
+        timing: Timing,
+        recovery: bool,
+        pose_errors: &mut u64,
+    ) -> bool {
+        let ability = obs.cast.and_then(|c| c.ability);
+        match (ability, self.action) {
+            (
+                Some(ab),
+                Some((
+                    ActionKind::Cast {
+                        ability: prev,
+                        recovery: prev_rec,
                     },
                     active,
-                )) = self.action
-                {
-                    if recovery
-                        && !prev_rec
-                        && active
-                            .reanchor(&mut self.animator, ActionTime::Elapsed(timing), true)
-                            .is_err()
+                )),
+            ) if prev == ab => {
+                if recovery != prev_rec {
+                    match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), recovery)
                     {
-                        *pose_errors = pose_errors.saturating_add(1);
+                        Ok(()) => self.bump_program(),
+                        Err(_) => *pose_errors = pose_errors.saturating_add(1),
                     }
                     self.action = Some((
-                        ActionKind::Attack {
-                            elapsed_beats,
+                        ActionKind::Cast {
+                            ability: ab,
                             recovery,
                         },
                         active,
                     ));
-                    action_owns_base = true;
+                }
+                active.handle.slot() == Slot::Base
+            }
+            (Some(ab), _) if !recovery => {
+                self.stop_active_action(timing.at, pose_errors);
+                let level = obs
+                    .abilities
+                    .iter()
+                    .find(|slot| slot.id == ab)
+                    .map_or(1, |slot| u32::from(slot.level.unwrap_or(1).max(1)));
+                let key = self.next_draw_key(obs.id, 10);
+                if let Ok(active) = rig.cast_bindings.start(
+                    &mut self.animator,
+                    CastFact {
+                        ability: Some(ability_key(ab)),
+                        stage: CastStage::Windup(level),
+                        modifiers: mods,
+                        key,
+                        time: ActionTime::Elapsed(timing),
+                    },
+                ) {
+                    self.bump_program();
+                    let owns_base = active.handle.slot() == Slot::Base;
+                    if owns_base {
+                        self.base_mode = BaseMode::None;
+                    }
+                    self.action = Some((
+                        ActionKind::Cast {
+                            ability: ab,
+                            recovery: false,
+                        },
+                        active,
+                    ));
+                    owns_base
+                } else {
+                    false
                 }
             }
-            UnitActionPhase::IdleMove => {
-                self.stop_active_action(at, pose_errors);
+            (
+                None,
+                Some((
+                    ActionKind::Cast {
+                        ability: prev,
+                        recovery: prev_rec,
+                    },
+                    active,
+                )),
+            ) if recovery => {
+                if !prev_rec {
+                    match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), true) {
+                        Ok(()) => self.bump_program(),
+                        Err(_) => *pose_errors = pose_errors.saturating_add(1),
+                    }
+                    self.action = Some((
+                        ActionKind::Cast {
+                            ability: prev,
+                            recovery: true,
+                        },
+                        active,
+                    ));
+                }
+                active.handle.slot() == Slot::Base
+            }
+            _ => {
+                self.stop_active_action(timing.at, pose_errors);
+                false
             }
         }
+    }
 
-        if action_owns_base {
-            return;
+    fn drive_channel_phase(
+        &mut self,
+        rig: &ActorRig,
+        obs: &dotaoss_proto::UnitView,
+        mods: &[ModifierId],
+        step: ActionStep,
+        pose_errors: &mut u64,
+    ) -> bool {
+        let ActionStep {
+            at,
+            rate,
+            beats_per_second,
+            ..
+        } = step;
+        let Some(ch) = obs.channel else {
+            self.stop_active_action(at, pose_errors);
+            return false;
+        };
+        let elapsed_micros = u64::from(ch.elapsed) * 1_000_000 / beats_per_second;
+        let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
+        let timing = Timing { at, age, rate };
+        match self.action {
+            Some((ActionKind::Channel { ability: prev }, active)) if prev == ch.ability => {
+                active.handle.slot() == Slot::Base
+            }
+            _ => {
+                self.stop_active_action(at, pose_errors);
+                let key = self.next_draw_key(obs.id, 11);
+                if let Ok(active) = rig.cast_bindings.start(
+                    &mut self.animator,
+                    CastFact {
+                        ability: Some(ability_key(ch.ability)),
+                        stage: CastStage::Channel,
+                        modifiers: mods,
+                        key,
+                        time: ActionTime::Elapsed(timing),
+                    },
+                ) {
+                    self.bump_program();
+                    let owns_base = active.handle.slot() == Slot::Base;
+                    if owns_base {
+                        self.base_mode = BaseMode::None;
+                    }
+                    self.action = Some((
+                        ActionKind::Channel {
+                            ability: ch.ability,
+                        },
+                        active,
+                    ));
+                    owns_base
+                } else {
+                    false
+                }
+            }
         }
+    }
 
-        // 5. Base locomotion (idle / run), also active underneath overlay gesture casts.
+    fn drive_attack_phase(
+        &mut self,
+        rig: &ActorRig,
+        obs: &dotaoss_proto::UnitView,
+        mods: &[ModifierId],
+        step: ActionStep,
+        pose_errors: &mut u64,
+    ) -> bool {
+        let ActionStep {
+            at,
+            rate,
+            elapsed_beats,
+            beats_per_second,
+            recovery,
+        } = step;
+        let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
+        let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
+        let attack_rate = rig
+            .attack_binding
+            .as_ref()
+            .and_then(AttackBinding::point)
+            .filter(|p| p.0 > 0 && obs.attack_point > 0)
+            .and_then(|authored| Rate::fit(authored, Span(obs.attack_point.saturating_mul(1_000))))
+            .unwrap_or(rate);
+        let timing = Timing {
+            at,
+            age,
+            rate: attack_rate,
+        };
+        let restart_swing = match self.action {
+            Some((
+                ActionKind::Attack {
+                    elapsed_beats: prev_elapsed,
+                    recovery: prev_rec,
+                },
+                _,
+            )) => !recovery && (prev_rec || elapsed_beats < prev_elapsed),
+            _ => !recovery,
+        };
+        if restart_swing {
+            self.stop_active_action(at, pose_errors);
+            if let Some(binding) = &rig.attack_binding {
+                let swing = Swing {
+                    distance: Some(AttackDistance(obs.attack_range.raw.max(0) as u32)),
+                    speed: Some(AttackSpeed(
+                        ((obs.attack_speed.max(0) as u32) << 16)
+                            | u32::from(obs.attack_speed_fraction),
+                    )),
+                };
+                let key = self.next_draw_key(obs.id, 12);
+                if let Ok(active) = binding.start(
+                    &mut self.animator,
+                    swing,
+                    mods,
+                    key,
+                    ActionTime::Elapsed(timing),
+                ) {
+                    self.bump_program();
+                    self.base_mode = BaseMode::None;
+                    self.action = Some((
+                        ActionKind::Attack {
+                            elapsed_beats,
+                            recovery: false,
+                        },
+                        active,
+                    ));
+                    return true;
+                }
+            }
+            return false;
+        }
+        if let Some((
+            ActionKind::Attack {
+                recovery: prev_rec, ..
+            },
+            active,
+        )) = self.action
+        {
+            if recovery && !prev_rec {
+                match active.reanchor(&mut self.animator, ActionTime::Elapsed(timing), true) {
+                    Ok(()) => self.bump_program(),
+                    Err(_) => *pose_errors = pose_errors.saturating_add(1),
+                }
+            }
+            self.action = Some((
+                ActionKind::Attack {
+                    elapsed_beats,
+                    recovery,
+                },
+                active,
+            ));
+            return true;
+        }
+        false
+    }
+
+    fn drive_locomotion(
+        &mut self,
+        rig: &ActorRig,
+        unit: &UnitSample<'_>,
+        mods: &[ModifierId],
+        timing: Timing,
+        rate_bp: u32,
+        pose_errors: &mut u64,
+    ) {
+        let Timing { at, rate, .. } = timing;
+        let obs = unit.observation();
         let bracket = unit.bracket();
         let moving = bracket[0].xy != bracket[1].xy;
         let desired = if moving {
@@ -707,6 +699,7 @@ impl ActorAnim {
                     )
                     .is_ok()
                 {
+                    self.bump_program();
                     self.base_mode = BaseMode::FallbackSequence;
                     self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
                 }
@@ -718,10 +711,138 @@ impl ActorAnim {
             let handle = current.handle;
             let phase_tag = current.phase;
             if self.animator.reanchor(handle, phase_tag, retimed).is_ok() {
+                self.bump_program();
                 self.base_rate_bp = rate_bp;
             }
         }
     }
+
+    fn drive(
+        &mut self,
+        rig: &ActorRig,
+        unit: &UnitSample<'_>,
+        frame: &WorldFrame<'_>,
+        pose_errors: &mut u64,
+    ) {
+        let obs = unit.observation();
+        let at = frame.game_time().animation();
+        self.instance_key = unit.key();
+        self.drain_markers(at, rig);
+        self.last_time = at;
+        self.ensure_constant_layer(obs.id, rig, at);
+
+        let mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
+        let mods = mod_buf.as_slice();
+        let rate_bp = obs.activity.rate_bp.max(1);
+        let rate = rate_from_bp(rate_bp);
+
+        if obs.hp <= 0 {
+            self.force_base(
+                obs.id,
+                (BaseMode::Dead, rig.activities.die, Phase::Death),
+                mods,
+                at,
+                pose_errors,
+            );
+            return;
+        }
+        if obs.forced.is_some() && rig.activities.flail.is_some() {
+            self.force_base(
+                obs.id,
+                (BaseMode::Flail, rig.activities.flail, Phase::Rest),
+                mods,
+                at,
+                pose_errors,
+            );
+            return;
+        }
+        if (obs.statuses.bits & StatusFlags::STUNNED) != 0 && rig.activities.disabled.is_some() {
+            self.force_base(
+                obs.id,
+                (BaseMode::Disabled, rig.activities.disabled, Phase::Rest),
+                mods,
+                at,
+                pose_errors,
+            );
+            return;
+        }
+
+        let beats_per_second =
+            u64::from(dotaoss_core::BEATS_PER_TICK) * u64::from(frame.rate().hz());
+        let phase_view = obs.action_phase;
+        let phase = phase_view.map_or(UnitActionPhase::IdleMove, |p| p.phase);
+        let elapsed_beats = phase_view.map_or(0, |p| p.elapsed);
+
+        let action_owns_base = match phase {
+            UnitActionPhase::CastPoint | UnitActionPhase::CastBackswing => {
+                let elapsed_micros = u64::from(elapsed_beats) * 1_000_000 / beats_per_second;
+                let age = Age::from_micros(elapsed_micros).unwrap_or(Age::ZERO);
+                self.drive_cast_phase(
+                    rig,
+                    obs,
+                    mods,
+                    Timing { at, age, rate },
+                    phase == UnitActionPhase::CastBackswing,
+                    pose_errors,
+                )
+            }
+            UnitActionPhase::Channel => self.drive_channel_phase(
+                rig,
+                obs,
+                mods,
+                ActionStep {
+                    at,
+                    rate,
+                    elapsed_beats,
+                    beats_per_second,
+                    recovery: false,
+                },
+                pose_errors,
+            ),
+            UnitActionPhase::AttackWindup | UnitActionPhase::AttackBackswing => self
+                .drive_attack_phase(
+                    rig,
+                    obs,
+                    mods,
+                    ActionStep {
+                        at,
+                        rate,
+                        elapsed_beats,
+                        beats_per_second,
+                        recovery: phase == UnitActionPhase::AttackBackswing,
+                    },
+                    pose_errors,
+                ),
+            UnitActionPhase::IdleMove => {
+                self.stop_active_action(at, pose_errors);
+                false
+            }
+        };
+
+        if !action_owns_base {
+            self.drive_locomotion(
+                rig,
+                unit,
+                mods,
+                Timing {
+                    at,
+                    age: Age::ZERO,
+                    rate,
+                },
+                rate_bp,
+                pose_errors,
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActionStep {
+    at: GameTime,
+    rate: Rate,
+    elapsed_beats: u32,
+    beats_per_second: u64,
+    recovery: bool,
 }
 
 /// Deterministic canonical digest of an `Animator`'s sampled layers at `at`.
@@ -840,6 +961,7 @@ impl Cast {
 
     /// Compute the exact fixed-point skinning palette on demand for inspection/tests
     /// using the same `PoseSampler` + `gpu::Palette` reference as the GPU compute pass.
+    #[cfg(any(test, feature = "snapshot"))]
     #[must_use]
     pub fn pose_palette(&self, id: EntityId) -> Option<Vec<Bone>> {
         let anim = self.anims.get(&id)?;
@@ -859,6 +981,7 @@ impl Cast {
             let rig = self.rigs.get(&anim.template)?;
             Some(LiveAnimatedActor {
                 instance_key: anim.instance_key,
+                program_revision: anim.program_revision,
                 animator: &anim.animator,
                 rig,
                 staged_wearables: &anim.staged_wearables,
@@ -910,7 +1033,6 @@ impl Cast {
         let (Some(pack), Some(assets)) = (app.pack(), app.assets()) else {
             return false;
         };
-        let desc = app.descriptor();
         let version = app.residency_version();
         if version != self.last_residency_version {
             self.attempted_templates.clear();
@@ -949,8 +1071,6 @@ impl Cast {
                     RigBuildContext {
                         pack,
                         assets,
-                        desc,
-                        residency_version: version,
                         template,
                         appearance,
                         appearance_key: chosen_key,
@@ -1083,8 +1203,8 @@ impl Cast {
         actors
     }
 
-    /// Feed posed pick meshes for all visible units into `picker` (sampling local bone
-    /// transforms on demand strictly for ray-picking).
+    /// Feed posed pick meshes for all visible units into `picker` (read-only sample of
+    /// existing `Animator`s so pointer/picking cadence never mutates animation state).
     pub fn consider_posed_units(
         &mut self,
         picker: &mut Picker<'_, '_>,
@@ -1092,7 +1212,7 @@ impl Cast {
         terrain: &TerrainGrid,
     ) {
         let rigs = &mut self.rigs;
-        let anims = &mut self.anims;
+        let anims = &self.anims;
         let pose_errors = &mut self.pose_errors;
         let pick_errors = &mut self.pick_errors;
         let at = frame.game_time().animation();
@@ -1104,17 +1224,11 @@ impl Cast {
             let Some(rig) = rigs.get_mut(&template) else {
                 continue;
             };
-            let key = unit.key();
-            let anim = anims
-                .entry(obs.id)
-                .or_insert_with(|| ActorAnim::new(template, key, rig));
-            if anim.template != template {
-                *anim = ActorAnim::new(template, key, rig);
-            }
-            anim.drive(rig, &unit, frame, pose_errors);
             if let Some(mesh) = &mut rig.pick_mesh {
                 let mut sampler = PoseSampler::new(&rig.graph);
-                if let Some(state) = anim.animator.state(at)
+                if let Some(anim) = anims.get(&obs.id)
+                    && anim.template == template
+                    && let Some(state) = anim.animator.state(at)
                     && sampler.sample(state).is_err()
                 {
                     *pose_errors = pose_errors.saturating_add(1);
@@ -1134,19 +1248,85 @@ impl Cast {
 struct RigBuildContext<'a> {
     pack: &'a Pack,
     assets: &'a Assets,
-    desc: Option<&'a Descriptor>,
-    residency_version: u64,
     template: UnitTemplateId,
     appearance: &'a Appearance,
     appearance_key: Option<AssetKey<Appearance>>,
+}
+
+fn build_cooked_bindings(
+    graph: &Arc<SequenceGraph>,
+    anim: &gemdota2_assets::AnimBindings,
+) -> (CastBindings<'static>, Option<AttackBinding<'static>>) {
+    let slots = GestureSlots::new(
+        GESTURE_SLOT_DEFAULT,
+        GESTURE_SLOT_ABSOLUTE,
+        GESTURE_SLOT_ATTACK,
+    )
+    .expect("three distinct gesture overlay slots");
+    let mut cast_bindings = CastBindings::new_shared(Arc::clone(graph), slots);
+    for row in &anim.casts {
+        let Some(ab_id) = dotaoss_core::ABILITIES
+            .iter()
+            .find(|def| !def.key.is_empty() && def.key.eq_ignore_ascii_case(&row.ability))
+            .map(|def| def.id)
+        else {
+            continue;
+        };
+        let key = ability_key(ab_id);
+        if cast_bindings.get(key).is_some() {
+            continue;
+        }
+        let gesture = match row.gesture {
+            Some(0) => Some(GestureSlot::Default),
+            Some(1) => Some(GestureSlot::Absolute),
+            Some(2) => Some(GestureSlot::Attack),
+            _ => None,
+        };
+        let playback =
+            Rate::ratio(u64::from(row.playback_millionths), 1_000_000).unwrap_or(Rate::NORMAL);
+        let parsed = AbilityAnimation {
+            cast: row.cast.as_deref(),
+            behavior: row.behavior.as_deref(),
+            channel: row.channel.as_deref(),
+            gesture,
+            playback,
+            ignores_model_scale: row.ignores_model_scale,
+            points: row.points_us.iter().copied().map(Span).collect(),
+        };
+        if cast_bindings.bind_cooked(key, &parsed).is_err() {
+            continue;
+        }
+    }
+
+    let range_tiers: Vec<(u32, &str)> = anim
+        .attack
+        .range_tiers
+        .iter()
+        .map(|t| (t.threshold_q16, t.modifier.as_str()))
+        .collect();
+    let speed_tiers: Vec<(u32, &str)> = anim
+        .attack
+        .speed_tiers
+        .iter()
+        .map(|t| (t.threshold_q16, t.modifier.as_str()))
+        .collect();
+    let attack_binding = graph.activity("ACT_DOTA_ATTACK").and_then(|attack_act| {
+        AttackBinding::from_cooked(
+            Arc::clone(graph),
+            attack_act,
+            anim.attack.point_us.map(Span),
+            &range_tiers,
+            &speed_tiers,
+        )
+        .ok()
+    });
+    (cast_bindings, attack_binding)
 }
 
 fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option<ActorRig> {
     let RigBuildContext {
         pack,
         assets,
-        desc,
-        residency_version,
         template,
         appearance,
         appearance_key,
@@ -1157,15 +1337,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     };
     let source = model.source?;
     let graph = hydrate::sequence_graph(hydrated, pack, assets, source)?;
-    let (cast_bindings, attack_binding) = hydrate::rig_bindings(
-        hydrated,
-        pack,
-        assets,
-        desc,
-        residency_version,
-        template,
-        &graph,
-    )?;
+    let (cast_bindings, attack_binding) = build_cooked_bindings(&graph, &appearance.anim);
     let lod = model.levels().next()?;
     let pick_mesh = hydrate::pick_mesh(hydrated, pack, template, appearance, model, &graph, lod);
 

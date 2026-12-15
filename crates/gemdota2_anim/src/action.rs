@@ -170,6 +170,34 @@ impl<'a> AttackBinding<'a> {
         AttackBinding::read_ref(GraphRef::Shared(graph), unit, base, activity)
     }
 
+    /// Construct from pre-cooked pack attack parameters without runtime KV parsing.
+    pub fn from_cooked(
+        graph: Arc<SequenceGraph>,
+        activity: ActivityId,
+        point: Option<Span>,
+        range_tiers: &[(u32, &str)],
+        speed_tiers: &[(u32, &str)],
+    ) -> Result<AttackBinding<'static>, String> {
+        if graph.variants(activity).is_none() {
+            return Err("attack activity outside model".into());
+        }
+        let build_tiers = |raw: &[(u32, &str)]| -> Tiers {
+            let mut list: Vec<(u32, Option<ModifierId>)> = raw
+                .iter()
+                .map(|&(min, tag)| (min, graph.modifier(tag)))
+                .collect();
+            list.sort_by_key(|(min, _)| *min);
+            Tiers(list)
+        };
+        Ok(AttackBinding {
+            distance: build_tiers(range_tiers),
+            speed: build_tiers(speed_tiers),
+            graph: GraphRef::Shared(graph),
+            activity,
+            point,
+        })
+    }
+
     /// Bind an attack activity without unit KV thresholds (used when a pack has no unit script).
     pub fn default_shared(
         graph: Arc<SequenceGraph>,
@@ -381,6 +409,29 @@ impl<'a> CastBindings<'a> {
             slots,
             entries: Default::default(),
         }
+    }
+
+    /// Bind a pre-cooked ability animation row without runtime KV parsing.
+    pub fn bind_cooked(
+        &mut self,
+        id: AbilityKey,
+        row: &crate::AbilityAnimation<'_>,
+    ) -> Result<(), String> {
+        if self.entries.contains_key(&id) {
+            return Err(format!("duplicate animation binding {id:?}"));
+        }
+        self.entries.insert(
+            id,
+            BoundAbility {
+                cast: ActivityLink::cast(&self.graph, row),
+                channel: ActivityLink::read(&self.graph, row.channel),
+                gesture: row.gesture,
+                playback: row.playback,
+                ignores_model_scale: row.ignores_model_scale,
+                points: row.points.clone(),
+            },
+        );
+        Ok(())
     }
 
     pub fn bind(

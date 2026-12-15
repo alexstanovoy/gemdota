@@ -79,13 +79,19 @@ const SCENE_WORLD_BUCKET_BUDGET: usize = 256;
 /// Portable vertex/index buffer budget per standalone `<DOTAScenePanel map="...">` background world.
 const SCENE_WORLD_MAX_BUFFER_BYTES: u64 = 16 << 20;
 
+/// Extra slots reserved per GPU actor model pool so isolated offscreen portraits
+/// never contend with live match hero clones or illusions.
+const PORTRAIT_POOL_RESERVE: usize = 2;
+/// Offscreen `<DOTAScenePanel map="...">` background-world instance generation tag.
+const SCENE_WORLD_INSTANCE_GENERATION: u32 = 2;
+
 /// Deterministic GPU actor pool capacity derived strictly from hero vs unit template class
-/// (reserving +2 slots so isolated offscreen portraits never contend with live match clones).
+/// (reserving `PORTRAIT_POOL_RESERVE` slots for isolated offscreen portraits).
 const fn actor_pool_capacity(is_hero: bool) -> usize {
     if is_hero {
-        HERO_MODEL_POOL_CAPACITY + 2
+        HERO_MODEL_POOL_CAPACITY + PORTRAIT_POOL_RESERVE
     } else {
-        UNIT_MODEL_POOL_CAPACITY + 2
+        UNIT_MODEL_POOL_CAPACITY + PORTRAIT_POOL_RESERVE
     }
 }
 
@@ -171,6 +177,7 @@ pub(crate) struct GpuScene {
     live_particles: LiveParticleEngine,
     had_live_particles: bool,
     last_anim_program_key: Option<ResidencyKey>,
+    last_failed_anim_key: Option<ResidencyKey>,
     has_overlay: bool,
     #[cfg(feature = "snapshot")]
     base_overlay_pages: usize,
@@ -196,6 +203,7 @@ pub struct Presenter {
     residency_failures: u64,
     live_particle_spawn_failures: u64,
     live_particle_dropped_spans: u64,
+    anim_program_rebuilds: u64,
     actors_capped: u64,
     #[cfg(feature = "snapshot")]
     capture_pool: Option<capture::SharedScenePool>,
@@ -223,6 +231,7 @@ impl Presenter {
             residency_failures: 0,
             live_particle_spawn_failures: 0,
             live_particle_dropped_spans: 0,
+            anim_program_rebuilds: 0,
             actors_capped: 0,
             #[cfg(feature = "snapshot")]
             capture_pool: None,
@@ -745,6 +754,12 @@ impl Presenter {
     }
 
     #[must_use]
+    pub fn anim_program_rebuild_count(&self) -> u64 {
+        self.anim_program_rebuilds
+    }
+
+    #[cfg(feature = "snapshot")]
+    #[must_use]
     pub fn actor_pose_palette(&self, id: dotaoss_proto::EntityId) -> Option<Vec<Bone>> {
         self.client.actor_pose_palette(id)
     }
@@ -957,6 +972,7 @@ impl Presenter {
                 cached.live_particles.reset();
                 cached.had_live_particles = false;
                 cached.last_anim_program_key = None;
+                cached.last_failed_anim_key = None;
                 cached.uploaded_overlay_pages = cached.base_overlay_pages;
                 cached.last_synced_revision = self.client.scene_revision();
                 cached.last_synced_assets = self
@@ -1050,6 +1066,7 @@ impl Presenter {
                 scene.live_particles.reset();
                 scene.had_live_particles = false;
                 scene.last_anim_program_key = None;
+                scene.last_failed_anim_key = None;
                 self.scene_rebases = self.scene_rebases.saturating_add(1);
                 self.client.invalidate_fog();
             }
@@ -1207,7 +1224,7 @@ impl Presenter {
                 .get(&model)
                 .copied()
                 .unwrap_or(0)
-                .saturating_sub(2);
+                .saturating_sub(PORTRAIT_POOL_RESERVE);
             let count = used_per_model.entry(model).or_insert(0);
             if *count >= live_cap {
                 self.actors_capped = self.actors_capped.saturating_add(1);
@@ -1240,7 +1257,7 @@ impl Presenter {
                 } else if let Some((static_model, instances)) = scene.scene_worlds.get(&wlink) {
                     let wkey = InstanceKey {
                         slot: sp.panel_id,
-                        generation: 2,
+                        generation: SCENE_WORLD_INSTANCE_GENERATION,
                     };
                     staged_scene_worlds.insert(wlink, wkey);
                     let mut part = 0u32;
@@ -1328,6 +1345,7 @@ impl Presenter {
         // live world actors and isolated offscreen portrait actors.
         let anim_time = prepared.draw.game_micros;
         let mut animated_actors: Vec<(InstanceId, &Animator<'static>)> = Vec::new();
+        let mut actor_revisions: Vec<u64> = Vec::new();
         let mut wearable_merges: Vec<WearableMerge<'_>> = Vec::new();
         for live in self.client.live_animated_actors() {
             let bones = live.animator.graph().bind_pose().len();
@@ -1343,6 +1361,7 @@ impl Presenter {
                 continue;
             };
             animated_actors.push((base_id, live.animator));
+            actor_revisions.push(live.program_revision);
             for &(part, wear_idx) in live.staged_wearables {
                 if let Some(w_id) =
                     scene
@@ -1373,6 +1392,7 @@ impl Presenter {
                 continue;
             };
             animated_actors.push((base_id, &portrait.animator));
+            actor_revisions.push(portrait.program_revision);
             for (part, merge) in &portrait.wearables {
                 if let Some(w_id) =
                     scene
@@ -1394,11 +1414,15 @@ impl Presenter {
                     .set_animation(Epoch::new(prepared.cut.epoch), anim_time, &[])?;
             }
             scene.last_anim_program_key = None;
+            scene.last_failed_anim_key = None;
         } else {
-            let anim_key = animation_program_key(&animated_actors, &wearable_merges);
-            if scene.last_anim_program_key != Some(anim_key)
-                || !scene.renderer.animation_accepts(anim_time)
-            {
+            let anim_key =
+                animation_program_key(&animated_actors, &actor_revisions, &wearable_merges);
+            let needs_rebuild = (scene.last_anim_program_key != Some(anim_key)
+                || !scene.renderer.animation_accepts(anim_time))
+                && scene.last_failed_anim_key != Some(anim_key);
+            if needs_rebuild {
+                self.anim_program_rebuilds = self.anim_program_rebuilds.saturating_add(1);
                 match scene.renderer.set_animation_with_wearables(
                     Epoch::new(prepared.cut.epoch),
                     anim_time,
@@ -1407,10 +1431,12 @@ impl Presenter {
                 ) {
                     Ok(()) => {
                         scene.last_anim_program_key = Some(anim_key);
+                        scene.last_failed_anim_key = None;
                     }
                     Err(err) if is_recoverable_residency_error(&err) => {
                         self.residency_failures = self.residency_failures.saturating_add(1);
                         scene.last_anim_program_key = None;
+                        scene.last_failed_anim_key = Some(anim_key);
                     }
                     Err(err) => return Err(err.into()),
                 }
@@ -1780,6 +1806,7 @@ impl GpuScene {
             live_particles: LiveParticleEngine::default(),
             had_live_particles: false,
             last_anim_program_key: None,
+            last_failed_anim_key: None,
             has_overlay: false,
             #[cfg(feature = "snapshot")]
             base_overlay_pages: 0,
@@ -2281,40 +2308,46 @@ impl GpuScene {
     }
 }
 
+/// Revision-based streaming key for the GPU animation program: intentionally omits
+/// `Animator::latest_time()` so firing animation markers never triggers GPU program rebuilds.
 fn animation_program_key(
     actors: &[(InstanceId, &Animator<'static>)],
+    revisions: &[u64],
     wearables: &[WearableMerge<'_>],
 ) -> ResidencyKey {
-    let mut bytes = Vec::with_capacity(actors.len() * 40 + wearables.len() * 32 + 16);
-    bytes.extend_from_slice(&(actors.len() as u64).to_le_bytes());
-    for &(id, animator) in actors {
-        bytes.extend_from_slice(&id.model.get().to_le_bytes());
-        bytes.extend_from_slice(&id.slot.to_le_bytes());
-        bytes.extend_from_slice(&id.generation.to_le_bytes());
-        bytes.extend_from_slice(&animator.generation().to_le_bytes());
-        bytes.extend_from_slice(&animator.latest_time().0.to_le_bytes());
+    let mut h = blake3::Hasher::new();
+    h.update(b"gemdota2.anim_program.v2");
+    h.update(&(actors.len() as u64).to_le_bytes());
+    for (&(id, animator), &rev) in actors.iter().zip(revisions) {
+        h.update(&id.model.get().to_le_bytes());
+        h.update(&id.slot.to_le_bytes());
+        h.update(&id.generation.to_le_bytes());
+        h.update(&rev.to_le_bytes());
+        h.update(&animator.generation().to_le_bytes());
         match animator.suspended_at() {
             Some(at) => {
-                bytes.push(1);
-                bytes.extend_from_slice(&at.0.to_le_bytes());
+                h.update(&[1]);
+                h.update(&at.0.to_le_bytes());
             }
-            None => bytes.push(0),
+            None => {
+                h.update(&[0]);
+            }
         }
         let drivers = animator.drivers().values();
-        bytes.extend_from_slice(&(drivers.len() as u32).to_le_bytes());
+        h.update(&(drivers.len() as u32).to_le_bytes());
         for val in drivers {
-            bytes.extend_from_slice(&val.0.to_le_bytes());
+            h.update(&val.0.to_le_bytes());
         }
     }
-    bytes.extend_from_slice(&(wearables.len() as u64).to_le_bytes());
+    h.update(&(wearables.len() as u64).to_le_bytes());
     for link in wearables {
-        bytes.extend_from_slice(&link.wearable.model.get().to_le_bytes());
-        bytes.extend_from_slice(&link.wearable.slot.to_le_bytes());
-        bytes.extend_from_slice(&link.wearable.generation.to_le_bytes());
-        bytes.extend_from_slice(&link.parent.model.get().to_le_bytes());
-        bytes.extend_from_slice(&link.parent.slot.to_le_bytes());
-        bytes.extend_from_slice(&link.parent.generation.to_le_bytes());
-        bytes.extend_from_slice(&(link.bone_merge.len() as u32).to_le_bytes());
+        h.update(&link.wearable.model.get().to_le_bytes());
+        h.update(&link.wearable.slot.to_le_bytes());
+        h.update(&link.wearable.generation.to_le_bytes());
+        h.update(&link.parent.model.get().to_le_bytes());
+        h.update(&link.parent.slot.to_le_bytes());
+        h.update(&link.parent.generation.to_le_bytes());
+        h.update(&(link.bone_merge.len() as u32).to_le_bytes());
     }
-    ResidencyKey::from_bytes(&bytes)
+    ResidencyKey(*h.finalize().as_bytes())
 }

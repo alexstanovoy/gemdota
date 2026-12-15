@@ -187,6 +187,26 @@ pub struct NamedPath {
 }
 wire!(NamedPath { name, path });
 
+/// Cooked hero selection metadata (`HeroID`, `Complexity`, `Role`, `Rolelevels`, `SimilarHeroes`)
+/// extracted from Valve hero scripts at cook time so runtime never parses raw NPC scripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeroScriptMeta {
+    pub key: String,
+    pub dota_id: u16,
+    pub complexity: u8,
+    pub role_names: String,
+    pub role_levels: String,
+    pub similar_dota_ids: Vec<u16>,
+}
+wire!(HeroScriptMeta {
+    key,
+    dota_id,
+    complexity,
+    role_names,
+    role_levels,
+    similar_dota_ids
+});
+
 /// Ability-to-cooked-particle binding derived from installed ability definitions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParticleBinding {
@@ -320,8 +340,8 @@ pub struct Descriptor {
     pub ability_specials: AbilitySpecials,
     /// Pre-cooked audio `Routing` + `Catalog` + `Bindings` blob (clips decode lazily on demand).
     pub sound_bank: Option<Link<SoundBank>>,
-    pub ability_scripts: Vec<String>,
-    pub hero_scripts: Vec<NamedPath>,
+    /// Cooked hero roster metadata (complexity, roles, similar heroes) for hero selection UI.
+    pub hero_meta: Vec<HeroScriptMeta>,
     pub ability_particles: Vec<ParticleBinding>,
     /// Typed per-ability AoE radius and duration parameters cooked from KV metadata.
     pub ability_fx_params: Vec<AbilityFxParams>,
@@ -349,8 +369,7 @@ wire!(Descriptor {
     default_keymap,
     ability_specials,
     sound_bank,
-    ability_scripts,
-    hero_scripts,
+    hero_meta,
     ability_particles,
     ability_fx_params,
     appearances,
@@ -399,8 +418,7 @@ impl Descriptor {
             self.hud_layout_manifest.len(),
             self.fonts.len(),
             self.locales.len(),
-            self.ability_scripts.len(),
-            self.hero_scripts.len(),
+            self.hero_meta.len(),
             self.ability_particles.len(),
             self.ability_fx_params.len(),
             self.appearances.len(),
@@ -474,6 +492,18 @@ impl Descriptor {
         {
             return Err(Error::Invalid("ability fx params order"));
         }
+        for meta in &self.hero_meta {
+            if meta.key.is_empty()
+                || meta.key.len() > 256
+                || meta.key.chars().any(char::is_control)
+                || meta.similar_dota_ids.len() > 32
+            {
+                return Err(Error::Invalid("hero metadata"));
+            }
+        }
+        if !self.hero_meta.windows(2).all(|w| w[0].key < w[1].key) {
+            return Err(Error::Invalid("hero metadata order"));
+        }
         self.hud_art.validate()?;
         self.shop_catalog.validate()?;
         self.default_keymap.validate()?;
@@ -484,8 +514,6 @@ impl Descriptor {
             .chain(self.hud_layout_manifest.iter().map(|entry| &entry.path))
             .chain(&self.fonts)
             .chain(&self.locales)
-            .chain(&self.ability_scripts)
-            .chain(self.hero_scripts.iter().map(|entry| &entry.path))
             .chain(self.ability_particles.iter().map(|entry| &entry.path))
             .chain(self.ui_particles.iter().map(|entry| &entry.path))
         {

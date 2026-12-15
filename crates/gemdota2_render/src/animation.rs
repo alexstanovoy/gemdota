@@ -112,16 +112,14 @@ impl Renderer {
             else {
                 return Err(Error::Invalid("wearable parent not animated"));
             };
-            if link.wearable == link.parent {
-                return Err(Error::Invalid("wearable aliases parent"));
+            if link.wearable == link.parent || owners.contains(&link.wearable) {
+                return Err(Error::Invalid("duplicate or aliased wearable target"));
             }
             let (w_base, w_count) = self.state.palette_range(link.wearable)?;
             if w_count == 0 {
                 continue;
             }
-            if !owners.contains(&link.wearable) {
-                owners.push(link.wearable);
-            }
+            owners.push(link.wearable);
             for bone_idx in 0..w_count {
                 let src = link
                     .bone_merge
@@ -144,21 +142,9 @@ impl Renderer {
             .sample(GameTime(first.get()))
             .map_err(Error::Animation)?;
         // The batch borrows the animators, whereas the GPU program outlives
-        // them. Retain its validated time range as well as its packed words.
-        let mut last = first.get();
-        let mut high = i64::MAX;
-        for _ in 0..64 {
-            if last == high {
-                break;
-            }
-            let probe = high.midpoint(last);
-            let probe = if probe == last { high } else { probe };
-            if batch.sample(GameTime(probe)).is_ok() {
-                last = probe;
-            } else {
-                high = probe - 1;
-            }
-        }
+        // them. Retain its validated time range directly from `Batch::window()`.
+        let (_, last) = batch.window().ok_or(Error::Animation(gpu::Error::Empty))?;
+        let last = last.0;
         let data_bytes = bytemuck::cast_slice(batch.assets());
         let state_bytes = bytemuck::cast_slice(batch.instances());
         let links_bytes: &[u8] = bytemuck::cast_slice(&merge_links);

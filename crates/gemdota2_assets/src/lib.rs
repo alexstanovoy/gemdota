@@ -23,13 +23,15 @@ pub mod world;
 pub use world::World;
 mod wire;
 
-pub use appearance::{Appearance, Selection};
+pub use appearance::{
+    AnimBindings, Appearance, AttackAnimData, CastAnimData, ModifierTier, Selection,
+};
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::Cache;
 pub use descriptor::{
-    AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, NamedParticle, NamedPath,
-    ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
+    AbilityFxParams, AppearanceBinding, DESCRIPTOR_VERSION, Descriptor, HeroScriptMeta,
+    NamedParticle, NamedPath, ParticleBinding, SceneCamera, SceneParticleEmitter, SceneWorldEntry,
 };
 pub use hud::{
     AbilitySpecialEntry, AbilitySpecials, DefaultKeymap, HeroArt, HudArt, IconArt, KeyBinding,

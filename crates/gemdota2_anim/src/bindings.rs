@@ -19,7 +19,7 @@ pub struct AbilityAnimation<'a> {
     pub gesture: Option<GestureSlot>,
     pub playback: Rate,
     pub ignores_model_scale: bool,
-    pub(crate) points: Vec<Span>,
+    pub points: Vec<Span>,
 }
 
 // Definition names use ASCII case folding. Field names keep their KV spelling.

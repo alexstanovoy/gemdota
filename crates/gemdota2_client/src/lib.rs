@@ -23,7 +23,9 @@ pub use menu::{
     PresentModeSetting,
 };
 
-use dotaoss_proto::{ClientMsg, EntityId, SeatKey, ServerMsg, SlotId, Vec2};
+#[cfg(any(test, feature = "snapshot"))]
+use dotaoss_proto::EntityId;
+use dotaoss_proto::{ClientMsg, SeatKey, ServerMsg, SlotId, Vec2};
 use gemdota2_anim::{
     Age, AnimIntent, Animator, DrawKey as AnimDrawKey, GameTime as AnimGameTime,
     InstanceId as AnimInstanceId, MatchId as AnimMatchId, OccurrenceId as AnimOccurrenceId,
@@ -38,8 +40,10 @@ use gemdota2_assets::{
 use gemdota2_audio::{
     DeviceSupervisor, Epoch as AudioEpoch, Media, Perspective as AudioPerspective, Point, Routing,
 };
+#[cfg(any(test, feature = "snapshot"))]
+use gemdota2_draw::Bone;
 use gemdota2_draw::{
-    ActorDraw, Bone, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, GameMicros, Instance,
+    ActorDraw, DrawError, DrawFrame, DrawKey, DrawPass, FrameDigest, GameMicros, Instance,
     OverlayFrame, OverlayPageId, OwnedPage, ParticleFrame, ParticleScenePass, PortraitBackground,
     ResidencyKey, Sample, ScenePanelPass, Transform as DrawTransform, overlay::Publication,
 };
@@ -166,11 +170,15 @@ impl ActiveSurface {
     }
 }
 
+/// Offscreen portrait actor instance generation tag (distinct from live match entities).
+const PORTRAIT_INSTANCE_GENERATION: u32 = 1;
+
 /// Persistent per-panel GPU `Animator` for an isolated `<DOTAPortrait>` / `<DOTAScenePanel>` actor.
 pub struct PortraitAnim {
     pub instance_key: InstanceKey,
     pub model: Link<Model>,
     pub sequence: SequenceId,
+    pub program_revision: u64,
     pub animator: Animator<'static>,
     pub wearables: Vec<(u32, Vec<Option<u16>>)>,
 }
@@ -182,7 +190,7 @@ struct ShardRequestCacheKey {
     phase: Phase,
     requested_templates_rev: u64,
     lobby_heroes_digest: [u8; 32],
-    hud_link_counts: (usize, usize, usize),
+    hud_links_rev: u64,
     has_descriptor: bool,
 }
 
@@ -425,11 +433,7 @@ impl Client {
             phase,
             requested_templates_rev: self.requested_templates_rev,
             lobby_heroes_digest: *lobby_hash.finalize().as_bytes(),
-            hud_link_counts: (
-                self.hydrated.hud_texture_links.len(),
-                self.hydrated.menu_texture_links.len(),
-                self.hydrated.hud_image_links.len(),
-            ),
+            hud_links_rev: self.hydrated.hud_links_rev,
             has_descriptor: app.descriptor().is_some(),
         };
         if let Some((cached_key, cached_reqs)) = self.shard_request_cache.borrow().as_ref()
@@ -771,6 +775,7 @@ impl Client {
                     &self.hydrated.hud_image_links,
                 );
                 self.hydrated.hud_texture_links = built.texture_links;
+                self.hydrated.bump_hud_links_rev();
                 if self
                     .hud
                     .mount(built.hud, Vec::new(), regions.clone())
@@ -820,6 +825,7 @@ impl Client {
                         if self.hydrated.menu_texture_links.is_empty() {
                             self.hydrated.menu_texture_links = built.texture_links;
                         }
+                        self.hydrated.bump_hud_links_rev();
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
                             pack,
@@ -864,6 +870,7 @@ impl Client {
                 ) {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
+                        self.hydrated.bump_hud_links_rev();
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
                             pack,
@@ -920,6 +927,7 @@ impl Client {
                     Some(Some(built)) => {
                         self.hydrated.hud_image_links.extend(built.image_links);
                         self.hydrated.menu_texture_links = built.texture_links;
+                        self.hydrated.bump_hud_links_rev();
                         let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                             &mut self.overlay_pages,
                             pack,
@@ -1557,6 +1565,7 @@ impl Client {
         self.cast.pose_count()
     }
 
+    #[cfg(any(test, feature = "snapshot"))]
     #[must_use]
     pub fn actor_pose_palette(&self, id: EntityId) -> Option<Vec<Bone>> {
         self.cast.pose_palette(id)
@@ -2577,6 +2586,7 @@ impl Client {
                     );
                 }
                 if menu_links_added {
+                    self.hydrated.bump_hud_links_rev();
                     let (menu_tex_regions, regions) = hydrate::register_overlay_textures(
                         &mut self.overlay_pages,
                         pack,
@@ -2605,6 +2615,7 @@ impl Client {
                     Some(hud.ui_mut()),
                     shared_ref,
                 ) {
+                    self.hydrated.bump_hud_links_rev();
                     let (texture_regions, regions) = hydrate::register_overlay_textures(
                         &mut self.overlay_pages,
                         pack,
@@ -3024,7 +3035,7 @@ impl Client {
                     };
                     let isolated_key = InstanceKey {
                         slot: panel.panel_id,
-                        generation: 1,
+                        generation: PORTRAIT_INSTANCE_GENERATION,
                     };
                     let activity = portrait.map_or("", |p| p.activity.as_str());
                     let fallback_activity = default_portrait.map_or("", |p| p.activity.as_str());
@@ -3611,12 +3622,16 @@ fn stage_isolated_portrait_actors(
                 )
                 .is_ok()
             {
+                let next_rev = animators
+                    .get(&panel_id)
+                    .map_or(1, |prev| prev.program_revision.wrapping_add(1));
                 animators.insert(
                     panel_id,
                     PortraitAnim {
                         instance_key,
                         model: base_link,
                         sequence: seq,
+                        program_revision: next_rev,
                         animator,
                         wearables: wearable_merges
                             .iter()
@@ -3626,12 +3641,14 @@ fn stage_isolated_portrait_actors(
                 );
             }
         } else if let Some(existing) = animators.get_mut(&panel_id) {
-            existing.wearables.clear();
-            existing.wearables.extend(
-                wearable_merges
-                    .iter()
-                    .map(|(part, merge, _)| (*part, merge.clone())),
-            );
+            let new_wearables: Vec<(u32, Vec<Option<u16>>)> = wearable_merges
+                .iter()
+                .map(|(part, merge, _)| (*part, merge.clone()))
+                .collect();
+            if existing.wearables != new_wearables {
+                existing.wearables = new_wearables;
+                existing.program_revision = existing.program_revision.wrapping_add(1);
+            }
         }
         if let Some(entry) = animators.get(&panel_id) {
             base_digest = cast::animator_digest(base_link, bone_count, &entry.animator, anim_time);

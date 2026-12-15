@@ -302,10 +302,12 @@ fn validate_config(config: Config, device: &Device, scene: &Scene<'_>) -> Result
 }
 
 impl Renderer {
+    #[cfg(any(test, feature = "snapshot", feature = "fixture"))]
     fn standalone_device(device: &Device, queue: &Queue) -> RenderDevice {
         RenderDevice::new(device.clone(), queue.clone())
     }
 
+    #[cfg(any(test, feature = "snapshot", feature = "fixture"))]
     pub fn new(
         device: &Device,
         queue: &Queue,

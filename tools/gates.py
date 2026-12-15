@@ -381,6 +381,8 @@ def no_hud_draft_pruning(path, text):
 ALLOWED_RENDER_DEVICE_NEW = {
     "crates/gemdota2_present/src/lib.rs": 1,
     "crates/gemdota2_present/src/capture.rs": 1,
+}
+TEST_ONLY_RENDER_DEVICE_NEW = {
     "crates/gemdota2_render/src/renderer.rs": 1,
 }
 
@@ -394,8 +396,21 @@ def incremental_residency(name, path, text):
             r"\bfn\s+rebuild(?:_gpu)?_scene\b",
         )
     if name in ("present", "render", "native", "web") and "/src/" in path:
-        expected = ALLOWED_RENDER_DEVICE_NEW.get(path, 0)
         count = len(re.findall(r"\bRenderDevice\s*::\s*new\b", text))
+        if path in TEST_ONLY_RENDER_DEVICE_NEW:
+            gated = len(
+                re.findall(
+                    r'#\[cfg\(any\(test,\s*feature\s*=\s*"snapshot",\s*feature\s*=\s*"fixture"\)\)\]\s*fn\s+\w+[^{]*\{[^}]*\bRenderDevice\s*::\s*new\b',
+                    text,
+                    re.S,
+                )
+            )
+            if count != TEST_ONLY_RENDER_DEVICE_NEW[path] or gated != count:
+                raise SystemExit(
+                    f"{path}: G36 RenderDevice::new must be strictly test/snapshot/fixture gated (found {count}, gated {gated})"
+                )
+            return
+        expected = ALLOWED_RENDER_DEVICE_NEW.get(path, 0)
         if expected == 0:
             forbid(
                 path,
