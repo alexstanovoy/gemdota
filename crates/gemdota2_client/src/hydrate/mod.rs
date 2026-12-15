@@ -1741,14 +1741,11 @@ pub fn compile_ability_particles_cached(
         textures_out.extend(cached.textures.iter().copied());
         return false;
     }
-    let mut ability_by_key: BTreeMap<&'static str, AbilityId> = BTreeMap::new();
-    for def in &dotaoss_core::HEROES {
-        for &ab in def.abilities.iter().chain(&def.innate) {
-            if let Some(ab_def) = dotaoss_core::ability_def(ab) {
-                ability_by_key.insert(ab_def.key, ab);
-            }
-        }
-    }
+    let ability_by_key: BTreeMap<&'static str, AbilityId> = dotaoss_core::ABILITIES
+        .iter()
+        .filter(|def| !def.retired && !def.key.is_empty())
+        .map(|def| (def.key, def.id))
+        .collect();
     let mut any_pending = false;
     for binding in &desc.ability_particles {
         let Some(&ab_id) = ability_by_key.get(binding.ability.as_str()) else {

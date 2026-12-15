@@ -29,17 +29,23 @@ pub fn texture_with_svg_size(
     if source.starts_with(b"\x89PNG\r\n\x1a\n") {
         return png(source, tier, class, role);
     }
-    if let Ok(file) = heatel::Resource::parse(source)
+    if let Ok(embedded) = embedded_image(source) {
+        if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded {
+            return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
+        }
+    } else if let Ok(file) = heatel::Resource::parse(source)
         && let Ok(vector) = heatel::panorama::source_from_resource(
             &file,
             heatel::panorama::SourceKind::Svg,
             &mut heatel::Budget::new(4 << 20),
         )
+        && vector
+            .text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('<')
     {
         return svg(vector.text, svg_size, tier, class, role);
-    }
-    if let Some(EmbeddedImage::Jpeg(jpeg)) = embedded_image(source)? {
-        return embedded_jpeg(jpeg, TextureMeta::read(source)?, tier, class, role);
     }
     let vtex = VTex::parse(source)?;
     let meta = vtex.meta();
@@ -496,6 +502,47 @@ fn sheet(meta: &TextureMeta) -> Result<Vec<crate::texture::Sequence>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vtex_with_utf8_data_block_is_not_misclassified_as_svg() {
+        // Minimal valid Source 2 Resource wrapping a 4x4 RGBA8888 VTEX whose DATA
+        // block contains only ASCII/zero bytes (reproducing 3D/black colorwarp LUTs).
+        let mut data = Vec::new();
+        data.extend_from_slice(&1u16.to_le_bytes()); // version = 1
+        data.extend_from_slice(&0u16.to_le_bytes()); // flags = 0
+        data.extend_from_slice(&[0u8; 16]); // reflectivity = [0.0; 4]
+        data.extend_from_slice(&4u16.to_le_bytes()); // width = 4
+        data.extend_from_slice(&4u16.to_le_bytes()); // height = 4
+        data.extend_from_slice(&1u16.to_le_bytes()); // depth = 1
+        data.push(4); // VTexFormat::Rgba8888
+        data.push(1); // mip_count = 1
+        data.extend_from_slice(&0u32.to_le_bytes()); // picmip0_res
+        data.extend_from_slice(&0u32.to_le_bytes()); // extra_data offset
+        data.extend_from_slice(&0u32.to_le_bytes()); // extra_data count
+        assert!(std::str::from_utf8(&data[6..]).is_ok());
+
+        let header_size = 16u32;
+        let block_table_size = 12u32;
+        let data_offset = header_size + block_table_size;
+        let data_len = data.len() as u32;
+        let pixels = vec![0x40u8; 4 * 4 * 4];
+        let resource_size = data_offset + data_len;
+        let mut file = Vec::new();
+        file.extend_from_slice(&resource_size.to_le_bytes());
+        file.extend_from_slice(&12u16.to_le_bytes()); // header_version
+        file.extend_from_slice(&1u16.to_le_bytes()); // resource_version
+        file.extend_from_slice(&8u32.to_le_bytes()); // block_offset (relative to pos 8)
+        file.extend_from_slice(&1u32.to_le_bytes()); // block_count
+        file.extend_from_slice(b"DATA");
+        file.extend_from_slice(&8u32.to_le_bytes()); // block data offset (relative to pos 20)
+        file.extend_from_slice(&data_len.to_le_bytes());
+        file.extend_from_slice(&data);
+        file.extend_from_slice(&pixels);
+
+        let cooked = texture(&file, Tier::Bc, Class::Hero, Role::Lookup, 0)
+            .expect("valid VTEX with ASCII DATA block must cook as VTEX, not SVG");
+        assert_eq!(cooked.extent, [4, 4]);
+    }
 
     #[test]
     fn any_nonopaque_mip_keeps_the_alpha_plane() {
