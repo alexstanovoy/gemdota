@@ -138,3 +138,95 @@ fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating
         ),
     );
 }
+
+#[test]
+fn effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements() {
+    use dotaoss_proto::{HeroId, UnitKind};
+    use gemdota2_client::{Client, effects::EffectStage};
+    use gemdota2_engine::api::{Duration, TerrainGrid};
+    use gemdota2_feed::Match;
+    use gemdota2_testkit::{Server, capture::native::mount_pack_any};
+    use std::collections::BTreeSet;
+
+    let native = super::deterministic_capture::native_harness();
+    let fx = super::deterministic_capture::fixture(native);
+    let now = Clock::new(Manual::default()).now().unwrap();
+    let mut client = Client::new(Match::network(), now, [640, 360]);
+    mount_pack_any(&mut client, now, &fx.pack_dir).expect("mount cached pack");
+
+    let mut stage = EffectStage::default();
+    let mut textures = BTreeSet::new();
+    {
+        let app = client.session().app();
+        let pack = app.pack().expect("pack mounted");
+        let assets = app.assets().expect("assets mounted");
+        let desc = app.descriptor().expect("descriptor mounted");
+        stage.hydrate(pack, assets, desc, None, &mut textures);
+    }
+
+    let actor_unit = {
+        let server = Server::demo();
+        let [mut radiant, _dire] = server.playing([HeroId::AXE, HeroId::PUDGE]);
+        radiant
+            .frame()
+            .snapshot()
+            .units
+            .iter()
+            .find(|u| u.team == Team::Radiant && u.kind == UnitKind::Hero)
+            .expect("radiant Axe unit")
+            .clone()
+    };
+    let actor = actor_unit.id;
+
+    let rate = TickRate::synthetic(30).unwrap();
+    let mut world = start_live_seat(rate, Team::Radiant, 1, now);
+    let terrain = TerrainGrid::default();
+    let tick_ns = 1_000_000_000_u64 / 30;
+    let mut max_active = 0usize;
+
+    for tick in 1..=100_u32 {
+        let at = now
+            .after(Duration::from_nanos(u64::from(tick) * tick_ns))
+            .unwrap();
+        let view = WorldView {
+            tick,
+            viewer: Some(Team::Radiant),
+            units: vec![actor_unit.clone()],
+            ..Default::default()
+        };
+        let events = vec![EventKind::AbilityCast {
+            caster: actor,
+            ability: AbilityId::BERSERKERS_CALL,
+            point: None,
+            target: None,
+            facing: None,
+            level: Some(1),
+            audience: None,
+        }];
+        ingest_tick(&mut world, at, view, events, |ctx| {
+            stage.observe_tick(&terrain, &ctx);
+        })
+        .expect("ingest synthetic cast tick");
+        max_active = max_active.max(stage.active_effect_count());
+    }
+
+    let remaining_ids: Vec<_> = stage.live_effects().map(|e| e.start.id).collect();
+    let active_before_retire = stage.active_effect_count();
+    let evicted = stage.evicted_effects();
+    stage.retire_effects(&remaining_ids);
+    let active_after_retire = stage.active_effect_count();
+
+    expect(
+        (
+            stage.def_count() > 0,
+            max_active <= 48,
+            active_before_retire <= 48,
+            evicted >= 52,
+            active_after_retire,
+        ),
+        Expected::contract(
+            "EffectStage and underlying EffectStream stay strictly <= 48 across 100 casts and drop to 0 when retired",
+            (true, true, true, true, 0),
+        ),
+    );
+}

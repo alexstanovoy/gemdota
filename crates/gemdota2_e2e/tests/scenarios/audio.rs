@@ -574,3 +574,256 @@ fn installed_keys_to_live_release_to_offline_pcm_without_a_render_callback() {
     let onset = Sample(u64::from(releases[0] - 1) * 48_000 / u64::from(rate.hz()));
     verify_pcm(&mut track, &catalog, &media, onset);
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn sound_bank_lazy_decode_plays_live_cast_pcm_and_unblocks_on_missing_clip() {
+    use dotaoss_proto::{AbilityId, AbilitySlot, HeroId, SlotId, Target};
+    use gemdota2_audio::{Bindings, SAMPLE_RATE};
+    use gemdota2_engine::api::{
+        Action as Intent, Clock, Control, Duration, Input, Perspective as EnginePerspective, Tick,
+    };
+    use gemdota2_feed::Match;
+    use gemdota2_present::Presenter;
+    use gemdota2_testkit::{
+        Client, Manual, Server,
+        capture::{cases, native::mount_pack_any},
+    };
+    use std::{env, fs};
+
+    let native = super::deterministic_capture::native_harness();
+    let fx = super::deterministic_capture::fixture(native);
+
+    // Part A: SoundBank hydrated directly from a scoped pack lazily decodes `.vsnd_c` clips
+    // on demand when Axe casts Berserker's Call and outputs non-silent PCM via DeviceReader.
+    let spell_spec = cases::find_case("hero_spell_gpu_particles_live")
+        .expect("registered hero_spell_gpu_particles_live case")
+        .build_spec(&fx.replay_path, &fx.pack_dir);
+    let replay_bytes = spell_spec
+        .load_replay_bytes()
+        .expect("load rich spell replay bytes");
+    let seek_start = spell_spec
+        .play_from_tick
+        .expect("hero_spell_gpu_particles_live play_from_tick");
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let session = Match::recording(replay_bytes, base, EnginePerspective::Spectator)
+        .expect("open rich replay");
+    let mut presenter = Presenter::new(session, base, [640, 360]);
+    mount_pack_any(presenter.client_mut(), base, &fx.pack_dir).expect("mount pack");
+    presenter.hydrate_pack(base);
+
+    let mut reader = presenter
+        .supervisor_mut()
+        .attach(SAMPLE_RATE, 2)
+        .expect("attach stereo audio reader");
+    let mut t = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
+    presenter
+        .input(
+            t,
+            Input::Transport(Control::Seek(Tick::from_record(seek_start))),
+        )
+        .expect("seek before cast");
+    presenter
+        .input(t, Input::Focus(Some(SlotId(0))))
+        .expect("focus Radiant Axe");
+    presenter.center_on_hero(t);
+
+    let frame_step = Duration::from_nanos(16_666_667);
+    let mut pcm = vec![0.0_f32; 1600];
+    let mut peak_abs = 0.0_f32;
+    for _ in 0..90 {
+        presenter.step_headless(t).expect("step headless audio");
+        reader.fill(&mut pcm);
+        for &sample in &pcm {
+            peak_abs = peak_abs.max(sample.abs());
+        }
+        t = t.after(frame_step).unwrap();
+    }
+    let part_a_counts = presenter.audio_counts();
+    expect(
+        (
+            part_a_counts.started > 0,
+            presenter.audio_waiting_clips(),
+            presenter.audio_frames_produced() > 0,
+            peak_abs > 1e-4,
+        ),
+        Expected::contract(
+            "SoundBank lazy .vsnd_c decode starts live cast voice, leaves 0 stuck waiting clips, and produces non-silent PCM",
+            (true, 0, true, true),
+        ),
+    );
+
+    // Part B: a missing/uncooked clip triggers `decode_failed`, leaves 0 stuck waiting clips,
+    // does not retry endlessly, and does not block subsequent valid clips from playing.
+    let path = env::temp_dir().join(format!(
+        "gemdota2_audio_missing_clip_{}.drp",
+        std::process::id()
+    ));
+    super::remove_if_exists(&path);
+    {
+        let server = Server::solo_cheats_recording(path.clone());
+        let [mut lina, mut axe] = server.playing([HeroId::LINA, HeroId::AXE]);
+        let ls = lina.frame().presented();
+        lina.act(Input::Play(ls, Intent::Learn(AbilitySlot(0))));
+        let a_s = axe.frame().presented();
+        axe.act(Input::Play(a_s, Intent::Learn(AbilitySlot(0))));
+        let ls = lina.frame().presented();
+        lina.act(Input::Play(
+            ls,
+            Intent::Setup(dotaoss_proto::Cheat::Teleport {
+                at: dotaoss_proto::Vec2::from_ints(cases::MID_CENTER, cases::MID_CENTER),
+            }),
+        ));
+        let a_s = axe.frame().presented();
+        axe.act(Input::Play(
+            a_s,
+            Intent::Setup(dotaoss_proto::Cheat::Teleport {
+                at: dotaoss_proto::Vec2::from_ints(cases::MID_CENTER + 250, cases::MID_CENTER),
+            }),
+        ));
+        for _ in 0..4 {
+            Client::step(&mut lina, &mut axe);
+        }
+        // Cast Lina Dragon Slave (clip absent from Axe+Pudge scoped pack) first.
+        let ls = lina.frame().presented();
+        lina.act(Input::Play(
+            ls,
+            Intent::Cast(
+                AbilitySlot(0),
+                Target::Pos(dotaoss_proto::Vec2::from_ints(
+                    cases::MID_CENTER + 250,
+                    cases::MID_CENTER,
+                )),
+            ),
+        ));
+        for _ in 0..25 {
+            Client::step(&mut lina, &mut axe);
+        }
+        // Cast Axe Berserker's Call (clip present in Axe+Pudge scoped pack) afterward.
+        let a_s = axe.frame().presented();
+        axe.act(Input::Play(a_s, Intent::Cast(AbilitySlot(0), Target::None)));
+        for _ in 0..25 {
+            Client::step(&mut lina, &mut axe);
+        }
+        lina.act(Input::Leave);
+        axe.act(Input::EndTurn);
+        lina.until("missing-clip replay ended", |app| {
+            matches!(app.phase(), gemdota2_engine::api::Phase::Ended(_))
+        });
+    }
+    let part_b_replay = fs::read(&path).expect("read Lina+Axe replay");
+    super::remove_if_exists(&path);
+
+    let install = gemdota2_testkit::Install::open();
+    let mut read_install = |p: &str| install.read(p);
+    let mut cooker = Cooker::default();
+    cooker
+        .load(&mut read_install, "soundevents/soundevents_manifest.vrman")
+        .expect("load soundevents manifest");
+    cooker
+        .npc(
+            &mut read_install,
+            "scripts/npc/heroes/npc_dota_hero_lina.txt",
+            "npc_dota_hero_lina",
+        )
+        .expect("load lina npc");
+    cooker
+        .npc(
+            &mut read_install,
+            "scripts/npc/heroes/npc_dota_hero_axe.txt",
+            "npc_dota_hero_axe",
+        )
+        .expect("load axe npc");
+    let mut bindings = Bindings::read(&mut read_install).expect("read bindings");
+    bindings.resolve(&cooker);
+    let routing = Routing::read(
+        &read_install("scripts/soundmixers.txt").expect("read soundmixers"),
+        Some(&read_install("sounds/graphs/__main__.vmix_c").expect("read main vmix")),
+    )
+    .expect("compile routing");
+    let roots: Vec<String> = bindings
+        .events(gemdota2_audio::Trigger::AbilityCast, "lina_dragon_slave")
+        .chain(bindings.events(gemdota2_audio::Trigger::AbilityCast, "axe_berserkers_call"))
+        .map(str::to_owned)
+        .collect();
+    let catalog = Arc::new(
+        Catalog::compile(&cooker.graph, routing, roots.iter().map(String::as_str))
+            .expect("compile Lina+Axe catalog"),
+    );
+
+    let mut clock_b = Clock::new(Manual::default());
+    let base_b = clock_b.now().expect("base clock B");
+    let session_b = Match::recording(part_b_replay, base_b, EnginePerspective::Spectator)
+        .expect("open Lina+Axe replay");
+    let mut presenter_b = Presenter::new(session_b, base_b, [640, 360]);
+    mount_pack_any(presenter_b.client_mut(), base_b, &fx.pack_dir).expect("mount pack B");
+    presenter_b.hydrate_pack(base_b);
+
+    let mut track_b = Soundtrack::new(
+        catalog,
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 1,
+            perspective: 200,
+        },
+        TickRate::synthetic(30).unwrap(),
+        0,
+    );
+    track_b
+        .bind_casts(
+            &bindings,
+            &[AbilityId::DRAGON_SLAVE, AbilityId::BERSERKERS_CALL],
+        )
+        .expect("bind Lina + Axe casts");
+    let routing_arc = track_b.routing().clone();
+    presenter_b.mount_audio(routing_arc, Media::new(16 << 20), track_b);
+    let mut reader_b = presenter_b
+        .supervisor_mut()
+        .attach(SAMPLE_RATE, 2)
+        .expect("attach reader B");
+
+    let mut tb = base_b.after(Duration::from_nanos(1_000_000_000)).unwrap();
+    presenter_b
+        .input(tb, Input::Transport(Control::Seek(Tick::from_record(1))))
+        .expect("seek tick 1");
+    presenter_b
+        .input(tb, Input::Focus(Some(SlotId(1))))
+        .expect("focus Axe");
+    presenter_b.center_on_hero(tb);
+
+    let mut peak_b = 0.0_f32;
+    let mut mid_decode_failures = 0u64;
+    let mut mid_waiting = usize::MAX;
+    let mut mid_errors = 0u64;
+    for frame in 0..120u32 {
+        presenter_b.step_headless(tb).expect("step headless B");
+        reader_b.fill(&mut pcm);
+        for &sample in &pcm {
+            peak_b = peak_b.max(sample.abs());
+        }
+        if frame == 50 {
+            mid_decode_failures = presenter_b.audio_counts().decode_failures;
+            mid_waiting = presenter_b.audio_waiting_clips();
+            mid_errors = presenter_b.audio_errors();
+        }
+        tb = tb.after(frame_step).unwrap();
+    }
+    let final_counts_b = presenter_b.audio_counts();
+    let final_errors_b = presenter_b.audio_errors();
+    expect(
+        (
+            mid_decode_failures > 0,
+            mid_waiting,
+            final_counts_b.started > 0,
+            presenter_b.audio_waiting_clips(),
+            final_errors_b == mid_errors,
+            peak_b > 1e-4,
+        ),
+        Expected::contract(
+            "missing .vsnd_c clip fails cleanly via decode_failed without sticking waiting queue or retrying, and subsequent valid clip plays non-silent PCM",
+            (true, 0, true, 0, true, true),
+        ),
+    );
+}

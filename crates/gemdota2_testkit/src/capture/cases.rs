@@ -3953,6 +3953,14 @@ fn verify_hero_gpu_animation_pose(cap: &FrameCapture) -> Vec<String> {
                 .into(),
         );
     }
+    if cap.gpu.non_identity_bones == 0 {
+        errs.push(
+            "expected GPU-evaluated non-identity bone matrices > 0 (not frozen bind pose)".into(),
+        );
+    }
+    if cap.gpu.palettes_blake3.is_empty() {
+        errs.push("expected non-empty GPU bone palette readback digest".into());
+    }
     if !cap.ui.offscreen_scene_panel {
         errs.push("expected active offscreen 3D portrait scene panel".into());
     }
@@ -3988,13 +3996,20 @@ fn verify_hero_spell_gpu_particles_live(cap: &FrameCapture) -> Vec<String> {
     if cap.gpu.visible_instances == 0 {
         errs.push("expected visible hero GPU instances during live spell particle capture".into());
     }
-    if cap.gpu.particle_count == 0 {
-        errs.push(
-            "expected live GPU particle_count > 0 via Evaluator + Renderer::draw_evaluated".into(),
-        );
+    if cap.gpu.particle_count < 4 {
+        errs.push(format!(
+            "expected live GPU particle_count >= 4 via Evaluator + Renderer::draw_evaluated, got {}",
+            cap.gpu.particle_count
+        ));
     }
-    if cap.gpu.frame_stats.compute_dispatches == 0 {
-        errs.push("expected GPU compute_dispatches > 0 for live particle + animation pass".into());
+    if cap.gpu.particles_blake3.is_empty() {
+        errs.push("expected non-empty GPU particle readback digest".into());
+    }
+    if cap.gpu.frame_stats.compute_dispatches < 2 {
+        errs.push(format!(
+            "expected GPU compute_dispatches >= 2 for live particle + animation passes, got {}",
+            cap.gpu.frame_stats.compute_dispatches
+        ));
     }
     let center = mean_rgb_center(cap);
     if luma_rgb(center) < 12.0 {

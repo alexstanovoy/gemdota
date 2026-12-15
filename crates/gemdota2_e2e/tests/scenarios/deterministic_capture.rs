@@ -601,6 +601,18 @@ fn verify_animation_pose_progression(
     };
     let t0 = &caps[i0];
     let t1 = &caps[i1];
+    if t0.gpu.non_identity_bones == 0 || t1.gpu.non_identity_bones == 0 {
+        failures.push(format!(
+            "{backend}: expected non-identity GPU bone matrices at t0 and t1 (t0={}, t1={})",
+            t0.gpu.non_identity_bones, t1.gpu.non_identity_bones
+        ));
+    }
+    if t0.gpu.palettes_blake3.is_empty() || t0.gpu.palettes_blake3 == t1.gpu.palettes_blake3 {
+        failures.push(format!(
+            "{backend}: expected GPU bone palette readback to progress between t0 and t1 (t0={}, t1={})",
+            t0.gpu.palettes_blake3, t1.gpu.palettes_blake3
+        ));
+    }
     if t0.frame_digest_blake3 == t1.frame_digest_blake3 {
         failures.push(format!(
             "{backend}: hero_gpu_animation_pose_t0 and t1 share identical frame_digest ({})",
@@ -645,43 +657,180 @@ fn verify_animation_pose_progression(
 }
 
 #[test]
-fn c3_gpu_animation_particles_and_neutral_icons_native() {
+fn per_tick_present_preserves_cast_particles_bounds_anim_rebuilds_and_matches_gpu_palettes() {
+    use dotaoss_proto::SlotId;
+    use gemdota2_draw::Bone;
+    use gemdota2_engine::api::{Clock, Control, Duration, Perspective, Tick};
+    use gemdota2_feed::Match;
+    use gemdota2_present::Presenter;
+    use gemdota2_render::Batching;
+    use gemdota2_testkit::{Manual, capture::native::mount_pack_any};
+
     let native = native_harness();
     let fx = fixture(native);
-    let ids = [
-        "hero_gpu_animation_pose_t0",
-        "hero_gpu_animation_pose_t1",
-        "hero_spell_gpu_particles_live",
-        "hud_shop_neutrals_tab",
-    ];
-    let tcs: Vec<_> = ids
-        .iter()
-        .map(|id| cases::find_case(id).expect("registered C3 case"))
-        .collect();
-    let specs: Vec<_> = tcs
-        .iter()
-        .map(|tc| tc.build_spec(&fx.replay_path, &fx.pack_dir))
-        .collect();
-    let caps = native
-        .capture_batch(&specs)
-        .expect("native C3 capture batch");
-    let mut errs = Vec::new();
-    for (tc, cap) in tcs.iter().zip(&caps) {
-        for err in tc.verify(cap) {
-            errs.push(format!("{}: {err}", tc.id));
+    let spell_spec = cases::find_case("hero_spell_gpu_particles_live")
+        .expect("registered hero_spell_gpu_particles_live case")
+        .build_spec(&fx.replay_path, &fx.pack_dir);
+    let replay_bytes = spell_spec
+        .load_replay_bytes()
+        .expect("load rich spell replay bytes");
+    let seek_start = spell_spec
+        .play_from_tick
+        .expect("hero_spell_gpu_particles_live defines play_from_tick");
+    let viewport = [640, 360];
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target = native.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("e2e-per-tick-present-target"),
+        size: wgpu::Extent3d {
+            width: viewport[0],
+            height: viewport[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Part 1 (P0-1 + P1-6): step real 60 Hz `Presenter::present()` calls across Axe's
+    // Berserker's Call cast under real playout lookahead lag.
+    let mut clock = Clock::new(Manual::default());
+    let base = clock.now().expect("base clock");
+    let session =
+        Match::recording(replay_bytes, base, Perspective::Spectator).expect("open rich replay");
+    let mut presenter = Presenter::new(session, base, viewport);
+    mount_pack_any(presenter.client_mut(), base, &fx.pack_dir).expect("mount pack");
+    presenter.hydrate_pack(base);
+    presenter
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            format,
+            viewport,
+            Batching::Indirect,
+        )
+        .expect("attach headless Vulkan GPU");
+
+    let mut t = base.after(Duration::from_nanos(1_000_000_000)).unwrap();
+    presenter
+        .input(
+            t,
+            Input::Transport(Control::Seek(Tick::from_record(seek_start))),
+        )
+        .expect("seek before spell cast");
+    presenter
+        .input(t, Input::Focus(Some(SlotId(0))))
+        .expect("focus Radiant Axe");
+    presenter.center_on_hero(t);
+
+    let frame_step = Duration::from_nanos(16_666_667);
+    let mut pre_cast_particles = None;
+    let mut max_particles = 0usize;
+    let mut non_zero_radius_particles = 0usize;
+    let mut gpu_matches_cpu_palette = false;
+    let mut cpu_non_identity_bones = 0usize;
+
+    for frame in 0..64u32 {
+        presenter.present(t, &target_view).expect("present frame");
+        if frame == 0 || (frame >= 16 && frame.is_multiple_of(2)) {
+            let snap = pollster::block_on(presenter.snapshot(&target)).expect("GPU snapshot");
+            if frame == 0 {
+                pre_cast_particles = Some(snap.particles.len());
+            }
+            if snap.particles.len() > max_particles {
+                max_particles = snap.particles.len();
+                non_zero_radius_particles = snap
+                    .particles
+                    .iter()
+                    .filter(|(_, center_radius)| center_radius[3] > 0)
+                    .count();
+                if let Some(view) = presenter.world_view(t)
+                    && let Some(hero) = view
+                        .units
+                        .iter()
+                        .find(|u| u.team == Team::Radiant && u.kind == UnitKind::Hero)
+                    && let Some(expected_palette) = presenter.actor_pose_palette(hero.id)
+                {
+                    cpu_non_identity_bones = expected_palette
+                        .iter()
+                        .filter(|b| **b != Bone::IDENTITY)
+                        .count();
+                    gpu_matches_cpu_palette = !expected_palette.is_empty()
+                        && snap
+                            .palettes
+                            .windows(expected_palette.len())
+                            .any(|window| window == expected_palette.as_slice());
+                }
+            }
         }
+        t = t.after(frame_step).unwrap();
     }
-    verify_animation_pose_progression(
-        "native",
-        &tcs.iter().copied().copied().collect::<Vec<_>>(),
-        &caps,
-        &mut errs,
-    );
+
     expect(
-        errs,
+        (
+            pre_cast_particles,
+            max_particles > 0,
+            non_zero_radius_particles > 0,
+            presenter.live_particle_spawn_failures(),
+            presenter.live_particle_dropped_spans(),
+            cpu_non_identity_bones > 0,
+            gpu_matches_cpu_palette,
+        ),
         Expected::contract(
-            "Wave C3 GPU animation progression, live GPU spell particles, and Shop Neutrals real icons pass on Native Vulkan",
-            Vec::new(),
+            "real per-tick Presenter::present preserves cast spell particles across playout lag with zero spawn failures and bit-exact GPU vs CPU bone palette parity",
+            (Some(0), true, true, 0, 0, true, true),
+        ),
+    );
+
+    // Part 2 (P1-3): steady walking/idle playback must NOT rebuild the GPU animation program
+    // when animation footstep markers fire.
+    let steady_bytes = fs::read(&fx.replay_path).expect("read steady replay");
+    let mut steady_clock = Clock::new(Manual::default());
+    let steady_base = steady_clock.now().expect("steady base clock");
+    let steady_session = Match::recording(steady_bytes, steady_base, Perspective::Spectator)
+        .expect("open steady replay");
+    let mut steady = Presenter::new(steady_session, steady_base, viewport);
+    mount_pack_any(steady.client_mut(), steady_base, &fx.pack_dir).expect("mount pack");
+    steady.hydrate_pack(steady_base);
+    steady
+        .attach_gpu(
+            native.device().clone(),
+            native.queue().clone(),
+            format,
+            viewport,
+            Batching::Indirect,
+        )
+        .expect("attach headless Vulkan GPU");
+    let mut st = steady_base
+        .after(Duration::from_nanos(1_000_000_000))
+        .unwrap();
+    steady
+        .input(st, Input::Transport(Control::Seek(Tick::from_record(120))))
+        .expect("seek to steady mid walk");
+    steady
+        .input(st, Input::Focus(Some(SlotId(0))))
+        .expect("focus seat 0");
+    steady.center_on_hero(st);
+    for _ in 0..8 {
+        steady.present(st, &target_view).expect("warmup present");
+        st = st.after(frame_step).unwrap();
+    }
+    let rebuilds_before = steady.anim_program_rebuild_count();
+    for _ in 0..120 {
+        steady.present(st, &target_view).expect("steady present");
+        st = st.after(frame_step).unwrap();
+    }
+    let steady_rebuilds = steady
+        .anim_program_rebuild_count()
+        .saturating_sub(rebuilds_before);
+    expect(
+        (rebuilds_before >= 1, steady_rebuilds <= 4),
+        Expected::contract(
+            "GPU animation program builds once at warmup and stays <= 4 rebuilds over 120 steady 60 Hz frames (~2s)",
+            (true, true),
         ),
     );
 }

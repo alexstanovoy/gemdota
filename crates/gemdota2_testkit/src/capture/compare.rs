@@ -238,6 +238,12 @@ pub fn compare_captures(
     );
     check_eq(
         &mut structural_mismatches,
+        "gpu.non_identity_bones",
+        &left.gpu.non_identity_bones,
+        &right.gpu.non_identity_bones,
+    );
+    check_eq(
+        &mut structural_mismatches,
         "gpu.particle_count",
         &left.gpu.particle_count,
         &right.gpu.particle_count,
@@ -248,6 +254,18 @@ pub fn compare_captures(
             "gpu.draws_blake3",
             &left.gpu.draws_blake3,
             &right.gpu.draws_blake3,
+        );
+        check_eq(
+            &mut structural_mismatches,
+            "gpu.palettes_blake3",
+            &left.gpu.palettes_blake3,
+            &right.gpu.palettes_blake3,
+        );
+        check_eq(
+            &mut structural_mismatches,
+            "gpu.particles_blake3",
+            &left.gpu.particles_blake3,
+            &right.gpu.particles_blake3,
         );
     }
 

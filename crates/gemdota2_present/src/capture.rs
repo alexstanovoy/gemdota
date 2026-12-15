@@ -16,7 +16,7 @@ use gemdota2_engine::api::{
     Tick,
 };
 use gemdota2_render::{
-    Batching, Environment, FrameStats, PreparedWorld, RenderDevice, View,
+    Batching, Bone, Environment, FrameStats, PreparedWorld, RenderDevice, View,
     snapshot::{Draw, Snapshot},
 };
 use gemdota2_ui::{
@@ -680,9 +680,15 @@ pub struct GpuSnapshot {
     pub shadow_visible_instances: usize,
     pub visible_triangles: u64,
     pub palette_count: usize,
+    #[serde(default)]
+    pub non_identity_bones: usize,
     pub particle_count: usize,
     pub frame_stats: FrameStatsSnapshot,
     pub draws_blake3: String,
+    #[serde(default)]
+    pub palettes_blake3: String,
+    #[serde(default)]
+    pub particles_blake3: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2162,6 +2168,11 @@ fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot
                 .saturating_add(u64::from(draw.index_count / 3) * draw.visible.len() as u64);
         }
     }
+    let non_identity_bones = snap
+        .palettes
+        .iter()
+        .filter(|bone| **bone != Bone::IDENTITY)
+        .count();
     GpuSnapshot {
         bucket_count: snap.draws.len(),
         draw_count,
@@ -2170,10 +2181,40 @@ fn snapshot_gpu(snap: &Snapshot, frame_stats: FrameStatsSnapshot) -> GpuSnapshot
         shadow_visible_instances,
         visible_triangles,
         palette_count: snap.palettes.len(),
+        non_identity_bones,
         particle_count: snap.particles.len(),
         frame_stats,
         draws_blake3: hash_draws(&snap.draws),
+        palettes_blake3: hash_palettes(&snap.palettes),
+        particles_blake3: hash_particles(&snap.particles),
     }
+}
+
+fn hash_palettes(palettes: &[Bone]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&(palettes.len() as u64).to_le_bytes());
+    for bone in palettes {
+        for row in bone.0 {
+            for word in row {
+                h.update(&word.to_le_bytes());
+            }
+        }
+    }
+    h.finalize().to_hex().to_string()
+}
+
+fn hash_particles(particles: &[([u32; 4], [i32; 4])]) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&(particles.len() as u64).to_le_bytes());
+    for (id, center_radius) in particles {
+        for word in id {
+            h.update(&word.to_le_bytes());
+        }
+        for word in center_radius {
+            h.update(&word.to_le_bytes());
+        }
+    }
+    h.finalize().to_hex().to_string()
 }
 
 fn hash_draws(draws: &[Draw]) -> String {
