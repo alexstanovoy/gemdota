@@ -4,6 +4,8 @@
     overflow: noclip;
 }
 
+/* Flatten stock 7029 `#HeroPickMinimap { 300px; rotateX(50deg) }` to an undistorted 196px planar square
+   until full 3D perspective `rotateX` projection is implemented in the Panorama transform pipeline. */
 #HeroPickMinimap {
     width: 196px;
     height: 196px;

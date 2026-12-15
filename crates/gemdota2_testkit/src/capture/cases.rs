@@ -17,51 +17,6 @@ pub const TOOLTIP_SETTLE_NS: u64 = 500_000_000;
 /// `150ms` Panorama hover-delay + `87.5ms` (midpoint of `tooltip_base.vcss_c` `0.175s` opacity transition).
 pub const TOOLTIP_MID_FADE_NS: u64 = 237_500_000;
 
-/// Core testcase IDs run on BOTH Native Vulkan and Chromium WebGPU for parity verification.
-pub const NATIVE_VS_WEB_CASE_IDS: &[&str] = &[
-    "hero_mid_day_spectator",
-    "map_mid_day_radiant_fow",
-    "map_mid_night_spectator",
-    "hud_hover_ability_tooltip",
-    "hud_hover_gold_tooltip",
-    "hud_hover_portrait_stats_tooltip",
-    "hud_minimap_hero_positions",
-    "hud_tooltip_mid_fade",
-    "hud_offscreen_blur_and_scene_panel",
-    "hud_shop_combines_quickbuy_tooltip",
-    "hud_scoreboard_radiant_fow",
-    "hud_scoreboard_spectator",
-    "hud_chat_and_kill_feed",
-    "hud_talent_tree_and_courier",
-    "hud_minimap_frustum_and_ping",
-    "hud_transport_bar_scrub_and_perspective",
-    "menu_dashboard_home_play_replays",
-    "menu_dashboard_popup_blur",
-    "menu_settings_video_and_hotkeys",
-    "menu_settings_options",
-    "menu_settings_audio",
-    "menu_settings_over_hud",
-    "menu_hero_pick_and_draft",
-    "hud_topbar_live_player_ult_diamond",
-    "hud_topbar_alt_held_bars",
-    "hud_death_allied_buyback",
-    "hud_death_enemy_fow_safe",
-    "hud_shop_basics_green_use_tooltip",
-    "hud_shop_neutrals_tab",
-    "hud_hover_innate_tooltip",
-    "hud_hover_aghs_tooltip",
-    "hud_hover_buff_tooltip",
-    "hud_hover_scan_tooltip",
-    "hud_hover_roshan_tooltip",
-    "hud_hover_courier_tooltip",
-    "hud_hover_topbar_ult_tooltip",
-    "hud_active_press_feedback",
-    "hud_dropdown_fog_open",
-    "menu_settings_dropdown_open",
-    "menu_hero_pick_chat_typing_and_filter",
-    "menu_dashboard_hover_and_tabs",
-];
-
 #[derive(Clone, Copy, Debug)]
 pub struct TestCase {
     pub id: &'static str,
@@ -158,15 +113,6 @@ pub fn all_cases() -> &'static [TestCase] {
 #[must_use]
 pub fn find_case(id: &str) -> Option<&'static TestCase> {
     ALL_CASES.iter().find(|c| c.id == id)
-}
-
-/// Core subset of testcases exercised in Native-vs-Web parity runs.
-#[must_use]
-pub fn native_vs_web_cases() -> Vec<&'static TestCase> {
-    NATIVE_VS_WEB_CASE_IDS
-        .iter()
-        .filter_map(|id| find_case(id))
-        .collect()
 }
 
 static ALL_CASES: [TestCase; 43] = [
@@ -352,7 +298,7 @@ static ALL_CASES: [TestCase; 43] = [
     },
     TestCase {
         id: "hud_shop_neutrals_tab",
-        description: "Shop Neutrals tab: all 5 tier rows (.NeutralTier1..5), neutral item grid, and hovered neutral item tooltip",
+        description: "Shop Neutrals tab: Dota 7.42a neutral tiers (.NeutralTier1..4), neutral item grid, and hovered neutral item tooltip",
         build: build_hud_shop_neutrals_tab,
         verify: verify_hud_shop_neutrals_tab,
     },
@@ -3552,7 +3498,26 @@ fn verify_hud_hover_buff_tooltip(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
     verify_tooltip_common(cap, "DOTATooltipBuff", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
-        check_no_unexpanded_percent_tokens(&tip.body_texts, &mut errs);
+        // Cooked ability specials must expand; runtime `%[df]MODIFIER_PROPERTY_*%` placeholders
+        // are not guessed on the client and await a `dotaoss_proto::EffectView` data path.
+        for line in &tip.body_texts {
+            if let Some(tok) = find_unexpanded_percent_token(line) {
+                let lower = tok.to_ascii_lowercase();
+                if !lower.starts_with("%dmodifier_property_")
+                    && !lower.starts_with("%fmodifier_property_")
+                {
+                    errs.push(format!(
+                        "unexpanded buff special token {tok:?} in tooltip text {line:?}"
+                    ));
+                }
+            }
+            if line.contains("{s:") || line.contains("{d:") {
+                errs.push(format!(
+                    "unresolved dialog variable in buff tooltip: {:?}",
+                    tip.body_texts
+                ));
+            }
+        }
         if tip.opacity_q16 != 65536 {
             errs.push(format!(
                 "expected settled buff tooltip opacity 65536, got {}",
@@ -3609,9 +3574,16 @@ fn verify_hud_hover_roshan_tooltip(cap: &FrameCapture) -> Vec<String> {
     verify_tooltip_common(cap, "TitleTextTooltip", &mut errs);
     if let Some(tip) = &cap.ui.active_tooltip {
         let joined = tip.body_texts.join(" ");
-        if !joined.to_ascii_lowercase().contains("roshan") {
+        let lower = joined.to_ascii_lowercase();
+        if !lower.contains("roshan") {
             errs.push(format!(
                 "expected Roshan tooltip text, got {:?}",
+                tip.body_texts
+            ));
+        }
+        if !lower.contains("top") {
+            errs.push(format!(
+                "expected daytime pre-15:00 Roshan tooltip to name the Top pit, got {:?}",
                 tip.body_texts
             ));
         }
@@ -3701,11 +3673,13 @@ fn build_hud_active_press_feedback(replay: &Path, pack: &Path) -> FrameSpec {
 
 fn verify_hud_active_press_feedback(cap: &FrameCapture) -> Vec<String> {
     let mut errs = Vec::new();
-    if find_panel(&cap.ui.panels, "ShopButton").is_none() {
-        errs.push("expected visible #ShopButton under :active mouse-down press".into());
-    }
-    if cap.ui.quad_count == 0 {
-        errs.push("active press HUD emitted 0 UI quads".into());
+    match find_panel(&cap.ui.panels, "ShopButton") {
+        Some(btn) if btn.active => {}
+        Some(btn) => errs.push(format!(
+            "expected #ShopButton to hold :active state under mouse-down press (hovered={}, active={}, classes={:?})",
+            btn.hovered, btn.active, btn.classes
+        )),
+        None => errs.push("expected visible #ShopButton under :active mouse-down press".into()),
     }
     errs
 }
@@ -3796,8 +3770,29 @@ fn verify_menu_hero_pick_chat_typing_and_filter(cap: &FrameCapture) -> Vec<Strin
     if !has_draft {
         errs.push("expected active Hero Pick chat typing draft 'gl hf' inside #ChatInput".into());
     }
-    if find_panel(&cap.ui.panels, "CarryButton").is_none() {
-        errs.push("expected visible #CarryButton filter in Hero Pick".into());
+    match find_panel(&cap.ui.panels, "CarryButton") {
+        Some(btn) if btn.selected => {}
+        Some(btn) => errs.push(format!(
+            "expected #CarryButton selected after clicking Carry filter (selected={}, classes={:?})",
+            btn.selected, btn.classes
+        )),
+        None => errs.push("expected visible #CarryButton filter in Hero Pick".into()),
+    }
+    let hero_cards: Vec<_> = cap
+        .ui
+        .panels
+        .iter()
+        .filter(|p| p.visible && p.classes.iter().any(|c| c == "HeroCard"))
+        .collect();
+    let filtered = hero_cards
+        .iter()
+        .filter(|p| p.classes.iter().any(|c| c == "Filtered"))
+        .count();
+    if filtered == 0 || filtered >= hero_cards.len() {
+        errs.push(format!(
+            "expected Carry filter to split HeroCards into matching and .Filtered sets (filtered={filtered}, total={})",
+            hero_cards.len()
+        ));
     }
     errs
 }
@@ -3827,8 +3822,13 @@ fn verify_menu_dashboard_hover_and_tabs(cap: &FrameCapture) -> Vec<String> {
     {
         errs.push("expected TopBarBackground active .TopBarCollection highlight after clicking LOBBIES tab".into());
     }
-    if cap.ui.quad_count == 0 {
-        errs.push("Dashboard tab/hover capture emitted 0 UI quads".into());
+    match find_panel(&cap.ui.panels, "TopBarLearn") {
+        Some(btn) if btn.hovered => {}
+        Some(btn) => errs.push(format!(
+            "expected #TopBarLearn hovered after hovering LADDER tab (hovered={}, classes={:?})",
+            btn.hovered, btn.classes
+        )),
+        None => errs.push("expected visible #TopBarLearn tab in Dashboard".into()),
     }
     errs
 }

@@ -269,6 +269,15 @@ impl Ui {
         Some(target)
     }
 
+    fn scrollbar_thumb(&self, scrollbar: PanelId) -> Option<PanelId> {
+        self.nodes[scrollbar.index()]
+            .children
+            .iter()
+            .copied()
+            .find(|&c| self.rows[c].classes.iter().any(|cl| cl == "ScrollThumb"))
+            .map(|c| self.rows[c].id)
+    }
+
     fn scrollbar_for_hit(
         &self,
         hit: PanelId,
@@ -295,14 +304,7 @@ impl Ui {
         {
             return None;
         }
-        let thumb_id = thumb.or_else(|| {
-            self.nodes[scrollbar.index()]
-                .children
-                .iter()
-                .copied()
-                .find(|&c| self.rows[c].classes.iter().any(|cl| cl == "ScrollThumb"))
-                .map(|c| self.rows[c].id)
-        });
+        let thumb_id = thumb.or_else(|| self.scrollbar_thumb(scrollbar));
         Some((container, scrollbar, axis, thumb_id))
     }
 
@@ -317,12 +319,11 @@ impl Ui {
         if max_scroll <= LayoutUnit::ZERO || track_len <= LayoutUnit::ZERO {
             return;
         }
-        let thumb_len = self.nodes[drag.scrollbar.index()]
-            .children
-            .iter()
-            .copied()
-            .find(|&c| self.rows[c].classes.iter().any(|cl| cl == "ScrollThumb"))
-            .map_or(LayoutUnit::ZERO, |c| self.rows[c].geometry.rect.size[axis]);
+        let thumb_len = self
+            .scrollbar_thumb(drag.scrollbar)
+            .map_or(LayoutUnit::ZERO, |id| {
+                self.rows[id.index()].geometry.rect.size[axis]
+            });
         let travel = (track_len - thumb_len).max(LayoutUnit::ZERO);
         if travel <= LayoutUnit::ZERO {
             return;

@@ -15,7 +15,52 @@ pub const MAX_QUICKBUY_SLOTS: usize = 8;
 
 const COMBINE_CANVAS_W: i32 = 384;
 const COMBINE_CENTER_X: i32 = COMBINE_CANVAS_W / 2;
+const COMBINE_SIDE_INSET: i32 = 14;
+const COMBINE_MIN_GAP: i32 = 8;
+const COMBINE_MAX_PITCH: i32 = 108;
 const CONNECTOR_THICKNESS: i32 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CombineMetrics {
+    item_w: i32,
+    item_h: i32,
+    up_y: i32,
+    sel_y: i32,
+    part_y: i32,
+}
+
+const fn combine_metrics(has_up: bool, has_parts: bool) -> CombineMetrics {
+    match (has_up, has_parts) {
+        (true, true) => CombineMetrics {
+            item_w: 32,
+            item_h: 23,
+            up_y: 0,
+            sel_y: 30,
+            part_y: 59,
+        },
+        (true, false) => CombineMetrics {
+            item_w: 40,
+            item_h: 29,
+            up_y: 4,
+            sel_y: 49,
+            part_y: 0,
+        },
+        (false, true) => CombineMetrics {
+            item_w: 40,
+            item_h: 29,
+            up_y: 0,
+            sel_y: 4,
+            part_y: 49,
+        },
+        (false, false) => CombineMetrics {
+            item_w: 40,
+            item_h: 29,
+            up_y: 0,
+            sel_y: 26,
+            part_y: 0,
+        },
+    }
+}
 
 const CORDIC_ATAN_TENTHOUSANDTHS_DEG: [i64; 20] = [
     450000, 265651, 140362, 71250, 35763, 17899, 8952, 4476, 2238, 1119, 560, 280, 140, 70, 35, 17,
@@ -193,27 +238,16 @@ pub(super) fn compose(
         let cell = widget("DOTAShopItem", format!("Product{index}"));
         match p.tab {
             ShopTab::Basics | ShopTab::Upgrades => {
-                let section = match p.tab {
-                    ShopTab::Basics => "GridBasicItems",
-                    ShopTab::Upgrades => "GridUpgradeItems",
-                    ShopTab::Neutrals => unreachable!(),
+                let (section, col_counter) = if p.tab == ShopTab::Basics {
+                    ("GridBasicItems", &mut basic_cols)
+                } else {
+                    ("GridUpgradeItems", &mut upgrade_cols)
                 };
                 let rows = &mut element(shop, section)?.children;
                 if previous != Some((&p.category, p.tab)) {
                     previous = Some((&p.category, p.tab));
-                    let col_in_tab = match p.tab {
-                        ShopTab::Basics => {
-                            let c = basic_cols;
-                            basic_cols += 1;
-                            c
-                        }
-                        ShopTab::Upgrades => {
-                            let c = upgrade_cols;
-                            upgrade_cols += 1;
-                            c
-                        }
-                        ShopTab::Neutrals => unreachable!(),
-                    };
+                    let col_in_tab = *col_counter;
+                    *col_counter += 1;
                     let mut row = column.clone();
                     row.id = Some(format!("ShopColumn{index}"));
                     if col_in_tab.is_multiple_of(2) {
@@ -234,8 +268,7 @@ pub(super) fn compose(
                         .cloned()
                         .unwrap_or_else(|| column.clone());
                     tier.id = Some(format!("ShopColumn{index}"));
-                    tier.classes
-                        .push(format!("NeutralTier{}", neutral_tiers.min(5)));
+                    tier.classes.push(format!("NeutralTier{neutral_tiers}"));
                     rows.push(tier);
                 }
                 let tier = rows.last_mut().ok_or(Error::NoRoot)?;
@@ -333,7 +366,7 @@ struct Listing {
 
 struct CombinePanels {
     host: PanelId,
-    selected_row: PanelId,
+    items_inner: PanelId,
     selected: PanelId,
     cost_label: PanelId,
     parts_row: PanelId,
@@ -432,7 +465,7 @@ impl Shop {
             });
         }
         let combines = ui.resolve(host, "ItemCombines").ok().and_then(|c| {
-            let selected_row = ui.resolve(c, "CombineSelectedRow").ok()?;
+            let items_inner = ui.resolve(c, "CombineItemsInner").ok()?;
             let selected = ui.resolve(c, "CombineSelected").ok()?;
             let cost_label = ui.resolve(c, "CombineRecipeCost").ok()?;
             let parts_row = ui.resolve(c, "CombinePartsRow").ok()?;
@@ -451,7 +484,7 @@ impl Shop {
                 .collect();
             Some(CombinePanels {
                 host: c,
-                selected_row,
+                items_inner,
                 selected,
                 cost_label,
                 parts_row,
@@ -611,35 +644,22 @@ impl Shop {
         let has_up = up_count > 0;
         let has_parts = part_count > 0;
 
-        // Pick symmetric tier metrics fitting inside the 82px combine canvas while preserving
-        // stock 72.7% DOTAShopItem aspect ratio and spreading items adaptively across the row.
-        let (item_w, item_h, up_y, sel_y, part_y) = match (has_up, has_parts) {
-            (true, true) => (32, 23, 0, 30, 59),
-            (true, false) => (40, 29, 4, 49, 0),
-            (false, true) => (40, 29, 0, 4, 49),
-            (false, false) => (40, 29, 0, 26, 0),
-        };
-        let up_pitch = adaptive_combine_pitch(up_count, item_w);
-        let part_pitch = adaptive_combine_pitch(part_count, item_w);
-        let sel_center_y = sel_y + item_h / 2;
+        // Tier row heights, vertical offsets, item sizes, and centered selected/cost positions are
+        // driven declaratively by `.CombineHasUpgrades`/`.CombineHasParts` in `assets/hud/hud.css`;
+        // Rust only computes per-item horizontal spread and diagonal connector transforms.
+        ui.toggle(panels.items_inner, "CombineHasUpgrades", has_up)?;
+        ui.toggle(panels.items_inner, "CombineHasParts", has_parts)?;
+        let m = combine_metrics(has_up, has_parts);
+        let up_pitch = adaptive_combine_pitch(up_count, m.item_w);
+        let part_pitch = adaptive_combine_pitch(part_count, m.item_w);
+        let sel_center_y = m.sel_y + m.item_h / 2;
         let sel_gold = tree
             .selected
             .as_ref()
             .is_some_and(|s| s.owned || s.can_purchase);
 
-        ui.set_inline_style(
-            panels.selected_row,
-            &format!("height: {item_h}px; margin-top: {sel_y}px;"),
-        )?;
         if let Some(sel) = &tree.selected {
             bind_combine_node(ui, panels.selected, Some(sel))?;
-            ui.set_inline_style(
-                panels.selected,
-                &format!(
-                    "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
-                    COMBINE_CENTER_X - item_w / 2
-                ),
-            )?;
             self.combine_items.push((panels.selected, sel.item));
             let show_cost = tree.recipe_gold > 0;
             ui.set_visible(panels.cost_label, show_cost)?;
@@ -647,21 +667,9 @@ impl Shop {
                 panels.cost_label,
                 show_cost.then_some(UiText::Unsigned(tree.recipe_gold)),
             )?;
-            if show_cost {
-                ui.set_inline_style(
-                    panels.cost_label,
-                    &format!("margin-left: {}px;", COMBINE_CENTER_X + item_w / 2 + 8),
-                )?;
-            }
         }
 
         ui.set_visible(panels.upgrades_row, has_up)?;
-        if has_up {
-            ui.set_inline_style(
-                panels.upgrades_row,
-                &format!("height: {item_h}px; margin-top: {up_y}px;"),
-            )?;
-        }
         for (idx, &slot_panel) in panels.upgrades.iter().enumerate() {
             let node = tree.builds_into.get(idx);
             bind_combine_node(ui, slot_panel, node)?;
@@ -669,10 +677,7 @@ impl Shop {
                 let cx = combine_slot_center_x(up_count, idx, up_pitch);
                 ui.set_inline_style(
                     slot_panel,
-                    &format!(
-                        "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
-                        cx - item_w / 2
-                    ),
+                    &format!("margin-left: {}px;", cx - m.item_w / 2),
                 )?;
                 self.combine_items.push((slot_panel, n.item));
             }
@@ -683,17 +688,11 @@ impl Shop {
             &tree.builds_into[..up_count],
             sel_gold,
             sel_center_y,
-            up_y + item_h / 2,
+            m.up_y + m.item_h / 2,
             up_pitch,
         )?;
 
         ui.set_visible(panels.parts_row, has_parts)?;
-        if has_parts {
-            ui.set_inline_style(
-                panels.parts_row,
-                &format!("height: {item_h}px; margin-top: {part_y}px;"),
-            )?;
-        }
         for (idx, &slot_panel) in panels.parts.iter().enumerate() {
             let node = tree.parts.get(idx);
             bind_combine_node(ui, slot_panel, node)?;
@@ -701,10 +700,7 @@ impl Shop {
                 let cx = combine_slot_center_x(part_count, idx, part_pitch);
                 ui.set_inline_style(
                     slot_panel,
-                    &format!(
-                        "width: {item_w}px; height: {item_h}px; margin-left: {}px;",
-                        cx - item_w / 2
-                    ),
+                    &format!("margin-left: {}px;", cx - m.item_w / 2),
                 )?;
                 self.combine_items.push((slot_panel, n.item));
             }
@@ -715,7 +711,7 @@ impl Shop {
             &tree.parts[..part_count],
             sel_gold,
             sel_center_y,
-            part_y + item_h / 2,
+            m.part_y + m.item_h / 2,
             part_pitch,
         )?;
 
@@ -743,9 +739,7 @@ impl Shop {
         ui.toggle(panels.host, "ShopInRange", qb.in_shop_range)?;
         let has_cost = qb.buyback.is_some();
         let on_cooldown = qb.buyback.is_some_and(|b| b.cooldown_seconds > 0);
-        let disabled = qb
-            .buyback
-            .is_none_or(|b| !b.can_buyback || b.cooldown_seconds > 0);
+        let disabled = qb.buyback.is_none_or(|b| !b.can_buyback);
         let unit_dead = qb.buyback.is_some_and(|b| b.unit_dead);
         ui.toggle(panels.host, "HasBuybackCost", has_cost)?;
         ui.toggle(panels.host, "HasBuybackCooldown", on_cooldown)?;
@@ -947,8 +941,8 @@ fn adaptive_combine_pitch(count: usize, item_w: i32) -> i32 {
     if count <= 1 {
         return 0;
     }
-    let usable = COMBINE_CANVAS_W - item_w - 28;
-    (usable / count as i32).clamp(item_w + 8, 108)
+    let usable = COMBINE_CANVAS_W - item_w - 2 * COMBINE_SIDE_INSET;
+    (usable / count as i32).clamp(item_w + COMBINE_MIN_GAP, COMBINE_MAX_PITCH)
 }
 
 fn combine_slot_center_x(count: usize, index: usize, pitch: i32) -> i32 {
@@ -956,17 +950,13 @@ fn combine_slot_center_x(count: usize, index: usize, pitch: i32) -> i32 {
     COMBINE_CENTER_X - span / 2 + (index as i32) * pitch
 }
 
-/// Integer `round(10 * hypot(dx, dy))` via Newton `isqrt`, zero float arithmetic.
+/// Integer `round(10 * hypot(dx, dy))` via `i64::isqrt`, zero float arithmetic.
 fn hypot_tenths(dx: i32, dy: i32) -> i32 {
     let sq = (i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)) * 400;
     if sq == 0 {
         return 0;
     }
-    let mut x = sq.isqrt();
-    if x * x > sq {
-        x -= 1;
-    }
-    ((x + 1) / 2) as i32
+    ((sq.isqrt() + 1) / 2) as i32
 }
 
 /// Integer `round(100 * degrees(atan2(dy, dx)))` via 20-step CORDIC vectoring (<0.01° error).
@@ -1047,4 +1037,130 @@ fn bind_diagonal_connectors(
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DocumentId, LayoutUnit, Viewport};
+    use heatel::panorama::{Layout, Panel as XmlPanel, parse_css};
+
+    #[test]
+    fn hypot_tenths_matches_exact_integer_pythagorean_and_rounded_lengths() {
+        assert_eq!(hypot_tenths(0, 0), 0);
+        assert_eq!(hypot_tenths(3, 4), 50);
+        assert_eq!(hypot_tenths(-5, 12), 130);
+        assert_eq!(hypot_tenths(10, 10), 141);
+        assert_eq!(hypot_tenths(54, -45), 703);
+    }
+
+    #[test]
+    fn atan2_hundredths_deg_covers_all_quadrants_and_axes() {
+        assert_eq!(atan2_hundredths_deg(0, 0), 0);
+        assert_eq!(atan2_hundredths_deg(0, 10), 0);
+        assert_eq!(atan2_hundredths_deg(10, 0), 9000);
+        assert_eq!(atan2_hundredths_deg(-10, 0), -9000);
+        assert_eq!(atan2_hundredths_deg(0, -10), 18000);
+        assert!((atan2_hundredths_deg(10, 10) - 4500).abs() <= 2);
+        assert!((atan2_hundredths_deg(-10, 10) + 4500).abs() <= 2);
+        assert!((atan2_hundredths_deg(10, -10) - 13500).abs() <= 2);
+        assert!((atan2_hundredths_deg(-10, -10) + 13500).abs() <= 2);
+    }
+
+    #[test]
+    fn combine_hud_css_matches_rust_canvas_and_tier_metrics() {
+        let sheet = parse_css(super::super::HUD_CSS).unwrap();
+        let make = |kind: &str, id: &str, children: Vec<XmlPanel>| XmlPanel {
+            kind: kind.into(),
+            id: Some(id.into()),
+            children,
+            ..XmlPanel::default()
+        };
+        let root_panel = make(
+            "DOTAShopItemCombines",
+            "ItemCombines",
+            vec![make(
+                "Panel",
+                "CombineItemsInner",
+                vec![
+                    make("Panel", "CombineUpgradesRow", vec![]),
+                    make(
+                        "Panel",
+                        "CombineSelectedRow",
+                        vec![
+                            make("DOTAShopItem", "CombineSelected", vec![]),
+                            make("Label", "CombineRecipeCost", vec![]),
+                        ],
+                    ),
+                    make("Panel", "CombinePartsRow", vec![]),
+                ],
+            )],
+        );
+        let layout = Layout {
+            styles: vec![StyleInclude {
+                path: HUD_CSS_INCLUDE.into(),
+            }],
+            root: Some(root_panel),
+            ..Layout::default()
+        };
+        let mut doc = Document::from(layout);
+        doc.register(Layout {
+            root: Some(make("DOTAShopItem", "ShopItemRoot", vec![])),
+            ..Layout::default()
+        })
+        .unwrap();
+        let mut ui = Ui::from_styles(
+            DocumentId::new(1).unwrap(),
+            Viewport::new(400, 120).unwrap(),
+            doc,
+            |_| Ok(sheet.clone()),
+        )
+        .unwrap();
+        let inner = ui.resolve(ui.root(), "CombineItemsInner").unwrap();
+        let up_row = ui.resolve(inner, "CombineUpgradesRow").unwrap();
+        let sel_row = ui.resolve(inner, "CombineSelectedRow").unwrap();
+        let part_row = ui.resolve(inner, "CombinePartsRow").unwrap();
+        let sel = ui.resolve(sel_row, "CombineSelected").unwrap();
+        let cost = ui.resolve(sel_row, "CombineRecipeCost").unwrap();
+
+        for (has_up, has_parts) in [(false, false), (true, false), (false, true), (true, true)] {
+            ui.toggle(inner, "CombineHasUpgrades", has_up).unwrap();
+            ui.toggle(inner, "CombineHasParts", has_parts).unwrap();
+            ui.flush();
+            let m = combine_metrics(has_up, has_parts);
+            let inner_rect = ui.panel(inner).unwrap().geometry.rect;
+            assert_eq!(inner_rect.size[0], LayoutUnit::px(COMBINE_CANVAS_W));
+            assert_eq!(inner_rect.size[1], LayoutUnit::px(82));
+            let sel_row_rect = ui.panel(sel_row).unwrap().geometry.rect;
+            assert_eq!(sel_row_rect.size[1], LayoutUnit::px(m.item_h));
+            assert_eq!(
+                sel_row_rect.origin[1] - inner_rect.origin[1],
+                LayoutUnit::px(m.sel_y)
+            );
+            let sel_rect = ui.panel(sel).unwrap().geometry.rect;
+            assert_eq!(
+                sel_rect.size,
+                [LayoutUnit::px(m.item_w), LayoutUnit::px(m.item_h)]
+            );
+            assert_eq!(
+                sel_rect.origin[0] - inner_rect.origin[0],
+                LayoutUnit::px(COMBINE_CENTER_X - m.item_w / 2)
+            );
+            let cost_rect = ui.panel(cost).unwrap().geometry.rect;
+            assert_eq!(
+                cost_rect.origin[0] - inner_rect.origin[0],
+                LayoutUnit::px(COMBINE_CENTER_X + m.item_w / 2 + 8)
+            );
+            if has_up {
+                let r = ui.panel(up_row).unwrap().geometry.rect;
+                assert_eq!(r.size[1], LayoutUnit::px(m.item_h));
+                assert_eq!(r.origin[1] - inner_rect.origin[1], LayoutUnit::px(m.up_y));
+            }
+            if has_parts {
+                let r = ui.panel(part_row).unwrap().geometry.rect;
+                assert_eq!(r.size[1], LayoutUnit::px(m.item_h));
+                assert_eq!(r.origin[1] - inner_rect.origin[1], LayoutUnit::px(m.part_y));
+            }
+        }
+    }
 }

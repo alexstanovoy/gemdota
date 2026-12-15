@@ -260,7 +260,7 @@ impl Ui {
             .trim()
             .to_ascii_lowercase();
         let key = hero_key
-            .map(|k| k.strip_suffix(":n").unwrap_or(k))
+            .map(crate::dialog::strip_noun_suffix)
             .filter(|k| !k.is_empty());
         let image = match (style.as_str(), key, fallback) {
             ("portrait", _, Some(img)) => Some(img),

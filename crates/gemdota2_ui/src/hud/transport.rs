@@ -226,10 +226,6 @@ impl Transport {
         self.last.as_ref().is_some_and(|v| v.visible)
     }
 
-    pub fn panel(&self) -> Option<PanelId> {
-        self.panels.as_ref().map(|p| p.host)
-    }
-
     pub fn scrubber_panel(&self) -> Option<PanelId> {
         self.panels.as_ref().and_then(|p| p.scrubber)
     }
@@ -288,6 +284,11 @@ impl Transport {
         let persp_count = u8::from(view.allow_radiant)
             + u8::from(view.allow_dire)
             + u8::from(view.allow_spectator);
+        // Stock TopBar CSS reveals per-hero HP/MP bars under `.IsLocalPlayerSpectatingAllTeams`
+        // (or `.AltPressed` for allies). Keep this class strictly on full-Spectator view so
+        // team-fog replays match live player TopBar presentation; FoW data itself is already
+        // enforced by `frame.perspective()`, and `hud.css` keeps `#FogDropDown` visible when
+        // `ExpandBroadcastControls` is active.
         ui.toggle(
             hud_root,
             "IsLocalPlayerSpectatingAllTeams",

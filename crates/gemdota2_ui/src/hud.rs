@@ -7,7 +7,8 @@ pub use minimap::{Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 pub use controls::{
     BossTimers, Buyback, Courier, CourierAbility, CourierState, Death, GameEnd, HudControls,
-    RoshanStatus, RoshanTimer, TeamAbility, TormentorSide, TormentorStatus, TormentorTimer, Winner,
+    RoshanPit, RoshanStatus, RoshanTimer, TeamAbility, TormentorSide, TormentorStatus,
+    TormentorTimer, Winner,
 };
 mod feed;
 mod scoreboard;
@@ -223,9 +224,6 @@ impl Hud {
     pub fn courier_select_panel(&self) -> PanelId {
         self.buttons.courier_select_panel()
     }
-    pub fn set_alt_pressed(&mut self, held: bool) -> Result<(), Error> {
-        self.status.set_alt_pressed(&mut self.ui, held)
-    }
     pub fn stats_tooltip_panel(&self) -> PanelId {
         self.status.stats_tooltip_panel()
     }
@@ -252,9 +250,6 @@ impl Hud {
     }
     pub fn transport_visible(&self) -> bool {
         self.transport.visible()
-    }
-    pub fn transport_panel(&self) -> Option<PanelId> {
-        self.transport.panel()
     }
     pub fn scrubber_panel(&self) -> Option<PanelId> {
         self.transport.scrubber_panel()

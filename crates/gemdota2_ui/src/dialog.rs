@@ -83,6 +83,10 @@ impl LocKey {
     }
 }
 
+pub(crate) fn strip_noun_suffix(key: &str) -> &str {
+    key.strip_suffix(":n").unwrap_or(key)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PlayerText(Arc<str>);
 
@@ -431,33 +435,52 @@ impl Ui {
     }
 
     pub fn set_text(&mut self, var: &DialogVar<UiText>, value: UiText) -> Result<(), Error> {
-        if let UiText::Token(token) = &value
+        self.write_var(var.scope, &var.field, Some(value), true)
+    }
+
+    pub fn set_integer(&mut self, var: &DialogVar<i32>, value: i32) -> Result<(), Error> {
+        self.write_var(var.scope, &var.field, Some(UiText::Number(value)), true)
+    }
+
+    fn mark_field_dirty(&mut self, i: usize, field: &Field) {
+        for j in i..self.nodes[i].end {
+            if self.nodes[j].binding.uses(field) {
+                self.dirty_text.push(j);
+            }
+        }
+    }
+
+    fn write_var(
+        &mut self,
+        scope: PanelId,
+        field: &Field,
+        value: Option<UiText>,
+        mark_dirty: bool,
+    ) -> Result<(), Error> {
+        let i = self.check(scope)?;
+        if let Some(UiText::Token(token)) = &value
             && self.locale.get(token).is_none()
         {
             return Err(Error::UnknownToken(token.0.to_string()));
         }
-        self.set_var(var, value)
-    }
-
-    pub fn set_integer(&mut self, var: &DialogVar<i32>, value: i32) -> Result<(), Error> {
-        self.set_var(var, UiText::Number(value))
-    }
-
-    fn set_var<T>(&mut self, var: &DialogVar<T>, value: UiText) -> Result<(), Error> {
-        let i = self.check(var.scope)?;
         let values = &mut self.nodes[i].binding.values;
-        if let Some((_, old)) = values.iter_mut().find(|(f, _)| f == &var.field) {
-            if *old == value {
-                return Ok(());
+        let changed = match (value, values.iter().position(|(f, _)| f == field)) {
+            (Some(val), Some(idx)) if values[idx].1 != val => {
+                values[idx].1 = val;
+                true
             }
-            *old = value;
-        } else {
-            values.push((var.field.clone(), value));
-        }
-        for j in i..self.nodes[i].end {
-            if self.nodes[j].binding.uses(&var.field) {
-                self.dirty_text.push(j);
+            (Some(val), None) => {
+                values.push((field.clone(), val));
+                true
             }
+            (None, Some(idx)) => {
+                values.swap_remove(idx);
+                true
+            }
+            _ => false,
+        };
+        if changed && mark_dirty {
+            self.mark_field_dirty(i, field);
         }
         Ok(())
     }
@@ -470,35 +493,11 @@ impl Ui {
         name: &str,
         value: Option<UiText>,
     ) -> Result<(), Error> {
-        let i = self.check(scope)?;
         let field = Field {
             kind: Kind::Text,
             name: name.into(),
         };
-        let values = &mut self.nodes[i].binding.values;
-        match value {
-            Some(val) => {
-                if let UiText::Token(token) = &val
-                    && self.locale.get(token).is_none()
-                {
-                    return Err(Error::UnknownToken(token.0.to_string()));
-                }
-                if let Some((_, old)) = values.iter_mut().find(|(f, _)| f == &field) {
-                    if *old == val {
-                        return Ok(());
-                    }
-                    *old = val;
-                } else {
-                    values.push((field, val));
-                }
-            }
-            None => {
-                if let Some(index) = values.iter().position(|(f, _)| f == &field) {
-                    values.swap_remove(index);
-                }
-            }
-        }
-        Ok(())
+        self.write_var(scope, &field, value, false)
     }
 
     /// Clear withheld data instead of substituting zero for a hidden fact.
@@ -512,18 +511,14 @@ impl Ui {
         if let Some(value) = value {
             if matches!(value, UiText::Number(_) | UiText::Unsigned(_)) {
                 let var = self.integer_var(scope, name)?;
-                return self.set_var(&var, value);
+                return self.write_var(var.scope, &var.field, Some(value), true);
             }
             return self.string(scope, name, value);
         }
         let values = &mut self.nodes[i].binding.values;
         if let Some(index) = values.iter().position(|(f, _)| f.name.as_ref() == name) {
             let (field, _) = values.swap_remove(index);
-            for j in i..self.nodes[i].end {
-                if self.nodes[j].binding.uses(&field) {
-                    self.dirty_text.push(j);
-                }
-            }
+            self.mark_field_dirty(i, &field);
         }
         Ok(())
     }

@@ -1036,14 +1036,17 @@ impl HeroPick {
                         ui.bind_image(hero_img, None)?;
                     }
                 }
-                if let Some(player) = slot.and_then(|s| s.player.clone()) {
-                    ui.string(slot_panel, "player_name", UiText::Player(player))?;
-                }
-                if let Some((hero_tok, _)) = locked_hero {
-                    ui.string(slot_panel, "hero_id", UiText::Token(hero_tok.clone()))?;
-                } else if tentative && let Some(card) = selected {
-                    ui.string(slot_panel, "hero_id", UiText::Token(card.name.clone()))?;
-                }
+                ui.optional(
+                    slot_panel,
+                    "player_name",
+                    slot.and_then(|s| s.player.clone()).map(UiText::Player),
+                )?;
+                let hero_name = locked_hero.map(|(tok, _)| tok.clone()).or_else(|| {
+                    tentative
+                        .then(|| selected.map(|c| c.name.clone()))
+                        .flatten()
+                });
+                ui.optional(slot_panel, "hero_id", hero_name.map(UiText::Token))?;
             }
 
             // Bind Team Composition melee/ranged counts and role pip totals from local team picks.

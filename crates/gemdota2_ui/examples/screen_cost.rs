@@ -109,16 +109,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             level: 3,
             dead: false,
             experience: None,
-            health: Resource {
+            health: Some(Resource {
                 current: 840,
                 maximum: 840,
                 regen_tenths: 52,
-            },
-            mana: Resource {
+            }),
+            mana: Some(Resource {
                 current: 327,
                 maximum: 327,
                 regen_tenths: 11,
-            },
+            }),
             stats: Default::default(),
         }),
         gold: 1080,

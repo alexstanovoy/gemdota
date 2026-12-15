@@ -261,10 +261,7 @@ impl MatchHud {
     }
 
     pub fn set_alt_held(&mut self, held: bool) {
-        if self.alt_held != held {
-            self.alt_held = held;
-            let _ = self.hud.set_alt_pressed(held).ok();
-        }
+        self.alt_held = held;
     }
 
     /// Synchronize active key bindings so `<DOTAHotkey>` HUD panels reflect live bindings.
@@ -757,23 +754,14 @@ impl MatchHud {
         let transport = self.build_transport(snap, frame, player);
         let tip = self.resolve_tooltip(frame, player, unit);
         let mut shop = self.shop.view();
+        let tick = frame.header().tick;
+        let hz = u32::from(frame.rate().hz()).max(1);
         shop.quickbuy.buyback = player.and_then(|p| {
-            let terms = p.buyback?;
-            let gold = p.gold?;
-            let tick = frame.header().tick;
-            let hz = u32::from(frame.rate().hz()).max(1);
-            let cooldown_seconds = terms
-                .ready_at
-                .saturating_sub(tick)
-                .div_ceil(hz)
-                .min(u32::from(u16::MAX)) as u16;
-            let can_buyback =
-                dotaoss_core::buyback_refusal(true, gold, terms.cost, tick, terms.ready_at, false)
-                    .is_ok();
+            let bb = buyback_state(p, tick, hz)?;
             Some(hud::QuickBuyBuyback {
-                surplus: gold.saturating_sub(terms.cost),
-                cooldown_seconds,
-                can_buyback,
+                surplus: bb.surplus,
+                cooldown_seconds: bb.cooldown_seconds,
+                can_buyback: bb.ready,
                 unit_dead: p.respawn_left > 0,
             })
         });
@@ -1769,27 +1757,62 @@ fn resource(current: i32, maximum: i32, regen: Fixed) -> hud::Resource {
     }
 }
 
-fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BuybackState {
+    pub cost: i32,
+    pub surplus: i32,
+    pub cooldown_seconds: u16,
+    pub ready: bool,
+    pub not_enough_gold: bool,
+}
+
+pub(crate) fn buyback_state(player: &PlayerView, tick: u32, hz: u32) -> Option<BuybackState> {
+    let bb = player.buyback?;
+    let gold = player.gold?;
+    let refusal = dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at, false);
+    let cooldown_seconds = bb
+        .ready_at
+        .saturating_sub(tick)
+        .div_ceil(hz.max(1))
+        .min(u32::from(u16::MAX)) as u16;
+    Some(BuybackState {
+        cost: bb.cost,
+        surplus: gold.saturating_sub(bb.cost),
+        cooldown_seconds,
+        ready: refusal.is_ok(),
+        not_enough_gold: refusal == Err(dotaoss_proto::RejectReason::NotEnoughGold),
+    })
+}
+
+pub(crate) fn ultimate(
+    abilities: &[dotaoss_proto::AbilityView],
+) -> Option<&dotaoss_proto::AbilityView> {
+    abilities
+        .iter()
+        .find(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.ultimate))
+}
+
+fn experience(player: &PlayerView) -> Option<Ratio> {
     let xp = dotaoss_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
-    let experience = match xp {
+    match xp {
         Some([base, next, ..]) => Ratio::fraction(
             player.xp.saturating_sub(*base).max(0) as u32,
             (next - base) as u32,
         ),
         _ => None,
-    };
-    let primary = unit
-        .primary
-        .map(|attr| match attr {
-            dotaoss_proto::Attribute::Strength => hud::PrimaryAttribute::Strength,
-            dotaoss_proto::Attribute::Agility => hud::PrimaryAttribute::Agility,
-            dotaoss_proto::Attribute::Intelligence => hud::PrimaryAttribute::Intelligence,
-        })
-        .or_else(|| {
-            unit.hero
-                .is_some()
-                .then_some(hud::PrimaryAttribute::Universal)
-        });
+    }
+}
+
+fn primary(attr: Option<dotaoss_proto::Attribute>, is_hero: bool) -> Option<hud::PrimaryAttribute> {
+    attr.map(|a| match a {
+        dotaoss_proto::Attribute::Strength => hud::PrimaryAttribute::Strength,
+        dotaoss_proto::Attribute::Agility => hud::PrimaryAttribute::Agility,
+        dotaoss_proto::Attribute::Intelligence => hud::PrimaryAttribute::Intelligence,
+    })
+    .or_else(|| is_hero.then_some(hud::PrimaryAttribute::Universal))
+}
+
+fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
     let stats = hud::Stats {
         damage: unit.attack_damage,
         armor: unit.armor.to_int(),
@@ -1802,15 +1825,15 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
         physical_resistance: (10000
             - dotaoss_core::mitigate(10000, DamageKind::Physical, unit.armor, 0))
             / 100,
-        primary,
+        primary: primary(unit.primary, unit.hero.is_some()),
         ..Default::default()
     };
     hud::HeroStats {
         hero: crate::selection::hero_key(player.hero),
-        health: resource(unit.hp, unit.max_hp, unit.hp_regen),
-        mana: resource(unit.mana, unit.max_mana, unit.mana_regen),
+        health: Some(resource(unit.hp, unit.max_hp, unit.hp_regen)),
+        mana: Some(resource(unit.mana, unit.max_mana, unit.mana_regen)),
         level: u16::from(unit.level),
-        experience,
+        experience: experience(player),
         dead: false,
         stats,
     }
@@ -1818,50 +1841,38 @@ fn stats(unit: &UnitView, player: &PlayerView) -> hud::HeroStats {
 
 fn dead_stats(player: &PlayerView) -> hud::HeroStats {
     let kit = player.kit.as_ref();
-    let xp = dotaoss_core::rules::XP_THRESHOLDS.get(usize::from(player.level.saturating_sub(1))..);
-    let experience = kit.and_then(|_| match xp {
-        Some([base, next, ..]) => Ratio::fraction(
-            player.xp.saturating_sub(*base).max(0) as u32,
-            (next - base) as u32,
+    let (health, mana) = match kit {
+        Some(k) => (
+            (k.max_hp > 0).then_some(hud::Resource {
+                current: 0,
+                maximum: k.max_hp as u32,
+                regen_tenths: 0,
+            }),
+            (k.max_mana > 0).then_some(hud::Resource {
+                current: 0,
+                maximum: k.max_mana as u32,
+                regen_tenths: 0,
+            }),
         ),
-        _ => None,
-    });
-    let primary = dotaoss_core::hero_def(player.hero).map(|def| match def.unit.primary {
-        Some(dotaoss_proto::Attribute::Strength) => hud::PrimaryAttribute::Strength,
-        Some(dotaoss_proto::Attribute::Agility) => hud::PrimaryAttribute::Agility,
-        Some(dotaoss_proto::Attribute::Intelligence) => hud::PrimaryAttribute::Intelligence,
-        None => hud::PrimaryAttribute::Universal,
-    });
-    let max_hp = kit.map_or(0, |k| k.max_hp.max(0) as u32);
-    let max_mana = kit.map_or(0, |k| k.max_mana.max(0) as u32);
+        None => (None, None),
+    };
     hud::HeroStats {
         hero: crate::selection::hero_key(player.hero),
-        health: hud::Resource {
-            current: 0,
-            maximum: max_hp,
-            regen_tenths: 0,
-        },
-        mana: hud::Resource {
-            current: 0,
-            maximum: max_mana,
-            regen_tenths: 0,
-        },
+        health,
+        mana,
         level: u16::from(player.level),
-        experience,
+        experience: kit.and_then(|_| experience(player)),
         dead: true,
         stats: hud::Stats {
-            primary,
+            primary: dotaoss_core::hero_def(player.hero)
+                .and_then(|def| primary(def.unit.primary, true)),
             ..Default::default()
         },
     }
 }
 
 fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hud::UltStatus {
-    let ult = abilities
-        .iter()
-        .find(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.ultimate))
-        .or_else(|| abilities.iter().rfind(|a| a.visible));
-    let Some(ult) = ult else {
+    let Some(ult) = ultimate(abilities) else {
         return hud::UltStatus::Unlearned;
     };
     if ult.level.unwrap_or(0) == 0 {
@@ -1878,9 +1889,10 @@ fn ult_status(abilities: &[dotaoss_proto::AbilityView], mana: Option<i32>) -> hu
     hud::UltStatus::Ready
 }
 
-fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
+pub(crate) fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
     let seconds = frame.game_time().micros().div_euclid(1_000_000);
     let tick = frame.header().tick;
+    let hz = u32::from(frame.rate().hz()).max(1);
     let viewer = match frame.perspective() {
         Perspective::Team(team) => Some(team),
         Perspective::Spectator => None,
@@ -1914,7 +1926,7 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
         slot.hero = Some(crate::selection::hero_key(player.hero));
         slot.enemy = enemy;
         if player.respawn_left > 0 {
-            let seconds = player.respawn_left.div_ceil(u32::from(frame.rate().hz()));
+            let seconds = player.respawn_left.div_ceil(hz);
             slot.respawn_seconds = Some(seconds.try_into().map_err(|_| Error::Limit("respawn"))?);
         }
         if !enemy {
@@ -1926,12 +1938,7 @@ fn scoreboard(frame: &WorldFrame<'_>) -> Result<hud::TopBar, Error> {
             } else if let Some(kit) = &player.kit {
                 slot.ult = ult_status(&kit.abilities, None);
             }
-            slot.buyback_ready = player.buyback.is_some_and(|bb| {
-                player.gold.is_some_and(|gold| {
-                    dotaoss_core::buyback_refusal(true, gold, bb.cost, tick, bb.ready_at, false)
-                        .is_ok()
-                })
-            });
+            slot.buyback_ready = buyback_state(player, tick, hz).is_some_and(|bb| bb.ready);
         }
     }
     Ok(top)
@@ -2003,27 +2010,16 @@ fn score_rows(
             row.ultimate_seconds = if disclosed {
                 frame
                     .hero(player.slot)
-                    .and_then(|h| h.observation().abilities.iter().rfind(|a| a.visible))
+                    .map(|h| h.observation().abilities.as_slice())
+                    .or_else(|| player.kit.as_ref().map(|k| k.abilities.as_slice()))
+                    .and_then(ultimate)
                     .filter(|ult| ult.level.unwrap_or(0) > 0)
                     .map(|ult| ult.cooldown_left.div_ceil(hz).min(u32::from(u16::MAX)) as u16)
             } else {
                 None
             };
             row.buyback = if disclosed {
-                player.buyback.and_then(|bb| {
-                    let gold = player.gold?;
-                    Some(
-                        dotaoss_core::buyback_refusal(
-                            true,
-                            gold,
-                            bb.cost,
-                            tick,
-                            bb.ready_at,
-                            false,
-                        )
-                        .is_ok(),
-                    )
-                })
+                buyback_state(player, tick, hz).map(|bb| bb.ready)
             } else {
                 None
             };

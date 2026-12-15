@@ -500,10 +500,13 @@ impl Tooltips {
             .as_ref()
             .and_then(|key| ui.locale.get(key))
             .map(str::to_owned);
-        let (preamble, blocks) = match &raw_desc {
-            Some(raw) if item && raw.contains("<h1") => split_description_blocks(raw),
-            Some(raw) if item && raw.contains("<H1") => split_description_blocks(raw),
-            _ => (None, Vec::new()),
+        let (preamble, blocks) = if item {
+            raw_desc
+                .as_deref()
+                .map(split_description_blocks)
+                .unwrap_or_default()
+        } else {
+            (None, Vec::new())
         };
         let is_consumable = item && blocks.iter().any(|b| b.kind == DescBlockKind::Use);
         ui.toggle(window, "Consumable", is_consumable)?;
@@ -903,7 +906,7 @@ fn format_special_attributes(
     level: Option<u16>,
     specials: &[SpecialValue],
 ) -> (String, String) {
-    let prefix = name_key.strip_suffix(":n").unwrap_or(name_key);
+    let prefix = crate::dialog::strip_noun_suffix(name_key);
     let mut attrs = Vec::new();
     let mut extras = Vec::new();
     for spec in specials {
@@ -1212,5 +1215,68 @@ mod tests {
         ui.present(UiTime::from_micros(1_200_000)).unwrap();
         assert_eq!(ui.panel(gold_win).unwrap().style.opacity, Ratio::ZERO);
         assert!(!ui.has_motion());
+    }
+
+    #[test]
+    fn split_description_blocks_classifies_case_insensitive_headers_and_preamble() {
+        use super::{DescBlockKind, split_description_blocks};
+        let raw = "Intro line<br><h1>Active: Blink</h1>Teleport %blink_range% units.<br><H1>Passive: Bonus</H1>Grants stats.<br><h1>Use: Consume</h1>Restores HP.";
+        let (preamble, blocks) = split_description_blocks(raw);
+        assert_eq!(preamble.as_deref(), Some("Intro line"));
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].kind, DescBlockKind::Active);
+        assert_eq!(blocks[0].header, "Active: Blink");
+        assert_eq!(blocks[0].body, "Teleport %blink_range% units.");
+        assert_eq!(blocks[1].kind, DescBlockKind::Passive);
+        assert_eq!(blocks[1].header, "Passive: Bonus");
+        assert_eq!(blocks[1].body, "Grants stats.");
+        assert_eq!(blocks[2].kind, DescBlockKind::Use);
+        assert_eq!(blocks[2].header, "Use: Consume");
+        assert_eq!(blocks[2].body, "Restores HP.");
+    }
+
+    #[test]
+    fn format_special_attributes_splits_plus_bonuses_and_extra_stats() {
+        use super::format_special_attributes;
+        let mut locale = Locale::new("en");
+        locale
+            .extend(
+                br#""lang" { "Tokens" {
+                    "DOTA_Tooltip_ability_item_test_bonus_str" "+$str"
+                    "DOTA_Tooltip_ability_item_test_bonus_evasion" "+%Evasion"
+                    "DOTA_Tooltip_ability_item_test_duration" "DURATION:"
+                    "dota_ability_variable_str" "Strength"
+                } }"#,
+            )
+            .unwrap();
+        let specials = vec![
+            SpecialValue {
+                name: "bonus_str".into(),
+                levels: vec!["10".into()],
+            },
+            SpecialValue {
+                name: "bonus_evasion".into(),
+                levels: vec!["25".into()],
+            },
+            SpecialValue {
+                name: "duration".into(),
+                levels: vec!["3".into(), "4".into(), "5".into()],
+            },
+            SpecialValue {
+                name: "abilitymanacost".into(),
+                levels: vec!["50".into()],
+            },
+        ];
+        let (attrs, extras) = format_special_attributes(
+            &locale,
+            "DOTA_Tooltip_ability_item_test:n",
+            Some(2),
+            &specials,
+        );
+        assert!(attrs.contains("+<span class=\"GameplayVariable\">10</span> Strength"));
+        assert!(attrs.contains("+<span class=\"GameplayVariable\">25%</span> Evasion"));
+        assert!(extras.contains("DURATION: "));
+        assert!(extras.contains("<span class=\"GameplayValues GameplayVariable\">4</span>"));
+        assert!(!attrs.contains("50") && !extras.contains("50"));
     }
 }

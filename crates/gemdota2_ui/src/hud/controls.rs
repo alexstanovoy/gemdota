@@ -60,10 +60,19 @@ pub enum RoshanStatus {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoshanPit {
+    #[default]
+    Top,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoshanTimer {
     pub status: RoshanStatus,
     pub spectator: bool,
-    pub night: bool,
+    pub pit: RoshanPit,
+    /// Hero localization key (`hero_def.key`) holding Aegis of the Immortal, if any.
+    pub aegis_holder: Option<&'static str>,
     pub exact_seconds: Option<u16>,
     pub progress: Option<Ratio>,
 }
@@ -258,14 +267,18 @@ impl Controls {
                     "roshan_timer_text",
                     r.exact_seconds.map(|s| UiText::Clock(i32::from(s))),
                 )?;
-                let cave_key = if r.night {
-                    "DOTA_Location_Name_TopLane"
-                } else {
-                    "DOTA_Location_Name_BotLane"
+                let cave_key = match r.pit {
+                    RoshanPit::Top => "DOTA_Location_Name_TopLane",
+                    RoshanPit::Bottom => "DOTA_Location_Name_BotLane",
                 };
                 if let Ok(tok) = ui.token(cave_key) {
                     ui.set_tooltip_var(id, "roshan_cave_location", Some(UiText::Token(tok)))?;
                 }
+                let holder = r
+                    .aegis_holder
+                    .and_then(|key| ui.token(key).ok())
+                    .map(UiText::Token);
+                ui.set_tooltip_var(id, "aegis_holder", holder)?;
                 ui.set_tooltip_var(
                     id,
                     "roshan_respawn_time",
@@ -444,7 +457,7 @@ impl Controls {
         ui.toggle(
             id,
             "BuybackDisabled",
-            buyback.is_none() || on_cooldown || not_enough_gold,
+            action.is_none() || on_cooldown || not_enough_gold,
         )?;
         ui.toggle(id, "BuybackOnCooldown", on_cooldown)?;
         ui.toggle(id, "BuybackNotEnoughGold", not_enough_gold)?;

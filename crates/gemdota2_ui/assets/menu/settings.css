@@ -4,6 +4,8 @@
     height: fit-children;
 }
 
+/* Neutralize stock 7029 `DOTASettingsEnum .EnumButton { margin-bottom: 13px; wash-color: red; }`
+   which inflates right-column option spacing and tints unselected radio buttons red. */
 DOTASettingsEnum .EnumButton {
     margin: 0px 2px 2px 6px;
     wash-color: none;

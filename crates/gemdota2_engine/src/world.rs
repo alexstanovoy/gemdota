@@ -1057,9 +1057,7 @@ mod tests {
 
     #[test]
     fn courier_lookup_works_in_spectator_and_team_perspectives() {
-        use dotaoss_proto::{
-            ActivityView, Angle, Attributes, Fixed, HeroId, PlayerView, StatusFlags, UnitKind, Vec2,
-        };
+        use dotaoss_proto::{HeroId, UnitKind};
         let courier_id = EntityId {
             idx: 42,
             generation: 1,
@@ -1067,101 +1065,16 @@ mod tests {
         let make_view = |viewer: Option<Team>| WorldView {
             tick: 10,
             viewer,
-            players: vec![PlayerView {
-                slot: SlotId(0),
-                team: Team::Radiant,
-                hero: HeroId(0),
-                unit: None,
-                level: 1,
-                xp: 0,
-                gold: None,
-                stash: None,
-                kit: None,
-                kills: 0,
-                deaths: 0,
-                assists: 0,
-                respawn_left: 0,
-                creep_score: None,
-                seen_at: None,
-                backpack: None,
-                bought_back_at: None,
-                buyback: None,
-                upgrades: None,
-                scepter_active: None,
-                current_net_worth: None,
-                courier_bag: None,
-                courier_respawn_left: None,
-                reliable_gold: None,
-                abandoned: false,
-                death_cost: None,
-                death_time: None,
-            }],
-            units: vec![UnitView {
-                id: courier_id,
-                kind: UnitKind::Courier,
-                team: Team::Radiant,
-                pos: Vec2::ZERO,
-                facing: Angle::default(),
-                hp: 75,
-                max_hp: 75,
-                mana: 0,
-                max_mana: 0,
-                move_speed: Fixed::ZERO,
-                attack_damage: 0,
-                attack_range: Fixed::ZERO,
-                attack_time: 0,
-                attack_point: 0,
-                attack_speed: 0,
-                armor: Fixed::ZERO,
-                magic_resist: Fixed::ZERO,
-                collision: Fixed::ZERO,
-                bound: Fixed::ZERO,
-                vision_radius: None,
-                true_sight_radius: None,
-                statuses: StatusFlags::default(),
-                attributes: Attributes::ZERO,
-                primary: None,
-                hero: None,
-                owner: Some(SlotId(0)),
-                level: 1,
-                abilities: Vec::new(),
-                items: Vec::new(),
-                effects: Vec::new(),
-                attack_damage_min: 0,
-                attack_damage_max: 0,
-                hp_regen: Fixed::ZERO,
-                mana_regen: Fixed::ZERO,
-                town_portal: None,
-                neutral_creep: None,
-                cast: None,
-                queue: Vec::new(),
-                status_resist: Fixed::ZERO,
-                evasion: Fixed::ZERO,
-                seen_by: None,
-                hit_health: None,
-                vision_grant: None,
-                cast_rates: None,
-                gathering: None,
-                lit_for: None,
-                forced: None,
-                channel: None,
-                creep_tier: None,
-                action_phase: None,
-                attack_speed_fraction: 0,
-                ability_layout_epoch: 0,
-                active_item: None,
-                controllable_by: None,
-                neutral: None,
-                is_illusion: false,
-                model_team_override: None,
-                barriers: Vec::new(),
-                activity: ActivityView::default(),
-                summoned_by: None,
-                control_host: None,
-                template: None,
-                objective_ready: None,
-                deny: None,
-            }],
+            players: vec![test_player(SlotId(0), Team::Radiant, HeroId(0), None)],
+            units: vec![test_unit(
+                courier_id,
+                UnitKind::Courier,
+                Team::Radiant,
+                None,
+                SlotId(0),
+                vec![],
+                vec![],
+            )],
             ..WorldView::default()
         };
         for (perspective, allowed, viewer) in [
@@ -1300,5 +1213,375 @@ mod tests {
         let b_demo = push(&mut demo_world, 10, &[]);
         assert!(b_demo.roshan.is_some());
         assert!(b_demo.tormentor.is_none());
+    }
+
+    fn test_player(
+        slot: SlotId,
+        team: Team,
+        hero: dotaoss_proto::HeroId,
+        unit: Option<EntityId>,
+    ) -> dotaoss_proto::PlayerView {
+        dotaoss_proto::PlayerView {
+            slot,
+            team,
+            hero,
+            unit,
+            level: 6,
+            xp: 2000,
+            gold: Some(2500),
+            stash: None,
+            kit: None,
+            kills: 1,
+            deaths: 0,
+            assists: 0,
+            respawn_left: 0,
+            creep_score: None,
+            seen_at: None,
+            backpack: None,
+            bought_back_at: None,
+            buyback: Some(dotaoss_proto::BuybackView {
+                cost: 500,
+                ready_at: 0,
+                respawn_penalty: 0,
+            }),
+            upgrades: None,
+            scepter_active: None,
+            current_net_worth: None,
+            courier_bag: None,
+            courier_respawn_left: None,
+            reliable_gold: None,
+            abandoned: false,
+            death_cost: None,
+            death_time: None,
+        }
+    }
+
+    fn test_unit(
+        id: EntityId,
+        kind: dotaoss_proto::UnitKind,
+        team: Team,
+        hero: Option<dotaoss_proto::HeroId>,
+        owner: SlotId,
+        abilities: Vec<dotaoss_proto::AbilityView>,
+        items: Vec<Option<dotaoss_proto::ItemView>>,
+    ) -> dotaoss_proto::UnitView {
+        use dotaoss_proto::{ActivityView, Angle, Attributes, Fixed, StatusFlags, Vec2};
+        dotaoss_proto::UnitView {
+            id,
+            kind,
+            team,
+            pos: Vec2::ZERO,
+            facing: Angle::default(),
+            hp: 700,
+            max_hp: 1000,
+            mana: 250,
+            max_mana: 400,
+            move_speed: Fixed::ZERO,
+            attack_damage: 60,
+            attack_range: Fixed::ZERO,
+            attack_time: 0,
+            attack_point: 0,
+            attack_speed: 100,
+            armor: Fixed::ZERO,
+            magic_resist: Fixed::ZERO,
+            collision: Fixed::ZERO,
+            bound: Fixed::ZERO,
+            vision_radius: None,
+            true_sight_radius: None,
+            statuses: StatusFlags::default(),
+            attributes: Attributes::ZERO,
+            primary: None,
+            hero,
+            owner: Some(owner),
+            level: 6,
+            abilities,
+            items,
+            effects: Vec::new(),
+            attack_damage_min: 55,
+            attack_damage_max: 65,
+            hp_regen: Fixed::ZERO,
+            mana_regen: Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            cast: None,
+            queue: Vec::new(),
+            status_resist: Fixed::ZERO,
+            evasion: Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            cast_rates: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            channel: None,
+            creep_tier: None,
+            action_phase: None,
+            attack_speed_fraction: 0,
+            ability_layout_epoch: 0,
+            active_item: None,
+            controllable_by: None,
+            neutral: None,
+            is_illusion: false,
+            model_team_override: None,
+            barriers: Vec::new(),
+            activity: ActivityView::default(),
+            summoned_by: None,
+            control_host: None,
+            template: None,
+            objective_ready: None,
+            deny: None,
+        }
+    }
+
+    fn test_ability(id: dotaoss_proto::AbilityId, level: u8) -> dotaoss_proto::AbilityView {
+        dotaoss_proto::AbilityView {
+            id,
+            level: Some(level),
+            max_level: 3,
+            cooldown_left: 0,
+            mana_cost: Some(100),
+            range: Some(400),
+            aim: dotaoss_proto::Aim::Own,
+            passive: false,
+            on: false,
+            learnable: Some(false),
+            charges: 0,
+            charge_restore_left: 0,
+            visible: true,
+            enabled: Some(true),
+            alternate_action: None,
+            courier_role: None,
+        }
+    }
+
+    #[test]
+    fn roshan_pit_and_aegis_holder_follow_dotaoss_schedule() {
+        use dotaoss_proto::{ItemId, ItemView};
+        use gemdota2_ui::hud::{RoshanPit, RoshanStatus};
+
+        let hz = 30u32;
+        let rate = TickRate::synthetic(30).unwrap();
+        let pregame = 90 * hz;
+        let start = Start {
+            match_id: 12,
+            map: dotaoss_core::DOTA_ID,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate,
+            perspective: Perspective::Spectator,
+            pregame,
+            timeline: Timeline::Arrival,
+        };
+        let mut world = World::start(&start, at_ms(0));
+        let mut push = |tick: u32, units: Vec<dotaoss_proto::UnitView>| {
+            let ms = u64::from(tick) * 1000 / u64::from(hz);
+            let view = WorldView {
+                tick,
+                viewer: None,
+                units,
+                ..WorldView::default()
+            };
+            world
+                .ingest(
+                    at_ms(ms),
+                    Arc::new(view),
+                    &[],
+                    None,
+                    Perspectives::ALL,
+                    |_| {},
+                )
+                .unwrap();
+            let frame = world.sample(at_ms(ms + 1_000)).unwrap();
+            crate::ui::controls::compute_boss_timers(&frame)
+                .roshan
+                .expect("Roshan timer on standard map")
+        };
+
+        // Day before 15:00 (2:00): top-left pit.
+        let r_early_day = push(pregame + 2 * 60 * hz, vec![]);
+        assert_eq!(r_early_day.pit, RoshanPit::Top);
+        assert_eq!(r_early_day.aegis_holder, None);
+
+        // Night before 15:00 (7:00): still top-left pit until 15:00.
+        let r_early_night = push(pregame + 7 * 60 * hz, vec![]);
+        assert_eq!(r_early_night.pit, RoshanPit::Top);
+
+        // Night after 15:00 (16:00): bottom-right pit.
+        let r_late_night = push(pregame + 16 * 60 * hz, vec![]);
+        assert_eq!(r_late_night.pit, RoshanPit::Bottom);
+
+        // Day after 15:00 (21:00): back to top-left pit, plus Aegis holder binding.
+        let holder_def = &dotaoss_core::HEROES[0];
+        let aegis = ItemView {
+            id: ItemId::AEGIS,
+            charges: None,
+            cooldown_left: 0,
+            mute_left: 0,
+            mode: None,
+            mana_cost: 0,
+            range: 0,
+            aim: None,
+            owner: SlotId(0),
+            selling: None,
+            dispenser: None,
+            locked: None,
+            disassembly: None,
+            rune: None,
+            expires_in: Some(300 * hz),
+            level: 1,
+            alternate_action: None,
+            sell_price: None,
+        };
+        let carrier = test_unit(
+            EntityId {
+                idx: 1,
+                generation: 1,
+            },
+            dotaoss_proto::UnitKind::Hero,
+            Team::Radiant,
+            Some(holder_def.id),
+            SlotId(0),
+            vec![],
+            vec![Some(aegis)],
+        );
+        let r_late_day = push(pregame + 21 * 60 * hz, vec![carrier]);
+        assert_eq!(r_late_day.pit, RoshanPit::Top);
+        assert_eq!(r_late_day.status, RoshanStatus::AegisHeld);
+        assert_eq!(r_late_day.aegis_holder, Some(holder_def.key));
+    }
+
+    #[test]
+    fn topbar_scoreboard_fow_hides_enemy_stats_for_team_and_exposes_for_spectator() {
+        use gemdota2_ui::hud::UltStatus;
+
+        let mut with_ult = dotaoss_core::HEROES.iter().filter_map(|h| {
+            let ult = h
+                .abilities
+                .iter()
+                .copied()
+                .find(|&id| dotaoss_core::ability_def(id).is_some_and(|d| d.ultimate))?;
+            Some((h, ult))
+        });
+        let (rad_def, rad_ult) = with_ult.next().expect("first hero with ultimate");
+        let (dire_def, dire_ult) = with_ult.next().expect("second hero with ultimate");
+
+        let rad_id = EntityId {
+            idx: 1,
+            generation: 1,
+        };
+        let dire_id = EntityId {
+            idx: 2,
+            generation: 1,
+        };
+        let make_view = |viewer: Option<Team>| WorldView {
+            tick: 120,
+            viewer,
+            players: vec![
+                test_player(SlotId(0), Team::Radiant, rad_def.id, Some(rad_id)),
+                test_player(SlotId(1), Team::Dire, dire_def.id, Some(dire_id)),
+            ],
+            units: vec![
+                test_unit(
+                    rad_id,
+                    dotaoss_proto::UnitKind::Hero,
+                    Team::Radiant,
+                    Some(rad_def.id),
+                    SlotId(0),
+                    vec![test_ability(rad_ult, 1)],
+                    vec![],
+                ),
+                test_unit(
+                    dire_id,
+                    dotaoss_proto::UnitKind::Hero,
+                    Team::Dire,
+                    Some(dire_def.id),
+                    SlotId(1),
+                    vec![test_ability(dire_ult, 1)],
+                    vec![],
+                ),
+            ],
+            ..WorldView::default()
+        };
+
+        // Team perspective: Radiant ally populated; Dire enemy completely stripped regardless of raw fields.
+        let rad_start = Start {
+            match_id: 13,
+            map: dotaoss_core::DOTA_ID,
+            objectives: dotaoss_proto::ObjectiveSet::ALL,
+            rate: TickRate::synthetic(30).unwrap(),
+            perspective: Perspective::Team(Team::Radiant),
+            pregame: 0,
+            timeline: Timeline::Arrival,
+        };
+        let mut rad_world = World::start(&rad_start, at_ms(0));
+        rad_world
+            .ingest(
+                at_ms(0),
+                Arc::new(make_view(Some(Team::Radiant))),
+                &[],
+                None,
+                Perspectives::RADIANT,
+                |_| {},
+            )
+            .unwrap();
+        let rad_top = crate::ui::scoreboard(&rad_world.sample(at_ms(0)).unwrap()).unwrap();
+        assert!(!rad_top.radiant[0].enemy);
+        assert!(rad_top.radiant[0].health.is_some());
+        assert!(rad_top.radiant[0].mana.is_some());
+        assert_eq!(rad_top.radiant[0].ult, UltStatus::Ready);
+        assert!(rad_top.radiant[0].buyback_ready);
+
+        assert!(rad_top.dire[0].enemy);
+        assert_eq!(rad_top.dire[0].health, None);
+        assert_eq!(rad_top.dire[0].mana, None);
+        assert_eq!(rad_top.dire[0].ult, UltStatus::Unlearned);
+        assert!(!rad_top.dire[0].buyback_ready);
+
+        // Spectator perspective: both sides populated.
+        let spec_start = Start {
+            perspective: Perspective::Spectator,
+            ..rad_start
+        };
+        let mut spec_world = World::start(&spec_start, at_ms(0));
+        spec_world
+            .ingest(
+                at_ms(0),
+                Arc::new(make_view(None)),
+                &[],
+                None,
+                Perspectives::ALL,
+                |_| {},
+            )
+            .unwrap();
+        let spec_top = crate::ui::scoreboard(&spec_world.sample(at_ms(0)).unwrap()).unwrap();
+        for slot in [&spec_top.radiant[0], &spec_top.dire[0]] {
+            assert!(!slot.enemy);
+            assert!(slot.health.is_some());
+            assert!(slot.mana.is_some());
+            assert_eq!(slot.ult, UltStatus::Ready);
+            assert!(slot.buyback_ready);
+        }
+    }
+
+    #[test]
+    fn ultimate_lookup_uses_ultimate_flag_only_without_positional_fallback() {
+        let (basic, ult) =
+            dotaoss_core::HEROES
+                .iter()
+                .find_map(|h| {
+                    let basic =
+                        h.abilities.iter().copied().find(|&id| {
+                            dotaoss_core::ability_def(id).is_some_and(|d| !d.ultimate)
+                        })?;
+                    let ult =
+                        h.abilities.iter().copied().find(|&id| {
+                            dotaoss_core::ability_def(id).is_some_and(|d| d.ultimate)
+                        })?;
+                    Some((basic, ult))
+                })
+                .expect("hero with basic and ultimate abilities");
+        assert_eq!(crate::ui::ultimate(&[test_ability(basic, 2)]), None);
+        let mixed = [test_ability(ult, 1), test_ability(basic, 4)];
+        assert_eq!(crate::ui::ultimate(&mixed).map(|a| a.id), Some(ult));
     }
 }

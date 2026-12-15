@@ -228,9 +228,9 @@ impl MatchHud {
                 secret_flags.push(entry.secret_shop);
             }
         }
-        // Append Dota 7.42a neutral item artifacts (Tiers 1..5) for the Neutrals shop tab.
+        // Append Dota 7.42a neutral item artifacts (Tiers 1..4) for the Neutrals shop tab.
         for (tier_idx, tier) in dotaoss_core::NEUTRAL_CRAFTING.tiers.iter().enumerate() {
-            let tier_num = (tier_idx + 1).min(5);
+            let tier_num = tier_idx + 1;
             let Ok(category) = locale.token(&format!("DOTA_HUD_Shop_Neutral_Tier{tier_num}"))
             else {
                 continue;
@@ -336,42 +336,6 @@ impl MatchHud {
             Some(PlayerText::new(&self.shop.search_text)?)
         };
         Ok(())
-    }
-
-    pub fn select_shop_item(&mut self, item: Option<ItemId>) {
-        if self.shop.selected != item {
-            self.shop.selected = item;
-            self.shop.last = None;
-        }
-    }
-
-    #[must_use]
-    pub fn selected_shop_item(&self) -> Option<ItemId> {
-        self.shop.selected
-    }
-
-    pub fn set_quick_buy(&mut self, item: Option<ItemId>) {
-        if self.shop.quick_buy != item {
-            self.shop.quick_buy = item;
-            self.shop.last = None;
-        }
-    }
-
-    #[must_use]
-    pub fn quick_buy_item(&self) -> Option<ItemId> {
-        self.shop.quick_buy
-    }
-
-    pub fn set_sticky_item(&mut self, item: Option<ItemId>) {
-        if self.shop.sticky != item {
-            self.shop.sticky = item;
-            self.shop.last = None;
-        }
-    }
-
-    #[must_use]
-    pub fn sticky_item(&self) -> Option<ItemId> {
-        self.shop.sticky
     }
 
     pub fn buy_quickbuy_input(&self) -> Option<Input> {

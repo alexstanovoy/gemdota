@@ -22,23 +22,23 @@ use std::{
     sync::OnceLock,
 };
 
-struct CaptureFixture {
-    replay_path: PathBuf,
-    pack_dir: PathBuf,
+pub(super) struct CaptureFixture {
+    pub(super) replay_path: PathBuf,
+    pub(super) pack_dir: PathBuf,
 }
 
 static FIXTURE: OnceLock<CaptureFixture> = OnceLock::new();
 static NATIVE: OnceLock<NativeHarness> = OnceLock::new();
 
-fn native_harness() -> &'static NativeHarness {
+pub(super) fn native_harness() -> &'static NativeHarness {
     NATIVE.get_or_init(|| NativeHarness::new().expect("native Vulkan harness"))
 }
 
-fn capture_out_dir() -> Option<PathBuf> {
+pub(super) fn capture_out_dir() -> Option<PathBuf> {
     env::var_os("GEMDOTA_CAPTURE_OUT").map(PathBuf::from)
 }
 
-fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
+pub(super) fn fixture(native: &NativeHarness) -> &'static CaptureFixture {
     FIXTURE.get_or_init(|| {
         let workspace_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
             .ancestors()
@@ -488,15 +488,31 @@ fn native_vs_web_deterministic_parity() {
         .capture_batch(&specs)
         .expect("Chromium WebGPU batch capture");
 
-    // Verify WebGPU same-backend bitwise repeat determinism on the primary showcase frame.
+    // Verify WebGPU same-backend bitwise repeat determinism on the primary showcase frame,
+    // and Native Vulkan bitwise repeat determinism on key TopBar, Death, and Shop states.
     let _web_repeat = assert_repeat_deterministic(&web, &specs[0])
         .expect("Chromium WebGPU must be bitwise repeat-deterministic");
+    for id in [
+        "hud_topbar_live_player_ult_diamond",
+        "hud_death_allied_buyback",
+        "hud_shop_basics_green_use_tooltip",
+    ] {
+        let idx = all
+            .iter()
+            .position(|tc| tc.id == id)
+            .unwrap_or_else(|| panic!("missing repeat-determinism case {id}"));
+        let _ = assert_repeat_deterministic(native, &specs[idx])
+            .unwrap_or_else(|e| panic!("{id} native repeat determinism failed: {e}"));
+    }
 
     let policy = ParityPolicy::native_vs_web();
     let out_dir = capture_out_dir();
     let mut all_failures = Vec::new();
 
     for ((tc, nat), wb) in all.iter().zip(&native_caps).zip(&web_caps) {
+        for err in tc.verify(nat) {
+            all_failures.push(format!("{} structural verify failed: {err}", tc.id));
+        }
         let cmp = compare_captures(nat, wb, &policy);
         eprintln!(
             "PARITY {}: pass={} digest_eq={} digest={} struct_mismatches={} equal={:.4}% max_diff={} mean_abs={:.6} ssim={:.6} dE_mean={:.5} dE_p95={:.5}",
@@ -513,6 +529,7 @@ fn native_vs_web_deterministic_parity() {
             cmp.pixels.delta_e2000_p95,
         );
         if let Some(dir) = &out_dir {
+            save_capture_pair(&dir.join("single"), tc.id, nat).expect("save single capture pair");
             save_comparison_artifacts(dir, tc.id, nat, wb, &cmp)
                 .expect("write parity review artifacts");
         }

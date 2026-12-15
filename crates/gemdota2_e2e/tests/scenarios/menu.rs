@@ -28,13 +28,30 @@ fn stock(id: u32) -> gemdota2_ui::Stock<'static> {
 }
 
 fn panel_center_px(ui: &Ui, id: &str) -> [u32; 2] {
-    let p = ui.resolve(ui.root(), id).expect("resolve panel");
-    let bounds = ui.panel(p).expect("panel").geometry.bounds();
+    panel_id_center_px(ui, ui.resolve(ui.root(), id).expect("resolve panel"))
+}
+
+fn panel_id_center_px(ui: &Ui, id: gemdota2_ui::PanelId) -> [u32; 2] {
+    let bounds = ui.panel(id).expect("panel").geometry.bounds();
     let phys = ui.viewport().physical(bounds);
     [
         ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) / 2) / 64).max(0) as u32,
         ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 2) / 64).max(0) as u32,
     ]
+}
+
+fn is_panel_or_descendant(
+    ui: &Ui,
+    mut cursor: Option<gemdota2_ui::PanelId>,
+    target: gemdota2_ui::PanelId,
+) -> bool {
+    while let Some(id) = cursor {
+        if id == target {
+            return true;
+        }
+        cursor = ui.panel(id).ok().and_then(|p| p.parent);
+    }
+    false
 }
 
 fn empty_lobby() -> LobbyView<'static> {
@@ -104,7 +121,9 @@ fn menu_dashboard_topbar_right_fill_and_tab_hover_switching() {
         .ok()
         .and_then(|id| ui1.panel(id).ok())
         .is_some_and(|p| p.classes.iter().any(|c| c == "TopBarCollection"));
-    let hovered_learn = ui1.hovered().is_some();
+    let learn_id = ui1.resolve(ui1.root(), "TopBarLearn").expect("TopBarLearn");
+    let hovered_learn = is_panel_or_descendant(ui1, ui1.hovered(), learn_id)
+        && ui1.panel(learn_id).expect("learn").state.hovered;
 
     expect(
         (has_right_fill, bg_has_collection, hovered_learn),
@@ -124,93 +143,232 @@ fn menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end() {
     let dash = Dashboard::mount(stock(212), 16).expect("mount Dashboard");
     let settings =
         Settings::mount(stock(213), |k| accept_setting_key(k, &caps)).expect("mount Settings");
-    let has_all_reset_buttons = [
-        ResetScope::Hotkeys,
-        ResetScope::Video,
-        ResetScope::Audio,
-        ResetScope::PingWheel,
+    let reset_targets: Vec<_> = [
+        (ResetScope::Hotkeys, "HotkeysSection"),
+        (ResetScope::Video, "GraphicsSection"),
+        (ResetScope::Audio, "AudioSection"),
+        (ResetScope::PingWheel, "CommunicationWheelSection"),
     ]
-    .iter()
-    .all(|&scope| settings.reset_button(scope).is_some());
+    .into_iter()
+    .map(|(scope, section)| {
+        let btn = settings
+            .reset_button(scope)
+            .unwrap_or_else(|| panic!("missing ResetDefaultsButton for {scope:?}"));
+        (scope, section, btn)
+    })
+    .collect();
 
     menu.mount_dashboard(dash, Vec::new(), Vec::new(), BTreeMap::new())
         .expect("attach Dashboard");
     menu.mount_settings(settings, Vec::new(), Vec::new(), BTreeMap::new())
         .expect("attach Settings");
-    let mut camera = CameraRig::new(t0, Vec2::ZERO);
-    let mut audio = AudioStage::silent(t0);
-    let mut keys = super::load_keys("ARROW");
+    let camera = CameraRig::new(t0, Vec2::ZERO);
+    let audio = AudioStage::silent(t0);
+    let keys = super::load_keys("ARROW");
     menu.sync_settings_values(&camera, &audio, &keys)
         .expect("sync initial settings");
     menu.open_settings(true);
-    menu.select_settings_section("GraphicsSection")
-        .expect("select GraphicsSection");
-    menu.present_settings(t0)
-        .expect("present graphics settings");
 
-    // Open DisplayDropDown and verify its DropDownMenu opens.
-    let dd_px = panel_center_px(menu.settings_ui().expect("settings ui"), "DisplayDropDown");
-    clock.port_mut().nanos += 1_000_000;
-    let t1 = clock.now().unwrap();
-    menu.on_settings_pointer(
-        t1,
-        SettingsPointer {
-            source: Pointer::Mouse,
-            gesture: Gesture::Down,
-            cursor: dd_px,
-        },
-        &mut camera,
-        &mut audio,
-        &mut keys,
-    )
-    .expect("dd down");
-    clock.port_mut().nanos += 1_000_000;
-    let t2 = clock.now().unwrap();
-    menu.on_settings_pointer(
-        t2,
-        SettingsPointer {
-            source: Pointer::Mouse,
-            gesture: Gesture::Up,
-            cursor: dd_px,
-        },
-        &mut camera,
-        &mut audio,
-        &mut keys,
-    )
-    .expect("dd up");
-    clock.port_mut().nanos += 200_000_000;
-    let t3 = clock.now().unwrap();
-    menu.present_settings(t3).expect("present open dropdown");
+    struct SettingsRig {
+        menu: MenuStage,
+        clock: Clock<Manual>,
+        camera: CameraRig,
+        audio: AudioStage,
+        keys: gemdota2_engine::api::Keys,
+    }
+    impl SettingsRig {
+        fn ptr(&mut self, gesture: Gesture, cursor: [u32; 2]) {
+            self.clock.port_mut().nanos += 1_000_000;
+            let t = self.clock.now().unwrap();
+            self.menu
+                .on_settings_pointer(
+                    t,
+                    SettingsPointer {
+                        source: Pointer::Mouse,
+                        gesture,
+                        cursor,
+                    },
+                    &mut self.camera,
+                    &mut self.audio,
+                    &mut self.keys,
+                )
+                .expect("settings pointer");
+        }
+        fn click(&mut self, cursor: [u32; 2]) {
+            self.ptr(Gesture::Down, cursor);
+            self.ptr(Gesture::Up, cursor);
+        }
+    }
+
+    let mut rig = SettingsRig {
+        menu,
+        clock,
+        camera,
+        audio,
+        keys,
+    };
+
+    // 1. Open DisplayDropDown on GraphicsSection and verify DropDownMenu opens.
+    rig.menu
+        .select_settings_section("GraphicsSection")
+        .expect("select GraphicsSection");
+    rig.menu
+        .present_settings(t0)
+        .expect("present graphics settings");
+    let dd_px = panel_center_px(
+        rig.menu.settings_ui().expect("settings ui"),
+        "DisplayDropDown",
+    );
+    rig.click(dd_px);
+    rig.clock.port_mut().nanos += 200_000_000;
+    rig.menu
+        .present_settings(rig.clock.now().unwrap())
+        .expect("present open dropdown");
     let dd_open = {
-        let ui = menu.settings_ui().expect("settings ui");
+        let ui = rig.menu.settings_ui().expect("settings ui");
         ui.resolve(ui.root(), "DisplayDropDownDropDownMenu")
             .ok()
             .and_then(|id| ui.panel(id).ok())
             .is_some_and(|p| p.geometry.visible)
     };
-
-    // Switch to OptionsSection and verify synthesized #ScrollThumb is visible.
-    menu.select_settings_section("OptionsSection")
-        .expect("select OptionsSection");
-    clock.port_mut().nanos += 50_000_000;
-    let t4 = clock.now().unwrap();
-    menu.present_settings(t4).expect("present options settings");
-    let has_scroll_thumb = {
-        let ui = menu.settings_ui().expect("settings options ui");
-        ui.panels().iter().any(|p| {
-            p.geometry.visible
-                && p.name.as_deref() == Some("ScrollThumb")
-                && p.geometry.rect.size[1] > LayoutUnit::ZERO
-        })
-    };
-
     expect(
-        (has_all_reset_buttons, dd_open, has_scroll_thumb),
-        Expected::contract(
-            "Settings exposes all 4 ResetDefaultsButton scopes, opens DisplayDropDown menu, and synthesizes visible #ScrollThumb on OptionsSection",
-            (true, true, true),
-        ),
+        dd_open,
+        Expected::contract("Settings DisplayDropDown opens its DropDownMenu", true),
     );
+
+    // 2. Synthesized VerticalScrollBar #ScrollThumb on SettingsBody: proportional sizing + pointer drag.
+    rig.menu
+        .select_settings_section("HotkeysSection")
+        .expect("select HotkeysSection");
+    rig.clock.port_mut().nanos += 50_000_000;
+    rig.menu
+        .present_settings(rig.clock.now().unwrap())
+        .expect("present hotkeys settings");
+    let (body, thumb, thumb_y0, drag_start) = {
+        let ui = rig.menu.settings_ui().expect("settings ui");
+        let body = ui.resolve(ui.root(), "SettingsBody").expect("SettingsBody");
+        let sb = ui
+            .descendants(body)
+            .expect("desc")
+            .iter()
+            .find(|p| p.parent == Some(body) && p.kind == "VerticalScrollBar")
+            .map(|p| p.id)
+            .expect("SettingsBody must synthesize VerticalScrollBar");
+        let thumb = ui
+            .resolve(sb, "ScrollThumb")
+            .expect("VerticalScrollBar must synthesize #ScrollThumb");
+        let sb_geom = ui.panel(sb).expect("sb").geometry;
+        let t_geom = ui.panel(thumb).expect("thumb").geometry;
+        expect(
+            sb_geom.visible
+                && sb_geom.rect.size[0] > LayoutUnit::ZERO
+                && sb_geom.rect.size[1] > LayoutUnit::px(100),
+            Expected::contract("VerticalScrollBar track is visible on SettingsBody", true),
+        );
+        expect(
+            t_geom.visible
+                && t_geom.rect.size[0] > LayoutUnit::ZERO
+                && t_geom.rect.size[1] >= LayoutUnit::px(32)
+                && t_geom.rect.size[1] < sb_geom.rect.size[1],
+            Expected::contract("#ScrollThumb is proportionally sized inside track", true),
+        );
+        (
+            body,
+            thumb,
+            t_geom.rect.origin[1],
+            panel_id_center_px(ui, thumb),
+        )
+    };
+    let drag_end = [drag_start[0], drag_start[1] + 120];
+    rig.ptr(Gesture::Down, drag_start);
+    rig.ptr(Gesture::Move, drag_end);
+    rig.ptr(Gesture::Up, drag_end);
+    rig.menu
+        .present_settings(rig.clock.now().unwrap())
+        .expect("present after drag");
+    {
+        let ui = rig.menu.settings_ui().expect("settings ui");
+        let scroll_after = ui.panel(body).expect("body").geometry.scroll[1];
+        let thumb_y1 = ui.panel(thumb).expect("thumb").geometry.rect.origin[1];
+        expect(
+            scroll_after > LayoutUnit::px(100),
+            Expected::contract("dragging #ScrollThumb scrolls SettingsBody", true),
+        );
+        expect(
+            thumb_y1 > thumb_y0 + LayoutUnit::px(60),
+            Expected::contract("#ScrollThumb moves downward with scroll offset", true),
+        );
+    }
+
+    // 3. All 4 ResetDefaultsButton scopes are visible, hittable, and activate end-to-end.
+    expect(
+        rig.keys.chord_for_action("HeroAttack").is_some(),
+        Expected::contract("default keymap binds HeroAttack", true),
+    );
+    rig.keys.unbind_action("HeroAttack");
+    expect(
+        rig.keys.chord_for_action("HeroAttack").is_none(),
+        Expected::contract("HeroAttack unbound before reset", true),
+    );
+    let default_gains = rig.audio.gains();
+    let mut mutated_gains = default_gains;
+    mutated_gains.master = 10;
+    rig.audio.set_gains(mutated_gains);
+    expect(
+        rig.audio.gains() != default_gains,
+        Expected::contract("audio gains mutated before reset", true),
+    );
+    for (scope, section, btn) in reset_targets {
+        rig.menu
+            .select_settings_section(section)
+            .expect("select section");
+        {
+            let ui = rig.menu.settings_ui_mut().expect("settings ui mut");
+            ui.flush();
+            let body_geom = ui.panel(body).expect("body").geometry;
+            let btn_y = ui.panel(btn).expect("btn").geometry.rect.origin[1]
+                - body_geom.content_box.origin[1]
+                + body_geom.scroll[1];
+            let max_y =
+                (body_geom.content[1] - body_geom.content_box.size[1]).max(LayoutUnit::ZERO);
+            ui.set_scroll(
+                body,
+                [LayoutUnit::ZERO, btn_y.clamp(LayoutUnit::ZERO, max_y)],
+            )
+            .expect("scroll to reset button");
+            ui.flush();
+        }
+        let (vis_hit, center) = {
+            let ui = rig.menu.settings_ui().expect("settings ui");
+            let g = ui.panel(btn).expect("btn").geometry;
+            (g.visible && g.hittable, panel_id_center_px(ui, btn))
+        };
+        expect(
+            vis_hit,
+            Expected::contract(
+                "ResetDefaultsButton is visible and hittable after scrolling into view",
+                true,
+            ),
+        );
+        rig.click(center);
+        if scope == ResetScope::Hotkeys {
+            expect(
+                rig.keys.chord_for_action("HeroAttack").is_some(),
+                Expected::contract(
+                    "clicking Hotkeys ResetDefaultsButton restores default HeroAttack hotkey",
+                    true,
+                ),
+            );
+        } else if scope == ResetScope::Audio {
+            expect(
+                rig.audio.gains(),
+                Expected::contract(
+                    "clicking Audio ResetDefaultsButton restores default AudioGains",
+                    default_gains,
+                ),
+            );
+        }
+    }
 }
 
 #[test]

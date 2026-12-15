@@ -62,6 +62,14 @@ pub struct WebCaptureRunner {
 #[wasm_bindgen]
 impl WebCaptureRunner {
     pub async fn init() -> Result<WebCaptureRunner, JsValue> {
+        #[wasm_bindgen]
+        extern "C" {
+            #[wasm_bindgen(js_namespace = console, js_name = error)]
+            fn console_error(msg: &str);
+        }
+        std::panic::set_hook(Box::new(|info| {
+            console_error(&format!("WASM PANIC: {info}"));
+        }));
         let ctx = gpu::request_headless(Some("gemdota2-web-capture"), true)
             .await
             .map_err(|e| JsValue::from_str(&e.to_string()))?;

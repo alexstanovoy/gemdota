@@ -591,6 +591,12 @@ pub struct PanelSnapshot {
     pub minimap_ping_count: usize,
     pub text: Option<String>,
     pub visible: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hovered: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
     #[serde(default)]
     pub opacity_q16: i32,
     #[serde(default)]
@@ -727,9 +733,12 @@ fn advance_ns(at: Instant, nanos: u64) -> Result<Instant, PresentError> {
 }
 
 #[cfg(target_arch = "wasm32")]
-const MAX_CACHED_SCENES: usize = 8;
+const MAX_CACHED_SCENES: usize = 2;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_CACHED_SCENES: usize = 12;
+#[cfg(target_arch = "wasm32")]
+const MAX_PREPARED_WORLDS: usize = 1;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_PREPARED_WORLDS: usize = 2;
 
 type PreparedWorldKey = ([u8; 32], usize, Option<Link<World>>, Option<Link<Texture>>);
@@ -2024,6 +2033,9 @@ fn snapshot_ui(
             minimap_ping_count: panel.map.as_ref().map_or(0, |m| m.pings.len()),
             text: panel.text.clone(),
             visible: panel.geometry.visible,
+            hovered: panel.state.hovered,
+            active: panel.state.active,
+            selected: panel.state.selected,
             opacity_q16: panel.geometry.opacity.raw(),
             clip_radii_q6: panel_clip_radii.get(&slot).copied().unwrap_or([0; 4]),
             quad_count: panel_quad_counts.get(&slot).copied().unwrap_or(0),

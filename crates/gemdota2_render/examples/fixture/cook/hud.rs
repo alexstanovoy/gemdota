@@ -160,16 +160,16 @@ impl Display {
                 hero: top.radiant[0].hero.unwrap(),
                 level: 9,
                 dead: false,
-                health: Meter {
+                health: Some(Meter {
                     current: 932,
                     maximum: 1350,
                     regen_tenths: 60,
-                },
-                mana: Meter {
+                }),
+                mana: Some(Meter {
                     current: 284,
                     maximum: 395,
                     regen_tenths: 18,
-                },
+                }),
                 experience: None,
                 stats: Default::default(),
             }),

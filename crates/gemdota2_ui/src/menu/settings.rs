@@ -968,14 +968,6 @@ impl Settings {
         self.fields.iter().find(|f| f.name == name)
     }
 
-    #[must_use]
-    pub fn is_inverted(&self, panel: PanelId) -> bool {
-        self.ui
-            .panel(panel)
-            .ok()
-            .is_some_and(|p| p.attr("invert") == Some("true"))
-    }
-
     pub fn sections(&self) -> &[(PanelId, PanelId)] {
         &self.navigation
     }

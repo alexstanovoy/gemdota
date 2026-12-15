@@ -142,22 +142,19 @@ impl Controls {
                 .map_err(|_| Error::Limit("death timer"))
         };
         let mut buyback = None;
-        if let Some(quote) = crate::input::BuybackQuote::read(player) {
-            let affordable = player.gold.is_some_and(|gold| {
-                dotaoss_core::buyback_refusal(true, gold, quote.cost, tick, quote.ready_at, false)
-                    .is_ok()
-            });
-            let not_enough_gold = player.gold.is_some_and(|gold| gold < quote.cost);
-            let action = (can_command && affordable)
+        if let Some(quote) = crate::input::BuybackQuote::read(player)
+            && let Some(bb) = super::buyback_state(player, tick, u32::from(frame.rate().hz()))
+        {
+            let action = (can_command && bb.ready)
                 .then(|| self.bind(4, Command::Buyback(quote)))
                 .transpose()?;
             buyback = Some(hud::Buyback {
-                cost: quote
+                cost: bb
                     .cost
                     .try_into()
                     .map_err(|_| Error::InvalidBinding("negative buyback cost"))?,
-                cooldown_seconds: seconds(quote.ready_at.saturating_sub(tick))?,
-                not_enough_gold,
+                cooldown_seconds: bb.cooldown_seconds,
+                not_enough_gold: bb.not_enough_gold,
                 action,
             });
         }
@@ -305,12 +302,37 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         .iter()
         .find(|l| l.objective == ObjectiveKind::Roshan)
     {
-        let aegis_held = frame.shop_view().units.iter().any(|u| {
+        let aegis_unit = frame.shop_view().units.iter().find(|u| {
             u.items
                 .iter()
                 .flatten()
                 .any(|item| item.id == ItemId::AEGIS)
         });
+        let aegis_held = aegis_unit.is_some();
+        let aegis_holder = aegis_unit
+            .and_then(|u| {
+                u.hero.or_else(|| {
+                    u.owner.and_then(|slot| {
+                        frame
+                            .players()
+                            .iter()
+                            .find(|p| p.slot == slot)
+                            .map(|p| p.hero)
+                    })
+                })
+            })
+            .and_then(|hero| dotaoss_core::hero_def(hero).map(|def| def.key));
+        let home = lair.home_at(frame.day_tick(), dotaoss_core::rules::Schedule::of(pregame));
+        let other = if home == lair.day {
+            lair.night
+        } else {
+            lair.day
+        };
+        let pit = if home.y >= other.y {
+            hud::RoshanPit::Top
+        } else {
+            hud::RoshanPit::Bottom
+        };
         let seen_alive = frame
             .shop_view()
             .units
@@ -352,7 +374,8 @@ pub(crate) fn compute_boss_timers(frame: &WorldFrame<'_>) -> hud::BossTimers {
         Some(hud::RoshanTimer {
             status,
             spectator,
-            night: frame.night(),
+            pit,
+            aegis_holder,
             exact_seconds,
             progress,
         })

@@ -673,13 +673,10 @@ fn buff_tooltip(
         Some(Inflictor::Item(it)) => (dotaoss_core::item_def(it).map(|i| i.key), Some(1)),
         _ => (None, None),
     };
-    let mut specials = inflictor_key
+    let specials = inflictor_key
         .and_then(|k| art.ability_specials.get(k))
         .cloned()
         .unwrap_or_default();
-    if let Some(raw_desc) = ui.locale().get(&description) {
-        append_modifier_property_specials(raw_desc, effect, unit, level, &mut specials);
-    }
     let seconds = effect.ticks_left.map(|t| ticks_to_secs(t, rate));
     Some(hud::Tooltip {
         target: target(ui, panel)?,
@@ -692,126 +689,6 @@ fn buff_tooltip(
             specials,
         },
     })
-}
-
-/// Resolve stock Dota `%dMODIFIER_PROPERTY_*%` / `%fMODIFIER_PROPERTY_*%` placeholders generically
-/// from effect stack counts, cooked inflictor ability specials, and live unit attribute deltas.
-fn append_modifier_property_specials(
-    raw: &str,
-    effect: &EffectView,
-    unit: &UnitView,
-    level: Option<u16>,
-    specials: &mut Vec<SpecialValue>,
-) {
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            i += 1;
-            continue;
-        }
-        let start = i + 1;
-        let Some(rel_end) = bytes[start..].iter().position(|&b| b == b'%') else {
-            break;
-        };
-        let end = start + rel_end;
-        if end == start {
-            i = end + 1;
-            continue;
-        }
-        let token = &raw[start..end];
-        let lower = token.to_ascii_lowercase();
-        if let Some(prop) = lower
-            .strip_prefix("dmodifier_property_")
-            .or_else(|| lower.strip_prefix("fmodifier_property_"))
-            && !specials.iter().any(|s| s.name.as_ref() == lower)
-        {
-            let resolved = resolve_modifier_property(prop, effect, unit, level, specials);
-            specials.push(SpecialValue {
-                name: Arc::from(lower),
-                levels: alloc::vec![Arc::from(resolved)],
-            });
-        }
-        i = end + 1;
-    }
-}
-
-fn resolve_modifier_property(
-    prop: &str,
-    effect: &EffectView,
-    unit: &UnitView,
-    level: Option<u16>,
-    specials: &[SpecialValue],
-) -> String {
-    if let Some(stacks) = effect.stacks {
-        return stacks.to_string();
-    }
-    let keywords: &[&str] = if prop.contains("strength") {
-        &["strength", "str"]
-    } else if prop.contains("agility") {
-        &["agility", "agi"]
-    } else if prop.contains("intellect") {
-        &["intellect", "int"]
-    } else if prop.contains("armor") {
-        &["armor"]
-    } else if prop.contains("movespeed") {
-        &["movespeed", "move_speed", "speed", "slow"]
-    } else if prop.contains("attackspeed") {
-        &["attack_speed", "attackspeed"]
-    } else if prop.contains("damage") {
-        &["damage", "dmg"]
-    } else if prop.contains("magical_resistance") {
-        &["magic_resist", "magical_resist", "resistance"]
-    } else if prop.contains("health_regen") || prop.contains("hp_regen") {
-        &["regen", "health_regen"]
-    } else if prop.contains("mana_regen") {
-        &["mana_regen", "regen"]
-    } else if prop.contains("evasion") {
-        &["evasion"]
-    } else if prop.contains("cast_range") {
-        &["cast_range", "range"]
-    } else if prop.contains("attack_range") {
-        &["attack_range", "range"]
-    } else if prop.contains("cooldown") {
-        &["cooldown"]
-    } else if prop.contains("lifesteal") {
-        &["lifesteal"]
-    } else if prop.contains("health") {
-        &["health", "hp"]
-    } else if prop.contains("mana") {
-        &["mana"]
-    } else {
-        &[]
-    };
-    let idx = level.unwrap_or(1).saturating_sub(1) as usize;
-    for kw in keywords {
-        if let Some(spec) = specials.iter().find(|s| s.name.contains(kw))
-            && let Some(val) = spec.levels.get(idx).or_else(|| spec.levels.last())
-        {
-            return val.to_string();
-        }
-    }
-    if let Some(hero_id) = unit.hero
-        && let Some(def) = dotaoss_core::hero_def(hero_id)
-    {
-        let base = dotaoss_core::attributes_at_level(def.unit, unit.level);
-        if prop.contains("strength") {
-            return (unit.attributes.strength.to_int() - base.strength.to_int())
-                .max(0)
-                .to_string();
-        }
-        if prop.contains("agility") {
-            return (unit.attributes.agility.to_int() - base.agility.to_int())
-                .max(0)
-                .to_string();
-        }
-        if prop.contains("intellect") {
-            return (unit.attributes.intelligence.to_int() - base.intelligence.to_int())
-                .max(0)
-                .to_string();
-        }
-    }
-    String::from("0")
 }
 
 fn topbar_tooltip(
@@ -853,10 +730,7 @@ fn topbar_tooltip(
             .hero(p.slot)
             .map(|h| h.observation().abilities.as_slice())
             .or_else(|| p.kit.as_ref().map(|k| k.abilities.as_slice()))?;
-        let ult = abilities
-            .iter()
-            .find(|a| dotaoss_core::ability_def(a.id).is_some_and(|d| d.ultimate))
-            .or_else(|| abilities.iter().rfind(|a| a.visible))?;
+        let ult = super::ultimate(abilities)?;
         if ult.level.unwrap_or(0) > 0 {
             let details = ability_details(
                 ui,

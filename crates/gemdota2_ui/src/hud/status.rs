@@ -48,8 +48,8 @@ pub struct Stats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeroStats {
     pub hero: HeroId,
-    pub health: Resource,
-    pub mana: Resource,
+    pub health: Option<Resource>,
+    pub mana: Option<Resource>,
     pub level: u16,
     pub experience: Option<Ratio>,
     pub dead: bool,
@@ -252,19 +252,8 @@ impl Status {
         &self.debuff_panels
     }
 
-    pub fn set_alt_pressed(&mut self, ui: &mut Ui, held: bool) -> Result<(), Error> {
-        ui.toggle(ui.root(), "AltPressed", held)?;
-        if let Ok(death_panel) = ui.named("death_panel_buyback") {
-            ui.toggle(death_panel, "AltPressed", held)?;
-        }
-        if let Some(prev) = &mut self.previous {
-            prev.alt_pressed = held;
-        }
-        Ok(())
-    }
-
     fn hero(&self, ui: &mut Ui, hero: Option<&HeroStats>) -> Result<(), Error> {
-        let has_body = hero.is_some_and(|h| h.health.maximum > 0);
+        let has_body = hero.is_some_and(|h| h.health.is_some());
         ui.toggle(self.health, "ValidUnit", has_body)?;
         ui.toggle(self.stats, "ShowDamageArmorMovement", has_body)?;
         ui.toggle(self.attrs, "ShowStrAgiInt", has_body)?;
@@ -273,7 +262,11 @@ impl Status {
         let show_xp = hero.is_some_and(|h| h.experience.is_some());
         ui.toggle(self.xp, "ShowXPBar", show_xp)?;
         let Some(hero) = hero else { return Ok(()) };
-        ui.toggle(self.health, "ShowMana", hero.mana.maximum > 0)?;
+        ui.toggle(
+            self.health,
+            "ShowMana",
+            hero.mana.is_some_and(|m| m.maximum > 0),
+        )?;
         ui.toggle(self.health, "Dead", hero.dead)?;
         ui.number(
             ui.resolve(self.xp, "LevelLabel")?,
@@ -285,8 +278,8 @@ impl Status {
             ui.set_progress(blur_ring, hero.experience)?;
         }
         for (key, bar, resource) in [
-            ("health", "HealthProgress", hero.health),
-            ("mana", "ManaProgress", hero.mana),
+            ("health", "HealthProgress", hero.health.unwrap_or_default()),
+            ("mana", "ManaProgress", hero.mana.unwrap_or_default()),
         ] {
             ui.number(
                 self.health,

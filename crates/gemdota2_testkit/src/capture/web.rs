@@ -24,12 +24,33 @@ use std::{
 const MAX_POST_BYTES: usize = 64 << 20;
 const MAX_RANGE_BYTES: u64 = 64 << 20;
 const CHROMIUM_TIMEOUT_MS: u64 = 180_000;
+const CHROMIUM_PER_JOB_TIMEOUT_MS: u64 = 12_000;
+const CHROMIUM_STALL_TIMEOUT_MS: u64 = 60_000;
 const POLL_STEP_MS: u64 = 200;
 
 static PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const DRIVER_HTML: &str = r#"<!doctype html><meta charset="utf-8"><script type="module">
 import init, { WebCaptureRunner } from "/pkg/gemdota2_web.js";
+
+function logToHost(msg) {
+    fetch("/log", { method: "POST", body: String(msg) }).catch(() => {});
+}
+window.addEventListener("unhandledrejection", (ev) => {
+    const r = ev.reason;
+    const msg = r && r.stack ? String(r.stack) : String(r);
+    fetch("/error", { method: "POST", body: "unhandledrejection: " + msg }).catch(() => {});
+});
+window.addEventListener("error", (ev) => {
+    const err = ev.error;
+    const msg = err && err.stack ? String(err.stack) : String(ev.message);
+    fetch("/error", { method: "POST", body: "window.error: " + msg }).catch(() => {});
+});
+const origConsoleErr = console.error.bind(console);
+console.error = (...args) => {
+    origConsoleErr(...args);
+    logToHost("console.error: " + args.map(String).join(" "));
+};
 
 async function fetchRange(url, offset, len) {
     const start = BigInt(offset);
@@ -405,7 +426,12 @@ impl PersistentWorker {
             id
         };
 
-        let max_polls = CHROMIUM_TIMEOUT_MS / POLL_STEP_MS;
+        let total_timeout_ms = CHROMIUM_TIMEOUT_MS
+            .saturating_add((specs.len() as u64).saturating_mul(CHROMIUM_PER_JOB_TIMEOUT_MS));
+        let max_polls = total_timeout_ms / POLL_STEP_MS;
+        let max_stall_polls = CHROMIUM_STALL_TIMEOUT_MS / POLL_STEP_MS;
+        let mut last_completed = 0usize;
+        let mut stalled_polls = 0u64;
         let mut outcome: Option<Result<(), CaptureError>> = None;
         for _ in 0..max_polls {
             match rx.recv_timeout(Duration::from_millis(POLL_STEP_MS)) {
@@ -429,6 +455,28 @@ impl PersistentWorker {
                         ))));
                         break;
                     }
+                    let completed = self
+                        .state
+                        .results
+                        .lock()
+                        .map(|g| g.keys().filter(|(b, _)| *b == batch_id).count())
+                        .unwrap_or(last_completed);
+                    if completed > last_completed {
+                        last_completed = completed;
+                        stalled_polls = 0;
+                    } else {
+                        stalled_polls += 1;
+                        if stalled_polls >= max_stall_polls {
+                            let next_id = specs.get(completed).map_or("<done>", |s| s.id.as_str());
+                            let stderr_tail = self.child.stop_and_read_stderr();
+                            outcome = Some(Err(CaptureError::Web(format!(
+                                "browser capture stalled for {}s after {completed}/{} jobs (next={next_id})\nstderr: {stderr_tail}",
+                                CHROMIUM_STALL_TIMEOUT_MS / 1000,
+                                specs.len()
+                            ))));
+                            break;
+                        }
+                    }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let stderr_tail = self.child.stop_and_read_stderr();
@@ -449,8 +497,9 @@ impl PersistentWorker {
             None => {
                 let stderr_tail = self.child.stop_and_read_stderr();
                 return Err(CaptureError::Web(format!(
-                    "browser capture timed out after {}s\nstderr: {stderr_tail}",
-                    CHROMIUM_TIMEOUT_MS / 1000
+                    "browser capture timed out after {}s (completed {last_completed}/{})\nstderr: {stderr_tail}",
+                    total_timeout_ms / 1000,
+                    specs.len()
                 )));
             }
         }
@@ -838,6 +887,10 @@ fn serve_post(
 ) -> std::io::Result<()> {
     if path == "/adapter" {
         eprintln!("WEB_CAPTURE_ADAPTER: {}", String::from_utf8_lossy(body));
+        return send_simple(stream, 200, "OK", "text/plain", b"ok", keep_alive);
+    }
+    if path == "/log" {
+        eprintln!("WEB_CAPTURE_LOG: {}", String::from_utf8_lossy(body));
         return send_simple(stream, 200, "OK", "text/plain", b"ok", keep_alive);
     }
     if let Some(id_str) = path.strip_prefix("/batch-done/")

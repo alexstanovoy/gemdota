@@ -353,9 +353,19 @@ impl Ui {
                 _ => None,
             };
             if let Some((source_axis, factor, v)) = relative {
+                let max = l.max[a]
+                    .absolute(query.room[a])
+                    .unwrap_or(U::from_raw(i32::MAX));
+                let squished = query.squish[a]
+                    .is_some_and(|budget| (budget - margin.total(a)).max(U::ZERO) < v.min(max));
                 let clamped = clamp(a, v);
                 size[a] = Some(clamped);
-                if clamped < v && factor.raw() > 0 && size[source_axis].is_some() {
+                if clamped < v
+                    && squished
+                    && matches!(l.size[source_axis], Length::Fill(_))
+                    && factor.raw() > 0
+                    && size[source_axis].is_some()
+                {
                     let adjusted = clamped.scaled(Ratio::ONE.raw(), factor.raw());
                     size[source_axis] = Some(clamp(source_axis, adjusted));
                 }
@@ -732,10 +742,7 @@ impl Ui {
                 let track_len = room[sb_axis];
                 if host_content > host_room && host_room > U::ZERO && track_len > U::ZERO {
                     let cross = 1 - sb_axis;
-                    let min_thumb = l.min[sb_axis]
-                        .resolve(track_len)
-                        .max(U::px(16))
-                        .min(track_len);
+                    let min_thumb = l.min[sb_axis].resolve(track_len).min(track_len);
                     let raw_len = ((i128::from(track_len.raw()) * i128::from(host_room.raw()))
                         / i128::from(host_content.raw())) as i32;
                     let thumb_len = U::from_raw(raw_len).clamp(min_thumb, track_len);
@@ -779,21 +786,15 @@ impl Ui {
                 _ => None,
             } {
                 let scrolls = parent_layout.overflow[child_sb_axis] == Overflow::Scroll;
-                if self.nodes[j].synth_scrollbar
-                    && (!scrolls || parent_content[child_sb_axis] <= room[child_sb_axis])
-                {
-                    self.collapse(j);
-                    continue;
-                }
-                if scrolls {
-                    if parent_content[child_sb_axis] <= room[child_sb_axis] {
-                        self.collapse(j);
-                        continue;
-                    }
+                if scrolls && parent_content[child_sb_axis] > room[child_sb_axis] {
                     let off = self.offset(j, room);
                     let origin = std::array::from_fn(|axis| content_origin[axis] + off[axis]);
                     self.nodes[j].cache.arranged = None;
                     self.arrange(j, Placement { origin, ..base }, work);
+                    continue;
+                }
+                if self.nodes[j].synth_scrollbar || scrolls {
+                    self.collapse(j);
                     continue;
                 }
             }
@@ -1165,5 +1166,49 @@ mod tests {
         let right = ui.panel(ui.resolve(ui.root(), "Right").unwrap()).unwrap();
         assert_eq!(left.geometry.rect, Rect::px(0, 0, 200, 100));
         assert_eq!(right.geometry.rect, Rect::px(200, 0, 200, 100));
+    }
+
+    #[test]
+    fn aspect_locked_fill_child_shrinks_source_axis_under_squish_budget() {
+        let css = r#"
+            #HeroAbilities { width: 320px; height: 60px; flow-children: right; }
+            #A, #B, #C { width: fill-parent-flow(1.0); height: width-percentage(100%); margin-right: 5px; }
+        "#;
+        let ui = mount_css(
+            css,
+            box_panel(
+                "HeroAbilities",
+                vec![
+                    box_panel("A", vec![]),
+                    box_panel("B", vec![]),
+                    box_panel("C", vec![]),
+                ],
+            ),
+        );
+        for id in ["A", "B", "C"] {
+            let p = ui.panel(ui.resolve(ui.root(), id).unwrap()).unwrap();
+            assert_eq!(p.geometry.rect.size, [U::px(60), U::px(60)]);
+        }
+    }
+
+    #[test]
+    fn aspect_locked_explicit_width_with_max_height_keeps_source_width() {
+        let css = r#"
+            #Root { width: 200px; height: 100px; }
+            #BountyButton {
+                width: 100%;
+                max-width: 60px;
+                height: width-percentage(140%);
+                max-height: 20px;
+            }
+        "#;
+        let ui = mount_css(
+            css,
+            box_panel("Root", vec![box_panel("BountyButton", vec![])]),
+        );
+        let bounty = ui
+            .panel(ui.resolve(ui.root(), "BountyButton").unwrap())
+            .unwrap();
+        assert_eq!(bounty.geometry.rect.size, [U::px(60), U::px(20)]);
     }
 }
